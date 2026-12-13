@@ -48,90 +48,213 @@
             android.abis = lib.concatStringsSep "," targets.android.abis;
           };
 
-        app = import ./nix/package.nix { inherit pkgs lib; };
-        inherit (app) pname version;
+        products = import ./nix/package.nix { inherit pkgs lib; };
+        inherit (products) version;
 
         # The app identity lives in istmo.toml, like on Android and iOS.
         manifest = (builtins.fromTOML (builtins.readFile ./istmo.toml)).app;
         icon = manifest.icon.desktop or manifest.icon.image or null;
 
-        info = {
-          name = pname;
-          displayName = manifest.name;
+        common = {
           inherit version;
           license = "MIT OR Apache-2.0";
           maintainer = "Sergio Ribera <contact@sergioribera.rs>";
-          description = "Self-hosted, open source mesh VPN with policy-driven access and DNS filtering";
           homepage = "https://github.com/SergioRibera/acequia";
-          bundleId = manifest.id;
           downloadUrl = "https://github.com/SergioRibera/acequia/releases/download/v${version}";
-          desktopEntries = [
-            {
-              name = manifest.name;
-              # Named after the bundle id: Wayland matches the window's app
-              # id against it.
-              fileName = manifest.id;
-              exec = "/opt/${pname}/bin/${pname} %F";
-              categories = [ "Utility" ];
-            }
-          ];
         }
         // lib.optionalAttrs (icon != null) { icon = ./. + "/${icon}"; };
 
+        # Where a bundled binary lives once installed. Linux and Windows
+        # bundles take unix-style paths (Windows keeps the basename); the
+        # macOS `.pkg` installs the `.app` under /Applications.
+        installedBin =
+          {
+            name,
+            displayName,
+            target,
+          }:
+          bin:
+          if (target.os or (if pkgs.stdenv.hostPlatform.isDarwin then "darwin" else "linux")) == "darwin" then
+            "/Applications/${displayName}.app/Contents/MacOS/${bin}"
+          else
+            "/opt/${name}/bin/${bin}";
+
+        # Client: the app (UI/tray) plus the privileged service that owns the
+        # tunnel, routes, packet filter and DNS stub. Installing the bundle
+        # registers the service (systemd / launchd / Windows service).
+        clientInfo =
+          target:
+          let
+            id = {
+              name = products.client.pname;
+              displayName = manifest.name;
+              inherit target;
+            };
+          in
+          common
+          // {
+            inherit (id) name displayName;
+            description = "Self-hosted, open source mesh VPN with policy-driven access and DNS filtering";
+            bundleId = manifest.id;
+            desktopEntries = [
+              {
+                name = manifest.name;
+                # Named after the bundle id: Wayland matches the window's app
+                # id against it.
+                fileName = manifest.id;
+                exec = "${installedBin id "acequia"} %F";
+                categories = [
+                  "Network"
+                  "Utility"
+                ];
+              }
+            ];
+            services = [
+              {
+                name = "acequia-service";
+                description = "acequia client service: tunnel, routes, packet filter and DNS";
+                exec = installedBin id "acequia-service";
+                restart = "on-failure";
+                startAtBoot = true;
+                windows.displayName = "Acequia Service";
+              }
+            ];
+          };
+
+        # Server: the coordinator ("head"), control plane and mesh member.
+        serverInfo =
+          target:
+          let
+            id = {
+              name = products.server.pname;
+              displayName = "${manifest.name} Coordinator";
+              inherit target;
+            };
+          in
+          common
+          // {
+            inherit (id) name displayName;
+            description = "acequia coordinator: control plane and mesh node for a self-hosted acequia network";
+            bundleId = "${manifest.id}.coordinator";
+            services = [
+              {
+                name = "acequia-coordinator";
+                description = "acequia coordinator";
+                exec = installedBin id "acequia-coordinator";
+                restart = "always";
+                startAtBoot = true;
+                windows.displayName = "Acequia Coordinator";
+              }
+            ];
+          };
+
         bundler = pkgs.nixBundleApp;
-        # `tar.gz` → `tar_gz`: keeps attr names CLI-friendly (`.#bundle-tar_gz`).
+        # `tar.gz` → `tar_gz`: keeps attr names CLI-friendly (`.#client-bundle-tar_gz`).
         attrOf = format: lib.replaceStrings [ "." ] [ "_" ] format;
         mkBundles =
           {
+            product,
             drv,
+            info,
             formats,
             target ? null,
           }:
-          let
-            built = lib.genAttrs formats (
+          lib.listToAttrs (
+            map (
               format:
-              bundler.bundle {
-                inherit
-                  drv
-                  format
-                  info
-                  target
-                  ;
+              lib.nameValuePair "${product}-bundle-${attrOf format}" (
+                bundler.bundle {
+                  inherit
+                    drv
+                    format
+                    info
+                    target
+                    ;
+                }
+              )
+            ) formats
+          );
+        # Both products for one target, plus a link farm the release workflow
+        # stages in one go.
+        mkTargetBundles =
+          {
+            name,
+            client,
+            server,
+            target ? null,
+          }:
+          let
+            built =
+              mkBundles {
+                product = "client";
+                inherit (client) drv;
+                info = clientInfo target;
+                formats = client.formats;
+                inherit target;
               }
-            );
+              // mkBundles {
+                product = "server";
+                inherit (server) drv;
+                info = serverInfo target;
+                formats = server.formats;
+                inherit target;
+              };
           in
-          lib.mapAttrs' (format: value: lib.nameValuePair "bundle-${attrOf format}" value) built
+          built
           // {
-            bundles = pkgs.linkFarm "${pname}-${version}-${system}-bundles" (
+            ${name} = pkgs.linkFarm "acequia-${version}-${system}-bundles" (
               lib.mapAttrsToList (name: path: { inherit name path; }) built
             );
           };
 
         nativeTarget = targets.desktop.${system} or null;
-        nativeBundles = lib.optionalAttrs (nativeTarget != null && nativeTarget.kind == "nix") (mkBundles {
-          drv = app.unwrapped;
-          inherit (nativeTarget) formats;
-        });
+        nativeBundles =
+          lib.optionalAttrs (nativeTarget != null && nativeTarget.kind == "nix")
+            (mkTargetBundles {
+              name = "bundles";
+              client = {
+                drv = products.client.unwrapped;
+                formats = nativeTarget.client;
+              };
+              server = {
+                drv = products.server.unwrapped;
+                formats = nativeTarget.server;
+              };
+            });
 
         # Windows, cross-built from Linux (nix/windows.nix): `.#windows-bundles`.
-        windowsBundles = lib.optionalAttrs (system == "x86_64-linux" && targets.desktop ? x86_64-windows) (
+        windowsTarget = targets.desktop.x86_64-windows or null;
+        windowsDrv =
+          { pname, bins }:
+          import ./nix/windows.nix {
+            inherit
+              pkgs
+              lib
+              version
+              pname
+              bins
+              ;
+            inherit (products) src lockFile;
+          };
+        windowsBundles = lib.optionalAttrs (system == "x86_64-linux" && windowsTarget != null) (
           let
-            drv = import ./nix/windows.nix {
-              inherit
-                pkgs
-                lib
-                pname
-                version
-                ;
-              inherit (app) src lockFile;
-            };
+            client = windowsDrv { inherit (products.client) pname bins; };
+            server = windowsDrv { inherit (products.server) pname bins; };
           in
           {
-            "${pname}-windows" = drv;
+            acequia-windows = client;
+            acequia-coordinator-windows = server;
           }
-          // lib.mapAttrs' (name: value: lib.nameValuePair "windows-${name}" value) (mkBundles {
-            inherit drv;
-            inherit (targets.desktop.x86_64-windows) formats;
+          // lib.mapAttrs' (name: value: lib.nameValuePair "windows-${name}" value) (mkTargetBundles {
+            name = "bundles";
+            client = {
+              drv = client;
+              formats = windowsTarget.client;
+            };
+            server = {
+              drv = server;
+              formats = windowsTarget.server;
+            };
             target = {
               arch = "x86_64";
               os = "windows";
@@ -141,9 +264,10 @@
       in
       {
         packages = {
-          default = app.wrapped;
-          ${pname} = app.wrapped;
-          "${pname}-unwrapped" = app.unwrapped;
+          default = products.client.wrapped;
+          acequia = products.client.wrapped;
+          acequia-unwrapped = products.client.unwrapped;
+          acequia-coordinator = products.server.wrapped;
         }
         // nativeBundles
         // windowsBundles;

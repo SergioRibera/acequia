@@ -1,4 +1,4 @@
-# Cross build of the app for `x86_64-pc-windows-msvc` from Linux.
+# Cross build of a set of binaries for `x86_64-pc-windows-msvc` from Linux.
 #
 # The MSVC target is linked with LLVM (clang-cl + lld-link) against the
 # Windows SDK and CRT that `xwin` downloads from Microsoft, pinned below.
@@ -8,6 +8,7 @@
   pkgs,
   lib,
   pname,
+  bins,
   version,
   src,
   lockFile,
@@ -89,13 +90,17 @@ pkgs.stdenv.mkDerivation {
 
   buildPhase = ''
     runHook preBuild
-    cargo build --release --frozen --target ${target} --bin ${pname}
+    cargo build --release --frozen --target ${target} ${
+      lib.concatMapStringsSep " " (bin: "-p ${bin} --bin ${bin}") bins
+    }
     runHook postBuild
   '';
 
   installPhase = ''
     runHook preInstall
-    install -Dm755 target/${target}/release/${pname}.exe $out/bin/${pname}.exe
+    ${lib.concatMapStringsSep "\n" (
+      bin: "install -Dm755 target/${target}/release/${bin}.exe $out/bin/${bin}.exe"
+    ) bins}
     runHook postInstall
   '';
 

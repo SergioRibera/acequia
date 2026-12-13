@@ -4,7 +4,9 @@
 # out over. Adding a platform, format or ABI here is the only
 # change needed to ship it.
 {
-  # Desktop app, bundled by nix-bundle-app.
+  # Desktop bundles, built by nix-bundle-app. Each system lists the formats
+  # of both products: `client` (acequia app + acequia-service, with the
+  # service registered on install) and `server` (acequia-coordinator).
   #
   # kind = "nix"   → built and bundled natively on `runner`.
   # kind = "cross" → cross-built from Linux on `runner` (nix/windows.nix).
@@ -12,8 +14,13 @@
     x86_64-linux = {
       kind = "nix";
       runner = "ubuntu-latest";
-      formats = [
+      client = [
         "appimage"
+        "deb"
+        "rpm"
+        "tar.gz"
+      ];
+      server = [
         "deb"
         "rpm"
         "tar.gz"
@@ -22,8 +29,13 @@
     aarch64-linux = {
       kind = "nix";
       runner = "ubuntu-24.04-arm";
-      formats = [
+      client = [
         "appimage"
+        "deb"
+        "rpm"
+        "tar.gz"
+      ];
+      server = [
         "deb"
         "rpm"
         "tar.gz"
@@ -32,17 +44,27 @@
     aarch64-darwin = {
       kind = "nix";
       runner = "macos-latest";
-      formats = [
+      # `pkg` is the macOS format that installs the launchd service.
+      client = [
         "app"
         "dmg"
+        "pkg"
+        "tar.gz"
+      ];
+      server = [
+        "pkg"
         "tar.gz"
       ];
     };
     x86_64-windows = {
       kind = "cross";
       runner = "ubuntu-latest";
-      formats = [
+      client = [
         "nsis"
+        "msi"
+        "zip"
+      ];
+      server = [
         "msi"
         "zip"
       ];

@@ -1,4 +1,7 @@
-# Desktop build of the app for the host system.
+# Desktop builds for the host system. Two products, bundled apart:
+#
+# - client: the `acequia` app (UI/tray) and the privileged `acequia-service`.
+# - server: `acequia-coordinator`.
 #
 # Needs a committed Cargo.lock (`cargo generate-lockfile` once). Git
 # dependencies, e.g. a `[patch.crates-io]` pointing at an istmo checkout,
@@ -9,16 +12,15 @@
 }:
 let
   manifest = lib.importTOML ../Cargo.toml;
-  pname = manifest.package.name;
   inherit (manifest.package) version;
 
-  # Only what the desktop binary needs: a change under android/ or ios/
-  # does not rebuild it.
   lockFile =
     assert lib.assertMsg (builtins.pathExists ../Cargo.lock)
       "Cargo.lock is missing: run `cargo generate-lockfile` and commit it (Nix builds read the locked versions).";
     ../Cargo.lock;
 
+  # Only what the desktop binaries need: a change under android/ or ios/
+  # does not rebuild them.
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions (
@@ -28,6 +30,7 @@ let
         ../build.rs
         ../istmo.toml
         ../src
+        ../crates
       ]
       ++ lib.optional (builtins.pathExists ../assets) ../assets
     );
@@ -47,56 +50,90 @@ let
     libXi
   ];
 
-  unwrapped = pkgs.rustPlatform.buildRustPackage {
-    inherit pname version src;
-    cargoLock = { inherit lockFile; };
-    nativeBuildInputs = [ pkgs.pkg-config ];
-    # Plugins with system libraries add theirs here (the camera plugin:
-    # `llvmPackages.libclang` for bindgen and `LIBCLANG_PATH`).
-    buildInputs =
-      lib.optionals pkgs.stdenv.hostPlatform.isLinux (
-        with pkgs;
-        [
-          fontconfig
-          freetype
-          libxcb
-        ]
-        ++ dlopenLibs
-      )
-      ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ];
-    # Only the binary ships; the cdylib and staticlib are the mobile entry.
-    cargoBuildFlags = [
-      "--bin"
-      pname
-    ];
-    # Tests run in CI with cargo; they need no packaging.
-    doCheck = false;
-    meta.mainProgram = pname;
+  # Every binary is named after its package, so `-p <bin> --bin <bin>`
+  # selects it inside the workspace.
+  build =
+    {
+      pname,
+      bins,
+      gui,
+    }:
+    pkgs.rustPlatform.buildRustPackage {
+      inherit pname version src;
+      cargoLock = { inherit lockFile; };
+      nativeBuildInputs = [ pkgs.pkg-config ];
+      # Plugins with system libraries add theirs here (the camera plugin:
+      # `llvmPackages.libclang` for bindgen and `LIBCLANG_PATH`).
+      buildInputs =
+        lib.optionals (gui && pkgs.stdenv.hostPlatform.isLinux) (
+          with pkgs;
+          [
+            fontconfig
+            freetype
+            libxcb
+          ]
+          ++ dlopenLibs
+        )
+        ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ];
+      # Only the binaries ship; the cdylib and staticlib are the mobile entry.
+      cargoBuildFlags = lib.concatMap (bin: [
+        "-p"
+        bin
+        "--bin"
+        bin
+      ]) bins;
+      # Tests run in CI with cargo; they need no packaging.
+      doCheck = false;
+      meta.mainProgram = builtins.head bins;
+    };
+
+  clientBins = [
+    "acequia"
+    "acequia-service"
+  ];
+  clientUnwrapped = build {
+    pname = "acequia";
+    bins = clientBins;
+    gui = true;
   };
 
-  wrapped =
-    if pkgs.stdenv.hostPlatform.isLinux then
-      pkgs.runCommand "${pname}-${version}"
-        {
-          nativeBuildInputs = [ pkgs.makeWrapper ];
-          meta.mainProgram = pname;
-          passthru = { inherit unwrapped; };
-        }
-        ''
-          mkdir -p $out/bin
-          makeWrapper ${unwrapped}/bin/${pname} $out/bin/${pname} \
-            --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath dlopenLibs}
-        ''
-    else
-      unwrapped;
+  serverBins = [ "acequia-coordinator" ];
+  serverUnwrapped = build {
+    pname = "acequia-coordinator";
+    bins = serverBins;
+    gui = false;
+  };
 in
 {
-  inherit
-    pname
-    version
-    src
-    lockFile
-    unwrapped
-    wrapped
-    ;
+  inherit version src lockFile;
+
+  client = {
+    pname = "acequia";
+    bins = clientBins;
+    unwrapped = clientUnwrapped;
+    # Only the app opens windows; the service binary is linked as is.
+    wrapped =
+      if pkgs.stdenv.hostPlatform.isLinux then
+        pkgs.runCommand "acequia-${version}"
+          {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta.mainProgram = "acequia";
+            passthru.unwrapped = clientUnwrapped;
+          }
+          ''
+            mkdir -p $out/bin
+            makeWrapper ${clientUnwrapped}/bin/acequia $out/bin/acequia \
+              --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath dlopenLibs}
+            ln -s ${clientUnwrapped}/bin/acequia-service $out/bin/acequia-service
+          ''
+      else
+        clientUnwrapped;
+  };
+
+  server = {
+    pname = "acequia-coordinator";
+    bins = serverBins;
+    unwrapped = serverUnwrapped;
+    wrapped = serverUnwrapped;
+  };
 }
