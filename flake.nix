@@ -143,7 +143,78 @@
                 exec = installedBin id "acequia-coordinator";
                 restart = "always";
                 startAtBoot = true;
-                windows.displayName = "Acequia Coordinator";
+                # It binds its public listeners on start.
+                after = [ "network-online.target" ];
+                wants = [ "network-online.target" ];
+                # systemd: a transient unprivileged user holding only what a
+                # mesh node needs: CAP_NET_ADMIN for its TUN device, addresses
+                # and routes, CAP_NET_BIND_SERVICE for ports below 1024.
+                # State (database, keys) lives in /var/lib/acequia-coordinator,
+                # configuration in /etc/acequia-coordinator, logs in
+                # /var/log/acequia-coordinator; the XDG variables point istmo's
+                # path resolution at them.
+                systemd.serviceOverrides = {
+                  DynamicUser = true;
+                  StateDirectory = "acequia-coordinator";
+                  StateDirectoryMode = "0700";
+                  CacheDirectory = "acequia-coordinator";
+                  ConfigurationDirectory = "acequia-coordinator";
+                  LogsDirectory = "acequia-coordinator";
+                  Environment = [
+                    "XDG_DATA_HOME=/var/lib/acequia-coordinator"
+                    "XDG_STATE_HOME=/var/lib/acequia-coordinator"
+                    "XDG_CACHE_HOME=/var/cache/acequia-coordinator"
+                    "XDG_CONFIG_HOME=/etc/acequia-coordinator"
+                  ];
+                  UMask = "0077";
+                  AmbientCapabilities = [
+                    "CAP_NET_ADMIN"
+                    "CAP_NET_BIND_SERVICE"
+                  ];
+                  CapabilityBoundingSet = [
+                    "CAP_NET_ADMIN"
+                    "CAP_NET_BIND_SERVICE"
+                  ];
+                  NoNewPrivileges = true;
+                  # /dev/net/tun on top of the pseudo devices (/dev/null,
+                  # /dev/urandom, ...); PrivateDevices would hide it.
+                  DeviceAllow = "/dev/net/tun rw";
+                  ProtectSystem = "strict";
+                  ProtectHome = true;
+                  PrivateTmp = true;
+                  ProtectKernelTunables = true;
+                  ProtectKernelModules = true;
+                  ProtectKernelLogs = true;
+                  ProtectControlGroups = true;
+                  ProtectClock = true;
+                  ProtectHostname = true;
+                  ProtectProc = "invisible";
+                  # Netlink configures the TUN link, its addresses and routes.
+                  RestrictAddressFamilies = [
+                    "AF_INET"
+                    "AF_INET6"
+                    "AF_NETLINK"
+                    "AF_UNIX"
+                  ];
+                  RestrictNamespaces = true;
+                  RestrictRealtime = true;
+                  RestrictSUIDSGID = true;
+                  LockPersonality = true;
+                  MemoryDenyWriteExecute = true;
+                  SystemCallArchitectures = "native";
+                  SystemCallFilter = "@system-service";
+                  SystemCallErrorNumber = "EPERM";
+                };
+                # launchd: root. utun interfaces and the routing socket need
+                # root unless the tunnel runs as a NetworkExtension, which a
+                # headless server daemon cannot host.
+                # Windows: LocalSystem. Creating the Wintun adapter needs
+                # administrator rights, which virtual service accounts
+                # (NT SERVICE\...) and LocalService lack.
+                windows = {
+                  displayName = "Acequia Coordinator";
+                  account = "LocalSystem";
+                };
               }
             ];
           };
