@@ -21,6 +21,22 @@ desktop, the whole client on Android/iOS), generated from the istmo template.
 | `crates/acequia-core` | Shared types: identities, devices, groups, netmap |
 | `crates/acequia-dns` | Cross-platform DNS: local stub resolver and per-OS system integration |
 
+## Related repositories
+
+| Repo | Use here | State |
+|---|---|---|
+| [istmo](https://github.com/SergioRibera/istmo) | App template and platform layer | Gaps listed in docs/design.md ("Gaps in the platform layer") |
+| [zudp](https://github.com/OxidShell/zudp) | Data plane and control transport; `bench/tunnel` is the WireGuard comparison | Not a dependency yet. Branch `perf/parallel-crypto` (multi-core decrypt, optional `aws-lc-rs`) under review |
+| [sismo](https://github.com/OxidShell/sismo) | Performance and logs | Not wired yet |
+| [confex](https://github.com/OxidShell/confex) | Configuration | Not wired yet |
+| [nix-bundle-app](https://github.com/SergioRibera/nix-bundle-app) | Desktop bundles (`flake.nix` input) | Branch `fix/bundle-needed-closure` (ships only NEEDED libraries) must be pushed and merged, then `nix flake update nix-bundle-app`; until then bundles carry extra libraries |
+
+## Status
+
+- Done: design (docs/design.md), logo kit (design/logo), palette (design/palette), UI/UX screens and components (design/UX.md, Penpot), dev shell, client/server bundles.
+- Code: crates are stubs; no implementation yet.
+- Next: implementation order is not decided yet; confirm it with the user before starting.
+
 ## Commands
 
 ```bash
@@ -73,6 +89,9 @@ Append only; never rewrite past entries. Newest at the bottom.
 - **2026-12-13 — Federation between organizations is a goal, designed in from the start.** Ships after the single-organization product, but organization identity (key pair, self-certifying `OrgId`, domain as DNS suffix), `(OrgId, local id)` identifiers everywhere, org-signed device records, a random ULA `/48` per organization and origin-aware netmaps/filters exist from day one. Protocol: docs/design.md.
 - **2026-12-13 — Overlay addresses are derived, never stored; supersedes "one stable address per device".** Organization ULA `/48` = hash of `OrgId`; device IPv6 = prefix + 80-bit hash of `DeviceId` (stable across key rotation). IPv4 is a per-node alias the client service assigns to the peers in its own netmap (1:1 translation, DNS stub answers A records with it); no global IPv4 table. Underlay endpoints live only in coordinator memory during a session and are never persisted or logged. Rationale: no allocator to coordinate across coordinator replicas, nothing to migrate or garbage-collect, no location history in the database, and `100.64.0.0/10` cannot fit millions of devices anyway.
 - **2026-12-13 — Two desktop bundles from one flake.** `client` ships `acequia` (app) and `acequia-service` and registers the service on install (systemd unit, launchd daemon via the macOS `.pkg`, Windows service); `server` ships `acequia-coordinator` with its own service. Formats per system live in `nix/targets.nix` (`client` / `server`); outputs are `.#client-bundle-<format>`, `.#server-bundle-<format>`, `.#bundles` and `.#windows-bundles`. Mobile ships as the istmo app (APK / Xcode project).
+- **2026-12-13 — zudp beats userspace WireGuard; supersedes "zudp is being optimized".** `bench/tunnel`, 3 × 10 s median, secure mode: 11.03 Gb/s TCP 1 flow (wireguard-go 4.11, boringtun 3.54), 0.29 ms ping under load (wireguard-go 1.62). Idle ping still trails boringtun (0.083 vs 0.054 ms). Kernel WireGuard was not measured. Decided: zudp makes Don't Fragment configurable and off by default so the outer packet can fragment, like WireGuard (in progress in zudp).
+- **2026-12-13 — Palette approved.** design/palette/tokens.json is the single source; themes derive from it.
+- **2026-12-13 — UI/UX approved.** Tray popover UI reused full-screen on mobile, member and admin variants; screens and components in Penpot (link in design/UX.md).
 
 ### Rejected paths (do not re-propose)
 

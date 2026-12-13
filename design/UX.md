@@ -1,7 +1,9 @@
 # acequia · UI/UX
 
 Source of truth for screens and components: the Penpot file **acequia**
-(project "Apps Desktop"). Colours come from `design/palette/tokens.json`.
+(project "Apps Desktop"):
+<https://design.penpot.app/#/workspace?team-id=0934fdb1-9078-8011-8004-2106f834990c&file-id=b0f0dfde-066d-80eb-8009-165bf1b00b0b>.
+Approved 2026-12-13. Colours come from `design/palette/tokens.json`.
 
 ## Shape of the app
 
@@ -61,3 +63,9 @@ or dark menu bar).
   peerings, fingerprint check, and what each side shares.
 - Mobile keeps the structure and adds status bar, home indicator, 48 px
   targets, 16 px body and the native share sheet.
+
+## Known gaps in the Penpot file
+
+- The QR on the invite screen is a placeholder.
+- Focus states are missing for Chip, NavRow, PeerRow, Search, Segmented and RuleCard.
+- Some rows are detached instances (swapped icons); re-link them before handing off.
