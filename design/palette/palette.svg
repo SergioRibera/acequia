@@ -1,0 +1,211 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 1260" font-family="Inter, sans-serif">
+<rect width="1400" height="1260" fill="#FFFFFF"/>
+<text x="48" y="64" font-size="30" font-weight="700" fill="#0F1F1B">acequia · paleta</text>
+<text x="48" y="94" font-size="15" fill="#4E5854">Primitivas OKLCH ancladas en el logo (Surco #0B5D4B, Fuente #1FB5A1, Tinta #0F1F1B). Los componentes solo leen roles semánticos.</text>
+<text x="48" y="160" font-size="15" font-weight="600" fill="#0F1F1B">tierra</text>
+<rect x="160" y="130" width="92" height="44" rx="6" fill="#F4F7F6" stroke="#D5DBD8"/>
+<text x="160" y="190" font-size="11" fill="#4E5854">25 #F4F7F6</text>
+<rect x="258" y="130" width="92" height="44" rx="6" fill="#F5F7F6" stroke="#D5DBD8"/>
+<text x="258" y="190" font-size="11" fill="#4E5854">50 #F5F7F6</text>
+<rect x="356" y="130" width="92" height="44" rx="6" fill="#EAEEEC" stroke="#D5DBD8"/>
+<text x="356" y="190" font-size="11" fill="#4E5854">100 #EAEEEC</text>
+<rect x="454" y="130" width="92" height="44" rx="6" fill="#D5DBD8" stroke="#D5DBD8"/>
+<text x="454" y="190" font-size="11" fill="#4E5854">200 #D5DBD8</text>
+<rect x="552" y="130" width="92" height="44" rx="6" fill="#B7C0BD" stroke="#D5DBD8"/>
+<text x="552" y="190" font-size="11" fill="#4E5854">300 #B7C0BD</text>
+<rect x="650" y="130" width="92" height="44" rx="6" fill="#9AA4A1" stroke="#D5DBD8"/>
+<text x="650" y="190" font-size="11" fill="#4E5854">400 #9AA4A1</text>
+<rect x="748" y="130" width="92" height="44" rx="6" fill="#7E8985" stroke="#D5DBD8"/>
+<text x="748" y="190" font-size="11" fill="#4E5854">500 #7E8985</text>
+<rect x="846" y="130" width="92" height="44" rx="6" fill="#646F6B" stroke="#D5DBD8"/>
+<text x="846" y="190" font-size="11" fill="#4E5854">600 #646F6B</text>
+<rect x="944" y="130" width="92" height="44" rx="6" fill="#4E5854" stroke="#D5DBD8"/>
+<text x="944" y="190" font-size="11" fill="#4E5854">700 #4E5854</text>
+<rect x="1042" y="130" width="92" height="44" rx="6" fill="#3A423F" stroke="#D5DBD8"/>
+<text x="1042" y="190" font-size="11" fill="#4E5854">800 #3A423F</text>
+<rect x="1140" y="130" width="92" height="44" rx="6" fill="#252A28" stroke="#D5DBD8"/>
+<text x="1140" y="190" font-size="11" fill="#4E5854">900 #252A28</text>
+<rect x="1238" y="130" width="92" height="44" rx="6" fill="#0F1F1B" stroke="#D5DBD8"/>
+<text x="1238" y="190" font-size="11" fill="#4E5854">950 #0F1F1B</text>
+<text x="48" y="240" font-size="15" font-weight="600" fill="#0F1F1B">surco</text>
+<rect x="160" y="210" width="92" height="44" rx="6" fill="#EAFBF5" stroke="#D5DBD8"/>
+<text x="160" y="270" font-size="11" fill="#4E5854">50 #EAFBF5</text>
+<rect x="258" y="210" width="92" height="44" rx="6" fill="#DDEFE9" stroke="#D5DBD8"/>
+<text x="258" y="270" font-size="11" fill="#4E5854">100 #DDEFE9</text>
+<rect x="356" y="210" width="92" height="44" rx="6" fill="#B5E6D5" stroke="#D5DBD8"/>
+<text x="356" y="270" font-size="11" fill="#4E5854">200 #B5E6D5</text>
+<rect x="454" y="210" width="92" height="44" rx="6" fill="#84CFB8" stroke="#D5DBD8"/>
+<text x="454" y="270" font-size="11" fill="#4E5854">300 #84CFB8</text>
+<rect x="552" y="210" width="92" height="44" rx="6" fill="#54B69B" stroke="#D5DBD8"/>
+<text x="552" y="270" font-size="11" fill="#4E5854">400 #54B69B</text>
+<rect x="650" y="210" width="92" height="44" rx="6" fill="#249B80" stroke="#D5DBD8"/>
+<text x="650" y="270" font-size="11" fill="#4E5854">500 #249B80</text>
+<rect x="748" y="210" width="92" height="44" rx="6" fill="#0C7E66" stroke="#D5DBD8"/>
+<text x="748" y="270" font-size="11" fill="#4E5854">600 #0C7E66</text>
+<rect x="846" y="210" width="92" height="44" rx="6" fill="#0B5D4B" stroke="#D5DBD8"/>
+<text x="846" y="270" font-size="11" fill="#4E5854">700 #0B5D4B</text>
+<rect x="944" y="210" width="92" height="44" rx="6" fill="#074B3C" stroke="#D5DBD8"/>
+<text x="944" y="270" font-size="11" fill="#4E5854">800 #074B3C</text>
+<rect x="1042" y="210" width="92" height="44" rx="6" fill="#013126" stroke="#D5DBD8"/>
+<text x="1042" y="270" font-size="11" fill="#4E5854">900 #013126</text>
+<rect x="1140" y="210" width="92" height="44" rx="6" fill="#001C14" stroke="#D5DBD8"/>
+<text x="1140" y="270" font-size="11" fill="#4E5854">950 #001C14</text>
+<text x="48" y="320" font-size="15" font-weight="600" fill="#0F1F1B">fuente</text>
+<rect x="160" y="290" width="92" height="44" rx="6" fill="#E7FCF7" stroke="#D5DBD8"/>
+<text x="160" y="350" font-size="11" fill="#4E5854">50 #E7FCF7</text>
+<rect x="258" y="290" width="92" height="44" rx="6" fill="#D2F6EE" stroke="#D5DBD8"/>
+<text x="258" y="350" font-size="11" fill="#4E5854">100 #D2F6EE</text>
+<rect x="356" y="290" width="92" height="44" rx="6" fill="#AAE8DB" stroke="#D5DBD8"/>
+<text x="356" y="350" font-size="11" fill="#4E5854">200 #AAE8DB</text>
+<rect x="454" y="290" width="92" height="44" rx="6" fill="#2DD4BF" stroke="#D5DBD8"/>
+<text x="454" y="350" font-size="11" fill="#4E5854">300 #2DD4BF</text>
+<rect x="552" y="290" width="92" height="44" rx="6" fill="#1FB5A1" stroke="#D5DBD8"/>
+<text x="552" y="350" font-size="11" fill="#4E5854">400 #1FB5A1</text>
+<rect x="650" y="290" width="92" height="44" rx="6" fill="#039C8A" stroke="#D5DBD8"/>
+<text x="650" y="350" font-size="11" fill="#4E5854">500 #039C8A</text>
+<rect x="748" y="290" width="92" height="44" rx="6" fill="#007D6F" stroke="#D5DBD8"/>
+<text x="748" y="350" font-size="11" fill="#4E5854">600 #007D6F</text>
+<rect x="846" y="290" width="92" height="44" rx="6" fill="#076358" stroke="#D5DBD8"/>
+<text x="846" y="350" font-size="11" fill="#4E5854">700 #076358</text>
+<rect x="944" y="290" width="92" height="44" rx="6" fill="#034B42" stroke="#D5DBD8"/>
+<text x="944" y="350" font-size="11" fill="#4E5854">800 #034B42</text>
+<rect x="1042" y="290" width="92" height="44" rx="6" fill="#03302A" stroke="#D5DBD8"/>
+<text x="1042" y="350" font-size="11" fill="#4E5854">900 #03302A</text>
+<rect x="1140" y="290" width="92" height="44" rx="6" fill="#011B17" stroke="#D5DBD8"/>
+<text x="1140" y="350" font-size="11" fill="#4E5854">950 #011B17</text>
+<text x="48" y="400" font-size="15" font-weight="600" fill="#0F1F1B">ambar</text>
+<rect x="160" y="370" width="92" height="44" rx="6" fill="#FFF5EA" stroke="#D5DBD8"/>
+<text x="160" y="430" font-size="11" fill="#4E5854">50 #FFF5EA</text>
+<rect x="258" y="370" width="92" height="44" rx="6" fill="#FEE9D2" stroke="#D5DBD8"/>
+<text x="258" y="430" font-size="11" fill="#4E5854">100 #FEE9D2</text>
+<rect x="356" y="370" width="92" height="44" rx="6" fill="#FAD1A3" stroke="#D5DBD8"/>
+<text x="356" y="430" font-size="11" fill="#4E5854">200 #FAD1A3</text>
+<rect x="454" y="370" width="92" height="44" rx="6" fill="#ECB16A" stroke="#D5DBD8"/>
+<text x="454" y="430" font-size="11" fill="#4E5854">300 #ECB16A</text>
+<rect x="552" y="370" width="92" height="44" rx="6" fill="#D8902D" stroke="#D5DBD8"/>
+<text x="552" y="430" font-size="11" fill="#4E5854">400 #D8902D</text>
+<rect x="650" y="370" width="92" height="44" rx="6" fill="#B77614" stroke="#D5DBD8"/>
+<text x="650" y="430" font-size="11" fill="#4E5854">500 #B77614</text>
+<rect x="748" y="370" width="92" height="44" rx="6" fill="#945F0D" stroke="#D5DBD8"/>
+<text x="748" y="430" font-size="11" fill="#4E5854">600 #945F0D</text>
+<rect x="846" y="370" width="92" height="44" rx="6" fill="#774A02" stroke="#D5DBD8"/>
+<text x="846" y="430" font-size="11" fill="#4E5854">700 #774A02</text>
+<rect x="944" y="370" width="92" height="44" rx="6" fill="#5A3701" stroke="#D5DBD8"/>
+<text x="944" y="430" font-size="11" fill="#4E5854">800 #5A3701</text>
+<rect x="1042" y="370" width="92" height="44" rx="6" fill="#3B2302" stroke="#D5DBD8"/>
+<text x="1042" y="430" font-size="11" fill="#4E5854">900 #3B2302</text>
+<rect x="1140" y="370" width="92" height="44" rx="6" fill="#221200" stroke="#D5DBD8"/>
+<text x="1140" y="430" font-size="11" fill="#4E5854">950 #221200</text>
+<text x="48" y="480" font-size="15" font-weight="600" fill="#0F1F1B">arcilla</text>
+<rect x="160" y="450" width="92" height="44" rx="6" fill="#FFF4F2" stroke="#D5DBD8"/>
+<text x="160" y="510" font-size="11" fill="#4E5854">50 #FFF4F2</text>
+<rect x="258" y="450" width="92" height="44" rx="6" fill="#FFE7E2" stroke="#D5DBD8"/>
+<text x="258" y="510" font-size="11" fill="#4E5854">100 #FFE7E2</text>
+<rect x="356" y="450" width="92" height="44" rx="6" fill="#FECBC2" stroke="#D5DBD8"/>
+<text x="356" y="510" font-size="11" fill="#4E5854">200 #FECBC2</text>
+<rect x="454" y="450" width="92" height="44" rx="6" fill="#FCA394" stroke="#D5DBD8"/>
+<text x="454" y="510" font-size="11" fill="#4E5854">300 #FCA394</text>
+<rect x="552" y="450" width="92" height="44" rx="6" fill="#F37765" stroke="#D5DBD8"/>
+<text x="552" y="510" font-size="11" fill="#4E5854">400 #F37765</text>
+<rect x="650" y="450" width="92" height="44" rx="6" fill="#D95544" stroke="#D5DBD8"/>
+<text x="650" y="510" font-size="11" fill="#4E5854">500 #D95544</text>
+<rect x="748" y="450" width="92" height="44" rx="6" fill="#BA3728" stroke="#D5DBD8"/>
+<text x="748" y="510" font-size="11" fill="#4E5854">600 #BA3728</text>
+<rect x="846" y="450" width="92" height="44" rx="6" fill="#992317" stroke="#D5DBD8"/>
+<text x="846" y="510" font-size="11" fill="#4E5854">700 #992317</text>
+<rect x="944" y="450" width="92" height="44" rx="6" fill="#77130A" stroke="#D5DBD8"/>
+<text x="944" y="510" font-size="11" fill="#4E5854">800 #77130A</text>
+<rect x="1042" y="450" width="92" height="44" rx="6" fill="#510703" stroke="#D5DBD8"/>
+<text x="1042" y="510" font-size="11" fill="#4E5854">900 #510703</text>
+<rect x="1140" y="450" width="92" height="44" rx="6" fill="#320100" stroke="#D5DBD8"/>
+<text x="1140" y="510" font-size="11" fill="#4E5854">950 #320100</text>
+<text x="48" y="560" font-size="15" font-weight="600" fill="#0F1F1B">cielo</text>
+<rect x="160" y="530" width="92" height="44" rx="6" fill="#F2F7FF" stroke="#D5DBD8"/>
+<text x="160" y="590" font-size="11" fill="#4E5854">50 #F2F7FF</text>
+<rect x="258" y="530" width="92" height="44" rx="6" fill="#E1EEFF" stroke="#D5DBD8"/>
+<text x="258" y="590" font-size="11" fill="#4E5854">100 #E1EEFF</text>
+<rect x="356" y="530" width="92" height="44" rx="6" fill="#C0DCFF" stroke="#D5DBD8"/>
+<text x="356" y="590" font-size="11" fill="#4E5854">200 #C0DCFF</text>
+<rect x="454" y="530" width="92" height="44" rx="6" fill="#97C1F7" stroke="#D5DBD8"/>
+<text x="454" y="590" font-size="11" fill="#4E5854">300 #97C1F7</text>
+<rect x="552" y="530" width="92" height="44" rx="6" fill="#71A4E5" stroke="#D5DBD8"/>
+<text x="552" y="590" font-size="11" fill="#4E5854">400 #71A4E5</text>
+<rect x="650" y="530" width="92" height="44" rx="6" fill="#5188CD" stroke="#D5DBD8"/>
+<text x="650" y="590" font-size="11" fill="#4E5854">500 #5188CD</text>
+<rect x="748" y="530" width="92" height="44" rx="6" fill="#376DAF" stroke="#D5DBD8"/>
+<text x="748" y="590" font-size="11" fill="#4E5854">600 #376DAF</text>
+<rect x="846" y="530" width="92" height="44" rx="6" fill="#255691" stroke="#D5DBD8"/>
+<text x="846" y="590" font-size="11" fill="#4E5854">700 #255691</text>
+<rect x="944" y="530" width="92" height="44" rx="6" fill="#174071" stroke="#D5DBD8"/>
+<text x="944" y="590" font-size="11" fill="#4E5854">800 #174071</text>
+<rect x="1042" y="530" width="92" height="44" rx="6" fill="#0B294C" stroke="#D5DBD8"/>
+<text x="1042" y="590" font-size="11" fill="#4E5854">900 #0B294C</text>
+<rect x="1140" y="530" width="92" height="44" rx="6" fill="#021630" stroke="#D5DBD8"/>
+<text x="1140" y="590" font-size="11" fill="#4E5854">950 #021630</text>
+<text x="48" y="626" font-size="16" font-weight="700" fill="#0F1F1B">Tema claro</text>
+<rect x="48" y="640" width="620" height="580" rx="14" fill="#F4F7F6" stroke="#D5DBD8"/>
+<rect x="72" y="664" width="572" height="120" rx="10" fill="#FFFFFF" stroke="#D5DBD8"/>
+<circle cx="104" cy="704" r="9" fill="#007D6F"/>
+<text x="124" y="710" font-size="18" font-weight="700" fill="#0F1F1B">Conectado a acme.example</text>
+<text x="124" y="736" font-size="14" fill="#4E5854">fd7a:3c1e:9b20::4f12 · 12 peers visibles</text>
+<rect x="504" y="724" width="120" height="40" rx="8" fill="#0B5D4B"/>
+<text x="564" y="749" font-size="14" font-weight="600" text-anchor="middle" fill="#FFFFFF">Desconectar</text>
+<rect x="72" y="804" width="572" height="260" rx="10" fill="#FFFFFF" stroke="#D5DBD8"/>
+<circle cx="100" cy="830" r="6" fill="#007D6F"/>
+<text x="118" y="835" font-size="15" font-weight="600" fill="#0F1F1B">laptop-sergio</text>
+<text x="628" y="835" font-size="13" text-anchor="end" fill="#646F6B">directo · 3 ms</text>
+<rect x="73" y="857" width="570" height="50" fill="#DDEFE9"/>
+<line x1="72" x2="644" y1="856" y2="856" stroke="#D5DBD8"/>
+<circle cx="100" cy="882" r="6" fill="#376DAF"/>
+<text x="118" y="887" font-size="15" font-weight="600" fill="#0F1F1B">build-01</text>
+<text x="628" y="887" font-size="13" text-anchor="end" fill="#646F6B">relay sa-east · 41 ms</text>
+<line x1="72" x2="644" y1="908" y2="908" stroke="#D5DBD8"/>
+<circle cx="100" cy="934" r="6" fill="#B77614"/>
+<text x="118" y="939" font-size="15" font-weight="600" fill="#0F1F1B">nas-casa</text>
+<text x="628" y="939" font-size="13" text-anchor="end" fill="#646F6B">conectando…</text>
+<line x1="72" x2="644" y1="960" y2="960" stroke="#D5DBD8"/>
+<circle cx="100" cy="986" r="6" fill="#7E8985"/>
+<text x="118" y="991" font-size="15" font-weight="600" fill="#0F1F1B">tv-living</text>
+<text x="628" y="991" font-size="13" text-anchor="end" fill="#646F6B">desconectado</text>
+<line x1="72" x2="644" y1="1012" y2="1012" stroke="#D5DBD8"/>
+<circle cx="100" cy="1038" r="6" fill="#BA3728"/>
+<text x="118" y="1043" font-size="15" font-weight="600" fill="#0F1F1B">printer-3f</text>
+<text x="628" y="1043" font-size="13" text-anchor="end" fill="#646F6B">bloqueado por policy</text>
+<rect x="72" y="1084" width="572" height="40" rx="8" fill="#FFF4F2"/>
+<text x="88" y="1109" font-size="14" font-weight="600" fill="#BA3728">DNS: 3 dominios bloqueados en la última hora</text>
+<rect x="72" y="1134" width="572" height="40" rx="8" fill="#F2F7FF"/>
+<text x="88" y="1159" font-size="14" font-weight="600" fill="#255691">Hay una versión nueva del servicio</text>
+<text x="732" y="626" font-size="16" font-weight="700" fill="#0F1F1B">Tema oscuro</text>
+<rect x="732" y="640" width="620" height="580" rx="14" fill="#0F1F1B" stroke="#D5DBD8"/>
+<rect x="756" y="664" width="572" height="120" rx="10" fill="#18201D" stroke="#2E3835"/>
+<circle cx="788" cy="704" r="9" fill="#2DD4BF"/>
+<text x="808" y="710" font-size="18" font-weight="700" fill="#F4F7F6">Conectado a acme.example</text>
+<text x="808" y="736" font-size="14" fill="#B7C0BD">fd7a:3c1e:9b20::4f12 · 12 peers visibles</text>
+<rect x="1188" y="724" width="120" height="40" rx="8" fill="#2DD4BF"/>
+<text x="1248" y="749" font-size="14" font-weight="600" text-anchor="middle" fill="#0F1F1B">Desconectar</text>
+<rect x="756" y="804" width="572" height="260" rx="10" fill="#18201D" stroke="#2E3835"/>
+<circle cx="784" cy="830" r="6" fill="#2DD4BF"/>
+<text x="802" y="835" font-size="15" font-weight="600" fill="#F4F7F6">laptop-sergio</text>
+<text x="1312" y="835" font-size="13" text-anchor="end" fill="#9AA4A1">directo · 3 ms</text>
+<rect x="757" y="857" width="570" height="50" fill="#0A4235"/>
+<line x1="756" x2="1328" y1="856" y2="856" stroke="#2E3835"/>
+<circle cx="784" cy="882" r="6" fill="#71A4E5"/>
+<text x="802" y="887" font-size="15" font-weight="600" fill="#F4F7F6">build-01</text>
+<text x="1312" y="887" font-size="13" text-anchor="end" fill="#9AA4A1">relay sa-east · 41 ms</text>
+<line x1="756" x2="1328" y1="908" y2="908" stroke="#2E3835"/>
+<circle cx="784" cy="934" r="6" fill="#D8902D"/>
+<text x="802" y="939" font-size="15" font-weight="600" fill="#F4F7F6">nas-casa</text>
+<text x="1312" y="939" font-size="13" text-anchor="end" fill="#9AA4A1">conectando…</text>
+<line x1="756" x2="1328" y1="960" y2="960" stroke="#2E3835"/>
+<circle cx="784" cy="986" r="6" fill="#7E8985"/>
+<text x="802" y="991" font-size="15" font-weight="600" fill="#F4F7F6">tv-living</text>
+<text x="1312" y="991" font-size="13" text-anchor="end" fill="#9AA4A1">desconectado</text>
+<line x1="756" x2="1328" y1="1012" y2="1012" stroke="#2E3835"/>
+<circle cx="784" cy="1038" r="6" fill="#F37765"/>
+<text x="802" y="1043" font-size="15" font-weight="600" fill="#F4F7F6">printer-3f</text>
+<text x="1312" y="1043" font-size="13" text-anchor="end" fill="#9AA4A1">bloqueado por policy</text>
+<rect x="756" y="1084" width="572" height="40" rx="8" fill="#421C16"/>
+<text x="772" y="1109" font-size="14" font-weight="600" fill="#F37765">DNS: 3 dominios bloqueados en la última hora</text>
+<rect x="756" y="1134" width="572" height="40" rx="8" fill="#192A3F"/>
+<text x="772" y="1159" font-size="14" font-weight="600" fill="#97C1F7">Hay una versión nueva del servicio</text>
+</svg>
