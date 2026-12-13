@@ -10,19 +10,25 @@ top of the mesh it provides exit nodes (full-tunnel VPN through the
 organization's servers) and policy-driven DNS (internal names, split DNS and
 per-group blocklists). Design: [docs/design.md](docs/design.md).
 
+Built on istmo: the root package is the client app (Freya UI and tray on
+desktop, the whole client on Android/iOS), generated from the istmo template.
+
 | Crate | Role |
 |---|---|
+| `.` (`acequia`) | Client app: UI/tray on desktop; on mobile also hosts the tunnel through the OS VPN entry point |
+| `crates/acequia-service` | Desktop client service: privileged daemon owning tunnel, routes, packet filter and DNS stub |
+| `crates/acequia-coordinator` | Server binary ("head"): control plane, mesh member, SQLite/Postgres |
 | `crates/acequia-core` | Shared types: identities, devices, groups, netmap |
-| `crates/acequia-coordinator` | `acequia-coordinator` binary: control plane |
-| `crates/acequia` | `acequia` binary: client daemon; `--tray` runs the tray/UI process |
+| `crates/acequia-dns` | Cross-platform DNS: local stub resolver and per-OS system integration |
 
 ## Commands
 
 ```bash
-just check        # full gate: fmt, clippy -D warnings, tests, doc tests, docs, deny
-just lint         # fmt --check + clippy
-just test         # nextest + doc tests
-just msrv         # check against rust-version
+just lint           # fmt --check + clippy
+just test           # tests
+just run            # desktop app
+just build-android  # debug APK
+just build-ios      # simulator build
 ```
 
 Never report a step as passing without running it. If something cannot run, say so.
@@ -43,7 +49,7 @@ Never report a step as passing without running it. If something cannot run, say 
 
 1. Read this file and `docs/design.md`.
 2. Confirm the task scope before large changes.
-3. Implement, run `just check`.
+3. Implement, run `just lint` and `just test`.
 4. Append any decision to the log below.
 
 ## Decision log
@@ -52,9 +58,16 @@ Append only; never rewrite past entries. Newest at the bottom.
 
 ### Settled
 
-- **2026-12-13 — Two binaries: coordinator and client.** The client binary runs as a privileged daemon (tunnel device, routes, packet filter, DNS) and, with `--tray`, as the unprivileged tray/UI process; the two talk over istmo IPC. Rationale: creating TUN devices and changing routes/DNS needs privileges a desktop UI must not hold.
+- **2026-12-13 — Built on istmo everywhere.** The repo comes from the istmo app template; istmo is the multiplatform layer for every binary.
+- **2026-12-13 — Binaries: coordinator, client service, client app.** The coordinator ("head") runs on servers, is itself a mesh member and holds the database. On desktop the client is two processes: a privileged service (tunnel device, routes, packet filter, DNS) and the unprivileged app (UI/tray), talking over istmo IPC (Unix sockets, Windows named pipes). On mobile the app hosts the tunnel through the OS VPN entry point (Android `VpnService`, iOS `NEPacketTunnelProvider`) using istmo's service strategies; missing pieces are added to istmo. Rationale: tunnel devices and route/DNS changes need privileges a desktop UI must not hold.
+- **2026-12-13 — Database: SQLite and Postgres.** SQLite for single-node deployments, Postgres for replicated coordinators.
+- **2026-12-13 — Groups are policy subjects, not subnets.** Each device has one stable address; group membership decides which devices/users a node discovers and reaches, computed by the coordinator and applied by the client service.
+- **2026-12-13 — Invite codes instead of anonymous users.** An admin issues an invite code; the device that redeems it registers under a placeholder user (admin-named or randomly generated). If that person later logs in, the placeholder is replaced by the real identity and keeps its devices.
+- **2026-12-13 — Identity providers are optional and pluggable.** Admins may configure any number of OIDC/OAuth providers (e.g. Google, GitHub, any OIDC issuer); none is required, invite codes work alone.
+- **2026-12-13 — Administration happens in the client app.** Admin users manage everything from the acequia app (plus a CLI); there is no web console.
+- **2026-12-13 — DNS is an acequia library.** `acequia-dns` provides a local stub resolver on each client plus per-OS system integration.
 - **2026-12-13 — "Tunnel" means a private mesh (Tailscale model), not public service exposure.** Devices in the network know and reach each other as policy allows.
-- **2026-12-13 — Multiple coordinators belong to one organization.** Coordinators form a highly available, horizontally scaled control plane, not a federation between organizations.
+- **2026-12-13 — Multiple coordinators of one organization form one control plane.** Coordinators replicate for availability and horizontal scale. Federation between organizations is still open (see docs/design.md).
 - **2026-12-13 — Target scale: millions of devices.** Consequences: the coordinator sends each node only the peers its policy allows, as deltas, never the full network; coordinator nodes are stateless over a shared database.
 - **2026-12-13 — zudp is the data plane.** Measured against boringtun and wireguard-go with zudp's `bench/tunnel` harness: equal added latency, but the secure path reached ~56% of wireguard-go throughput with the same crypto because of per-packet allocations and locks. zudp is being optimized to beat WireGuard before acequia depends on it.
 

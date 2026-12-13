@@ -1,96 +1,92 @@
 [workspace]
-# Resolver 3 is MSRV-aware: it prefers dependency versions compatible with `rust-version`.
-# Virtual workspaces do not infer it from the edition, so set it explicitly.
+# The root package is the client app (UI/tray, Android/iOS shell); the
+# client service, the coordinator and shared libraries live under `crates/`.
+members  = ["crates/*"]
 resolver = "3"
-members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
-edition = "2024"
-# Edition 2024 needs >= 1.85; 1.88 adds let chains, which the skill recommends.
-# Bump deliberately; the CI MSRV job builds with exactly this toolchain.
-rust-version = "1.88"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/SergioRibera/acequia"
+version      = "0.1.0"
+edition      = "2024"
+# wincode (the istmo wire codec) needs 1.89.
+rust-version = "1.89"
+license      = "MIT OR Apache-2.0"
+authors      = ["Sergio Ribera <contact@sergioribera.rs>"]
+repository   = "https://github.com/SergioRibera/acequia"
 
 [workspace.dependencies]
-# Versions come from `cargo add` / scripts/add-dep.sh, never typed from memory.
-# Requirement = major.minor: caret range lets `cargo update` pull patches;
-# Cargo.lock pins the exact build (references/maintenance.md).
-# Internal crates: path + version so `cargo publish` works.
-acequia-core = { path = "crates/acequia-core", version = "0.1.0" }
-
-thiserror = "2.0"
-tracing = "0.1"
-# Binaries only; libraries never install a subscriber.
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# List tokio features explicitly; never "full" in a library.
-tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time"] }
-serde = { version = "1.0", features = ["derive"] }
+acequia-core = { path = "crates/acequia-core" }
+acequia-dns  = { path = "crates/acequia-dns" }
 
 [workspace.lints.rust]
-# FFI/SIMD crates cannot override `forbid` from source, and a member with
-# `[lints] workspace = true` cannot add its own `[lints.rust]`. Such a crate drops
-# `workspace = true` and carries a complete local `[lints]` table (copy of this one)
-# with `unsafe_code = "deny"` or `"allow"` + justification: references/unsafe-ffi.md.
 unsafe_code = "forbid"
-unsafe_op_in_unsafe_fn = "deny"  # Each unsafe op inside an `unsafe fn` needs its own block + SAFETY comment.
-unreachable_pub = "warn"         # `pub` items not reachable from the crate root should be `pub(crate)`.
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
 missing_debug_implementations = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
-# Library-only (uncomment for published crates):
-# missing_docs = "warn"
 
 [workspace.lints.clippy]
-# Groups first with lower priority so individual lints below can override them.
 pedantic = { level = "warn", priority = -1 }
-# nursery = { level = "warn", priority = -1 }  # Opt-in per project: has false positives.
-
-# Cherry-picked restriction lints (never enable the whole `restriction` group).
-unwrap_used = "deny"                       # Tests are exempt via clippy.toml `allow-unwrap-in-tests`.
+unwrap_used = "deny"
 dbg_macro = "deny"
 todo = "warn"
 unimplemented = "warn"
-undocumented_unsafe_blocks = "deny"        # Every `unsafe {}` needs a `// SAFETY:` comment.
-multiple_unsafe_ops_per_block = "warn"     # One unsafe op per block keeps each SAFETY comment precise.
-allow_attributes_without_reason = "deny"   # Every `#[allow]` must carry `reason = "..."`. It does not force `#[expect]`.
-# Policy: `#[expect(lint, reason = "...")]` by default; `#[allow(lint, reason = "...")]` only
-# when the lint fires conditionally (cfg/target/feature/macro), where `expect` would be unfulfilled.
-# allow_attributes = "warn"                # Stricter: flag every `#[allow]`, pushing to `#[expect]`.
-# Library-only (uncomment for published crates or crates that must not print):
-# print_stdout = "deny"
-# print_stderr = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
 
-# Pedantic lints commonly allowed. Each allow needs a reason; delete lines you do not need.
-# (`module_name_repetitions` moved to `restriction` in clippy 1.84: no allow needed under pedantic.)
-# missing_errors_doc = "allow"      # Binaries/internal crates only; libraries keep `# Errors` docs.
-# missing_panics_doc = "allow"      # Same as above.
-# cast_possible_truncation = "allow" # Numeric/graphics code where casts are reviewed by hand.
-# cast_precision_loss = "allow"      # Same as above.
-# redundant_pub_crate = "allow"      # Only if nursery is on: conflicts with rustc `unreachable_pub`.
+[package]
+name    = "acequia"
+version = "0.1.0"
+edition = "2024"
+# wincode (the istmo wire codec) needs 1.89.
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+authors = ["Sergio Ribera <contact@sergioribera.rs>"]
+description = "Self-hosted, open source mesh VPN with policy-driven access and DNS filtering"
+repository = "https://github.com/SergioRibera/acequia"
+publish = false
 
-[profile.dev]
-opt-level = 1                       # Debug builds stay debuggable but are not painfully slow.
+[lib]
+# cdylib: Android `.so`; staticlib: iOS `.a`; rlib: the desktop binary.
+crate-type = ["cdylib", "staticlib", "rlib"]
 
-[profile.dev.package."*"]
-opt-level = 3                       # Dependencies rarely change: optimise them once, keep our code fast to rebuild.
+[[bin]]
+name = "acequia"
+path = "src/main.rs"
 
-[profile.release]
-lto = "thin"                        # Most of fat LTO's gain at a fraction of link time.
-codegen-units = 1                   # Better optimisation; slower build.
-strip = true
-# panic = "abort"                   # Apps only: smaller binary, no unwinding. Never for libraries or if you rely on catch_unwind.
-# debug = "line-tables-only"        # Readable backtraces at small size cost; requires `strip = "none"` (strip = true drops the line tables).
-# overflow-checks = true            # Keep integer overflow checks in release where correctness beats speed.
+[dependencies]
+# `game-activity`: the Android host is `IstmoGameActivity`, a
+# `ComponentActivity`, so plugins whose backend needs the activity
+# (sign-in, share, file picker, …) work out of the box.
+istmo = { version = "0.1.1-alpha.10", default-features = false, features = ["game-activity"] }
+log   = "0.4"
 
-# Optional: fast CI profile that still catches release-only bugs.
-# [profile.ci]
-# inherits = "release"
-# lto = false
-# codegen-units = 16
-# incremental = false
+# Plugin crates. Their build scripts hand their manifest to `build.rs`,
+# so `istmo::runtime!()` wires the clients and the native projects get
+# the backends without further setup.
+istmo-opener          = "0.1.1-alpha.10"
 
-# Optional: maximum-optimisation profile for shipped artifacts (cargo-dist uses `dist`).
-# [profile.dist]
-# inherits = "release"
-# lto = "fat"
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"
+
+[build-dependencies]
+# `istmo_build::emit()` reads `istmo.toml`, collects every plugin's
+# manifest and contract, and generates the Kotlin / Swift glue.
+istmo-build = "0.1.1-alpha.10"
+
+[lints.rust]
+# Toolchains older than clippy 1.100 do not know `unused_async_trait_impl`.
+unknown_lints = { level = "allow", priority = -2 }
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+# `#[istmo::mobile_app]` exports `#[unsafe(no_mangle)]` entry points.
+unsafe_code = "allow"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery  = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Plugin traits are async; sync backends implement them with `async fn`
+# rather than hand-built `std::future::ready` futures.
+unused_async_trait_impl = "allow"

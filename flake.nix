@@ -1,71 +1,189 @@
 {
-  description = "acequia — self-hosted, open source mesh VPN with policy-driven access and DNS filtering";
+  description = "acequia: Self-hosted, open source mesh VPN with policy-driven access and DNS filtering";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
-    crane.url = "github:ipetkov/crane";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs"; # One nixpkgs for the whole closure.
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    nix-bundle-app = {
+      url = "github:SergioRibera/nix-bundle-app";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
-  outputs = { self, nixpkgs, flake-utils, crane, rust-overlay, ... }:
-    flake-utils.lib.eachDefaultSystem (system:
+  outputs =
+    {
+      nixpkgs,
+      flake-utils,
+      rust-overlay,
+      nix-bundle-app,
+      ...
+    }:
+    flake-utils.lib.eachDefaultSystem (
+      system:
       let
         pkgs = import nixpkgs {
           inherit system;
-          overlays = [ (import rust-overlay) ];
-        };
-
-        # Same toolchain as rustup users get: single source of truth.
-        toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
-        craneLib = (crane.mkLib pkgs).overrideToolchain (_: toolchain);
-
-        src = craneLib.cleanCargoSource ./.;
-
-        commonArgs = {
-          inherit src;
-          strictDeps = true;
-          nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = [ ]; # e.g. pkgs.openssl, pkgs.wayland
-        };
-
-        # Dependencies built once and cached; rebuilt only when Cargo.lock changes.
-        cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-
-        acequia = craneLib.buildPackage (commonArgs // {
-          inherit cargoArtifacts;
-          doCheck = false; # Tests run in `checks.nextest`.
-        });
-      in
-      {
-        packages.default = acequia;
-
-        checks = {
-          inherit acequia;
-          clippy = craneLib.cargoClippy (commonArgs // {
-            inherit cargoArtifacts;
-            cargoClippyExtraArgs = "--workspace --all-targets --all-features -- -D warnings";
-          });
-          fmt = craneLib.cargoFmt { inherit src; };
-          nextest = craneLib.cargoNextest (commonArgs // {
-            inherit cargoArtifacts;
-            partitions = 1;
-            partitionType = "count";
-          });
-        };
-
-        devShells.default = craneLib.devShell {
-          checks = self.checks.${system}; # Inherits build inputs of every check.
-          packages = with pkgs; [
-            cargo-nextest
-            cargo-deny
-            cargo-hack
-            just
-            typos
+          overlays = [
+            (import rust-overlay)
+            nix-bundle-app.overlays.default
           ];
         };
-      });
+        lib = pkgs.lib;
+        targets = import ./nix/targets.nix;
+
+        # What the release workflow fans out over (`nix run .#matrix`).
+        matrix =
+          let
+            entries = lib.mapAttrsToList (system: t: t // { inherit system; }) targets.desktop;
+          in
+          builtins.toJSON {
+            nix = map (t: { inherit (t) system runner; }) (builtins.filter (t: t.kind == "nix") entries);
+            cross = map (t: { inherit (t) system runner; }) (builtins.filter (t: t.kind == "cross") entries);
+            android.abis = lib.concatStringsSep "," targets.android.abis;
+          };
+
+        app = import ./nix/package.nix { inherit pkgs lib; };
+        inherit (app) pname version;
+
+        # The app identity lives in istmo.toml, like on Android and iOS.
+        manifest = (builtins.fromTOML (builtins.readFile ./istmo.toml)).app;
+        icon = manifest.icon.desktop or manifest.icon.image or null;
+
+        info = {
+          name = pname;
+          displayName = manifest.name;
+          inherit version;
+          license = "MIT OR Apache-2.0";
+          maintainer = "Sergio Ribera <contact@sergioribera.rs>";
+          description = "Self-hosted, open source mesh VPN with policy-driven access and DNS filtering";
+          homepage = "https://github.com/SergioRibera/acequia";
+          bundleId = manifest.id;
+          downloadUrl = "https://github.com/SergioRibera/acequia/releases/download/v${version}";
+          desktopEntries = [
+            {
+              name = manifest.name;
+              # Named after the bundle id: Wayland matches the window's app
+              # id against it.
+              fileName = manifest.id;
+              exec = "/opt/${pname}/bin/${pname} %F";
+              categories = [ "Utility" ];
+            }
+          ];
+        }
+        // lib.optionalAttrs (icon != null) { icon = ./. + "/${icon}"; };
+
+        bundler = pkgs.nixBundleApp;
+        # `tar.gz` → `tar_gz`: keeps attr names CLI-friendly (`.#bundle-tar_gz`).
+        attrOf = format: lib.replaceStrings [ "." ] [ "_" ] format;
+        mkBundles =
+          {
+            drv,
+            formats,
+            target ? null,
+          }:
+          let
+            built = lib.genAttrs formats (
+              format:
+              bundler.bundle {
+                inherit
+                  drv
+                  format
+                  info
+                  target
+                  ;
+              }
+            );
+          in
+          lib.mapAttrs' (format: value: lib.nameValuePair "bundle-${attrOf format}" value) built
+          // {
+            bundles = pkgs.linkFarm "${pname}-${version}-${system}-bundles" (
+              lib.mapAttrsToList (name: path: { inherit name path; }) built
+            );
+          };
+
+        nativeTarget = targets.desktop.${system} or null;
+        nativeBundles = lib.optionalAttrs (nativeTarget != null && nativeTarget.kind == "nix") (mkBundles {
+          drv = app.unwrapped;
+          inherit (nativeTarget) formats;
+        });
+
+        # Windows, cross-built from Linux (nix/windows.nix): `.#windows-bundles`.
+        windowsBundles = lib.optionalAttrs (system == "x86_64-linux" && targets.desktop ? x86_64-windows) (
+          let
+            drv = import ./nix/windows.nix {
+              inherit
+                pkgs
+                lib
+                pname
+                version
+                ;
+              inherit (app) src lockFile;
+            };
+          in
+          {
+            "${pname}-windows" = drv;
+          }
+          // lib.mapAttrs' (name: value: lib.nameValuePair "windows-${name}" value) (mkBundles {
+            inherit drv;
+            inherit (targets.desktop.x86_64-windows) formats;
+            target = {
+              arch = "x86_64";
+              os = "windows";
+            };
+          })
+        );
+      in
+      {
+        packages = {
+          default = app.wrapped;
+          ${pname} = app.wrapped;
+          "${pname}-unwrapped" = app.unwrapped;
+        }
+        // nativeBundles
+        // windowsBundles;
+
+        apps.matrix = {
+          type = "app";
+          program = toString (pkgs.writeShellScript "matrix" "echo '${matrix}'");
+        };
+
+        # Devshell: `just`, the desktop shell's wayland/x11 libraries and
+        # the utilities the mobile builds shell out to.
+        devShells.default = pkgs.mkShell {
+          packages = with pkgs; [
+            just
+            pkg-config
+            libGL
+            wayland
+            libxkbcommon
+            libX11
+            libXcursor
+            libXrandr
+            libXi
+            # Android tooling normally comes from Android Studio / a Docker image;
+            # keep this shell focused on desktop dev + cargo.
+            # iOS builds require Xcode + xcodegen on a macOS host.
+          ];
+          LD_LIBRARY_PATH = lib.makeLibraryPath (
+            with pkgs;
+            [
+              libGL
+              vulkan-loader
+              wayland
+              libxkbcommon
+              libX11
+              libXcursor
+              libXrandr
+              libXi
+            ]
+          );
+        };
+
+        formatter = pkgs.nixfmt-rfc-style;
+      }
+    );
 }

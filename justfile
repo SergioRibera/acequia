@@ -1,50 +1,52 @@
-# justfile template (rustlikeapro). Recipes mirror CI so local == CI.
-# `just --list` shows everything.
-#
-# Projects with mutually exclusive features override the feature selection:
-#   just features="--features backend-a" ci
+set shell := ["bash", "-cu"]
 
-msrv := `grep -m1 '^rust-version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/'`
-features := "--all-features"
+# Host build. Also runs build.rs, which regenerates the Kotlin / Swift glue.
+build:
+    cargo build --release
 
-default:
-    @just --list
+test:
+    cargo test --all-targets
 
-# Format the code (writes files).
 fmt:
     cargo fmt --all
 
-# Lints exactly as CI runs them.
 lint:
     cargo fmt --all --check
-    cargo clippy --workspace --all-targets {{features}} --locked -- -D warnings
+    cargo clippy --all-targets -- -D warnings
 
-# Unit + integration tests (nextest if installed) and doc tests (nextest does not run them).
-test:
-    if command -v cargo-nextest >/dev/null; then cargo nextest run --workspace {{features}} --locked; else cargo test --workspace {{features}} --locked; fi
-    cargo test --workspace --doc {{features}} --locked
+# Android debug APK. The `io.github.sergioribera.istmo` Gradle plugin runs
+# cargo for every ABI; `./gradlew istmoDoctor` checks the toolchain.
+build-android:
+    cd android && ./gradlew assembleDebug
 
-# Build docs (private items included), failing on broken links and warnings.
-doc:
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps {{features}} --document-private-items --locked
+# Play Store release bundle. Requires the ANDROID_RELEASE_* env vars.
+release-android:
+    cd android && ./gradlew bundleRelease
 
-# Licenses, advisories, duplicate versions and sources.
-deny:
-    cargo deny check
+# iOS simulator build. `cargo check` writes the xcodegen fragment
+# (`istmo-plugins.yml`) before the project is generated; Xcode's pre-build
+# phase (`ios/.istmo/build-rust.sh`) then builds the Rust library.
+build-ios:
+    cargo check
+    cd ios && xcodegen generate && \
+        xcodebuild -project AcequiaApp.xcodeproj \
+                   -scheme  AcequiaApp \
+                   -destination 'generic/platform=iOS Simulator' build
 
-# Spelling in code, docs and comments.
-typos:
-    typos
+# Desktop bundles for the host: every format `nix/targets.nix` lists for it.
+bundle-desktop:
+    nix build .#bundles
 
-# Local definition-of-done gate: lint, tests, docs, plus deny/typos when configured/installed.
-check: lint test doc
-    if [ -f deny.toml ] && command -v cargo-deny >/dev/null; then cargo deny check; else echo "SKIP cargo deny (no deny.toml or cargo-deny not installed)"; fi
-    if command -v typos >/dev/null; then typos; else echo "SKIP typos (not installed)"; fi
+# Windows bundles, cross-built from Linux (x86_64-linux hosts only).
+bundle-windows:
+    nix build .#windows-bundles
 
-# Check the declared minimum supported Rust version (`+toolchain` beats rust-toolchain.toml).
-msrv:
-    cargo +{{msrv}} check --workspace --all-targets --locked
+# Run the desktop shell (in-process runtime + Rust hosts / emulator thread).
+run:
+    cargo run
 
-# Everything CI runs, including feature combinations and the MSRV.
-ci: lint test doc deny typos msrv
-    cargo hack check --workspace --each-feature --no-dev-deps --locked
+
+# The release matrix (nix/targets.nix) as the workflow sees it.
+matrix:
+    nix run .#matrix | jq .
+
