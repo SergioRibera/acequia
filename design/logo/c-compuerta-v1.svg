@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Compuerta: channel cross-section with a sluice gate lowered into it; flow passes beneath -->
+  <path fill-rule="evenodd" d="M40 72 H216 V128 A88 88 0 0 1 40 128 Z M76 72 V128 A52 52 0 0 0 180 128 V72 Z"/>
+  <rect x="110" y="36" width="36" height="116" rx="4"/>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>acequia</title>
+  <!-- Lowercase a as a channel: water enters the bowl at the upper left and leaves through the stem -->
+  <g transform="translate(12 -14)">
+    <path d="M57.78 99.15 A76 76 0 1 1 41.16 134.81 L78.58 141.40 A38 38 0 1 0 86.89 123.57 Z"/>
+    <path d="M154 98 L192 60 L192 224 L154 224 Z"/>
+  </g>
+</svg>

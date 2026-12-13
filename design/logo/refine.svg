@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="840" viewBox="0 0 1600 840"><defs><filter id="grey"><feColorMatrix type="saturate" values="0"/></filter></defs><rect width="1600" height="840" fill="#f7f7f4"/><text x="60" y="78" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="700" fill="#161616">Logo concepts</text><text x="60" y="116" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#6b6b6b">Concepts for review — pick a direction (or tell me what you like in each).</text><rect x="60" y="150" width="474.667" height="630" rx="18" fill="#fff" stroke="#e4e4e0" stroke-width="1"/><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="90" y="190" width="414.667" height="300" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <!-- Partidor: four plots in a pinwheel around a central source; the gutters are the channels -->
+  <rect x="24" y="24" width="116" height="72" rx="12"/>
+  <rect x="160" y="24" width="72" height="116" rx="12"/>
+  <rect x="116" y="160" width="116" height="72" rx="12"/>
+  <rect x="24" y="116" width="72" height="116" rx="12"/>
+  <circle cx="128" cy="128" r="18"/>
+</svg>
+</g><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="90" y="516" width="64" height="64" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <!-- Partidor: four plots in a pinwheel around a central source; the gutters are the channels -->
+  <rect x="24" y="24" width="116" height="72" rx="12"/>
+  <rect x="160" y="24" width="72" height="116" rx="12"/>
+  <rect x="116" y="160" width="116" height="72" rx="12"/>
+  <rect x="24" y="116" width="72" height="116" rx="12"/>
+  <circle cx="128" cy="128" r="18"/>
+</svg>
+</g><text x="122" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">64px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="180" y="548" width="32" height="32" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <!-- Partidor: four plots in a pinwheel around a central source; the gutters are the channels -->
+  <rect x="24" y="24" width="116" height="72" rx="12"/>
+  <rect x="160" y="24" width="72" height="116" rx="12"/>
+  <rect x="116" y="160" width="116" height="72" rx="12"/>
+  <rect x="24" y="116" width="72" height="116" rx="12"/>
+  <circle cx="128" cy="128" r="18"/>
+</svg>
+</g><text x="196" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">32px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="238" y="564" width="16" height="16" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <!-- Partidor: four plots in a pinwheel around a central source; the gutters are the channels -->
+  <rect x="24" y="24" width="116" height="72" rx="12"/>
+  <rect x="160" y="24" width="72" height="116" rx="12"/>
+  <rect x="116" y="160" width="116" height="72" rx="12"/>
+  <rect x="24" y="116" width="72" height="116" rx="12"/>
+  <circle cx="128" cy="128" r="18"/>
+</svg>
+</g><text x="246" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">16px</text><text x="90.0" y="636" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#161616">A · v2</text><text x="90.0" y="670" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">anterior</text><rect x="562.667" y="150" width="474.667" height="630" rx="18" fill="#fff" stroke="#161616" stroke-width="2"/><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" fill="#000" viewBox="0 0 256 256" x="592.667" y="190" width="414.667" height="300" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <path d="M36 24 H128 A12 12 0 0 1 140 36 V66 A30 30 0 0 1 110 96 H36 A12 12 0 0 1 24 84 V36 A12 12 0 0 1 36 24 Z"/>
+  <path d="M172 24 H220 A12 12 0 0 1 232 36 V128 A12 12 0 0 1 220 140 H190 A30 30 0 0 1 160 110 V36 A12 12 0 0 1 172 24 Z"/>
+  <path d="M146 160 H220 A12 12 0 0 1 232 172 V220 A12 12 0 0 1 220 232 H128 A12 12 0 0 1 116 220 V190 A30 30 0 0 1 146 160 Z"/>
+  <path d="M36 116 H66 A30 30 0 0 1 96 146 V220 A12 12 0 0 1 84 232 H36 A12 12 0 0 1 24 220 V128 A12 12 0 0 1 36 116 Z"/>
+  <circle cx="128" cy="128" r="18"/>
+</svg>
+</g><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" fill="#000" viewBox="0 0 256 256" x="592.667" y="516" width="64" height="64" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <path d="M36 24 H128 A12 12 0 0 1 140 36 V66 A30 30 0 0 1 110 96 H36 A12 12 0 0 1 24 84 V36 A12 12 0 0 1 36 24 Z"/>
+  <path d="M172 24 H220 A12 12 0 0 1 232 36 V128 A12 12 0 0 1 220 140 H190 A30 30 0 0 1 160 110 V36 A12 12 0 0 1 172 24 Z"/>
+  <path d="M146 160 H220 A12 12 0 0 1 232 172 V220 A12 12 0 0 1 220 232 H128 A12 12 0 0 1 116 220 V190 A30 30 0 0 1 146 160 Z"/>
+  <path d="M36 116 H66 A30 30 0 0 1 96 146 V220 A12 12 0 0 1 84 232 H36 A12 12 0 0 1 24 220 V128 A12 12 0 0 1 36 116 Z"/>
+  <circle cx="128" cy="128" r="18"/>
+</svg>
+</g><text x="624.667" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">64px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" fill="#000" viewBox="0 0 256 256" x="682.667" y="548" width="32" height="32" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <path d="M36 24 H128 A12 12 0 0 1 140 36 V66 A30 30 0 0 1 110 96 H36 A12 12 0 0 1 24 84 V36 A12 12 0 0 1 36 24 Z"/>
+  <path d="M172 24 H220 A12 12 0 0 1 232 36 V128 A12 12 0 0 1 220 140 H190 A30 30 0 0 1 160 110 V36 A12 12 0 0 1 172 24 Z"/>
+  <path d="M146 160 H220 A12 12 0 0 1 232 172 V220 A12 12 0 0 1 220 232 H128 A12 12 0 0 1 116 220 V190 A30 30 0 0 1 146 160 Z"/>
+  <path d="M36 116 H66 A30 30 0 0 1 96 146 V220 A12 12 0 0 1 84 232 H36 A12 12 0 0 1 24 220 V128 A12 12 0 0 1 36 116 Z"/>
+  <circle cx="128" cy="128" r="18"/>
+</svg>
+</g><text x="698.667" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">32px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" fill="#000" viewBox="0 0 256 256" x="740.667" y="564" width="16" height="16" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <path d="M36 24 H128 A12 12 0 0 1 140 36 V66 A30 30 0 0 1 110 96 H36 A12 12 0 0 1 24 84 V36 A12 12 0 0 1 36 24 Z"/>
+  <path d="M172 24 H220 A12 12 0 0 1 232 36 V128 A12 12 0 0 1 220 140 H190 A30 30 0 0 1 160 110 V36 A12 12 0 0 1 172 24 Z"/>
+  <path d="M146 160 H220 A12 12 0 0 1 232 172 V220 A12 12 0 0 1 220 232 H128 A12 12 0 0 1 116 220 V190 A30 30 0 0 1 146 160 Z"/>
+  <path d="M36 116 H66 A30 30 0 0 1 96 146 V220 A12 12 0 0 1 84 232 H36 A12 12 0 0 1 24 220 V128 A12 12 0 0 1 36 116 Z"/>
+  <circle cx="128" cy="128" r="18"/>
+</svg>
+</g><text x="748.667" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">16px</text><text x="592.6666666666667" y="636" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#161616">B · v3 remolino</text><text x="592.6666666666667" y="664" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#161616" letter-spacing="1.5">RECOMMENDED</text><text x="592.6666666666667" y="698" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">esquinas internas grandes</text><rect x="1065.33" y="150" width="474.667" height="630" rx="18" fill="#fff" stroke="#e4e4e0" stroke-width="1"/><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" fill="#000" viewBox="0 0 256 256" x="1095.33" y="190" width="414.667" height="300" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <path d="M26 16 H134 A10 10 0 0 1 144 26 V56 A26 26 0 0 1 118 82 H26 A10 10 0 0 1 16 72 V26 A10 10 0 0 1 26 16 Z"/>
+  <path d="M184 16 H230 A10 10 0 0 1 240 26 V134 A10 10 0 0 1 230 144 H200 A26 26 0 0 1 174 118 V26 A10 10 0 0 1 184 16 Z"/>
+  <path d="M138 174 H230 A10 10 0 0 1 240 184 V230 A10 10 0 0 1 230 240 H122 A10 10 0 0 1 112 230 V200 A26 26 0 0 1 138 174 Z"/>
+  <path d="M26 112 H56 A26 26 0 0 1 82 138 V230 A10 10 0 0 1 72 240 H26 A10 10 0 0 1 16 230 V122 A10 10 0 0 1 26 112 Z"/>
+  <circle cx="128" cy="128" r="20"/>
+</svg>
+</g><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" fill="#000" viewBox="0 0 256 256" x="1095.33" y="516" width="64" height="64" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <path d="M26 16 H134 A10 10 0 0 1 144 26 V56 A26 26 0 0 1 118 82 H26 A10 10 0 0 1 16 72 V26 A10 10 0 0 1 26 16 Z"/>
+  <path d="M184 16 H230 A10 10 0 0 1 240 26 V134 A10 10 0 0 1 230 144 H200 A26 26 0 0 1 174 118 V26 A10 10 0 0 1 184 16 Z"/>
+  <path d="M138 174 H230 A10 10 0 0 1 240 184 V230 A10 10 0 0 1 230 240 H122 A10 10 0 0 1 112 230 V200 A26 26 0 0 1 138 174 Z"/>
+  <path d="M26 112 H56 A26 26 0 0 1 82 138 V230 A10 10 0 0 1 72 240 H26 A10 10 0 0 1 16 230 V122 A10 10 0 0 1 26 112 Z"/>
+  <circle cx="128" cy="128" r="20"/>
+</svg>
+</g><text x="1127.33" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">64px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" fill="#000" viewBox="0 0 256 256" x="1185.33" y="548" width="32" height="32" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <path d="M26 16 H134 A10 10 0 0 1 144 26 V56 A26 26 0 0 1 118 82 H26 A10 10 0 0 1 16 72 V26 A10 10 0 0 1 26 16 Z"/>
+  <path d="M184 16 H230 A10 10 0 0 1 240 26 V134 A10 10 0 0 1 230 144 H200 A26 26 0 0 1 174 118 V26 A10 10 0 0 1 184 16 Z"/>
+  <path d="M138 174 H230 A10 10 0 0 1 240 184 V230 A10 10 0 0 1 230 240 H122 A10 10 0 0 1 112 230 V200 A26 26 0 0 1 138 174 Z"/>
+  <path d="M26 112 H56 A26 26 0 0 1 82 138 V230 A10 10 0 0 1 72 240 H26 A10 10 0 0 1 16 230 V122 A10 10 0 0 1 26 112 Z"/>
+  <circle cx="128" cy="128" r="20"/>
+</svg>
+</g><text x="1201.33" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">32px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" fill="#000" viewBox="0 0 256 256" x="1243.33" y="564" width="16" height="16" preserveAspectRatio="xMidYMid meet">
+  <title>acequia</title>
+  <path d="M26 16 H134 A10 10 0 0 1 144 26 V56 A26 26 0 0 1 118 82 H26 A10 10 0 0 1 16 72 V26 A10 10 0 0 1 26 16 Z"/>
+  <path d="M184 16 H230 A10 10 0 0 1 240 26 V134 A10 10 0 0 1 230 144 H200 A26 26 0 0 1 174 118 V26 A10 10 0 0 1 184 16 Z"/>
+  <path d="M138 174 H230 A10 10 0 0 1 240 184 V230 A10 10 0 0 1 230 240 H122 A10 10 0 0 1 112 230 V200 A26 26 0 0 1 138 174 Z"/>
+  <path d="M26 112 H56 A26 26 0 0 1 82 138 V230 A10 10 0 0 1 72 240 H26 A10 10 0 0 1 16 230 V122 A10 10 0 0 1 26 112 Z"/>
+  <circle cx="128" cy="128" r="20"/>
+</svg>
+</g><text x="1251.33" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">16px</text><text x="1095.3333333333335" y="636" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#161616">C · v3 tamaño chico</text><text x="1095.3333333333335" y="670" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">surcos anchos</text></svg>

@@ -1,0 +1,36 @@
+{
+  "brand": "acequia",
+  "tagline": "Tu red, repartida con reglas",
+  "brief": "Mesh VPN self-hosted y 100% open source: cada dispositivo de una organización entra a una red privada, se conecta directo con los demás y la policy decide quién llega a qué. Incluye exit nodes y DNS con bloqueo por grupo.",
+  "adjectives": ["privado", "fluido", "justo", "directo", "abierto"],
+  "criteria": "Distinto de escudos, candados y grafos del rubro; reconocible a 16 px; funciona a una tinta; cuenta reparto con reglas sin dibujar el producto.",
+  "industry": "software",
+  "nav": ["Docs", "Self-host", "GitHub"],
+  "brand_color": "#0B5D4B",
+  "greyscale": false,
+  "designer": "acequia",
+  "round": 2,
+  "concepts": [
+    {
+      "name": "Partidor",
+      "symbol": "final/acequia-symbol.svg",
+      "lockup": "final/acequia-horizontal.svg",
+      "symbol_on_tile": "final/acequia-symbol-dark.svg",
+      "lockup_on_dark": "final/acequia-horizontal-dark.svg",
+      "tile_color": "#0F1F1B",
+      "idea": "El partidor de una acequia: cuatro parcelas giran alrededor de una fuente y los surcos reparten el agua en partes justas.",
+      "rationale": [
+        "Reparto con reglas: la policy decide a dónde llega la red",
+        "Sin centro jerárquico: un mesh, no un hub",
+        "Las esquinas internas forman un remolino: el flujo sale de la fuente",
+        "Fuera de los clichés del rubro: nada de escudos, candados ni grafos"
+      ]
+    }
+  ],
+  "recommendation": "Partidor: idea clara en una frase, distinto en el rubro, firme a 16 px y base para un sistema (patrones de parcelas, íconos por grupo, animación del flujo).",
+  "next_steps": [
+    "Aplicar el ícono en la app istmo (Android, iOS, desktop) y el tray",
+    "Animación del flujo por los surcos para estados de conexión",
+    "Búsqueda profesional de marca registrada antes de publicar"
+  ]
+}

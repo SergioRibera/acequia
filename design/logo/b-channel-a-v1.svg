@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Lowercase a as a channel: water enters the open bowl and leaves through the stem -->
+  <g transform="translate(12 -14)">
+    <path d="M44.58 122.01 A76 76 0 1 1 44.58 173.99 L80.29 161 A38 38 0 1 0 80.29 135 Z"/>
+    <path d="M154 98 L192 60 L192 224 L154 224 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>acequia</title>
+  <!-- Compuerta: trapezoidal channel cross-section with a sluice gate lowered into it; flow passes beneath -->
+  <path fill-rule="evenodd" d="M30 76 H226 L188 212 H68 Z M70 76 L98 176 H158 L186 76 Z"/>
+  <rect x="100" y="40" width="56" height="112" rx="6"/>
+</svg>

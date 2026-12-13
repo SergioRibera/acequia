@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>acequia</title>
+  <!-- Partidor: four plots in a pinwheel around a central source; the gutters are the channels -->
+  <rect x="24" y="24" width="116" height="72" rx="12"/>
+  <rect x="160" y="24" width="72" height="116" rx="12"/>
+  <rect x="116" y="160" width="116" height="72" rx="12"/>
+  <rect x="24" y="116" width="72" height="116" rx="12"/>
+  <circle cx="128" cy="128" r="18"/>
+</svg>
