@@ -17,14 +17,16 @@ name = "Acequia"         # launcher label / CFBundleDisplayName
 # auto_register   = true          # false → empty IstmoPluginRegistry
 
 # Launcher icons. Every key is optional.
-# [app.icon]
-# image   = "assets/icon.png"           # iOS app icon + legacy Android mipmaps
-# desktop = "assets/icon-tile.png"      # window / .exe icon (default: image)
-#
-# [app.icon.android]                    # adaptive icon (API 26+)
-# foreground = "assets/icon-foreground.xml"
-# background = "#FFFFFF"
-# monochrome = "assets/icon-monochrome.xml"
+# Sources: design/logo (Partidor). icon.png is full-bleed for iOS;
+# icon-tile.png keeps the rounded tile for windows and installers.
+[app.icon]
+image   = "assets/icon.png"             # iOS app icon + legacy Android mipmaps
+desktop = "assets/icon-tile.png"        # window / .exe icon (default: image)
+
+[app.icon.android]                      # adaptive icon (API 26+)
+foreground = "assets/icon-foreground.xml"
+background = "#0F1F1B"
+monochrome = "assets/icon-monochrome.xml"
 
 # Info.plist entries on top of the ones plugins declare (e.g. a localised
 # usage description). They land between the `istmo:background` markers

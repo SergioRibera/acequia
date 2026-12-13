@@ -13,6 +13,7 @@ targets:
         createIntermediateGroups: true
         excludes:
           - "*.fragment"
+      - path: "../.istmo/Assets.xcassets"
     settings:
       base:
         ISTMO_LIB_NAME: "acequia"
@@ -28,6 +29,7 @@ targets:
         ISTMO_DISPLAY_NAME: "Acequia"
         PRODUCT_BUNDLE_IDENTIFIER: "rs.sergioribera.acequia"
         IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: "IstmoAppIcon"
     preBuildScripts:
       - name: istmo minimum iOS version
         basedOnDependencyAnalysis: false
