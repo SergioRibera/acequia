@@ -5,14 +5,14 @@ build:
     cargo build --release
 
 test:
-    cargo test --all-targets
+    cargo test --workspace --all-targets
 
 fmt:
     cargo fmt --all
 
 lint:
     cargo fmt --all --check
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets -- -D warnings
 
 # Android debug APK. The `io.github.sergioribera.istmo` Gradle plugin runs
 # cargo for every ABI; `./gradlew istmoDoctor` checks the toolchain.

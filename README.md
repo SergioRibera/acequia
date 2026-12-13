@@ -83,6 +83,6 @@ Pushing a `v*` tag (its version must match `Cargo.toml`):
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy` and
-`cargo test --all-targets`, plus an MSRV check, an Android APK build, an iOS simulator build. Release
+`cargo test --workspace --all-targets`, plus an MSRV check, an Android APK build, an iOS simulator build. Release
 workflows fire on `v*` tags.
 
