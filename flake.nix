@@ -33,6 +33,8 @@
           ];
         };
         lib = pkgs.lib;
+        # Same toolchain and targets as rustup users get from rust-toolchain.toml.
+        toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
         targets = import ./nix/targets.nix;
 
         # What the release workflow fans out over (`nix run .#matrix`).
@@ -151,11 +153,17 @@
           program = toString (pkgs.writeShellScript "matrix" "echo '${matrix}'");
         };
 
-        # Devshell: `just`, the desktop shell's wayland/x11 libraries and
-        # the utilities the mobile builds shell out to.
+        # Devshell: Rust toolchain and cargo tooling, the desktop shell's
+        # wayland/x11 libraries, the databases the coordinator supports and
+        # the tools zudp's tunnel benchmark compares against.
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
+            toolchain
+            rust-analyzer
             just
+            cargo-nextest
+            cargo-deny
+            typos
             pkg-config
             libGL
             wayland
@@ -164,8 +172,16 @@
             libXcursor
             libXrandr
             libXi
-            # Android tooling normally comes from Android Studio / a Docker image;
-            # keep this shell focused on desktop dev + cargo.
+            # Coordinator storage backends.
+            sqlite
+            postgresql
+            # Network debugging and tunnel benchmarks.
+            iperf3
+            iproute2
+            wireguard-tools
+            wireguard-go
+            boringtun
+            # Android tooling normally comes from Android Studio / a Docker image.
             # iOS builds require Xcode + xcodegen on a macOS host.
           ];
           LD_LIBRARY_PATH = lib.makeLibraryPath (
