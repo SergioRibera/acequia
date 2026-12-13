@@ -95,6 +95,8 @@
           // {
             inherit (id) name displayName;
             description = "Self-hosted, open source mesh VPN with policy-driven access and DNS filtering";
+            # One line: deb Description, rpm Summary, AppStream summary.
+            summary = "Self-hosted, open source mesh VPN with policy-driven access and DNS filtering";
             bundleId = manifest.id;
             desktopEntries = [
               {
@@ -135,6 +137,8 @@
           // {
             inherit (id) name displayName;
             description = "acequia coordinator: control plane and mesh node for a self-hosted acequia network";
+            # One line: deb Description, rpm Summary, AppStream summary.
+            summary = "acequia coordinator: control plane and mesh node for a self-hosted acequia network";
             bundleId = "${manifest.id}.coordinator";
             services = [
               {
@@ -235,12 +239,10 @@
               format:
               lib.nameValuePair "${product}-bundle-${attrOf format}" (
                 bundler.bundle {
-                  inherit
-                    drv
-                    format
-                    info
-                    target
-                    ;
+                  inherit drv format target;
+                  # An AppImage cannot register a service: it ships the
+                  # binaries and the user starts the service by hand.
+                  info = if format == "appimage" then removeAttrs info [ "services" ] else info;
                 }
               )
             ) formats
