@@ -68,7 +68,23 @@ document describes the architecture and lists what is still open.
 
 ### Addressing and discovery
 
-- One stable address per device: IPv4 from `100.64.0.0/10` and an IPv6 ULA.
+- **No address is stored.** Overlay addresses are derived from identifiers the
+  database already holds, and underlay endpoints are never persisted.
+- **Organization prefix**: an RFC 4193 ULA `/48` whose 40-bit global id is a
+  hash of the `OrgId`.
+- **Device IPv6**: organization prefix + 80-bit hash of the `DeviceId` (a random
+  id created at registration). Key rotation does not change it; collision odds
+  at millions of devices are negligible. This is the device's address on the
+  network: logs, diagnostics and DNS AAAA records use it.
+- **IPv4 is a per-node alias.** `100.64.0.0/10` (~4M addresses) cannot hold a
+  collision-free hash of millions of devices, and no node needs all of them:
+  the client service assigns a local IPv4 from `100.64.0.0/10` to each peer in
+  its own netmap, translates 1:1 at the tunnel boundary, and the DNS stub
+  answers A records with that alias. The same device may have different IPv4
+  aliases on different nodes; policy never depends on addresses.
+- **Underlay endpoints** (public IP:port per device) live only in coordinator
+  memory while a session is active and are handed to peers for hole punching;
+  they are never written to the database or logs.
 - Groups are policy subjects (and DNS zones), not address ranges. The client
   service learns which devices and users exist for it from its netmap.
 
@@ -134,12 +150,14 @@ so it lands without migrations.
   `(OrgId, local id)` in types, database keys and wire messages. Nothing is
   addressed by a bare local id outside its own organization.
 - **Signed device records.** The coordinator signs each device record
-  (device public key, addresses, names, org) with the organization key. Nodes
+  (device public key, names, org; addresses follow from the ids) with the
+  organization key. Nodes
   check that signature against the organization keys their own coordinator
   pins, for local devices today and foreign devices later.
-- **Collision-resistant IPv6.** Each organization picks a random RFC 4193 ULA
-  `/48` (40-bit global id) at init; devices keep their IPv6 address across
-  federation. IPv4 stays in `100.64.0.0/10` and is local to the organization.
+- **Derived, collision-resistant IPv6.** The organization prefix comes from the
+  `OrgId` and device addresses from `DeviceId`s, so devices keep their IPv6
+  address across federation. IPv4 is always a per-node alias, so foreign
+  devices need no separate mechanism.
 - **Origin-aware netmaps and filters.** Netmap peer entries carry their origin
   organization; filter rules reference `(org, group)` subjects.
 
@@ -160,8 +178,8 @@ so it lands without migrations.
 5. **Enforcement on both ends.** Each node enforces its own organization's
    filter, so neither side depends on the other's policy being correct.
 6. **Addressing.** Foreign devices are reached on their own IPv6 address. For
-   IPv4, the importing coordinator assigns each imported device an alias from
-   its own pool and the client service translates 1:1 at the tunnel boundary.
+   IPv4, the client service gives them a local alias like any other peer (see
+   Addressing and discovery); nothing changes for federation.
 7. **DNS.** Foreign names resolve under the peer's domain
    (`build1.client.example`), served by the local stub from the merged netmap.
 8. **Relays.** Each side uses its own relays by default; using the peer's
