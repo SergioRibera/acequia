@@ -111,31 +111,65 @@ document describes the architecture and lists what is still open.
 - **Service install/supervision** on each desktop OS (systemd unit, Windows
   service, launchd daemon), likely next to `istmo-autostart`.
 
-## Federation between organizations (open)
+## Organizations and federation
 
 An **organization** is one acequia deployment: one set of coordinators, one
-database, one admin team, one policy, one address space. Everything above
-happens inside a single organization.
+database, one admin team, one policy, one address space. **Federation** lets
+two organizations connect some of their devices without merging: each keeps
+its own admins, users and policy, decides what it exposes, and can revoke it
+at any time. Example: a client shares its `build-servers` group with your
+`devs` group; neither side sees the rest of the other's network.
 
-**Federation** means two separate organizations, each with its own
-coordinators and admins, agreeing to let some of their devices reach each
-other without merging. Example: your company and a client's company each run
-acequia; the client shares a `build-servers` group with your `devs` group.
-Each side keeps full control: its admins decide what to expose, revoke it at
-any time, and neither sees the other's users, policies or the rest of its
-network.
+Federation ships after the single-organization product, but the data model,
+identifiers, addressing and wire messages carry the organization from day one
+so it lands without migrations.
 
-What federation requires that a single organization does not:
+### Built in from the start
 
-- Trust between coordinators (exchanging and pinning each other's keys).
-- Namespaces so identities, groups and DNS names cannot collide
-  (`alice@org-a` vs `alice@org-b`).
-- Address translation or disjoint address ranges, since both sides allocate
-  from `100.64.0.0/10`.
-- Policy on both sides: traffic flows only if both organizations allow it.
+- **Organization identity.** `acequia-coordinator init` generates the
+  organization key pair (Ed25519), held by the coordinators. `OrgId` is derived
+  from the public key (self-certifying) and paired with a human domain
+  (`acme.example`) that is also the organization's DNS suffix.
+- **Namespaced identifiers.** Users, devices, groups, invites and shares are
+  `(OrgId, local id)` in types, database keys and wire messages. Nothing is
+  addressed by a bare local id outside its own organization.
+- **Signed device records.** The coordinator signs each device record
+  (device public key, addresses, names, org) with the organization key. Nodes
+  check that signature against the organization keys their own coordinator
+  pins, for local devices today and foreign devices later.
+- **Collision-resistant IPv6.** Each organization picks a random RFC 4193 ULA
+  `/48` (40-bit global id) at init; devices keep their IPv6 address across
+  federation. IPv4 stays in `100.64.0.0/10` and is local to the organization.
+- **Origin-aware netmaps and filters.** Netmap peer entries carry their origin
+  organization; filter rules reference `(org, group)` subjects.
 
-Decision pending: whether federation is a goal, and if so it ships after the
-single-organization product is solid.
+### Federation protocol (later phase)
+
+1. **Peering.** Admins of A and B exchange a federation code (organization
+   public key, coordinator endpoints, domain) and confirm fingerprints out of
+   band. Each side stores a peering record pinning the other's key.
+2. **Coordinator link.** Coordinators of A and B keep a mutually authenticated
+   zudp control session (organization keys).
+3. **Shares.** B exports a share: a group of its devices/services, optionally
+   restricted to ports, offered to A. A imports it and grants it to some of
+   its own groups. Traffic flows only when B's export and A's grant both allow
+   it.
+4. **Netmap merge.** B sends A only the signed records of devices in shares
+   offered to A; A merges them into the netmaps of the nodes its grant covers.
+   B learns, in turn, which A devices may connect, so its nodes accept them.
+5. **Enforcement on both ends.** Each node enforces its own organization's
+   filter, so neither side depends on the other's policy being correct.
+6. **Addressing.** Foreign devices are reached on their own IPv6 address. For
+   IPv4, the importing coordinator assigns each imported device an alias from
+   its own pool and the client service translates 1:1 at the tunnel boundary.
+7. **DNS.** Foreign names resolve under the peer's domain
+   (`build1.client.example`), served by the local stub from the merged netmap.
+8. **Relays.** Each side uses its own relays by default; using the peer's
+   relays is a peering option.
+9. **Revocation.** Removing a share or peering pushes deltas that drop the
+   peers immediately and tear down their sessions.
+10. **Privacy.** A peer sees only exported devices, with display names the
+    exporting admin controls; never users, groups or policy.
 
 ## Open questions
 
