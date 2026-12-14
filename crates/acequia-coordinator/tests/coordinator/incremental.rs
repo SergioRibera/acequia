@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acequia_coordinator::model::{GroupName, UserName};
+use acequia_coordinator::model::{GroupName, UserKind, UserName};
 use acequia_coordinator::{ClaimTarget, Coordinator, NetmapUpdate};
 use acequia_core::{BlocklistFormat, DeviceId, DeviceName, GroupId, Netmap, UserId};
 
@@ -101,43 +101,71 @@ async fn random_operation(
     coordinator: &Coordinator<ManualClock>,
     world: &mut World,
 ) -> String {
-    let org = coordinator.org_id().to_string();
     match rng.below(16) {
-        0 | 1 => {
-            let name = world.name("g");
-            let parents: BTreeSet<GroupId> = rng.pick(&world.groups).into_iter().collect();
-            let group = coordinator
-                .create_group(GroupName::try_from(name.as_str()).unwrap(), parents)
-                .await
-                .unwrap();
-            world.groups.push(group.id);
-            format!("create group {name}")
-        }
+        0..=4 => group_operation(rng, coordinator, world).await,
+        5 | 6 | 15 => user_operation(rng, coordinator, world).await,
+        7..=11 => device_operation(rng, h, coordinator, world).await,
+        _ => configuration_operation(rng, coordinator, world).await,
+    }
+}
+
+async fn group_operation(
+    rng: &mut Rng,
+    coordinator: &Coordinator<ManualClock>,
+    world: &mut World,
+) -> String {
+    let (Some(group), Some(other)) = (rng.pick(&world.groups), rng.pick(&world.groups)) else {
+        return create_group(rng, coordinator, world).await;
+    };
+    match rng.below(5) {
+        0 | 1 => create_group(rng, coordinator, world).await,
         2 => {
-            let (Some(child), Some(parent)) = (rng.pick(&world.groups), rng.pick(&world.groups))
-            else {
-                return "nest nothing".to_owned();
-            };
-            let result = coordinator.nest_group(child, parent).await;
-            format!("nest {child} in {parent}: {:?}", result.is_ok())
+            let nested = coordinator.nest_group(group, other).await.is_ok();
+            format!("nest {group} in {other}: {nested}")
         }
         3 => {
-            let (Some(child), Some(parent)) = (rng.pick(&world.groups), rng.pick(&world.groups))
-            else {
-                return "unnest nothing".to_owned();
-            };
-            coordinator.unnest_group(child, parent).await.unwrap();
-            format!("unnest {child} from {parent}")
+            coordinator.unnest_group(group, other).await.unwrap();
+            format!("unnest {group} from {other}")
         }
-        4 => {
-            let Some(group) = rng.pick(&world.groups) else {
-                return "delete no group".to_owned();
-            };
+        _ => {
             coordinator.delete_group(group).await.unwrap();
-            world.groups.retain(|&other| other != group);
+            world.groups.retain(|&kept| kept != group);
             format!("delete group {group}")
         }
-        5 => {
+    }
+}
+
+async fn create_group(
+    rng: &mut Rng,
+    coordinator: &Coordinator<ManualClock>,
+    world: &mut World,
+) -> String {
+    let name = world.name("g");
+    let parents: BTreeSet<GroupId> = rng.pick(&world.groups).into_iter().collect();
+    let group = coordinator
+        .create_group(GroupName::try_from(name.as_str()).unwrap(), parents)
+        .await
+        .unwrap();
+    world.groups.push(group.id);
+    format!("create group {name}")
+}
+
+async fn user_operation(
+    rng: &mut Rng,
+    coordinator: &Coordinator<ManualClock>,
+    world: &mut World,
+) -> String {
+    let (Some(user), Some(group)) = (rng.pick(&world.users), rng.pick(&world.groups)) else {
+        let name = world.name("u");
+        let user = coordinator
+            .create_user(UserName::try_from(name.as_str()).unwrap(), false, None)
+            .await
+            .unwrap();
+        world.users.push(user.id);
+        return format!("create user {name}");
+    };
+    match rng.below(4) {
+        0 => {
             let name = world.name("u");
             let user = coordinator
                 .create_user(UserName::try_from(name.as_str()).unwrap(), false, None)
@@ -146,48 +174,68 @@ async fn random_operation(
             world.users.push(user.id);
             format!("create user {name}")
         }
-        6 => {
-            let (Some(user), Some(group)) = (rng.pick(&world.users), rng.pick(&world.groups))
-            else {
-                return "regroup no user".to_owned();
-            };
-            if rng.chance(60) {
-                coordinator.add_user_to_group(user, group).await.unwrap();
-            } else {
-                coordinator
-                    .remove_user_from_group(user, group)
-                    .await
-                    .unwrap();
-            }
-            format!("regroup user {user} with {group}")
+        1 => {
+            coordinator.add_user_to_group(user, group).await.unwrap();
+            format!("add user {user} to {group}")
         }
-        7 | 8 => {
-            let name = world.name("d");
-            let owner = match rng.pick(&world.users) {
-                Some(user) if rng.chance(70) => {
-                    coordinator.user(&user.to_string()).await.unwrap().name
-                }
-                _ => UserName::try_from(world.name("p").as_str()).unwrap(),
-            };
-            let device = h.device(&name, owner.as_str()).await;
-            if !world.users.contains(&device.owner) {
-                world.users.push(device.owner);
-            }
-            world.devices.push(device.id);
-            format!("register {name} for {owner}")
+        2 => {
+            coordinator
+                .remove_user_from_group(user, group)
+                .await
+                .unwrap();
+            format!("remove user {user} from {group}")
         }
-        9 => {
-            let Some(device) = rng.pick(&world.devices) else {
-                return "revoke nothing".to_owned();
-            };
+        _ => merge_or_delete_user(user, coordinator, world).await,
+    }
+}
+
+/// Merges `user` into a member when it is a placeholder, deletes it
+/// otherwise (refused while it owns live devices).
+async fn merge_or_delete_user(
+    user: UserId,
+    coordinator: &Coordinator<ManualClock>,
+    world: &mut World,
+) -> String {
+    let is_placeholder = |user: UserId| async move {
+        coordinator.user(&user.to_string()).await.unwrap().kind == UserKind::Placeholder
+    };
+    if is_placeholder(user).await
+        && let Some(&member) = world.users.iter().find(|&&other| other != user)
+        && !is_placeholder(member).await
+    {
+        coordinator
+            .claim_placeholder(user, ClaimTarget::User(member))
+            .await
+            .unwrap();
+        world.users.retain(|&other| other != user);
+        return format!("merge {user} into {member}");
+    }
+    match coordinator.delete_user(user).await {
+        Ok(()) => {
+            world.users.retain(|&other| other != user);
+            format!("delete user {user}")
+        }
+        Err(_) => format!("keep user {user} (owns devices)"),
+    }
+}
+
+async fn device_operation(
+    rng: &mut Rng,
+    h: &Harness,
+    coordinator: &Coordinator<ManualClock>,
+    world: &mut World,
+) -> String {
+    let (Some(device), Some(group)) = (rng.pick(&world.devices), rng.pick(&world.groups)) else {
+        return register_device(rng, h, coordinator, world).await;
+    };
+    match rng.below(6) {
+        0 | 1 => register_device(rng, h, coordinator, world).await,
+        2 => {
             coordinator.revoke_device(device).await.unwrap();
             world.devices.retain(|&other| other != device);
             format!("revoke {device}")
         }
-        10 => {
-            let Some(device) = rng.pick(&world.devices) else {
-                return "rename nothing".to_owned();
-            };
+        3 => {
             let name = world.name("r");
             coordinator
                 .rename_device(device, DeviceName::try_from(name.as_str()).unwrap())
@@ -195,33 +243,52 @@ async fn random_operation(
                 .unwrap();
             format!("rename {device} to {name}")
         }
-        11 => {
-            let (Some(device), Some(group)) = (rng.pick(&world.devices), rng.pick(&world.groups))
-            else {
-                return "regroup no device".to_owned();
-            };
-            if rng.chance(60) {
-                coordinator
-                    .add_device_to_group(device, group)
-                    .await
-                    .unwrap();
-            } else {
-                coordinator
-                    .remove_device_from_group(device, group)
-                    .await
-                    .unwrap();
-            }
-            format!("regroup device {device} with {group}")
+        4 => {
+            coordinator
+                .add_device_to_group(device, group)
+                .await
+                .unwrap();
+            format!("add device {device} to {group}")
         }
-        12 | 13 => {
-            let src = random_policy(rng, world, &org);
-            coordinator.set_policy(&src).await.unwrap();
-            format!("policy\n{src}")
+        _ => {
+            coordinator
+                .remove_device_from_group(device, group)
+                .await
+                .unwrap();
+            format!("remove device {device} from {group}")
         }
-        14 => {
-            let Some(group) = rng.pick(&world.groups) else {
-                return "no blocklist".to_owned();
-            };
+    }
+}
+
+/// Registers a device for an existing user or a new placeholder.
+async fn register_device(
+    rng: &mut Rng,
+    h: &Harness,
+    coordinator: &Coordinator<ManualClock>,
+    world: &mut World,
+) -> String {
+    let name = world.name("d");
+    let owner = match rng.pick(&world.users) {
+        Some(user) if rng.chance(70) => coordinator.user(&user.to_string()).await.unwrap().name,
+        _ => UserName::try_from(world.name("p").as_str()).unwrap(),
+    };
+    let device = h.device(&name, owner.as_str()).await;
+    if !world.users.contains(&device.owner) {
+        world.users.push(device.owner);
+    }
+    world.devices.push(device.id);
+    format!("register {name} for {owner}")
+}
+
+/// A new policy, or a blocklist pinned on or removed from a group.
+async fn configuration_operation(
+    rng: &mut Rng,
+    coordinator: &Coordinator<ManualClock>,
+    world: &World,
+) -> String {
+    let group = rng.pick(&world.groups);
+    match group {
+        Some(group) if rng.chance(40) => {
             let url = format!("https://lists.example/{}.txt", rng.below(3));
             if rng.chance(70) {
                 let hash = [u8::try_from(rng.below(250)).unwrap(); 32];
@@ -236,29 +303,9 @@ async fn random_operation(
             }
         }
         _ => {
-            let Some(user) = rng.pick(&world.users) else {
-                return "delete no user".to_owned();
-            };
-            let found = coordinator.user(&user.to_string()).await.unwrap();
-            if found.kind == acequia_coordinator::model::UserKind::Placeholder
-                && let Some(&member) = world.users.iter().find(|&&other| other != user)
-                && coordinator.user(&member.to_string()).await.unwrap().kind
-                    != acequia_coordinator::model::UserKind::Placeholder
-            {
-                coordinator
-                    .claim_placeholder(user, ClaimTarget::User(member))
-                    .await
-                    .unwrap();
-                world.users.retain(|&other| other != user);
-                return format!("merge {user} into {member}");
-            }
-            match coordinator.delete_user(user).await {
-                Ok(()) => {
-                    world.users.retain(|&other| other != user);
-                    format!("delete user {user}")
-                }
-                Err(_) => format!("keep user {user} (owns devices)"),
-            }
+            let src = random_policy(rng, world, &coordinator.org_id().to_string());
+            coordinator.set_policy(&src).await.unwrap();
+            format!("policy\n{src}")
         }
     }
 }
