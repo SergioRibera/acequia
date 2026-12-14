@@ -10,6 +10,9 @@
 #[path = "coordinator/support.rs"]
 mod support;
 
+#[path = "coordinator/incremental.rs"]
+mod incremental;
+
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -27,6 +30,10 @@ use acequia_core::{
     OrgDomain, Transport,
 };
 use acequia_dns::{FetchConfig, Fetcher};
+use incremental::{
+    incremental_netmaps_match_full_recompute, large_change_sets_reload_in_full,
+    pruned_log_reloads_in_full, replicas_apply_the_log_and_agree,
+};
 use support::{Db, Harness, ListServer};
 
 /// Runs each test body on both backends.
@@ -76,6 +83,10 @@ on_every_backend!(
     blocklist_refresh_keeps_pin_on_bad_content,
     blocklist_refresh_when_due,
     concurrent_replicas,
+    incremental_netmaps_match_full_recompute,
+    replicas_apply_the_log_and_agree,
+    pruned_log_reloads_in_full,
+    large_change_sets_reload_in_full,
 );
 
 fn group_permit(from: GroupId, to: GroupId) -> String {
