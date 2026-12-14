@@ -200,5 +200,5 @@ so it lands without migrations.
 ## Open questions
 
 - Invite codes: rights of a device under a placeholder user by default (exit
-  nodes, expiry), multi-use codes, revocation.
+  nodes, expiry). Multi-use codes and revocation are settled (`AGENTS.md`).
 - Device posture checks and key expiry/re-authentication policy.
