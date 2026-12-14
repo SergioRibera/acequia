@@ -137,7 +137,15 @@ fn policy_source() -> String {
         .unwrap();
     }
     let org = format!("Acequia::Org::\"{}\"", org());
-    let [servers, shared, admins, monitoring, quarantine, contractors, staging] = [
+    let [
+        servers,
+        shared,
+        admins,
+        monitoring,
+        quarantine,
+        contractors,
+        staging,
+    ] = [
         SERVERS,
         SHARED,
         ADMINS,

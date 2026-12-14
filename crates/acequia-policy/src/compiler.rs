@@ -322,9 +322,12 @@ impl<'a> Compiler<'a> {
 
         if form == RuleForm::Grouped {
             let is_peer = |device: u32| peer[device as usize] == epoch;
-            grouped.extend(inbound_permits.iter().copied().filter(|&permit| {
-                self.groupable(permit, admitted, denied, is_peer)
-            }));
+            grouped.extend(
+                inbound_permits
+                    .iter()
+                    .copied()
+                    .filter(|&permit| self.groupable(permit, admitted, denied, is_peer)),
+            );
         }
         let mut rules_out = BTreeSet::new();
         for &(sender, permit) in admitted.iter() {

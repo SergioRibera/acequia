@@ -198,19 +198,15 @@ impl Directory {
             .keys()
             .map(|&id| (id, types.group(id)))
             .collect();
-        let users: BTreeMap<UserId, EntityUid> = self
-            .users
-            .keys()
-            .map(|&id| (id, types.user(id)))
-            .collect();
+        let users: BTreeMap<UserId, EntityUid> =
+            self.users.keys().map(|&id| (id, types.user(id))).collect();
         let uids = Uids {
             orgs: &orgs,
             groups: &groups,
         };
 
-        let mut entities = Vec::with_capacity(
-            orgs.len() + groups.len() + users.len() + self.devices.len(),
-        );
+        let mut entities =
+            Vec::with_capacity(orgs.len() + groups.len() + users.len() + self.devices.len());
         // `groups` and `users` hold the same keys, in the same order, as
         // the directory's maps.
         for ((&id, parents), uid) in self.groups.iter().zip(groups.values()) {
