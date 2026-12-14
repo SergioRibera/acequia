@@ -60,7 +60,12 @@ let
     }:
     pkgs.rustPlatform.buildRustPackage {
       inherit pname version src;
-      cargoLock = { inherit lockFile; };
+      cargoLock = {
+        inherit lockFile;
+        # Git dependencies (a `[patch]` to an unreleased istmo) are fetched
+        # by their locked revision, so bumping it needs no hash update.
+        allowBuiltinFetchGit = true;
+      };
       nativeBuildInputs = [ pkgs.pkg-config ];
       # Plugins with system libraries add theirs here (the camera plugin:
       # `llvmPackages.libclang` for bindgen and `LIBCLANG_PATH`).

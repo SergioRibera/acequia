@@ -121,3 +121,15 @@ missing_panics_doc = "allow"
 # Plugin traits are async; sync backends implement them with `async fn`
 # rather than hand-built `std::future::ready` futures.
 unused_async_trait_impl = "allow"
+
+# istmo from its pushed `main` until the next alpha is published.
+[patch.crates-io]
+istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
+istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
+istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
+istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
+istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
+istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
+istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
+istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
+istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
