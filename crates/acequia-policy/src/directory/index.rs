@@ -50,8 +50,6 @@ impl EntityRef {
 /// member rows.
 #[derive(Debug, Default)]
 struct Slot {
-    /// `None` while the slot is free.
-    entity: Option<EntityRef>,
     /// Position of the entity's own organization (itself for one).
     org: u32,
     /// Direct parents: the owner and groups of a device, the groups of a
@@ -70,6 +68,9 @@ struct Slot {
 /// Ancestors and members of every entity of a [`Directory`].
 #[derive(Debug, Default)]
 pub(crate) struct Index {
+    /// Per position: what it names, `None` while free. Apart from [`Slot`]:
+    /// every peer of every view is looked up here.
+    entities: Vec<Option<EntityRef>>,
     slots: Vec<Slot>,
     /// Per position: itself and every entity it is transitively `in`,
     /// organizations included, sorted. Apart from [`Slot`]: membership tests
@@ -183,7 +184,7 @@ impl Index {
     }
 
     pub(crate) fn is_device(&self, entity: u32) -> bool {
-        matches!(self.slot(entity).entity, Some(EntityRef::Device(_)))
+        matches!(self.entities[entity as usize], Some(EntityRef::Device(_)))
     }
 
     pub(crate) fn ancestors(&self, entity: u32) -> &[u32] {
@@ -245,8 +246,7 @@ impl Index {
     /// When `entity` is a free slot: positions are only taken from the
     /// index's own live rows and lookups.
     pub(crate) fn entity(&self, entity: u32) -> EntityRef {
-        self.slot(entity)
-            .entity
+        self.entities[entity as usize]
             .expect("invariant: positions handed out by the index are live")
     }
 
@@ -318,12 +318,14 @@ impl Index {
     /// is the first entity of it).
     fn create(&mut self, entity: EntityRef, types: &Types) -> u32 {
         let org = self.org_slot(entity.org(), types);
-        let at = self.alloc(Slot {
-            entity: Some(entity),
-            org,
-            uid: Some(entity.uid(types)),
-            ..Slot::default()
-        });
+        let at = self.alloc(
+            entity,
+            Slot {
+                org,
+                uid: Some(entity.uid(types)),
+                ..Slot::default()
+            },
+        );
         match entity {
             EntityRef::Device(id) => {
                 self.device_at.insert(id, at);
@@ -346,23 +348,27 @@ impl Index {
             return at;
         }
         let entity = EntityRef::Org(org);
-        let at = self.alloc(Slot {
-            entity: Some(entity),
-            uid: Some(entity.uid(types)),
-            ..Slot::default()
-        });
+        let at = self.alloc(
+            entity,
+            Slot {
+                uid: Some(entity.uid(types)),
+                ..Slot::default()
+            },
+        );
         self.slot_mut(at).org = at;
         self.ancestors[at as usize].push(at);
         self.org_at.insert(org, at);
         at
     }
 
-    /// A position for `slot`, with empty rows.
-    fn alloc(&mut self, slot: Slot) -> u32 {
+    /// A position for `entity`, with empty rows.
+    fn alloc(&mut self, entity: EntityRef, slot: Slot) -> u32 {
         if let Some(at) = self.free.pop() {
+            self.entities[at as usize] = Some(entity);
             *self.slot_mut(at) = slot;
             at
         } else {
+            self.entities.push(Some(entity));
             self.slots.push(slot);
             self.ancestors.push(Vec::new());
             self.members.push(Vec::new());
@@ -373,11 +379,12 @@ impl Index {
     /// Frees a removed entity's slot. Its members and children are gone by
     /// now: they were all changed and recomputed without it.
     fn release(&mut self, at: u32) {
+        let entity = self.entities[at as usize].take();
         let slot = std::mem::take(self.slot_mut(at));
         let ancestors = std::mem::take(&mut self.ancestors[at as usize]);
         self.members[at as usize].clear();
         debug_assert!(slot.children.is_empty() && slot.parents.is_empty());
-        match slot.entity {
+        match entity {
             Some(EntityRef::Device(id)) => {
                 for &ancestor in ancestors.iter().filter(|&&ancestor| ancestor != at) {
                     self.remove_member(ancestor, at, slot.org);
