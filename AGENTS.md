@@ -29,7 +29,7 @@ desktop, the whole client on Android/iOS), generated from the istmo template.
 | [zudp](https://github.com/OxidShell/zudp) | Data plane and control transport; `bench/tunnel` is the WireGuard comparison | Not a dependency yet. `main` has the fast data plane, configurable Don't Fragment (off by default), parallel decryption, optional `aws-lc-rs` and a nix dev shell with profilers. One TCP flow is bound by the per-packet TUN path in the kernel, so the client service should use TUN offloads (`IFF_VNET_HDR`, TSO/GRO) |
 | [sismo](https://github.com/OxidShell/sismo) | Performance and logs | Not wired yet |
 | [confex](https://github.com/OxidShell/confex) | Configuration | Not wired yet |
-| [nix-bundle-app](https://github.com/SergioRibera/nix-bundle-app) | Desktop bundles (`flake.nix` input) | Branch `fix/bundle-needed-closure` (ships only NEEDED libraries) must be pushed and merged, then `nix flake update nix-bundle-app`; until then bundles carry extra libraries |
+| [nix-bundle-app](https://github.com/SergioRibera/nix-bundle-app) | Desktop bundles (`flake.nix` input) | Ships only the NEEDED library closure plus declared `dlopenLibs` |
 
 ## Status
 
