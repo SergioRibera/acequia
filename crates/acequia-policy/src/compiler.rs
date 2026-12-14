@@ -1,8 +1,8 @@
-//! A policy evaluated against one directory snapshot.
+//! A policy evaluated against a directory, kept current in place.
 //!
-//! Each `permit` and `forbid` is resolved once to the device sets its
-//! principal and resource scopes admit ([`Scope`]), using the directory's
-//! membership index. A node's candidates are then only the devices some
+//! Each `permit` and `forbid` is resolved to the device sets its principal
+//! and resource scopes admit ([`Scope`]), using the directory's membership
+//! index. A node's candidates are then only the devices some
 //! applicable `permit` could pair it with; every other device is denied by
 //! default without evaluation. A candidate pair is decided from the scopes
 //! alone when every policy in scope for it is unconditional, and by Cedar
@@ -15,23 +15,31 @@
 //! admit wrongly is absent from the node's peers. A node only admits packets
 //! from its peers, so a member denied by a `forbid` only breaks the group
 //! rule when the node may still reach it.
+//!
+//! Cedar is given, per request, only the entities a conditional policy can
+//! look at: the two devices and the entities the policies name, each with
+//! its transitive ancestors from the index as parents. Cedar's own entity
+//! store recomputes its transitive closure over every entity on each change
+//! (100 to 200 ms per changed entity at 100k devices), which would undo the
+//! in-place updates.
 
 mod affected;
 mod scope;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use acequia_core::{DeviceId, InboundRule, Subject};
 use cedar_policy::{
-    Authorizer, Context, Decision, Effect, Entities, PolicyId, PolicySet, Request, Response,
+    Authorizer, Context, Effect, Entities, Entity, PolicyId, PolicySet, Request, Response,
 };
 use rayon::prelude::*;
 
 pub use affected::Change;
+use affected::changed_policies;
 use scope::Scope;
 
 use crate::directory::{Directory, EntityRef, Index};
-use crate::policy::{CompileError, Grant, NodeView, Policy};
+use crate::policy::{CompileError, Grant, NodeView, Policy, Rules};
 
 /// A policy resolved against the directory.
 #[derive(Debug)]
@@ -85,75 +93,167 @@ impl Direction {
     }
 }
 
-/// A [`Policy`] bound to one [`Directory`] snapshot, with the entities and
-/// indexes every node's compilation shares. Build it once per snapshot with
-/// [`Policy::compiler`].
-pub struct Compiler<'a> {
-    policy: &'a Policy,
+/// A [`Policy`] bound to a [`Directory`], with the index every node's
+/// compilation shares. Build it with [`Policy::compiler`] and keep it
+/// current with [`Compiler::update`].
+pub struct Compiler {
+    policy: Policy,
     index: Index,
-    entities: Entities,
     authorizer: Authorizer,
     permits: Vec<Permit>,
     forbids: Vec<Scoped>,
     permit_by_id: HashMap<PolicyId, usize>,
+    /// Entities the conditional policies name, sorted: every Cedar request
+    /// carries them.
+    literals: Vec<u32>,
 }
 
-impl std::fmt::Debug for Compiler<'_> {
+impl std::fmt::Debug for Compiler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Compiler")
-            .field("devices", &self.index.device_count())
+            .field("devices", &self.index.devices().len())
             .field("permits", &self.permits)
             .field("forbids", &self.forbids)
             .finish_non_exhaustive()
     }
 }
 
-impl<'a> Compiler<'a> {
-    pub(crate) fn new(policy: &'a Policy, directory: &Directory) -> Result<Self, CompileError> {
-        let (entities, index) = rayon::join(
-            || directory.entities(&policy.types),
-            || Index::new(directory),
-        );
-        let entities = entities?;
+impl Compiler {
+    pub(crate) fn new(policy: Policy, directory: &Directory) -> Result<Self, CompileError> {
+        let index = Index::new(directory, &policy.rules().types)?;
+        let mut compiler = Self {
+            policy,
+            index,
+            authorizer: Authorizer::new(),
+            permits: Vec::new(),
+            forbids: Vec::new(),
+            permit_by_id: HashMap::new(),
+            literals: Vec::new(),
+        };
+        compiler.resolve_policies();
+        Ok(compiler)
+    }
+
+    /// Brings the compiler to `policy` over `directory` in place and returns
+    /// the devices whose view may have changed: exactly what
+    /// [`Compiler::affected_since`] lists between a compiler of the previous
+    /// state and a fresh compiler of the new one, which this compiler then
+    /// equals.
+    ///
+    /// `changes` must list every entity whose entry was added, removed or
+    /// edited, and [`Change::Policy`] when `policy` differs from the current
+    /// one. Work is proportional to the changed entities, their descendants
+    /// and the member rows they touch, not to the directory.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError::Directory`] when the changed entries name unknown
+    /// entities, a removed entity is still named by an entry `changes` does
+    /// not list, or groups would be nested in a cycle. The compiler is left
+    /// as it was.
+    pub fn update(
+        &mut self,
+        policy: &Policy,
+        directory: &Directory,
+        changes: &[Change],
+    ) -> Result<BTreeSet<DeviceId>, CompileError> {
+        let edited = if changes.contains(&Change::Policy) {
+            changed_policies(self.rules(), policy.rules())
+        } else {
+            HashSet::new()
+        };
+        let entities = changes
+            .iter()
+            .filter_map(|&change| match change {
+                Change::Device(id) => Some(EntityRef::Device(id)),
+                Change::User(id) => Some(EntityRef::User(id)),
+                Change::Group(id) => Some(EntityRef::Group(id)),
+                Change::Policy => None,
+            })
+            .collect();
+        let mut affected = BTreeSet::new();
+        self.collect_affected(changes, &edited, &mut affected);
+        self.index
+            .update(directory, &policy.rules().types, entities)?;
+        self.policy = policy.clone();
+        self.resolve_policies();
+        self.collect_affected(changes, &edited, &mut affected);
+        affected.retain(|&device| self.index.device_position(device).is_some());
+        Ok(affected)
+    }
+
+    /// The policy this compiler evaluates.
+    #[must_use]
+    pub const fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    /// Devices transitively in `group`; none when the directory lacks it.
+    #[must_use]
+    pub fn devices_in(&self, group: acequia_core::GroupId) -> BTreeSet<DeviceId> {
+        self.index
+            .group_position(group)
+            .map(|at| {
+                self.index
+                    .members(at)
+                    .iter()
+                    .map(|&device| self.index.device(device))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn rules(&self) -> &Rules {
+        self.policy.rules()
+    }
+
+    /// Resolves every policy's scopes against the current index. Cheap (one
+    /// lookup per scope), so it runs after every update instead of tracking
+    /// which scopes a change could move.
+    fn resolve_policies(&mut self) {
+        let rules = self.policy.rules();
+        let index = &self.index;
         let mut permits = Vec::new();
         let mut forbids = Vec::new();
-        for (position, shape) in policy.shapes.iter().enumerate() {
+        for (position, shape) in rules.shapes.iter().enumerate() {
             if !shape.connects {
                 continue;
             }
             let scoped = Scoped {
                 shape: position,
                 conditional: shape.conditional,
-                principal: Scope::resolve(&shape.principal, &index, &policy.types),
-                resource: Scope::resolve(&shape.resource, &index, &policy.types),
+                principal: Scope::resolve(&shape.principal, index, &rules.types),
+                resource: Scope::resolve(&shape.resource, index, &rules.types),
             };
             match shape.effect {
                 Effect::Permit => permits.push(Permit {
-                    subject: group_subject(&scoped, &index),
+                    subject: group_subject(&scoped, index),
                     scoped,
                 }),
                 Effect::Forbid => forbids.push(scoped),
             }
         }
-        let permit_by_id = (0..)
+        self.permit_by_id = (0..)
             .zip(&permits)
-            .map(|(position, permit)| (policy.shapes[permit.scoped.shape].id.clone(), position))
+            .map(|(position, permit)| (rules.shapes[permit.scoped.shape].id.clone(), position))
             .collect();
-        Ok(Self {
-            policy,
-            index,
-            entities,
-            authorizer: Authorizer::new(),
-            permits,
-            forbids,
-            permit_by_id,
-        })
+        let mut literals: Vec<u32> = rules
+            .shapes
+            .iter()
+            .flat_map(|shape| &shape.literals)
+            .filter_map(|literal| index.resolve(&rules.types, literal))
+            .collect();
+        literals.sort_unstable();
+        literals.dedup();
+        self.literals = literals;
+        self.permits = permits;
+        self.forbids = forbids;
     }
 
     /// The view of every device, computed in parallel.
     #[must_use]
     pub fn views(&self) -> BTreeMap<DeviceId, NodeView> {
-        self.views_at((0..self.index.device_count()).collect())
+        self.views_at(self.index.devices().to_vec())
     }
 
     /// The views of `nodes`, computed in parallel; what the coordinator
@@ -210,34 +310,6 @@ impl<'a> Compiler<'a> {
         Ok(self.view_at(at, RuleForm::PerDevice, &mut Scratch::default()))
     }
 
-    /// The view of `node` by asking Cedar about every pair of devices, with
-    /// one inbound rule per peer device. Quadratic over the whole directory:
-    /// the reference [`Compiler::view`] is checked against, not for serving.
-    ///
-    /// # Errors
-    ///
-    /// [`CompileError::UnknownNode`] when the directory lacks `node`.
-    pub fn reference_view(&self, node: DeviceId) -> Result<NodeView, CompileError> {
-        let at = self.position(node)?;
-        let mut view = NodeView::default();
-        let mut inbound = Vec::new();
-        let mut outbound = Vec::new();
-        for peer in (0..self.index.device_count()).filter(|&peer| peer != at) {
-            self.authorize(peer, at, &mut inbound);
-            self.authorize(at, peer, &mut outbound);
-            if inbound.is_empty() && outbound.is_empty() {
-                continue;
-            }
-            let peer = self.index.device(peer);
-            view.peers.insert(peer);
-            for &permit in &inbound {
-                view.rules
-                    .extend(rules(Subject::Device(peer), self.grant(permit)));
-            }
-        }
-        Ok(view)
-    }
-
     fn position(&self, node: DeviceId) -> Result<u32, CompileError> {
         self.index
             .device_position(node)
@@ -245,12 +317,12 @@ impl<'a> Compiler<'a> {
     }
 
     fn grant(&self, permit: usize) -> &Grant {
-        &self.policy.shapes[self.permits[permit].scoped.shape].grant
+        &self.rules().shapes[self.permits[permit].scoped.shape].grant
     }
 
     fn view_at(&self, node: u32, form: RuleForm, scratch: &mut Scratch) -> NodeView {
         let index = &self.index;
-        let epoch = scratch.begin(index.device_count());
+        let epoch = scratch.begin(index.slot_count());
         self.select_policies(node, scratch);
         let Scratch {
             seen_inbound,
@@ -258,7 +330,7 @@ impl<'a> Compiler<'a> {
             peer,
             candidates,
             peers,
-            matched,
+            decision,
             admitted,
             denied,
             inbound_permits,
@@ -270,7 +342,7 @@ impl<'a> Compiler<'a> {
         } = scratch;
 
         for &permit in inbound_permits.iter() {
-            for sender in self.permits[permit].scoped.principal.members(index) {
+            for &sender in self.permits[permit].scoped.principal.members(index) {
                 if sender != node && seen_inbound[sender as usize] != epoch {
                     seen_inbound[sender as usize] = epoch;
                     candidates.push(sender);
@@ -284,20 +356,20 @@ impl<'a> Compiler<'a> {
                 Direction::Inbound,
                 inbound_permits,
                 inbound_forbids,
-                matched,
+                decision,
             );
-            if matched.is_empty() {
+            if decision.matched.is_empty() {
                 denied.push(sender);
                 continue;
             }
             peer[sender as usize] = epoch;
             peers.push(sender);
-            admitted.extend(matched.iter().map(|&permit| (sender, permit)));
+            admitted.extend(decision.matched.iter().map(|&permit| (sender, permit)));
         }
 
         candidates.clear();
         for &permit in outbound_permits.iter() {
-            for target in self.permits[permit].scoped.resource.members(index) {
+            for &target in self.permits[permit].scoped.resource.members(index) {
                 let at = target as usize;
                 if target != node && peer[at] != epoch && seen_outbound[at] != epoch {
                     seen_outbound[at] = epoch;
@@ -312,9 +384,9 @@ impl<'a> Compiler<'a> {
                 Direction::Outbound,
                 outbound_permits,
                 outbound_forbids,
-                matched,
+                decision,
             );
-            if !matched.is_empty() {
+            if !decision.matched.is_empty() {
                 peer[target as usize] = epoch;
                 peers.push(target);
             }
@@ -368,8 +440,8 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// Permits (positions) that let `from` connect to `to`, into `matched`;
-    /// empty when the pair is denied. `permits` and `forbids` are the
+    /// Permits (positions) that let `from` connect to `to`, into
+    /// `decision.matched`; empty when the pair is denied. `permits` and `forbids` are the
     /// policies whose scope already admits the node's side of the pair.
     fn decide(
         &self,
@@ -378,8 +450,9 @@ impl<'a> Compiler<'a> {
         direction: Direction,
         permits: &[usize],
         forbids: &[usize],
-        matched: &mut Vec<usize>,
+        decision: &mut Decision,
     ) {
+        let Decision { matched, cache } = decision;
         matched.clear();
         let other = match direction {
             Direction::Inbound => from,
@@ -408,71 +481,135 @@ impl<'a> Compiler<'a> {
             }
         }
         if (conditional_permit || (conditional_forbid && !matched.is_empty()))
-            && !self.authorize_conditional(from, to, matched)
+            && !self.conditional(from, to, cache, matched)
         {
             matched.clear();
         }
     }
 
-    /// Asks Cedar about the conditional policies alone: adds the satisfied
-    /// conditional permits (positions) to `matched`, or returns `false` when
-    /// a conditional forbid is satisfied. Each policy is evaluated on its
-    /// own, so combining this with the scope-decided policies gives Cedar's
-    /// answer for the whole set.
-    fn authorize_conditional(&self, from: u32, to: u32, matched: &mut Vec<usize>) -> bool {
-        let Some(response) = self.ask(from, to, &self.policy.conditional) else {
-            return false;
+    /// Cedar's answer on the conditional policies for `from` connecting to
+    /// `to`: adds the satisfied conditional permits to `matched`, or returns
+    /// `false` when a conditional forbid is satisfied.
+    ///
+    /// Policies can only tell two devices apart by which entities they name
+    /// each device is equal to or `in` (there are no attributes, devices are
+    /// never ancestors and a pair never joins a device with itself), so the
+    /// answer is a function of each side's [`Compiler::signature`] and is
+    /// asked once per pair of signatures.
+    fn conditional(
+        &self,
+        from: u32,
+        to: u32,
+        cache: &mut HashMap<(u128, u128), Option<Vec<usize>>>,
+        matched: &mut Vec<usize>,
+    ) -> bool {
+        let uncached;
+        let answer = if let (Some(from_signature), Some(to_signature)) =
+            (self.signature(from), self.signature(to))
+        {
+            cache
+                .entry((from_signature, to_signature))
+                .or_insert_with(|| self.authorize_conditional(from, to))
+        } else {
+            uncached = self.authorize_conditional(from, to);
+            &uncached
         };
-        for id in response.diagnostics().reason() {
-            match self.permit_by_id.get(id) {
-                Some(&permit) => matched.push(permit),
-                None => return false,
+        match answer {
+            Some(permits) => {
+                matched.extend_from_slice(permits);
+                true
             }
+            None => false,
         }
-        true
     }
 
-    /// Permits (positions) Cedar finds satisfied for `from` connecting to
-    /// `to` over the whole policy set, into `matched`; empty when Cedar
-    /// denies.
-    fn authorize(&self, from: u32, to: u32, matched: &mut Vec<usize>) {
-        matched.clear();
-        let Some(response) = self.ask(from, to, &self.policy.set) else {
-            return;
-        };
-        if response.decision() == Decision::Deny {
-            return;
+    /// Which entities the conditional policies name `device` is equal to or
+    /// `in` (bit `n` for the `n`th literal); `None` past 128 literals, when
+    /// every pair is asked on its own.
+    fn signature(&self, device: u32) -> Option<u128> {
+        if self.literals.len() > 128 {
+            return None;
         }
-        matched.extend(
-            response
-                .diagnostics()
-                .reason()
-                .filter_map(|id| self.permit_by_id.get(id).copied()),
-        );
+        Some(
+            self.index
+                .ancestors(device)
+                .iter()
+                .filter_map(|ancestor| self.literals.binary_search(ancestor).ok())
+                .fold(0, |signature, bit| signature | (1 << bit)),
+        )
+    }
+
+    /// Asks Cedar about the conditional policies alone: the satisfied
+    /// conditional permits (positions), or `None` when a conditional forbid
+    /// is satisfied. Each policy is evaluated on its own, so combining this
+    /// with the scope-decided policies gives Cedar's answer for the whole
+    /// set.
+    fn authorize_conditional(&self, from: u32, to: u32) -> Option<Vec<usize>> {
+        let response = self.ask(from, to, &self.rules().conditional)?;
+        response
+            .diagnostics()
+            .reason()
+            .map(|id| self.permit_by_id.get(id).copied())
+            .collect()
     }
 
     fn ask(&self, from: u32, to: u32, set: &PolicySet) -> Option<Response> {
-        let (from, to) = (self.index.device(from), self.index.device(to));
-        let types = &self.policy.types;
+        let (from_id, to_id) = (self.index.device(from), self.index.device(to));
+        let rules = self.rules();
         let request = Request::new(
-            types.device(from),
-            self.policy.connect.clone(),
-            types.device(to),
+            rules.types.device(from_id),
+            rules.connect.clone(),
+            rules.types.device(to_id),
             Context::empty(),
-            Some(&self.policy.schema),
+            Some(&rules.schema),
         );
         let request = match request {
             Ok(request) => request,
             Err(error) => {
-                tracing::error!(%from, %to, %error, "policy request rejected by the schema");
+                tracing::error!(from = %from_id, to = %to_id, %error, "policy request rejected by the schema");
                 return None;
             }
         };
-        let response = self.authorizer.is_authorized(&request, set, &self.entities);
+        let entities = self.request_entities(from, to)?;
+        let response = self.authorizer.is_authorized(&request, set, &entities);
         for error in response.diagnostics().errors() {
-            tracing::warn!(%from, %to, %error, "policy evaluation error; policy skipped");
+            tracing::warn!(from = %from_id, to = %to_id, %error, "policy evaluation error; policy skipped");
         }
         Some(response)
+    }
+
+    /// What Cedar needs to evaluate a request from `from` to `to`: both
+    /// devices and the entities the policies name, each with its transitive
+    /// ancestors as parents. Conditions can only reach entities through the
+    /// principal, the resource and literals, so evaluation over these equals
+    /// evaluation over the whole directory.
+    fn request_entities(&self, from: u32, to: u32) -> Option<Entities> {
+        let index = &self.index;
+        let entity = |at: u32| -> Option<Entity> {
+            let parents = index
+                .ancestors(at)
+                .iter()
+                .filter(|&&ancestor| ancestor != at)
+                .map(|&ancestor| index.uid(ancestor).cloned())
+                .collect::<Option<HashSet<_>>>()?;
+            Some(Entity::new_no_attrs(index.uid(at)?.clone(), parents))
+        };
+        let mut entities = Vec::with_capacity(2 + self.literals.len());
+        for at in [from, to].into_iter().chain(
+            self.literals
+                .iter()
+                .copied()
+                .filter(|&literal| literal != from && literal != to),
+        ) {
+            entities.push(entity(at)?);
+        }
+        match Entities::from_entities(entities, None) {
+            Ok(entities) => Some(entities),
+            Err(error) => {
+                tracing::error!(%error, "cannot assemble the entities of a policy request");
+                None
+            }
+        }
     }
 
     /// Whether `permit`'s inbound rules can name its whole principal group
@@ -539,6 +676,15 @@ fn rules(from: Subject, grant: &Grant) -> impl Iterator<Item = InboundRule> + '_
     })
 }
 
+/// The permits that matched a pair, and Cedar's answers on the conditional
+/// policies by pair of signatures. The cache lives as long as the
+/// [`Scratch`], within one computation over one compiler state.
+#[derive(Debug, Default)]
+struct Decision {
+    matched: Vec<usize>,
+    cache: HashMap<(u128, u128), Option<Vec<usize>>>,
+}
+
 /// Per-thread buffers reused across nodes. Per-device marks compare against
 /// the current epoch, so they need no clearing between nodes.
 #[derive(Debug, Default)]
@@ -549,7 +695,7 @@ struct Scratch {
     peer: Vec<u32>,
     candidates: Vec<u32>,
     peers: Vec<u32>,
-    matched: Vec<usize>,
+    decision: Decision,
     /// Inbound senders and each permit that admitted them.
     admitted: Vec<(u32, usize)>,
     /// Inbound candidates a forbid (or Cedar) denied.

@@ -1,8 +1,4 @@
-//! Policy scopes resolved to device sets of one directory snapshot.
-
-use std::iter::Copied;
-use std::ops::Range;
-use std::slice;
+//! Policy scopes resolved to device sets of the indexed directory.
 
 use crate::directory::{Index, Types};
 use crate::policy::ScopeConstraint;
@@ -28,7 +24,7 @@ impl Scope {
         match constraint {
             ScopeConstraint::Any => Self::All,
             ScopeConstraint::Eq(uid) => match index.resolve(types, uid) {
-                Some(device) if device < index.device_count() => Self::Members(device),
+                Some(device) if index.is_device(device) => Self::Members(device),
                 Some(_) | None => Self::Empty,
             },
             ScopeConstraint::In(uid) => members(uid),
@@ -46,36 +42,12 @@ impl Scope {
         }
     }
 
-    pub(super) fn members(self, index: &Index) -> Members<'_> {
+    /// The devices of this scope, sorted.
+    pub(super) fn members(self, index: &Index) -> &[u32] {
         match self {
-            Self::All => Members::All(0..index.device_count()),
-            Self::Members(entity) => Members::Some(index.members(entity).iter().copied()),
-            Self::Empty => Members::Some([].iter().copied()),
-        }
-    }
-}
-
-/// Iterator over the devices of a [`Scope`].
-#[derive(Clone, Debug)]
-pub(super) enum Members<'a> {
-    All(Range<u32>),
-    Some(Copied<slice::Iter<'a, u32>>),
-}
-
-impl Iterator for Members<'_> {
-    type Item = u32;
-
-    fn next(&mut self) -> Option<u32> {
-        match self {
-            Self::All(range) => range.next(),
-            Self::Some(devices) => devices.next(),
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        match self {
-            Self::All(range) => range.size_hint(),
-            Self::Some(devices) => devices.size_hint(),
+            Self::All => index.devices(),
+            Self::Members(entity) => index.members(entity),
+            Self::Empty => &[],
         }
     }
 }

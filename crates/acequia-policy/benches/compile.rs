@@ -85,16 +85,8 @@ impl Fixture {
         // 2% servers, the rest user devices, two per user.
         let servers = (devices / 50).max(DEPARTMENTS);
         let user_devices = devices - servers;
-        let teams = DEPARTMENTS * TEAMS_PER_DEPARTMENT;
         for user in 0..user_devices.div_ceil(2) {
-            let mut groups = vec![group(TEAM + user % teams)];
-            if user % 50 == 7 {
-                groups.push(group(CONTRACTORS));
-            }
-            if user < 20 {
-                groups.push(group(ADMINS));
-            }
-            directory.add_user(id::<acequia_core::User>(2, user), groups);
+            directory.add_user(id::<acequia_core::User>(2, user), user_groups(user));
         }
         for device in 0..user_devices {
             let owner: UserId = id(2, device / 2);
@@ -120,6 +112,18 @@ impl Fixture {
             server: id(4, servers - 1),
         }
     }
+}
+
+/// Groups of the user with serial `user`.
+fn user_groups(user: u32) -> Vec<GroupId> {
+    let mut groups = vec![group(TEAM + user % (DEPARTMENTS * TEAMS_PER_DEPARTMENT))];
+    if user % 50 == 7 {
+        groups.push(group(CONTRACTORS));
+    }
+    if user < 20 {
+        groups.push(group(ADMINS));
+    }
+    groups
 }
 
 fn policy_source() -> String {
@@ -214,12 +218,12 @@ fn compile_all(bencher: Bencher<'_, '_>, devices: u32) {
 #[divan::bench(args = sizes(&[1_000]), sample_count = 1, sample_size = 1)]
 fn compile_all_exhaustive(bencher: Bencher<'_, '_>, devices: u32) {
     let fixture = fixture(devices);
-    let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
+    let reference = fixture.policy.reference(&fixture.directory).unwrap();
     bencher.bench(|| {
         fixture
             .directory
             .devices()
-            .map(|node| compiler.reference_view(node).unwrap())
+            .map(|node| reference.view(node).unwrap())
             .collect::<Vec<_>>()
     });
 }
@@ -238,6 +242,78 @@ fn recompute_after_regroup(bencher: Bencher<'_, '_>, devices: u32) {
     bencher.bench(|| {
         let affected = after.affected_since(&before, &changes);
         after.views_of(affected).unwrap()
+    });
+}
+
+/// The user of the regroup benchmarks: a plain member of the first
+/// department, moved to a team of the last one.
+fn moved_user(devices: u32) -> (UserId, Vec<GroupId>, Vec<GroupId>) {
+    let serial = 1000 % (devices / 3);
+    let moved = vec![group(TEAM + DEPARTMENTS * TEAMS_PER_DEPARTMENT - 1)];
+    (id(2, serial), user_groups(serial), moved)
+}
+
+/// One user moving department, applied in place to a prepared compiler:
+/// the index update and the affected nodes. Iterations alternate between
+/// moving the user away and back, each a single-entity change.
+#[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 20)]
+fn update_after_regroup(bencher: Bencher<'_, '_>, devices: u32) {
+    let fixture = fixture(devices);
+    let (user, home, away) = moved_user(devices);
+    let mut directory = fixture.directory.clone();
+    let mut compiler = fixture.policy.compiler(&directory).unwrap();
+    let changes = [Change::User(user)];
+    let mut flip = false;
+    bencher.bench_local(|| {
+        flip = !flip;
+        directory.add_user(user, if flip { away.clone() } else { home.clone() });
+        compiler
+            .update(&fixture.policy, &directory, &changes)
+            .unwrap()
+    });
+}
+
+/// The same move, plus recomputing the affected nodes' views: the whole
+/// per-change cost of the coordinator.
+#[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 10)]
+fn update_and_recompute_after_regroup(bencher: Bencher<'_, '_>, devices: u32) {
+    let fixture = fixture(devices);
+    let (user, home, away) = moved_user(devices);
+    let mut directory = fixture.directory.clone();
+    let mut compiler = fixture.policy.compiler(&directory).unwrap();
+    let changes = [Change::User(user)];
+    let mut flip = false;
+    bencher.bench_local(|| {
+        flip = !flip;
+        directory.add_user(user, if flip { away.clone() } else { home.clone() });
+        let affected = compiler
+            .update(&fixture.policy, &directory, &changes)
+            .unwrap();
+        compiler.views_of(affected).unwrap()
+    });
+}
+
+/// A new laptop registered for an existing user, then removed again
+/// (alternating), applied in place: the index update and affected nodes.
+#[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 20)]
+fn update_after_new_device(bencher: Bencher<'_, '_>, devices: u32) {
+    let fixture = fixture(devices);
+    let (owner, _, _) = moved_user(devices);
+    let laptop: DeviceId = id(3, u32::MAX);
+    let mut directory = fixture.directory.clone();
+    let mut compiler = fixture.policy.compiler(&directory).unwrap();
+    let changes = [Change::Device(laptop)];
+    let mut present = false;
+    bencher.bench_local(|| {
+        present = !present;
+        if present {
+            directory.add_device(laptop, Some(owner), []);
+        } else {
+            directory.remove_device(laptop);
+        }
+        compiler
+            .update(&fixture.policy, &directory, &changes)
+            .unwrap()
     });
 }
 
@@ -265,15 +341,15 @@ mod node {
     #[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 1, sample_size = 1)]
     fn laptop_exhaustive(bencher: Bencher<'_, '_>, devices: u32) {
         let fixture = fixture(devices);
-        let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
-        bencher.bench(|| compiler.reference_view(fixture.laptop).unwrap());
+        let reference = fixture.policy.reference(&fixture.directory).unwrap();
+        bencher.bench(|| reference.view(fixture.laptop).unwrap());
     }
 
     /// A server's view by exhaustive Cedar evaluation.
     #[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 1, sample_size = 1)]
     fn server_exhaustive(bencher: Bencher<'_, '_>, devices: u32) {
         let fixture = fixture(devices);
-        let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
-        bencher.bench(|| compiler.reference_view(fixture.server).unwrap());
+        let reference = fixture.policy.reference(&fixture.directory).unwrap();
+        bencher.bench(|| reference.view(fixture.server).unwrap());
     }
 }

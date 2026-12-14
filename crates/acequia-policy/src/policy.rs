@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr as _;
+use std::sync::Arc;
 
 use acequia_core::{DeviceId, InboundRule, PortRange, Protocol};
 use cedar_policy::{
@@ -12,14 +13,22 @@ use cedar_policy::{
 
 use crate::compiler::Compiler;
 use crate::directory::{Directory, DirectoryError, Types};
+use crate::reference::Reference;
 
 const SCHEMA: &str = include_str!("schema.cedarschema");
 
 /// What one policy grants on a connection.
 pub(crate) type Grant = Vec<(Protocol, PortRange)>;
 
-/// A validated policy set and what each `permit` grants.
+/// A validated policy set and what each `permit` grants. Clones share the
+/// parsed policies.
+#[derive(Clone)]
 pub struct Policy {
+    rules: Arc<Rules>,
+}
+
+/// The parsed policies behind a [`Policy`].
+pub(crate) struct Rules {
     pub(crate) set: PolicySet,
     /// Only the policies with `when` / `unless` clauses: the compiler decides
     /// the others from their scopes and asks Cedar about these alone.
@@ -33,7 +42,7 @@ pub struct Policy {
 impl std::fmt::Debug for Policy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Policy")
-            .field("shapes", &self.shapes)
+            .field("shapes", &self.rules.shapes)
             .finish_non_exhaustive()
     }
 }
@@ -186,24 +195,42 @@ impl Policy {
                 .cloned(),
         )
         .expect("invariant: policies of one set have distinct ids");
-        Ok(Self {
+        let rules = Rules {
             set,
             conditional,
             schema,
             shapes,
             types: Types::default(),
             connect,
+        };
+        Ok(Self {
+            rules: Arc::new(rules),
         })
     }
 
+    pub(crate) fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
     /// Indexes `directory` for this policy. Reuse the [`Compiler`] for every
-    /// node of the same directory snapshot.
+    /// node of the same directory, and [`Compiler::update`] it as the
+    /// directory changes.
     ///
     /// # Errors
     ///
     /// [`CompileError`] when the directory is inconsistent.
-    pub fn compiler(&self, directory: &Directory) -> Result<Compiler<'_>, CompileError> {
-        Compiler::new(self, directory)
+    pub fn compiler(&self, directory: &Directory) -> Result<Compiler, CompileError> {
+        Compiler::new(self.clone(), directory)
+    }
+
+    /// Prepares the exhaustive evaluation of this policy over `directory`:
+    /// the reference compiled views are checked against.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError`] when the directory is inconsistent.
+    pub fn reference(&self, directory: &Directory) -> Result<Reference, CompileError> {
+        Reference::new(self.clone(), directory)
     }
 
     /// Computes the view of every device in `directory` at once.

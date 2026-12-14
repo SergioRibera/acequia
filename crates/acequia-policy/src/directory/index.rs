@@ -1,55 +1,24 @@
-//! Dense membership index over a [`Directory`]: the transitive ancestors and
-//! the member devices of every entity, so policy scopes resolve to device
-//! sets without asking Cedar.
+//! Membership index over a [`Directory`]: the transitive ancestors and the
+//! member devices of every entity, so policy scopes resolve to device sets
+//! without asking Cedar.
 //!
-//! Every entity gets a dense position: devices first (`0..devices`, in id
-//! order), then users, groups and organizations. A device's position is both
-//! its device index and its entity index. Positions are `u32` to halve the
-//! memory of the rows at millions of devices.
+//! Every entity holds a slot at a stable position (`u32`, to halve the
+//! memory of the rows at millions of devices). Positions are handed out as
+//! entities arrive and reused after they leave, so a change only touches
+//! the rows of the changed entities and their descendants instead of
+//! renumbering the directory. Organizations get a slot with their first
+//! entity and keep it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use acequia_core::{DeviceId, GroupId, Id, IdKind, LocalId, OrgId, UserId};
+use acequia_core::{DeviceId, GroupId, Id, LocalId, OrgId, UserId};
 use cedar_policy::EntityUid;
+use rayon::prelude::*;
 
-use super::{Directory, Types};
+use super::{Directory, DirectoryError, Types, unknown};
 
-/// Rows of positions packed in one buffer: row `i` is
-/// `items[offsets[i]..offsets[i + 1]]`.
-#[derive(Debug)]
-struct Rows {
-    offsets: Vec<usize>,
-    items: Vec<u32>,
-}
-
-impl Default for Rows {
-    fn default() -> Self {
-        Self {
-            offsets: vec![0],
-            items: Vec::new(),
-        }
-    }
-}
-
-impl Rows {
-    /// Row `row`. Rows are only addressed by positions the index handed out,
-    /// which are always in range.
-    fn row(&self, row: u32) -> &[u32] {
-        let row = row as usize;
-        &self.items[self.offsets[row]..self.offsets[row + 1]]
-    }
-
-    fn push_sorted(&mut self, row: &mut Vec<u32>) {
-        row.sort_unstable();
-        row.dedup();
-        self.items.extend_from_slice(row);
-        self.offsets.push(self.items.len());
-        row.clear();
-    }
-}
-
-/// What an entity position names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a position names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum EntityRef {
     Device(DeviceId),
     User(UserId),
@@ -57,72 +26,172 @@ pub(crate) enum EntityRef {
     Org(OrgId),
 }
 
+impl EntityRef {
+    fn org(self) -> OrgId {
+        match self {
+            Self::Device(id) => id.org(),
+            Self::User(id) => id.org(),
+            Self::Group(id) => id.org(),
+            Self::Org(org) => org,
+        }
+    }
+
+    fn uid(self, types: &Types) -> EntityUid {
+        match self {
+            Self::Device(id) => types.device(id),
+            Self::User(id) => types.user(id),
+            Self::Group(id) => types.group(id),
+            Self::Org(org) => types.org(org),
+        }
+    }
+}
+
+/// One entity and what the index keeps about it, besides its ancestor and
+/// member rows.
+#[derive(Debug, Default)]
+struct Slot {
+    /// `None` while the slot is free.
+    entity: Option<EntityRef>,
+    /// Position of the entity's own organization (itself for one).
+    org: u32,
+    /// Direct parents: the owner and groups of a device, the groups of a
+    /// user or group. Never the organization. Sorted.
+    parents: Vec<u32>,
+    /// Entities whose direct parents include this one, sorted.
+    children: Vec<u32>,
+    /// Members whose own organization is not this entity's.
+    foreign: u32,
+    /// For an organization: live devices whose own organization it is.
+    own_devices: u32,
+    /// Cedar uid, for the requests that ask Cedar.
+    uid: Option<EntityUid>,
+}
+
 /// Ancestors and members of every entity of a [`Directory`].
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Index {
-    devices: Vec<DeviceId>,
-    users: Vec<UserId>,
-    groups: Vec<GroupId>,
-    orgs: Vec<OrgId>,
-    /// Per entity: itself and every entity it is transitively `in`, sorted.
-    ancestors: Rows,
-    /// Per entity: every device transitively `in` it (itself for a device),
-    /// sorted.
-    members: Rows,
-    /// Per entity: whether every member device belongs to the entity's own
-    /// organization (no cross-organization membership).
-    pure: Vec<bool>,
-    /// Per organization (in `orgs` order): devices whose own organization it is.
-    own_devices: Vec<u32>,
+    slots: Vec<Slot>,
+    /// Per position: itself and every entity it is transitively `in`,
+    /// organizations included, sorted. Apart from [`Slot`]: membership tests
+    /// read these rows for every candidate pair.
+    ancestors: Vec<Vec<u32>>,
+    /// Per position: every device transitively `in` it (itself for a
+    /// device), sorted.
+    members: Vec<Vec<u32>>,
+    free: Vec<u32>,
+    /// Live device positions, sorted.
+    devices: Vec<u32>,
+    device_at: HashMap<DeviceId, u32>,
+    user_at: HashMap<UserId, u32>,
+    group_at: HashMap<GroupId, u32>,
+    org_at: HashMap<OrgId, u32>,
 }
 
 impl Index {
-    /// Indexes `directory`. References to users or groups the directory does
-    /// not hold are skipped: [`Directory::entities`] rejects them first.
-    pub(crate) fn new(directory: &Directory) -> Self {
-        let devices: Vec<DeviceId> = directory.devices.keys().copied().collect();
-        let users: Vec<UserId> = directory.users.keys().copied().collect();
-        let groups: Vec<GroupId> = directory.groups.keys().copied().collect();
-        let orgs: Vec<OrgId> = devices
-            .iter()
-            .map(Id::org)
-            .chain(users.iter().map(Id::org))
-            .chain(groups.iter().map(Id::org))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
+    /// Indexes `directory`.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectoryError`] when a membership names an entity the directory
+    /// lacks or groups are nested in a cycle.
+    pub(crate) fn new(directory: &Directory, types: &Types) -> Result<Self, DirectoryError> {
+        let everything: Vec<EntityRef> = directory
+            .groups
+            .keys()
+            .map(|&id| EntityRef::Group(id))
+            .chain(directory.users.keys().map(|&id| EntityRef::User(id)))
+            .chain(directory.devices.keys().map(|&id| EntityRef::Device(id)))
             .collect();
-        let mut index = Self {
-            devices,
-            users,
-            groups,
-            orgs,
-            ancestors: Rows::default(),
-            members: Rows::default(),
-            pure: Vec::new(),
-            own_devices: Vec::new(),
-        };
-        index.ancestors = index.build_ancestors(directory);
-        index.members = index.build_members();
-        index.pure = index.build_pure();
-        index.own_devices = index.build_own_devices();
-        index
+        let mut index = Self::default();
+        index.update(directory, types, everything)?;
+        Ok(index)
     }
 
-    pub(crate) fn device_count(&self) -> u32 {
-        position(self.devices.len())
+    /// Brings the index to `directory`, given every entity whose entry was
+    /// added, removed or edited since the directory the index reflects.
+    /// Checks everything before changing anything, so on error the index
+    /// still reflects the previous directory.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectoryError::UnknownReference`] when a changed entry names an
+    /// entity that is neither in `directory` nor indexed or changed, or a
+    /// removed entity is still named by an entry not listed as changed;
+    /// [`DirectoryError::Cycle`] when a changed group closes a nesting cycle.
+    pub(crate) fn update(
+        &mut self,
+        directory: &Directory,
+        types: &Types,
+        mut changed: Vec<EntityRef>,
+    ) -> Result<(), DirectoryError> {
+        changed.sort_unstable();
+        changed.dedup();
+        self.validate(directory, &changed)?;
+
+        let (present, removed): (Vec<EntityRef>, Vec<EntityRef>) = changed
+            .into_iter()
+            .partition(|&entity| directory.contains(entity));
+        let removed: Vec<u32> = removed
+            .into_iter()
+            .filter_map(|entity| self.position(entity))
+            .collect();
+
+        let present: Vec<u32> = present
+            .into_iter()
+            .map(|entity| match self.position(entity) {
+                Some(at) => at,
+                None => self.create(entity, types),
+            })
+            .collect();
+        for &at in &present {
+            let parents = self.direct_parents(directory, at);
+            self.set_parents(at, parents);
+        }
+        for &at in &removed {
+            self.set_parents(at, Vec::new());
+        }
+
+        self.recompute(&self.descendants(&present));
+        for &at in &removed {
+            self.release(at);
+        }
+        Ok(())
+    }
+
+    /// Positions of every slot, free ones included: the size of per-entity
+    /// marks.
+    pub(crate) fn slot_count(&self) -> u32 {
+        position(self.slots.len())
+    }
+
+    /// Live device positions, sorted.
+    pub(crate) fn devices(&self) -> &[u32] {
+        &self.devices
     }
 
     /// Id of the device at `device`.
+    ///
+    /// # Panics
+    ///
+    /// When `device` does not hold a device: positions come from
+    /// [`Index::devices`] and member rows, which hold only devices.
     pub(crate) fn device(&self, device: u32) -> DeviceId {
-        self.devices[device as usize]
+        match self.entity(device) {
+            EntityRef::Device(id) => id,
+            other => panic!("invariant: position {device} holds a device, not {other:?}"),
+        }
+    }
+
+    pub(crate) fn is_device(&self, entity: u32) -> bool {
+        matches!(self.slot(entity).entity, Some(EntityRef::Device(_)))
     }
 
     pub(crate) fn ancestors(&self, entity: u32) -> &[u32] {
-        self.ancestors.row(entity)
+        &self.ancestors[entity as usize]
     }
 
     pub(crate) fn members(&self, entity: u32) -> &[u32] {
-        self.members.row(entity)
+        &self.members[entity as usize]
     }
 
     /// Whether `device` is transitively `in` `entity` (or is it).
@@ -130,50 +199,55 @@ impl Index {
         self.ancestors(device).binary_search(&entity).is_ok()
     }
 
+    /// Whether every member device belongs to the entity's own organization.
     pub(crate) fn is_pure(&self, entity: u32) -> bool {
-        self.pure[entity as usize]
+        self.slot(entity).foreign == 0
+    }
+
+    /// Cedar uid of `entity`.
+    pub(crate) fn uid(&self, entity: u32) -> Option<&EntityUid> {
+        self.slot(entity).uid.as_ref()
     }
 
     /// Organizations with at least one device of their own, and how many.
     pub(crate) fn orgs_with_devices(&self) -> impl Iterator<Item = (OrgId, u32)> + '_ {
-        self.orgs
+        self.org_at
             .iter()
-            .copied()
-            .zip(self.own_devices.iter().copied())
+            .map(|(&org, &at)| (org, self.slot(at).own_devices))
             .filter(|&(_, count)| count > 0)
     }
 
     pub(crate) fn device_position(&self, id: DeviceId) -> Option<u32> {
-        self.devices.binary_search(&id).ok().map(position)
+        self.device_at.get(&id).copied()
     }
 
     pub(crate) fn user_position(&self, id: UserId) -> Option<u32> {
-        let found = self.users.binary_search(&id).ok()?;
-        Some(self.user_base() + position(found))
+        self.user_at.get(&id).copied()
     }
 
     pub(crate) fn group_position(&self, id: GroupId) -> Option<u32> {
-        let found = self.groups.binary_search(&id).ok()?;
-        Some(self.group_base() + position(found))
+        self.group_at.get(&id).copied()
     }
 
-    fn org_position(&self, id: OrgId) -> Option<u32> {
-        let found = self.orgs.binary_search(&id).ok()?;
-        Some(self.org_base() + position(found))
+    fn position(&self, entity: EntityRef) -> Option<u32> {
+        match entity {
+            EntityRef::Device(id) => self.device_position(id),
+            EntityRef::User(id) => self.user_position(id),
+            EntityRef::Group(id) => self.group_position(id),
+            EntityRef::Org(id) => self.org_at.get(&id).copied(),
+        }
     }
 
     /// What `entity` names.
+    ///
+    /// # Panics
+    ///
+    /// When `entity` is a free slot: positions are only taken from the
+    /// index's own live rows and lookups.
     pub(crate) fn entity(&self, entity: u32) -> EntityRef {
-        let at = |base: u32| (entity - base) as usize;
-        if entity < self.user_base() {
-            EntityRef::Device(self.devices[entity as usize])
-        } else if entity < self.group_base() {
-            EntityRef::User(self.users[at(self.user_base())])
-        } else if entity < self.org_base() {
-            EntityRef::Group(self.groups[at(self.group_base())])
-        } else {
-            EntityRef::Org(self.orgs[at(self.org_base())])
-        }
+        self.slot(entity)
+            .entity
+            .expect("invariant: positions handed out by the index are live")
     }
 
     /// Position of the entity `uid` names, if the directory holds it. Only
@@ -182,7 +256,7 @@ impl Index {
         let kind = uid.type_name();
         let id = uid.id().unescaped();
         if *kind == types.org {
-            self.org_position(OrgId::from(parse_hex::<32>(id)?))
+            self.position(EntityRef::Org(OrgId::from(parse_hex::<32>(id)?)))
         } else {
             let (org, local) = id.split_once('/')?;
             let org = OrgId::from(parse_hex::<32>(org)?);
@@ -199,166 +273,384 @@ impl Index {
         }
     }
 
-    fn user_base(&self) -> u32 {
-        position(self.devices.len())
+    /// Positions are only ever taken from the index itself, so they are in
+    /// range.
+    fn slot(&self, at: u32) -> &Slot {
+        &self.slots[at as usize]
     }
 
-    fn group_base(&self) -> u32 {
-        self.user_base() + position(self.users.len())
+    fn slot_mut(&mut self, at: u32) -> &mut Slot {
+        &mut self.slots[at as usize]
     }
 
-    fn org_base(&self) -> u32 {
-        self.group_base() + position(self.groups.len())
-    }
-
-    fn entity_count(&self) -> u32 {
-        self.org_base() + position(self.orgs.len())
-    }
-
-    fn org_of<K: IdKind>(&self, id: Id<K>) -> u32 {
-        self.org_position(id.org())
-            .expect("invariant: every entity's organization is indexed")
-    }
-
-    /// Organization position of `entity`.
-    fn entity_org(&self, entity: u32) -> u32 {
-        match self.entity(entity) {
-            EntityRef::Device(id) => self.org_of(id),
-            EntityRef::User(id) => self.org_of(id),
-            EntityRef::Group(id) => self.org_of(id),
-            EntityRef::Org(_) => entity,
-        }
-    }
-
-    fn build_ancestors(&self, directory: &Directory) -> Rows {
-        let closures = self.group_closures(directory);
-        let groups_closure = |groups: &BTreeSet<GroupId>, row: &mut Vec<u32>| {
-            for &group in groups {
-                if let Ok(found) = self.groups.binary_search(&group) {
-                    row.extend_from_slice(&closures[found]);
+    /// Rejects changes the index could not apply exactly: references to
+    /// entities that will not be indexed, removed entities still referenced
+    /// by entries that were not changed, and nesting cycles.
+    fn validate(&self, directory: &Directory, changed: &[EntityRef]) -> Result<(), DirectoryError> {
+        let is_changed = |entity: EntityRef| changed.binary_search(&entity).is_ok();
+        let known = |entity: EntityRef| {
+            directory.contains(entity) && (is_changed(entity) || self.position(entity).is_some())
+        };
+        for &entity in changed {
+            for parent in directory.parents(entity) {
+                if !known(parent) {
+                    return Err(unknown(entity, parent));
                 }
             }
-        };
-        let user_closure = |user: UserId, row: &mut Vec<u32>| {
-            if let Some(groups) = directory.users.get(&user)
-                && let Some(position) = self.user_position(user)
+            if !directory.contains(entity)
+                && let Some(at) = self.position(entity)
             {
-                row.extend([position, self.org_of(user)]);
-                groups_closure(groups, row);
+                for &child in &self.slot(at).children {
+                    let child = self.entity(child);
+                    if !is_changed(child) {
+                        return Err(unknown(child, entity));
+                    }
+                }
             }
-        };
-
-        let mut rows = Rows::default();
-        let mut row = Vec::new();
-        for (device, (&id, entry)) in (0..).zip(&directory.devices) {
-            row.extend([device, self.org_of(id)]);
-            if let Some(owner) = entry.owner {
-                user_closure(owner, &mut row);
-            }
-            groups_closure(&entry.groups, &mut row);
-            rows.push_sorted(&mut row);
         }
-        for &user in &self.users {
-            user_closure(user, &mut row);
-            rows.push_sorted(&mut row);
-        }
-        for closure in &closures {
-            row.extend_from_slice(closure);
-            rows.push_sorted(&mut row);
-        }
-        for org in self.org_base()..self.entity_count() {
-            row.push(org);
-            rows.push_sorted(&mut row);
-        }
-        rows
+        directory.check_acyclic(changed.iter().filter_map(|&entity| match entity {
+            EntityRef::Group(id) => Some(id),
+            EntityRef::Device(_) | EntityRef::User(_) | EntityRef::Org(_) => None,
+        }))
     }
 
-    /// Per group (in `groups` order): itself, every group it is nested in
-    /// and the organizations of all of them. Tolerates cycles.
-    fn group_closures(&self, directory: &Directory) -> Vec<Vec<u32>> {
-        let mut seen = vec![false; self.groups.len()];
-        let mut pending = Vec::new();
-        let mut visited = Vec::new();
-        self.groups
-            .iter()
-            .map(|&start| {
-                pending.push(start);
-                let mut closure = Vec::new();
-                while let Some(group) = pending.pop() {
-                    let Ok(found) = self.groups.binary_search(&group) else {
-                        continue;
-                    };
-                    if std::mem::replace(&mut seen[found], true) {
-                        continue;
-                    }
-                    visited.push(found);
-                    closure.extend([self.group_base() + position(found), self.org_of(group)]);
-                    if let Some(parents) = directory.groups.get(&group) {
-                        pending.extend(parents.iter().copied());
-                    }
+    /// Takes a free slot for `entity` (and one for its organization when it
+    /// is the first entity of it).
+    fn create(&mut self, entity: EntityRef, types: &Types) -> u32 {
+        let org = self.org_slot(entity.org(), types);
+        let at = self.alloc(Slot {
+            entity: Some(entity),
+            org,
+            uid: Some(entity.uid(types)),
+            ..Slot::default()
+        });
+        match entity {
+            EntityRef::Device(id) => {
+                self.device_at.insert(id, at);
+                insert_sorted(&mut self.devices, at);
+                self.slot_mut(org).own_devices += 1;
+            }
+            EntityRef::User(id) => {
+                self.user_at.insert(id, at);
+            }
+            EntityRef::Group(id) => {
+                self.group_at.insert(id, at);
+            }
+            EntityRef::Org(_) => {}
+        }
+        at
+    }
+
+    fn org_slot(&mut self, org: OrgId, types: &Types) -> u32 {
+        if let Some(&at) = self.org_at.get(&org) {
+            return at;
+        }
+        let entity = EntityRef::Org(org);
+        let at = self.alloc(Slot {
+            entity: Some(entity),
+            uid: Some(entity.uid(types)),
+            ..Slot::default()
+        });
+        self.slot_mut(at).org = at;
+        self.ancestors[at as usize].push(at);
+        self.org_at.insert(org, at);
+        at
+    }
+
+    /// A position for `slot`, with empty rows.
+    fn alloc(&mut self, slot: Slot) -> u32 {
+        if let Some(at) = self.free.pop() {
+            *self.slot_mut(at) = slot;
+            at
+        } else {
+            self.slots.push(slot);
+            self.ancestors.push(Vec::new());
+            self.members.push(Vec::new());
+            position(self.slots.len() - 1)
+        }
+    }
+
+    /// Frees a removed entity's slot. Its members and children are gone by
+    /// now: they were all changed and recomputed without it.
+    fn release(&mut self, at: u32) {
+        let slot = std::mem::take(self.slot_mut(at));
+        let ancestors = std::mem::take(&mut self.ancestors[at as usize]);
+        self.members[at as usize].clear();
+        debug_assert!(slot.children.is_empty() && slot.parents.is_empty());
+        match slot.entity {
+            Some(EntityRef::Device(id)) => {
+                for &ancestor in ancestors.iter().filter(|&&ancestor| ancestor != at) {
+                    self.remove_member(ancestor, at, slot.org);
                 }
-                for found in visited.drain(..) {
-                    seen[found] = false;
+                self.device_at.remove(&id);
+                remove_sorted(&mut self.devices, at);
+                self.slot_mut(slot.org).own_devices -= 1;
+            }
+            Some(EntityRef::User(id)) => {
+                self.user_at.remove(&id);
+            }
+            Some(EntityRef::Group(id)) => {
+                self.group_at.remove(&id);
+            }
+            Some(EntityRef::Org(_)) | None => {}
+        }
+        self.free.push(at);
+    }
+
+    /// Direct parents of the entity at `at` as `directory` lists them.
+    /// [`Index::validate`] has checked that every one is indexed.
+    fn direct_parents(&self, directory: &Directory, at: u32) -> Vec<u32> {
+        let mut parents: Vec<u32> = directory
+            .parents(self.entity(at))
+            .filter_map(|parent| self.position(parent))
+            .collect();
+        parents.sort_unstable();
+        parents.dedup();
+        parents
+    }
+
+    fn set_parents(&mut self, at: u32, parents: Vec<u32>) {
+        let old = std::mem::replace(&mut self.slot_mut(at).parents, parents);
+        let new = self.slot(at).parents.clone();
+        for_each_difference(&old, &new, |parent, added| {
+            let children = &mut self.slot_mut(parent).children;
+            if added {
+                insert_sorted(children, at);
+            } else {
+                remove_sorted(children, at);
+            }
+        });
+    }
+
+    /// `roots` and everything transitively under them.
+    fn descendants(&self, roots: &[u32]) -> Vec<u32> {
+        let mut seen = vec![false; self.slots.len()];
+        let mut pending = roots.to_vec();
+        let mut out = Vec::new();
+        while let Some(at) = pending.pop() {
+            if !std::mem::replace(&mut seen[at as usize], true) {
+                out.push(at);
+                pending.extend_from_slice(&self.slot(at).children);
+            }
+        }
+        out
+    }
+
+    /// Recomputes the ancestors of `stale` (closed under descendants) and
+    /// the member rows that depend on them. Entities outside `stale` keep
+    /// their rows: none of their ancestry changed.
+    fn recompute(&mut self, stale: &[u32]) {
+        let mut groups = Vec::new();
+        let mut users = Vec::new();
+        let mut devices = Vec::new();
+        for &at in stale {
+            match self.entity(at) {
+                EntityRef::Group(_) => groups.push(at),
+                EntityRef::User(_) => users.push(at),
+                EntityRef::Device(_) => devices.push(at),
+                EntityRef::Org(_) => {}
+            }
+        }
+        let mut row = Vec::new();
+        for at in self.parents_first(&groups) {
+            self.ancestors[at as usize] = self.ancestor_row(at, &mut row);
+        }
+        // Users only have groups as parents, devices only users and groups:
+        // each batch depends on finished rows alone.
+        let rows = self.ancestor_rows(&users);
+        for (at, ancestors) in users.into_iter().zip(rows) {
+            self.ancestors[at as usize] = ancestors;
+        }
+        devices.sort_unstable();
+        let rows = self.ancestor_rows(&devices);
+        for (at, ancestors) in devices.into_iter().zip(rows) {
+            let old = std::mem::replace(&mut self.ancestors[at as usize], ancestors);
+            let new = self.ancestors[at as usize].clone();
+            let org = self.slot(at).org;
+            for_each_difference(&old, &new, |ancestor, added| {
+                if added {
+                    self.add_member(ancestor, at, org);
+                } else {
+                    self.remove_member(ancestor, at, org);
                 }
-                closure.sort_unstable();
-                closure.dedup();
-                closure
-            })
+            });
+        }
+    }
+
+    /// `groups` ordered so every group comes after its parents among them.
+    fn parents_first(&self, groups: &[u32]) -> Vec<u32> {
+        let wanted: HashSet<u32> = groups.iter().copied().collect();
+        let mut placed = HashSet::new();
+        let mut out = Vec::with_capacity(groups.len());
+        let mut stack: Vec<(u32, usize)> = Vec::new();
+        for &start in groups {
+            if !placed.insert(start) {
+                continue;
+            }
+            stack.push((start, 0));
+            while let Some((group, next)) = stack.pop() {
+                let parent = self.slot(group).parents.get(next).copied();
+                match parent {
+                    Some(parent) => {
+                        stack.push((group, next + 1));
+                        if wanted.contains(&parent) && placed.insert(parent) {
+                            stack.push((parent, 0));
+                        }
+                    }
+                    None => out.push(group),
+                }
+            }
+        }
+        out
+    }
+
+    /// Ancestor rows of `entities`, whose parents' rows are final, computed
+    /// in parallel.
+    fn ancestor_rows(&self, entities: &[u32]) -> Vec<Vec<u32>> {
+        entities
+            .par_iter()
+            .with_min_len(1024)
+            .map_init(Vec::new, |row, &at| self.ancestor_row(at, row))
             .collect()
     }
 
-    fn build_members(&self) -> Rows {
-        let mut counts = vec![0usize; self.entity_count() as usize];
-        for device in 0..self.device_count() {
-            for &ancestor in self.ancestors(device) {
-                counts[ancestor as usize] += 1;
-            }
+    /// Itself, its organization and its parents' ancestors.
+    fn ancestor_row(&self, at: u32, row: &mut Vec<u32>) -> Vec<u32> {
+        let slot = self.slot(at);
+        row.clear();
+        row.extend([at, slot.org]);
+        for &parent in &slot.parents {
+            row.extend_from_slice(self.ancestors(parent));
         }
-        let mut offsets = Vec::with_capacity(counts.len() + 1);
-        offsets.push(0);
-        let mut total = 0;
-        for count in &counts {
-            total += count;
-            offsets.push(total);
-        }
-        // Devices are visited in order, so every row comes out sorted.
-        let mut next: Vec<usize> = offsets[..counts.len()].to_vec();
-        let mut items = vec![0; total];
-        for device in 0..self.device_count() {
-            for &ancestor in self.ancestors(device) {
-                let slot = &mut next[ancestor as usize];
-                items[*slot] = device;
-                *slot += 1;
-            }
-        }
-        Rows { offsets, items }
+        row.sort_unstable();
+        row.dedup();
+        row.clone()
     }
 
-    fn build_pure(&self) -> Vec<bool> {
-        let mut pure = vec![true; self.entity_count() as usize];
-        for device in 0..self.device_count() {
-            let org = self.entity_org(device);
-            for &ancestor in self.ancestors(device) {
-                if self.entity_org(ancestor) != org {
-                    pure[ancestor as usize] = false;
-                }
-            }
+    fn add_member(&mut self, entity: u32, device: u32, device_org: u32) {
+        insert_sorted(&mut self.members[entity as usize], device);
+        let slot = self.slot_mut(entity);
+        if slot.org != device_org {
+            slot.foreign += 1;
         }
-        pure
     }
 
-    fn build_own_devices(&self) -> Vec<u32> {
-        let mut counts = vec![0; self.orgs.len()];
-        for device in &self.devices {
-            if let Ok(found) = self.orgs.binary_search(&device.org()) {
-                counts[found] += 1;
-            }
+    fn remove_member(&mut self, entity: u32, device: u32, device_org: u32) {
+        remove_sorted(&mut self.members[entity as usize], device);
+        let slot = self.slot_mut(entity);
+        if slot.org != device_org {
+            slot.foreign -= 1;
         }
-        counts
     }
 }
 
-/// Position of the `n`th element of a list.
+impl Directory {
+    fn contains(&self, entity: EntityRef) -> bool {
+        match entity {
+            EntityRef::Device(id) => self.devices.contains_key(&id),
+            EntityRef::User(id) => self.users.contains_key(&id),
+            EntityRef::Group(id) => self.groups.contains_key(&id),
+            EntityRef::Org(_) => true,
+        }
+    }
+
+    /// Direct parents of `entity`; nothing when the directory lacks it.
+    fn parents(&self, entity: EntityRef) -> impl Iterator<Item = EntityRef> + '_ {
+        let groups = match entity {
+            EntityRef::Device(id) => self.devices.get(&id).map(|entry| &entry.groups),
+            EntityRef::User(id) => self.users.get(&id),
+            EntityRef::Group(id) => self.groups.get(&id),
+            EntityRef::Org(_) => None,
+        };
+        let owner = match entity {
+            EntityRef::Device(id) => self.devices.get(&id).and_then(|entry| entry.owner),
+            EntityRef::User(_) | EntityRef::Group(_) | EntityRef::Org(_) => None,
+        };
+        owner
+            .map(EntityRef::User)
+            .into_iter()
+            .chain(groups.into_iter().flatten().map(|&id| EntityRef::Group(id)))
+    }
+
+    /// Fails when a nesting cycle is reachable from `starts`. A new cycle
+    /// always passes through a group whose parents changed, so checking
+    /// from the changed groups finds it.
+    fn check_acyclic(&self, starts: impl Iterator<Item = GroupId>) -> Result<(), DirectoryError> {
+        let mut open = BTreeSet::new();
+        let mut done = HashSet::new();
+        let mut stack: Vec<(GroupId, std::collections::btree_set::Iter<'_, GroupId>)> = Vec::new();
+        for start in starts {
+            let Some(parents) = self.groups.get(&start) else {
+                continue;
+            };
+            if done.contains(&start) {
+                continue;
+            }
+            open.insert(start);
+            stack.push((start, parents.iter()));
+            while let Some((group, parents)) = stack.last_mut() {
+                let group = *group;
+                let Some(&parent) = parents.next() else {
+                    open.remove(&group);
+                    done.insert(group);
+                    stack.pop();
+                    continue;
+                };
+                if open.contains(&parent) {
+                    return Err(DirectoryError::Cycle(parent));
+                }
+                if !done.contains(&parent)
+                    && let Some(grandparents) = self.groups.get(&parent)
+                {
+                    open.insert(parent);
+                    stack.push((parent, grandparents.iter()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Calls `apply(item, true)` for items only in `new` and `apply(item,
+/// false)` for items only in `old`; both are sorted.
+fn for_each_difference(old: &[u32], new: &[u32], mut apply: impl FnMut(u32, bool)) {
+    let (mut old, mut new) = (old.iter().peekable(), new.iter().peekable());
+    loop {
+        match (old.peek(), new.peek()) {
+            (Some(&&a), Some(&&b)) if a == b => {
+                old.next();
+                new.next();
+            }
+            (Some(&&a), Some(&&b)) if a < b => {
+                apply(a, false);
+                old.next();
+            }
+            (_, Some(&&b)) => {
+                apply(b, true);
+                new.next();
+            }
+            (Some(&&a), None) => {
+                apply(a, false);
+                old.next();
+            }
+            (None, None) => break,
+        }
+    }
+}
+
+fn insert_sorted(row: &mut Vec<u32>, item: u32) {
+    if let Err(at) = row.binary_search(&item) {
+        row.insert(at, item);
+    }
+}
+
+fn remove_sorted(row: &mut Vec<u32>, item: u32) {
+    if let Ok(at) = row.binary_search(&item) {
+        row.remove(at);
+    }
+}
+
+/// Position of the `n`th slot.
 fn position(n: usize) -> u32 {
     u32::try_from(n).expect("invariant: a directory holds fewer than 2^32 entities")
 }
@@ -409,26 +701,22 @@ mod tests {
         directory.add_user(alice, [devs]);
         directory.add_device(laptop, Some(alice), []);
         directory.add_device(guest, None, [devs]);
-        let index = Index::new(&directory);
         let types = Types::default();
+        let index = Index::new(&directory, &types).unwrap();
 
         let everyone_at = index.resolve(&types, &types.group(everyone)).unwrap();
         let laptop_at = index.resolve(&types, &types.device(laptop)).unwrap();
         let guest_at = index.resolve(&types, &types.device(guest)).unwrap();
-        assert_eq!(index.members(everyone_at), &[laptop_at, guest_at]);
+        let mut members = vec![laptop_at, guest_at];
+        members.sort_unstable();
+        assert_eq!(index.members(everyone_at), members.as_slice());
         assert!(index.is_in(laptop_at, index.user_position(alice).unwrap()));
         assert!(!index.is_in(guest_at, index.user_position(alice).unwrap()));
         // The guest device makes the groups cross-organization.
         assert!(!index.is_pure(everyone_at));
         assert!(index.is_pure(laptop_at));
-        assert_eq!(
-            index.orgs_with_devices().collect::<Vec<_>>(),
-            if org < other {
-                vec![(org, 1), (other, 1)]
-            } else {
-                vec![(other, 1), (org, 1)]
-            }
-        );
+        let orgs: BTreeSet<_> = index.orgs_with_devices().collect();
+        assert_eq!(orgs, BTreeSet::from([(org, 1), (other, 1)]));
         // Ancestors of the guest include the organization of its group.
         let org_at = index.resolve(&types, &types.org(org)).unwrap();
         assert!(index.is_in(guest_at, org_at));
@@ -436,5 +724,73 @@ mod tests {
             index.resolve(&types, &types.group(GroupId::new(org, id(9)))),
             None
         );
+    }
+
+    #[test]
+    fn removal_frees_rows_and_slots() {
+        let org = OrgId::from([1; 32]);
+        let id = |n: u8| LocalId::from([n; 16]);
+        let team = GroupId::new(org, id(1));
+        let alice = UserId::new(org, id(2));
+        let laptop = DeviceId::new(org, id(3));
+        let mut directory = Directory::default();
+        directory.add_group(team, []);
+        directory.add_user(alice, [team]);
+        directory.add_device(laptop, Some(alice), []);
+        let types = Types::default();
+        let mut index = Index::new(&directory, &types).unwrap();
+        let team_at = index.group_position(team).unwrap();
+        assert_eq!(index.members(team_at).len(), 1);
+
+        // Removing the group without listing its user would leave a
+        // dangling reference.
+        directory.remove_group(team);
+        directory.add_user(alice, []);
+        let error = index
+            .update(&directory, &types, vec![EntityRef::Group(team)])
+            .unwrap_err();
+        assert!(matches!(error, DirectoryError::UnknownReference { .. }));
+        assert_eq!(index.members(team_at).len(), 1);
+
+        index
+            .update(
+                &directory,
+                &types,
+                vec![EntityRef::Group(team), EntityRef::User(alice)],
+            )
+            .unwrap();
+        assert_eq!(index.group_position(team), None);
+        let laptop_at = index.device_position(laptop).unwrap();
+        assert_eq!(index.ancestors(laptop_at).len(), 3);
+
+        // A freed slot is reused.
+        directory.add_group(team, []);
+        index
+            .update(&directory, &types, vec![EntityRef::Group(team)])
+            .unwrap();
+        assert_eq!(index.group_position(team), Some(team_at));
+        assert_eq!(index.members(team_at), &[] as &[u32]);
+    }
+
+    #[test]
+    fn nesting_cycles_are_rejected() {
+        let org = OrgId::from([1; 32]);
+        let a = GroupId::new(org, LocalId::from([1; 16]));
+        let b = GroupId::new(org, LocalId::from([2; 16]));
+        let mut directory = Directory::default();
+        directory.add_group(a, [b]);
+        directory.add_group(b, []);
+        let types = Types::default();
+        let mut index = Index::new(&directory, &types).unwrap();
+        directory.add_group(b, [a]);
+        assert!(matches!(
+            index.update(&directory, &types, vec![EntityRef::Group(b)]),
+            Err(DirectoryError::Cycle(_))
+        ));
+        directory.add_group(a, [a]);
+        assert!(matches!(
+            Index::new(&directory, &types),
+            Err(DirectoryError::Cycle(_))
+        ));
     }
 }

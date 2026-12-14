@@ -1,7 +1,8 @@
 //! The indexed compiler against the exhaustive Cedar evaluation, over random
 //! directories and policies: nested groups, owners, cross-organization
 //! membership, `forbid`, `is` / `is in`, conditional policies and several
-//! organizations.
+//! organizations; and compilers updated in place against compilers built
+//! from scratch, over random sequences of changes.
 
 #![expect(
     clippy::unwrap_used,
@@ -406,6 +407,7 @@ proptest! {
         let policy = policy.unwrap();
         let directory = spec.directory();
         let compiler = policy.compiler(&directory).unwrap();
+        let oracle = policy.reference(&directory).unwrap();
         let views = compiler.views();
         let peers: BTreeMap<DeviceId, Peer> = directory
             .devices()
@@ -414,7 +416,7 @@ proptest! {
         let transports = transports();
 
         for node in directory.devices() {
-            let reference = compiler.reference_view(node).unwrap();
+            let reference = oracle.view(node).unwrap();
             let per_device = compiler.view_per_device(node).unwrap();
             prop_assert_eq!(&per_device, &reference, "per-device view of {:?}\n{}", node, src);
 
@@ -485,6 +487,59 @@ proptest! {
         incremental.extend(after.views_of(affected.iter().copied()).unwrap());
         prop_assert_eq!(incremental, new);
     }
+
+    /// A compiler updated in place through a sequence of changes, applied
+    /// one at a time or several at once, equals a compiler built from
+    /// scratch at every step: same views, same affected nodes.
+    #[test]
+    fn updates_in_place_match_fresh_compilers(
+        spec in spec(),
+        mutations in prop::collection::vec(mutation(), 1..8),
+        batch in 1usize..4,
+    ) {
+        let src = spec.policy_source();
+        let policy = Policy::parse(&src);
+        prop_assume!(policy.is_ok());
+        let mut policy = policy.unwrap();
+        let (mut spec, mut src) = (spec, src);
+        let mut directory = spec.directory();
+        let mut updated = policy.compiler(&directory).unwrap();
+        let mut before = policy.compiler(&directory).unwrap();
+        let mut pending = Vec::new();
+        let last = mutations.len() - 1;
+
+        for (step, mutation) in mutations.iter().enumerate() {
+            let (next_spec, next_src, changes) = mutation.apply(&spec, &src);
+            if let Ok(next_policy) = Policy::parse(&next_src) {
+                (spec, src, policy) = (next_spec, next_src, next_policy);
+                directory = spec.directory();
+                pending.extend(changes);
+            }
+            if (step + 1) % batch != 0 && step != last {
+                continue;
+            }
+            let fresh = policy.compiler(&directory).unwrap();
+            let affected = updated.update(&policy, &directory, &pending).unwrap();
+            prop_assert_eq!(
+                &affected,
+                &fresh.affected_since(&before, &pending),
+                "affected by {:?}\n{}", pending, src
+            );
+            prop_assert_eq!(updated.views(), fresh.views(), "after {:?}\n{}", pending, src);
+            for node in directory.devices() {
+                prop_assert_eq!(
+                    updated.view_per_device(node).unwrap(),
+                    fresh.view_per_device(node).unwrap()
+                );
+            }
+            for at in 0..spec.groups.len() {
+                let group = spec.group(at);
+                prop_assert_eq!(updated.devices_in(group), fresh.devices_in(group));
+            }
+            pending.clear();
+            before = fresh;
+        }
+    }
 }
 
 /// One change to a generated world.
@@ -496,8 +551,10 @@ enum Mutation {
     ChangeOwner(u8, Option<u8>),
     AddUser(u8, Vec<u8>),
     RegroupUser(u8, Vec<u8>),
+    RemoveUser(u8),
     AddGroup(u8, Vec<u8>),
     ReparentGroup(u8, Vec<u8>),
+    RemoveGroup(u8),
     AddPolicy(PolicySpec),
     RemovePolicy(u8),
     ReplacePolicy(u8, PolicySpec),
@@ -513,8 +570,10 @@ fn mutation() -> impl Strategy<Value = Mutation> {
             .prop_map(|(at, owner)| Mutation::ChangeOwner(at, owner)),
         (any::<u8>(), picks()).prop_map(|(org, groups)| Mutation::AddUser(org, groups)),
         (any::<u8>(), picks()).prop_map(|(at, groups)| Mutation::RegroupUser(at, groups)),
+        any::<u8>().prop_map(Mutation::RemoveUser),
         (any::<u8>(), picks()).prop_map(|(org, parents)| Mutation::AddGroup(org, parents)),
         (any::<u8>(), picks()).prop_map(|(at, parents)| Mutation::ReparentGroup(at, parents)),
+        any::<u8>().prop_map(Mutation::RemoveGroup),
         policy_spec().prop_map(Mutation::AddPolicy),
         any::<u8>().prop_map(Mutation::RemovePolicy),
         (any::<u8>(), policy_spec()).prop_map(|(at, policy)| Mutation::ReplacePolicy(at, policy)),
@@ -524,13 +583,15 @@ fn mutation() -> impl Strategy<Value = Mutation> {
 impl Mutation {
     /// The mutated world, its policy source and the changes to report.
     /// Policy text is kept verbatim unless the mutation edits policies, so
-    /// entity picks do not drift when entities come and go.
+    /// entity picks do not drift when entities come and go. Changes are
+    /// every entity whose entry differs between the two worlds (removing an
+    /// entity also moves the picks that named entities after it).
     fn apply(&self, spec: &Spec, src: &str) -> (Spec, String, Vec<Change>) {
         let mut next = spec.clone();
-        let mut src = src.to_owned();
+        let mut next_src = src.to_owned();
         let at = |n: u8, len: usize| usize::from(n) % len.max(1);
         let next_id = |ids: &mut dyn Iterator<Item = u16>| ids.max().map_or(0, |id| id + 1);
-        let changes = match self {
+        match self {
             Self::AddDevice(org, owner, groups) => {
                 let id = next_id(&mut spec.devices.iter().map(|device| device.id));
                 next.devices.push(DeviceSpec {
@@ -539,22 +600,17 @@ impl Mutation {
                     owner: *owner,
                     groups: groups.clone(),
                 });
-                vec![Change::Device(next.device(next.devices.len() - 1))]
             }
             Self::RemoveDevice(n) if spec.devices.len() > 1 => {
-                let at = at(*n, spec.devices.len());
-                next.devices.remove(at);
-                vec![Change::Device(spec.device(at))]
+                next.devices.remove(at(*n, spec.devices.len()));
             }
             Self::RegroupDevice(n, groups) => {
-                let at = at(*n, spec.devices.len());
-                next.devices[at].groups.clone_from(groups);
-                vec![Change::Device(spec.device(at))]
+                next.devices[at(*n, spec.devices.len())]
+                    .groups
+                    .clone_from(groups);
             }
             Self::ChangeOwner(n, owner) => {
-                let at = at(*n, spec.devices.len());
-                next.devices[at].owner = *owner;
-                vec![Change::Device(spec.device(at))]
+                next.devices[at(*n, spec.devices.len())].owner = *owner;
             }
             Self::AddUser(org, groups) => {
                 let id = next_id(&mut spec.users.iter().map(|user| user.id));
@@ -563,12 +619,14 @@ impl Mutation {
                     org: org % spec.orgs,
                     groups: groups.clone(),
                 });
-                vec![Change::User(next.user(next.users.len() - 1))]
             }
             Self::RegroupUser(n, groups) if !spec.users.is_empty() => {
-                let at = at(*n, spec.users.len());
-                next.users[at].groups.clone_from(groups);
-                vec![Change::User(spec.user(at))]
+                next.users[at(*n, spec.users.len())]
+                    .groups
+                    .clone_from(groups);
+            }
+            Self::RemoveUser(n) if !spec.users.is_empty() => {
+                next.users.remove(at(*n, spec.users.len()));
             }
             // Appended last, so existing group picks keep their meaning.
             Self::AddGroup(org, parents) => {
@@ -578,34 +636,110 @@ impl Mutation {
                     org: org % spec.orgs,
                     parents: parents.clone(),
                 });
-                vec![Change::Group(next.group(next.groups.len() - 1))]
             }
             Self::ReparentGroup(n, parents) if !spec.groups.is_empty() => {
-                let at = at(*n, spec.groups.len());
-                next.groups[at].parents.clone_from(parents);
-                vec![Change::Group(spec.group(at))]
+                next.groups[at(*n, spec.groups.len())]
+                    .parents
+                    .clone_from(parents);
+            }
+            Self::RemoveGroup(n) if !spec.groups.is_empty() => {
+                next.groups.remove(at(*n, spec.groups.len()));
             }
             Self::AddPolicy(policy) => {
                 next.policies.push(policy.clone());
-                src = next.policy_source_from(spec);
-                vec![Change::Policy]
+                next_src = next.policy_source_from(spec);
             }
             Self::RemovePolicy(n) if spec.policies.len() > 1 => {
                 next.policies.remove(at(*n, spec.policies.len()));
-                src = next.policy_source_from(spec);
-                vec![Change::Policy]
+                next_src = next.policy_source_from(spec);
             }
             Self::ReplacePolicy(n, policy) => {
                 next.policies[at(*n, spec.policies.len())] = policy.clone();
-                src = next.policy_source_from(spec);
-                vec![Change::Policy]
+                next_src = next.policy_source_from(spec);
             }
             Self::RemoveDevice(_)
             | Self::RegroupUser(..)
+            | Self::RemoveUser(_)
             | Self::ReparentGroup(..)
-            | Self::RemovePolicy(_) => Vec::new(),
-        };
-        (next.normalize(), src, changes)
+            | Self::RemoveGroup(_)
+            | Self::RemovePolicy(_) => {}
+        }
+        let next = next.normalize();
+        let mut changes = spec.entries().diff(&next.entries());
+        if next_src != src {
+            changes.push(Change::Policy);
+        }
+        (next, next_src, changes)
+    }
+}
+
+/// Every entity's entry, by id.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Entries {
+    groups: BTreeMap<GroupId, BTreeSet<GroupId>>,
+    users: BTreeMap<UserId, BTreeSet<GroupId>>,
+    devices: BTreeMap<DeviceId, (Option<UserId>, BTreeSet<GroupId>)>,
+}
+
+impl Entries {
+    /// The entities whose entry was added, removed or edited.
+    fn diff(&self, after: &Self) -> Vec<Change> {
+        fn changed<K: Ord + Copy, V: PartialEq>(
+            before: &BTreeMap<K, V>,
+            after: &BTreeMap<K, V>,
+        ) -> BTreeSet<K> {
+            before
+                .keys()
+                .chain(after.keys())
+                .copied()
+                .filter(|key| before.get(key) != after.get(key))
+                .collect()
+        }
+        changed(&self.groups, &after.groups)
+            .into_iter()
+            .map(Change::Group)
+            .chain(
+                changed(&self.users, &after.users)
+                    .into_iter()
+                    .map(Change::User),
+            )
+            .chain(
+                changed(&self.devices, &after.devices)
+                    .into_iter()
+                    .map(Change::Device),
+            )
+            .collect()
+    }
+}
+
+impl Spec {
+    /// The entries [`Spec::directory`] builds.
+    fn entries(&self) -> Entries {
+        let mut entries = Entries::default();
+        for (at, group) in self.groups.iter().enumerate() {
+            let earlier: Vec<usize> = (0..at).collect();
+            let parents = group
+                .parents
+                .iter()
+                .filter_map(|&n| pick(&earlier, n))
+                .map(|parent| self.group(parent))
+                .collect();
+            entries.groups.insert(self.group(at), parents);
+        }
+        for (at, user) in self.users.iter().enumerate() {
+            let groups = self.group_ids(&user.groups).into_iter().collect();
+            entries.users.insert(self.user(at), groups);
+        }
+        let users: Vec<usize> = (0..self.users.len()).collect();
+        for (at, device) in self.devices.iter().enumerate() {
+            let owner = device
+                .owner
+                .and_then(|n| pick(&users, n))
+                .map(|user| self.user(user));
+            let groups = self.group_ids(&device.groups).into_iter().collect();
+            entries.devices.insert(self.device(at), (owner, groups));
+        }
+        entries
     }
 }
 

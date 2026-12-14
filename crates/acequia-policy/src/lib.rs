@@ -19,19 +19,24 @@
 //! Without annotations a permit allows any protocol and port. A `forbid`
 //! takes no annotations and blocks the pair entirely.
 //!
-//! The coordinator binds a policy to a directory snapshot once
-//! ([`Policy::compiler`]) and computes node views from that [`Compiler`]:
-//! all of them ([`Compiler::views`]) or, after a change, only the nodes
-//! [`Compiler::affected_since`] lists. Views are computed from each policy's
-//! scope over a membership index, asking Cedar only about pairs a `when` /
-//! `unless` clause could decide. They hold the same peers and admit the same
-//! traffic as evaluating every pair ([`Compiler::reference_view`]); inbound
-//! rules name a whole group or organization where that is exact.
+//! The coordinator binds a policy to a directory once ([`Policy::compiler`])
+//! and computes node views from that [`Compiler`]: all of them
+//! ([`Compiler::views`]) or, after a change, only the nodes
+//! [`Compiler::update`] (or [`Compiler::affected_since`]) lists. The
+//! compiler follows the directory in place: a change costs work
+//! proportional to the changed entities and their members, not to the
+//! directory. Views are computed from each policy's scope over a membership
+//! index, asking Cedar only about pairs a `when` / `unless` clause could
+//! decide. They hold the same peers and admit the same traffic as evaluating
+//! every pair ([`Policy::reference`]); inbound rules name a whole group or
+//! organization where that is exact.
 
 mod compiler;
 mod directory;
 mod policy;
+mod reference;
 
 pub use compiler::{Change, Compiler};
 pub use directory::{Directory, DirectoryError};
 pub use policy::{CompileError, NodeView, Policy, PolicyError};
+pub use reference::Reference;

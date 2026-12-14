@@ -7,6 +7,7 @@ use acequia_core::{DeviceId, GroupId, UserId};
 use cedar_policy::PolicyId;
 
 use super::{Compiler, Scope};
+use crate::policy::Rules;
 
 /// One change between two snapshots of the directory or the policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,7 +22,7 @@ pub enum Change {
     Policy,
 }
 
-impl Compiler<'_> {
+impl Compiler {
     /// Devices of this snapshot whose [`NodeView`](crate::NodeView) may
     /// differ from the view `before` computes, given every change between the
     /// two snapshots. Recomputing only these nodes yields the same views as
@@ -38,9 +39,9 @@ impl Compiler<'_> {
     /// or when it lies in either scope of a conditional policy that names an
     /// entity whose memberships changed.
     #[must_use]
-    pub fn affected_since(&self, before: &Compiler<'_>, changes: &[Change]) -> BTreeSet<DeviceId> {
+    pub fn affected_since(&self, before: &Self, changes: &[Change]) -> BTreeSet<DeviceId> {
         let edited = if changes.contains(&Change::Policy) {
-            changed_policies(before, self)
+            changed_policies(before.rules(), self.rules())
         } else {
             HashSet::new()
         };
@@ -52,7 +53,7 @@ impl Compiler<'_> {
     }
 
     /// Adds the devices of this snapshot that `changes` may affect.
-    fn collect_affected(
+    pub(super) fn collect_affected(
         &self,
         changes: &[Change],
         changed_policies: &HashSet<PolicyId>,
@@ -77,12 +78,12 @@ impl Compiler<'_> {
         touched.sort_unstable();
         touched.dedup();
 
-        let mut hit = vec![false; index.device_count() as usize];
+        let mut hit = vec![false; index.slot_count() as usize];
         let mut all = false;
         let mut mark = |scope: Scope| match scope {
             Scope::All => all = true,
             Scope::Members(_) | Scope::Empty => {
-                for device in scope.members(index) {
+                for &device in scope.members(index) {
                     hit[device as usize] = true;
                 }
             }
@@ -91,14 +92,15 @@ impl Compiler<'_> {
             mark(Scope::Members(device));
         }
 
-        let types = &self.policy.types;
+        let rules = self.rules();
+        let types = &rules.types;
         let policies = self
             .permits
             .iter()
             .map(|permit| &permit.scoped)
             .chain(&self.forbids);
         for scoped in policies {
-            let shape = &self.policy.shapes[scoped.shape];
+            let shape = &rules.shapes[scoped.shape];
             let names_touched = || {
                 shape.literals.iter().any(|literal| {
                     index.resolve(types, literal).is_some_and(|at| {
@@ -120,16 +122,18 @@ impl Compiler<'_> {
             }
         }
 
-        let devices = (0..index.device_count()).filter(|&device| all || hit[device as usize]);
-        out.extend(devices.map(|device| index.device(device)));
+        let devices = index
+            .devices()
+            .iter()
+            .filter(|&&device| all || hit[device as usize]);
+        out.extend(devices.map(|&device| index.device(device)));
     }
 }
 
-/// Policies added, removed or edited between the two compilers' policies.
-fn changed_policies(before: &Compiler<'_>, after: &Compiler<'_>) -> HashSet<PolicyId> {
-    let texts = |compiler: &Compiler<'_>| -> HashMap<PolicyId, String> {
-        compiler
-            .policy
+/// Policies added, removed or edited between two policy sets.
+pub(super) fn changed_policies(before: &Rules, after: &Rules) -> HashSet<PolicyId> {
+    let texts = |rules: &Rules| -> HashMap<PolicyId, String> {
+        rules
             .shapes
             .iter()
             .map(|shape| (shape.id.clone(), shape.text.clone()))

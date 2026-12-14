@@ -108,24 +108,27 @@ pub enum DirectoryError {
         /// The missing entity.
         missing: String,
     },
-    /// Cedar rejected the entities (e.g. a membership cycle).
+    /// Groups are nested in a cycle through this group.
+    #[error("group {0} is nested in itself")]
+    Cycle(GroupId),
+    /// Cedar rejected the entities.
     #[error("invalid policy entities")]
     Entities(#[source] Box<EntitiesError>),
 }
 
 impl Directory {
-    /// Adds a group nested in `parents`.
+    /// Adds a group nested in `parents`, or replaces its parents.
     pub fn add_group(&mut self, id: GroupId, parents: impl IntoIterator<Item = GroupId>) {
         self.groups.insert(id, parents.into_iter().collect());
     }
 
-    /// Adds a user who belongs to `groups`.
+    /// Adds a user who belongs to `groups`, or replaces its groups.
     pub fn add_user(&mut self, id: UserId, groups: impl IntoIterator<Item = GroupId>) {
         self.users.insert(id, groups.into_iter().collect());
     }
 
     /// Adds a device owned by `owner` (`None` for foreign devices) that also
-    /// belongs to `groups` directly.
+    /// belongs to `groups` directly, or replaces its owner and groups.
     pub fn add_device(
         &mut self,
         id: DeviceId,
@@ -134,6 +137,22 @@ impl Directory {
     ) {
         let groups = groups.into_iter().collect();
         self.devices.insert(id, DeviceEntry { owner, groups });
+    }
+
+    /// Removes a group; memberships naming it stay until their entries are
+    /// replaced.
+    pub fn remove_group(&mut self, id: GroupId) {
+        self.groups.remove(&id);
+    }
+
+    /// Removes a user; devices it owns keep naming it until replaced.
+    pub fn remove_user(&mut self, id: UserId) {
+        self.users.remove(&id);
+    }
+
+    /// Removes a device.
+    pub fn remove_device(&mut self, id: DeviceId) {
+        self.devices.remove(&id);
     }
 
     /// Every device.
@@ -178,11 +197,10 @@ impl Directory {
         seen
     }
 
-    /// The directory as Cedar entities. Built without the schema: the
-    /// hierarchy conforms to it by construction (groups in groups and
-    /// organizations, users in groups and organizations, devices in users,
-    /// groups and organizations), and skipping Cedar's conformance pass makes
-    /// this a fifth cheaper on large directories.
+    /// The whole directory as Cedar entities, for the reference evaluation.
+    /// Built without the schema: the hierarchy conforms to it by
+    /// construction (groups in groups and organizations, users in groups and
+    /// organizations, devices in users, groups and organizations).
     pub(crate) fn entities(&self, types: &Types) -> Result<Entities, DirectoryError> {
         // Every uid is formatted once and cloned per membership.
         let orgs: BTreeMap<OrgId, EntityUid> = self
@@ -267,7 +285,10 @@ impl Uids<'_> {
     }
 }
 
-fn unknown(member: impl std::fmt::Debug, missing: impl std::fmt::Debug) -> DirectoryError {
+pub(crate) fn unknown(
+    member: impl std::fmt::Debug,
+    missing: impl std::fmt::Debug,
+) -> DirectoryError {
     DirectoryError::UnknownReference {
         member: format!("{member:?}"),
         missing: format!("{missing:?}"),
