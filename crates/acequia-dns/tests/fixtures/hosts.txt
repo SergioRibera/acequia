@@ -1,0 +1,8 @@
+# Test hosts blocklist
+127.0.0.1 localhost
+::1 localhost ip6-localhost
+0.0.0.0 0.0.0.0
+0.0.0.0 ads.example.com
+0.0.0.0 tracker.example.net metrics.example.net # inline comment
+127.0.0.1	Tabbed.Example.org
+not-an-address broken.example.com

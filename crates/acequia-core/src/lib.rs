@@ -8,6 +8,7 @@
 //! coordinator exchange.
 
 mod addr;
+mod alias;
 mod bytes;
 pub mod control;
 mod device;
@@ -19,6 +20,7 @@ mod netmap;
 mod org;
 
 pub use addr::OrgPrefix;
+pub use alias::{AliasChanges, AliasError, AliasTable, DEFAULT_ALIAS_HOLD};
 pub use device::{
     DeviceName, DevicePublicKey, DeviceRecord, SignedDeviceRecord, TrustedOrgs, VerifyError,
 };

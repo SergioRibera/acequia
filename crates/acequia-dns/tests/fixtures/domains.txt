@@ -1,0 +1,8 @@
+# Test domains blocklist
+ads.example.com
+*.wildcard.example
+.leading-dot.example
+telemetry.example.net   # trailing comment
+
+two names.example
+invalid*.example

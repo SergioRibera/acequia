@@ -23,8 +23,14 @@ blake3        = "1.8"
 cedar-policy  = "4.15"
 ed25519-dalek = "3.0"
 getrandom     = "0.4"
+hickory-proto = { version = "0.26", default-features = false, features = ["std"] }
+# Blocklist downloads only; rustls with the platform verifier, no HTTP/2,
+# proxy or charset machinery.
+reqwest       = { version = "0.13", default-features = false, features = ["rustls"] }
 serde         = { version = "1.0", features = ["derive"] }
+tempfile      = "3.27"
 thiserror     = "2.0"
+tokio         = { version = "1.54", default-features = false }
 tracing       = "0.1"
 
 # Coordinator.
@@ -36,8 +42,6 @@ istmo-core         = "0.1.1-alpha.10"
 postcard           = { version = "1.2", default-features = false, features = ["use-std"] }
 # One storage layer over SQLite and Postgres through the `Any` driver.
 sqlx               = { version = "0.9", default-features = false, features = ["any", "sqlite-bundled", "postgres", "migrate", "macros", "runtime-tokio", "tls-rustls-ring-native-roots"] }
-tempfile           = "3.27"
-tokio              = { version = "1.54", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi", "std"] }
 
 [workspace.lints.rust]
