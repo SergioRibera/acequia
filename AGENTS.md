@@ -19,6 +19,7 @@ desktop, the whole client on Android/iOS), generated from the istmo template.
 | `crates/acequia-service` | Desktop client service: privileged daemon owning tunnel, routes, packet filter and DNS stub |
 | `crates/acequia-coordinator` | Server binary ("head"): control plane, mesh member, SQLite/Postgres |
 | `crates/acequia-core` | Shared types: identities, devices, groups, netmap |
+| `crates/acequia-policy` | Cedar policy compiled into per-node peers and inbound rules (coordinator only) |
 | `crates/acequia-dns` | Cross-platform DNS: local stub resolver and per-OS system integration |
 
 ## Related repositories
@@ -34,8 +35,8 @@ desktop, the whole client on Android/iOS), generated from the istmo template.
 ## Status
 
 - Done: design (docs/design.md), logo kit (design/logo), palette (design/palette), UI/UX screens and components (design/UX.md, Penpot), dev shell, client/server bundles.
-- Code: crates are stubs; no implementation yet.
-- Next: implementation order is not decided yet; confirm it with the user before starting.
+- Code: `acequia-core` (org-scoped ids, derived addresses, signed device records, netmap and deltas) and `acequia-policy` (Cedar) implemented; other crates are stubs.
+- Order: core → coordinator (database, invites, netmap deltas over zudp) → Linux client service (TUN offloads, zudp data plane) → istmo gaps (system-scope IPC, service install, mobile VPN) → Freya app → DNS, exit nodes, other OSes, mobile, federation.
 
 ## Commands
 
@@ -92,6 +93,8 @@ Append only; never rewrite past entries. Newest at the bottom.
 - **2026-12-13 — zudp beats userspace WireGuard; supersedes "zudp is being optimized".** `bench/tunnel`, 3 × 10 s median, secure mode: 11.03 Gb/s TCP 1 flow (wireguard-go 4.11, boringtun 3.54), 0.29 ms ping under load (wireguard-go 1.62). Idle ping still trails boringtun (0.083 vs 0.054 ms). Kernel WireGuard was not measured. Decided: zudp makes Don't Fragment configurable and off by default so the outer packet can fragment, like WireGuard (done in zudp).
 - **2026-12-13 — Palette approved.** design/palette/tokens.json is the single source; themes derive from it.
 - **2026-12-13 — UI/UX approved.** Tray popover UI reused full-screen on mobile, member and admin variants; screens and components in Penpot (link in design/UX.md).
+- **2026-12-14 — Policy language: Cedar (`cedar-policy`), in its own crate.** `acequia-policy` is linked only by the coordinator so clients (and the memory-limited iOS extension) never carry Cedar. Schema: `Org`, `Group in [Group, Org]`, `User in [Group, Org]`, `Device in [User, Group, Org]`, one action `connect` from device to device. Protocol and ports are policy annotations (`@protocol("tcp")`, `@ports("22, 8000-8100")`), none meaning any; `forbid` takes no annotations and blocks the pair entirely. A node's peers are the devices it may reach or that may reach it; its inbound rules come from the permits that matched each peer. First cut evaluates every device pair (O(devices) Cedar requests per node); candidate indexing by policy scope and group-subject rules are needed before large organizations.
+- **2026-12-14 — Identity encodings.** `OrgId` = BLAKE3 `derive_key` of the Ed25519 organization public key (32 bytes); local ids are random 128-bit; `Id<K>` carries `(OrgId, LocalId)` with a sealed kind marker. Device IPv6 = ULA `/48` (`fd` + 40 bits of a BLAKE3 hash of `OrgId`) + 80 bits of a BLAKE3 hash of `DeviceId`. The signed device record covers org, local id, data-plane public key and name through a fixed, codec-independent encoding tagged `acequia/device-record/v1`; owner and groups travel unsigned in the netmap (the control session is authenticated) because they change when a placeholder user is replaced.
 
 ### Rejected paths (do not re-propose)
 

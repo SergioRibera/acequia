@@ -191,7 +191,6 @@ so it lands without migrations.
 
 ## Open questions
 
-- Policy language: Cedar (`cedar-policy`) or a custom format.
 - Invite codes: rights of a device under a placeholder user by default (exit
   nodes, expiry), multi-use codes, revocation.
 - Device posture checks and key expiry/re-authentication policy.
