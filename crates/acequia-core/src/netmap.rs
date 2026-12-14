@@ -8,7 +8,9 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::filter::{Source, Transport};
-use crate::{DeviceId, GroupId, InboundRule, SignedDeviceRecord, TrustedOrgs, UserId, VerifyError};
+use crate::{
+    DeviceId, GroupId, InboundRule, NodeDns, SignedDeviceRecord, TrustedOrgs, UserId, VerifyError,
+};
 
 /// Monotonic netmap version, per node.
 #[derive(
@@ -42,6 +44,8 @@ pub struct Netmap {
     pub peers: BTreeMap<DeviceId, Peer>,
     /// Inbound rules; whatever no rule admits is dropped.
     pub rules: BTreeSet<InboundRule>,
+    /// DNS settings for the node's stub resolver.
+    pub dns: NodeDns,
 }
 
 /// Changes between two netmap versions of the same node.
@@ -57,6 +61,8 @@ pub struct NetmapDelta {
     pub removed: Vec<DeviceId>,
     /// New rule set, when it changed.
     pub rules: Option<BTreeSet<InboundRule>>,
+    /// New DNS settings, when they changed.
+    pub dns: Option<NodeDns>,
 }
 
 /// Why a netmap or delta was rejected. Any error means the node must ask the
@@ -107,6 +113,10 @@ impl Netmap {
             version: NetmapVersion(0),
             peers: BTreeMap::new(),
             rules: BTreeSet::new(),
+            dns: NodeDns {
+                blocklists: BTreeSet::new(),
+                upstream: Vec::new(),
+            },
         }
     }
 
@@ -164,6 +174,9 @@ impl Netmap {
         if let Some(rules) = delta.rules {
             self.rules = rules;
         }
+        if let Some(dns) = delta.dns {
+            self.dns = dns;
+        }
         self.version = delta.version;
         Ok(())
     }
@@ -185,12 +198,14 @@ impl Netmap {
             .copied()
             .collect();
         let rules = (self.rules != next.rules).then(|| next.rules.clone());
+        let dns = (self.dns != next.dns).then(|| next.dns.clone());
         NetmapDelta {
             base: self.version,
             version: next.version,
             upserts,
             removed,
             rules,
+            dns,
         }
     }
 
@@ -294,6 +309,7 @@ mod tests {
             upserts: vec![fx.peer(1)],
             removed: Vec::new(),
             rules: None,
+            dns: None,
         };
         assert!(matches!(
             netmap.apply(delta, &fx.trusted),
@@ -312,6 +328,7 @@ mod tests {
             upserts: vec![peer],
             removed: Vec::new(),
             rules: None,
+            dns: None,
         };
         assert!(matches!(
             netmap.apply(delta(fx.peer(0)), &fx.trusted),

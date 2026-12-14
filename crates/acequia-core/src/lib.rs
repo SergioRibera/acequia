@@ -9,6 +9,7 @@
 mod addr;
 mod bytes;
 mod device;
+mod dns;
 mod filter;
 mod id;
 mod netmap;
@@ -18,6 +19,7 @@ pub use addr::OrgPrefix;
 pub use device::{
     DeviceName, DevicePublicKey, DeviceRecord, SignedDeviceRecord, TrustedOrgs, VerifyError,
 };
+pub use dns::{BlocklistFormat, BlocklistRef, NodeDns};
 pub use filter::{EmptyPortRange, InboundRule, PortRange, Protocol, Subject, Transport};
 pub use id::{
     Device, DeviceId, Group, GroupId, Id, IdKind, Invite, InviteId, LocalId, User, UserId,
