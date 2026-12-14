@@ -50,3 +50,15 @@ run:
 matrix:
     nix run .#matrix | jq .
 
+
+# Coordinator tests against a throwaway Postgres (initdb in a temp dir,
+# Unix socket only, removed afterwards). Needs `initdb`/`pg_ctl` (dev shell).
+test-postgres:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d)
+    trap 'pg_ctl -D "$dir/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+    initdb -D "$dir/data" -U postgres --auth=trust >/dev/null
+    pg_ctl -D "$dir/data" -o "-k $dir -c listen_addresses=''" -l "$dir/log" -w start >/dev/null
+    ACEQUIA_TEST_POSTGRES="postgres://postgres@localhost/postgres?host=$dir" \
+        cargo test -p acequia-coordinator --test coordinator -- --nocapture postgres::
