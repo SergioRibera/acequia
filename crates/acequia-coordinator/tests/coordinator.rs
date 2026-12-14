@@ -23,8 +23,8 @@ use acequia_coordinator::{
 };
 use acequia_core::control::{AuthRejection, AuthResult, InviteRejection, RedeemInvite};
 use acequia_core::{
-    BlocklistFormat, DeviceId, DeviceName, GroupId, InboundRule, InviteCode, LocalId, Netmap,
-    NetmapVersion, OrgDomain, PortRange, Protocol, Subject,
+    BlocklistFormat, DeviceId, DeviceName, GroupId, InviteCode, LocalId, Netmap, NetmapVersion,
+    OrgDomain, Transport,
 };
 use acequia_dns::{FetchConfig, Fetcher};
 use support::{Db, Harness, ListServer};
@@ -634,14 +634,10 @@ async fn netmap_from_group_policy(h: Harness) {
     h.admin.set_policy(&policy).await.unwrap();
     let server_map = h.admin.netmap(server.id).await.unwrap();
     assert_eq!(peers(&server_map), BTreeSet::from([laptop.id]));
-    assert_eq!(
-        server_map.rules,
-        BTreeSet::from([InboundRule {
-            from: Subject::Device(laptop.id),
-            protocol: Protocol::Tcp,
-            ports: PortRange::single(22),
-        }])
-    );
+    assert!(server_map.admits(laptop.id, Transport::Tcp(22)));
+    assert!(!server_map.admits(laptop.id, Transport::Tcp(23)));
+    assert!(!server_map.admits(laptop.id, Transport::Udp(22)));
+    assert!(!server_map.admits(other.id, Transport::Tcp(22)));
     let peer = &server_map.peers[&laptop.id];
     assert_eq!(peer.owner, Some(laptop.owner));
     assert_eq!(peer.groups, BTreeSet::from([devs]));
@@ -688,17 +684,14 @@ async fn nested_groups_and_forbid(h: Harness) {
     let c_map = h.admin.netmap(c.id).await.unwrap();
     // Nested membership grants alice access; bob may still be reached.
     assert_eq!(peers(&c_map), BTreeSet::from([a.id, b.id]));
-    let admitted: BTreeSet<Subject> = c_map.rules.iter().map(|rule| rule.from).collect();
-    assert_eq!(admitted, BTreeSet::from([Subject::Device(a.id)]));
+    assert!(c_map.admits(a.id, Transport::Tcp(22)));
+    assert!(!c_map.admits(b.id, Transport::Tcp(22)));
     assert_eq!(c_map.peers[&a.id].groups, BTreeSet::from([devs, everyone]));
     // The contractor reaches no one but is still reachable.
     let b_map = h.admin.netmap(b.id).await.unwrap();
     assert_eq!(peers(&b_map), BTreeSet::from([a.id, c.id]));
-    let admitted: BTreeSet<Subject> = b_map.rules.iter().map(|rule| rule.from).collect();
-    assert_eq!(
-        admitted,
-        BTreeSet::from([Subject::Device(a.id), Subject::Device(c.id)])
-    );
+    assert!(b_map.admits(a.id, Transport::Icmp));
+    assert!(b_map.admits(c.id, Transport::Icmp));
 }
 
 async fn revoke_removes_peer_by_delta(h: Harness) {
