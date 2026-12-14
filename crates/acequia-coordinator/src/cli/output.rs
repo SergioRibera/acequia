@@ -7,7 +7,9 @@ use std::path::Path;
 use acequia_coordinator::model::{
     Device, Group, GroupBlocklist, Invite, InviteTarget, Org, SystemClock, User, UserKind,
 };
-use acequia_coordinator::{Coordinator, Error, GroupMembers, PolicyReport};
+use acequia_coordinator::{
+    Coordinator, Error, GroupMembers, PolicyReport, RefreshOutcome, RefreshReport,
+};
 use acequia_core::{
     BlocklistFormat, DeviceId, GroupId, Id, IdKind, InviteCode, Netmap, OrgPrefix, PortRange,
     Protocol, Subject, UserId,
@@ -224,7 +226,7 @@ pub(super) fn group(
     let lists: Vec<String> = blocklists
         .iter()
         .filter(|assignment| assignment.group == group.id)
-        .map(|assignment| assignment.blocklist.url.clone())
+        .map(|assignment| assignment.url.clone())
         .collect();
     println!("  blocklists  {}", list(lists));
 }
@@ -272,15 +274,52 @@ pub(super) fn blocklists(assignments: &[GroupBlocklist], names: &Names) {
         println!("no blocklists");
         return;
     }
-    println!("{:<20}  {:<8}  {:<64}  URL", "GROUP", "FORMAT", "BLAKE3");
+    println!(
+        "{:<20}  {:<8}  {:<64}  {:<20}  URL",
+        "GROUP", "FORMAT", "PINNED BLAKE3", "CHECKED"
+    );
     for assignment in assignments {
         println!(
-            "{:<20}  {:<8}  {:<64}  {}",
+            "{:<20}  {:<8}  {:<64}  {:<20}  {}",
             names.group(assignment.group),
-            format_name(assignment.blocklist.format),
-            hex(&assignment.blocklist.blake3),
-            assignment.blocklist.url
+            format_name(assignment.format),
+            assignment
+                .pin
+                .map_or_else(|| "(not fetched yet)".to_owned(), |pin| hex(&pin.blake3)),
+            assignment
+                .checked_at
+                .map_or_else(|| "never".to_owned(), |at| at.to_string()),
+            assignment.url
         );
+    }
+}
+
+pub(super) fn refresh(report: &RefreshReport) {
+    if report.sources.is_empty() {
+        println!("no blocklist sources to fetch");
+    }
+    for source in &report.sources {
+        let outcome = match &source.outcome {
+            RefreshOutcome::Unchanged => "unchanged".to_owned(),
+            RefreshOutcome::Pinned {
+                blake3,
+                assignments,
+            } => format!("pinned {} on {assignments} group(s)", hex(blake3)),
+            RefreshOutcome::Empty => format!(
+                "no {} rules found; previous pin kept",
+                format_name(source.format)
+            ),
+            RefreshOutcome::Failed(error) => {
+                let mut text = format!("failed: {error}");
+                let mut cause = std::error::Error::source(error);
+                while let Some(inner) = cause {
+                    let _ = write!(text, ": {inner}");
+                    cause = inner.source();
+                }
+                text
+            }
+        };
+        println!("{}  {outcome}", source.url);
     }
 }
 

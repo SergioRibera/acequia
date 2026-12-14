@@ -1,29 +1,95 @@
-//! Blocklists assigned to groups; members' nodes apply them.
+//! Blocklist sources assigned to groups. The coordinator downloads each
+//! source, pins the BLAKE3 of its content and re-pins only when the content
+//! changes; nodes apply the pinned lists of their groups.
 
-use acequia_core::{BlocklistRef, GroupId};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use acequia_core::{BlocklistFormat, GroupId};
+use acequia_dns::{Blocklist, FetchError, Fetcher};
 
 use super::Coordinator;
 use crate::error::Error;
 use crate::model::{Clock, GroupBlocklist};
 
+/// How often sources are re-fetched.
+pub const BLOCKLIST_REFRESH_INTERVAL: Duration = Duration::from_hours(24);
+
+/// Which sources [`Coordinator::refresh_blocklists`] fetches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefreshScope {
+    /// Every source.
+    All,
+    /// Sources never fetched or last fetched at least this long ago.
+    Due(Duration),
+    /// The source at this URL.
+    Url(String),
+}
+
+/// What happened to one source in a refresh.
+#[derive(Debug)]
+pub enum RefreshOutcome {
+    /// The content did not change.
+    Unchanged,
+    /// New content was pinned on this many group assignments.
+    Pinned {
+        /// BLAKE3 of the new content.
+        blake3: [u8; 32],
+        /// Assignments updated.
+        assignments: u64,
+    },
+    /// The content has no blocking rule in its format (an error page, the
+    /// wrong format); the previous pin stays.
+    Empty,
+    /// The download failed; the previous pin stays.
+    Failed(FetchError),
+}
+
+/// One fetched source and what happened to it.
+#[derive(Debug)]
+pub struct SourceRefresh {
+    /// Source URL.
+    pub url: String,
+    /// Line format.
+    pub format: BlocklistFormat,
+    /// Outcome.
+    pub outcome: RefreshOutcome,
+}
+
+/// Result of a refresh, per source.
+#[derive(Debug, Default)]
+pub struct RefreshReport {
+    /// Each fetched source.
+    pub sources: Vec<SourceRefresh>,
+}
+
+impl RefreshReport {
+    /// Whether any source got a new pin (so netmaps changed).
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|source| matches!(source.outcome, RefreshOutcome::Pinned { .. }))
+    }
+}
+
 impl<C: Clock> Coordinator<C> {
-    /// Assigns `blocklist` to `group`, replacing the pinned hash and format
-    /// of a list with the same URL.
+    /// Assigns the source at `url` to `group`. With `blake3` the content is
+    /// pinned as given; otherwise nodes get the list once a refresh fetched
+    /// it.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidBlocklist`] for a URL that is not `https://` or
-    /// `http://`, [`Error::UnknownGroup`], [`Error::Store`].
+    /// [`Error::InvalidBlocklist`] for a URL that is not `http(s)://`,
+    /// [`Error::UnknownGroup`], [`Error::Store`].
     pub async fn assign_blocklist(
         &self,
         group: GroupId,
-        blocklist: BlocklistRef,
-    ) -> Result<(), Error> {
-        let blocklist = BlocklistRef {
-            url: blocklist.url.trim().to_owned(),
-            ..blocklist
-        };
-        let url = blocklist.url.as_str();
+        url: &str,
+        format: BlocklistFormat,
+        blake3: Option<[u8; 32]>,
+    ) -> Result<GroupBlocklist, Error> {
+        let url = url.trim();
         let valid = ["https://", "http://"]
             .iter()
             .any(|scheme| url.len() > scheme.len() && url.starts_with(scheme));
@@ -34,13 +100,22 @@ impl<C: Clock> Coordinator<C> {
         }
         let mut tx = self.directory_write().await?;
         self.load_group(&mut tx, group).await?;
-        tx.upsert_group_blocklist(group, &blocklist).await?;
+        tx.upsert_group_blocklist(group, url, format).await?;
+        if let Some(hash) = &blake3 {
+            tx.pin_group_blocklist(group, url, hash, self.now()).await?;
+        }
+        let assignment = tx
+            .group_blocklists(self.org)
+            .await?
+            .into_iter()
+            .find(|a| a.group == group && a.url == url)
+            .ok_or_else(|| Error::UnknownGroup(group.to_string()))?;
         tx.commit().await?;
-        tracing::info!(%group, url = %blocklist.url, "blocklist assigned");
-        Ok(())
+        tracing::info!(%group, %url, pinned = assignment.pin.is_some(), "blocklist assigned");
+        Ok(assignment)
     }
 
-    /// Removes the list at `url` from `group`; `false` when it was not
+    /// Removes the source at `url` from `group`; `false` when it was not
     /// assigned.
     ///
     /// # Errors
@@ -49,7 +124,7 @@ impl<C: Clock> Coordinator<C> {
     pub async fn unassign_blocklist(&self, group: GroupId, url: &str) -> Result<bool, Error> {
         let mut tx = self.directory_write().await?;
         self.load_group(&mut tx, group).await?;
-        let removed = tx.delete_group_blocklist(group, url).await?;
+        let removed = tx.delete_group_blocklist(group, url.trim()).await?;
         tx.commit().await?;
         Ok(removed)
     }
@@ -64,5 +139,102 @@ impl<C: Clock> Coordinator<C> {
         let lists = tx.group_blocklists(self.org).await?;
         tx.commit().await?;
         Ok(lists)
+    }
+
+    /// Downloads the sources in `scope` (each URL and format once, however
+    /// many groups use it) and pins new content where it changed, which
+    /// gives the affected nodes a DNS delta. Failed or empty downloads keep
+    /// the previous pin. The serve loop calls this with
+    /// `RefreshScope::Due(BLOCKLIST_REFRESH_INTERVAL)`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`]; download failures are reported per source.
+    pub async fn refresh_blocklists(
+        &self,
+        fetcher: &Fetcher,
+        scope: RefreshScope,
+    ) -> Result<RefreshReport, Error> {
+        let now = self.now();
+        let due = |assignment: &GroupBlocklist| match &scope {
+            RefreshScope::All => true,
+            RefreshScope::Url(url) => assignment.url == url.trim(),
+            RefreshScope::Due(interval) => assignment
+                .checked_at
+                .is_none_or(|checked| checked.saturating_add(*interval) <= now),
+        };
+        let sources: BTreeSet<(String, BlocklistFormat)> = self
+            .blocklists()
+            .await?
+            .into_iter()
+            .filter(due)
+            .map(|assignment| (assignment.url, assignment.format))
+            .collect();
+
+        let mut report = RefreshReport::default();
+        for (url, format) in sources {
+            let outcome = self.refresh_source(fetcher, &url, format).await?;
+            match &outcome {
+                RefreshOutcome::Failed(error) => {
+                    tracing::warn!(%url, %error, "blocklist source not refreshed");
+                }
+                RefreshOutcome::Empty => {
+                    tracing::warn!(%url, ?format, "blocklist source has no rules; pin kept");
+                }
+                RefreshOutcome::Pinned { assignments, .. } => {
+                    tracing::info!(%url, assignments, "blocklist content changed; pinned");
+                }
+                RefreshOutcome::Unchanged => tracing::debug!(%url, "blocklist unchanged"),
+            }
+            report.sources.push(SourceRefresh {
+                url,
+                format,
+                outcome,
+            });
+        }
+        Ok(report)
+    }
+
+    async fn refresh_source(
+        &self,
+        fetcher: &Fetcher,
+        url: &str,
+        format: BlocklistFormat,
+    ) -> Result<RefreshOutcome, Error> {
+        let content = match fetcher.download(url).await {
+            Ok(content) => content,
+            Err(error) => return Ok(RefreshOutcome::Failed(error)),
+        };
+        let hash = *blake3::hash(&content).as_bytes();
+        // A panic while parsing counts as an unusable list.
+        let rules = tokio::task::spawn_blocking(move || Blocklist::parse(format, &content))
+            .await
+            .map_or(0, |list| list.block_rules());
+        let now = self.now();
+        let mut tx = self.store.write().await?;
+        if rules == 0 {
+            tx.mark_blocklist_checked(self.org, url, format, now)
+                .await?;
+            tx.commit().await?;
+            return Ok(RefreshOutcome::Empty);
+        }
+        let assignments = tx
+            .pin_blocklist_source(self.org, url, format, &hash, now)
+            .await?;
+        // Only a new pin changes netmaps, so only then is the revision
+        // bumped; the bump still precedes the commit, keeping revision order
+        // equal to commit order.
+        if assignments > 0 {
+            tx.bump_revision(self.org).await?;
+        }
+        tx.commit().await?;
+        Ok(if assignments == 0 {
+            RefreshOutcome::Unchanged
+        } else {
+            RefreshOutcome::Pinned {
+                blake3: hash,
+                assignments,
+            }
+        })
     }
 }

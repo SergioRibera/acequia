@@ -5,8 +5,8 @@ use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use acequia_core::{
-    BlocklistRef, DeviceId, DeviceName, DevicePublicKey, GroupId, InviteId, OrgDomain, OrgId,
-    OrgPublicKey, UserId,
+    BlocklistFormat, BlocklistRef, DeviceId, DeviceName, DevicePublicKey, GroupId, InviteId,
+    OrgDomain, OrgId, OrgPublicKey, UserId,
 };
 
 /// Seconds since the Unix epoch, UTC.
@@ -316,13 +316,40 @@ pub struct PolicyRevision {
     pub created_at: Timestamp,
 }
 
-/// A blocklist assigned to a group.
+/// Content of a blocklist source the coordinator approved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BlocklistPin {
+    /// BLAKE3 of the approved content.
+    pub blake3: [u8; 32],
+    /// When this content was pinned.
+    pub pinned_at: Timestamp,
+}
+
+/// A blocklist source assigned to a group.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GroupBlocklist {
     /// The group whose members (and their devices) apply it.
     pub group: GroupId,
-    /// The pinned list.
-    pub blocklist: BlocklistRef,
+    /// Where the list is downloaded from.
+    pub url: String,
+    /// Line format.
+    pub format: BlocklistFormat,
+    /// Approved content; `None` until the source was first fetched.
+    pub pin: Option<BlocklistPin>,
+    /// Last time the coordinator fetched the source.
+    pub checked_at: Option<Timestamp>,
+}
+
+impl GroupBlocklist {
+    /// What nodes receive: the pinned list, once there is one.
+    #[must_use]
+    pub fn pinned(&self) -> Option<BlocklistRef> {
+        self.pin.map(|pin| BlocklistRef {
+            url: self.url.clone(),
+            blake3: pin.blake3,
+            format: self.format,
+        })
+    }
 }
 
 #[cfg(test)]

@@ -3,8 +3,8 @@
 //! Queries are written once, in the SQL both backends accept (`$n`
 //! placeholders, `RETURNING`, partial indexes, `ON CONFLICT`); only the
 //! migrations differ per backend (`BLOB`/`BYTEA`, `INTEGER`/`BIGINT`).
-//! Every operation runs in a [`Tx`]: writes take the organization row lock
-//! first (see [`Tx::bump_revision`]), reads run in a consistent snapshot.
+//! Every operation runs in a transaction: writes take the organization row lock
+//! first (the revision bump), reads run in a consistent snapshot.
 
 mod blocklists;
 mod devices;

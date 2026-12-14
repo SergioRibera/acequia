@@ -10,10 +10,12 @@ use acequia_coordinator::config::{Config, ConfigError, Overrides, Paths, Setting
 use acequia_coordinator::keys::{KeyError, create_private_dir};
 use acequia_coordinator::model::{ExternalIdentity, GroupName, NameError, SystemClock, UserName};
 use acequia_coordinator::store::{Store, StoreError};
-use acequia_coordinator::{ClaimTarget, Coordinator, Error, NewInvite, NewInviteTarget};
-use acequia_core::{
-    BlocklistFormat, BlocklistRef, DeviceName, DnsNameError, InviteId, LocalId, OrgDomain,
+use acequia_coordinator::{
+    BLOCKLIST_REFRESH_INTERVAL, ClaimTarget, Coordinator, Error, NewInvite, NewInviteTarget,
+    RefreshScope,
 };
+use acequia_core::{BlocklistFormat, DeviceName, DnsNameError, InviteId, LocalId, OrgDomain};
+use acequia_dns::{FetchConfig, FetchError, Fetcher};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 /// acequia coordinator: administer the organization's control plane.
@@ -293,17 +295,18 @@ enum PolicyCommand {
 
 #[derive(Debug, Subcommand)]
 enum BlocklistCommand {
-    /// Assign a blocklist to a group, pinning its content hash.
+    /// Assign a blocklist source to a group. Without --blake3 or --file the
+    /// source is fetched now and its content pinned.
     Add {
         /// Group name or id.
         group: String,
-        /// Where nodes download the list.
+        /// Where the list is downloaded from.
         #[arg(long)]
         url: String,
-        /// BLAKE3 hash (hex) of the approved content.
-        #[arg(long, conflicts_with = "file", required_unless_present = "file")]
+        /// Pin this BLAKE3 hash (hex) instead of fetching the source.
+        #[arg(long, conflicts_with = "file")]
         blake3: Option<String>,
-        /// Local copy of the approved content, hashed to pin it.
+        /// Pin the hash of this local copy instead of fetching the source.
         #[arg(long)]
         file: Option<PathBuf>,
         /// Line format of the list.
@@ -319,6 +322,12 @@ enum BlocklistCommand {
     },
     /// List assignments.
     List,
+    /// Fetch sources and pin content that changed.
+    Refresh {
+        /// Only sources not fetched in the last 24 hours.
+        #[arg(long)]
+        due: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -397,6 +406,9 @@ pub(crate) enum CliError {
         #[source]
         source: NameError,
     },
+    /// The blocklist downloader could not start.
+    #[error("cannot create the blocklist downloader")]
+    Fetch(#[source] FetchError),
     /// The async runtime could not start.
     #[error("cannot start the async runtime")]
     Runtime(#[source] std::io::Error),
@@ -500,7 +512,7 @@ impl AdminCommand {
             Self::Group(command) => command.run(admin).await?,
             Self::Device(command) => command.run(admin).await?,
             Self::Policy(command) => command.run(admin).await?,
-            Self::Blocklist(command) => command.run(admin).await?,
+            Self::Blocklist(command) => command.run(admin, settings).await?,
             Self::Netmap(NetmapCommand::Show { device }) => {
                 let device = admin.device(&device).await?;
                 let netmap = admin.netmap(device.id).await?;
@@ -767,7 +779,7 @@ impl PolicyCommand {
 }
 
 impl BlocklistCommand {
-    async fn run(self, admin: &Admin) -> Result<(), CliError> {
+    async fn run(self, admin: &Admin, settings: &Settings) -> Result<(), CliError> {
         match self {
             Self::Add {
                 group,
@@ -778,27 +790,26 @@ impl BlocklistCommand {
             } => {
                 let group = admin.group(&group).await?;
                 let hash = match (blake3, file) {
-                    (Some(hex), _) => parse_hash(&hex)?,
+                    (Some(hex), _) => Some(parse_hash(&hex)?),
                     (None, Some(file)) => {
                         let bytes = std::fs::read(&file).map_err(|source| CliError::Read {
                             path: file.clone(),
                             source,
                         })?;
-                        *blake3::hash(&bytes).as_bytes()
+                        Some(*blake3::hash(&bytes).as_bytes())
                     }
-                    (None, None) => return Err(CliError::Missing("--blake3 or --file")),
+                    (None, None) => None,
                 };
-                admin
-                    .assign_blocklist(
-                        group.id,
-                        BlocklistRef {
-                            url,
-                            blake3: hash,
-                            format: format.into(),
-                        },
-                    )
+                let assignment = admin
+                    .assign_blocklist(group.id, &url, format.into(), hash)
                     .await?;
-                println!("assigned blocklist to {}", group.name);
+                println!("assigned {} to {}", assignment.url, group.name);
+                if hash.is_none() {
+                    let report = admin
+                        .refresh_blocklists(&fetcher(settings)?, RefreshScope::Url(url))
+                        .await?;
+                    output::refresh(&report);
+                }
             }
             Self::Remove { group, url } => {
                 let group = admin.group(&group).await?;
@@ -809,9 +820,24 @@ impl BlocklistCommand {
                 let names = output::Names::load(admin).await?;
                 output::blocklists(&admin.blocklists().await?, &names);
             }
+            Self::Refresh { due } => {
+                let scope = if due {
+                    RefreshScope::Due(BLOCKLIST_REFRESH_INTERVAL)
+                } else {
+                    RefreshScope::All
+                };
+                let report = admin.refresh_blocklists(&fetcher(settings)?, scope).await?;
+                output::refresh(&report);
+            }
         }
         Ok(())
     }
+}
+
+/// Downloader with acequia-dns's limits. Its cache directory is never
+/// written: the coordinator only downloads sources to hash them.
+fn fetcher(settings: &Settings) -> Result<Fetcher, CliError> {
+    Fetcher::new(FetchConfig::new(settings.state_dir.join("blocklists"))).map_err(CliError::Fetch)
 }
 
 fn user_name(value: &str) -> Result<UserName, CliError> {

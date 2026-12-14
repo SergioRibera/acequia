@@ -99,10 +99,12 @@ impl Snapshot {
         }
         let mut blocklists: BTreeMap<GroupId, BTreeSet<BlocklistRef>> = BTreeMap::new();
         for assignment in tx.group_blocklists(org).await? {
-            blocklists
-                .entry(assignment.group)
-                .or_default()
-                .insert(assignment.blocklist);
+            if let Some(pinned) = assignment.pinned() {
+                blocklists
+                    .entry(assignment.group)
+                    .or_default()
+                    .insert(pinned);
+            }
         }
         let policy = tx
             .policy(org)

@@ -104,14 +104,20 @@ CREATE TABLE policies (
     PRIMARY KEY (org, version)
 );
 
+-- Blocklist sources assigned to groups. The coordinator downloads each
+-- source and pins the BLAKE3 of its content; nodes apply only pinned lists.
 CREATE TABLE group_blocklists (
-    org      BYTEA NOT NULL,
-    group_id BYTEA NOT NULL,
-    url      TEXT NOT NULL,
-    blake3   BYTEA NOT NULL,
-    format   TEXT NOT NULL CHECK (format IN ('hosts', 'domains', 'adblock')),
+    org        BYTEA NOT NULL,
+    group_id   BYTEA NOT NULL,
+    url        TEXT NOT NULL,
+    format     TEXT NOT NULL CHECK (format IN ('hosts', 'domains', 'adblock')),
+    -- NULL until the source was first fetched (or pinned by hand).
+    blake3     BYTEA,
+    pinned_at  BIGINT,
+    checked_at BIGINT,
     PRIMARY KEY (org, group_id, url),
-    FOREIGN KEY (org, group_id) REFERENCES groups (org, id) ON DELETE CASCADE
+    FOREIGN KEY (org, group_id) REFERENCES groups (org, id) ON DELETE CASCADE,
+    CHECK ((blake3 IS NULL) = (pinned_at IS NULL))
 );
 
 -- Last netmap sent to and acknowledged by each device, so any replica can

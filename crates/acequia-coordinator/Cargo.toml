@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 acequia-core.workspace       = true
+acequia-dns.workspace        = true
 acequia-policy.workspace     = true
 blake3.workspace             = true
 clap.workspace               = true
@@ -32,3 +33,4 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio              = { workspace = true, features = ["net", "io-util", "sync"] }

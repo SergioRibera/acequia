@@ -18,6 +18,9 @@ use acequia_core::{
     DeviceRecord, OrgDomain, OrgId, OrgPublicKey, OrgSigningKey, SignedDeviceRecord,
 };
 
+pub use blocklists::{
+    BLOCKLIST_REFRESH_INTERVAL, RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh,
+};
 pub use groups::GroupMembers;
 pub use invites::{NewInvite, NewInviteTarget};
 pub use netmap::{NetmapUpdate, PolicyReport};

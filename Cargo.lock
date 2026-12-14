@@ -18,6 +18,7 @@ name = "acequia-coordinator"
 version = "0.1.0"
 dependencies = [
  "acequia-core",
+ "acequia-dns",
  "acequia-policy",
  "blake3",
  "clap",
