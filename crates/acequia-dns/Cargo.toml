@@ -1,5 +1,6 @@
 [package]
 name = "acequia-dns"
+description = "Local DNS stub resolver: mesh names, split DNS, blocklists and cache"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,4 +12,22 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = ["fetch"]
+# HTTP download and on-disk cache of pinned blocklists. Builds that receive
+# list contents another way (e.g. the iOS packet tunnel extension) omit it.
+fetch = ["dep:reqwest", "tokio/fs"]
+
 [dependencies]
+acequia-core.workspace  = true
+blake3.workspace        = true
+getrandom.workspace     = true
+hickory-proto.workspace = true
+reqwest                 = { workspace = true, optional = true }
+thiserror.workspace     = true
+tokio                   = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing.workspace       = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio              = { workspace = true, features = ["rt-multi-thread", "test-util"] }
