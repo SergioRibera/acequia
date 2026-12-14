@@ -1,0 +1,271 @@
+//! Policy compilation over an organization shaped like a company: departments
+//! of teams, users with two devices each, a small server fleet per
+//! department, shared services, monitoring, contractors and a quarantine
+//! group, with 22 policies over 47 groups.
+//!
+//! `cargo bench -p acequia-policy` measures 1k, 10k and 100k devices;
+//! `cargo test` runs every benchmark once on a small organization.
+//! `RAYON_NUM_THREADS=1` measures `compile_all` without parallelism.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "benchmark setup: a panic is the right failure"
+)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use acequia_core::{DeviceId, GroupId, Id, IdKind, LocalId, OrgId, UserId};
+use acequia_policy::{Change, Directory, Policy};
+use divan::Bencher;
+
+const DEPARTMENTS: u32 = 8;
+const TEAMS_PER_DEPARTMENT: u32 = 3;
+
+// Group serials.
+const SERVERS: u32 = 0;
+const SHARED: u32 = 1;
+const ADMINS: u32 = 2;
+const MONITORING: u32 = 3;
+const QUARANTINE: u32 = 4;
+const CONTRACTORS: u32 = 5;
+const STAGING: u32 = 6;
+const DEPARTMENT: u32 = 100;
+const DEPARTMENT_SERVERS: u32 = 200;
+const TEAM: u32 = 300;
+
+/// A generated organization and its policy.
+struct Fixture {
+    directory: Directory,
+    policy: Policy,
+    /// A user laptop and a server: the two kinds of node views.
+    laptop: DeviceId,
+    server: DeviceId,
+}
+
+fn org() -> OrgId {
+    OrgId::from([7; 32])
+}
+
+fn id<K: IdKind>(kind: u8, serial: u32) -> Id<K> {
+    let mut local = [0; 16];
+    local[0] = kind;
+    local[1..5].copy_from_slice(&serial.to_be_bytes());
+    Id::new(org(), LocalId::from(local))
+}
+
+fn group(serial: u32) -> GroupId {
+    id(1, serial)
+}
+
+impl Fixture {
+    fn new(devices: u32) -> Self {
+        let mut directory = Directory::default();
+        for serial in [
+            SERVERS,
+            SHARED,
+            ADMINS,
+            MONITORING,
+            QUARANTINE,
+            CONTRACTORS,
+            STAGING,
+        ] {
+            directory.add_group(group(serial), []);
+        }
+        for department in 0..DEPARTMENTS {
+            directory.add_group(group(DEPARTMENT + department), []);
+            directory.add_group(group(DEPARTMENT_SERVERS + department), [group(SERVERS)]);
+            for team in 0..TEAMS_PER_DEPARTMENT {
+                let team = TEAM + department * TEAMS_PER_DEPARTMENT + team;
+                directory.add_group(group(team), [group(DEPARTMENT + department)]);
+            }
+        }
+
+        // 2% servers, the rest user devices, two per user.
+        let servers = (devices / 50).max(DEPARTMENTS);
+        let user_devices = devices - servers;
+        let teams = DEPARTMENTS * TEAMS_PER_DEPARTMENT;
+        for user in 0..user_devices.div_ceil(2) {
+            let mut groups = vec![group(TEAM + user % teams)];
+            if user % 50 == 7 {
+                groups.push(group(CONTRACTORS));
+            }
+            if user < 20 {
+                groups.push(group(ADMINS));
+            }
+            directory.add_user(id::<acequia_core::User>(2, user), groups);
+        }
+        for device in 0..user_devices {
+            let owner: UserId = id(2, device / 2);
+            let groups = (device % 200 == 13).then(|| group(QUARANTINE));
+            directory.add_device(id(3, device), Some(owner), groups);
+        }
+        for device in 0..servers {
+            let mut groups = vec![group(DEPARTMENT_SERVERS + device % DEPARTMENTS)];
+            match device % 100 {
+                0..20 => groups.push(group(SHARED)),
+                20..30 => groups.push(group(MONITORING)),
+                30..60 => groups.push(group(STAGING)),
+                _ => {}
+            }
+            directory.add_device(id(4, device), None, groups);
+        }
+
+        Self {
+            directory,
+            policy: Policy::parse(&policy_source()).unwrap(),
+            // Not an admin, contractor or quarantined; a plain department server.
+            laptop: id(3, user_devices / 2),
+            server: id(4, servers - 1),
+        }
+    }
+}
+
+fn policy_source() -> String {
+    let group_uid = |serial| format!("Acequia::Group::\"{}\"", group(serial));
+    let mut src = String::new();
+    for department in 0..DEPARTMENTS {
+        let people = group_uid(DEPARTMENT + department);
+        let servers = group_uid(DEPARTMENT_SERVERS + department);
+        writeln!(
+            src,
+            "@protocol(\"tcp\") @ports(\"22, 443\")\n\
+             permit (principal in {people}, action, resource in {servers});\n\
+             permit (principal in {servers}, action, resource in {servers});"
+        )
+        .unwrap();
+    }
+    let org = format!("Acequia::Org::\"{}\"", org());
+    let [servers, shared, admins, monitoring, quarantine, contractors, staging] = [
+        SERVERS,
+        SHARED,
+        ADMINS,
+        MONITORING,
+        QUARANTINE,
+        CONTRACTORS,
+        STAGING,
+    ]
+    .map(group_uid);
+    let first_servers = group_uid(DEPARTMENT_SERVERS);
+    writeln!(
+        src,
+        "permit (principal in {admins}, action, resource in {servers});\n\
+         @protocol(\"tcp\") @ports(\"443\")\n\
+         permit (principal in {org}, action, resource in {shared});\n\
+         @protocol(\"udp\") @ports(\"161\")\n\
+         permit (principal in {monitoring}, action, resource in {org});\n\
+         forbid (principal in {quarantine}, action, resource);\n\
+         forbid (principal in {contractors}, action, resource in {first_servers});\n\
+         permit (principal in {contractors}, action, resource in {staging})\n\
+             unless {{ principal in {quarantine} }};"
+    )
+    .unwrap();
+    src
+}
+
+/// Fixtures are expensive at 100k devices; build each size once.
+fn fixture(devices: u32) -> Arc<Fixture> {
+    static CACHE: LazyLock<Mutex<BTreeMap<u32, Arc<Fixture>>>> = LazyLock::new(Mutex::default);
+    let mut cache = CACHE.lock().unwrap();
+    Arc::clone(
+        cache
+            .entry(devices)
+            .or_insert_with(|| Arc::new(Fixture::new(devices))),
+    )
+}
+
+/// Benchmark sizes; one small size when run as a test.
+fn sizes(full: &'static [u32]) -> &'static [u32] {
+    if std::env::args().any(|arg| arg == "--bench") {
+        full
+    } else {
+        &[200]
+    }
+}
+
+fn main() {
+    divan::main();
+}
+
+/// Builds the Cedar entities and the membership index.
+#[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 10)]
+fn prepare(bencher: Bencher<'_, '_>, devices: u32) {
+    let fixture = fixture(devices);
+    bencher.bench(|| fixture.policy.compiler(&fixture.directory).unwrap());
+}
+
+/// Every node's view: indexed, parallel.
+#[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 5)]
+fn compile_all(bencher: Bencher<'_, '_>, devices: u32) {
+    let fixture = fixture(devices);
+    bencher.bench(|| fixture.policy.compile_all(&fixture.directory).unwrap());
+}
+
+/// Every node's view by exhaustive Cedar evaluation.
+#[divan::bench(args = sizes(&[1_000]), sample_count = 1, sample_size = 1)]
+fn compile_all_exhaustive(bencher: Bencher<'_, '_>, devices: u32) {
+    let fixture = fixture(devices);
+    let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
+    bencher.bench(|| {
+        fixture
+            .directory
+            .devices()
+            .map(|node| compiler.reference_view(node).unwrap())
+            .collect::<Vec<_>>()
+    });
+}
+
+/// After one user moves to a team of another department: the affected
+/// nodes and their recomputed views, from prepared compilers.
+#[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 10)]
+fn recompute_after_regroup(bencher: Bencher<'_, '_>, devices: u32) {
+    let fixture = fixture(devices);
+    let user = id::<acequia_core::User>(2, 1000 % (devices / 3));
+    let mut directory = fixture.directory.clone();
+    directory.add_user(user, [group(TEAM + DEPARTMENTS * TEAMS_PER_DEPARTMENT - 1)]);
+    let before = fixture.policy.compiler(&fixture.directory).unwrap();
+    let after = fixture.policy.compiler(&directory).unwrap();
+    let changes = [Change::User(user)];
+    bencher.bench(|| {
+        let affected = after.affected_since(&before, &changes);
+        after.views_of(affected).unwrap()
+    });
+}
+
+#[divan::bench_group(sample_count = 20)]
+mod node {
+    use super::{Bencher, fixture, sizes};
+
+    /// A laptop's view from a prepared compiler.
+    #[divan::bench(args = sizes(&[1_000, 10_000, 100_000]))]
+    fn laptop(bencher: Bencher<'_, '_>, devices: u32) {
+        let fixture = fixture(devices);
+        let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
+        bencher.bench(|| compiler.view(fixture.laptop).unwrap());
+    }
+
+    /// A server's view: every member of its department is a peer.
+    #[divan::bench(args = sizes(&[1_000, 10_000, 100_000]))]
+    fn server(bencher: Bencher<'_, '_>, devices: u32) {
+        let fixture = fixture(devices);
+        let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
+        bencher.bench(|| compiler.view(fixture.server).unwrap());
+    }
+
+    /// A laptop's view by exhaustive Cedar evaluation.
+    #[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 1, sample_size = 1)]
+    fn laptop_exhaustive(bencher: Bencher<'_, '_>, devices: u32) {
+        let fixture = fixture(devices);
+        let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
+        bencher.bench(|| compiler.reference_view(fixture.laptop).unwrap());
+    }
+
+    /// A server's view by exhaustive Cedar evaluation.
+    #[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 1, sample_size = 1)]
+    fn server_exhaustive(bencher: Bencher<'_, '_>, devices: u32) {
+        let fixture = fixture(devices);
+        let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
+        bencher.bench(|| compiler.reference_view(fixture.server).unwrap());
+    }
+}

@@ -23,3 +23,7 @@ tracing.workspace       = true
 divan.workspace    = true
 proptest.workspace = true
 
+[[bench]]
+name    = "compile"
+# divan provides its own `main`.
+harness = false
