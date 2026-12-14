@@ -74,7 +74,13 @@ let
           ]
           ++ dlopenLibs
         )
-        ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ];
+        ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ]
+        # nixpkgs links the system copies of the C libraries some crates
+        # vendor: AWS-LC (rustls' default crypto provider) and SQLite (sqlx).
+        ++ [
+          pkgs.aws-lc
+          pkgs.sqlite
+        ];
       # Only the binaries ship; the cdylib and staticlib are the mobile entry.
       cargoBuildFlags = lib.concatMap (bin: [
         "-p"
