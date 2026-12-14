@@ -3,26 +3,47 @@
 //!
 //! A netmap's version is the directory revision it was computed at. The
 //! revision is bumped inside every transaction that can change a netmap
-//! (holding the organization row lock on Postgres), and netmaps are computed
-//! in one snapshot transaction that reads the revision and the directory
-//! together, so every replica computes the same netmap for the same version.
-//! What each device was sent and acknowledged is stored, so any replica can
-//! answer with a delta.
+//! (holding the organization row lock on Postgres), and that transaction
+//! also writes what it changed to the change log. A netmap is a function of
+//! the revision alone, so every replica computes the same netmap for the
+//! same version. What each device was sent and acknowledged is stored, so
+//! any replica can answer with a delta.
+//!
+//! Each replica keeps one [`Snapshot`] (directory, compiled policy, signed
+//! records, pinned blocklists and the views computed so far) and moves it
+//! forward by applying the change log since its revision: only changed
+//! entities are re-read, the policy compiler is updated in place, and only
+//! the views of nodes the changes may affect are dropped (and recomputed
+//! when asked for). It reloads everything when the log since its revision
+//! was pruned or names more changed entities than its limit
+//! ([`DEFAULT_INCREMENTAL_LIMIT`] by default).
+//!
+//! Versions of unaffected nodes: a node is sent a new version only when its
+//! netmap content changed. Syncing compares the current netmap with the one
+//! the node holds (stored per device), not with the affected set, so a node
+//! no change touched keeps its version and gets [`NetmapUpdate::Current`],
+//! on every replica alike, whatever revision each replica's cache reached.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, PoisonError};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use acequia_core::control::ServerMessage;
 use acequia_core::{
     BlocklistRef, DeviceId, DeviceRecord, GroupId, Netmap, NetmapDelta, NetmapVersion, NodeDns,
-    OrgId, Peer, SignedDeviceRecord,
+    OrgId, Peer, SignedDeviceRecord, UserId,
 };
-use acequia_policy::{Directory, NodeView, Policy};
+use acequia_policy::{Change, Compiler, Directory, NodeView, Policy};
 
 use super::Coordinator;
 use crate::error::Error;
-use crate::model::{Clock, Device};
-use crate::store::Tx;
+use crate::model::{Clock, Device, GroupBlocklist, PolicyRevision};
+use crate::store::{Changed, Span, Tx};
+
+/// Changed entities above which a replica reloads the whole directory
+/// instead of applying the change log: past this, re-reading every row costs
+/// about as much as reading the changed ones.
+pub const DEFAULT_INCREMENTAL_LIMIT: usize = 10_000;
 
 /// What a node needs to catch up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,19 +81,205 @@ pub struct PolicyReport {
     pub rules: usize,
 }
 
-/// The directory, policy, signed records and blocklists at one revision.
+impl PolicyReport {
+    fn of<'a>(views: impl IntoIterator<Item = &'a NodeView>) -> Self {
+        views
+            .into_iter()
+            .fold(Self::default(), |report, view| Self {
+                devices: report.devices + 1,
+                connected: report.connected + usize::from(!view.peers.is_empty()),
+                peer_entries: report.peer_entries + view.peers.len(),
+                rules: report.rules + view.rules.len(),
+            })
+    }
+}
+
+/// How a replica's netmap cache has been kept current.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetmapCacheStats {
+    /// Revision the cache holds; `None` before the first netmap.
+    pub revision: Option<u64>,
+    /// Times the whole directory was loaded.
+    pub full_loads: u64,
+    /// Times the change log was applied in place.
+    pub incremental_updates: u64,
+}
+
+/// A replica's netmap cache: one snapshot, moved forward in place.
+pub(super) struct Cache {
+    snapshot: RwLock<Option<Snapshot>>,
+    /// Serializes catching up, so concurrent requests wait for one load
+    /// instead of each loading the directory.
+    catching_up: tokio::sync::Mutex<()>,
+    limit: usize,
+    full_loads: AtomicU64,
+    incremental_updates: AtomicU64,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self::with_limit(DEFAULT_INCREMENTAL_LIMIT)
+    }
+}
+
+impl Cache {
+    pub(super) fn with_limit(limit: usize) -> Self {
+        Self {
+            snapshot: RwLock::new(None),
+            catching_up: tokio::sync::Mutex::new(()),
+            limit,
+            full_loads: AtomicU64::new(0),
+            incremental_updates: AtomicU64::new(0),
+        }
+    }
+
+    fn revision(&self) -> Option<u64> {
+        self.snapshot
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|snapshot| snapshot.revision)
+    }
+
+    /// Installs what [`Coordinator::catch_up`] read. Runs under
+    /// `catching_up`, so the cache is still where the read started.
+    fn install(&self, update: Update) {
+        let mut guard = self
+            .snapshot
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        match update {
+            Update::Full(snapshot) => {
+                *guard = Some(*snapshot);
+                self.full_loads.fetch_add(1, Ordering::Relaxed);
+            }
+            Update::Delta(delta) => {
+                let Some(cached) = guard.as_mut() else {
+                    return;
+                };
+                match cached.apply(*delta) {
+                    Ok(()) => {
+                        self.incremental_updates.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(error) => {
+                        // Half applied: drop it, the next read reloads.
+                        tracing::warn!(%error, "cannot apply the change log; reloading netmaps");
+                        *guard = None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn stats(&self) -> NetmapCacheStats {
+        NetmapCacheStats {
+            revision: self.revision(),
+            full_loads: self.full_loads.load(Ordering::Relaxed),
+            incremental_updates: self.incremental_updates.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// How the cache reaches a revision.
+enum Update {
+    Full(Box<Snapshot>),
+    Delta(Box<Delta>),
+}
+
+/// The entities changed over a span of revisions, with their current rows.
+struct Delta {
+    span: Span,
+    changes: BTreeSet<Changed>,
+    /// Changed devices that still exist, revoked ones included.
+    devices: Vec<Device>,
+    /// Groups of the changed users that still exist.
+    users: BTreeMap<UserId, BTreeSet<GroupId>>,
+    /// Parents of the changed groups that still exist.
+    groups: BTreeMap<GroupId, BTreeSet<GroupId>>,
+    /// Current assignments of the groups whose blocklists changed.
+    blocklists: Vec<GroupBlocklist>,
+    /// The policy now, when a version was saved in the span.
+    policy: Option<Policy>,
+    /// Signed records of the changed live devices.
+    records: BTreeMap<DeviceId, SignedDeviceRecord>,
+}
+
+impl Delta {
+    async fn read(
+        tx: &mut Tx,
+        span: Span,
+        changes: BTreeSet<Changed>,
+        sign: impl Fn(DeviceRecord) -> SignedDeviceRecord,
+    ) -> Result<Self, Error> {
+        let has = |kind: fn(&Changed) -> bool| changes.iter().any(kind);
+        let devices = if has(|change| matches!(change, Changed::Device(_))) {
+            tx.changed_devices(span).await?
+        } else {
+            Vec::new()
+        };
+        let users = if has(|change| matches!(change, Changed::User(_))) {
+            tx.changed_users(span)
+                .await?
+                .into_iter()
+                .map(|user| (user.id, user.groups))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let groups = if has(|change| matches!(change, Changed::Group(_))) {
+            tx.changed_groups(span)
+                .await?
+                .into_iter()
+                .map(|group| (group.id, group.parents))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let blocklists = if has(|change| matches!(change, Changed::Blocklist(_))) {
+            tx.changed_blocklists(span).await?
+        } else {
+            Vec::new()
+        };
+        let policy = if changes.contains(&Changed::Policy) {
+            Some(parse_policy(tx.policy(span.org).await?.as_ref())?)
+        } else {
+            None
+        };
+        let records = devices
+            .iter()
+            .filter(|device| device.is_live())
+            .map(|device| (device.id, sign(device.record())))
+            .collect();
+        Ok(Self {
+            span,
+            changes,
+            devices,
+            users,
+            groups,
+            blocklists,
+            policy,
+            records,
+        })
+    }
+}
+
+/// The directory, compiled policy, signed records and blocklists at one
+/// revision, with the views computed at it so far.
 pub(super) struct Snapshot {
     revision: u64,
     directory: Directory,
-    policy: Option<Policy>,
+    compiler: Compiler,
     records: BTreeMap<DeviceId, SignedDeviceRecord>,
     blocklists: BTreeMap<GroupId, BTreeSet<BlocklistRef>>,
+    /// Views computed at this revision, or at an earlier one when every
+    /// change since provably left them alone.
+    views: Mutex<HashMap<DeviceId, Arc<NodeView>>>,
 }
 
 impl Snapshot {
     /// Reads everything netmaps depend on. Must run in a snapshot
     /// transaction; the revision is read first.
-    pub(super) async fn load(
+    async fn load(
         tx: &mut Tx,
         org: OrgId,
         sign: impl Fn(DeviceRecord) -> SignedDeviceRecord,
@@ -88,14 +295,7 @@ impl Snapshot {
         let mut records = BTreeMap::new();
         for device in tx.devices(org).await?.into_iter().filter(Device::is_live) {
             directory.add_device(device.id, Some(device.owner), device.groups.iter().copied());
-            records.insert(
-                device.id,
-                sign(DeviceRecord {
-                    id: device.id,
-                    name: device.name,
-                    public_key: device.public_key,
-                }),
-            );
+            records.insert(device.id, sign(device.record()));
         }
         let mut blocklists: BTreeMap<GroupId, BTreeSet<BlocklistRef>> = BTreeMap::new();
         for assignment in tx.group_blocklists(org).await? {
@@ -106,38 +306,159 @@ impl Snapshot {
                     .insert(pinned);
             }
         }
-        let policy = tx
-            .policy(org)
-            .await?
-            .map(|revision| Policy::parse(&revision.source))
-            .transpose()
-            .map_err(Error::InvalidPolicy)?;
+        let policy = parse_policy(tx.policy(org).await?.as_ref())?;
+        let compiler = policy.compiler(&directory).map_err(Error::Compile)?;
         Ok(Self {
             revision,
             directory,
-            policy,
+            compiler,
             records,
             blocklists,
+            views: Mutex::default(),
         })
     }
 
-    pub(super) fn with_policy(self, policy: Policy) -> Self {
-        Self {
-            policy: Some(policy),
-            ..self
+    /// Moves the snapshot forward by `delta`, keeping the views of the nodes
+    /// the changes cannot affect. On error the snapshot is half updated and
+    /// must be dropped.
+    fn apply(&mut self, delta: Delta) -> Result<(), Error> {
+        let Delta {
+            span,
+            changes,
+            devices,
+            mut users,
+            mut groups,
+            blocklists,
+            policy,
+            mut records,
+        } = delta;
+        let mut devices: HashMap<DeviceId, Device> = devices
+            .into_iter()
+            .map(|device| (device.id, device))
+            .collect();
+        let mut compiled = Vec::with_capacity(changes.len());
+        let mut dropped = Vec::new();
+        for &change in &changes {
+            match change {
+                Changed::Device(id) => {
+                    match devices.remove(&id).filter(Device::is_live) {
+                        Some(device) => {
+                            self.directory
+                                .add_device(id, Some(device.owner), device.groups);
+                        }
+                        None => self.directory.remove_device(id),
+                    }
+                    match records.remove(&id) {
+                        Some(record) => self.records.insert(id, record),
+                        None => self.records.remove(&id),
+                    };
+                    dropped.push(id);
+                    compiled.push(Change::Device(id));
+                }
+                Changed::User(id) => {
+                    match users.remove(&id) {
+                        Some(groups) => self.directory.add_user(id, groups),
+                        None => self.directory.remove_user(id),
+                    }
+                    compiled.push(Change::User(id));
+                }
+                Changed::Group(id) => {
+                    match groups.remove(&id) {
+                        Some(parents) => self.directory.add_group(id, parents),
+                        None => self.directory.remove_group(id),
+                    }
+                    compiled.push(Change::Group(id));
+                }
+                Changed::Blocklist(group) => {
+                    let pinned: BTreeSet<BlocklistRef> = blocklists
+                        .iter()
+                        .filter(|assignment| assignment.group == group)
+                        .filter_map(GroupBlocklist::pinned)
+                        .collect();
+                    if pinned.is_empty() {
+                        self.blocklists.remove(&group);
+                    } else {
+                        self.blocklists.insert(group, pinned);
+                    }
+                }
+                Changed::Policy => compiled.push(Change::Policy),
+            }
         }
+        let policy = policy.unwrap_or_else(|| self.compiler.policy().clone());
+        let affected = self
+            .compiler
+            .update(&policy, &self.directory, &compiled)
+            .map_err(Error::Compile)?;
+        let views = self.views.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for device in affected.iter().chain(&dropped) {
+            views.remove(device);
+        }
+        self.revision = span.through;
+        tracing::debug!(
+            after = span.after,
+            revision = span.through,
+            changes = changes.len(),
+            affected = affected.len(),
+            "netmap cache updated in place"
+        );
+        Ok(())
     }
 
     fn version(&self) -> NetmapVersion {
         NetmapVersion(self.revision)
     }
 
+    /// `node`'s view, from the cache when it holds one.
+    fn view(&self, node: DeviceId) -> Result<Arc<NodeView>, Error> {
+        let cached = self
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&node)
+            .cloned();
+        if let Some(view) = cached {
+            return Ok(view);
+        }
+        let view = Arc::new(self.compiler.view(node).map_err(Error::Compile)?);
+        self.views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(node, Arc::clone(&view));
+        Ok(view)
+    }
+
+    /// The views of every live device, computing the missing ones in
+    /// parallel.
+    fn views(&self) -> Result<BTreeMap<DeviceId, Arc<NodeView>>, Error> {
+        let mut views: BTreeMap<DeviceId, Arc<NodeView>> = {
+            let cached = self.views.lock().unwrap_or_else(PoisonError::into_inner);
+            self.records
+                .keys()
+                .filter_map(|&device| Some((device, Arc::clone(cached.get(&device)?))))
+                .collect()
+        };
+        let missing: Vec<DeviceId> = self
+            .records
+            .keys()
+            .filter(|device| !views.contains_key(device))
+            .copied()
+            .collect();
+        let computed = self.compiler.views_of(missing).map_err(Error::Compile)?;
+        let mut cached = self.views.lock().unwrap_or_else(PoisonError::into_inner);
+        for (device, view) in computed {
+            let view = Arc::new(view);
+            cached.insert(device, Arc::clone(&view));
+            views.insert(device, view);
+        }
+        Ok(views)
+    }
+
     /// `node`'s netmap. Peers carry no endpoints: those are session state.
-    fn netmap(&self, node: DeviceId, view: NodeView) -> Netmap {
+    fn netmap(&self, node: DeviceId, view: &NodeView) -> Netmap {
         let peers = view
             .peers
-            .into_iter()
-            .filter_map(|peer| {
+            .iter()
+            .filter_map(|&peer| {
                 let record = self.records.get(&peer)?.clone();
                 Some((
                     peer,
@@ -162,7 +483,7 @@ impl Snapshot {
             node,
             version: self.version(),
             peers,
-            rules: view.rules,
+            rules: view.rules.clone(),
             dns: NodeDns {
                 blocklists,
                 upstream: Vec::new(),
@@ -174,41 +495,22 @@ impl Snapshot {
         if !self.records.contains_key(&node) {
             return Err(Error::UnknownDevice(node.to_string()));
         }
-        let view = match &self.policy {
-            Some(policy) => policy
-                .compile(&self.directory, node)
-                .map_err(Error::Compile)?,
-            None => NodeView::default(),
-        };
-        Ok(self.netmap(node, view))
+        Ok(self.netmap(node, &*self.view(node)?))
     }
 
     fn netmaps(&self) -> Result<BTreeMap<DeviceId, Netmap>, Error> {
-        let views = match &self.policy {
-            Some(policy) => policy
-                .compile_all(&self.directory)
-                .map_err(Error::Compile)?,
-            None => self
-                .records
-                .keys()
-                .map(|&device| (device, NodeView::default()))
-                .collect(),
-        };
-        Ok(views
+        Ok(self
+            .views()?
             .into_iter()
-            .map(|(node, view)| (node, self.netmap(node, view)))
+            .map(|(node, view)| (node, self.netmap(node, &view)))
             .collect())
     }
+}
 
-    pub(super) fn report(&self) -> Result<PolicyReport, Error> {
-        let netmaps = self.netmaps()?;
-        Ok(PolicyReport {
-            devices: netmaps.len(),
-            connected: netmaps.values().filter(|n| !n.peers.is_empty()).count(),
-            peer_entries: netmaps.values().map(|n| n.peers.len()).sum(),
-            rules: netmaps.values().map(|n| n.rules.len()).sum(),
-        })
-    }
+/// The stored policy, or the empty one (no device reaches another).
+fn parse_policy(revision: Option<&PolicyRevision>) -> Result<Policy, Error> {
+    let source = revision.map_or("", |revision| revision.source.as_str());
+    Policy::parse(source).map_err(Error::InvalidPolicy)
 }
 
 /// Whether two netmaps of a node differ in anything but their version.
@@ -226,9 +528,11 @@ impl<C: Clock> Coordinator<C> {
     pub async fn netmap(&self, device: DeviceId) -> Result<Netmap, Error> {
         let mut tx = self.store.read().await?;
         self.load_live_device(&mut tx, device).await?;
-        let snapshot = self.snapshot(&mut tx).await?;
+        let netmap = self
+            .with_snapshot(&mut tx, |snapshot| snapshot.netmap_of(device))
+            .await?;
         tx.commit().await?;
-        snapshot.netmap_of(device)
+        netmap
     }
 
     /// Current netmaps of every live device.
@@ -238,9 +542,20 @@ impl<C: Clock> Coordinator<C> {
     /// [`Error::Compile`], [`Error::Store`].
     pub async fn netmaps(&self) -> Result<BTreeMap<DeviceId, Netmap>, Error> {
         let mut tx = self.store.read().await?;
-        let snapshot = self.snapshot(&mut tx).await?;
+        let netmaps = self.with_snapshot(&mut tx, Snapshot::netmaps).await?;
         tx.commit().await?;
-        snapshot.netmaps()
+        netmaps
+    }
+
+    /// What `policy` would grant over the current directory.
+    pub(super) async fn report_for(&self, policy: &Policy) -> Result<PolicyReport, Error> {
+        let mut tx = self.store.read().await?;
+        let directory = self
+            .with_snapshot(&mut tx, |snapshot| snapshot.directory.clone())
+            .await?;
+        tx.commit().await?;
+        let views = policy.compiler(&directory).map_err(Error::Compile)?.views();
+        Ok(PolicyReport::of(views.values()))
     }
 
     /// What `device`, holding netmap version `have`, needs to be current.
@@ -258,8 +573,9 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<NetmapUpdate, Error> {
         let mut tx = self.store.snapshot_write().await?;
         self.load_live_device(&mut tx, device).await?;
-        let snapshot = self.snapshot(&mut tx).await?;
-        let current = snapshot.netmap_of(device)?;
+        let current = self
+            .with_snapshot(&mut tx, |snapshot| snapshot.netmap_of(device))
+            .await??;
         let mut state = tx.netmap_state(device).await?;
         let base = have.and_then(|version| {
             [state.acked.as_ref(), state.sent.as_ref()]
@@ -320,22 +636,69 @@ impl<C: Clock> Coordinator<C> {
         Ok(())
     }
 
-    /// The snapshot at the transaction's revision, from the cache when it is
-    /// current.
-    async fn snapshot(&self, tx: &mut Tx) -> Result<Arc<Snapshot>, Error> {
+    /// How this replica's netmap cache has been kept current.
+    #[must_use]
+    pub fn netmap_cache_stats(&self) -> NetmapCacheStats {
+        self.netmaps.stats()
+    }
+
+    /// Runs `read` on a snapshot at the transaction's revision or newer,
+    /// bringing the cache there first. A newer snapshot serves as well as
+    /// the transaction's own: netmaps are a function of the revision, and
+    /// every revision the cache holds was committed.
+    async fn with_snapshot<T>(
+        &self,
+        tx: &mut Tx,
+        read: impl FnOnce(&Snapshot) -> T,
+    ) -> Result<T, Error> {
         let revision = tx.revision(self.org).await?;
-        let cached = self
-            .snapshot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .filter(|snapshot| snapshot.revision == revision)
-            .cloned();
-        if let Some(snapshot) = cached {
-            return Ok(snapshot);
+        loop {
+            {
+                let guard = self
+                    .netmaps
+                    .snapshot
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(snapshot) = guard.as_ref()
+                    && snapshot.revision >= revision
+                {
+                    return Ok(read(snapshot));
+                }
+            }
+            let _turn = self.netmaps.catching_up.lock().await;
+            let cached = self.netmaps.revision();
+            if cached.is_some_and(|cached| cached >= revision) {
+                continue;
+            }
+            let update = self.catch_up(tx, cached, revision).await?;
+            self.netmaps.install(update);
         }
-        let snapshot = Arc::new(Snapshot::load(tx, self.org, |record| self.sign(record)).await?);
-        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&snapshot));
-        Ok(snapshot)
+    }
+
+    /// Reads what takes the cache from `cached` to `revision`: the change
+    /// log since `cached` when it is complete and small enough, the whole
+    /// snapshot otherwise.
+    async fn catch_up(
+        &self,
+        tx: &mut Tx,
+        cached: Option<u64>,
+        revision: u64,
+    ) -> Result<Update, Error> {
+        let sign = |record| self.sign(record);
+        if let Some(after) = cached
+            && after >= tx.changes_from(self.org).await?
+        {
+            let span = Span {
+                org: self.org,
+                after,
+                through: revision,
+            };
+            if let Some(changes) = tx.changes(span, self.netmaps.limit).await? {
+                let delta = Delta::read(tx, span, changes, sign).await?;
+                return Ok(Update::Delta(Box::new(delta)));
+            }
+        }
+        let snapshot = Snapshot::load(tx, self.org, sign).await?;
+        Ok(Update::Full(Box::new(snapshot)))
     }
 }

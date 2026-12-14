@@ -74,7 +74,9 @@ impl Tx {
                 .fetch_one(&mut *self.inner)
                 .await
                 .map_err(StoreError::query("bump the directory revision"))?;
-        revision(row.get_int("revision")?)
+        let bumped = revision(row.get_int("revision")?)?;
+        self.bumped = Some((org, bumped));
+        Ok(bumped)
     }
 
     /// Current directory revision.

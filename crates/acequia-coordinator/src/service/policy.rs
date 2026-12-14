@@ -3,7 +3,7 @@
 use acequia_policy::Policy;
 
 use super::Coordinator;
-use super::netmap::{PolicyReport, Snapshot};
+use super::netmap::PolicyReport;
 use crate::error::Error;
 use crate::model::{Clock, PolicyRevision};
 
@@ -44,9 +44,6 @@ impl<C: Clock> Coordinator<C> {
     /// [`Error::InvalidPolicy`], [`Error::Compile`], [`Error::Store`].
     pub async fn check_policy(&self, source: &str) -> Result<PolicyReport, Error> {
         let policy = Policy::parse(source).map_err(Error::InvalidPolicy)?;
-        let mut tx = self.store.read().await?;
-        let snapshot = Snapshot::load(&mut tx, self.org, |record| self.sign(record)).await?;
-        tx.commit().await?;
-        snapshot.with_policy(policy).report()
+        self.report_for(&policy).await
     }
 }

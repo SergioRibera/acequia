@@ -2,7 +2,7 @@
 
 use acequia_core::OrgId;
 
-use super::{RowExt as _, StoreError, Tx, org_blob};
+use super::{Changed, RowExt as _, StoreError, Tx, org_blob};
 use crate::model::{PolicyRevision, Timestamp};
 
 impl Tx {
@@ -29,6 +29,7 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("save the policy"))?;
+        self.record(Changed::Policy);
         Ok(PolicyRevision {
             version: next,
             source: source.to_owned(),

@@ -180,7 +180,7 @@ impl<C: Clock> Coordinator<C> {
         tx.commit().await?;
         tracing::info!(invite = %id, device = %device.id, %owner, name = %device.name, "device registered");
         Ok(Registration {
-            record: self.sign(Self::record(&device)),
+            record: self.sign(device.record()),
             owner,
             org_key: self.org_key(),
             domain: self.domain.clone(),

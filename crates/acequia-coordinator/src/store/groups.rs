@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use acequia_core::{DeviceId, GroupId, OrgId, UserId};
 use sqlx::any::AnyRow;
 
-use super::{RowExt as _, StoreError, Tx, local_blob, org_blob};
+use super::{Changed, RowExt as _, StoreError, Tx, local_blob, org_blob};
 use crate::model::{Group, GroupName};
 
 impl Tx {
@@ -18,6 +18,7 @@ impl Tx {
             .execute(&mut *self.inner)
             .await
             .map_err(StoreError::query("create a group"))?;
+        self.record(Changed::Group(group.id));
         for &parent in &group.parents {
             self.add_group_parent(group.id, parent).await?;
         }
@@ -39,7 +40,30 @@ impl Tx {
         Ok(())
     }
 
+    /// Deletes a group; its nesting, memberships and blocklists go with it,
+    /// so every child group, user and device is recorded as changed.
     pub(crate) async fn delete_group(&mut self, id: GroupId) -> Result<(), StoreError> {
+        let org = id.org();
+        let children: Vec<GroupId> =
+            sqlx::query("SELECT child FROM group_parents WHERE org = $1 AND parent = $2")
+                .bind(org_blob(org))
+                .bind(local_blob(id))
+                .fetch_all(&mut *self.inner)
+                .await
+                .map_err(StoreError::query("list a group's children"))?
+                .iter()
+                .map(|row| row.get_id(org, "child"))
+                .collect::<Result<_, _>>()?;
+        let (users, devices) = self.group_members(id).await?;
+        for change in children
+            .into_iter()
+            .map(Changed::Group)
+            .chain(users.into_iter().map(Changed::User))
+            .chain(devices.into_iter().map(Changed::Device))
+            .chain([Changed::Group(id), Changed::Blocklist(id)])
+        {
+            self.record(change);
+        }
         sqlx::query("DELETE FROM groups WHERE org = $1 AND id = $2")
             .bind(org_blob(id.org()))
             .bind(local_blob(id))
@@ -126,7 +150,11 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("nest a group"))?;
-        Ok(done.rows_affected() > 0)
+        let added = done.rows_affected() > 0;
+        if added {
+            self.record(Changed::Group(child));
+        }
+        Ok(added)
     }
 
     /// Un-nests `child` from `parent`; `false` when it was not nested.
@@ -143,7 +171,11 @@ impl Tx {
                 .execute(&mut *self.inner)
                 .await
                 .map_err(StoreError::query("un-nest a group"))?;
-        Ok(done.rows_affected() > 0)
+        let removed = done.rows_affected() > 0;
+        if removed {
+            self.record(Changed::Group(child));
+        }
+        Ok(removed)
     }
 
     /// Users and devices that belong to `group` directly.
@@ -197,7 +229,7 @@ impl Tx {
     }
 }
 
-fn group_from_row(org: OrgId, row: &AnyRow) -> Result<Group, StoreError> {
+pub(super) fn group_from_row(org: OrgId, row: &AnyRow) -> Result<Group, StoreError> {
     let name = GroupName::try_from(row.get_text("name")?)
         .map_err(|error| StoreError::corrupt("group name", error))?;
     Ok(Group {

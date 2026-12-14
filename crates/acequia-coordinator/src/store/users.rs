@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acequia_core::{GroupId, OrgId, UserId};
+use acequia_core::{DeviceId, GroupId, OrgId, UserId};
 use sqlx::any::AnyRow;
 
-use super::{RowExt as _, StoreError, Tx, count, flag, local_blob, org_blob};
+use super::{Changed, RowExt as _, StoreError, Tx, count, flag, local_blob, org_blob};
 use crate::model::{ExternalIdentity, User, UserKind, UserName};
 
 impl Tx {
@@ -26,6 +26,7 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("create a user"))?;
+        self.record(Changed::User(user.id));
         for &group in &user.groups {
             self.add_user_group(user.id, group).await?;
         }
@@ -119,7 +120,13 @@ impl Tx {
             .collect()
     }
 
+    /// Deletes a user with the devices it owns (revoked ones, as callers
+    /// check), recording both.
     pub(crate) async fn delete_user(&mut self, id: UserId) -> Result<(), StoreError> {
+        for device in self.owned_devices(id).await? {
+            self.record(Changed::Device(device));
+        }
+        self.record(Changed::User(id));
         sqlx::query("DELETE FROM users WHERE org = $1 AND id = $2")
             .bind(org_blob(id.org()))
             .bind(local_blob(id))
@@ -164,7 +171,11 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("add a user to a group"))?;
-        Ok(done.rows_affected() > 0)
+        let added = done.rows_affected() > 0;
+        if added {
+            self.record(Changed::User(user));
+        }
+        Ok(added)
     }
 
     /// Removes `user` from `group`; `false` when it was not a member.
@@ -182,7 +193,11 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("remove a user from a group"))?;
-        Ok(done.rows_affected() > 0)
+        let removed = done.rows_affected() > 0;
+        if removed {
+            self.record(Changed::User(user));
+        }
+        Ok(removed)
     }
 
     /// Moves devices, memberships and invites of `from` to `to`.
@@ -191,6 +206,10 @@ impl Tx {
         from: UserId,
         to: UserId,
     ) -> Result<(), StoreError> {
+        for device in self.owned_devices(from).await? {
+            self.record(Changed::Device(device));
+        }
+        self.record(Changed::User(to));
         let org = org_blob(from.org());
         sqlx::query("UPDATE devices SET owner = $3 WHERE org = $1 AND owner = $2")
             .bind(org.clone())
@@ -218,6 +237,20 @@ impl Tx {
             .await
             .map_err(StoreError::query("move invites to another user"))?;
         Ok(())
+    }
+
+    /// Every device owned by `user`, revoked ones included.
+    async fn owned_devices(&mut self, user: UserId) -> Result<Vec<DeviceId>, StoreError> {
+        let org = user.org();
+        sqlx::query("SELECT id FROM devices WHERE org = $1 AND owner = $2")
+            .bind(org_blob(org))
+            .bind(local_blob(user))
+            .fetch_all(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("list a user's devices"))?
+            .iter()
+            .map(|row| row.get_id(org, "id"))
+            .collect()
     }
 
     /// Live devices owned by `user`.
@@ -271,7 +304,7 @@ fn kind_columns(kind: &UserKind) -> (i64, Option<&str>, Option<&str>) {
     }
 }
 
-fn user_from_row(org: OrgId, row: &AnyRow) -> Result<User, StoreError> {
+pub(super) fn user_from_row(org: OrgId, row: &AnyRow) -> Result<User, StoreError> {
     let name = UserName::try_from(row.get_text("name")?)
         .map_err(|error| StoreError::corrupt("user name", error))?;
     let provider: Option<String> = row.get_opt_text("provider")?;

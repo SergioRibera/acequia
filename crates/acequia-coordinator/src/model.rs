@@ -5,8 +5,8 @@ use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use acequia_core::{
-    BlocklistFormat, BlocklistRef, DeviceId, DeviceName, DevicePublicKey, GroupId, InviteId,
-    OrgDomain, OrgId, OrgPublicKey, UserId,
+    BlocklistFormat, BlocklistRef, DeviceId, DeviceName, DevicePublicKey, DeviceRecord, GroupId,
+    InviteId, OrgDomain, OrgId, OrgPublicKey, UserId,
 };
 
 /// Seconds since the Unix epoch, UTC.
@@ -233,6 +233,16 @@ impl Device {
     #[must_use]
     pub const fn is_live(&self) -> bool {
         self.revoked_at.is_none()
+    }
+
+    /// The record the organization signs for it.
+    #[must_use]
+    pub fn record(&self) -> DeviceRecord {
+        DeviceRecord {
+            id: self.id,
+            name: self.name.clone(),
+            public_key: self.public_key,
+        }
     }
 }
 

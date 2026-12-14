@@ -7,6 +7,7 @@
 //! first (the revision bump), reads run in a consistent snapshot.
 
 mod blocklists;
+mod changes;
 mod devices;
 mod groups;
 mod invites;
@@ -15,6 +16,7 @@ mod orgs;
 mod policies;
 mod users;
 
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use acequia_core::{Id, IdKind, LocalId, OrgId};
@@ -23,6 +25,8 @@ use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::{Any, AnyPool, Row as _, Transaction};
 
 use crate::model::Timestamp;
+
+pub(crate) use changes::{Changed, Span};
 
 static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
 static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
@@ -109,6 +113,10 @@ pub enum StoreError {
         #[source]
         source: sqlx::Error,
     },
+    /// A transaction recorded directory changes without bumping the
+    /// revision, so they would never reach the change log.
+    #[error("directory changes recorded without a revision bump")]
+    Unversioned,
     /// A stored value does not decode into its type.
     #[error("corrupt {what} in the database: {detail}")]
     Corrupt {
@@ -207,7 +215,7 @@ impl Store {
             .begin_with(self.backend.begin_write())
             .await
             .map_err(StoreError::query("begin a write transaction"))?;
-        Ok(Tx { inner })
+        Ok(Tx::new(inner))
     }
 
     /// Starts a transaction that reads one snapshot and writes rows no other
@@ -222,7 +230,7 @@ impl Store {
             .begin_with(begin)
             .await
             .map_err(StoreError::query("begin a snapshot transaction"))?;
-        Ok(Tx { inner })
+        Ok(Tx::new(inner))
     }
 
     /// Starts a transaction whose reads all see one snapshot.
@@ -232,7 +240,7 @@ impl Store {
             .begin_with(self.backend.begin_snapshot())
             .await
             .map_err(StoreError::query("begin a read transaction"))?;
-        Ok(Tx { inner })
+        Ok(Tx::new(inner))
     }
 }
 
@@ -240,10 +248,24 @@ impl Store {
 #[derive(Debug)]
 pub(crate) struct Tx {
     inner: Transaction<'static, Any>,
+    /// The organization and revision [`Tx::bump_revision`] moved to.
+    bumped: Option<(OrgId, u64)>,
+    /// Changes for the change log, written on commit.
+    changes: BTreeSet<Changed>,
 }
 
 impl Tx {
-    pub(crate) async fn commit(self) -> Result<(), StoreError> {
+    fn new(inner: Transaction<'static, Any>) -> Self {
+        Self {
+            inner,
+            bumped: None,
+            changes: BTreeSet::new(),
+        }
+    }
+
+    /// Writes the recorded changes under the bumped revision, then commits.
+    pub(crate) async fn commit(mut self) -> Result<(), StoreError> {
+        self.flush_changes().await?;
         self.inner
             .commit()
             .await

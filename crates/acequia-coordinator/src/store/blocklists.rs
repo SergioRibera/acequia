@@ -2,7 +2,9 @@
 
 use acequia_core::{BlocklistFormat, GroupId, OrgId};
 
-use super::{RowExt as _, StoreError, Tx, local_blob, org_blob};
+use sqlx::any::AnyRow;
+
+use super::{Changed, RowExt as _, StoreError, Tx, local_blob, org_blob};
 use crate::model::{BlocklistPin, GroupBlocklist, Timestamp};
 
 impl Tx {
@@ -25,6 +27,7 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("assign a blocklist"))?;
+        self.record(Changed::Blocklist(group));
         Ok(())
     }
 
@@ -39,22 +42,28 @@ impl Tx {
         blake3: &[u8; 32],
         now: Timestamp,
     ) -> Result<u64, StoreError> {
-        let pinned = sqlx::query(
+        let pinned: Vec<GroupId> = sqlx::query(
             "UPDATE group_blocklists SET blake3 = $4, pinned_at = $5 \
              WHERE org = $1 AND url = $2 AND format = $3 \
-             AND (blake3 IS NULL OR blake3 <> $4)",
+             AND (blake3 IS NULL OR blake3 <> $4) \
+             RETURNING group_id",
         )
         .bind(org_blob(org))
         .bind(url)
         .bind(format_name(format))
         .bind(blake3.as_slice())
         .bind(now.0)
-        .execute(&mut *self.inner)
+        .fetch_all(&mut *self.inner)
         .await
         .map_err(StoreError::query("pin a blocklist"))?
-        .rows_affected();
+        .iter()
+        .map(|row| row.get_id(org, "group_id"))
+        .collect::<Result<_, _>>()?;
+        for &group in &pinned {
+            self.record(Changed::Blocklist(group));
+        }
         self.mark_blocklist_checked(org, url, format, now).await?;
-        Ok(pinned)
+        Ok(pinned.len() as u64)
     }
 
     /// Records a fetch of the source `url` in `format` at `now`.
@@ -99,6 +108,7 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("pin a blocklist"))?;
+        self.record(Changed::Blocklist(group));
         Ok(())
     }
 
@@ -118,7 +128,11 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("unassign a blocklist"))?;
-        Ok(done.rows_affected() > 0)
+        let removed = done.rows_affected() > 0;
+        if removed {
+            self.record(Changed::Blocklist(group));
+        }
+        Ok(removed)
     }
 
     /// Every assignment, ordered by group and URL.
@@ -135,28 +149,32 @@ impl Tx {
         .await
         .map_err(StoreError::query("list blocklists"))?
         .iter()
-        .map(|row| {
-            let format = row.get_text("format")?;
-            let pin = match (row.get_opt_blob("blake3")?, row.get_opt_time("pinned_at")?) {
-                (Some(hash), Some(pinned_at)) => Some(BlocklistPin {
-                    blake3: <[u8; 32]>::try_from(hash.as_slice())
-                        .map_err(|_| StoreError::corrupt("blocklist hash", "not 32 bytes"))?,
-                    pinned_at,
-                }),
-                (None, None) => None,
-                _ => return Err(StoreError::corrupt("blocklist pin", "hash without time")),
-            };
-            Ok(GroupBlocklist {
-                group: row.get_id(org, "group_id")?,
-                url: row.get_text("url")?,
-                format: parse_format(&format)
-                    .ok_or_else(|| StoreError::corrupt("blocklist format", format))?,
-                pin,
-                checked_at: row.get_opt_time("checked_at")?,
-            })
-        })
+        .map(|row| blocklist_from_row(org, row))
         .collect()
     }
+}
+
+/// An assignment from a `group_id, url, format, blake3, pinned_at,
+/// checked_at` row.
+pub(super) fn blocklist_from_row(org: OrgId, row: &AnyRow) -> Result<GroupBlocklist, StoreError> {
+    let format = row.get_text("format")?;
+    let pin = match (row.get_opt_blob("blake3")?, row.get_opt_time("pinned_at")?) {
+        (Some(hash), Some(pinned_at)) => Some(BlocklistPin {
+            blake3: <[u8; 32]>::try_from(hash.as_slice())
+                .map_err(|_| StoreError::corrupt("blocklist hash", "not 32 bytes"))?,
+            pinned_at,
+        }),
+        (None, None) => None,
+        _ => return Err(StoreError::corrupt("blocklist pin", "hash without time")),
+    };
+    Ok(GroupBlocklist {
+        group: row.get_id(org, "group_id")?,
+        url: row.get_text("url")?,
+        format: parse_format(&format)
+            .ok_or_else(|| StoreError::corrupt("blocklist format", format))?,
+        pin,
+        checked_at: row.get_opt_time("checked_at")?,
+    })
 }
 
 /// Stored name of a blocklist format.

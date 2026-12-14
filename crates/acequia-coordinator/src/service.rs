@@ -12,8 +12,6 @@ mod netmap;
 mod policy;
 mod users;
 
-use std::sync::{Arc, Mutex};
-
 use acequia_core::{
     DeviceRecord, OrgDomain, OrgId, OrgPublicKey, OrgSigningKey, SignedDeviceRecord,
 };
@@ -23,7 +21,7 @@ pub use blocklists::{
 };
 pub use groups::GroupMembers;
 pub use invites::{NewInvite, NewInviteTarget};
-pub use netmap::{NetmapUpdate, PolicyReport};
+pub use netmap::{DEFAULT_INCREMENTAL_LIMIT, NetmapCacheStats, NetmapUpdate, PolicyReport};
 pub use users::ClaimTarget;
 
 use crate::error::Error;
@@ -39,7 +37,7 @@ pub struct Coordinator<C = SystemClock> {
     domain: OrgDomain,
     key: OrgSigningKey,
     clock: C,
-    snapshot: Mutex<Option<Arc<netmap::Snapshot>>>,
+    netmaps: netmap::Cache,
 }
 
 impl<C> std::fmt::Debug for Coordinator<C> {
@@ -111,8 +109,17 @@ impl<C: Clock> Coordinator<C> {
             domain,
             key,
             clock,
-            snapshot: Mutex::new(None),
+            netmaps: netmap::Cache::default(),
         }
+    }
+
+    /// Sets how many changed entities this replica applies in place before
+    /// reloading the whole directory instead
+    /// ([`DEFAULT_INCREMENTAL_LIMIT`] by default).
+    #[must_use]
+    pub fn with_incremental_limit(mut self, limit: usize) -> Self {
+        self.netmaps = netmap::Cache::with_limit(limit);
+        self
     }
 
     /// The organization as stored now (with its current revision).
@@ -156,11 +163,33 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// Starts a transaction that changes the directory: bumps the revision
-    /// first, which also serializes writers on Postgres.
+    /// first, which also serializes writers on Postgres. Every
+    /// [`PRUNE_INTERVAL`] revisions it also prunes the change log to the
+    /// last [`CHANGES_RETAINED`] revisions.
     async fn directory_write(&self) -> Result<Tx, Error> {
         let mut tx = self.store.write().await?;
-        tx.bump_revision(self.org).await?;
+        let revision = tx.bump_revision(self.org).await?;
+        if revision % PRUNE_INTERVAL == 0 && revision > CHANGES_RETAINED {
+            tx.prune_changes(self.org, revision - CHANGES_RETAINED)
+                .await?;
+        }
         Ok(tx)
+    }
+
+    /// Drops the change log up to `retain` revisions before the current
+    /// one. Replicas whose cache is older than what is left reload the
+    /// directory on their next netmap; nothing else changes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`].
+    pub async fn prune_changes(&self, retain: u64) -> Result<(), Error> {
+        let mut tx = self.store.write().await?;
+        let revision = tx.revision(self.org).await?;
+        tx.prune_changes(self.org, revision.saturating_sub(retain))
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Signs a record read from this organization's database.
@@ -170,6 +199,13 @@ impl<C: Clock> Coordinator<C> {
             .expect("invariant: stored devices belong to the organization whose key we hold")
     }
 }
+
+/// Revisions of change log kept by the pruning that directory writes do.
+/// Replicas lagging further behind reload the directory.
+pub const CHANGES_RETAINED: u64 = 10_000;
+
+/// Directory writes prune the change log once every this many revisions.
+const PRUNE_INTERVAL: u64 = 1_000;
 
 /// Whether `text` names an entity by id (`<org>/<local>`) rather than name.
 fn is_id(text: &str) -> bool {

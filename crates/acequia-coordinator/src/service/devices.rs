@@ -1,7 +1,7 @@
 //! Registered devices.
 
 use acequia_core::control::{AuthRejection, AuthResult};
-use acequia_core::{DeviceId, DeviceName, DevicePublicKey, DeviceRecord, SignedDeviceRecord};
+use acequia_core::{DeviceId, DeviceName, DevicePublicKey, SignedDeviceRecord};
 
 use super::{Coordinator, is_id};
 use crate::error::Error;
@@ -42,7 +42,7 @@ impl<C: Clock> Coordinator<C> {
         let mut tx = self.store.read().await?;
         let device = self.load_device(&mut tx, device).await?;
         tx.commit().await?;
-        Ok(self.sign(Self::record(&device)))
+        Ok(self.sign(device.record()))
     }
 
     /// Renames a live device; its record is re-signed in the next netmaps.
@@ -109,7 +109,7 @@ impl<C: Clock> Coordinator<C> {
                 AuthResult::Rejected(AuthRejection::KeyMismatch)
             }
             Some(found) => AuthResult::Accepted {
-                record: Box::new(self.sign(Self::record(&found))),
+                record: Box::new(self.sign(found.record())),
                 owner: found.owner,
             },
         };
@@ -117,14 +117,6 @@ impl<C: Clock> Coordinator<C> {
             tracing::info!(%device, ?reason, "device authentication rejected");
         }
         Ok(result)
-    }
-
-    pub(super) fn record(device: &Device) -> DeviceRecord {
-        DeviceRecord {
-            id: device.id,
-            name: device.name.clone(),
-            public_key: device.public_key,
-        }
     }
 
     pub(super) async fn find_device(&self, tx: &mut Tx, text: &str) -> Result<Device, Error> {

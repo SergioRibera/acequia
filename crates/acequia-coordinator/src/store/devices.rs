@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use acequia_core::{DeviceId, DeviceName, DevicePublicKey, GroupId, OrgId};
 use sqlx::any::AnyRow;
 
-use super::{RowExt as _, StoreError, Tx, local_blob, org_blob};
+use super::{Changed, RowExt as _, StoreError, Tx, local_blob, org_blob};
 use crate::model::{Device, Timestamp};
 
 impl Tx {
@@ -24,6 +24,7 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("register a device"))?;
+        self.record(Changed::Device(device.id));
         for &group in &device.groups {
             self.add_device_group(device.id, group).await?;
         }
@@ -111,6 +112,7 @@ impl Tx {
             .execute(&mut *self.inner)
             .await
             .map_err(StoreError::query("rename a device"))?;
+        self.record(Changed::Device(id));
         Ok(())
     }
 
@@ -129,6 +131,7 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("revoke a device"))?;
+        self.record(Changed::Device(id));
         Ok(())
     }
 
@@ -167,7 +170,11 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("add a device to a group"))?;
-        Ok(done.rows_affected() > 0)
+        let added = done.rows_affected() > 0;
+        if added {
+            self.record(Changed::Device(device));
+        }
+        Ok(added)
     }
 
     /// Removes `device` from `group`; `false` when it was not a member.
@@ -185,7 +192,11 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("remove a device from a group"))?;
-        Ok(done.rows_affected() > 0)
+        let removed = done.rows_affected() > 0;
+        if removed {
+            self.record(Changed::Device(device));
+        }
+        Ok(removed)
     }
 
     async fn complete_device(
@@ -211,7 +222,7 @@ impl Tx {
     }
 }
 
-fn device_from_row(org: OrgId, row: &AnyRow) -> Result<Device, StoreError> {
+pub(super) fn device_from_row(org: OrgId, row: &AnyRow) -> Result<Device, StoreError> {
     let name = DeviceName::try_from(row.get_text("name")?)
         .map_err(|error| StoreError::corrupt("device name", error))?;
     Ok(Device {

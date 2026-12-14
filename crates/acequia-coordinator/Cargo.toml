@@ -27,7 +27,7 @@ postcard.workspace           = true
 serde.workspace              = true
 sqlx.workspace               = true
 thiserror.workspace          = true
-tokio                        = { workspace = true, features = ["rt", "macros"] }
+tokio                        = { workspace = true, features = ["rt", "macros", "sync"] }
 tracing.workspace            = true
 tracing-subscriber.workspace = true
 
