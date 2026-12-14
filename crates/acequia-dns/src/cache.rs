@@ -114,14 +114,33 @@ impl Cache {
     }
 
     /// Stores `response` if it is cacheable. Returns whether it was stored.
-    pub(crate) fn insert(&self, key: CacheKey, response: &Message, now: Instant) -> bool {
-        if self.config.max_entries == 0 || response.metadata.truncation {
-            return false;
+    /// Stores `response` if it is cacheable and returns what to serve: the
+    /// TTL-clamped copy for cacheable answers, the answer as is otherwise.
+    pub(crate) fn store(&self, key: CacheKey, response: &Message, now: Instant) -> Cached {
+        match self.prepare(response) {
+            Some((cached, ttl)) => {
+                self.put(key, cached.clone(), ttl, now);
+                cached
+            }
+            None => Cached {
+                rcode: response.metadata.response_code,
+                authentic_data: response.metadata.authentic_data,
+                answers: response.answers.clone(),
+                authorities: response.authorities.clone(),
+                additionals: response.additionals.clone(),
+            },
         }
-        let Some((cached, ttl)) = self.prepare(response) else {
-            return false;
-        };
-        if ttl == 0 {
+    }
+
+    /// Stores `response` if it is cacheable. Returns whether it was stored.
+    #[cfg(test)]
+    fn insert(&self, key: CacheKey, response: &Message, now: Instant) -> bool {
+        self.prepare(response)
+            .is_some_and(|(cached, ttl)| self.put(key, cached, ttl, now))
+    }
+
+    fn put(&self, key: CacheKey, cached: Cached, ttl: u32, now: Instant) -> bool {
+        if self.config.max_entries == 0 || ttl == 0 {
             return false;
         }
         let Some(expires) = now.checked_add(Duration::from_secs(u64::from(ttl))) else {
@@ -183,6 +202,9 @@ impl Cache {
     /// Clamped copy of a response and how long it may be cached, or `None`
     /// when it must not be cached.
     fn prepare(&self, response: &Message) -> Option<(Cached, u32)> {
+        if response.metadata.truncation {
+            return None;
+        }
         let rcode = response.metadata.response_code;
         let negative = match rcode {
             ResponseCode::NXDomain => true,

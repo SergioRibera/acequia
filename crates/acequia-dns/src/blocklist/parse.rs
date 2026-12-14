@@ -90,6 +90,7 @@ fn hosts_line(line: &str) -> Option<Vec<Rule>> {
     let mut fields = line.split_whitespace();
     fields.next()?.parse::<IpAddr>().ok()?;
     let rules: Vec<Rule> = fields
+        .filter(|name| name.parse::<IpAddr>().is_err())
         .filter_map(normalize)
         .filter(|name| !HOSTS_LOCAL_NAMES.contains(&name.as_str()))
         .map(Rule::BlockExact)

@@ -227,15 +227,8 @@ impl Resolver {
             .await
         {
             Ok(answer) => {
-                self.cache.insert(key, &answer, Instant::now());
                 let answer = answer.maybe_strip_dnssec_records(dnssec_ok);
-                let cached = Cached {
-                    rcode: answer.metadata.response_code,
-                    authentic_data: answer.metadata.authentic_data,
-                    answers: answer.answers,
-                    authorities: answer.authorities,
-                    additionals: answer.additionals,
-                };
+                let cached = self.cache.store(key, &answer, Instant::now());
                 fill_forwarded(&mut response, request, cached);
             }
             Err(error) => {

@@ -1,0 +1,10 @@
+[Adblock Plus 2.0]
+! Title: Test adblock list
+||ads.example.com^
+||popups.example.org^|
+@@||safe.ads.example.com^
+||scripts.example.com^$third-party
+||example.org/banner.png
+example.com##.ad-banner
+/ads[0-9]+\./
+||wild*.example^
