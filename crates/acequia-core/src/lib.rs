@@ -1,2 +1,26 @@
 //! Types shared by the acequia coordinator and client: identities, devices,
 //! groups and the per-node view of the network the coordinator distributes.
+//!
+//! Every identifier is scoped to an organization ([`Id`] carries its
+//! [`OrgId`]), overlay addresses are derived from identifiers
+//! ([`OrgPrefix`]), and device records are signed by the organization key
+//! ([`SignedDeviceRecord`]).
+
+mod addr;
+mod bytes;
+mod device;
+mod filter;
+mod id;
+mod netmap;
+mod org;
+
+pub use addr::OrgPrefix;
+pub use device::{
+    DeviceName, DevicePublicKey, DeviceRecord, SignedDeviceRecord, TrustedOrgs, VerifyError,
+};
+pub use filter::{EmptyPortRange, InboundRule, PortRange, Protocol, Subject, Transport};
+pub use id::{
+    Device, DeviceId, Group, GroupId, Id, IdKind, Invite, InviteId, LocalId, User, UserId,
+};
+pub use netmap::{ApplyError, Netmap, NetmapDelta, NetmapVersion, Peer};
+pub use org::{DnsNameError, OrgDomain, OrgId, OrgPublicKey, OrgSignature, OrgSigningKey};

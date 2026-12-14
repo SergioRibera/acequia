@@ -17,6 +17,12 @@ repository   = "https://github.com/SergioRibera/acequia"
 acequia-core = { path = "crates/acequia-core" }
 acequia-dns  = { path = "crates/acequia-dns" }
 
+blake3        = "1.8"
+ed25519-dalek = "3.0"
+getrandom     = "0.4"
+serde         = { version = "1.0", features = ["derive"] }
+thiserror     = "2.0"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unsafe_op_in_unsafe_fn = "deny"
