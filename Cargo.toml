@@ -16,12 +16,16 @@ repository   = "https://github.com/SergioRibera/acequia"
 [workspace.dependencies]
 acequia-core = { path = "crates/acequia-core" }
 acequia-dns  = { path = "crates/acequia-dns" }
+acequia-policy = { path = "crates/acequia-policy" }
 
 blake3        = "1.8"
+# Server-side only: the coordinator compiles policy; clients never link it.
+cedar-policy  = "4.15"
 ed25519-dalek = "3.0"
 getrandom     = "0.4"
 serde         = { version = "1.0", features = ["derive"] }
 thiserror     = "2.0"
+tracing       = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

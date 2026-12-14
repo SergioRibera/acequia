@@ -1,0 +1,15 @@
+// Entities the coordinator feeds to Cedar. Every id is "<org hex>/<local hex>"
+// except organizations, which use the org hex alone.
+namespace Acequia {
+  entity Org;
+  entity Group in [Group, Org];
+  entity User in [Group, Org];
+  entity Device in [User, Group, Org];
+
+  // `principal` opens connections to `resource`. Protocol and ports come
+  // from the policy's `@protocol` and `@ports` annotations.
+  action connect appliesTo {
+    principal: Device,
+    resource: Device,
+  };
+}
