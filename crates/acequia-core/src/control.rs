@@ -1,0 +1,331 @@
+//! Control protocol between a node and the coordinator, carried over a
+//! reliable zudp stream.
+//!
+//! Every frame is an [`Envelope`]: the protocol version as a varint, then the
+//! message in [postcard](https://docs.rs/postcard) encoding. Decoding checks
+//! the version before touching the body, so a peer speaking an unknown
+//! version gets a typed [`DecodeError::UnsupportedVersion`], never a garbled
+//! message.
+//!
+//! A session starts with the hello exchange, always encoded at
+//! [`ProtocolVersion::HELLO`] with a layout that never changes: the node
+//! sends [`ClientHello`] with the versions it speaks, the coordinator answers
+//! [`ServerHello`] with the version both use from then on (or
+//! [`ControlError::UnsupportedVersion`]). The node then either redeems an
+//! invite ([`RedeemInvite`] → [`Registration`]) or authenticates as a known
+//! device ([`Authenticate`] → [`AuthResult`]), and the coordinator streams
+//! netmap snapshots and deltas that the node acknowledges.
+
+mod codec;
+
+use std::fmt;
+use std::net::SocketAddr;
+
+use serde::{Deserialize, Serialize};
+
+pub use codec::{DecodeError, EncodeError, Envelope, Message};
+
+use crate::{
+    DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapDelta, NetmapVersion,
+    OrgDomain, OrgPublicKey, SignedDeviceRecord, UserId,
+};
+
+/// Version of the control protocol.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+pub struct ProtocolVersion(pub u16);
+
+impl ProtocolVersion {
+    /// The first protocol version.
+    pub const V1: Self = Self(1);
+    /// Version the hello exchange is always encoded at.
+    pub const HELLO: Self = Self::V1;
+    /// Versions this build speaks.
+    pub const SUPPORTED: VersionRange = VersionRange {
+        min: Self::V1,
+        max: Self::V1,
+    };
+}
+
+impl fmt::Display for ProtocolVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "v{}", self.0)
+    }
+}
+
+/// Inclusive range of protocol versions.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct VersionRange {
+    /// Oldest version spoken.
+    pub min: ProtocolVersion,
+    /// Newest version spoken.
+    pub max: ProtocolVersion,
+}
+
+impl VersionRange {
+    /// Whether `version` lies in the range.
+    #[must_use]
+    pub fn contains(&self, version: ProtocolVersion) -> bool {
+        self.min <= version && version <= self.max
+    }
+
+    /// Newest version both ranges contain.
+    #[must_use]
+    pub fn negotiate(&self, other: &Self) -> Option<ProtocolVersion> {
+        let newest = self.max.min(other.max);
+        (newest >= self.min.max(other.min)).then_some(newest)
+    }
+}
+
+impl fmt::Display for VersionRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}..={}", self.min, self.max)
+    }
+}
+
+/// Messages a node sends to the coordinator.
+///
+/// `Hello` must stay the first variant: its tag is part of the frozen hello
+/// layout.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ClientMessage {
+    /// Opens the session.
+    Hello(ClientHello),
+    /// Registers this device with an invite code.
+    Redeem(RedeemInvite),
+    /// Resumes as an already registered device.
+    Authenticate(Authenticate),
+    /// Confirms a netmap version was applied.
+    Ack(NetmapAck),
+    /// Asks for a full snapshot.
+    Resync(ResyncRequest),
+    /// Reports the device's current underlay endpoints.
+    Endpoints(EndpointReport),
+    /// Liveness probe or its echo.
+    Keepalive(Keepalive),
+}
+
+/// Messages the coordinator sends to a node.
+///
+/// `Hello` and `Error` must stay the first two variants: their tags are part
+/// of the frozen hello layout.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ServerMessage {
+    /// Answers [`ClientHello`].
+    Hello(Box<ServerHello>),
+    /// A request failed.
+    Error(ControlError),
+    /// Answers [`RedeemInvite`]: the device is registered.
+    Registered(Box<Registration>),
+    /// Answers [`Authenticate`].
+    Auth(AuthResult),
+    /// Full netmap: on first sync, after a resync request, or when the node's
+    /// version is unknown.
+    Snapshot(Box<Netmap>),
+    /// Changes since the version the node acknowledged.
+    Delta(Box<NetmapDelta>),
+    /// Current underlay endpoints of one peer. Session state, not part of the
+    /// versioned netmap.
+    PeerEndpoints(PeerEndpoints),
+    /// Liveness probe or its echo.
+    Keepalive(Keepalive),
+}
+
+/// First message of a session.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ClientHello {
+    /// Protocol versions the node speaks.
+    pub versions: VersionRange,
+}
+
+/// The coordinator's answer to [`ClientHello`].
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ServerHello {
+    /// Version both sides use for the rest of the session.
+    pub version: ProtocolVersion,
+    /// Organization key; a registered node checks it against the key it
+    /// pinned at registration.
+    pub org_key: OrgPublicKey,
+    /// Organization domain.
+    pub domain: OrgDomain,
+}
+
+/// Registers the sending device with an invite code.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RedeemInvite {
+    /// The code an admin issued.
+    pub code: InviteCode,
+    /// Host name the device asks for.
+    pub name: DeviceName,
+    /// The device's data-plane public key.
+    pub public_key: DevicePublicKey,
+}
+
+/// The device's identity after redeeming an invite.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Registration {
+    /// The device record, signed by the organization.
+    pub record: SignedDeviceRecord,
+    /// User the device is registered under (a placeholder until its owner
+    /// logs in).
+    pub owner: UserId,
+    /// Organization key to pin.
+    pub org_key: OrgPublicKey,
+    /// Organization domain, the DNS suffix of every device.
+    pub domain: OrgDomain,
+}
+
+/// Resumes a session as a registered device. The transport authenticates the
+/// device's static key; the coordinator checks it matches this device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Authenticate {
+    /// The device.
+    pub device: DeviceId,
+    /// Netmap version the node holds, if any, so the coordinator can answer
+    /// with a delta instead of a snapshot.
+    pub netmap: Option<NetmapVersion>,
+}
+
+/// Outcome of [`Authenticate`].
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum AuthResult {
+    /// The device may join; netmap updates follow.
+    Accepted {
+        /// Current signed record (its name may have changed).
+        record: Box<SignedDeviceRecord>,
+        /// Current owner.
+        owner: UserId,
+    },
+    /// The device may not join.
+    Rejected(AuthRejection),
+}
+
+/// Why a device was not authenticated.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum AuthRejection {
+    /// No such device in this organization.
+    UnknownDevice,
+    /// The device was revoked by an admin.
+    Revoked,
+    /// The session key is not the device's registered key.
+    KeyMismatch,
+}
+
+/// Why an invite could not be redeemed. Unknown ids and wrong secrets are
+/// indistinguishable on purpose.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum InviteRejection {
+    /// No invite matches the code.
+    Invalid,
+    /// The invite expired.
+    Expired,
+    /// The invite has no uses left.
+    Exhausted,
+    /// An admin revoked the invite.
+    Revoked,
+}
+
+/// Acknowledges that the node applied a netmap version.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct NetmapAck {
+    /// Version now held.
+    pub version: NetmapVersion,
+}
+
+/// Asks for a full snapshot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ResyncRequest {
+    /// Version the node holds, if any.
+    pub have: Option<NetmapVersion>,
+    /// Why the node asks.
+    pub reason: ResyncReason,
+}
+
+/// Why a node asked for a snapshot.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum ResyncReason {
+    /// A delta did not apply ([`crate::ApplyError`]).
+    ApplyFailed,
+    /// The node lost its state (restart, reinstall).
+    StateLost,
+    /// A user or admin asked for it.
+    Requested,
+}
+
+/// Current underlay endpoints of the sending device, for hole punching.
+/// Session state: never persisted or logged, so `Debug` hides the addresses.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointReport {
+    /// Public and local `IP:port` pairs the device listens on.
+    pub endpoints: Vec<SocketAddr>,
+}
+
+impl fmt::Debug for EndpointReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EndpointReport")
+            .field("endpoints", &self.endpoints.len())
+            .finish()
+    }
+}
+
+/// Current underlay endpoints of one peer. `Debug` hides the addresses.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerEndpoints {
+    /// The peer.
+    pub peer: DeviceId,
+    /// Its endpoints; empty when it went offline.
+    pub endpoints: Vec<SocketAddr>,
+}
+
+impl fmt::Debug for PeerEndpoints {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerEndpoints")
+            .field("peer", &self.peer)
+            .field("endpoints", &self.endpoints.len())
+            .finish()
+    }
+}
+
+/// Liveness probe; the receiver echoes `seq` back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Keepalive {
+    /// Sequence number chosen by the sender of the probe.
+    pub seq: u64,
+}
+
+/// A request the coordinator refused.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, thiserror::Error)]
+pub enum ControlError {
+    /// No protocol version in common.
+    #[error("no common protocol version; the coordinator speaks {supported}")]
+    UnsupportedVersion {
+        /// Versions the coordinator speaks.
+        supported: VersionRange,
+    },
+    /// The invite code was not accepted.
+    #[error("invite rejected: {0:?}")]
+    InviteRejected(InviteRejection),
+    /// Another live device already has this name.
+    #[error("device name `{name}` is taken")]
+    DeviceNameTaken {
+        /// The requested name.
+        name: DeviceName,
+    },
+    /// Another live device already uses this public key.
+    #[error("the device key is already registered")]
+    DeviceKeyTaken,
+    /// The message needs an authenticated session.
+    #[error("not authenticated")]
+    NotAuthenticated,
+    /// The session already registered or authenticated a device.
+    #[error("session already authenticated")]
+    AlreadyAuthenticated,
+    /// The message was not expected in the session's state.
+    #[error("unexpected message")]
+    UnexpectedMessage,
+    /// The coordinator failed; the node should retry later.
+    #[error("coordinator error; retry later")]
+    Internal,
+}
+
+#[cfg(test)]
+mod tests;

@@ -15,5 +15,6 @@ workspace = true
 blake3.workspace        = true
 ed25519-dalek.workspace = true
 getrandom.workspace     = true
+postcard.workspace      = true
 serde.workspace         = true
 thiserror.workspace     = true

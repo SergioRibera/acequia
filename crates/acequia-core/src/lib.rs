@@ -4,14 +4,17 @@
 //! Every identifier is scoped to an organization ([`Id`] carries its
 //! [`OrgId`]), overlay addresses are derived from identifiers
 //! ([`OrgPrefix`]), and device records are signed by the organization key
-//! ([`SignedDeviceRecord`]).
+//! ([`SignedDeviceRecord`]). [`control`] holds the messages nodes and the
+//! coordinator exchange.
 
 mod addr;
 mod bytes;
+pub mod control;
 mod device;
 mod dns;
 mod filter;
 mod id;
+mod invite;
 mod netmap;
 mod org;
 
@@ -22,7 +25,9 @@ pub use device::{
 pub use dns::{BlocklistFormat, BlocklistRef, NodeDns};
 pub use filter::{EmptyPortRange, InboundRule, PortRange, Protocol, Subject, Transport};
 pub use id::{
-    Device, DeviceId, Group, GroupId, Id, IdKind, Invite, InviteId, LocalId, User, UserId,
+    Device, DeviceId, Group, GroupId, Id, IdKind, Invite, InviteId, LocalId, ParseIdError, User,
+    UserId,
 };
+pub use invite::{InviteCode, InviteSecret, InviteVerifier, ParseInviteError};
 pub use netmap::{ApplyError, Netmap, NetmapDelta, NetmapVersion, Peer};
 pub use org::{DnsNameError, OrgDomain, OrgId, OrgPublicKey, OrgSignature, OrgSigningKey};

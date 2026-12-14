@@ -37,6 +37,17 @@ impl From<&OrgPublicKey> for OrgId {
     }
 }
 
+impl std::str::FromStr for OrgId {
+    type Err = crate::ParseIdError;
+
+    /// Parses the 64 hex digits [`OrgId`]'s `Display` writes.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        bytes::parse_hex(text)
+            .map(Self)
+            .ok_or_else(|| crate::ParseIdError::new(text))
+    }
+}
+
 impl fmt::Display for OrgId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         bytes::write_hex(f, &self.0)

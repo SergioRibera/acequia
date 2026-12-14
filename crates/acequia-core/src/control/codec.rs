@@ -1,0 +1,131 @@
+//! Frame encoding: a varint protocol version followed by the postcard body.
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use super::{ClientMessage, ProtocolVersion, ServerMessage, VersionRange};
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A message type that travels in an [`Envelope`]: [`ClientMessage`] or
+/// [`ServerMessage`]. Sealed.
+pub trait Message: sealed::Sealed + Serialize + DeserializeOwned {}
+
+impl sealed::Sealed for ClientMessage {}
+impl Message for ClientMessage {}
+impl sealed::Sealed for ServerMessage {}
+impl Message for ServerMessage {}
+
+/// One control frame: a message and the protocol version it is encoded at.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Envelope<M> {
+    /// Version of the body's layout.
+    pub version: ProtocolVersion,
+    /// The message.
+    pub message: M,
+}
+
+/// Why a frame could not be encoded.
+#[derive(Debug, thiserror::Error)]
+pub enum EncodeError {
+    /// This build does not speak the version.
+    #[error("protocol {version} is not supported (this build speaks {supported})")]
+    UnsupportedVersion {
+        /// Requested version.
+        version: ProtocolVersion,
+        /// Versions this build speaks.
+        supported: VersionRange,
+    },
+    /// postcard failed to serialize the body.
+    #[error("cannot encode control message")]
+    Body(#[source] postcard::Error),
+}
+
+/// Why bytes are not a valid frame. The session should be closed (after
+/// answering [`super::ControlError::UnsupportedVersion`] when that is the
+/// cause).
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError {
+    /// The frame does not even hold a version header.
+    #[error("control frame has no valid version header")]
+    Header(#[source] postcard::Error),
+    /// The frame uses a version this build does not speak; the body was not
+    /// read.
+    #[error("control frame uses protocol {found}, this build speaks {supported}")]
+    UnsupportedVersion {
+        /// Version in the frame.
+        found: ProtocolVersion,
+        /// Versions this build speaks.
+        supported: VersionRange,
+    },
+    /// The body is not a valid message for its version.
+    #[error("malformed {version} control message")]
+    Body {
+        /// Version in the frame.
+        version: ProtocolVersion,
+        /// What postcard rejected.
+        #[source]
+        source: postcard::Error,
+    },
+    /// Bytes follow the message.
+    #[error("{count} unexpected bytes after the control message")]
+    TrailingBytes {
+        /// How many.
+        count: usize,
+    },
+}
+
+impl<M: Message> Envelope<M> {
+    /// `message` at the session's negotiated `version`.
+    #[must_use]
+    pub const fn new(version: ProtocolVersion, message: M) -> Self {
+        Self { version, message }
+    }
+
+    /// Encodes the frame.
+    ///
+    /// # Errors
+    ///
+    /// [`EncodeError::UnsupportedVersion`] when this build does not speak
+    /// `version`, [`EncodeError::Body`] if serialization fails.
+    pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
+        let supported = ProtocolVersion::SUPPORTED;
+        if !supported.contains(self.version) {
+            return Err(EncodeError::UnsupportedVersion {
+                version: self.version,
+                supported,
+            });
+        }
+        let mut out = postcard::to_stdvec(&self.version.0).map_err(EncodeError::Body)?;
+        out.extend(postcard::to_stdvec(&self.message).map_err(EncodeError::Body)?);
+        Ok(out)
+    }
+
+    /// Decodes one whole frame.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError`] when the header is missing, the version is not
+    /// supported (checked before the body is read), the body is malformed
+    /// or bytes trail it.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let (version, body) =
+            postcard::take_from_bytes::<u16>(bytes).map_err(DecodeError::Header)?;
+        let version = ProtocolVersion(version);
+        let supported = ProtocolVersion::SUPPORTED;
+        if !supported.contains(version) {
+            return Err(DecodeError::UnsupportedVersion {
+                found: version,
+                supported,
+            });
+        }
+        let (message, rest) = postcard::take_from_bytes::<M>(body)
+            .map_err(|source| DecodeError::Body { version, source })?;
+        if !rest.is_empty() {
+            return Err(DecodeError::TrailingBytes { count: rest.len() });
+        }
+        Ok(Self { version, message })
+    }
+}

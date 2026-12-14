@@ -5,6 +5,7 @@
 use std::fmt;
 use std::hash::Hash;
 use std::marker::PhantomData;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +43,17 @@ impl From<[u8; 16]> for LocalId {
 impl fmt::Display for LocalId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         bytes::write_hex(f, &self.0)
+    }
+}
+
+impl FromStr for LocalId {
+    type Err = ParseIdError;
+
+    /// Parses the 32 hex digits [`LocalId`]'s `Display` writes.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        bytes::parse_hex(text)
+            .map(Self)
+            .ok_or_else(|| ParseIdError::new(text))
     }
 }
 
@@ -138,6 +150,36 @@ impl<K: IdKind> fmt::Display for Id<K> {
     }
 }
 
+impl<K: IdKind> FromStr for Id<K> {
+    type Err = ParseIdError;
+
+    /// Parses `<org hex>/<local hex>`, the form `Display` writes.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (org, local) = text
+            .split_once('/')
+            .ok_or_else(|| ParseIdError::new(text))?;
+        let org = org.parse().map_err(|_| ParseIdError::new(text))?;
+        let local = local.parse().map_err(|_| ParseIdError::new(text))?;
+        Ok(Self::new(org, local))
+    }
+}
+
+/// Text that is not an identifier in the form its `Display` writes.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{text}` is not a valid identifier")]
+pub struct ParseIdError {
+    /// The rejected text.
+    pub text: String,
+}
+
+impl ParseIdError {
+    pub(crate) fn new(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+        }
+    }
+}
+
 impl<K: IdKind> fmt::Debug for Id<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}({self})", K::NAME)
@@ -155,6 +197,14 @@ mod tests {
         let b = DeviceId::new(OrgId::from([2; 32]), local);
         assert_ne!(a, b);
         assert_eq!(a.local(), b.local());
+    }
+
+    #[test]
+    fn ids_parse_from_their_display() {
+        let id = GroupId::new(OrgId::from([0xab; 32]), LocalId::from([0x0c; 16]));
+        assert_eq!(id.to_string().parse::<GroupId>().unwrap(), id);
+        assert!("nope".parse::<GroupId>().is_err());
+        assert!(format!("{}/zz", id.org()).parse::<GroupId>().is_err());
     }
 
     #[test]
