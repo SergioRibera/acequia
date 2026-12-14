@@ -53,31 +53,6 @@ impl Scope {
             Self::Empty => Members::Some([].iter().copied()),
         }
     }
-
-    fn len(self, index: &Index) -> usize {
-        match self {
-            Self::All => index.device_count() as usize,
-            Self::Members(entity) => index.members(entity).len(),
-            Self::Empty => 0,
-        }
-    }
-
-    /// Devices both scopes admit, counted up to two.
-    pub(super) fn overlap(self, other: Self, index: &Index) -> Overlap {
-        let (small, large) = if self.len(index) <= other.len(index) {
-            (self, other)
-        } else {
-            (other, self)
-        };
-        let mut shared = small
-            .members(index)
-            .filter(|&device| large.contains(index, device));
-        match (shared.next(), shared.next()) {
-            (None, _) => Overlap::None,
-            (Some(device), None) => Overlap::One(device),
-            (Some(_), Some(_)) => Overlap::Many,
-        }
-    }
 }
 
 /// Iterator over the devices of a [`Scope`].
@@ -101,25 +76,6 @@ impl Iterator for Members<'_> {
         match self {
             Self::All(range) => range.size_hint(),
             Self::Some(devices) => devices.size_hint(),
-        }
-    }
-}
-
-/// How many devices two scopes share.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Overlap {
-    None,
-    One(u32),
-    Many,
-}
-
-impl Overlap {
-    /// Whether a device other than `node` is shared.
-    pub(super) fn besides(self, node: u32) -> bool {
-        match self {
-            Self::None => false,
-            Self::One(device) => device != node,
-            Self::Many => true,
         }
     }
 }

@@ -21,6 +21,9 @@ pub(crate) type Grant = Vec<(Protocol, PortRange)>;
 /// A validated policy set and what each `permit` grants.
 pub struct Policy {
     pub(crate) set: PolicySet,
+    /// Only the policies with `when` / `unless` clauses: the compiler decides
+    /// the others from their scopes and asks Cedar about these alone.
+    pub(crate) conditional: PolicySet,
     pub(crate) schema: Schema,
     pub(crate) shapes: Vec<Shape>,
     pub(crate) types: Types,
@@ -177,8 +180,15 @@ impl Policy {
             .policies()
             .map(|policy| shape(policy, &connect))
             .collect::<Result<_, _>>()?;
+        let conditional = PolicySet::from_policies(
+            set.policies()
+                .filter(|policy| policy.has_non_scope_constraint())
+                .cloned(),
+        )
+        .expect("invariant: policies of one set have distinct ids");
         Ok(Self {
             set,
+            conditional,
             schema,
             shapes,
             types: Types::default(),

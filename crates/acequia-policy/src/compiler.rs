@@ -10,9 +10,11 @@
 //! is exactly Cedar's.
 //!
 //! Inbound rules name a group or organization instead of each device when a
-//! permit's principal is a whole group or organization, it has no
-//! conditions, and no `forbid` that applies to the node could exclude any of
-//! its members.
+//! permit's principal is a whole group or organization (with no members from
+//! other organizations), it has no conditions, and every member it would
+//! admit wrongly is absent from the node's peers. A node only admits packets
+//! from its peers, so a member denied by a `forbid` only breaks the group
+//! rule when the node may still reach it.
 
 mod affected;
 mod scope;
@@ -20,11 +22,13 @@ mod scope;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use acequia_core::{DeviceId, InboundRule, Subject};
-use cedar_policy::{Authorizer, Context, Decision, Effect, Entities, PolicyId, Request};
+use cedar_policy::{
+    Authorizer, Context, Decision, Effect, Entities, PolicyId, PolicySet, Request, Response,
+};
 use rayon::prelude::*;
 
 pub use affected::Change;
-use scope::{Overlap, Scope};
+use scope::Scope;
 
 use crate::directory::{Directory, EntityRef, Index};
 use crate::policy::{CompileError, Grant, NodeView, Policy};
@@ -42,9 +46,8 @@ struct Scoped {
 /// Source a group-subject inbound rule can name.
 #[derive(Clone, Copy, Debug)]
 enum GroupSubject {
-    /// A group or organization (at `entity`) whose members all belong to its
-    /// organization.
-    Whole { entity: u32, subject: Subject },
+    /// A group or organization whose members all belong to its organization.
+    Whole(Subject),
     /// Every device: one rule per organization.
     AllOrgs,
 }
@@ -53,9 +56,6 @@ enum GroupSubject {
 struct Permit {
     scoped: Scoped,
     subject: Option<GroupSubject>,
-    /// Per forbid (in `Compiler::forbids` order), the devices the forbid's
-    /// principal shares with this permit's. Empty without a subject.
-    overlaps: Vec<Overlap>,
 }
 
 /// How a view names the sources of its inbound rules.
@@ -110,8 +110,11 @@ impl std::fmt::Debug for Compiler<'_> {
 
 impl<'a> Compiler<'a> {
     pub(crate) fn new(policy: &'a Policy, directory: &Directory) -> Result<Self, CompileError> {
-        let entities = directory.entities(&policy.types, &policy.schema)?;
-        let index = Index::new(directory);
+        let (entities, index) = rayon::join(
+            || directory.entities(&policy.types),
+            || Index::new(directory),
+        );
+        let entities = entities?;
         let mut permits = Vec::new();
         let mut forbids = Vec::new();
         for (position, shape) in policy.shapes.iter().enumerate() {
@@ -128,16 +131,9 @@ impl<'a> Compiler<'a> {
                 Effect::Permit => permits.push(Permit {
                     subject: group_subject(&scoped, &index),
                     scoped,
-                    overlaps: Vec::new(),
                 }),
                 Effect::Forbid => forbids.push(scoped),
             }
-        }
-        for permit in permits.iter_mut().filter(|permit| permit.subject.is_some()) {
-            permit.overlaps = forbids
-                .iter()
-                .map(|forbid| permit.scoped.principal.overlap(forbid.principal, &index))
-                .collect();
         }
         let permit_by_id = (0..)
             .zip(&permits)
@@ -157,16 +153,39 @@ impl<'a> Compiler<'a> {
     /// The view of every device, computed in parallel.
     #[must_use]
     pub fn views(&self) -> BTreeMap<DeviceId, NodeView> {
-        let views: Vec<NodeView> = (0..self.index.device_count())
+        self.views_at((0..self.index.device_count()).collect())
+    }
+
+    /// The views of `nodes`, computed in parallel; what the coordinator
+    /// recomputes after [`Compiler::affected_since`].
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError::UnknownNode`] for the first node the directory lacks.
+    pub fn views_of(
+        &self,
+        nodes: impl IntoIterator<Item = DeviceId>,
+    ) -> Result<BTreeMap<DeviceId, NodeView>, CompileError> {
+        let positions = nodes
+            .into_iter()
+            .map(|node| self.position(node))
+            .collect::<Result<_, _>>()?;
+        Ok(self.views_at(positions))
+    }
+
+    fn views_at(&self, positions: Vec<u32>) -> BTreeMap<DeviceId, NodeView> {
+        // Each split of the work allocates per-device marks; bound the
+        // number of splits so that cost stays below the views themselves.
+        let min_len = positions.len() / (rayon::current_num_threads() * 64);
+        let views: Vec<(DeviceId, NodeView)> = positions
             .into_par_iter()
+            .with_min_len(min_len.max(1))
             .map_init(Scratch::default, |scratch, node| {
-                self.view_at(node, RuleForm::Grouped, scratch)
+                let view = self.view_at(node, RuleForm::Grouped, scratch);
+                (self.index.device(node), view)
             })
             .collect();
-        (0..self.index.device_count())
-            .map(|node| self.index.device(node))
-            .zip(views)
-            .collect()
+        views.into_iter().collect()
     }
 
     /// The view of `node`.
@@ -232,6 +251,7 @@ impl<'a> Compiler<'a> {
     fn view_at(&self, node: u32, form: RuleForm, scratch: &mut Scratch) -> NodeView {
         let index = &self.index;
         let epoch = scratch.begin(index.device_count());
+        self.select_policies(node, scratch);
         let Scratch {
             seen_inbound,
             seen_outbound,
@@ -239,6 +259,8 @@ impl<'a> Compiler<'a> {
             candidates,
             peers,
             matched,
+            admitted,
+            denied,
             inbound_permits,
             outbound_permits,
             inbound_forbids,
@@ -247,32 +269,6 @@ impl<'a> Compiler<'a> {
             ..
         } = scratch;
 
-        for (position, permit) in (0..).zip(&self.permits) {
-            if permit.scoped.resource.contains(index, node) {
-                inbound_permits.push(position);
-            }
-            if permit.scoped.principal.contains(index, node) {
-                outbound_permits.push(position);
-            }
-        }
-        for (position, forbid) in (0..).zip(&self.forbids) {
-            if forbid.resource.contains(index, node) {
-                inbound_forbids.push(position);
-            }
-            if forbid.principal.contains(index, node) {
-                outbound_forbids.push(position);
-            }
-        }
-        if form == RuleForm::Grouped {
-            grouped.extend(
-                inbound_permits
-                    .iter()
-                    .copied()
-                    .filter(|&permit| self.groupable(permit, node, inbound_forbids)),
-            );
-        }
-
-        let mut rules_out = BTreeSet::new();
         for &permit in inbound_permits.iter() {
             for sender in self.permits[permit].scoped.principal.members(index) {
                 if sender != node && seen_inbound[sender as usize] != epoch {
@@ -291,14 +287,12 @@ impl<'a> Compiler<'a> {
                 matched,
             );
             if matched.is_empty() {
+                denied.push(sender);
                 continue;
             }
             peer[sender as usize] = epoch;
             peers.push(sender);
-            let from = Subject::Device(index.device(sender));
-            for &permit in matched.iter().filter(|permit| !grouped.contains(permit)) {
-                rules_out.extend(rules(from, self.grant(permit)));
-            }
+            admitted.extend(matched.iter().map(|&permit| (sender, permit)));
         }
 
         candidates.clear();
@@ -321,10 +315,24 @@ impl<'a> Compiler<'a> {
                 matched,
             );
             if !matched.is_empty() {
+                peer[target as usize] = epoch;
                 peers.push(target);
             }
         }
 
+        if form == RuleForm::Grouped {
+            let is_peer = |device: u32| peer[device as usize] == epoch;
+            grouped.extend(inbound_permits.iter().copied().filter(|&permit| {
+                self.groupable(permit, admitted, denied, is_peer)
+            }));
+        }
+        let mut rules_out = BTreeSet::new();
+        for &(sender, permit) in admitted.iter() {
+            if !grouped.contains(&permit) {
+                let from = Subject::Device(index.device(sender));
+                rules_out.extend(rules(from, self.grant(permit)));
+            }
+        }
         for &permit in grouped.iter() {
             self.group_rules(permit, node, &mut rules_out);
         }
@@ -333,6 +341,27 @@ impl<'a> Compiler<'a> {
         NodeView {
             peers: peers.iter().map(|&device| index.device(device)).collect(),
             rules: rules_out,
+        }
+    }
+
+    /// Lists the permits and forbids whose scope admits `node` on either side.
+    fn select_policies(&self, node: u32, scratch: &mut Scratch) {
+        let index = &self.index;
+        for (position, permit) in (0..).zip(&self.permits) {
+            if permit.scoped.resource.contains(index, node) {
+                scratch.inbound_permits.push(position);
+            }
+            if permit.scoped.principal.contains(index, node) {
+                scratch.outbound_permits.push(position);
+            }
+        }
+        for (position, forbid) in (0..).zip(&self.forbids) {
+            if forbid.resource.contains(index, node) {
+                scratch.inbound_forbids.push(position);
+            }
+            if forbid.principal.contains(index, node) {
+                scratch.outbound_forbids.push(position);
+            }
         }
     }
 
@@ -375,15 +404,51 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
-        if conditional_permit || (conditional_forbid && !matched.is_empty()) {
-            self.authorize(from, to, matched);
+        if (conditional_permit || (conditional_forbid && !matched.is_empty()))
+            && !self.authorize_conditional(from, to, matched)
+        {
+            matched.clear();
         }
     }
 
+    /// Asks Cedar about the conditional policies alone: adds the satisfied
+    /// conditional permits (positions) to `matched`, or returns `false` when
+    /// a conditional forbid is satisfied. Each policy is evaluated on its
+    /// own, so combining this with the scope-decided policies gives Cedar's
+    /// answer for the whole set.
+    fn authorize_conditional(&self, from: u32, to: u32, matched: &mut Vec<usize>) -> bool {
+        let Some(response) = self.ask(from, to, &self.policy.conditional) else {
+            return false;
+        };
+        for id in response.diagnostics().reason() {
+            match self.permit_by_id.get(id) {
+                Some(&permit) => matched.push(permit),
+                None => return false,
+            }
+        }
+        true
+    }
+
     /// Permits (positions) Cedar finds satisfied for `from` connecting to
-    /// `to`, into `matched`; empty when Cedar denies.
+    /// `to` over the whole policy set, into `matched`; empty when Cedar
+    /// denies.
     fn authorize(&self, from: u32, to: u32, matched: &mut Vec<usize>) {
         matched.clear();
+        let Some(response) = self.ask(from, to, &self.policy.set) else {
+            return;
+        };
+        if response.decision() == Decision::Deny {
+            return;
+        }
+        matched.extend(
+            response
+                .diagnostics()
+                .reason()
+                .filter_map(|id| self.permit_by_id.get(id).copied()),
+        );
+    }
+
+    fn ask(&self, from: u32, to: u32, set: &PolicySet) -> Option<Response> {
         let (from, to) = (self.index.device(from), self.index.device(to));
         let types = &self.policy.types;
         let request = Request::new(
@@ -397,53 +462,38 @@ impl<'a> Compiler<'a> {
             Ok(request) => request,
             Err(error) => {
                 tracing::error!(%from, %to, %error, "policy request rejected by the schema");
-                return;
+                return None;
             }
         };
-        let response = self
-            .authorizer
-            .is_authorized(&request, &self.policy.set, &self.entities);
+        let response = self.authorizer.is_authorized(&request, set, &self.entities);
         for error in response.diagnostics().errors() {
             tracing::warn!(%from, %to, %error, "policy evaluation error; policy skipped");
         }
-        if response.decision() == Decision::Deny {
-            return;
-        }
-        matched.extend(
-            response
-                .diagnostics()
-                .reason()
-                .filter_map(|id| self.permit_by_id.get(id).copied()),
-        );
+        Some(response)
     }
 
-    /// Whether `permit` can become group-subject rules on `node`: it admits
-    /// whole groups or organizations unconditionally, some member besides
-    /// the node exists, and no forbid applying to the node shares a member
-    /// with it (besides the node itself, which is never its own peer).
-    fn groupable(&self, permit: usize, node: u32, forbids: &[usize]) -> bool {
-        let permit = &self.permits[permit];
-        let Some(subject) = permit.subject else {
-            return false;
-        };
-        let has_member = match subject {
-            GroupSubject::Whole { entity, .. } => self
-                .index
-                .members(entity)
+    /// Whether `permit`'s inbound rules can name its whole principal group
+    /// or organization: it admits some sender, and no member it does not
+    /// admit (denied by a forbid) is a peer of the node anyway.
+    fn groupable(
+        &self,
+        permit: usize,
+        admitted: &[(u32, usize)],
+        denied: &[u32],
+        is_peer: impl Fn(u32) -> bool,
+    ) -> bool {
+        let principal = self.permits[permit].scoped.principal;
+        self.permits[permit].subject.is_some()
+            && admitted.iter().any(|&(_, admits)| admits == permit)
+            && !denied
                 .iter()
-                .any(|&member| member != node),
-            GroupSubject::AllOrgs => self.index.device_count() > 1,
-        };
-        has_member
-            && forbids
-                .iter()
-                .all(|&forbid| !permit.overlaps[forbid].besides(node))
+                .any(|&sender| is_peer(sender) && principal.contains(&self.index, sender))
     }
 
     fn group_rules(&self, permit: usize, node: u32, out: &mut BTreeSet<InboundRule>) {
         let grant = self.grant(permit);
         match self.permits[permit].subject {
-            Some(GroupSubject::Whole { subject, .. }) => out.extend(rules(subject, grant)),
+            Some(GroupSubject::Whole(subject)) => out.extend(rules(subject, grant)),
             Some(GroupSubject::AllOrgs) => {
                 let node_org = self.index.device(node).org();
                 for (org, devices) in self.index.orgs_with_devices() {
@@ -472,7 +522,7 @@ fn group_subject(scoped: &Scoped, index: &Index) -> Option<GroupSubject> {
             };
             index
                 .is_pure(entity)
-                .then_some(GroupSubject::Whole { entity, subject })
+                .then_some(GroupSubject::Whole(subject))
         }
         Scope::Empty => None,
     }
@@ -497,6 +547,10 @@ struct Scratch {
     candidates: Vec<u32>,
     peers: Vec<u32>,
     matched: Vec<usize>,
+    /// Inbound senders and each permit that admitted them.
+    admitted: Vec<(u32, usize)>,
+    /// Inbound candidates a forbid (or Cedar) denied.
+    denied: Vec<u32>,
     inbound_permits: Vec<usize>,
     outbound_permits: Vec<usize>,
     inbound_forbids: Vec<usize>,
@@ -531,6 +585,8 @@ impl Scratch {
         }
         self.candidates.clear();
         self.peers.clear();
+        self.admitted.clear();
+        self.denied.clear();
         self.epoch
     }
 }

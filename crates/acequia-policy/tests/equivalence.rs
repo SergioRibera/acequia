@@ -475,6 +475,15 @@ proptest! {
             }
         }
         prop_assert!(affected.iter().all(|node| new.contains_key(node)));
+
+        // Incremental recomputation: keep the old views of unaffected nodes
+        // still present, recompute the affected ones.
+        let mut incremental: BTreeMap<DeviceId, NodeView> = old
+            .into_iter()
+            .filter(|(node, _)| new.contains_key(node))
+            .collect();
+        incremental.extend(after.views_of(affected.iter().copied()).unwrap());
+        prop_assert_eq!(incremental, new);
     }
 }
 
