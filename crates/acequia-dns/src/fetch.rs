@@ -148,7 +148,7 @@ impl Fetcher {
         let content = if let Some(content) = self.read_cached(reference).await? {
             content
         } else {
-            let content = self.download(reference).await?;
+            let content = self.download(&reference.url).await?;
             blocklist::verify(reference, &content)?;
             self.write_cached(reference, &content).await?;
             content
@@ -252,27 +252,40 @@ impl Fetcher {
         Ok(None)
     }
 
-    async fn download(&self, reference: &BlocklistRef) -> Result<Vec<u8>, FetchError> {
-        let url = Url::parse(&reference.url)
+    /// Downloads `url` within the size and time limits, without checking
+    /// the content against a pin: for the coordinator, which fetches list
+    /// sources to pin their hash.
+    ///
+    /// # Errors
+    ///
+    /// [`FetchError::UnsupportedUrl`], [`FetchError::Request`],
+    /// [`FetchError::Status`] or [`FetchError::TooLarge`].
+    pub async fn download(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+        let parsed = Url::parse(url)
             .ok()
-            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
             .ok_or_else(|| FetchError::UnsupportedUrl {
-                url: reference.url.clone(),
+                url: url.to_owned(),
             })?;
         let request_error = |source| FetchError::Request {
-            url: reference.url.clone(),
+            url: url.to_owned(),
             source,
         };
         let too_large = || FetchError::TooLarge {
-            url: reference.url.clone(),
+            url: url.to_owned(),
             limit: self.config.max_bytes,
         };
-        tracing::info!(url = %reference.url, "downloading blocklist");
-        let mut response = self.client.get(url).send().await.map_err(request_error)?;
+        tracing::info!(%url, "downloading blocklist");
+        let mut response = self
+            .client
+            .get(parsed)
+            .send()
+            .await
+            .map_err(request_error)?;
         let status = response.status();
         if !status.is_success() {
             return Err(FetchError::Status {
-                url: reference.url.clone(),
+                url: url.to_owned(),
                 status: status.as_u16(),
             });
         }
