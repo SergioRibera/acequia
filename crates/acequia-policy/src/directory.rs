@@ -1,5 +1,7 @@
 //! The organization's users, groups and devices, as Cedar entities.
 
+mod index;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::str::FromStr as _;
 
@@ -7,7 +9,10 @@ use acequia_core::{DeviceId, GroupId, Id, IdKind, OrgId, UserId};
 use cedar_policy::entities_errors::EntitiesError;
 use cedar_policy::{Entities, Entity, EntityId, EntityTypeName, EntityUid, Schema};
 
+pub(crate) use index::{EntityRef, Index};
+
 /// Entity type names of the schema.
+#[derive(Debug)]
 pub(crate) struct Types {
     org: EntityTypeName,
     group: EntityTypeName,
@@ -45,6 +50,10 @@ impl Types {
 
     pub(crate) fn device(&self, id: DeviceId) -> EntityUid {
         uid(&self.device, &id.to_string())
+    }
+
+    pub(crate) fn is_device(&self, kind: &EntityTypeName) -> bool {
+        *kind == self.device
     }
 }
 

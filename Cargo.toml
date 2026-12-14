@@ -21,8 +21,12 @@ acequia-policy = { path = "crates/acequia-policy" }
 blake3        = "1.8"
 # Server-side only: the coordinator compiles policy; clients never link it.
 cedar-policy  = "4.15"
+# Benchmarks only.
+divan         = "0.1"
 ed25519-dalek = "3.0"
 getrandom     = "0.4"
+proptest      = "1.12"
+rayon         = "1.12"
 serde         = { version = "1.0", features = ["derive"] }
 thiserror     = "2.0"
 tracing       = "0.1"

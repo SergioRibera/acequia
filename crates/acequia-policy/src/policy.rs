@@ -1,36 +1,92 @@
-//! Parsing, validation and per-node compilation of the Cedar policy set.
+//! Parsing, validation and the directory-independent analysis of the Cedar
+//! policy set.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr as _;
 
-use acequia_core::{DeviceId, InboundRule, PortRange, Protocol, Subject};
+use acequia_core::{DeviceId, InboundRule, PortRange, Protocol};
 use cedar_policy::{
-    Authorizer, Context, Decision, Effect, EntityUid, ParseErrors, PolicyId, PolicySet, Request,
-    Schema, ValidationMode, Validator,
+    ActionConstraint, Effect, EntityTypeName, EntityUid, ParseErrors, PolicyId, PolicySet,
+    PrincipalConstraint, ResourceConstraint, Schema, ValidationMode, Validator,
 };
 
+use crate::compiler::Compiler;
 use crate::directory::{Directory, DirectoryError, Types};
 
 const SCHEMA: &str = include_str!("schema.cedarschema");
 
 /// What one policy grants on a connection.
-type Grant = Vec<(Protocol, PortRange)>;
+pub(crate) type Grant = Vec<(Protocol, PortRange)>;
 
 /// A validated policy set and what each `permit` grants.
 pub struct Policy {
-    set: PolicySet,
-    schema: Schema,
-    grants: BTreeMap<PolicyId, Grant>,
-    types: Types,
-    connect: EntityUid,
+    pub(crate) set: PolicySet,
+    pub(crate) schema: Schema,
+    pub(crate) shapes: Vec<Shape>,
+    pub(crate) types: Types,
+    pub(crate) connect: EntityUid,
 }
 
 impl std::fmt::Debug for Policy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Policy")
-            .field("grants", &self.grants)
+            .field("shapes", &self.shapes)
             .finish_non_exhaustive()
     }
+}
+
+/// A principal or resource scope constraint; Cedar has one type per side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ScopeConstraint {
+    Any,
+    Eq(EntityUid),
+    In(EntityUid),
+    Is(EntityTypeName),
+    IsIn(EntityTypeName, EntityUid),
+}
+
+impl From<PrincipalConstraint> for ScopeConstraint {
+    fn from(constraint: PrincipalConstraint) -> Self {
+        match constraint {
+            PrincipalConstraint::Any => Self::Any,
+            PrincipalConstraint::Eq(uid) => Self::Eq(uid),
+            PrincipalConstraint::In(uid) => Self::In(uid),
+            PrincipalConstraint::Is(kind) => Self::Is(kind),
+            PrincipalConstraint::IsIn(kind, uid) => Self::IsIn(kind, uid),
+        }
+    }
+}
+
+impl From<ResourceConstraint> for ScopeConstraint {
+    fn from(constraint: ResourceConstraint) -> Self {
+        match constraint {
+            ResourceConstraint::Any => Self::Any,
+            ResourceConstraint::Eq(uid) => Self::Eq(uid),
+            ResourceConstraint::In(uid) => Self::In(uid),
+            ResourceConstraint::Is(kind) => Self::Is(kind),
+            ResourceConstraint::IsIn(kind, uid) => Self::IsIn(kind, uid),
+        }
+    }
+}
+
+/// One policy as the compiler sees it, independent of any directory.
+#[derive(Debug)]
+pub(crate) struct Shape {
+    pub(crate) id: PolicyId,
+    pub(crate) effect: Effect,
+    /// Has a `when` or `unless` clause, so only Cedar can decide it.
+    pub(crate) conditional: bool,
+    /// Its action scope admits `connect`; otherwise it never applies.
+    pub(crate) connects: bool,
+    pub(crate) principal: ScopeConstraint,
+    pub(crate) resource: ScopeConstraint,
+    /// Entity literals of a conditional policy: its decisions may depend on
+    /// their memberships too.
+    pub(crate) literals: Vec<EntityUid>,
+    /// Empty for `forbid`.
+    pub(crate) grant: Grant,
+    /// Annotations and source, to tell changed policies apart.
+    pub(crate) text: String,
 }
 
 /// Why a policy set was rejected.
@@ -115,32 +171,29 @@ impl Policy {
             return Err(PolicyError::Validation { errors });
         }
 
-        let mut grants = BTreeMap::new();
-        for policy in set.policies() {
-            let grant = grant(policy)?;
-            match policy.effect() {
-                Effect::Permit => {
-                    grants.insert(policy.id().clone(), grant);
-                }
-                Effect::Forbid if is_unannotated(policy) => {}
-                Effect::Forbid => {
-                    return Err(PolicyError::ScopedForbid {
-                        policy: policy.id().clone(),
-                    });
-                }
-            }
-        }
-
-        let types = Types::default();
         let connect = EntityUid::from_str(r#"Acequia::Action::"connect""#)
             .expect("invariant: the connect action uid is valid");
+        let shapes = set
+            .policies()
+            .map(|policy| shape(policy, &connect))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             set,
             schema,
-            grants,
-            types,
+            shapes,
+            types: Types::default(),
             connect,
         })
+    }
+
+    /// Indexes `directory` for this policy. Reuse the [`Compiler`] for every
+    /// node of the same directory snapshot.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError`] when the directory is inconsistent.
+    pub fn compiler(&self, directory: &Directory) -> Result<Compiler<'_>, CompileError> {
+        Compiler::new(self, directory)
     }
 
     /// Computes the view of every device in `directory` at once.
@@ -152,11 +205,7 @@ impl Policy {
         &self,
         directory: &Directory,
     ) -> Result<BTreeMap<DeviceId, NodeView>, CompileError> {
-        let evaluator = self.evaluator(directory)?;
-        Ok(directory
-            .devices()
-            .map(|node| (node, evaluator.view(node)))
-            .collect())
+        Ok(self.compiler(directory)?.views())
     }
 
     /// Computes the view of `node`.
@@ -168,82 +217,43 @@ impl Policy {
         if !directory.contains_device(node) {
             return Err(CompileError::UnknownNode(node));
         }
-        Ok(self.evaluator(directory)?.view(node))
-    }
-
-    fn evaluator<'a>(&'a self, directory: &'a Directory) -> Result<Evaluator<'a>, CompileError> {
-        let entities = directory.entities(&self.types, &self.schema)?;
-        Ok(Evaluator {
-            policy: self,
-            directory,
-            entities,
-            authorizer: Authorizer::new(),
-        })
+        self.compiler(directory)?.view(node)
     }
 }
 
-struct Evaluator<'a> {
-    policy: &'a Policy,
-    directory: &'a Directory,
-    entities: cedar_policy::Entities,
-    authorizer: Authorizer,
-}
-
-impl Evaluator<'_> {
-    // O(devices) Cedar requests per node. Fine for one organization's first
-    // deployments; indexing candidates by policy scope comes before scale.
-    fn view(&self, node: DeviceId) -> NodeView {
-        let mut view = NodeView::default();
-        for peer in self.directory.devices().filter(|&peer| peer != node) {
-            let inbound = self.grants(peer, node);
-            let outbound_allowed = !self.grants(node, peer).is_empty();
-            if outbound_allowed || !inbound.is_empty() {
-                view.peers.insert(peer);
-            }
-            view.rules
-                .extend(inbound.into_iter().map(|(protocol, ports)| InboundRule {
-                    from: Subject::Device(peer),
-                    protocol,
-                    ports,
-                }));
-        }
-        view
+fn shape(policy: &cedar_policy::Policy, connect: &EntityUid) -> Result<Shape, PolicyError> {
+    let grant = grant(policy)?;
+    let effect = policy.effect();
+    if effect == Effect::Forbid && !is_unannotated(policy) {
+        return Err(PolicyError::ScopedForbid {
+            policy: policy.id().clone(),
+        });
     }
-
-    /// Protocol/port pairs `from` may open to `to`; empty when denied.
-    fn grants(&self, from: DeviceId, to: DeviceId) -> Vec<(Protocol, PortRange)> {
-        let types = &self.policy.types;
-        let request = Request::new(
-            types.device(from),
-            self.policy.connect.clone(),
-            types.device(to),
-            Context::empty(),
-            Some(&self.policy.schema),
-        );
-        let request = match request {
-            Ok(request) => request,
-            Err(error) => {
-                tracing::error!(%from, %to, %error, "policy request rejected by the schema");
-                return Vec::new();
-            }
-        };
-        let response = self
-            .authorizer
-            .is_authorized(&request, &self.policy.set, &self.entities);
-        for error in response.diagnostics().errors() {
-            tracing::warn!(%from, %to, %error, "policy evaluation error; policy skipped");
-        }
-        if response.decision() == Decision::Deny {
-            return Vec::new();
-        }
-        response
-            .diagnostics()
-            .reason()
-            .filter_map(|id| self.policy.grants.get(id))
-            .flatten()
-            .copied()
-            .collect()
-    }
+    let conditional = policy.has_non_scope_constraint();
+    let connects = match policy.action_constraint() {
+        ActionConstraint::Any => true,
+        ActionConstraint::Eq(action) => action == *connect,
+        ActionConstraint::In(actions) => actions.contains(connect),
+    };
+    let annotations: Vec<(&str, &str)> = policy.annotations().collect();
+    Ok(Shape {
+        id: policy.id().clone(),
+        effect,
+        conditional,
+        connects,
+        principal: policy.principal_constraint().into(),
+        resource: policy.resource_constraint().into(),
+        literals: if conditional {
+            policy.entity_literals()
+        } else {
+            Vec::new()
+        },
+        grant: match effect {
+            Effect::Permit => grant,
+            Effect::Forbid => Vec::new(),
+        },
+        text: format!("{annotations:?}\n{policy}"),
+    })
 }
 
 fn schema() -> Schema {
@@ -308,7 +318,7 @@ fn parse_range(item: &str) -> Option<PortRange> {
 
 #[cfg(test)]
 mod tests {
-    use acequia_core::{GroupId, LocalId, OrgId, UserId};
+    use acequia_core::{GroupId, LocalId, OrgId, Subject, UserId};
 
     use super::*;
 
@@ -378,8 +388,19 @@ mod tests {
 
         let server_view = policy.compile(&org.directory, server).unwrap();
         assert_eq!(server_view.peers, BTreeSet::from([laptop]));
+        // One rule per grant naming the group, not one per member device.
         assert_eq!(server_view.rules.len(), 2);
         assert!(server_view.rules.contains(&InboundRule {
+            from: Subject::Group(devs),
+            protocol: Protocol::Tcp,
+            ports: PortRange::single(22),
+        }));
+        let per_device = policy
+            .compiler(&org.directory)
+            .unwrap()
+            .view_per_device(server)
+            .unwrap();
+        assert!(per_device.rules.contains(&InboundRule {
             from: Subject::Device(laptop),
             protocol: Protocol::Tcp,
             ports: PortRange::single(22),
@@ -408,6 +429,38 @@ mod tests {
         // b may still reach a, so a stays a peer, but a may not connect to b.
         assert_eq!(view.peers, BTreeSet::from([a]));
         assert!(view.rules.is_empty());
+    }
+
+    #[test]
+    fn forbid_inside_a_group_keeps_rules_per_device() {
+        let mut org = Org::new();
+        let all = org.group(10);
+        let alice = org.user(20, &[all]);
+        let bob = org.user(21, &[all]);
+        let carol = org.user(22, &[all]);
+        let a = org.device(30, alice);
+        let b = org.device(31, bob);
+        let c = org.device(32, carol);
+        let src = format!(
+            "{}\nforbid (principal == Acequia::Device::\"{a}\", action, resource == Acequia::Device::\"{c}\");",
+            connect(&all.to_string(), &all.to_string())
+        );
+        let policy = Policy::parse(&src).unwrap();
+        let views = policy.compile_all(&org.directory).unwrap();
+        // The forbid carves `a` out of the group for `c` only.
+        assert!(
+            views[&c]
+                .rules
+                .iter()
+                .all(|rule| rule.from == Subject::Device(b))
+        );
+        assert_eq!(views[&c].peers, BTreeSet::from([a, b]));
+        assert!(
+            views[&b]
+                .rules
+                .iter()
+                .all(|rule| rule.from == Subject::Group(all))
+        );
     }
 
     #[test]

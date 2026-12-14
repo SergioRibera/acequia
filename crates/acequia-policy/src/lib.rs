@@ -19,8 +19,10 @@
 //! Without annotations a permit allows any protocol and port. A `forbid`
 //! takes no annotations and blocks the pair entirely.
 
+mod compiler;
 mod directory;
 mod policy;
 
+pub use compiler::{Change, Compiler};
 pub use directory::{Directory, DirectoryError};
 pub use policy::{CompileError, NodeView, Policy, PolicyError};
