@@ -55,7 +55,9 @@ pub struct Upstreams(Arc<[SocketAddr]>);
 impl Upstreams {
     /// The node's configured upstreams ([`NodeDns::upstream`], port 53),
     /// or `system` (the resolvers the OS had before the stub took over)
-    /// when the coordinator configured none.
+    /// when the coordinator configured none. `system` must be captured
+    /// before the OS is pointed at the stub: an upstream that is the stub
+    /// itself would loop.
     #[must_use]
     pub fn from_node(dns: &NodeDns, system: &[SocketAddr]) -> Self {
         if dns.upstream.is_empty() {

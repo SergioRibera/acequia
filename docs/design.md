@@ -110,6 +110,14 @@ document describes the architecture and lists what is still open.
 
 - Local stub resolver on every client: internal names from the netmap, split
   DNS, per-group blocklists, cache.
+- Mesh names: `<device>.<org domain>` for the node and its netmap peers, AAAA
+  = derived IPv6, A = the node's IPv4 alias, PTR for both; names of devices
+  outside the netmap do not resolve and names under a mesh domain are never
+  forwarded upstream.
+- Blocklists: the coordinator pins URL + BLAKE3 hash per list in the netmap
+  and re-checks its sources daily, pinning a new hash only when content
+  changes; nodes download, verify and cache by hash when the pinned set
+  changes, retrying failed lists with backoff while the rest apply.
 - Per-OS integration: systemd-resolved / NetworkManager / resolv.conf, Windows
   NRPT, macOS resolver configuration, mobile VPN DNS settings.
 - Browsers with their own DoH bypass system DNS; the resolver must handle the
@@ -194,4 +202,3 @@ so it lands without migrations.
 - Invite codes: rights of a device under a placeholder user by default (exit
   nodes, expiry), multi-use codes, revocation.
 - Device posture checks and key expiry/re-authentication policy.
-- DNS blocklist sources and update cadence.
