@@ -1,0 +1,18 @@
+//! acequia coordinator: the control plane of one organization.
+//!
+//! It owns identities, devices, groups, invites and policy in a SQLite or
+//! Postgres database ([`store`]) and turns them into the per-node netmaps
+//! each device receives ([`Coordinator::sync`]). Replicas share nothing but
+//! the database and the organization key file ([`keys`]).
+
+pub mod config;
+mod error;
+pub mod keys;
+pub mod model;
+mod service;
+pub mod store;
+
+pub use error::Error;
+pub use service::{
+    ClaimTarget, Coordinator, GroupMembers, NetmapUpdate, NewInvite, NewInviteTarget, PolicyReport,
+};

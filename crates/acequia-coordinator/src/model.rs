@@ -1,0 +1,372 @@
+//! What the coordinator stores, as the service layer hands it out.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use acequia_core::{
+    BlocklistRef, DeviceId, DeviceName, DevicePublicKey, GroupId, InviteId, OrgDomain, OrgId,
+    OrgPublicKey, UserId,
+};
+
+/// Seconds since the Unix epoch, UTC.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Timestamp(pub i64);
+
+impl Timestamp {
+    /// `self` plus `duration`, saturating at the end of time.
+    #[must_use]
+    pub fn saturating_add(self, duration: Duration) -> Self {
+        let secs = i64::try_from(duration.as_secs()).unwrap_or(i64::MAX);
+        Self(self.0.saturating_add(secs))
+    }
+}
+
+impl From<SystemTime> for Timestamp {
+    fn from(time: SystemTime) -> Self {
+        let secs = match time.duration_since(UNIX_EPOCH) {
+            Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+            Err(before) => i64::try_from(before.duration().as_secs()).map_or(i64::MIN, |s| -s),
+        };
+        Self(secs)
+    }
+}
+
+impl fmt::Display for Timestamp {
+    /// RFC 3339 in UTC (`2026-12-14T09:30:00Z`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let days = self.0.div_euclid(86_400);
+        let secs = self.0.rem_euclid(86_400);
+        let (year, month, day) = civil_from_days(days);
+        write!(
+            f,
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+            secs / 3600,
+            secs % 3600 / 60,
+            secs % 60
+        )
+    }
+}
+
+/// Gregorian date of a day count since 1970-01-01 (Howard Hinnant's
+/// `civil_from_days`).
+const fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    (year, month, day)
+}
+
+/// Source of the current time.
+pub trait Clock: Send + Sync {
+    /// The current time.
+    fn now(&self) -> Timestamp;
+}
+
+/// The operating system clock.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from(SystemTime::now())
+    }
+}
+
+/// Why a user or group name was rejected.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NameError {
+    /// Empty after trimming, or longer than 64 characters.
+    #[error("names must be 1 to 64 characters long")]
+    Length,
+    /// Holds `/` (reserved for ids) or control characters.
+    #[error("names may not contain `/` or control characters")]
+    Characters,
+}
+
+macro_rules! names {
+    ($($(#[$doc:meta])* $name:ident;)*) => {$(
+        $(#[$doc])*
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+        pub struct $name(String);
+
+        impl $name {
+            /// The name as text.
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl TryFrom<&str> for $name {
+            type Error = NameError;
+
+            fn try_from(value: &str) -> Result<Self, Self::Error> {
+                let name = value.trim();
+                if name.is_empty() || name.chars().count() > 64 {
+                    return Err(NameError::Length);
+                }
+                if name.chars().any(|c| c == '/' || c.is_control()) {
+                    return Err(NameError::Characters);
+                }
+                Ok(Self(name.to_owned()))
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = NameError;
+
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                Self::try_from(value.as_str())
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    )*};
+}
+
+names! {
+    /// Display and login name of a user, unique within the organization.
+    UserName;
+    /// Name of a group, unique within the organization.
+    GroupName;
+}
+
+/// The organization a coordinator serves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Org {
+    /// Self-certifying id.
+    pub id: OrgId,
+    /// DNS suffix of every device.
+    pub domain: OrgDomain,
+    /// Key nodes pin to verify device records.
+    pub public_key: OrgPublicKey,
+    /// Directory revision: bumped by every change that can alter a netmap.
+    pub revision: u64,
+    /// When `init` ran.
+    pub created_at: Timestamp,
+}
+
+/// An account at an external identity provider (OIDC issuer and subject).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ExternalIdentity {
+    /// Provider name as configured by the admin (e.g. `google`).
+    pub provider: String,
+    /// The provider's stable subject id of the account.
+    pub subject: String,
+}
+
+/// What kind of account a user is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserKind {
+    /// Created by an invite; replaced once its person logs in.
+    Placeholder,
+    /// A person known to the organization, bound to a provider account once
+    /// they log in.
+    Member {
+        /// Provider account, once bound.
+        identity: Option<ExternalIdentity>,
+    },
+}
+
+/// A user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct User {
+    /// Id.
+    pub id: UserId,
+    /// Unique name.
+    pub name: UserName,
+    /// Placeholder or member.
+    pub kind: UserKind,
+    /// Whether the user administers the organization.
+    pub admin: bool,
+    /// Groups the user belongs to directly.
+    pub groups: BTreeSet<GroupId>,
+    /// Creation time.
+    pub created_at: Timestamp,
+}
+
+/// A group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    /// Id.
+    pub id: GroupId,
+    /// Unique name.
+    pub name: GroupName,
+    /// Groups this one is nested in.
+    pub parents: BTreeSet<GroupId>,
+    /// Creation time.
+    pub created_at: Timestamp,
+}
+
+/// A registered device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    /// Id.
+    pub id: DeviceId,
+    /// Host name, unique among live devices.
+    pub name: DeviceName,
+    /// Data-plane public key, unique among live devices.
+    pub public_key: DevicePublicKey,
+    /// Owning user.
+    pub owner: UserId,
+    /// Groups the device belongs to directly (besides its owner's).
+    pub groups: BTreeSet<GroupId>,
+    /// Registration time.
+    pub created_at: Timestamp,
+    /// When an admin revoked it; revoked devices leave every netmap.
+    pub revoked_at: Option<Timestamp>,
+}
+
+impl Device {
+    /// Whether the device is still part of the network.
+    #[must_use]
+    pub const fn is_live(&self) -> bool {
+        self.revoked_at.is_none()
+    }
+}
+
+/// Who devices registered with an invite belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteTarget {
+    /// An existing user (usually a named placeholder created with the invite).
+    User(UserId),
+    /// A new placeholder user with a random name for each redemption.
+    RandomPlaceholder,
+}
+
+/// An invite, without its secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invite {
+    /// Id (the code's selector).
+    pub id: InviteId,
+    /// Owner of registered devices.
+    pub target: InviteTarget,
+    /// Uses allowed; `None` for unlimited.
+    pub max_uses: Option<u32>,
+    /// Uses so far.
+    pub uses: u32,
+    /// Expiry.
+    pub expires_at: Timestamp,
+    /// Revocation time.
+    pub revoked_at: Option<Timestamp>,
+    /// Creation time.
+    pub created_at: Timestamp,
+}
+
+/// Whether an invite can still be redeemed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteStatus {
+    /// Redeemable.
+    Active,
+    /// Past its expiry.
+    Expired,
+    /// No uses left.
+    Exhausted,
+    /// Revoked by an admin.
+    Revoked,
+}
+
+impl Invite {
+    /// Status at `now`. Revocation wins over exhaustion, which wins over
+    /// expiry.
+    #[must_use]
+    pub fn status(&self, now: Timestamp) -> InviteStatus {
+        if self.revoked_at.is_some() {
+            InviteStatus::Revoked
+        } else if self.max_uses.is_some_and(|max| self.uses >= max) {
+            InviteStatus::Exhausted
+        } else if now >= self.expires_at {
+            InviteStatus::Expired
+        } else {
+            InviteStatus::Active
+        }
+    }
+}
+
+impl fmt::Display for InviteStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Active => "active",
+            Self::Expired => "expired",
+            Self::Exhausted => "exhausted",
+            Self::Revoked => "revoked",
+        })
+    }
+}
+
+/// A saved version of the organization's Cedar policy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyRevision {
+    /// Version, starting at 1.
+    pub version: u64,
+    /// Cedar source.
+    pub source: String,
+    /// When it was saved.
+    pub created_at: Timestamp,
+}
+
+/// A blocklist assigned to a group.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GroupBlocklist {
+    /// The group whose members (and their devices) apply it.
+    pub group: GroupId,
+    /// The pinned list.
+    pub blocklist: BlocklistRef,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_format_as_rfc3339() {
+        assert_eq!(Timestamp(0).to_string(), "1970-01-01T00:00:00Z");
+        assert_eq!(Timestamp(1_797_240_600).to_string(), "2026-12-14T09:30:00Z");
+        assert_eq!(Timestamp(951_782_400).to_string(), "2000-02-29T00:00:00Z");
+        assert_eq!(Timestamp(-1).to_string(), "1969-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn names_are_trimmed_and_checked() {
+        assert_eq!(UserName::try_from("  alice ").unwrap().as_str(), "alice");
+        assert_eq!(GroupName::try_from(""), Err(NameError::Length));
+        assert_eq!(GroupName::try_from("a/b"), Err(NameError::Characters));
+        assert_eq!(UserName::try_from("x".repeat(65)), Err(NameError::Length));
+    }
+
+    #[test]
+    fn invite_status_precedence() {
+        let invite = Invite {
+            id: InviteId::new(OrgId::from([1; 32]), acequia_core::LocalId::from([2; 16])),
+            target: InviteTarget::RandomPlaceholder,
+            max_uses: Some(1),
+            uses: 0,
+            expires_at: Timestamp(100),
+            revoked_at: None,
+            created_at: Timestamp(0),
+        };
+        assert_eq!(invite.status(Timestamp(99)), InviteStatus::Active);
+        assert_eq!(invite.status(Timestamp(100)), InviteStatus::Expired);
+        let used = Invite {
+            uses: 1,
+            ..invite.clone()
+        };
+        assert_eq!(used.status(Timestamp(100)), InviteStatus::Exhausted);
+        let revoked = Invite {
+            revoked_at: Some(Timestamp(5)),
+            ..used
+        };
+        assert_eq!(revoked.status(Timestamp(0)), InviteStatus::Revoked);
+    }
+}

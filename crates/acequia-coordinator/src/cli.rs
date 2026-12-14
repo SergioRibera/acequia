@@ -1,0 +1,862 @@
+//! Admin command line.
+
+mod output;
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use acequia_coordinator::config::{Config, ConfigError, Overrides, Paths, Settings};
+use acequia_coordinator::keys::{KeyError, create_private_dir};
+use acequia_coordinator::model::{ExternalIdentity, GroupName, NameError, SystemClock, UserName};
+use acequia_coordinator::store::{Store, StoreError};
+use acequia_coordinator::{ClaimTarget, Coordinator, Error, NewInvite, NewInviteTarget};
+use acequia_core::{
+    BlocklistFormat, BlocklistRef, DeviceName, DnsNameError, InviteId, LocalId, OrgDomain,
+};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+/// acequia coordinator: administer the organization's control plane.
+#[derive(Debug, Parser)]
+#[command(version, about)]
+pub(crate) struct Cli {
+    /// Configuration file [default: config.toml in the configuration directory].
+    #[arg(long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// Database URL (`sqlite:…` or `postgres://…`), overriding the configuration.
+    #[arg(long, global = true, value_name = "URL")]
+    database_url: Option<String>,
+    /// State directory (database, organization key), overriding the configuration.
+    #[arg(long, global = true, value_name = "DIR")]
+    state_dir: Option<PathBuf>,
+    /// Log filter (`info`, `acequia_coordinator=debug`), overriding the configuration.
+    #[arg(long, global = true, value_name = "FILTER")]
+    log: Option<String>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Create the organization: its key file and database.
+    Init {
+        /// Organization domain, the DNS suffix of every device [default: org.domain].
+        #[arg(long)]
+        domain: Option<String>,
+    },
+    #[command(flatten)]
+    Admin(AdminCommand),
+}
+
+/// Commands on an initialized organization.
+#[derive(Debug, Subcommand)]
+enum AdminCommand {
+    /// Show the organization.
+    Org,
+    /// Manage invite codes.
+    #[command(subcommand)]
+    Invite(InviteCommand),
+    /// Manage users.
+    #[command(subcommand)]
+    User(UserCommand),
+    /// Manage groups.
+    #[command(subcommand)]
+    Group(GroupCommand),
+    /// Manage devices.
+    #[command(subcommand)]
+    Device(DeviceCommand),
+    /// Manage the Cedar access policy.
+    #[command(subcommand)]
+    Policy(PolicyCommand),
+    /// Manage DNS blocklists assigned to groups.
+    #[command(subcommand)]
+    Blocklist(BlocklistCommand),
+    /// Inspect netmaps.
+    #[command(subcommand)]
+    Netmap(NetmapCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum InviteCommand {
+    /// Create an invite and print its code (shown only once).
+    Create(InviteCreate),
+    /// List invites.
+    List,
+    /// Revoke an invite (by id, as `invite list` shows it).
+    Revoke {
+        /// Invite id.
+        invite: String,
+    },
+}
+
+#[derive(Debug, Args)]
+struct InviteCreate {
+    /// Register devices under this existing user.
+    #[arg(long, conflicts_with = "name")]
+    user: Option<String>,
+    /// Register devices under a placeholder with this name (created if needed).
+    /// Without --user or --name, each device gets a new random placeholder.
+    #[arg(long)]
+    name: Option<String>,
+    /// Number of devices the code may register [default: from the configuration].
+    #[arg(long, conflicts_with = "unlimited")]
+    uses: Option<u32>,
+    /// No limit on the number of devices.
+    #[arg(long)]
+    unlimited: bool,
+    /// Hours until the code expires [default: from the configuration].
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    ttl_hours: Option<u32>,
+}
+
+#[derive(Debug, Subcommand)]
+enum UserCommand {
+    /// Add a member.
+    Add {
+        /// Unique name.
+        name: String,
+        /// Make the user an organization admin.
+        #[arg(long)]
+        admin: bool,
+        /// Identity provider of the account to bind (with --subject).
+        #[arg(long, requires = "subject")]
+        provider: Option<String>,
+        /// Account subject at the provider (with --provider).
+        #[arg(long, requires = "provider")]
+        subject: Option<String>,
+    },
+    /// List users.
+    List,
+    /// Show a user with its groups and devices.
+    Show {
+        /// User name or id.
+        user: String,
+    },
+    /// Rename a user.
+    Rename {
+        /// User name or id.
+        user: String,
+        /// New name.
+        name: String,
+    },
+    /// Grant or revoke organization admin rights.
+    Admin {
+        /// User name or id.
+        user: String,
+        /// Whether the user is an admin.
+        #[arg(action = clap::ArgAction::Set)]
+        admin: bool,
+    },
+    /// Delete a user without live devices.
+    Delete {
+        /// User name or id.
+        user: String,
+    },
+    /// Replace a placeholder with a member or a provider account; its
+    /// devices stay.
+    Claim(UserClaim),
+}
+
+#[derive(Debug, Args)]
+struct UserClaim {
+    /// Placeholder name or id.
+    placeholder: String,
+    /// Merge into this existing member.
+    #[arg(long, conflicts_with_all = ["provider", "subject", "name"], required_unless_present = "provider")]
+    into: Option<String>,
+    /// Identity provider of the person's account (with --subject).
+    #[arg(long, requires = "subject")]
+    provider: Option<String>,
+    /// Account subject at the provider (with --provider).
+    #[arg(long, requires = "provider")]
+    subject: Option<String>,
+    /// New name when the placeholder becomes the account's user.
+    #[arg(long)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum GroupCommand {
+    /// Create a group.
+    Add {
+        /// Unique name.
+        name: String,
+        /// Groups to nest it in.
+        #[arg(long = "parent")]
+        parents: Vec<String>,
+    },
+    /// List groups.
+    List,
+    /// Show a group with its direct members and blocklists.
+    Show {
+        /// Group name or id.
+        group: String,
+    },
+    /// Rename a group.
+    Rename {
+        /// Group name or id.
+        group: String,
+        /// New name.
+        name: String,
+    },
+    /// Delete a group.
+    Delete {
+        /// Group name or id.
+        group: String,
+    },
+    /// Nest a group in another.
+    Nest {
+        /// Group to nest.
+        child: String,
+        /// Group to nest it in.
+        parent: String,
+    },
+    /// Un-nest a group.
+    Unnest {
+        /// Nested group.
+        child: String,
+        /// Its parent.
+        parent: String,
+    },
+    /// Add a user to a group.
+    AddUser {
+        /// Group name or id.
+        group: String,
+        /// User name or id.
+        user: String,
+    },
+    /// Remove a user from a group.
+    RemoveUser {
+        /// Group name or id.
+        group: String,
+        /// User name or id.
+        user: String,
+    },
+    /// Add a device to a group directly.
+    AddDevice {
+        /// Group name or id.
+        group: String,
+        /// Device name or id.
+        device: String,
+    },
+    /// Remove a device from a group.
+    RemoveDevice {
+        /// Group name or id.
+        group: String,
+        /// Device name or id.
+        device: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DeviceCommand {
+    /// List devices.
+    List {
+        /// Include revoked devices.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show a device.
+    Show {
+        /// Device name or id.
+        device: String,
+    },
+    /// Rename a device.
+    Rename {
+        /// Device name or id.
+        device: String,
+        /// New host name.
+        name: String,
+    },
+    /// Revoke a device: it leaves every netmap.
+    Revoke {
+        /// Device name or id.
+        device: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PolicyCommand {
+    /// Validate and save a policy (`-` reads standard input).
+    Set {
+        /// Cedar policy file.
+        file: PathBuf,
+    },
+    /// Print the current policy.
+    Show,
+    /// Validate a policy and evaluate it over the directory without saving.
+    Check {
+        /// Cedar policy file (`-` reads standard input).
+        file: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BlocklistCommand {
+    /// Assign a blocklist to a group, pinning its content hash.
+    Add {
+        /// Group name or id.
+        group: String,
+        /// Where nodes download the list.
+        #[arg(long)]
+        url: String,
+        /// BLAKE3 hash (hex) of the approved content.
+        #[arg(long, conflicts_with = "file", required_unless_present = "file")]
+        blake3: Option<String>,
+        /// Local copy of the approved content, hashed to pin it.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Line format of the list.
+        #[arg(long, value_enum, default_value_t = Format::Domains)]
+        format: Format,
+    },
+    /// Remove a blocklist from a group.
+    Remove {
+        /// Group name or id.
+        group: String,
+        /// The list's URL.
+        url: String,
+    },
+    /// List assignments.
+    List,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Format {
+    /// `hosts` file lines.
+    Hosts,
+    /// One domain per line.
+    Domains,
+    /// Adblock network rules.
+    Adblock,
+}
+
+impl From<Format> for BlocklistFormat {
+    fn from(format: Format) -> Self {
+        match format {
+            Format::Hosts => Self::Hosts,
+            Format::Domains => Self::Domains,
+            Format::Adblock => Self::Adblock,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum NetmapCommand {
+    /// Print a device's current netmap.
+    Show {
+        /// Device name or id.
+        device: String,
+    },
+}
+
+/// Why a command failed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CliError {
+    /// The configuration is invalid.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    /// The database failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The state directory could not be created.
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    /// The operation failed.
+    #[error(transparent)]
+    Coordinator(#[from] Error),
+    /// The log filter does not parse.
+    #[error("invalid log filter `{filter}`")]
+    LogFilter {
+        /// The filter.
+        filter: String,
+        /// Parser error.
+        #[source]
+        source: tracing_subscriber::filter::ParseError,
+    },
+    /// `init` needs a domain.
+    #[error("no organization domain: pass --domain or set org.domain")]
+    NoDomain,
+    /// A domain or device name is not a DNS name.
+    #[error("invalid {what} `{value}`")]
+    DnsName {
+        /// Which argument.
+        what: &'static str,
+        /// The value.
+        value: String,
+        /// Why.
+        #[source]
+        source: DnsNameError,
+    },
+    /// A user or group name is invalid.
+    #[error("invalid name `{value}`")]
+    Name {
+        /// The value.
+        value: String,
+        /// Why.
+        #[source]
+        source: NameError,
+    },
+    /// The async runtime could not start.
+    #[error("cannot start the async runtime")]
+    Runtime(#[source] std::io::Error),
+    /// A required argument is missing.
+    #[error("missing {0}")]
+    Missing(&'static str),
+    /// An invite id does not parse.
+    #[error("`{0}` is not an invite id")]
+    InviteId(String),
+    /// A BLAKE3 hash is not 64 hex digits.
+    #[error("`{0}` is not a BLAKE3 hash (64 hex digits)")]
+    Hash(String),
+    /// A file could not be read.
+    #[error("cannot read {path}")]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// OS error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+type Admin = Coordinator<SystemClock>;
+
+impl Cli {
+    /// Loads the configuration and starts logging.
+    pub(crate) fn settings(&self) -> Result<Settings, CliError> {
+        let paths = Paths::platform();
+        let file = self.config.clone().unwrap_or_else(|| paths.config_file());
+        let overrides = Overrides {
+            database_url: self.database_url.clone(),
+            state_dir: self.state_dir.clone(),
+            log: self.log.clone(),
+        };
+        let settings = Config::load(&file, self.config.is_some(), overrides)?.resolve(&paths)?;
+        let filter = tracing_subscriber::EnvFilter::try_new(&settings.log).map_err(|source| {
+            CliError::LogFilter {
+                filter: settings.log.clone(),
+                source,
+            }
+        })?;
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .init();
+        Ok(settings)
+    }
+
+    pub(crate) async fn run(self, settings: Settings) -> Result<(), CliError> {
+        let command = match self.command {
+            Command::Init { domain } => return init(&settings, domain.as_deref()).await,
+            Command::Admin(command) => command,
+        };
+        let store = connect(&settings).await?;
+        let admin = Coordinator::open(store, &settings.key_file, SystemClock).await?;
+        if let Some(configured) = &settings.domain
+            && configured != admin.domain()
+        {
+            return Err(Error::DomainMismatch {
+                configured: configured.clone(),
+                stored: admin.domain().clone(),
+            }
+            .into());
+        }
+        let result = command.run(&admin, &settings).await;
+        admin.store().close().await;
+        result
+    }
+}
+
+async fn connect(settings: &Settings) -> Result<Store, CliError> {
+    let store = Store::connect(&settings.database_url, settings.max_connections).await?;
+    store.migrate().await?;
+    Ok(store)
+}
+
+async fn init(settings: &Settings, domain: Option<&str>) -> Result<(), CliError> {
+    let domain = match domain {
+        Some(domain) => OrgDomain::try_from(domain).map_err(|source| CliError::DnsName {
+            what: "domain",
+            value: domain.to_owned(),
+            source,
+        })?,
+        None => settings.domain.clone().ok_or(CliError::NoDomain)?,
+    };
+    create_private_dir(&settings.state_dir)?;
+    let store = connect(settings).await?;
+    let admin = Coordinator::init(store, domain, &settings.key_file, SystemClock).await?;
+    output::org(&admin.org().await?, settings.key_file.path());
+    admin.store().close().await;
+    Ok(())
+}
+
+impl AdminCommand {
+    async fn run(self, admin: &Admin, settings: &Settings) -> Result<(), CliError> {
+        match self {
+            Self::Org => output::org(&admin.org().await?, settings.key_file.path()),
+            Self::Invite(command) => command.run(admin, settings).await?,
+            Self::User(command) => command.run(admin).await?,
+            Self::Group(command) => command.run(admin).await?,
+            Self::Device(command) => command.run(admin).await?,
+            Self::Policy(command) => command.run(admin).await?,
+            Self::Blocklist(command) => command.run(admin).await?,
+            Self::Netmap(NetmapCommand::Show { device }) => {
+                let device = admin.device(&device).await?;
+                let netmap = admin.netmap(device.id).await?;
+                let directory = output::Names::load(admin).await?;
+                output::netmap(&netmap, &directory);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl InviteCommand {
+    async fn run(self, admin: &Admin, settings: &Settings) -> Result<(), CliError> {
+        match self {
+            Self::Create(create) => {
+                let target = match (create.user, create.name) {
+                    (Some(user), _) => NewInviteTarget::User(admin.user(&user).await?.id),
+                    (None, Some(name)) => NewInviteTarget::NamedPlaceholder(user_name(&name)?),
+                    (None, None) => NewInviteTarget::RandomPlaceholder,
+                };
+                let max_uses = if create.unlimited {
+                    None
+                } else {
+                    create.uses.or(settings.invite.max_uses)
+                };
+                let ttl = create.ttl_hours.map_or(settings.invite.ttl, |hours| {
+                    Duration::from_hours(u64::from(hours))
+                });
+                let (invite, code) = admin
+                    .create_invite(NewInvite {
+                        target,
+                        max_uses,
+                        ttl,
+                    })
+                    .await?;
+                let names = output::Names::load(admin).await?;
+                output::invite_created(&invite, &code, &names);
+            }
+            Self::List => {
+                let names = output::Names::load(admin).await?;
+                output::invites(&admin.invites().await?, &names);
+            }
+            Self::Revoke { invite } => {
+                let id = invite_id(admin, &invite)?;
+                admin.revoke_invite(id).await?;
+                println!("revoked invite {}", id.local());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl UserCommand {
+    async fn run(self, admin: &Admin) -> Result<(), CliError> {
+        match self {
+            Self::Add {
+                name,
+                admin: is_admin,
+                provider,
+                subject,
+            } => {
+                let identity = provider
+                    .zip(subject)
+                    .map(|(provider, subject)| ExternalIdentity { provider, subject });
+                let user = admin
+                    .create_user(user_name(&name)?, is_admin, identity)
+                    .await?;
+                println!("created user {} ({})", user.name, user.id);
+            }
+            Self::List => {
+                let names = output::Names::load(admin).await?;
+                output::users(&admin.users().await?, &names);
+            }
+            Self::Show { user } => {
+                let user = admin.user(&user).await?;
+                let names = output::Names::load(admin).await?;
+                let devices = admin.devices().await?;
+                output::user(&user, &devices, &names);
+            }
+            Self::Rename { user, name } => {
+                let user = admin.user(&user).await?;
+                let user = admin.rename_user(user.id, user_name(&name)?).await?;
+                println!("renamed user {} to {}", user.id, user.name);
+            }
+            Self::Admin {
+                user,
+                admin: is_admin,
+            } => {
+                let user = admin.user(&user).await?;
+                admin.set_admin(user.id, is_admin).await?;
+                println!(
+                    "{} is {}an admin",
+                    user.name,
+                    if is_admin { "" } else { "no longer " }
+                );
+            }
+            Self::Delete { user } => {
+                let user = admin.user(&user).await?;
+                admin.delete_user(user.id).await?;
+                println!("deleted user {}", user.name);
+            }
+            Self::Claim(claim) => {
+                let placeholder = admin.user(&claim.placeholder).await?;
+                let target = match (claim.into, claim.provider, claim.subject) {
+                    (Some(into), _, _) => ClaimTarget::User(admin.user(&into).await?.id),
+                    (None, Some(provider), Some(subject)) => ClaimTarget::Identity {
+                        identity: ExternalIdentity { provider, subject },
+                        name: claim.name.as_deref().map(user_name).transpose()?,
+                    },
+                    (None, _, _) => {
+                        return Err(CliError::Missing("--into or --provider/--subject"));
+                    }
+                };
+                let user = admin.claim_placeholder(placeholder.id, target).await?;
+                println!("{} is now {} ({})", placeholder.name, user.name, user.id);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl GroupCommand {
+    async fn run(self, admin: &Admin) -> Result<(), CliError> {
+        match self {
+            Self::Add { name, parents } => {
+                let mut ids = std::collections::BTreeSet::new();
+                for parent in &parents {
+                    ids.insert(admin.group(parent).await?.id);
+                }
+                let group = admin.create_group(group_name(&name)?, ids).await?;
+                println!("created group {} ({})", group.name, group.id);
+            }
+            Self::List => {
+                let names = output::Names::load(admin).await?;
+                output::groups(&admin.groups().await?, &names);
+            }
+            Self::Show { group } => {
+                let group = admin.group(&group).await?;
+                let members = admin.group_members(group.id).await?;
+                let blocklists = admin.blocklists().await?;
+                let names = output::Names::load(admin).await?;
+                output::group(&group, &members, &blocklists, &names);
+            }
+            Self::Rename { group, name } => {
+                let group = admin.group(&group).await?;
+                let group = admin.rename_group(group.id, group_name(&name)?).await?;
+                println!("renamed group {} to {}", group.id, group.name);
+            }
+            Self::Delete { group } => {
+                let group = admin.group(&group).await?;
+                admin.delete_group(group.id).await?;
+                println!("deleted group {}", group.name);
+            }
+            Self::Nest { child, parent } => {
+                let (child, parent) = (admin.group(&child).await?, admin.group(&parent).await?);
+                let changed = admin.nest_group(child.id, parent.id).await?;
+                output::changed(
+                    changed,
+                    &format!("{} is nested in {}", child.name, parent.name),
+                );
+            }
+            Self::Unnest { child, parent } => {
+                let (child, parent) = (admin.group(&child).await?, admin.group(&parent).await?);
+                let changed = admin.unnest_group(child.id, parent.id).await?;
+                output::changed(
+                    changed,
+                    &format!("{} is not nested in {}", child.name, parent.name),
+                );
+            }
+            Self::AddUser { group, user } => {
+                let (group, user) = (admin.group(&group).await?, admin.user(&user).await?);
+                let changed = admin.add_user_to_group(user.id, group.id).await?;
+                output::changed(changed, &format!("{} is in {}", user.name, group.name));
+            }
+            Self::RemoveUser { group, user } => {
+                let (group, user) = (admin.group(&group).await?, admin.user(&user).await?);
+                let changed = admin.remove_user_from_group(user.id, group.id).await?;
+                output::changed(changed, &format!("{} is not in {}", user.name, group.name));
+            }
+            Self::AddDevice { group, device } => {
+                let (group, device) = (admin.group(&group).await?, admin.device(&device).await?);
+                let changed = admin.add_device_to_group(device.id, group.id).await?;
+                output::changed(changed, &format!("{} is in {}", device.name, group.name));
+            }
+            Self::RemoveDevice { group, device } => {
+                let (group, device) = (admin.group(&group).await?, admin.device(&device).await?);
+                let changed = admin.remove_device_from_group(device.id, group.id).await?;
+                output::changed(
+                    changed,
+                    &format!("{} is not in {}", device.name, group.name),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+impl DeviceCommand {
+    async fn run(self, admin: &Admin) -> Result<(), CliError> {
+        match self {
+            Self::List { all } => {
+                let names = output::Names::load(admin).await?;
+                let devices: Vec<_> = admin
+                    .devices()
+                    .await?
+                    .into_iter()
+                    .filter(|device| all || device.is_live())
+                    .collect();
+                output::devices(&devices, &names);
+            }
+            Self::Show { device } => {
+                let device = admin.device(&device).await?;
+                let names = output::Names::load(admin).await?;
+                output::device(&device, &names);
+            }
+            Self::Rename { device, name } => {
+                let device = admin.device(&device).await?;
+                let name =
+                    DeviceName::try_from(name.as_str()).map_err(|source| CliError::DnsName {
+                        what: "device name",
+                        value: name.clone(),
+                        source,
+                    })?;
+                let device = admin.rename_device(device.id, name).await?;
+                println!("renamed device {} to {}", device.id, device.name);
+            }
+            Self::Revoke { device } => {
+                let device = admin.device(&device).await?;
+                admin.revoke_device(device.id).await?;
+                println!("revoked device {} ({})", device.name, device.id);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PolicyCommand {
+    async fn run(self, admin: &Admin) -> Result<(), CliError> {
+        match self {
+            Self::Set { file } => {
+                let revision = admin.set_policy(&read_input(&file)?).await?;
+                println!("saved policy version {}", revision.version);
+            }
+            Self::Show => match admin.policy().await? {
+                Some(revision) => {
+                    println!(
+                        "// version {}, saved {}",
+                        revision.version, revision.created_at
+                    );
+                    print!("{}", revision.source);
+                    if !revision.source.ends_with('\n') {
+                        println!();
+                    }
+                }
+                None => println!("no policy saved; devices reach no one"),
+            },
+            Self::Check { file } => {
+                let report = admin.check_policy(&read_input(&file)?).await?;
+                output::policy_report(&report);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl BlocklistCommand {
+    async fn run(self, admin: &Admin) -> Result<(), CliError> {
+        match self {
+            Self::Add {
+                group,
+                url,
+                blake3,
+                file,
+                format,
+            } => {
+                let group = admin.group(&group).await?;
+                let hash = match (blake3, file) {
+                    (Some(hex), _) => parse_hash(&hex)?,
+                    (None, Some(file)) => {
+                        let bytes = std::fs::read(&file).map_err(|source| CliError::Read {
+                            path: file.clone(),
+                            source,
+                        })?;
+                        *blake3::hash(&bytes).as_bytes()
+                    }
+                    (None, None) => return Err(CliError::Missing("--blake3 or --file")),
+                };
+                admin
+                    .assign_blocklist(
+                        group.id,
+                        BlocklistRef {
+                            url,
+                            blake3: hash,
+                            format: format.into(),
+                        },
+                    )
+                    .await?;
+                println!("assigned blocklist to {}", group.name);
+            }
+            Self::Remove { group, url } => {
+                let group = admin.group(&group).await?;
+                let changed = admin.unassign_blocklist(group.id, &url).await?;
+                output::changed(changed, &format!("{url} is not assigned to {}", group.name));
+            }
+            Self::List => {
+                let names = output::Names::load(admin).await?;
+                output::blocklists(&admin.blocklists().await?, &names);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn user_name(value: &str) -> Result<UserName, CliError> {
+    UserName::try_from(value).map_err(|source| CliError::Name {
+        value: value.to_owned(),
+        source,
+    })
+}
+
+fn group_name(value: &str) -> Result<GroupName, CliError> {
+    GroupName::try_from(value).map_err(|source| CliError::Name {
+        value: value.to_owned(),
+        source,
+    })
+}
+
+/// An invite id: the local part `invite list` prints, or a full id.
+fn invite_id(admin: &Admin, text: &str) -> Result<InviteId, CliError> {
+    if let Ok(id) = text.parse::<InviteId>() {
+        return Ok(id);
+    }
+    text.parse::<LocalId>()
+        .map(|local| InviteId::new(admin.org_id(), local))
+        .map_err(|_| CliError::InviteId(text.to_owned()))
+}
+
+fn parse_hash(hex: &str) -> Result<[u8; 32], CliError> {
+    blake3::Hash::from_hex(hex.trim())
+        .map(|hash| *hash.as_bytes())
+        .map_err(|_| CliError::Hash(hex.to_owned()))
+}
+
+/// Contents of `path`, or standard input for `-`.
+fn read_input(path: &Path) -> Result<String, CliError> {
+    let read_error = |source| CliError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    if path == Path::new("-") {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(read_error)?;
+        Ok(text)
+    } else {
+        std::fs::read_to_string(path).map_err(read_error)
+    }
+}

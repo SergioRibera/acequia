@@ -1,8 +1,11 @@
 [package]
 name = "acequia-coordinator"
+description = "acequia control plane: identities, invites, policy and per-node netmaps"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# sqlx 0.9 needs 1.94; the coordinator is a server binary, so clients keep
+# the lower workspace minimum.
+rust-version = "1.94"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -12,3 +15,20 @@ publish = false
 workspace = true
 
 [dependencies]
+acequia-core.workspace       = true
+acequia-policy.workspace     = true
+blake3.workspace             = true
+clap.workspace               = true
+confex.workspace             = true
+getrandom.workspace          = true
+istmo-core.workspace         = true
+postcard.workspace           = true
+serde.workspace              = true
+sqlx.workspace               = true
+thiserror.workspace          = true
+tokio                        = { workspace = true, features = ["rt", "macros"] }
+tracing.workspace            = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

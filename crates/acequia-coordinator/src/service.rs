@@ -1,0 +1,174 @@
+//! The coordinator's operations over the shared database.
+//!
+//! [`Coordinator`] holds no state the database does not have (only a cache
+//! keyed by the directory revision), so any number of replicas can serve the
+//! same organization.
+
+mod blocklists;
+mod devices;
+mod groups;
+mod invites;
+mod netmap;
+mod policy;
+mod users;
+
+use std::sync::{Arc, Mutex};
+
+use acequia_core::{
+    DeviceRecord, OrgDomain, OrgId, OrgPublicKey, OrgSigningKey, SignedDeviceRecord,
+};
+
+pub use groups::GroupMembers;
+pub use invites::{NewInvite, NewInviteTarget};
+pub use netmap::{NetmapUpdate, PolicyReport};
+pub use users::ClaimTarget;
+
+use crate::error::Error;
+use crate::keys::OrgKeyFile;
+use crate::model::{Clock, Org, SystemClock, Timestamp};
+use crate::store::{Store, Tx};
+
+/// One coordinator replica: the organization's key and a connection to its
+/// database.
+pub struct Coordinator<C = SystemClock> {
+    store: Store,
+    org: OrgId,
+    domain: OrgDomain,
+    key: OrgSigningKey,
+    clock: C,
+    snapshot: Mutex<Option<Arc<netmap::Snapshot>>>,
+}
+
+impl<C> std::fmt::Debug for Coordinator<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Coordinator")
+            .field("org", &self.org)
+            .field("domain", &self.domain)
+            .field("backend", &self.store.backend())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<C: Clock> Coordinator<C> {
+    /// Creates the organization: generates its key, writes the key file and
+    /// stores the organization. Fails if the database already holds one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AlreadyInitialized`], [`Error::Key`] when the key file exists
+    /// or cannot be written, [`Error::Store`] on database failures.
+    pub async fn init(
+        store: Store,
+        domain: OrgDomain,
+        key_file: &OrgKeyFile,
+        clock: C,
+    ) -> Result<Self, Error> {
+        let mut tx = store.write().await?;
+        if let Some(org) = tx.org().await? {
+            return Err(Error::AlreadyInitialized { domain: org.domain });
+        }
+        let key = OrgSigningKey::generate().map_err(Error::Randomness)?;
+        tx.insert_org(&domain, &key.public_key(), clock.now())
+            .await?;
+        key_file.create(&key)?;
+        if let Err(error) = tx.commit().await {
+            // Do not leave a key behind for an organization that does not exist.
+            if let Err(cleanup) = key_file.remove() {
+                tracing::error!(error = %cleanup, "cannot remove the key file of a failed init");
+            }
+            return Err(error.into());
+        }
+        let org = key.public_key().org_id();
+        tracing::info!(%org, %domain, key_file = %key_file.path().display(), "organization created");
+        Ok(Self::assemble(store, org, domain, key, clock))
+    }
+
+    /// Opens the organization stored in the database with its key file.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotInitialized`], [`Error::Key`] when the key file is
+    /// missing, unsafe or malformed, [`Error::ForeignKey`] when it holds
+    /// another organization's key.
+    pub async fn open(store: Store, key_file: &OrgKeyFile, clock: C) -> Result<Self, Error> {
+        let mut tx = store.read().await?;
+        let org = tx.org().await?.ok_or(Error::NotInitialized)?;
+        tx.commit().await?;
+        let key = key_file.load()?;
+        if key.public_key() != org.public_key {
+            return Err(Error::ForeignKey { domain: org.domain });
+        }
+        Ok(Self::assemble(store, org.id, org.domain, key, clock))
+    }
+
+    fn assemble(store: Store, org: OrgId, domain: OrgDomain, key: OrgSigningKey, clock: C) -> Self {
+        Self {
+            store,
+            org,
+            domain,
+            key,
+            clock,
+            snapshot: Mutex::new(None),
+        }
+    }
+
+    /// The organization as stored now (with its current revision).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`] on database failures.
+    pub async fn org(&self) -> Result<Org, Error> {
+        let mut tx = self.store.read().await?;
+        let org = tx.org().await?.ok_or(Error::NotInitialized)?;
+        tx.commit().await?;
+        Ok(org)
+    }
+
+    /// Organization id.
+    #[must_use]
+    pub const fn org_id(&self) -> OrgId {
+        self.org
+    }
+
+    /// Organization domain.
+    #[must_use]
+    pub const fn domain(&self) -> &OrgDomain {
+        &self.domain
+    }
+
+    /// Organization public key.
+    #[must_use]
+    pub fn org_key(&self) -> OrgPublicKey {
+        self.key.public_key()
+    }
+
+    /// The database.
+    #[must_use]
+    pub const fn store(&self) -> &Store {
+        &self.store
+    }
+
+    fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    /// Starts a transaction that changes the directory: bumps the revision
+    /// first, which also serializes writers on Postgres.
+    async fn directory_write(&self) -> Result<Tx, Error> {
+        let mut tx = self.store.write().await?;
+        tx.bump_revision(self.org).await?;
+        Ok(tx)
+    }
+
+    /// Signs a record read from this organization's database.
+    fn sign(&self, record: DeviceRecord) -> SignedDeviceRecord {
+        record
+            .sign(&self.key)
+            .expect("invariant: stored devices belong to the organization whose key we hold")
+    }
+}
+
+/// Whether `text` names an entity by id (`<org>/<local>`) rather than name.
+fn is_id(text: &str) -> bool {
+    text.contains('/')
+}

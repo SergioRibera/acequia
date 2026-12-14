@@ -1,0 +1,163 @@
+//! Errors of the coordinator's operations.
+
+use acequia_core::control::{ControlError, InviteRejection};
+use acequia_core::{DeviceId, DeviceName, GroupId, InviteId, NetmapVersion, OrgDomain, UserId};
+use acequia_policy::{CompileError, PolicyError};
+
+use crate::keys::KeyError;
+use crate::model::{GroupName, UserName};
+use crate::store::StoreError;
+
+/// Why a coordinator operation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The database failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The organization key file failed.
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    /// The operating system could not provide randomness.
+    #[error("no randomness available")]
+    Randomness(#[source] getrandom::Error),
+    /// `init` has not run on this database.
+    #[error("no organization in the database; run `acequia-coordinator init` first")]
+    NotInitialized,
+    /// `init` already ran on this database.
+    #[error("the database already holds organization {domain}")]
+    AlreadyInitialized {
+        /// Its domain.
+        domain: OrgDomain,
+    },
+    /// The key file holds another organization's key.
+    #[error("the key file does not belong to organization {domain}")]
+    ForeignKey {
+        /// Domain of the organization in the database.
+        domain: OrgDomain,
+    },
+    /// The configured domain differs from the stored one.
+    #[error("configured domain {configured} does not match the organization's {stored}")]
+    DomainMismatch {
+        /// From the configuration.
+        configured: OrgDomain,
+        /// From the database.
+        stored: OrgDomain,
+    },
+    /// No user matches.
+    #[error("no user `{0}`")]
+    UnknownUser(String),
+    /// No group matches.
+    #[error("no group `{0}`")]
+    UnknownGroup(String),
+    /// No device matches.
+    #[error("no device `{0}`")]
+    UnknownDevice(String),
+    /// No invite has this id.
+    #[error("no invite {0}")]
+    UnknownInvite(InviteId),
+    /// Another user has the name.
+    #[error("user name `{0}` is taken")]
+    UserNameTaken(UserName),
+    /// Another user is bound to the provider account.
+    #[error("{provider} account {subject} belongs to another user")]
+    IdentityTaken {
+        /// Provider name.
+        provider: String,
+        /// Account subject.
+        subject: String,
+    },
+    /// Another group has the name.
+    #[error("group name `{0}` is taken")]
+    GroupNameTaken(GroupName),
+    /// Another live device has the name.
+    #[error("device name `{0}` is taken")]
+    DeviceNameTaken(DeviceName),
+    /// Another live device uses the public key.
+    #[error("the device public key is already registered")]
+    DeviceKeyTaken,
+    /// The device was revoked.
+    #[error("device {0} is revoked")]
+    DeviceRevoked(DeviceId),
+    /// The invite cannot be redeemed.
+    #[error("invite rejected: {0:?}")]
+    InviteRejected(InviteRejection),
+    /// The invite has already been revoked.
+    #[error("invite {0} is already revoked")]
+    InviteAlreadyRevoked(InviteId),
+    /// The operation needs a placeholder user.
+    #[error("user {0} is not a placeholder")]
+    NotPlaceholder(UserId),
+    /// A placeholder cannot absorb another placeholder.
+    #[error("user {0} is a placeholder; merge into a member")]
+    PlaceholderTarget(UserId),
+    /// The user still owns live devices.
+    #[error("user {user} owns {count} live device(s); revoke or move them first")]
+    UserOwnsDevices {
+        /// The user.
+        user: UserId,
+        /// How many.
+        count: u32,
+    },
+    /// Nesting would make a group its own ancestor.
+    #[error("nesting {child} in {parent} would create a cycle")]
+    GroupCycle {
+        /// Group to nest.
+        child: GroupId,
+        /// Intended parent.
+        parent: GroupId,
+    },
+    /// The policy text was rejected.
+    #[error("invalid policy")]
+    InvalidPolicy(#[source] PolicyError),
+    /// The policy could not be evaluated over the directory.
+    #[error("cannot evaluate the policy")]
+    Compile(#[source] CompileError),
+    /// A netmap acknowledgement names a version the device was never sent.
+    #[error("device {device} acknowledged unknown netmap version {}", version.0)]
+    UnknownNetmapVersion {
+        /// The device.
+        device: DeviceId,
+        /// The version it acknowledged.
+        version: NetmapVersion,
+    },
+    /// A blocklist was given without a valid URL or hash.
+    #[error("invalid blocklist: {0}")]
+    InvalidBlocklist(&'static str),
+}
+
+impl Error {
+    /// What a node is told when its request failed with this error. Details
+    /// of internal failures stay in the coordinator's logs.
+    #[must_use]
+    pub fn control_error(&self) -> ControlError {
+        match self {
+            Self::InviteRejected(reason) => ControlError::InviteRejected(*reason),
+            Self::DeviceNameTaken(name) => ControlError::DeviceNameTaken { name: name.clone() },
+            Self::DeviceKeyTaken => ControlError::DeviceKeyTaken,
+            Self::UnknownNetmapVersion { .. } => ControlError::UnexpectedMessage,
+            Self::DeviceRevoked(_) => ControlError::NotAuthenticated,
+            Self::Store(_)
+            | Self::Key(_)
+            | Self::Randomness(_)
+            | Self::NotInitialized
+            | Self::AlreadyInitialized { .. }
+            | Self::ForeignKey { .. }
+            | Self::DomainMismatch { .. }
+            | Self::UnknownUser(_)
+            | Self::UnknownGroup(_)
+            | Self::UnknownDevice(_)
+            | Self::UnknownInvite(_)
+            | Self::UserNameTaken(_)
+            | Self::IdentityTaken { .. }
+            | Self::GroupNameTaken(_)
+            | Self::InviteAlreadyRevoked(_)
+            | Self::NotPlaceholder(_)
+            | Self::PlaceholderTarget(_)
+            | Self::UserOwnsDevices { .. }
+            | Self::GroupCycle { .. }
+            | Self::InvalidPolicy(_)
+            | Self::Compile(_)
+            | Self::InvalidBlocklist(_) => ControlError::Internal,
+        }
+    }
+}

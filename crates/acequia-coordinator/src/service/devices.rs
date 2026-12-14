@@ -1,0 +1,166 @@
+//! Registered devices.
+
+use acequia_core::control::{AuthRejection, AuthResult};
+use acequia_core::{DeviceId, DeviceName, DevicePublicKey, DeviceRecord, SignedDeviceRecord};
+
+use super::{Coordinator, is_id};
+use crate::error::Error;
+use crate::model::{Clock, Device};
+use crate::store::Tx;
+
+impl<C: Clock> Coordinator<C> {
+    /// Every device, revoked ones included.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`].
+    pub async fn devices(&self) -> Result<Vec<Device>, Error> {
+        let mut tx = self.store.read().await?;
+        let devices = tx.devices(self.org).await?;
+        tx.commit().await?;
+        Ok(devices)
+    }
+
+    /// The live device named `text`, or the device with id `text`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownDevice`], [`Error::Store`].
+    pub async fn device(&self, text: &str) -> Result<Device, Error> {
+        let mut tx = self.store.read().await?;
+        let device = self.find_device(&mut tx, text).await?;
+        tx.commit().await?;
+        Ok(device)
+    }
+
+    /// The device's current signed record.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownDevice`], [`Error::Store`].
+    pub async fn device_record(&self, device: DeviceId) -> Result<SignedDeviceRecord, Error> {
+        let mut tx = self.store.read().await?;
+        let device = self.load_device(&mut tx, device).await?;
+        tx.commit().await?;
+        Ok(self.sign(Self::record(&device)))
+    }
+
+    /// Renames a live device; its record is re-signed in the next netmaps.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownDevice`], [`Error::DeviceRevoked`],
+    /// [`Error::DeviceNameTaken`], [`Error::Store`].
+    pub async fn rename_device(&self, device: DeviceId, name: DeviceName) -> Result<Device, Error> {
+        let mut tx = self.directory_write().await?;
+        let mut current = self.load_live_device(&mut tx, device).await?;
+        if current.name != name {
+            if tx.live_device_by_name(self.org, &name).await?.is_some() {
+                return Err(Error::DeviceNameTaken(name));
+            }
+            tx.rename_device(device, &name).await?;
+            current.name = name;
+        }
+        tx.commit().await?;
+        tracing::info!(%device, name = %current.name, "device renamed");
+        Ok(current)
+    }
+
+    /// Revokes a device: it leaves every netmap and can no longer
+    /// authenticate. Its name and key become free for new devices.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownDevice`], [`Error::DeviceRevoked`] when already
+    /// revoked, [`Error::Store`].
+    pub async fn revoke_device(&self, device: DeviceId) -> Result<Device, Error> {
+        let mut tx = self.directory_write().await?;
+        let mut current = self.load_live_device(&mut tx, device).await?;
+        let now = self.now();
+        tx.revoke_device(device, now).await?;
+        current.revoked_at = Some(now);
+        tx.commit().await?;
+        tracing::info!(%device, "device revoked");
+        Ok(current)
+    }
+
+    /// Checks that `device` may resume a session whose transport
+    /// authenticated `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`]; rejections are an [`AuthResult::Rejected`].
+    pub async fn authenticate(
+        &self,
+        device: DeviceId,
+        key: &DevicePublicKey,
+    ) -> Result<AuthResult, Error> {
+        let mut tx = self.store.read().await?;
+        let found = if device.org() == self.org {
+            tx.device(device).await?
+        } else {
+            None
+        };
+        tx.commit().await?;
+        let result = match found {
+            None => AuthResult::Rejected(AuthRejection::UnknownDevice),
+            Some(found) if !found.is_live() => AuthResult::Rejected(AuthRejection::Revoked),
+            Some(found) if found.public_key != *key => {
+                AuthResult::Rejected(AuthRejection::KeyMismatch)
+            }
+            Some(found) => AuthResult::Accepted {
+                record: Box::new(self.sign(Self::record(&found))),
+                owner: found.owner,
+            },
+        };
+        if let AuthResult::Rejected(reason) = &result {
+            tracing::info!(%device, ?reason, "device authentication rejected");
+        }
+        Ok(result)
+    }
+
+    pub(super) fn record(device: &Device) -> DeviceRecord {
+        DeviceRecord {
+            id: device.id,
+            name: device.name.clone(),
+            public_key: device.public_key,
+        }
+    }
+
+    pub(super) async fn find_device(&self, tx: &mut Tx, text: &str) -> Result<Device, Error> {
+        let unknown = || Error::UnknownDevice(text.to_owned());
+        let device = if is_id(text) {
+            let id: DeviceId = text.parse().map_err(|_| unknown())?;
+            if id.org() == self.org {
+                tx.device(id).await?
+            } else {
+                None
+            }
+        } else {
+            let name = DeviceName::try_from(text).map_err(|_| unknown())?;
+            tx.live_device_by_name(self.org, &name).await?
+        };
+        device.ok_or_else(unknown)
+    }
+
+    pub(super) async fn load_device(&self, tx: &mut Tx, id: DeviceId) -> Result<Device, Error> {
+        if id.org() != self.org {
+            return Err(Error::UnknownDevice(id.to_string()));
+        }
+        tx.device(id)
+            .await?
+            .ok_or_else(|| Error::UnknownDevice(id.to_string()))
+    }
+
+    pub(super) async fn load_live_device(
+        &self,
+        tx: &mut Tx,
+        id: DeviceId,
+    ) -> Result<Device, Error> {
+        let device = self.load_device(tx, id).await?;
+        if !device.is_live() {
+            return Err(Error::DeviceRevoked(id));
+        }
+        Ok(device)
+    }
+}

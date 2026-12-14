@@ -1,0 +1,381 @@
+//! Configuration: a TOML file in the configuration directory, overridden by
+//! `ACEQUIA_COORDINATOR_*` environment variables, overridden by command-line
+//! flags (merged by confex in that order).
+//!
+//! Default directories come from istmo's platform paths for the app id
+//! `acequia-coordinator`. The systemd unit points `XDG_CONFIG_HOME`,
+//! `XDG_STATE_HOME` and friends at `/etc`, `/var/lib` and `/var/log`, so a
+//! packaged coordinator reads `/etc/acequia-coordinator/config.toml` and
+//! keeps its state in `/var/lib/acequia-coordinator`.
+//!
+//! ```toml
+//! log = "info,sqlx=warn"
+//! state_dir = "/var/lib/acequia-coordinator"
+//!
+//! [database]
+//! url = "postgres://acequia@db.internal/acequia"
+//! max_connections = 16
+//!
+//! [org]
+//! domain = "acme.example"
+//! key_file = "/var/lib/acequia-coordinator/org.key"
+//!
+//! [invite]
+//! ttl_hours = 168
+//! max_uses = 1
+//! ```
+//!
+//! Environment variables use `__` for nesting:
+//! `ACEQUIA_COORDINATOR_DATABASE__URL`, `ACEQUIA_COORDINATOR_LOG`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use acequia_core::{DnsNameError, OrgDomain};
+use confex::{
+    CliSource, ConfigLoader, ConfigSchema, ConfigValue, EnvSource, FileSource, LoadError,
+    TomlFormat,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::keys::OrgKeyFile;
+
+/// App id for istmo's paths: the directory name under each base directory.
+pub const APP_ID: &str = env!("CARGO_PKG_NAME");
+/// Prefix of the environment overrides.
+pub const ENV_PREFIX: &str = "ACEQUIA_COORDINATOR";
+/// Name of the configuration file in the configuration directory.
+pub const CONFIG_FILE: &str = "config.toml";
+/// Name of the SQLite database in the state directory.
+pub const SQLITE_FILE: &str = "coordinator.db";
+/// Name of the organization key file in the state directory.
+pub const KEY_FILE: &str = "org.key";
+
+/// Configuration as written in the file and environment. Every field is
+/// optional; [`Config::resolve`] fills the defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
+#[config(app_name = "acequia-coordinator", version = 1)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// `tracing` filter directives (`info`, `acequia_coordinator=debug`).
+    pub log: Option<String>,
+    /// Directory for the SQLite database and the organization key.
+    pub state_dir: Option<PathBuf>,
+    /// Database settings.
+    pub database: DatabaseConfig,
+    /// Organization settings.
+    pub org: OrgConfig,
+    /// Defaults for new invites.
+    pub invite: InviteConfig,
+}
+
+/// `[database]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DatabaseConfig {
+    /// `sqlite:…` or `postgres://…`. Default: SQLite in the state directory.
+    pub url: Option<String>,
+    /// Pool size. Default: 8.
+    pub max_connections: Option<u32>,
+}
+
+/// `[org]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OrgConfig {
+    /// Organization domain for `init`; once initialized, the stored domain
+    /// must match it.
+    pub domain: Option<String>,
+    /// Organization key file. Default: `org.key` in the state directory.
+    pub key_file: Option<PathBuf>,
+}
+
+/// `[invite]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InviteConfig {
+    /// Hours until a new invite expires. Default: 168 (one week).
+    pub ttl_hours: Option<u32>,
+    /// Uses of a new invite; 0 for unlimited. Default: 1.
+    pub max_uses: Option<u32>,
+}
+
+/// Overrides from the command line; `None` leaves the lower layers alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Overrides {
+    /// `--database-url`.
+    pub database_url: Option<String>,
+    /// `--state-dir`.
+    pub state_dir: Option<PathBuf>,
+    /// `--log`.
+    pub log: Option<String>,
+}
+
+impl From<Overrides> for CliSource {
+    fn from(overrides: Overrides) -> Self {
+        let text = |value: String| ConfigValue::String(value);
+        let path = |value: PathBuf| ConfigValue::String(value.to_string_lossy().into_owned());
+        let mut pairs = Vec::new();
+        if let Some(url) = overrides.database_url {
+            pairs.push((
+                "database".to_owned(),
+                ConfigValue::Table(BTreeMap::from([("url".to_owned(), text(url))])),
+            ));
+        }
+        if let Some(dir) = overrides.state_dir {
+            pairs.push(("state_dir".to_owned(), path(dir)));
+        }
+        if let Some(log) = overrides.log {
+            pairs.push(("log".to_owned(), text(log)));
+        }
+        pairs.into_iter().collect()
+    }
+}
+
+/// Why the configuration could not be loaded.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// An explicitly named file does not exist.
+    #[error("configuration file {path} not found")]
+    Missing {
+        /// The file.
+        path: PathBuf,
+    },
+    /// confex could not read, merge or deserialize the layers.
+    #[error("invalid configuration (file {path}, environment {ENV_PREFIX}_*)")]
+    Load {
+        /// The file consulted.
+        path: PathBuf,
+        /// What confex rejected.
+        #[source]
+        source: LoadError,
+    },
+    /// `org.domain` is not a DNS name.
+    #[error("invalid org.domain")]
+    Domain(#[source] DnsNameError),
+    /// `invite.ttl_hours` is zero.
+    #[error("invite.ttl_hours must be at least 1")]
+    InviteTtl,
+}
+
+/// Platform directories, from istmo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paths {
+    /// Configuration directory (`/etc/acequia-coordinator` under systemd).
+    pub config_dir: PathBuf,
+    /// State directory (`/var/lib/acequia-coordinator` under systemd).
+    pub state_dir: PathBuf,
+}
+
+impl Paths {
+    /// istmo's directories for this binary.
+    #[must_use]
+    pub fn platform() -> Self {
+        // istmo-core resolves the per-app subdirectory from the identity of
+        // the crate that registers it; without this it would use its own.
+        istmo_core::path::set_app_info(None, APP_ID);
+        Self {
+            config_dir: istmo_core::path::config_dir().to_owned(),
+            state_dir: istmo_core::path::state_dir().to_owned(),
+        }
+    }
+
+    /// Default configuration file.
+    #[must_use]
+    pub fn config_file(&self) -> PathBuf {
+        self.config_dir.join(CONFIG_FILE)
+    }
+}
+
+/// Defaults applied to new invites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InviteDefaults {
+    /// Time until expiry.
+    pub ttl: Duration,
+    /// Uses; `None` for unlimited.
+    pub max_uses: Option<u32>,
+}
+
+impl Default for InviteDefaults {
+    fn default() -> Self {
+        Self {
+            ttl: Duration::from_hours(168),
+            max_uses: Some(1),
+        }
+    }
+}
+
+/// Configuration with every default applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// `tracing` filter.
+    pub log: String,
+    /// State directory.
+    pub state_dir: PathBuf,
+    /// Database URL.
+    pub database_url: String,
+    /// Pool size.
+    pub max_connections: u32,
+    /// Domain from the configuration, if set.
+    pub domain: Option<OrgDomain>,
+    /// Organization key file.
+    pub key_file: OrgKeyFile,
+    /// Defaults for new invites.
+    pub invite: InviteDefaults,
+}
+
+impl Config {
+    /// Loads `file` (optional unless `explicit`), the environment and
+    /// `overrides`, in increasing priority.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] when an explicit file is missing or a layer is invalid.
+    pub fn load(file: &Path, explicit: bool, overrides: Overrides) -> Result<Self, ConfigError> {
+        if explicit && !file.is_file() {
+            return Err(ConfigError::Missing {
+                path: file.to_owned(),
+            });
+        }
+        ConfigLoader::<Self>::default()
+            .with_source(FileSource::new([file.to_owned()], TomlFormat))
+            .with_source(EnvSource::from(ENV_PREFIX))
+            .with_source(CliSource::from(overrides))
+            .load()
+            .map_err(|source| ConfigError::Load {
+                path: file.to_owned(),
+                source,
+            })
+    }
+
+    /// Applies defaults relative to `paths`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] when a value is out of range.
+    pub fn resolve(self, paths: &Paths) -> Result<Settings, ConfigError> {
+        let state_dir = self.state_dir.unwrap_or_else(|| paths.state_dir.clone());
+        let database_url = self.database.url.unwrap_or_else(|| {
+            format!(
+                "sqlite://{}?mode=rwc",
+                state_dir.join(SQLITE_FILE).display()
+            )
+        });
+        let key_file = self
+            .org
+            .key_file
+            .unwrap_or_else(|| state_dir.join(KEY_FILE));
+        let domain = self
+            .org
+            .domain
+            .map(|domain| OrgDomain::try_from(domain).map_err(ConfigError::Domain))
+            .transpose()?;
+        let defaults = InviteDefaults::default();
+        let ttl = match self.invite.ttl_hours {
+            Some(0) => return Err(ConfigError::InviteTtl),
+            Some(hours) => Duration::from_hours(u64::from(hours)),
+            None => defaults.ttl,
+        };
+        let max_uses = match self.invite.max_uses {
+            Some(0) => None,
+            Some(uses) => Some(uses),
+            None => defaults.max_uses,
+        };
+        Ok(Settings {
+            log: self.log.unwrap_or_else(|| "info".to_owned()),
+            state_dir,
+            database_url,
+            max_connections: self.database.max_connections.unwrap_or(8),
+            domain,
+            key_file: OrgKeyFile::from(key_file),
+            invite: InviteDefaults { ttl, max_uses },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(root: &Path) -> Paths {
+        Paths {
+            config_dir: root.join("etc"),
+            state_dir: root.join("lib"),
+        }
+    }
+
+    #[test]
+    fn defaults_live_in_the_platform_directories() {
+        let root = Path::new("/srv");
+        let settings = Config::default().resolve(&paths(root)).unwrap();
+        assert_eq!(settings.state_dir, root.join("lib"));
+        assert_eq!(settings.key_file.path(), root.join("lib").join(KEY_FILE));
+        assert_eq!(
+            settings.database_url,
+            "sqlite:///srv/lib/coordinator.db?mode=rwc"
+        );
+        assert_eq!(settings.invite, InviteDefaults::default());
+        assert_eq!(settings.log, "info");
+    }
+
+    #[test]
+    fn file_then_cli_layers_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        std::fs::write(
+            &file,
+            "log = \"debug\"\n[database]\nurl = \"sqlite::memory:\"\nmax_connections = 3\n\
+             [org]\ndomain = \"Acme.Example\"\n[invite]\nttl_hours = 2\nmax_uses = 0\n",
+        )
+        .unwrap();
+        let overrides = Overrides {
+            log: Some("warn".to_owned()),
+            ..Overrides::default()
+        };
+        let settings = Config::load(&file, true, overrides)
+            .unwrap()
+            .resolve(&paths(dir.path()))
+            .unwrap();
+        assert_eq!(settings.log, "warn");
+        assert_eq!(settings.database_url, "sqlite::memory:");
+        assert_eq!(settings.max_connections, 3);
+        assert_eq!(settings.domain.unwrap().as_str(), "acme.example");
+        assert_eq!(settings.invite.ttl, Duration::from_hours(2));
+        assert_eq!(settings.invite.max_uses, None);
+    }
+
+    #[test]
+    fn unknown_keys_and_missing_explicit_files_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        assert!(matches!(
+            Config::load(&file, true, Overrides::default()),
+            Err(ConfigError::Missing { .. })
+        ));
+        assert_eq!(
+            Config::load(&file, false, Overrides::default()).unwrap(),
+            Config::default()
+        );
+        std::fs::write(&file, "databse_url = \"x\"\n").unwrap();
+        assert!(matches!(
+            Config::load(&file, true, Overrides::default()),
+            Err(ConfigError::Load { .. })
+        ));
+    }
+
+    #[test]
+    fn zero_ttl_is_rejected() {
+        let config = Config {
+            invite: InviteConfig {
+                ttl_hours: Some(0),
+                max_uses: None,
+            },
+            ..Config::default()
+        };
+        assert!(matches!(
+            config.resolve(&paths(Path::new("/x"))),
+            Err(ConfigError::InviteTtl)
+        ));
+    }
+}
