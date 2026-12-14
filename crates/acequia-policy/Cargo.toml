@@ -15,5 +15,15 @@ workspace = true
 [dependencies]
 acequia-core.workspace = true
 cedar-policy.workspace  = true
+rayon.workspace         = true
 thiserror.workspace     = true
 tracing.workspace       = true
+
+[dev-dependencies]
+divan.workspace    = true
+proptest.workspace = true
+
+[[bench]]
+name    = "compile"
+# divan provides its own `main`.
+harness = false

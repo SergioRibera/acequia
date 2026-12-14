@@ -1,13 +1,18 @@
 //! The organization's users, groups and devices, as Cedar entities.
 
+mod index;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::str::FromStr as _;
 
 use acequia_core::{DeviceId, GroupId, Id, IdKind, OrgId, UserId};
 use cedar_policy::entities_errors::EntitiesError;
-use cedar_policy::{Entities, Entity, EntityId, EntityTypeName, EntityUid, Schema};
+use cedar_policy::{Entities, Entity, EntityId, EntityTypeName, EntityUid};
+
+pub(crate) use index::{EntityRef, Index};
 
 /// Entity type names of the schema.
+#[derive(Debug)]
 pub(crate) struct Types {
     org: EntityTypeName,
     group: EntityTypeName,
@@ -32,24 +37,48 @@ impl Default for Types {
 
 impl Types {
     pub(crate) fn org(&self, org: OrgId) -> EntityUid {
-        uid(&self.org, &org.to_string())
+        let mut text = String::with_capacity(64);
+        push_hex(&mut text, org.as_bytes());
+        uid(&self.org, &text)
     }
 
     pub(crate) fn group(&self, id: GroupId) -> EntityUid {
-        uid(&self.group, &id.to_string())
+        uid(&self.group, &id_text(id))
     }
 
     pub(crate) fn user(&self, id: UserId) -> EntityUid {
-        uid(&self.user, &id.to_string())
+        uid(&self.user, &id_text(id))
     }
 
     pub(crate) fn device(&self, id: DeviceId) -> EntityUid {
-        uid(&self.device, &id.to_string())
+        uid(&self.device, &id_text(id))
+    }
+
+    pub(crate) fn is_device(&self, kind: &EntityTypeName) -> bool {
+        *kind == self.device
     }
 }
 
 fn uid(kind: &EntityTypeName, id: &str) -> EntityUid {
     EntityUid::from_type_name_and_id(kind.clone(), EntityId::new(id))
+}
+
+/// What `Display` of an [`Id`] writes (`<org hex>/<local hex>`), without the
+/// formatter's per-byte cost: compiling a large directory formats every id.
+fn id_text<K: IdKind>(id: Id<K>) -> String {
+    let mut text = String::with_capacity(97);
+    push_hex(&mut text, id.org().as_bytes());
+    text.push('/');
+    push_hex(&mut text, id.local().as_bytes());
+    text
+}
+
+fn push_hex(text: &mut String, bytes: &[u8]) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    for &byte in bytes {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
 }
 
 /// A device as policy sees it.
@@ -149,81 +178,116 @@ impl Directory {
         seen
     }
 
-    pub(crate) fn entities(
-        &self,
-        types: &Types,
-        schema: &Schema,
-    ) -> Result<Entities, DirectoryError> {
-        let mut orgs = BTreeSet::new();
-        let mut entities = Vec::new();
+    /// The directory as Cedar entities. Built without the schema: the
+    /// hierarchy conforms to it by construction (groups in groups and
+    /// organizations, users in groups and organizations, devices in users,
+    /// groups and organizations), and skipping Cedar's conformance pass makes
+    /// this a fifth cheaper on large directories.
+    pub(crate) fn entities(&self, types: &Types) -> Result<Entities, DirectoryError> {
+        // Every uid is formatted once and cloned per membership.
+        let orgs: BTreeMap<OrgId, EntityUid> = self
+            .groups
+            .keys()
+            .map(Id::org)
+            .chain(self.users.keys().map(Id::org))
+            .chain(self.devices.keys().map(Id::org))
+            .map(|org| (org, types.org(org)))
+            .collect();
+        let groups: BTreeMap<GroupId, EntityUid> = self
+            .groups
+            .keys()
+            .map(|&id| (id, types.group(id)))
+            .collect();
+        let users: BTreeMap<UserId, EntityUid> =
+            self.users.keys().map(|&id| (id, types.user(id))).collect();
+        let uids = Uids {
+            orgs: &orgs,
+            groups: &groups,
+        };
 
-        for (&id, parents) in &self.groups {
-            orgs.insert(id.org());
-            let parents = self.group_uids(id, parents, types)?;
+        let mut entities =
+            Vec::with_capacity(orgs.len() + groups.len() + users.len() + self.devices.len());
+        // `groups` and `users` hold the same keys, in the same order, as
+        // the directory's maps.
+        for ((&id, parents), uid) in self.groups.iter().zip(groups.values()) {
             entities.push(Entity::new_no_attrs(
-                types.group(id),
-                with_org(parents, id, types),
+                uid.clone(),
+                uids.parents(id, parents)?,
             ));
         }
-        for (&id, groups) in &self.users {
-            orgs.insert(id.org());
-            let parents = self.group_uids(id, groups, types)?;
+        for ((&id, member_of), uid) in self.users.iter().zip(users.values()) {
             entities.push(Entity::new_no_attrs(
-                types.user(id),
-                with_org(parents, id, types),
+                uid.clone(),
+                uids.parents(id, member_of)?,
             ));
         }
         for (&id, entry) in &self.devices {
-            orgs.insert(id.org());
-            let mut parents = self.group_uids(id, &entry.groups, types)?;
+            let mut parents = uids.parents(id, &entry.groups)?;
             if let Some(owner) = entry.owner {
-                if !self.users.contains_key(&owner) {
-                    return Err(unknown(id, owner));
-                }
-                parents.insert(types.user(owner));
+                let owner = users.get(&owner).ok_or_else(|| unknown(id, owner))?;
+                parents.insert(owner.clone());
             }
-            entities.push(Entity::new_no_attrs(
-                types.device(id),
-                with_org(parents, id, types),
-            ));
+            entities.push(Entity::new_no_attrs(types.device(id), parents));
         }
-        entities.extend(orgs.into_iter().map(|org| Entity::with_uid(types.org(org))));
+        entities.extend(orgs.into_values().map(Entity::with_uid));
 
-        Entities::from_entities(entities, Some(schema))
+        Entities::from_entities(entities, None)
             .map_err(|error| DirectoryError::Entities(Box::new(error)))
-    }
-
-    fn group_uids<K: IdKind>(
-        &self,
-        member: Id<K>,
-        groups: &BTreeSet<GroupId>,
-        types: &Types,
-    ) -> Result<HashSet<EntityUid>, DirectoryError> {
-        groups
-            .iter()
-            .map(|&group| {
-                if self.groups.contains_key(&group) {
-                    Ok(types.group(group))
-                } else {
-                    Err(unknown(member, group))
-                }
-            })
-            .collect()
     }
 }
 
-fn with_org<K: IdKind>(
-    mut parents: HashSet<EntityUid>,
-    id: Id<K>,
-    types: &Types,
-) -> HashSet<EntityUid> {
-    parents.insert(types.org(id.org()));
-    parents
+/// Uids of a directory's organizations and groups, formatted once.
+struct Uids<'a> {
+    orgs: &'a BTreeMap<OrgId, EntityUid>,
+    groups: &'a BTreeMap<GroupId, EntityUid>,
+}
+
+impl Uids<'_> {
+    /// Parents of `member`: `groups` and its own organization.
+    fn parents<K: IdKind>(
+        &self,
+        member: Id<K>,
+        groups: &BTreeSet<GroupId>,
+    ) -> Result<HashSet<EntityUid>, DirectoryError> {
+        let mut parents = groups
+            .iter()
+            .map(|group| {
+                self.groups
+                    .get(group)
+                    .cloned()
+                    .ok_or_else(|| unknown(member, *group))
+            })
+            .collect::<Result<HashSet<_>, _>>()?;
+        let org = self
+            .orgs
+            .get(&member.org())
+            .expect("invariant: every member's organization has a uid");
+        parents.insert(org.clone());
+        Ok(parents)
+    }
 }
 
 fn unknown(member: impl std::fmt::Debug, missing: impl std::fmt::Debug) -> DirectoryError {
     DirectoryError::UnknownReference {
         member: format!("{member:?}"),
         missing: format!("{missing:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use acequia_core::LocalId;
+
+    use super::*;
+
+    #[test]
+    fn uids_match_id_display() {
+        let id = DeviceId::new(
+            OrgId::from(std::array::from_fn(|n| u8::try_from(n * 7).unwrap())),
+            LocalId::from(std::array::from_fn(|n| u8::try_from(255 - n).unwrap())),
+        );
+        assert_eq!(id_text(id), id.to_string());
+        let types = Types::default();
+        assert_eq!(types.org(id.org()).id().unescaped(), id.org().to_string());
     }
 }

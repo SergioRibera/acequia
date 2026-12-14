@@ -21,12 +21,16 @@ acequia-policy = { path = "crates/acequia-policy" }
 blake3        = "1.8"
 # Server-side only: the coordinator compiles policy; clients never link it.
 cedar-policy  = "4.15"
+# Benchmarks only.
+divan         = "0.1"
 ed25519-dalek = "3.0"
 getrandom     = "0.4"
 hickory-proto = { version = "0.26", default-features = false, features = ["std"] }
 # Blocklist downloads only; rustls with the platform verifier, no HTTP/2,
 # proxy or charset machinery.
 reqwest       = { version = "0.13", default-features = false, features = ["rustls"] }
+proptest      = "1.12"
+rayon         = "1.12"
 serde         = { version = "1.0", features = ["derive"] }
 tempfile      = "3.27"
 thiserror     = "2.0"
