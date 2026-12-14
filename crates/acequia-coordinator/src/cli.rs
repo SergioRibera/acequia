@@ -101,7 +101,7 @@ struct InviteCreate {
     #[arg(long)]
     name: Option<String>,
     /// Number of devices the code may register [default: from the configuration].
-    #[arg(long, conflicts_with = "unlimited")]
+    #[arg(long, conflicts_with = "unlimited", value_parser = clap::value_parser!(u32).range(1..))]
     uses: Option<u32>,
     /// No limit on the number of devices.
     #[arg(long)]
