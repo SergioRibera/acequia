@@ -8,6 +8,7 @@ use cedar_policy::PolicyId;
 
 use super::{Compiler, Scope};
 use crate::policy::Rules;
+use crate::schedule::Timestamp;
 
 /// One change between two snapshots of the directory or the policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,11 +122,11 @@ impl Compiler {
         before: &Self,
         changes: &[Change],
     ) -> BTreeMap<DeviceId, Affected> {
-        let edited = if changes.contains(&Change::Policy) {
-            changed_policies(before.rules(), self.rules())
-        } else {
-            HashSet::new()
-        };
+        let edited = edited_policies(
+            (before.rules(), before.at),
+            (self.rules(), self.at),
+            changes.contains(&Change::Policy),
+        );
         let mut affected = BTreeMap::new();
         before.collect_affected(changes, &edited, &mut affected);
         self.collect_affected(changes, &edited, &mut affected);
@@ -141,7 +142,7 @@ impl Compiler {
         changed_policies: &HashSet<PolicyId>,
         out: &mut BTreeMap<DeviceId, Affected>,
     ) {
-        let index = &self.index;
+        let index = &*self.index;
         let mut touched_entities: Vec<u32> = changes
             .iter()
             .filter_map(|&change| match change {
@@ -162,8 +163,8 @@ impl Compiler {
 
         let mut hit = vec![0_u8; index.slot_count() as usize];
         let mut all = 0_u8;
-        let mut mark = |scope: Scope, side: u8| match scope {
-            Scope::All => all |= side,
+        let mark = |hit: &mut [u8], all: &mut u8, scope: Scope, side: u8| match scope {
+            Scope::All => *all |= side,
             Scope::Members(_) | Scope::Empty => {
                 for &device in scope.members(index) {
                     hit[device as usize] |= side;
@@ -171,16 +172,18 @@ impl Compiler {
             }
         };
         for &device in &touched {
-            mark(Scope::Members(device), BOTH);
+            mark(&mut hit, &mut all, Scope::Members(device), BOTH);
         }
 
         let rules = self.rules();
         let types = &rules.types;
-        let policies = self
-            .permits
-            .iter()
-            .map(|permit| &permit.scoped)
-            .chain(&self.forbids);
+        let policies = [&self.connect, &self.exit].into_iter().flat_map(|layer| {
+            layer
+                .permits
+                .iter()
+                .map(|permit| &permit.scoped)
+                .chain(&layer.forbids)
+        });
         for scoped in policies {
             let shape = &rules.shapes[scoped.shape];
             let names_touched = || {
@@ -194,13 +197,33 @@ impl Compiler {
                 })
             };
             let whole = changed_policies.contains(&shape.id) || names_touched();
+            if scoped.same_owner && !whole {
+                // Pairs only join devices of one owner: a touched device
+                // affects the other devices of its owner in this snapshot.
+                for &device in &touched {
+                    let Some(owner) = index.owner(device) else {
+                        continue;
+                    };
+                    let principal = scoped.principal.contains(index, device);
+                    let resource = scoped.resource.contains(index, device);
+                    for &other in index.members(owner) {
+                        if principal && scoped.resource.contains(index, other) {
+                            hit[other as usize] |= INBOUND;
+                        }
+                        if resource && scoped.principal.contains(index, other) {
+                            hit[other as usize] |= OUTBOUND;
+                        }
+                    }
+                }
+                continue;
+            }
             let reaches =
                 |scope: Scope| touched.iter().any(|&device| scope.contains(index, device));
             if whole || reaches(scoped.principal) {
-                mark(scoped.resource, INBOUND);
+                mark(&mut hit, &mut all, scoped.resource, INBOUND);
             }
             if whole || reaches(scoped.resource) {
-                mark(scoped.principal, OUTBOUND);
+                mark(&mut hit, &mut all, scoped.principal, OUTBOUND);
             }
         }
 
@@ -215,8 +238,39 @@ impl Compiler {
     }
 }
 
+/// Policies that differ between two states: added, removed or edited
+/// (when the policy changed), and those whose schedule makes them active in
+/// one state and not the other.
+pub(super) fn edited_policies(
+    (before, before_at): (&Rules, Option<Timestamp>),
+    (after, after_at): (&Rules, Option<Timestamp>),
+    policy_changed: bool,
+) -> HashSet<PolicyId> {
+    let mut edited = if policy_changed {
+        changed_policies(before, after)
+    } else {
+        HashSet::new()
+    };
+    if before_at != after_at {
+        let activity = |rules: &Rules, at| -> HashMap<PolicyId, bool> {
+            rules
+                .shapes
+                .iter()
+                .map(|shape| (shape.id.clone(), shape.meta.active_at(at)))
+                .collect()
+        };
+        let (was, is) = (activity(before, before_at), activity(after, after_at));
+        edited.extend(
+            is.into_iter()
+                .filter(|(id, active)| was.get(id).is_some_and(|was| was != active))
+                .map(|(id, _)| id),
+        );
+    }
+    edited
+}
+
 /// Policies added, removed or edited between two policy sets.
-pub(super) fn changed_policies(before: &Rules, after: &Rules) -> HashSet<PolicyId> {
+fn changed_policies(before: &Rules, after: &Rules) -> HashSet<PolicyId> {
     let texts = |rules: &Rules| -> HashMap<PolicyId, String> {
         rules
             .shapes
