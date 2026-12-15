@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::InviteCode;
+use acequia_core::control::admin::AdminCall;
 use acequia_ipc::{
     Client, ClientError, Event, IpcError, Login, LoginState, OperatorName, PreferencesUpdate,
     Reply, Request, Response, Topics, codec,
@@ -174,6 +175,10 @@ async fn malformed_and_oversized_requests_are_refused() {
             vec![1; acequia_ipc::MAX_REQUEST_BYTES + 1],
             IpcError::TooLarge,
         ),
+        (
+            vec![1; acequia_ipc::MAX_ADMIN_REQUEST_BYTES + 1],
+            IpcError::TooLarge,
+        ),
     ];
     for (bytes, expected) in cases {
         let handler = handler.clone();
@@ -209,6 +214,30 @@ async fn malformed_and_oversized_requests_are_refused() {
         );
     }
 
+    // A status request padded past the bound of everything but admin
+    // calls, and an admin call within its own bound.
+    let mut padded = codec::encode(&Request::Status).unwrap();
+    padded.resize(acequia_ipc::MAX_REQUEST_BYTES + 1, 0);
+    let root = Caller::new(UserId::from_uid(0), true);
+    {
+        let handler = handler.clone();
+        let root = root.clone();
+        let response = blocking(move || handler.handle(&root, &padded)).await;
+        assert_eq!(decode(response), Err(IpcError::TooLarge));
+    }
+    let big_admin = codec::encode(&Request::Admin(Box::new(AdminCall::Users {
+        query: "x".repeat(acequia_ipc::MAX_REQUEST_BYTES),
+        cursor: None,
+    })))
+    .unwrap();
+    assert!(big_admin.len() > acequia_ipc::MAX_REQUEST_BYTES);
+    {
+        let handler = handler.clone();
+        let response = blocking(move || handler.handle(&root, &big_admin)).await;
+        // Decoded and relayed: refused only because there is no session.
+        assert_eq!(decode(response), Err(IpcError::Offline));
+    }
+
     // A second daemon cannot take the same endpoint.
     let mut second = settings(&dir.path().join("second"));
     second.ipc_directory = Some(dir.path().join("run"));
@@ -240,6 +269,7 @@ async fn subscribers_get_a_snapshot_then_changes() {
             c.subscribe(Topics {
                 state: true,
                 peers: true,
+                ..Topics::default()
             })
         }
     })
@@ -268,5 +298,83 @@ async fn subscribers_get_a_snapshot_then_changes() {
     };
     assert!(!status.preferences.accept_dns);
 
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_calls_notices_and_posture_need_the_operator() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let handler = daemon.handler();
+    let decode = |bytes: Vec<u8>| codec::decode::<Response>(&bytes, 1 << 20).unwrap();
+    let ask = |caller: Caller, request: Request| {
+        let handler = handler.clone();
+        let bytes = codec::encode(&request).unwrap();
+        async move { decode(blocking(move || handler.handle(&caller, &bytes)).await) }
+    };
+    let other = Caller::new(UserId::from_uid(4242), false);
+    let operator = Caller::new(UserId::from_uid(4343), false);
+    let root = Caller::new(UserId::from_uid(0), true);
+
+    // Nobody is the operator: another user is refused before anything is
+    // relayed, an administrator gets through (and finds no session).
+    for request in [
+        Request::Admin(Box::new(AdminCall::WhoAmI)),
+        Request::Posture,
+    ] {
+        assert_eq!(
+            ask(other.clone(), request.clone()).await,
+            Err(IpcError::Denied)
+        );
+        assert_eq!(ask(operator.clone(), request).await, Err(IpcError::Denied));
+    }
+    assert_eq!(
+        ask(root.clone(), Request::Admin(Box::new(AdminCall::WhoAmI))).await,
+        Err(IpcError::Offline)
+    );
+    assert!(matches!(
+        ask(root, Request::Posture).await,
+        Ok(Reply::Posture(state)) if state.reported.is_none() && state.required.checks.is_empty()
+    ));
+
+    // Subscriptions to notices and posture follow the same rule; state and
+    // peers stay open to everyone.
+    let c = client(dir.path());
+    if !UserId::current().unwrap().is_system() {
+        for topics in [
+            Topics {
+                notices: true,
+                ..Topics::default()
+            },
+            Topics {
+                state: true,
+                posture: true,
+                ..Topics::default()
+            },
+        ] {
+            let refused = blocking({
+                let c = c.clone();
+                move || c.subscribe(topics)
+            })
+            .await;
+            assert!(refused.is_err(), "{topics:?}");
+        }
+        let error = blocking({
+            let c = c.clone();
+            move || c.admin(AdminCall::Roles)
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, ClientError::Service(IpcError::Denied)),
+            "{error:?}"
+        );
+    }
     daemon.shutdown().await;
 }

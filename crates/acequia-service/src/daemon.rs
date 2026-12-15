@@ -26,12 +26,19 @@
 //!   host; system DNS is re-applied when something else rewrote it, the
 //!   stub's upstreams follow the system's, bypass routes follow the
 //!   default gateway and the data plane's endpoints are reported again.
+//! - **The device's owner** ([`account`]): admin calls made over IPC are
+//!   relayed over the session (bounded, with a timeout), the coordinator's
+//!   notices go to the IPC subscribers allowed to read them, and the
+//!   posture checks the coordinator asks for are collected
+//!   ([`crate::posture`]) and reported, again after every reconnection and
+//!   network change.
 //! - **Shutdown** ([`Daemon::shutdown`]): saves the netmap and the pairs,
 //!   stops the session, reverts system DNS and removes the routes,
 //!   addresses and interface. A daemon that died instead leaves journals
 //!   in the state directory; the next start undoes what they list before
 //!   anything else ([`tunnel::Journals::recover`]).
 
+mod account;
 mod blocklists;
 mod on_demand;
 mod peers;
@@ -43,6 +50,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acequia_core::control::PeerEndpoints;
+use acequia_core::control::admin::{AdminCall, AdminReply};
 use acequia_core::{AliasTable, DeviceId, DeviceName, Netmap, StaticKeypair};
 use acequia_dns::{
     FetchConfig, Fetcher, MeshDomains, MeshLookup, MeshZones, Resolver, ResolverConfig, Upstreams,
@@ -54,7 +62,7 @@ use acequia_ipc::{
 use acequia_session::{Credentials, Event, Held, Session, SessionConfig, Stop};
 use istmo_plugins::{EndpointError, SystemServer, UserId};
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use self::blocklists::{Blocklists, error_chain};
@@ -69,6 +77,7 @@ use crate::dns::STUB_ADDR;
 use crate::engine::PeerRequest;
 use crate::ipc::{IpcHandler, IpcService, access_policy};
 use crate::logs::LogRing;
+use crate::posture::{HostPosture, PostureProbe};
 use crate::state::{Identity, Prefs, StateDir, StateError};
 
 /// Interval at which a changed netmap and pairs are written to the state
@@ -114,6 +123,10 @@ pub(crate) enum Change {
 #[derive(Debug)]
 pub(crate) enum Command {
     Change(Change, oneshot::Sender<Result<(), IpcError>>),
+    Admin(
+        Box<AdminCall>,
+        oneshot::Sender<Result<AdminReply, IpcError>>,
+    ),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -139,6 +152,21 @@ impl Daemon {
         settings: Settings,
         data_plane: D,
         logs: Arc<LogRing>,
+    ) -> Result<Self, DaemonError> {
+        Self::start_with(settings, data_plane, logs, Arc::new(HostPosture::default())).await
+    }
+
+    /// [`Daemon::start`] with the posture the node reports taken from
+    /// `posture` instead of the host (tests).
+    ///
+    /// # Errors
+    ///
+    /// As [`Daemon::start`].
+    pub async fn start_with<D: DataPlane>(
+        settings: Settings,
+        data_plane: D,
+        logs: Arc<LogRing>,
+        posture: Arc<dyn PostureProbe>,
     ) -> Result<Self, DaemonError> {
         let state = StateDir::from(settings.state_dir.clone());
         state.create()?;
@@ -209,6 +237,10 @@ impl Daemon {
             tunnel_events,
             names,
             requests: JoinSet::new(),
+            session_tasks: JoinSet::new(),
+            admin_calls: JoinSet::new(),
+            posture,
+            posture_wake: Arc::new(Notify::new()),
         };
         if !held_pairs.is_empty() {
             node.peers.upsert_pairs(held_pairs);
@@ -397,6 +429,13 @@ struct Node<D: DataPlane> {
     names: mpsc::Receiver<NameQuery>,
     /// Connects and lookups waiting for the coordinator.
     requests: JoinSet<Answer>,
+    /// The notice relay and the posture reporter of the session.
+    session_tasks: JoinSet<()>,
+    /// Admin calls waiting for the coordinator.
+    admin_calls: JoinSet<()>,
+    posture: Arc<dyn PostureProbe>,
+    /// Makes the posture reporter collect and report again now.
+    posture_wake: Arc<Notify>,
 }
 
 impl<D: DataPlane> Node<D> {
@@ -416,6 +455,8 @@ impl<D: DataPlane> Node<D> {
                 answer = self.requests.join_next(), if !self.requests.is_empty() => {
                     Wake::Answer(answer.and_then(Result::ok))
                 }
+                Some(_) = self.admin_calls.join_next(), if !self.admin_calls.is_empty() => continue,
+                Some(_) = self.session_tasks.join_next(), if !self.session_tasks.is_empty() => continue,
                 _ = save.tick() => Wake::Save,
                 _ = sweep.tick() => Wake::Sweep,
             };
@@ -434,6 +475,7 @@ impl<D: DataPlane> Node<D> {
                     let _ = reply.send(result);
                     self.shared.publish_state();
                 }
+                Wake::Command(Some(Command::Admin(call, reply))) => self.admin(call, reply),
                 Wake::Session(event) => self.on_event(event).await,
                 Wake::TunnelFailed(reason) => {
                     let reason = reason.unwrap_or_else(|| "the tunnel stopped".to_owned());
@@ -527,6 +569,27 @@ impl<D: DataPlane> Node<D> {
                 Ok(())
             }
         }
+    }
+
+    /// Relays an admin call over the identified session, or refuses it at
+    /// once when there is none or too many are waiting.
+    fn admin(
+        &mut self,
+        call: Box<AdminCall>,
+        reply: oneshot::Sender<Result<AdminReply, IpcError>>,
+    ) {
+        let session = match &self.session {
+            Some(session) if self.identified => Arc::clone(session),
+            _ => {
+                let _ = reply.send(Err(IpcError::Offline));
+                return;
+            }
+        };
+        if self.admin_calls.len() >= acequia_ipc::MAX_ADMIN_IN_FLIGHT {
+            let _ = reply.send(Err(IpcError::Busy));
+            return;
+        }
+        self.admin_calls.spawn(account::admin(session, call, reply));
     }
 
     async fn login(&mut self, login: Login) -> Result<(), IpcError> {
@@ -667,7 +730,18 @@ impl<D: DataPlane> Node<D> {
             ..SessionConfig::new(coordinator.address, coordinator.key, keypair)
         };
         let (session, events) = Session::resume(config, credentials, held);
-        self.session = Some(Arc::new(session));
+        let session = Arc::new(session);
+        self.session_tasks.spawn(account::forward_notices(
+            Arc::clone(&session),
+            Arc::clone(&self.shared),
+        ));
+        self.session_tasks.spawn(account::report_posture(
+            Arc::clone(&session),
+            Arc::clone(&self.shared),
+            Arc::clone(&self.posture),
+            Arc::clone(&self.posture_wake),
+        ));
+        self.session = Some(session);
         self.identified = false;
         self.events = Some(events);
         self.shared
@@ -687,6 +761,12 @@ impl<D: DataPlane> Node<D> {
         self.identified = false;
         self.requests.abort_all();
         while self.requests.join_next().await.is_some() {}
+        self.admin_calls.abort_all();
+        while self.admin_calls.join_next().await.is_some() {}
+        self.session_tasks.abort_all();
+        while self.session_tasks.join_next().await.is_some() {}
+        self.shared
+            .update_posture(|state| state.required = acequia_core::PostureRequired::default());
         // Every request task is gone, so the handle is no longer shared;
         // were it still, dropping it would end the session anyway.
         if let Some(session) = self.session.take().and_then(|s| Arc::try_unwrap(s).ok()) {
@@ -736,6 +816,9 @@ impl<D: DataPlane> Node<D> {
                 self.identified = true;
                 self.shared
                     .update(|core| core.session = SessionState::Connected);
+                // A device that comes back (from sleep or a lost network) is
+                // judged on fresh values.
+                self.posture_wake.notify_one();
                 self.report_endpoints().await;
             }
             Event::Netmap { netmap, changes } => self.apply_netmap(netmap, changes).await,
@@ -1035,6 +1118,7 @@ impl<D: DataPlane> Node<D> {
         if event == TunnelEvent::Network {
             // The underlay addresses may have changed with the network.
             self.report_endpoints().await;
+            self.posture_wake.notify_one();
         }
     }
 

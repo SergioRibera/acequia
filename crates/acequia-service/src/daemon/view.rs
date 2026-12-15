@@ -9,16 +9,19 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
+use acequia_core::control::admin::Notice;
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
 use acequia_ipc::{
-    BlocklistStatus, DnsStats, DnsStatus, Event, LoginState, NetmapInfo, PeerInfo, PeerPage,
-    Preferences, SelfDevice, SessionState, Status, SystemDns, Topics, Traffic, TunnelState, codec,
+    Access, BlocklistStatus, DnsStats, DnsStatus, Event, LoginState, NetmapInfo, PeerInfo,
+    PeerPage, PostureState, Preferences, SelfDevice, SessionState, Status, SystemDns, Topics,
+    Traffic, TunnelState, codec,
 };
 use istmo_plugins::{EventPublisher, UserId};
 use tokio::sync::watch;
 
 use crate::engine::Engine;
+use crate::ipc::Caller;
 use crate::logs::LogRing;
 
 /// What changes rarely, replaced field by field by the daemon task.
@@ -64,6 +67,7 @@ pub(crate) struct Shared {
     online: RwLock<HashSet<DeviceId>>,
     engine: RwLock<Option<Arc<Engine>>>,
     operator: RwLock<Option<UserId>>,
+    posture: RwLock<PostureState>,
     resolver: Arc<Resolver>,
     logs: Arc<LogRing>,
     publisher: OnceLock<EventPublisher>,
@@ -92,6 +96,7 @@ impl Shared {
             online: RwLock::default(),
             engine: RwLock::new(None),
             operator: RwLock::new(operator),
+            posture: RwLock::default(),
             resolver,
             logs,
             publisher: OnceLock::new(),
@@ -121,6 +126,31 @@ impl Shared {
     /// The operator account, resolved.
     pub(crate) fn operator(&self) -> Option<UserId> {
         read(&self.operator).clone()
+    }
+
+    /// Posture reporting now.
+    pub(crate) fn posture(&self) -> PostureState {
+        read(&self.posture).clone()
+    }
+
+    /// Changes the posture state and tells posture subscribers when it
+    /// changed.
+    pub(crate) fn update_posture(&self, change: impl FnOnce(&mut PostureState)) {
+        let state = {
+            let mut posture = write(&self.posture);
+            let before = posture.clone();
+            change(&mut posture);
+            if *posture == before {
+                return;
+            }
+            posture.clone()
+        };
+        self.publish_account(&Event::Posture(Box::new(state)), |topics| topics.posture);
+    }
+
+    /// Hands a coordinator notice to the subscribers allowed to read it.
+    pub(crate) fn publish_notice(&self, notice: Notice) {
+        self.publish_account(&Event::Notice(Box::new(notice)), |topics| topics.notices);
     }
 
     pub(crate) fn logs(&self) -> &LogRing {
@@ -305,6 +335,9 @@ impl Shared {
         if topics.peers {
             events.push(self.peers_event());
         }
+        if topics.posture {
+            events.push(Event::Posture(Box::new(self.posture())));
+        }
         events
     }
 
@@ -337,6 +370,25 @@ impl Shared {
     }
 
     fn publish(&self, event: &Event, wants: fn(Topics) -> bool) {
+        self.publish_filtered(event, wants, |_| true);
+    }
+
+    /// Publishes to the subscribers that asked for the topic and are, at
+    /// this moment, allowed [`Access::Account`]: the operator may have
+    /// changed since they subscribed.
+    fn publish_account(&self, event: &Event, wants: fn(Topics) -> bool) {
+        let operator = self.operator();
+        self.publish_filtered(event, wants, |caller| {
+            caller.may(Access::Account, operator.as_ref())
+        });
+    }
+
+    fn publish_filtered(
+        &self,
+        event: &Event,
+        wants: fn(Topics) -> bool,
+        allowed: impl Fn(&Caller) -> bool,
+    ) {
         let Some(publisher) = self.publisher.get() else {
             return;
         };
@@ -352,6 +404,7 @@ impl Shared {
         };
         if let Err(error) = publisher.publish_to(&bytes, |subscriber| {
             crate::ipc::topics(subscriber.topics()).is_some_and(wants)
+                && allowed(&Caller::from(subscriber.peer()))
         }) {
             tracing::debug!(%error, "IPC event not published");
         }
