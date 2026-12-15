@@ -132,6 +132,7 @@ enum Holders {
 /// Forward zone of one organization.
 #[derive(Clone, Debug)]
 struct Zone {
+    org: OrgId,
     apex: LowerName,
     name: Name,
 }
@@ -198,6 +199,7 @@ impl MeshZones {
                 continue;
             };
             zones.zones.push(Zone {
+                org,
                 apex: LowerName::from(&apex),
                 name: apex,
             });
@@ -441,6 +443,26 @@ impl MeshZones {
         {
             self.by_v4.remove(&v4);
         }
+    }
+
+    /// The device `name` would name if this node knew it: `name` is one
+    /// label below an organization's domain, no host holds it, and the
+    /// label is a valid device name. A node that looks peers up on demand
+    /// asks for it before answering NXDOMAIN.
+    pub(crate) fn unknown_host(&self, name: &Name) -> Option<(OrgId, DeviceName)> {
+        let lower = LowerName::from(name);
+        let zone = self
+            .zones
+            .iter()
+            .filter(|zone| zone.apex.zone_of(&lower))
+            .max_by_key(|zone| zone.apex.num_labels())?;
+        if lower.num_labels() != zone.apex.num_labels() + 1 || self.by_name.contains_key(&lower) {
+            return None;
+        }
+        let label = name.iter().next()?;
+        let label = std::str::from_utf8(label).ok()?.to_ascii_lowercase();
+        let device = DeviceName::try_from(label).ok()?;
+        Some((zone.org, device))
     }
 
     /// Answer for `name`/`qtype`, or `None` when the name is outside every

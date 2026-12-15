@@ -15,11 +15,12 @@ use std::time::{Duration, Instant};
 
 use acequia_core::{
     AliasTable, BlocklistFormat, BlocklistRef, DeviceId, DeviceName, DevicePublicKey, DeviceRecord,
-    LocalId, Netmap, NetmapVersion, NodeDns, OrgDomain, OrgPrefix, OrgSigningKey, Peer,
+    LocalId, Netmap, NetmapVersion, NodeDns, OrgDomain, OrgId, OrgPrefix, OrgSigningKey, Peer,
 };
 use acequia_dns::{
     BlockResponse, Blocklist, CacheConfig, FIREFOX_CANARY, Filter, ForwardConfig, MeshDomains,
-    MeshZones, RateLimit, Resolver, ResolverConfig, Server, ServerConfig, Transport, Upstreams,
+    MeshLookup, MeshZones, RateLimit, Resolver, ResolverConfig, Server, ServerConfig, Transport,
+    Upstreams,
 };
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::opt::{EdnsCode, EdnsOption};
@@ -883,4 +884,117 @@ async fn fixture_lists_block_through_the_resolver() {
             "{name}"
         );
     }
+}
+
+/// Looks names up from a fixed directory and adds what it finds to the
+/// resolver's records, like a lazy node's daemon does.
+#[derive(Debug)]
+struct Directory {
+    resolver: std::sync::Weak<Resolver>,
+    known: Vec<Peer>,
+    aliases: Mutex<AliasTable>,
+    asked: Mutex<Vec<(OrgId, DeviceName)>>,
+}
+
+impl MeshLookup for Directory {
+    fn lookup(
+        &self,
+        org: OrgId,
+        name: DeviceName,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+        Box::pin(async move {
+            self.asked.lock().unwrap().push((org, name.clone()));
+            let Some(peer) = self
+                .known
+                .iter()
+                .find(|peer| peer.record.unverified().name == name)
+            else {
+                return false;
+            };
+            let Some(resolver) = self.resolver.upgrade() else {
+                return false;
+            };
+            let id = peer.record.id();
+            let alias = {
+                let mut aliases = self.aliases.lock().unwrap();
+                aliases.update([id], [], Instant::now());
+                aliases.get(id)
+            };
+            resolver.update_zones(|zones| zones.upsert(id, &name, alias));
+            true
+        })
+    }
+}
+
+#[tokio::test]
+async fn unknown_mesh_names_go_to_the_mesh_lookup_first() {
+    let mesh = Mesh::new();
+    let resolver = Arc::new(Resolver::new(config(), Upstreams::default()));
+    resolver.set_zones(mesh.zones());
+
+    // Without a lookup, an unknown name is NXDOMAIN at once.
+    let response = handle(
+        &resolver,
+        &query("db.corp.example.", RecordType::AAAA, false),
+    )
+    .await;
+    assert_eq!(response.metadata.response_code, ResponseCode::NXDomain);
+
+    let lookup = Arc::new(Directory {
+        resolver: Arc::downgrade(&resolver),
+        known: vec![peer(&mesh.key, 9, "db")],
+        aliases: Mutex::new({
+            let mut aliases = AliasTable::default();
+            aliases.sync_netmap(&mesh.netmap, Instant::now());
+            aliases
+        }),
+        asked: Mutex::new(Vec::new()),
+    });
+    resolver.set_mesh_lookup(Some(Arc::clone(&lookup) as Arc<dyn MeshLookup>));
+
+    // A name the directory knows is added and answered.
+    let response = handle(
+        &resolver,
+        &query("db.corp.example.", RecordType::AAAA, false),
+    )
+    .await;
+    assert_eq!(response.metadata.response_code, ResponseCode::NoError);
+    assert!(response.metadata.authoritative);
+    assert_eq!(
+        response.answers[0].data,
+        RData::AAAA(AAAA(OrgPrefix::device_address(mesh.id(9))))
+    );
+    // Held now: answered without asking again.
+    let response = handle(&resolver, &query("db.corp.example.", RecordType::A, false)).await;
+    assert_eq!(response.answers.len(), 1, "{response:?}");
+
+    // The apex, names two labels deep, held names and names outside the
+    // mesh are not asked for; an unknown name is asked for and still gets
+    // NXDOMAIN.
+    for name in [
+        "corp.example.",
+        "a.b.corp.example.",
+        "nas.corp.example.",
+        "elsewhere.example.",
+    ] {
+        handle(&resolver, &query(name, RecordType::A, false)).await;
+    }
+    let response = handle(
+        &resolver,
+        &query("ghost.corp.example.", RecordType::A, false),
+    )
+    .await;
+    assert_eq!(response.metadata.response_code, ResponseCode::NXDomain);
+    let org = mesh.key.public_key().org_id();
+    let asked: Vec<String> = lookup
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(asked_org, name)| {
+            assert_eq!(*asked_org, org);
+            name.to_string()
+        })
+        .collect();
+    assert_eq!(asked, ["db", "ghost"]);
 }

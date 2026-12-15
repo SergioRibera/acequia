@@ -86,7 +86,7 @@ pub use filter::{
     InvalidRuleName,
 };
 pub use forward::{ForwardConfig, Upstreams};
-pub use resolver::{Resolver, ResolverConfig, Transport};
+pub use resolver::{MeshLookup, Resolver, ResolverConfig, Transport};
 pub use server::{RateLimit, Server, ServerConfig, ServerError};
 pub use stats::Stats;
 pub use zone::{DomainConflict, MeshDomains, MeshZones};

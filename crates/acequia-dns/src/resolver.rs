@@ -1,10 +1,19 @@
 //! The query pipeline: mesh zones, then the filter, then the cache, then
 //! upstream. Zones, filter and upstreams are replaced atomically while
 //! queries keep flowing; each query sees one consistent version of each.
+//!
+//! A node that does not hold every device it may reach (peers on demand)
+//! sets a [`MeshLookup`]: a name under a mesh domain that no record holds
+//! is handed to it before the stub answers NXDOMAIN.
 
+use std::fmt;
+use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Instant;
+
+use acequia_core::{DeviceName, OrgId};
 
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::{A, AAAA};
@@ -50,6 +59,21 @@ pub enum Transport {
     Tcp,
 }
 
+/// Resolves mesh names the records do not hold, for nodes that look peers
+/// up on demand.
+pub trait MeshLookup: Send + Sync + fmt::Debug {
+    /// Called for a name `<name>.<domain of org>` that no record holds,
+    /// before the stub answers NXDOMAIN. Resolves `true` when the device
+    /// was found and the records now hold it (the query is answered from
+    /// them again), `false` otherwise. The implementation bounds how long
+    /// it takes and remembers negative answers.
+    fn lookup(
+        &self,
+        org: OrgId,
+        name: DeviceName,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
+}
+
 /// Smallest payload every DNS client accepts over UDP.
 const MIN_UDP_PAYLOAD: u16 = 512;
 
@@ -59,6 +83,7 @@ const MIN_UDP_PAYLOAD: u16 = 512;
 pub struct Resolver {
     config: ResolverConfig,
     zones: RwLock<Arc<MeshZones>>,
+    mesh_lookup: RwLock<Option<Arc<dyn MeshLookup>>>,
     filter: RwLock<Arc<Filter>>,
     cache: Cache,
     forwarder: Forwarder,
@@ -73,6 +98,7 @@ impl Resolver {
         Self {
             config,
             zones: RwLock::default(),
+            mesh_lookup: RwLock::new(None),
             filter: RwLock::default(),
             cache: Cache::new(config.cache),
             forwarder: Forwarder::new(config.forward, upstreams),
@@ -84,6 +110,24 @@ impl Resolver {
     pub fn set_zones(&self, zones: MeshZones) {
         tracing::debug!(names = zones.len(), "mesh records updated");
         *self.zones.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(zones);
+    }
+
+    /// Changes the mesh records in place: without copying them when no
+    /// query holds the current version, otherwise on a copy swapped in
+    /// once `change` returns. For per-peer changes, so their cost stays
+    /// proportional to the change.
+    pub fn update_zones(&self, change: impl FnOnce(&mut MeshZones)) {
+        let mut zones = self.zones.write().unwrap_or_else(PoisonError::into_inner);
+        change(Arc::make_mut(&mut zones));
+        tracing::debug!(names = zones.len(), "mesh records updated");
+    }
+
+    /// Sets (or clears) what resolves mesh names the records do not hold.
+    pub fn set_mesh_lookup(&self, lookup: Option<Arc<dyn MeshLookup>>) {
+        *self
+            .mesh_lookup
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = lookup;
     }
 
     /// Replaces the filter (after blocklists or filter settings change).
@@ -157,8 +201,7 @@ impl Resolver {
             return response;
         };
 
-        let zones = Arc::clone(&self.zones.read().unwrap_or_else(PoisonError::into_inner));
-        if let Some(answer) = zones.lookup(query.name(), query.query_type(), self.config.mesh_ttl) {
+        if let Some(answer) = self.mesh_answer(query).await {
             Counters::bump(&self.counters.mesh);
             tracing::debug!(name = %query.name(), qtype = %query.query_type(), rcode = %answer.rcode, "mesh answer");
             if !matches!(query.query_class(), DNSClass::IN | DNSClass::ANY) {
@@ -192,6 +235,38 @@ impl Resolver {
         }
 
         self.recurse(request, query, response).await
+    }
+
+    /// The mesh records' answer, after asking the [`MeshLookup`] for a
+    /// name no record holds.
+    async fn mesh_answer(&self, query: &Query) -> Option<crate::zone::Authoritative> {
+        let (qname, qtype, ttl) = (query.name(), query.query_type(), self.config.mesh_ttl);
+        let (answer, unknown) = {
+            let zones = self.zones.read().unwrap_or_else(PoisonError::into_inner);
+            let answer = zones.lookup(qname, qtype, ttl)?;
+            let unknown = if answer.rcode == ResponseCode::NXDomain {
+                zones.unknown_host(qname)
+            } else {
+                None
+            };
+            (answer, unknown)
+        };
+        let Some((org, name)) = unknown else {
+            return Some(answer);
+        };
+        let lookup = self
+            .mesh_lookup
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(lookup) = lookup else {
+            return Some(answer);
+        };
+        if !lookup.lookup(org, name).await {
+            return Some(answer);
+        }
+        let zones = Arc::clone(&self.zones.read().unwrap_or_else(PoisonError::into_inner));
+        zones.lookup(qname, qtype, ttl).or(Some(answer))
     }
 
     /// Cache, then upstream.
