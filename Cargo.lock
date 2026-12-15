@@ -298,13 +298,16 @@ dependencies = [
 name = "acequia-tunnel"
 version = "0.1.0"
 dependencies = [
+ "acequia-coordinator",
  "acequia-core",
  "acequia-dns",
  "acequia-ipc",
  "acequia-session",
+ "acequia-tunnel",
  "bytes",
  "divan",
  "getrandom 0.4.4",
+ "hickory-proto",
  "istmo-vpn",
  "postcard",
  "proptest",

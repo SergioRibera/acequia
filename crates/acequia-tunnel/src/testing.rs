@@ -10,6 +10,7 @@
     reason = "test fixtures"
 )]
 
+pub mod flow;
 pub mod packets;
 
 use std::collections::BTreeSet;

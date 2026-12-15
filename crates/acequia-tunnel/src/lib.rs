@@ -35,6 +35,7 @@ pub mod exit;
 pub mod filter;
 pub mod logs;
 pub mod mesh;
+pub mod node;
 pub mod packet;
 pub mod requests;
 pub mod state;
@@ -43,3 +44,16 @@ pub mod status;
 pub mod testing;
 pub mod translate;
 pub mod view;
+
+/// An error and its causes on one line.
+#[must_use]
+pub fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
+}

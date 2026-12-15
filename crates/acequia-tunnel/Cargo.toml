@@ -51,6 +51,11 @@ zudp.workspace         = true
 istmo-vpn = { workspace = true, features = ["tokio"] }
 
 [dev-dependencies]
+# The end-to-end node test runs a coordinator in process.
+acequia-coordinator.workspace = true
+# Fixtures and the in-memory packet flow in integration tests.
+acequia-tunnel     = { path = ".", features = ["test-support"] }
+hickory-proto.workspace = true
 divan.workspace    = true
 proptest.workspace = true
 tempfile.workspace = true

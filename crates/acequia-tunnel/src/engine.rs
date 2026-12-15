@@ -169,7 +169,7 @@ pub struct Engine {
     gate: Option<Mutex<Gate>>,
     exit: RwLock<Arc<ExitMode>>,
     exit_flows: Mutex<ExitFlows>,
-    local_dns: Option<mpsc::Sender<LocalQuery>>,
+    local_dns: RwLock<Option<mpsc::Sender<LocalQuery>>>,
     counters: Counters,
 }
 
@@ -194,7 +194,7 @@ impl Engine {
             gate: None,
             exit: RwLock::default(),
             exit_flows: Mutex::new(ExitFlows::new(EXIT_FLOWS_TOTAL, FlowTimeouts::default())),
-            local_dns: None,
+            local_dns: RwLock::new(None),
             counters: Counters::default(),
         }
     }
@@ -215,9 +215,18 @@ impl Engine {
     /// ([`LocalDns`](crate::dns::LocalDns)); a full queue drops the query
     /// (the client retries).
     #[must_use]
-    pub fn with_local_dns(mut self, queries: mpsc::Sender<LocalQuery>) -> Self {
-        self.local_dns = Some(queries);
+    pub fn with_local_dns(self, queries: mpsc::Sender<LocalQuery>) -> Self {
+        self.set_local_dns(Some(queries));
         self
+    }
+
+    /// Where queries to the stub go from now on (a new stub for a new
+    /// device); `None` routes them like any packet.
+    pub fn set_local_dns(&self, queries: Option<mpsc::Sender<LocalQuery>>) {
+        *self
+            .local_dns
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = queries;
     }
 
     /// Applies a new netmap (and the alias table synced to it). Tracked
@@ -390,7 +399,12 @@ impl Engine {
             bump(&self.counters.malformed);
             return Route::Dropped;
         };
-        if let Some(queries) = &self.local_dns
+        let local_dns = self
+            .local_dns
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(queries) = local_dns
             && let Some(query) = frame
                 .get(offset..)
                 .and_then(|packet| LocalQuery::from_packet(&header, packet))
