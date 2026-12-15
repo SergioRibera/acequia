@@ -76,11 +76,20 @@ impl App {
         {
             BackendHandle(Rc::new(crate::backend::ipc::IpcBackend::default()))
         }
-        // The tunnel inside the mobile app is not built yet: phones run the
-        // interface on the mock until it is.
+        // Phones: the tunnel the OS runs, through istmo's VPN plugin.
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            BackendHandle(Rc::new(mock_from_env()))
+        match istmo_vpn::VpnClient::acquire() {
+            Ok(vpn) => {
+                let transport: Arc<dyn acequia_ipc::transport::Transport> =
+                    crate::backend::tunnel::TunnelTransport::new(vpn);
+                BackendHandle(Rc::new(crate::backend::ipc::IpcBackend::new(
+                    acequia_ipc::Client::from(transport),
+                )))
+            }
+            Err(error) => {
+                log::error!("the VPN plugin is not available ({error}); running on the mock");
+                BackendHandle(Rc::new(mock_from_env()))
+            }
         }
     }
 

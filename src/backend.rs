@@ -8,8 +8,9 @@
 pub mod mock;
 pub mod types;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod ipc;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub mod tunnel;
 
 use std::future::Future;
 use std::pin::Pin;

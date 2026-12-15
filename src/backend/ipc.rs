@@ -1,5 +1,6 @@
-//! The real backend on desktop: the client service over its IPC endpoint
-//! (`acequia-ipc`).
+//! The real backend: the client service over its IPC endpoint
+//! (`acequia-ipc`) on desktop, the tunnel through istmo's VPN plugin on
+//! phones ([`super::tunnel`]).
 //!
 //! Member screens read the service's state; admin screens
 //! and the member views of the coordinator (account, own devices, posture,
@@ -55,6 +56,7 @@ impl std::fmt::Debug for IpcBackend {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl Default for IpcBackend {
     fn default() -> Self {
         Self::new(Client::default())

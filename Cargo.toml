@@ -143,12 +143,14 @@ futures-util = "0.3"
 thiserror = "2"
 # Invitation QR codes, drawn as Freya rectangles.
 qrcode = { version = "0.14", default-features = false }
+# The service API, spoken to the client service on desktop and to the
+# tunnel on phones.
+acequia-core.workspace = true
+acequia-ipc.workspace  = true
 
 # Desktop: the app talks to the privileged acequia-service over istmo IPC,
 # lives in the tray and can start at login.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-acequia-core.workspace = true
-acequia-ipc.workspace  = true
 istmo-autostart        = "0.1.1-alpha.11"
 istmo-plugins          = "0.1.1-alpha.11"
 istmo-tray             = "0.1.1-alpha.11"
@@ -157,8 +159,19 @@ winit                  = "0.30"
 # Logs of the desktop binary to stderr (`RUST_LOG`).
 env_logger             = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 
+# Phones: the tunnel the OS runs, reached through istmo's VPN plugin
+# (`VpnClient` in the app; the packet tunnel itself, `tunnel`).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+istmo-vpn = { workspace = true, features = ["tunnel"] }
+# Blocking calls of the service API over the VPN plugin's async client.
+pollster = "0.4"
+# Tunnel messages to the subscription's blocking and async readers.
+flume = { version = "0.11", default-features = false, features = ["async"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
+# On Android the tunnel runs in this process (istmo's `IstmoVpnService`).
+acequia-tunnel = { workspace = true, features = ["mobile"] }
 # Freya's winit does not pick an Android activity backend; the host is
 # `IstmoGameActivity`, so the GameActivity backend is enabled here.
 winit = { version = "0.30", features = ["android-game-activity"] }
