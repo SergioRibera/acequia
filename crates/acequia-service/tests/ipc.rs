@@ -42,13 +42,13 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.unwrap()
 }
 
-fn invite() -> Box<Login> {
+fn login_request() -> Request {
     let code = InviteCode::generate(acequia_core::LocalId::random().unwrap()).unwrap();
-    Box::new(Login {
+    Request::Login(Box::new(Login {
         code,
         name: None,
         coordinator: None,
-    })
+    }))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -93,7 +93,7 @@ async fn reads_are_open_and_changes_need_the_operator() {
     if !UserId::current().unwrap().is_system() {
         for request in [
             Request::Up,
-            Request::Login(invite()),
+            login_request(),
             Request::SetOperator { user: None },
             Request::SetPreferences(PreferencesUpdate {
                 accept_dns: Some(false),
@@ -140,7 +140,7 @@ async fn reads_are_open_and_changes_need_the_operator() {
         // configuration is refused with a reason.
         let error = blocking({
             let c = c.clone();
-            move || c.request(&Request::Login(invite()))
+            move || c.request(&login_request())
         })
         .await
         .unwrap_err();
@@ -150,6 +150,38 @@ async fn reads_are_open_and_changes_need_the_operator() {
         );
     }
 
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_and_oversized_requests_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let handler = daemon.handler();
+    let anyone = Caller::new(UserId::from_uid(4242), false);
+    let decode = |bytes: Vec<u8>| codec::decode::<Response>(&bytes, 1 << 20).unwrap();
+    let cases: Vec<(Vec<u8>, IpcError)> = vec![
+        (Vec::new(), IpcError::Malformed),
+        (vec![1, 0xff, 0xff], IpcError::Malformed),
+        (vec![2, 0], IpcError::UnsupportedVersion { supported: 1 }),
+        (
+            vec![1; acequia_ipc::MAX_REQUEST_BYTES + 1],
+            IpcError::TooLarge,
+        ),
+    ];
+    for (bytes, expected) in cases {
+        let handler = handler.clone();
+        let anyone = anyone.clone();
+        let response = blocking(move || handler.handle(&anyone, &bytes)).await;
+        assert_eq!(decode(response), Err(expected));
+    }
+    let c = client(dir.path());
     // Out-of-range reads are refused.
     for request in [
         Request::Peers {
@@ -177,6 +209,30 @@ async fn reads_are_open_and_changes_need_the_operator() {
         );
     }
 
+    // A second daemon cannot take the same endpoint.
+    let mut second = settings(&dir.path().join("second"));
+    second.ipc_directory = Some(dir.path().join("run"));
+    let error = Daemon::start(second, LoopbackHub::default(), Arc::new(LogRing::default()))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, acequia_service::DaemonError::Endpoint(_)),
+        "{error:?}"
+    );
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subscribers_get_a_snapshot_then_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let c = client(dir.path());
     // Subscribers get a snapshot, then every state change.
     let events = blocking({
         let c = c.clone();
@@ -212,46 +268,5 @@ async fn reads_are_open_and_changes_need_the_operator() {
     };
     assert!(!status.preferences.accept_dns);
 
-    daemon.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn malformed_and_oversized_requests_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(
-        settings(dir.path()),
-        LoopbackHub::default(),
-        Arc::new(LogRing::default()),
-    )
-    .await
-    .unwrap();
-    let handler = daemon.handler();
-    let anyone = Caller::new(UserId::from_uid(4242), false);
-    let decode = |bytes: Vec<u8>| codec::decode::<Response>(&bytes, 1 << 20).unwrap();
-    let cases: Vec<(Vec<u8>, IpcError)> = vec![
-        (Vec::new(), IpcError::Malformed),
-        (vec![1, 0xff, 0xff], IpcError::Malformed),
-        (vec![2, 0], IpcError::UnsupportedVersion { supported: 1 }),
-        (
-            vec![1; acequia_ipc::MAX_REQUEST_BYTES + 1],
-            IpcError::TooLarge,
-        ),
-    ];
-    for (bytes, expected) in cases {
-        let handler = handler.clone();
-        let anyone = anyone.clone();
-        let response = blocking(move || handler.handle(&anyone, &bytes)).await;
-        assert_eq!(decode(response), Err(expected));
-    }
-    // A second daemon cannot take the same endpoint.
-    let mut second = settings(&dir.path().join("second"));
-    second.ipc_directory = Some(dir.path().join("run"));
-    let error = Daemon::start(second, LoopbackHub::default(), Arc::new(LogRing::default()))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, acequia_service::DaemonError::Endpoint(_)),
-        "{error:?}"
-    );
     daemon.shutdown().await;
 }
