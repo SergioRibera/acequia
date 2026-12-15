@@ -16,10 +16,10 @@
 //!   the tunnel to the user without the gate.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use acequia_core::DeviceId;
+use acequia_core::{DeviceId, PublicUnicast};
 pub use istmo_vpn::IpPrefix;
 
 use crate::packet::gso::{TCP_FIN, TCP_RST};
@@ -57,8 +57,10 @@ impl Default for ForwardPolicy {
 /// Flows per user by default.
 pub const DEFAULT_MAX_FLOWS_PER_USER: usize = 4096;
 
-/// Which destinations an exit node forwards to: public addresses, plus
-/// the non-public prefixes the configuration allows. Never the mesh's own
+/// Which destinations an exit node forwards to: public addresses
+/// ([`PublicUnicast`]: IPv6 by allow-list of global unicast, without
+/// Teredo, 6to4, NAT64 or documentation ranges), plus the non-public
+/// prefixes the configuration allows. Never the mesh's own
 /// ranges (the addressing layer does not even offer them).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DestinationPolicy {
@@ -75,7 +77,7 @@ impl DestinationPolicy {
     /// Whether traffic to `addr` may be forwarded.
     #[must_use]
     pub fn admits(&self, addr: IpAddr) -> bool {
-        is_public(addr) || self.allowed.iter().any(|prefix| contains(*prefix, addr))
+        addr.is_public_unicast() || self.allowed.iter().any(|prefix| contains(*prefix, addr))
     }
 }
 
@@ -94,61 +96,6 @@ pub fn contains(prefix: IpPrefix, addr: IpAddr) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether `addr` is a public unicast address: not private, shared
-/// (`100.64.0.0/10`, the mesh), benchmarking (`198.18.0.0/15`), loopback,
-/// link-local, multicast, broadcast, unspecified, reserved or a ULA, and
-/// not one of the IPv6 ranges that carry IPv4 (NAT64 `64:ff9b::/96` and
-/// `64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo `2001::/32`), which would
-/// reach IPv4 destinations this check never sees. Documentation ranges
-/// count as public (they route nowhere anyway).
-#[must_use]
-pub fn is_public(addr: IpAddr) -> bool {
-    match addr {
-        IpAddr::V4(v4) => is_public_v4(v4),
-        IpAddr::V6(v6) => is_public_v6(v6),
-    }
-}
-
-fn is_public_v4(addr: Ipv4Addr) -> bool {
-    let [a, b, c, _] = addr.octets();
-    !(addr.is_private()
-        || addr.is_loopback()
-        || addr.is_link_local()
-        || addr.is_multicast()
-        || addr.is_broadcast()
-        || addr.is_unspecified()
-        || a == 0
-        // Shared address space: carrier NAT, and the mesh's aliases.
-        || (a == 100 && (b & 0xc0) == 64)
-        // IETF protocol assignments.
-        || (a == 192 && b == 0 && c == 0)
-        // Benchmarking (network devices under test, often internal).
-        || (a == 198 && (b & 0xfe) == 18)
-        // Reserved for future use.
-        || a >= 240)
-}
-
-fn is_public_v6(addr: Ipv6Addr) -> bool {
-    let [first, second, ..] = addr.segments();
-    if let Some(v4) = addr.to_ipv4_mapped() {
-        return is_public_v4(v4);
-    }
-    !(addr.is_loopback()
-        || addr.is_unspecified()
-        || addr.is_multicast()
-        // Unique local (every organization's /48 lies here).
-        || (first & 0xfe00) == 0xfc00
-        // Link-local and the deprecated site-local.
-        || (first & 0xffc0) == 0xfe80
-        || (first & 0xffc0) == 0xfec0
-        // NAT64, well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48).
-        || (first == 0x64 && second == 0xff9b)
-        // 6to4.
-        || first == 0x2002
-        // Teredo.
-        || (first == 0x2001 && second == 0))
 }
 
 /// Why a forwarded packet was refused.
@@ -310,7 +257,7 @@ impl ExitFlows {
 
 #[cfg(test)]
 mod tests {
-    use std::net::IpAddr;
+    use std::net::{IpAddr, Ipv4Addr};
 
     use acequia_core::{LocalId, OrgId};
 
@@ -326,10 +273,7 @@ mod tests {
         let policy = DestinationPolicy::default();
         for public in [
             "1.1.1.1",
-            "192.0.2.1",
-            "198.51.100.2",
             "2606:4700::1111",
-            "2001:db8::1",
             "198.17.255.255",
             "198.20.0.1",
             "2001:4860::8888",
@@ -366,6 +310,16 @@ mod tests {
             "2002:c0a8:101::1",
             "2002:808:808::1",
             "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            // Outside global unicast, which a deny-list let through.
+            "::127.0.0.1",
+            "100::1",
+            "4000::1",
+            "8000::1",
+            // Documentation.
+            "192.0.2.1",
+            "198.51.100.2",
+            "2001:db8::1",
+            "3fff::1",
         ] {
             assert!(!policy.admits(ip(private)), "{private}");
         }

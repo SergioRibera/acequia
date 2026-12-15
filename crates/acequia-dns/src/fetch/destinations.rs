@@ -2,7 +2,9 @@
 //! logs and errors.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
+
+use acequia_core::PublicUnicast;
 
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -10,13 +12,13 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 /// Addresses a [`Fetcher`](super::Fetcher) may download from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Destinations {
-    /// Public unicast addresses only: loopback, private, shared (CGNAT and
-    /// the mesh's IPv4 aliases), link-local (cloud metadata included),
-    /// unique local (the mesh's ULAs), multicast, documentation,
-    /// benchmarking and reserved ranges are refused, as are NAT64, 6to4,
-    /// Teredo and IPv4-compatible IPv6 addresses (they reach IPv4
-    /// destinations this check cannot see); IPv4-mapped addresses are
-    /// checked as IPv4. This holds whether the URL names an address as a
+    /// Public unicast addresses only ([`PublicUnicast`]): loopback,
+    /// private, shared (CGNAT and the mesh's IPv4 aliases), link-local
+    /// (cloud metadata included), unique local (the mesh's ULAs),
+    /// multicast, documentation, benchmarking and reserved ranges are
+    /// refused, as are NAT64, 6to4, Teredo and IPv4-compatible IPv6
+    /// addresses (they reach IPv4 destinations this check cannot see);
+    /// IPv4-mapped addresses are checked as IPv4. This holds whether the URL names an address as a
     /// literal, a name resolves to it or a redirect leads there. System
     /// proxies are not used, since they would resolve names out of reach
     /// of the check.
@@ -33,7 +35,7 @@ impl Destinations {
     pub fn admits(self, ip: IpAddr) -> bool {
         match self {
             Self::Any => true,
-            Self::Public => is_public(ip),
+            Self::Public => ip.is_public_unicast(),
         }
     }
 
@@ -67,49 +69,6 @@ impl fmt::Display for UrlOrigin<'_> {
             None => Ok(()),
         }
     }
-}
-
-fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => is_public_v4(ip),
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(mapped) => is_public_v4(mapped),
-            None => is_public_v6(ip),
-        },
-    }
-}
-
-fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(a == 0
-        || ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_multicast()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        // Shared address space (100.64.0.0/10): CGNAT and the mesh aliases.
-        || (a == 100 && (b & 0xc0) == 64)
-        // IETF protocol assignments (192.0.0.0/24).
-        || (a == 192 && b == 0 && c == 0)
-        // Benchmarking (198.18.0.0/15).
-        || (a == 198 && (b & 0xfe) == 18)
-        // Reserved (240.0.0.0/4).
-        || a >= 240)
-}
-
-fn is_public_v6(ip: Ipv6Addr) -> bool {
-    let [first, second, ..] = ip.segments();
-    // Only global unicast (2000::/3) can be public: loopback, unspecified,
-    // IPv4-compatible, discard, NAT64 (64:ff9b::/96, 64:ff9b:1::/48), unique
-    // local (the mesh), link-local, site-local and multicast all fall
-    // outside it.
-    (first & 0xe000) == 0x2000
-        // Teredo (2001::/32) and 6to4 (2002::/16) tunnel to IPv4;
-        // documentation (2001:db8::/32) is not routed.
-        && !(first == 0x2001 && second == 0)
-        && !(first == 0x2001 && second == 0x0db8)
-        && first != 0x2002
 }
 
 /// The system resolver, keeping only the addresses `destinations` admits.

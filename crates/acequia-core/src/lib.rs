@@ -19,6 +19,7 @@ mod invite;
 mod netmap;
 mod org;
 mod posture;
+mod public;
 mod static_key;
 mod wire;
 
@@ -42,4 +43,5 @@ pub use posture::{
     CheckKind, ClientVersion, MAX_POSTURE_VALUES, ParsePostureError, PostureCheck, PostureReport,
     PostureRequired, PostureSource, PostureValue,
 };
+pub use public::PublicUnicast;
 pub use static_key::{CoordinatorKey, ParseKeyError, StaticKeypair};
