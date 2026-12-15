@@ -26,8 +26,9 @@ use std::time::Instant;
 use acequia_core::control::{Envelope, ProtocolVersion, ServerMessage};
 use acequia_core::{
     AliasTable, BlocklistFormat, BlocklistRef, DeviceId, DeviceName, DevicePublicKey, DeviceRecord,
-    GroupId, InboundRule, LocalId, Netmap, NetmapDelta, NetmapVersion, NodeDns, OrgDomain,
-    OrgSigningKey, Peer, PortRange, Protocol, Subject, Transport, TrustedOrgs, UserId,
+    GroupId, InboundRule, LocalId, Netmap, NetmapDelta, NetmapVersion, NodeDns, OrgDomain, OrgId,
+    OrgSigningKey, OutboundMode, Peer, PortRange, Protocol, Subject, Transport, TrustedOrgs,
+    UserId,
 };
 use acequia_dns::{MeshDomains, MeshZones};
 use divan::{AllocProfiler, Bencher};
@@ -227,6 +228,7 @@ impl Fixture {
                 }]),
                 upstream: Vec::new(),
             },
+            outbound: OutboundMode::Ahead,
         };
 
         let next = |change: &dyn Fn(&mut Netmap)| {
@@ -257,8 +259,9 @@ impl Fixture {
             });
         });
 
-        let snapshot = frame(ServerMessage::Snapshot(Box::new(netmap.clone())));
-        let stored = postcard::to_stdvec(&netmap).unwrap();
+        let home = org.key.public_key().org_id();
+        let snapshot = frame(ServerMessage::Snapshot(Box::new(netmap.clone())), home);
+        let stored = netmap.encode(Some(home)).unwrap();
         Self {
             org,
             trusted,
@@ -273,6 +276,10 @@ impl Fixture {
 
     fn delta(&self, next: &Netmap) -> NetmapDelta {
         self.netmap.diff(next)
+    }
+
+    fn home(&self) -> OrgId {
+        self.org.key.public_key().org_id()
     }
 
     fn domains(&self) -> MeshDomains {
@@ -294,9 +301,11 @@ impl Fixture {
     }
 }
 
-fn frame(message: ServerMessage) -> Vec<u8> {
+/// A control frame as the coordinator sends it: ids of the node's own
+/// organization relative to it.
+fn frame(message: ServerMessage, home: OrgId) -> Vec<u8> {
     Envelope::new(ProtocolVersion::V1, message)
-        .encode()
+        .encode(Some(home))
         .unwrap()
 }
 
@@ -341,8 +350,13 @@ fn print_wire_sizes() {
     let mut slope = 0.0;
     for &peers in sizes() {
         let fixture = fixture(peers);
-        let delta =
-            |next: &Netmap| frame(ServerMessage::Delta(Box::new(fixture.delta(next)))).len();
+        let delta = |next: &Netmap| {
+            frame(
+                ServerMessage::Delta(Box::new(fixture.delta(next))),
+                fixture.home(),
+            )
+            .len()
+        };
         let snapshot = fixture.snapshot.len();
         slope = (snapshot - fixed) as f64 / f64::from(peers);
         println!(
@@ -358,10 +372,11 @@ fn print_wire_sizes() {
     let mean = |size: &dyn Fn(&Peer) -> usize| {
         peers.values().map(size).sum::<usize>() as f64 / peers.len() as f64
     };
-    let size = |value: &dyn erased::Encode| value.size();
+    let home = largest.home();
+    let size = |value: &dyn erased::Encode| value.size(home);
     println!(
-        "mean peer entry: map key {:.1} + record {:.1} + owner {:.1} + groups {:.1} ({:.2} groups) + endpoints {:.1} B",
-        mean(&|peer| size(&peer.record.id())),
+        "mean peer entry (ids relative to the node's organization; the list \
+         carries no map key): record {:.1} + owner {:.1} + groups {:.1} ({:.2} groups) + endpoints {:.1} B",
         mean(&|peer| size(&peer.record)),
         mean(&|peer| size(&peer.owner)),
         mean(&|peer| size(&peer.groups)),
@@ -386,15 +401,18 @@ fn print_wire_sizes() {
     }
 }
 
-/// Object-safe postcard size, for the per-field breakdown.
+/// Object-safe encoded size, for the per-field breakdown.
 mod erased {
+    use acequia_core::OrgId;
+    use acequia_core::control::encode_value;
+
     pub(super) trait Encode {
-        fn size(&self) -> usize;
+        fn size(&self, home: OrgId) -> usize;
     }
 
     impl<T: serde::Serialize> Encode for T {
-        fn size(&self) -> usize {
-            postcard::to_stdvec(self).unwrap().len()
+        fn size(&self, home: OrgId) -> usize {
+            encode_value(self, Some(home)).unwrap().len()
         }
     }
 }
@@ -415,14 +433,40 @@ mod node {
     #[divan::bench(args = sizes(), sample_count = 10)]
     fn decode_snapshot(bencher: Bencher<'_, '_>, peers: u32) {
         let fixture = fixture(peers);
-        bencher.bench(|| Envelope::<ServerMessage>::decode(&fixture.snapshot).unwrap());
+        let home = Some(fixture.home());
+        bencher.bench(|| Envelope::<ServerMessage>::decode(&fixture.snapshot, home).unwrap());
     }
 
-    /// Verifying a decoded snapshot: one Ed25519 signature per peer.
+    /// Verifying a decoded snapshot: one Ed25519 signature per peer,
+    /// checked in a batch.
     #[divan::bench(args = sizes(), sample_count = 5)]
     fn verify_snapshot(bencher: Bencher<'_, '_>, peers: u32) {
         let fixture = fixture(peers);
         bencher.bench(|| fixture.netmap.verify(&fixture.trusted).unwrap());
+    }
+
+    /// Verifying every record one by one, as before batching.
+    #[divan::bench(args = sizes(), sample_count = 5)]
+    fn verify_snapshot_one_by_one(bencher: Bencher<'_, '_>, peers: u32) {
+        let fixture = fixture(peers);
+        bencher.bench(|| {
+            for peer in fixture.netmap.peers.values() {
+                peer.record.verify(&fixture.trusted).unwrap();
+            }
+        });
+    }
+
+    /// Verifying a resync snapshot against the netmap held, one peer added:
+    /// only the new record is checked.
+    #[divan::bench(args = sizes(), sample_count = 10)]
+    fn verify_resync(bencher: Bencher<'_, '_>, peers: u32) {
+        let fixture = fixture(peers);
+        bencher.bench(|| {
+            fixture
+                .added
+                .verify_reusing(&fixture.trusted, Some(&fixture.netmap))
+                .unwrap();
+        });
     }
 
     /// Applying the delta of one new peer.
@@ -471,9 +515,28 @@ mod node {
         bencher.bench(|| fixture.aliases());
     }
 
-    /// Re-syncing aliases after one peer came or went (alternating).
+    /// Moving aliases by the delta of one peer coming or going
+    /// (alternating): O(change).
     #[divan::bench(args = sizes(), sample_count = 20)]
     fn aliases_one_change(bencher: Bencher<'_, '_>, peers: u32) {
+        let fixture = fixture(peers);
+        let mut aliases: AliasTable = fixture.aliases();
+        let changes = fixture.delta(&fixture.added).peer_changes();
+        let mut flip = false;
+        bencher.bench_local(|| {
+            flip = !flip;
+            if flip {
+                aliases.apply_changes(&changes, Instant::now())
+            } else {
+                aliases.update([], changes.upserted.iter().copied(), Instant::now())
+            }
+        });
+    }
+
+    /// Re-syncing aliases with the whole netmap after one peer came or
+    /// went (alternating), as before incremental updates: O(peers).
+    #[divan::bench(args = sizes(), sample_count = 20)]
+    fn aliases_one_change_sync(bencher: Bencher<'_, '_>, peers: u32) {
         let fixture = fixture(peers);
         let mut aliases: AliasTable = fixture.aliases();
         let mut flip = false;
@@ -496,6 +559,30 @@ mod node {
         let domains = fixture.domains();
         let own = Fixture::own_name();
         bencher.bench(|| MeshZones::build(&fixture.netmap, Some(&own), &domains, &aliases));
+    }
+
+    /// Moving the DNS records by the delta of one peer coming or going
+    /// (alternating): O(change).
+    #[divan::bench(args = sizes(), sample_count = 20)]
+    fn zone_one_change(bencher: Bencher<'_, '_>, peers: u32) {
+        let fixture = fixture(peers);
+        let mut aliases = fixture.aliases();
+        let domains = fixture.domains();
+        let own = Fixture::own_name();
+        let mut zones = MeshZones::build(&fixture.netmap, Some(&own), &domains, &aliases);
+        let added = fixture.delta(&fixture.added).peer_changes();
+        let removed = fixture.added.diff(&fixture.netmap).peer_changes();
+        let mut flip = false;
+        bencher.bench_local(|| {
+            flip = !flip;
+            let (netmap, changes) = if flip {
+                (&fixture.added, &added)
+            } else {
+                (&fixture.netmap, &removed)
+            };
+            let alias_changes = aliases.apply_changes(changes, Instant::now());
+            zones.apply(netmap, changes, &aliases, &alias_changes);
+        });
     }
 
     /// Filtering one inbound packet no rule admits: every rule is checked.
@@ -527,30 +614,59 @@ mod coordinator {
                     ServerMessage::Snapshot(Box::new(fixture.netmap.clone())),
                 )
             })
-            .bench_local_refs(|envelope| envelope.encode().unwrap());
+            .bench_local_refs(|envelope| envelope.encode(Some(fixture.home())).unwrap());
     }
 
-    /// One delta sync as `Coordinator::sync` runs it, without the database
-    /// round trips and without building the netmap from the cached view:
-    /// decode the stored acknowledged and sent netmaps, diff against the
-    /// current one, encode the delta frame and both stored netmaps.
+    /// One delta sync as `Coordinator::sync` ran it before content digests,
+    /// without the database round trips and without building the netmap
+    /// from the cached view: decode the stored acknowledged and sent
+    /// netmaps, diff against the current one, encode the delta frame and
+    /// both stored netmaps.
     #[divan::bench(args = sizes(), sample_count = 10)]
-    fn sync_delta(bencher: Bencher<'_, '_>, peers: u32) {
+    fn sync_delta_decoding_both(bencher: Bencher<'_, '_>, peers: u32) {
         let fixture = fixture(peers);
+        let home = Some(fixture.home());
         bencher.bench(|| {
-            let acked: Netmap = postcard::from_bytes(&fixture.stored).unwrap();
-            let sent: Netmap = postcard::from_bytes(&fixture.stored).unwrap();
+            let acked = Netmap::decode(&fixture.stored, home).unwrap();
+            let sent = Netmap::decode(&fixture.stored, home).unwrap();
             let current = &fixture.added;
             let delta = sent.diff(current);
             let frame = Envelope::new(ProtocolVersion::V1, ServerMessage::Delta(Box::new(delta)))
-                .encode()
+                .encode(home)
                 .unwrap();
-            let stored = [
-                postcard::to_stdvec(&acked).unwrap(),
-                postcard::to_stdvec(current).unwrap(),
-            ];
+            let stored = [acked.encode(home).unwrap(), current.encode(home).unwrap()];
             (frame, stored)
         });
+    }
+
+    /// One delta sync as `Coordinator::sync` runs it now: the current
+    /// netmap's content digest differs from the stored one, so only the
+    /// base the node holds is decoded; the acknowledged copy moves in SQL
+    /// without being decoded or encoded again.
+    #[divan::bench(args = sizes(), sample_count = 10)]
+    fn sync_delta(bencher: Bencher<'_, '_>, peers: u32) {
+        let fixture = fixture(peers);
+        let home = Some(fixture.home());
+        let stored_digest = fixture.netmap.content_digest();
+        bencher.bench(|| {
+            let current = &fixture.added;
+            assert_ne!(current.content_digest(), stored_digest);
+            let sent = Netmap::decode(&fixture.stored, home).unwrap();
+            let delta = sent.diff(current);
+            let frame = Envelope::new(ProtocolVersion::V1, ServerMessage::Delta(Box::new(delta)))
+                .encode(home)
+                .unwrap();
+            (frame, current.encode(home).unwrap())
+        });
+    }
+
+    /// A sync whose netmap did not change: the content digest matches the
+    /// stored one and nothing is decoded.
+    #[divan::bench(args = sizes(), sample_count = 10)]
+    fn sync_current(bencher: Bencher<'_, '_>, peers: u32) {
+        let fixture = fixture(peers);
+        let stored_digest = fixture.netmap.content_digest();
+        bencher.bench(|| fixture.netmap.content_digest() == stored_digest);
     }
 }
 
@@ -566,8 +682,10 @@ mod heap {
     #[divan::bench(args = sizes(), sample_count = 3, sample_size = 1)]
     fn netmap(bencher: Bencher<'_, '_>, peers: u32) {
         let fixture = fixture(peers);
-        bencher.bench(|| Envelope::<ServerMessage>::decode(&fixture.snapshot).unwrap());
+        let home = Some(fixture.home());
+        bencher.bench(|| Envelope::<ServerMessage>::decode(&fixture.snapshot, home).unwrap());
     }
+
 
     /// The rule set alone, which the inbound filter scans.
     #[divan::bench(args = sizes(), sample_count = 3, sample_size = 1)]
