@@ -117,6 +117,7 @@ log   = "0.4"
 # so `istmo::runtime!()` wires the clients and the native projects get
 # the backends without further setup.
 istmo-opener          = "0.1.1-alpha.11"
+freya = "0.5"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
@@ -143,3 +144,6 @@ missing_panics_doc = "allow"
 # Plugin traits are async; sync backends implement them with `async fn`
 # rather than hand-built `std::future::ready` futures.
 unused_async_trait_impl = "allow"
+
+[dev-dependencies]
+freya-testing = "0.5"
