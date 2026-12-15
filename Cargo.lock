@@ -59,9 +59,12 @@ version = "0.1.0"
 dependencies = [
  "acequia-core",
  "blake3",
+ "divan",
  "getrandom 0.4.4",
  "hickory-proto",
+ "postcard",
  "reqwest",
+ "serde",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -91,6 +94,7 @@ version = "0.1.0"
 dependencies = [
  "acequia-core",
  "bytes",
+ "divan",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

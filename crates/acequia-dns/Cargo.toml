@@ -29,5 +29,13 @@ tokio                   = { workspace = true, features = ["io-util", "macros", "
 tracing.workspace       = true
 
 [dev-dependencies]
+divan.workspace    = true
+postcard.workspace = true
+serde.workspace    = true
 tempfile.workspace = true
 tokio              = { workspace = true, features = ["rt-multi-thread"] }
+
+[[bench]]
+name    = "peers"
+# divan provides its own `main`.
+harness = false

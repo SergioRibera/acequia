@@ -20,3 +20,11 @@ thiserror.workspace    = true
 tokio                  = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 tracing.workspace      = true
 zudp.workspace         = true
+
+[dev-dependencies]
+divan.workspace = true
+
+[[bench]]
+name    = "transport"
+# divan provides its own `main`.
+harness = false
