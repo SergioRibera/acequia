@@ -313,4 +313,30 @@ impl RuleEntry {
             Self::Advanced(rule) => rule.enabled,
         }
     }
+
+    /// Whether the rule names `target` in its "who", "can access" or
+    /// exceptions. An advanced rule names a group, user or device when its
+    /// text holds that entity's id literal; other targets are only named by
+    /// visual rules.
+    #[must_use]
+    pub fn names(&self, target: Target) -> bool {
+        match self {
+            Self::Visual(rule) => [&rule.who, &rule.reaches]
+                .into_iter()
+                .flat_map(|selector| selector.any_of.iter().chain(&selector.except))
+                .any(|named| *named == target),
+            Self::Advanced(rule) => {
+                let literal = match target {
+                    Target::Group(id) => id.to_string(),
+                    Target::User(id) => id.to_string(),
+                    Target::Device(id) => id.to_string(),
+                    Target::Org(_)
+                    | Target::OwnDevices
+                    | Target::Internet { .. }
+                    | Target::Shared { .. } => return false,
+                };
+                rule.source.contains(&format!("\"{literal}\""))
+            }
+        }
+    }
 }

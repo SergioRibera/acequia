@@ -170,7 +170,7 @@ impl<C: Clock> Coordinator<C> {
         {
             return Err(AdminError::Forbidden);
         }
-        self.check_member_reach(caller, &request.change).await?;
+        self.check_change_reach(caller, &request.change).await?;
         if request.revision != seen {
             return Err(AdminError::StaleBase {
                 current: request.revision,
@@ -185,7 +185,7 @@ impl<C: Clock> Coordinator<C> {
                 other => Err(AdminError::NotPending(other)),
             };
         }
-        let (version, applied) = self.apply_request(&request, caller.user, online).await?;
+        let (version, applied) = self.apply_request(&request, caller, online).await?;
         tracing::info!(request = %id, version, "change request approved");
         notices.push(Dispatch {
             audience: Audience::Users(BTreeSet::from([request.author])),
@@ -299,7 +299,7 @@ impl<C: Clock> Coordinator<C> {
             return Err(AdminError::NotPending(RequestStatus::Expired));
         }
         let role = Self::acting_role_for(caller, &change).ok_or(AdminError::Forbidden)?;
-        self.check_member_reach(caller, &change).await?;
+        self.check_change_reach(caller, &change).await?;
         if role != request.role {
             return Err(invalid(
                 Field::Request,

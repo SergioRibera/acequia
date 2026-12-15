@@ -716,6 +716,10 @@ pub(super) fn refusal(error: &core::AdminError) -> BackendError {
         core::AdminError::NoChange => refused("No hay nada que cambiar."),
         core::AdminError::Limited => refused("Demasiados pedidos seguidos. Probá en un momento."),
         core::AdminError::Internal => refused("El coordinador tuvo un error. Probá de nuevo."),
+        core::AdminError::NamedByRules { rules } => BackendError::Refused(format!(
+            "Estas reglas lo nombran: {}. Editalas primero.",
+            rules.join(", ")
+        )),
     }
 }
 

@@ -98,6 +98,18 @@ pub enum Error {
     /// like any other) before the account is deleted.
     #[error("user {0} holds roles; take them away first")]
     HoldsRoles(UserId),
+    /// The group holds a person with roles, directly, through a device or
+    /// through a nested group; only an owner may rename or delete it.
+    #[error("group {0} holds a role holder; only an owner may change it")]
+    GroupHoldsRoleHolder(GroupId),
+    /// Rules name the group or user being deleted: deleting it would change
+    /// who they match without a reviewed rule change. The rules are edited
+    /// first.
+    #[error("named by rules: {}", rules.join(", "))]
+    NamedByRules {
+        /// Names of the rules (ids for rules without one).
+        rules: Vec<String>,
+    },
     /// The change would leave the organization without an owner.
     #[error("the organization needs at least one owner")]
     LastOwner,
@@ -172,6 +184,8 @@ impl Error {
             | Self::UserOwnsDevices { .. }
             | Self::RoleHolder(_)
             | Self::HoldsRoles(_)
+            | Self::GroupHoldsRoleHolder(_)
+            | Self::NamedByRules { .. }
             | Self::LastOwner
             | Self::GroupCycle { .. }
             | Self::InvalidPolicy(_)

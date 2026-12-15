@@ -1476,6 +1476,13 @@ pub enum AdminError {
     /// The coordinator failed; retry later.
     #[error("coordinator error")]
     Internal,
+    /// Rules name the group or person to delete; edit them first (a
+    /// reviewed rule change), then delete.
+    #[error("rules name it: {}", rules.join(", "))]
+    NamedByRules {
+        /// The rules' names.
+        rules: Vec<String>,
+    },
 }
 
 /// Pushed to the devices of the people concerned.

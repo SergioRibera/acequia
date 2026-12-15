@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use acequia_core::{GroupId, LocalId, UserId};
 
 use acequia_core::control::admin::Role;
+use acequia_policy::rules::Target;
 
 use super::{Coordinator, Reach, is_id};
 use crate::error::Error;
@@ -121,7 +122,8 @@ impl<C: Clock> Coordinator<C> {
         Ok(current)
     }
 
-    /// Deletes a user without live devices (its revoked devices go too).
+    /// Deletes a user without live devices (its revoked devices go too), as
+    /// the server operator: whatever rules name them.
     ///
     /// # Errors
     ///
@@ -139,16 +141,17 @@ impl<C: Clock> Coordinator<C> {
         Ok(())
     }
 
-    /// Deletes a user without live devices and without roles, as the admin
-    /// API does: roles are taken away first by a role change (approved like
-    /// any other), so deleting an account never removes rights unseen, and
-    /// the organization always keeps an owner. Decided in the deleting
+    /// Deletes a user without live devices, without roles and named by no
+    /// rule, as the admin API does: roles are taken away first by a role
+    /// change (approved like any other), so deleting an account never
+    /// removes rights unseen, and the organization always keeps an owner;
+    /// rules naming the person are edited first. Decided in the deleting
     /// transaction, so concurrent deletions cannot race past it.
     ///
     /// # Errors
     ///
     /// [`Error::UnknownUser`], [`Error::LastOwner`], [`Error::HoldsRoles`],
-    /// [`Error::UserOwnsDevices`], [`Error::Store`].
+    /// [`Error::UserOwnsDevices`], [`Error::NamedByRules`], [`Error::Store`].
     pub(crate) async fn delete_member(&self, user: UserId) -> Result<(), Error> {
         let mut tx = self.directory_write().await?;
         self.load_user(&mut tx, user).await?;
@@ -171,6 +174,7 @@ impl<C: Clock> Coordinator<C> {
         if count > 0 {
             return Err(Error::UserOwnsDevices { user, count });
         }
+        self.check_unnamed(&mut tx, Target::User(user)).await?;
         tx.delete_user(user).await?;
         tx.commit().await?;
         tracing::info!(%user, "user deleted");

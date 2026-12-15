@@ -15,9 +15,15 @@ mod policy;
 mod replicas;
 mod users;
 
+use std::collections::BTreeSet;
+
+use acequia_core::control::admin::Member;
 use acequia_core::{
-    DeviceRecord, OrgDomain, OrgId, OrgPublicKey, OrgSigningKey, SignedDeviceRecord, UserId,
+    DeviceRecord, GroupId, OrgDomain, OrgId, OrgPublicKey, OrgSigningKey, SignedDeviceRecord,
+    UserId,
 };
+use acequia_policy::Policy;
+use acequia_policy::rules::{RuleSet, Target};
 
 pub use admin::{
     AdminOutcome, Audience, Caller, Dispatch, MAX_PENDING_PER_AUTHOR, PEER_CAP,
@@ -222,6 +228,127 @@ impl<C: Clock> Coordinator<C> {
             Reach::Anyone => Ok(()),
             Reach::Unprivileged if tx.roles_of(user).await?.is_empty() => Ok(()),
             Reach::Unprivileged => Err(Error::RoleHolder(user)),
+        }
+    }
+
+    /// Checks, inside `tx`, that an action changing `group` (renaming,
+    /// deleting, nesting or un-nesting it) is within `reach`: a people admin
+    /// reaches only groups holding no role holder, directly or through a
+    /// nested group, as a user (devices or not) or as the owner of a
+    /// member device.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::GroupHoldsRoleHolder`], [`Error::Store`].
+    async fn check_group_reach(
+        &self,
+        tx: &mut Tx,
+        group: GroupId,
+        reach: Reach,
+    ) -> Result<(), Error> {
+        if reach == Reach::Anyone {
+            return Ok(());
+        }
+        let holders: BTreeSet<UserId> = tx
+            .role_members(self.org)
+            .await?
+            .into_iter()
+            .map(|(_, user, _)| user)
+            .collect();
+        let nesting = tx.all_group_parents(self.org).await?;
+        let mut pending = vec![group];
+        let mut seen = BTreeSet::new();
+        while let Some(at) = pending.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let (users, devices) = tx.group_members(at).await?;
+            if users.iter().any(|user| holders.contains(user)) {
+                return Err(Error::GroupHoldsRoleHolder(group));
+            }
+            for device in devices {
+                if tx
+                    .device(device)
+                    .await?
+                    .is_some_and(|found| holders.contains(&found.owner))
+                {
+                    return Err(Error::GroupHoldsRoleHolder(group));
+                }
+            }
+            pending.extend(
+                nesting
+                    .iter()
+                    .filter(|(_, parents)| parents.contains(&at))
+                    .map(|(&child, _)| child),
+            );
+        }
+        Ok(())
+    }
+
+    /// Checks, inside `tx`, that a membership change of `member` is within
+    /// `reach`: a people admin changes the groups of people without roles
+    /// only (their own included), of their devices, and nests or un-nests
+    /// only groups holding no role holder.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::RoleHolder`], [`Error::GroupHoldsRoleHolder`],
+    /// [`Error::Store`].
+    async fn check_member_reach(
+        &self,
+        tx: &mut Tx,
+        member: Member,
+        reach: Reach,
+    ) -> Result<(), Error> {
+        match member {
+            Member::User(user) => self.check_reach(tx, user, reach).await,
+            Member::Device(device) => match tx.device(device).await? {
+                Some(found) if device.org() == self.org => {
+                    self.check_reach(tx, found.owner, reach).await
+                }
+                Some(_) | None => Ok(()),
+            },
+            Member::Group(child) => self.check_group_reach(tx, child, reach).await,
+        }
+    }
+
+    /// Names of the rules of the current policy naming `target` (ids for
+    /// rules without a name), read inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidPolicy`] when the stored policy does not parse,
+    /// [`Error::Store`].
+    async fn rules_naming(&self, tx: &mut Tx, target: Target) -> Result<Vec<String>, Error> {
+        let Some(stored) = tx.policy(self.org).await? else {
+            return Ok(Vec::new());
+        };
+        let policy = Policy::parse(&stored.source).map_err(Error::InvalidPolicy)?;
+        Ok(RuleSet::recognise(&policy, self.org)
+            .entries()
+            .iter()
+            .filter(|entry| entry.names(target))
+            .map(|entry| match (entry.name(), entry.id()) {
+                (Some(name), _) => name.to_owned(),
+                (None, Some(id)) => id.to_string(),
+                (None, None) => "an unnamed rule".to_owned(),
+            })
+            .collect())
+    }
+
+    /// Refuses, inside `tx`, deleting what rules name: the rules would
+    /// silently stop (or start) matching. They are edited first, through a
+    /// reviewed rule change.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NamedByRules`], [`Error::InvalidPolicy`], [`Error::Store`].
+    async fn check_unnamed(&self, tx: &mut Tx, target: Target) -> Result<(), Error> {
+        let rules = self.rules_naming(tx, target).await?;
+        if rules.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::NamedByRules { rules })
         }
     }
 

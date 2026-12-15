@@ -52,6 +52,7 @@ macro_rules! on_every_backend {
 on_every_backend!(
     people_admins_reach_only_people_without_roles,
     people_admins_change_memberships_of_people_without_roles,
+    people_admins_delete_only_groups_without_role_holders,
     approvals_name_the_revision_they_saw,
     decided_requests_stay_decided,
     pending_requests_are_capped_under_concurrency,
@@ -60,6 +61,7 @@ on_every_backend!(
     wrong_codes_never_wait_for_the_directory_lock,
     previews_never_stall_netmaps,
     previews_are_kept_and_budgeted,
+    submissions_are_budgeted,
 );
 
 /// A member named `user` with one device.
@@ -331,6 +333,201 @@ async fn people_admins_change_memberships_of_people_without_roles(h: Harness) {
         .unwrap();
 }
 
+/// Deleting a group changes whom the rules naming it match, and the
+/// access of everyone in it: a people admin quarantined by a block rule
+/// cannot leave the group, so deleting it must not work either. Groups
+/// holding a role holder (as a member user, with or without devices, as
+/// the owner of a member device, or through a nested group) are an
+/// owner's to rename or delete, and nobody deletes a group or person that
+/// rules name until the rules are edited.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario per way a group can hold a role holder"
+)]
+async fn people_admins_delete_only_groups_without_role_holders(h: Harness) {
+    let olga = member(&h, "olga", "olga-laptop").await;
+    grant(&h, olga.owner, Role::Owner).await;
+    let pablo = member(&h, "pablo", "pablo-laptop").await;
+    grant(&h, pablo.owner, Role::PeopleAdmin).await;
+    let yara = member(&h, "yara", "yara-laptop").await;
+    let group = |reply: AdminReply| match reply {
+        AdminReply::Group(group) => group.id,
+        other => panic!("not a group: {other:?}"),
+    };
+    let create = async |name: &str| {
+        group(
+            call(
+                &h,
+                &olga,
+                AdminCall::GroupCreate {
+                    name: name.to_owned(),
+                },
+            )
+            .await
+            .unwrap(),
+        )
+    };
+    let join = |group, member| {
+        submit(Change::Membership {
+            group,
+            member,
+            join: true,
+        })
+    };
+    // Set up by the operator: an owner's own submissions are budgeted.
+    let place = async |group, member| {
+        h.admin
+            .apply_as_operator(Change::Membership {
+                group,
+                member,
+                join: true,
+            })
+            .await
+            .unwrap();
+    };
+    let quarantine = create("quarantine").await;
+    place(quarantine, Member::User(pablo.owner)).await;
+    h.admin
+        .apply_as_operator(Change::RuleCreate(rule(&h, "everyone")))
+        .await
+        .unwrap();
+    h.admin
+        .apply_as_operator(Change::RuleCreate(RuleSpec {
+            effect: Effect::Block,
+            who: Selector {
+                any_of: vec![Target::Group(quarantine)],
+                except: Vec::new(),
+            },
+            reaches: Selector {
+                any_of: vec![Target::Device(olga.id)],
+                except: Vec::new(),
+            },
+            ..rule(&h, "quarantined")
+        }))
+        .await
+        .unwrap();
+    let reaches_olga = async || {
+        h.admin
+            .netmap(pablo.id)
+            .await
+            .unwrap()
+            .peers
+            .contains_key(&olga.id)
+    };
+    assert!(!reaches_olga().await);
+    assert_eq!(
+        call(
+            &h,
+            &pablo,
+            submit(Change::Membership {
+                group: quarantine,
+                member: Member::User(pablo.owner),
+                join: false,
+            })
+        )
+        .await,
+        Err(AdminError::Forbidden)
+    );
+    for attempt in [
+        AdminCall::GroupDelete { group: quarantine },
+        AdminCall::GroupRename {
+            group: quarantine,
+            name: "lobby".to_owned(),
+        },
+    ] {
+        assert_eq!(
+            call(&h, &pablo, attempt.clone()).await.map(|_| ()),
+            Err(AdminError::Forbidden),
+            "{attempt:?}"
+        );
+    }
+    assert!(!reaches_olga().await);
+    // Owners too: the block rule names it.
+    assert_eq!(
+        call(&h, &olga, AdminCall::GroupDelete { group: quarantine }).await,
+        Err(AdminError::NamedByRules {
+            rules: vec!["quarantined".to_owned()]
+        })
+    );
+    assert!(!reaches_olga().await);
+
+    // A role holder without devices, one owning a member device, and one
+    // in a nested group.
+    let otto = h
+        .admin
+        .create_user(UserName::try_from("otto").unwrap(), false, None)
+        .await
+        .unwrap();
+    grant(&h, otto.id, Role::NetworkAdmin).await;
+    let staff = create("staff").await;
+    place(staff, Member::User(otto.id)).await;
+    let desks = create("desks").await;
+    place(desks, Member::Device(olga.id)).await;
+    let outer = create("outer").await;
+    let inner = create("inner").await;
+    place(inner, Member::User(otto.id)).await;
+    place(outer, Member::Group(inner)).await;
+    for held in [staff, desks, outer] {
+        assert_eq!(
+            call(&h, &pablo, AdminCall::GroupDelete { group: held }).await,
+            Err(AdminError::Forbidden),
+            "{held}"
+        );
+    }
+    // Nesting a group whose only role holder has no device is a membership
+    // change reaching that person.
+    let open = create("open").await;
+    assert_eq!(
+        call(&h, &pablo, join(open, Member::Group(staff))).await,
+        Err(AdminError::Forbidden)
+    );
+    call(&h, &olga, AdminCall::GroupDelete { group: staff })
+        .await
+        .unwrap();
+
+    // People without roles stay the people admin's to manage.
+    let crew = create("crew").await;
+    call(&h, &pablo, join(crew, Member::User(yara.owner)))
+        .await
+        .unwrap();
+    call(
+        &h,
+        &pablo,
+        AdminCall::GroupRename {
+            group: crew,
+            name: "crew-b".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    call(&h, &pablo, AdminCall::GroupDelete { group: crew })
+        .await
+        .unwrap();
+
+    // A person named by a rule is not deleted either.
+    let zoe = h
+        .admin
+        .create_user(UserName::try_from("zoe").unwrap(), false, None)
+        .await
+        .unwrap();
+    h.admin
+        .apply_as_operator(Change::RuleCreate(RuleSpec {
+            who: Selector {
+                any_of: vec![Target::User(zoe.id)],
+                except: Vec::new(),
+            },
+            ..rule(&h, "zoe-only")
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&h, &olga, AdminCall::UserDelete { user: zoe.id }).await,
+        Err(AdminError::NamedByRules {
+            rules: vec!["zoe-only".to_owned()]
+        })
+    );
+}
+
 fn rule(h: &Harness, name: &str) -> RuleSpec {
     RuleSpec {
         name: name.to_owned(),
@@ -464,22 +661,28 @@ async fn decided_requests_stay_decided(h: Harness) {
 }
 
 /// Concurrent submissions cannot pass the cap of pending requests
-/// together.
+/// together. They submit one change, previewed first, so its measurement
+/// is kept and no submission is refused for the budget.
 async fn pending_requests_are_capped_under_concurrency(h: Harness) {
     let (_, nina, _) = network_admins(&h).await;
+    call(
+        &h,
+        &nina,
+        AdminCall::Preview {
+            change: Change::RuleCreate(rule(&h, "rule")),
+            base_version: 0,
+        },
+    )
+    .await
+    .unwrap();
     let h = std::sync::Arc::new(h);
     let mut tasks = tokio::task::JoinSet::new();
-    for n in 0..40 {
+    for _ in 0..40 {
         let h = std::sync::Arc::clone(&h);
         let nina = nina.clone();
-        tasks.spawn(async move {
-            call(
-                &h,
-                &nina,
-                submit(Change::RuleCreate(rule(&h, &format!("rule-{n}")))),
-            )
-            .await
-        });
+        tasks.spawn(
+            async move { call(&h, &nina, submit(Change::RuleCreate(rule(&h, "rule")))).await },
+        );
     }
     let mut requested = 0;
     while let Some(result) = tasks.join_next().await {
@@ -858,5 +1061,38 @@ async fn previews_are_kept_and_budgeted(h: Harness) {
     assert!(
         limited,
         "eight distinct previews in a row were all computed"
+    );
+}
+
+/// Submitting measures the change like a preview, and withdrawing frees a
+/// place under the cap of pending requests, so submissions are on the same
+/// budget: submitting and withdrawing distinct changes in a loop is
+/// refused once it is spent.
+async fn submissions_are_budgeted(h: Harness) {
+    let (admin, groups) = departments(&h, 4, 3).await;
+    // A second owner, so an owner's changes are requests.
+    let otto = member(&h, "otto", "otto-laptop").await;
+    grant(&h, otto.owner, Role::Owner).await;
+    let mut limited = false;
+    for &group in &groups[2..] {
+        for member in ["d0-0", "d0-1", "d0-2", "d1-0", "d1-1"] {
+            let user = h.admin.device(member).await.unwrap().owner;
+            let change = Change::Membership {
+                group,
+                member: Member::User(user),
+                join: true,
+            };
+            match call(&h, &admin, submit(change)).await {
+                Err(AdminError::Limited) => limited = true,
+                Ok(AdminReply::Submitted(Submitted::Requested { id, .. })) => {
+                    call(&h, &admin, AdminCall::Withdraw { id }).await.unwrap();
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+        }
+    }
+    assert!(
+        limited,
+        "ten distinct submissions in a row were all measured"
     );
 }

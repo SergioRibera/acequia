@@ -306,10 +306,11 @@ impl<C: Clock> Coordinator<C> {
         &self,
         group: GroupId,
         name: &str,
+        reach: Reach,
     ) -> Result<AdminReply, AdminError> {
         let name =
             GroupName::try_from(name).map_err(|error| invalid(Field::Name, &error.to_string()))?;
-        let renamed = self.rename_group(group, name).await?;
+        let renamed = self.rename_group_within(group, name, reach).await?;
         let devices = self
             .on_snapshot(|snapshot| count(snapshot.compiler.devices_in(group).len()))
             .await?;

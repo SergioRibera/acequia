@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use acequia_core::{DeviceId, GroupId, UserId};
 
-use super::{Coordinator, is_id};
+use acequia_policy::rules::Target;
+
+use super::{Coordinator, Reach, is_id};
 use crate::error::Error;
 use crate::model::{Clock, Group, GroupName};
 use crate::store::Tx;
@@ -103,8 +105,19 @@ impl<C: Clock> Coordinator<C> {
     ///
     /// [`Error::UnknownGroup`], [`Error::GroupNameTaken`], [`Error::Store`].
     pub async fn rename_group(&self, group: GroupId, name: GroupName) -> Result<Group, Error> {
+        self.rename_group_within(group, name, Reach::Anyone).await
+    }
+
+    /// Renames a group within `reach`.
+    pub(crate) async fn rename_group_within(
+        &self,
+        group: GroupId,
+        name: GroupName,
+        reach: Reach,
+    ) -> Result<Group, Error> {
         let mut tx = self.directory_write().await?;
         let mut current = self.load_group(&mut tx, group).await?;
+        self.check_group_reach(&mut tx, group, reach).await?;
         if current.name != name {
             self.check_group_name_free(&mut tx, &name).await?;
             tx.rename_group(group, &name).await?;
@@ -114,14 +127,42 @@ impl<C: Clock> Coordinator<C> {
         Ok(current)
     }
 
-    /// Deletes a group with its memberships, nesting and blocklists.
+    /// Deletes a group with its memberships, nesting and blocklists, as
+    /// the server operator: whatever rules name it (they then name a group
+    /// that does not exist and match nothing through it).
     ///
     /// # Errors
     ///
     /// [`Error::UnknownGroup`], [`Error::Store`].
     pub async fn delete_group(&self, group: GroupId) -> Result<(), Error> {
+        self.delete_group_checked(group, None).await
+    }
+
+    /// Deletes a group as the admin API does: within `reach` (a people
+    /// admin deletes only groups holding no role holder, directly, through
+    /// devices or through nested groups) and only when no rule names it,
+    /// since deleting it would change whom those rules match without a
+    /// reviewed rule change. Decided in the deleting transaction.
+    pub(crate) async fn delete_group_within(
+        &self,
+        group: GroupId,
+        reach: Reach,
+    ) -> Result<(), Error> {
+        self.delete_group_checked(group, Some(reach)).await
+    }
+
+    /// `reach` is `None` for the operator, who is not checked.
+    async fn delete_group_checked(
+        &self,
+        group: GroupId,
+        reach: Option<Reach>,
+    ) -> Result<(), Error> {
         let mut tx = self.directory_write().await?;
         self.load_group(&mut tx, group).await?;
+        if let Some(reach) = reach {
+            self.check_group_reach(&mut tx, group, reach).await?;
+            self.check_unnamed(&mut tx, Target::Group(group)).await?;
+        }
         tx.delete_group(group).await?;
         tx.commit().await?;
         tracing::info!(%group, "group deleted");

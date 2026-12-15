@@ -48,6 +48,16 @@ const EXAMPLES: usize = 5;
 /// Attempts to apply a change while other writers move the policy.
 const APPLY_ATTEMPTS: usize = 3;
 
+/// Who a change is applied for: whose accounts it may reach, and whose
+/// budget of measurements pays for it.
+#[derive(Clone, Copy, Debug)]
+struct Applier {
+    /// Checked when the change is written.
+    reach: Reach,
+    /// `None` for approvals and the operator.
+    limited: Option<UserId>,
+}
+
 /// The subject of changes to a rule.
 pub(super) fn rule_subject(id: RuleId) -> String {
     format!("rule:{}", id.local())
@@ -708,19 +718,11 @@ impl<C: Clock> Coordinator<C> {
         self.previews.computed()
     }
 
-    /// What `prepared` does to access, measured on the current snapshot.
-    async fn measure(
-        &self,
-        prepared: &Prepared,
-        online: &(dyn Fn(DeviceId) -> bool + Sync),
-    ) -> Result<Impact, AdminError> {
-        self.measure_for(prepared, online, None).await
-    }
-
-    /// [`Coordinator::measure`], spending `limited`'s budget of
-    /// measurements when the result is not kept yet (previews, request
-    /// views and edits, which an administrator can ask for again and
-    /// again; submitting or applying a change is never refused for it).
+    /// What `prepared` does to access, measured on the current snapshot,
+    /// spending `limited`'s budget of measurements when the result is not
+    /// kept yet (previews, request views, edits and submissions, which an
+    /// administrator can repeat at will; approvals and the operator are
+    /// not limited).
     pub(super) async fn measure_for(
         &self,
         prepared: &Prepared,
@@ -794,6 +796,7 @@ impl<C: Clock> Coordinator<C> {
         meta: VersionMeta,
         base: Option<u64>,
         seen: Option<u64>,
+        reach: Reach,
     ) -> Result<Option<u64>, AdminError> {
         let mut tx = self.directory_write().await?;
         let current = tx.policy(self.org).await?;
@@ -869,6 +872,9 @@ impl<C: Clock> Coordinator<C> {
                 member,
                 join,
             } => {
+                // Under the organization lock: a role granted or a member
+                // added since the change was checked counts.
+                self.check_member_reach(&mut tx, *member, reach).await?;
                 match (member, join) {
                     (Member::User(user), true) => tx.add_user_group(*user, *group).await?,
                     (Member::User(user), false) => tx.remove_user_group(*user, *group).await?,
@@ -951,25 +957,31 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// Prepares and writes a change as one version, retrying when another
-    /// writer moved the policy in between.
+    /// writer moved the policy in between. The change must be within
+    /// `by.reach` when written; measurements not kept yet are spent from
+    /// `by.limited`'s budget.
     async fn apply(
         &self,
         change: &Change,
         mut meta: VersionMeta,
         base: Option<u64>,
         seen: Option<u64>,
+        by: Applier,
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> Result<(u64, Prepared), AdminError> {
         for _ in 0..APPLY_ATTEMPTS {
             let prepared = self.prepare(change.clone()).await?;
-            let impact = self.measure(&prepared, online).await?;
+            let impact = self.measure_for(&prepared, online, by.limited).await?;
             meta.summary.clone_from(&prepared.summary);
             meta.subject = Some(prepared.subject.clone());
             meta.rule = prepared.rule;
             meta.change = Some(prepared.change.clone());
             meta.inverse.clone_from(&prepared.inverse);
             meta.impact = Some(impact);
-            if let Some(version) = self.write(&prepared, meta.clone(), base, seen).await? {
+            if let Some(version) = self
+                .write(&prepared, meta.clone(), base, seen, by.reach)
+                .await?
+            {
                 tracing::info!(version, subject = %prepared.subject, "change applied");
                 return Ok((version, prepared));
             }
@@ -1015,7 +1027,7 @@ impl<C: Clock> Coordinator<C> {
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> Result<AdminReply, AdminError> {
         let role = acting_role(caller, &change).ok_or(AdminError::Forbidden)?;
-        self.check_member_reach(caller, &change).await?;
+        self.check_change_reach(caller, &change).await?;
         let prepared = self.prepare(change).await?;
         self.check_base(&prepared, base_version).await?;
         let impact = self
@@ -1053,7 +1065,7 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<AdminReply, AdminError> {
         bounded(note, NOTE_MAX, Field::Note, true)?;
         let role = acting_role(caller, &change).ok_or(AdminError::Forbidden)?;
-        self.check_member_reach(caller, &change).await?;
+        self.check_change_reach(caller, &change).await?;
         let prepared = self.prepare(change.clone()).await?;
         self.check_base(&prepared, base_version).await?;
         if self.role_size(role).await? <= 1 {
@@ -1062,8 +1074,12 @@ impl<C: Clock> Coordinator<C> {
                 note: note.to_owned(),
                 ..VersionMeta::default()
             };
+            let by = Applier {
+                reach: caller.reach(),
+                limited: Some(caller.user),
+            };
             let (version, applied) = self
-                .apply(&change, meta, Some(base_version), None, online)
+                .apply(&change, meta, Some(base_version), None, by, online)
                 .await?;
             self.applied_notices(&applied, version, None, notices)
                 .await?;
@@ -1072,9 +1088,12 @@ impl<C: Clock> Coordinator<C> {
         let mut tx = self.store.read().await?;
         let settings = tx.settings(self.org).await?;
         tx.commit().await?;
-        // Not on the caller's budget: the cap of pending requests bounds
-        // submissions, and one following its preview finds it kept.
-        let impact = self.measure(&prepared, online).await?;
+        // On the caller's budget like a preview: withdrawing frees a place
+        // under the cap of pending requests, so the cap alone does not bound
+        // submissions. One following its preview finds the result kept.
+        let impact = self
+            .measure_for(&prepared, online, Some(caller.user))
+            .await?;
         let pending_conflict = self
             .pending_on(&prepared.subject, None)
             .await?
@@ -1172,26 +1191,32 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// Applies a request's change, at the revision `request` holds, as a
-    /// version approved by `approver`.
+    /// version approved by `approver`, within the approver's reach.
+    /// Approving decides the request, so it is not on a budget.
     pub(super) async fn apply_request(
         &self,
         request: &RequestRow,
-        approver: UserId,
+        approver: &Caller,
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> Result<(u64, Prepared), AdminError> {
         self.reprepare(request).await?;
         let meta = VersionMeta {
             author: Some(request.author),
-            approver: Some(approver),
+            approver: Some(approver.user),
             request: Some(request.id),
             note: request.note.clone(),
             ..VersionMeta::default()
+        };
+        let by = Applier {
+            reach: approver.reach(),
+            limited: None,
         };
         self.apply(
             &request.change,
             meta,
             Some(request.base_version),
             Some(request.revision),
+            by,
             online,
         )
         .await
@@ -1224,7 +1249,13 @@ impl<C: Clock> Coordinator<C> {
             note: "applied with the coordinator CLI".to_owned(),
             ..VersionMeta::default()
         };
-        let (version, _) = self.apply(&change, meta, None, None, &|_| false).await?;
+        let by = Applier {
+            reach: Reach::Anyone,
+            limited: None,
+        };
+        let (version, _) = self
+            .apply(&change, meta, None, None, by, &|_| false)
+            .await?;
         Ok(version)
     }
 
@@ -1232,12 +1263,13 @@ impl<C: Clock> Coordinator<C> {
         acting_role(caller, change)
     }
 
-    /// Checks a membership change stays within the caller's reach: a
-    /// people admin changes the groups of people without roles only (their
-    /// own included), and nests or unnests only groups whose devices belong
-    /// to such people, so they cannot grant themselves or another
-    /// administrator access, nor cut an owner off.
-    pub(super) async fn check_member_reach(
+    /// Checks a membership change stays within the caller's reach before
+    /// any work is spent on it: a people admin changes the groups of people
+    /// without roles only (their own included), and nests or unnests only
+    /// groups holding no role holder, so they cannot grant themselves or
+    /// another administrator access, nor cut an owner off. Checked again
+    /// when the change is written, under the organization lock.
+    pub(super) async fn check_change_reach(
         &self,
         caller: &Caller,
         change: &Change,
@@ -1245,43 +1277,11 @@ impl<C: Clock> Coordinator<C> {
         let Change::Membership { member, .. } = change else {
             return Ok(());
         };
-        if caller.reach() == Reach::Anyone {
-            return Ok(());
-        }
         let mut tx = self.store.read().await?;
-        let holders: BTreeSet<UserId> = tx
-            .role_members(self.org)
-            .await?
-            .into_iter()
-            .map(|(_, user, _)| user)
-            .collect();
-        let device_owner = match *member {
-            Member::Device(device) if device.org() == self.org => {
-                tx.device(device).await?.map(|found| found.owner)
-            }
-            Member::Device(_) | Member::User(_) | Member::Group(_) => None,
-        };
+        self.check_member_reach(&mut tx, *member, caller.reach())
+            .await?;
         tx.commit().await?;
-        let reaches = match *member {
-            Member::User(user) => !holders.contains(&user),
-            Member::Device(_) => device_owner.is_none_or(|owner| !holders.contains(&owner)),
-            Member::Group(child) => {
-                self.on_snapshot(|snapshot| {
-                    snapshot
-                        .compiler
-                        .devices_in(child)
-                        .into_iter()
-                        .filter_map(|device| snapshot.directory.owner(device))
-                        .all(|owner| !holders.contains(&owner))
-                })
-                .await?
-            }
-        };
-        if reaches {
-            Ok(())
-        } else {
-            Err(AdminError::Forbidden)
-        }
+        Ok(())
     }
 }
 

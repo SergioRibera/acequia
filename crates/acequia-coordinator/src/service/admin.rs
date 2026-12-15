@@ -227,7 +227,8 @@ fn refused(error: Error) -> AdminError {
             AdminError::NameTaken
         }
         Error::UserOwnsDevices { .. } => invalid(Field::Request, "the person still owns devices"),
-        Error::RoleHolder(_) => AdminError::Forbidden,
+        Error::RoleHolder(_) | Error::GroupHoldsRoleHolder(_) => AdminError::Forbidden,
+        Error::NamedByRules { rules } => AdminError::NamedByRules { rules },
         Error::HoldsRoles(_) => invalid(Field::Request, "take the person's roles away first"),
         Error::LastOwner => AdminError::LastOwner,
         Error::GroupCycle { .. } => invalid(Field::Request, "a group cannot be nested in itself"),
@@ -427,11 +428,13 @@ impl<C: Clock> Coordinator<C> {
             }
             AdminCall::GroupRename { group, name } => {
                 caller.require(Permission::People)?;
-                self.admin_rename_group(group, &name).await
+                self.admin_rename_group(group, &name, caller.reach()).await
             }
             AdminCall::GroupDelete { group } => {
                 caller.require(Permission::People)?;
-                self.delete_group(group).await.map_err(refused)?;
+                self.delete_group_within(group, caller.reach())
+                    .await
+                    .map_err(refused)?;
                 Ok(AdminReply::Done)
             }
             AdminCall::Devices { query, cursor } => {
