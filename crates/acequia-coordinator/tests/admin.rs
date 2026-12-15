@@ -83,6 +83,8 @@ on_every_backend!(
 
 /// How long a test waits for something that should happen.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long an exit node is gone before network admins hear it.
+const EXIT_DOWN_AFTER: Duration = Duration::from_secs(1);
 
 /// A running control server.
 struct Control {
@@ -105,6 +107,7 @@ impl Control {
             replica_heartbeat: Duration::from_millis(100),
             peer_timeout: Duration::from_millis(1_500),
             sweep_interval: Duration::from_millis(100),
+            exit_down_after: EXIT_DOWN_AFTER,
             ..ServerConfig::default()
         };
         let server = Server::bind(coordinator, &key, config).await.unwrap();
@@ -163,6 +166,8 @@ impl Control {
 struct Person {
     user: UserId,
     device: DeviceId,
+    keypair: StaticKeypair,
+    org_key: acequia_core::OrgPublicKey,
     session: Session,
     events: mpsc::Receiver<Event>,
     notices: broadcast::Receiver<Notice>,
@@ -203,10 +208,13 @@ impl Person {
             code,
             name: DeviceName::try_from(name).unwrap(),
         };
-        let (session, mut events) = Session::start(control.config(keypair), credentials, None);
+        let (session, mut events) =
+            Session::start(control.config(keypair.clone()), credentials, None);
         let notices = session.notices();
-        let device = until(&mut events, |event| match event {
-            Event::Registered(registration) => Some(registration.record.id()),
+        let (device, org_key) = until(&mut events, |event| match event {
+            Event::Registered(registration) => {
+                Some((registration.record.id(), registration.org_key))
+            }
             _ => None,
         })
         .await;
@@ -214,6 +222,8 @@ impl Person {
         Self {
             user,
             device,
+            keypair,
+            org_key,
             session,
             events,
             notices,
@@ -1225,14 +1235,39 @@ async fn exit_nodes_are_advertised_approved_and_used(h: Harness) {
             .unwrap(),
         SelfAccess::Allowed
     );
-    // The exit node's session ends: network admins hear it.
+    // The exit node holds its users as peers (it admits their sessions).
+    exit.netmap_until(|netmap| netmap.peers.contains_key(&user))
+        .await;
+    // The exit node's session ends: network admins hear it once it has
+    // been gone for the grace period, and again when it comes back.
+    let keypair = exit.keypair.clone();
+    let credentials = Credentials::Device {
+        device: exit.device,
+        org_key: exit.org_key,
+    };
+    let gone = std::time::Instant::now();
     exit.session.shutdown().await;
-    admin
+    let down = admin
         .notice(|notice| match notice {
             Notice::Admin(AdminEvent::ExitNodeDown { device }) => Some(device),
+            Notice::Admin(AdminEvent::ExitNodeUp { .. }) => panic!("up before down"),
             _ => None,
         })
         .await;
+    assert_eq!(down, exit.device);
+    assert!(
+        gone.elapsed() >= EXIT_DOWN_AFTER,
+        "told before the grace period"
+    );
+    let (back, _events) = Session::start(control.config(keypair), credentials, None);
+    let up = admin
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::ExitNodeUp { device }) => Some(device),
+            _ => None,
+        })
+        .await;
+    assert_eq!(up, exit.device);
+    back.shutdown().await;
     control.stop().await;
 }
 

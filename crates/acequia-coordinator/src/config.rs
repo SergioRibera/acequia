@@ -37,6 +37,7 @@
 //! peer_timeout_secs = 30
 //! send_timeout_secs = 10
 //! relay_port = 7448
+//! exit_down_after_secs = 300
 //!
 //! [netmap]
 //! max_outbound = 20000
@@ -198,6 +199,9 @@ pub struct ServeConfig {
     /// reach directly. 0 runs no relay. Default:
     /// [`crate::server::DEFAULT_RELAY_PORT`] (7448).
     pub relay_port: Option<u16>,
+    /// Seconds an approved exit node may be without a control session
+    /// before network admins are told it is down. Default: 300.
+    pub exit_down_after_secs: Option<u32>,
 }
 
 /// Overrides from the command line; `None` leaves the lower layers alone.
@@ -501,6 +505,11 @@ impl ServeConfig {
                 Some(0) => None,
                 Some(port) => Some(port),
             },
+            exit_down_after: seconds(
+                self.exit_down_after_secs,
+                "exit_down_after_secs",
+                defaults.exit_down_after,
+            )?,
             ..defaults
         })
     }

@@ -52,7 +52,7 @@ use std::time::Duration;
 use acequia_core::control::{
     ClientMessage, Envelope, ProtocolVersion, ReplicaId, ReplicaMessage, ServerMessage,
 };
-use acequia_core::{DevicePublicKey, OrgId, StaticKeypair};
+use acequia_core::{DeviceId, DevicePublicKey, OrgId, StaticKeypair};
 
 use acequia_dns::Fetcher;
 use bytes::Bytes;
@@ -142,6 +142,10 @@ pub struct ServerConfig {
     /// free port); `None` runs no relay. Nodes with a session here may
     /// reach each other through it when no direct path works.
     pub relay: Option<u16>,
+    /// How long an approved exit node may be without a control session
+    /// before network admins are told it is down (`ExitNodeDown`); it
+    /// coming back after that is told as `ExitNodeUp`.
+    pub exit_down_after: Duration,
 }
 
 impl Default for ServerConfig {
@@ -165,6 +169,7 @@ impl Default for ServerConfig {
             request_burst: 100,
             sweep_interval: Duration::from_secs(60),
             relay: None,
+            exit_down_after: Duration::from_secs(300),
         }
     }
 }
@@ -239,6 +244,8 @@ struct Shared<C> {
     stats: Arc<ServerStats>,
     /// Who may use the relay, when this replica runs one.
     relay: Option<Arc<relay::RelayClients>>,
+    /// Approved exit nodes this replica told network admins are down.
+    exits_down: std::sync::Mutex<std::collections::HashSet<DeviceId>>,
 }
 
 /// A bound control server.
@@ -418,6 +425,7 @@ impl<C: Clock + 'static> Server<C> {
             sender: socket.sender(),
             stats: Arc::clone(&stats),
             relay: relay_clients,
+            exits_down: std::sync::Mutex::default(),
         });
         background.spawn(watch_revision(Arc::clone(&shared)));
         background.spawn(maintain(Arc::clone(&shared)));
@@ -807,6 +815,22 @@ async fn deliver_notices<C: Clock>(shared: &Shared<C>, notices: Vec<Dispatch>) {
             let message = ServerMessage::Notice(Box::new(dispatch.notice.clone()));
             // Offline and overloaded sessions miss it.
             let _missed = shared.router.deliver(device, message);
+        }
+    }
+}
+
+/// Tells network admins an approved exit node came or went; whether
+/// anyone was told.
+async fn tell_exit_presence<C: Clock>(shared: &Shared<C>, device: DeviceId, up: bool) -> bool {
+    match shared.coordinator.exit_presence(device, up).await {
+        Ok(notices) => {
+            let told = !notices.is_empty();
+            deliver_notices(shared, notices).await;
+            told
+        }
+        Err(error) => {
+            tracing::warn!(%device, %error, "cannot tell exit-node presence");
+            false
         }
     }
 }

@@ -34,7 +34,7 @@ use tokio::time::Instant;
 use zudp::{PeerAddr, RawBytes};
 
 use super::router::{DeliverError, Mailbox};
-use super::{Shared, decode, deliver_notices, encode};
+use super::{Shared, decode, deliver_notices, encode, tell_exit_presence};
 use crate::error::Error;
 use crate::model::Clock;
 use crate::service::NetmapUpdate;
@@ -331,14 +331,35 @@ impl<C: Clock + 'static> Session<C> {
         self.peer
     }
 
-    /// Tells network admins an approved exit node came or went.
+    /// Tells network admins an approved exit node is down once it has been
+    /// without a session for `exit_down_after` (a restart or a short
+    /// network loss says nothing), and that it is back only after that.
     async fn exit_presence(&self, device: DeviceId, up: bool) {
-        match self.shared.coordinator.exit_presence(device, up).await {
-            Ok(notices) => deliver_notices(&self.shared, notices).await,
-            Err(error) => {
-                tracing::warn!(session = %self.id, %error, "cannot tell exit-node presence");
+        let shared = Arc::clone(&self.shared);
+        if up {
+            let was_down = shared
+                .exits_down
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&device);
+            if was_down {
+                tell_exit_presence(&shared, device, true).await;
             }
+            return;
         }
+        tokio::spawn(async move {
+            tokio::time::sleep(shared.config.exit_down_after).await;
+            if shared.router.is_online(device) || shared.router.is_online_elsewhere(device) {
+                return;
+            }
+            if tell_exit_presence(&shared, device, false).await {
+                shared
+                    .exits_down
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(device);
+            }
+        });
     }
 
     /// Sends the posture checks the node must report when they changed.
