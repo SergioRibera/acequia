@@ -50,15 +50,12 @@ pub fn status_report(status: &Status) -> String {
         "traffic:     {} sent, {} received, {} filtered, {} unroutable",
         t.sent, t.received, t.filtered, t.unroutable
     );
-    let _ = writeln!(
-        out,
-        "dns:         {}",
-        if status.preferences.accept_dns {
-            "system resolver uses the stub"
-        } else {
-            "system resolver untouched"
-        }
-    );
+    let accept = if status.preferences.accept_dns {
+        "yes"
+    } else {
+        "no"
+    };
+    let _ = writeln!(out, "accept dns:  {accept}");
     if let Some(exit) = status.preferences.exit_node {
         let _ = writeln!(out, "exit node:   {exit} (not routed yet)");
     }

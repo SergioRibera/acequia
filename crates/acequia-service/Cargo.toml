@@ -54,9 +54,12 @@ rtnetlink.workspace    = true
 zbus.workspace         = true
 
 [dev-dependencies]
-divan.workspace    = true
-proptest.workspace = true
-tempfile.workspace = true
+acequia-cli.workspace         = true
+acequia-coordinator.workspace = true
+divan.workspace               = true
+hickory-proto.workspace       = true
+proptest.workspace            = true
+tempfile.workspace            = true
 tokio              = { workspace = true, features = ["rt-multi-thread"] }
 
 [[bench]]

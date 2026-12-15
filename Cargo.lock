@@ -109,6 +109,8 @@ dependencies = [
 name = "acequia-service"
 version = "0.1.0"
 dependencies = [
+ "acequia-cli",
+ "acequia-coordinator",
  "acequia-core",
  "acequia-dns",
  "acequia-ipc",
@@ -118,6 +120,7 @@ dependencies = [
  "divan",
  "futures-util",
  "getrandom 0.4.4",
+ "hickory-proto",
  "istmo-core",
  "istmo-macros",
  "istmo-plugins",
