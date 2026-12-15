@@ -36,6 +36,9 @@ acequia-core.workspace       = true
 acequia-dns                  = { workspace = true, features = ["fetch"] }
 acequia-ipc.workspace        = true
 acequia-session.workspace    = true
+# Engine, filter, effective view and data plane, shared with the mobile
+# tunnel.
+acequia-tunnel.workspace     = true
 bytes.workspace              = true
 clap.workspace               = true
 confex.workspace             = true
@@ -57,9 +60,8 @@ zudp.workspace               = true
 [dev-dependencies]
 acequia-cli.workspace         = true
 acequia-coordinator.workspace = true
-divan.workspace               = true
+acequia-tunnel                = { workspace = true, features = ["test-support"] }
 hickory-proto.workspace       = true
-proptest.workspace            = true
 tempfile.workspace            = true
 tokio              = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
@@ -68,7 +70,3 @@ futures-util.workspace = true
 libc.workspace         = true
 rtnetlink.workspace    = true
 
-[[bench]]
-name    = "packet"
-# divan provides its own `main`.
-harness = false

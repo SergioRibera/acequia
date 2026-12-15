@@ -1,0 +1,45 @@
+[package]
+name = "acequia-tunnel"
+description = "acequia tunnel core: packet engine, inbound filter, effective view, zudp data plane and the node driver shared by the desktop service and the mobile tunnel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Netmap fixtures and packet builders for the tests of crates built on this
+# one (the desktop service's).
+test-support = []
+
+[dependencies]
+acequia-core.workspace = true
+bytes.workspace        = true
+# IP header views, checksums, GSO/GRO and prefixes on every target; the
+# desktop TUN queue types on Linux, macOS and Windows.
+istmo-vpn.workspace    = true
+thiserror.workspace    = true
+tokio                  = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tracing.workspace      = true
+# The data plane: tunneled packets as unreliable encrypted datagrams.
+zudp.workspace         = true
+
+# Desktop: the engine's pumps read istmo's TUN queues on the tokio runtime
+# that polls them.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+istmo-vpn = { workspace = true, features = ["tokio"] }
+
+[dev-dependencies]
+divan.workspace    = true
+proptest.workspace = true
+tokio              = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[[bench]]
+name    = "packet"
+# divan provides its own `main`.
+harness = false

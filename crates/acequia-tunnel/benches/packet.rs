@@ -13,12 +13,12 @@ use acequia_core::{
     AliasTable, DeviceId, DeviceName, DevicePublicKey, DeviceRecord, GroupId, InboundRule, LocalId,
     Netmap, OrgSigningKey, Peer, PortRange, Protocol, Subject, Transport, UserId,
 };
-use acequia_service::filter::{Conntrack, InboundFilter};
-use acequia_service::packet::checksum::Checksum;
-use acequia_service::packet::gro::MAX_IOV;
-use acequia_service::packet::gso::{GsoKind, segment};
-use acequia_service::packet::{CoalesceConfig, Coalescer, IpHeader, PeerBatch, VirtioNetHdr};
-use acequia_service::translate::Addressing;
+use acequia_tunnel::filter::{Conntrack, InboundFilter};
+use acequia_tunnel::packet::checksum::Checksum;
+use acequia_tunnel::packet::gro::MAX_IOV;
+use acequia_tunnel::packet::gso::{GsoKind, segment};
+use acequia_tunnel::packet::{CoalesceConfig, Coalescer, IpHeader, PeerBatch, VirtioNetHdr};
+use acequia_tunnel::translate::Addressing;
 
 fn main() {
     divan::main();

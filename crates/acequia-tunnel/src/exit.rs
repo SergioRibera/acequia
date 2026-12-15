@@ -80,7 +80,8 @@ impl DestinationPolicy {
 }
 
 /// Whether `prefix` covers `addr`.
-pub(crate) fn contains(prefix: IpPrefix, addr: IpAddr) -> bool {
+#[must_use]
+pub fn contains(prefix: IpPrefix, addr: IpAddr) -> bool {
     let len = u32::from(prefix.prefix_len());
     match (prefix.network(), addr) {
         (IpAddr::V4(net), IpAddr::V4(addr)) => {
@@ -303,7 +304,7 @@ mod tests {
     use acequia_core::{LocalId, OrgId};
 
     use super::*;
-    use crate::test_support::packets::{ipv4, tcp, udp};
+    use crate::testing::packets::{ipv4, tcp, udp};
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()

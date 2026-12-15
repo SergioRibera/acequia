@@ -17,8 +17,8 @@ use crate::packet::CoalesceConfig;
 use crate::packet::checksum::Checksum;
 use crate::packet::gso::{TCP_ACK, TCP_PSH};
 use crate::packet::ip::proto;
-use crate::test_support::NetmapFixture;
-use crate::test_support::packets::{checksums_valid, ipv4, ipv6, tcp, udp};
+use crate::testing::NetmapFixture;
+use crate::testing::packets::{checksums_valid, ipv4, ipv6, tcp, udp};
 
 #[derive(Debug)]
 struct FakeTun {

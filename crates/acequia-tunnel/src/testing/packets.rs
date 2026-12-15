@@ -8,7 +8,7 @@ use crate::packet::ip::{IPV4_HEADER, IPV6_HEADER, IpHeader, proto};
 /// IPv4 packet `src` → `dst` carrying `l4` as `protocol`, with a valid
 /// header checksum, DF set and the transport checksum computed when the
 /// protocol has one.
-pub(crate) fn ipv4(src: Ipv4Addr, dst: Ipv4Addr, protocol: u8, l4: &[u8]) -> Vec<u8> {
+pub fn ipv4(src: Ipv4Addr, dst: Ipv4Addr, protocol: u8, l4: &[u8]) -> Vec<u8> {
     let total = u16::try_from(IPV4_HEADER + l4.len()).unwrap();
     let mut packet = vec![0u8; IPV4_HEADER];
     packet[0] = 0x45;
@@ -27,7 +27,7 @@ pub(crate) fn ipv4(src: Ipv4Addr, dst: Ipv4Addr, protocol: u8, l4: &[u8]) -> Vec
 }
 
 /// IPv6 packet `src` → `dst` carrying `l4` as `protocol`.
-pub(crate) fn ipv6(src: Ipv6Addr, dst: Ipv6Addr, protocol: u8, l4: &[u8]) -> Vec<u8> {
+pub fn ipv6(src: Ipv6Addr, dst: Ipv6Addr, protocol: u8, l4: &[u8]) -> Vec<u8> {
     let payload = u16::try_from(l4.len()).unwrap();
     let mut packet = vec![0u8; IPV6_HEADER];
     packet[0] = 0x60;
@@ -42,7 +42,7 @@ pub(crate) fn ipv6(src: Ipv6Addr, dst: Ipv6Addr, protocol: u8, l4: &[u8]) -> Vec
 }
 
 /// TCP header (20 bytes, no options) plus payload; checksum left zero.
-pub(crate) fn tcp(src: u16, dst: u16, seq: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+pub fn tcp(src: u16, dst: u16, seq: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
     let mut segment = vec![0u8; 20];
     segment[0..2].copy_from_slice(&src.to_be_bytes());
     segment[2..4].copy_from_slice(&dst.to_be_bytes());
@@ -56,7 +56,7 @@ pub(crate) fn tcp(src: u16, dst: u16, seq: u32, flags: u8, payload: &[u8]) -> Ve
 }
 
 /// UDP header plus payload; checksum left zero.
-pub(crate) fn udp(src: u16, dst: u16, payload: &[u8]) -> Vec<u8> {
+pub fn udp(src: u16, dst: u16, payload: &[u8]) -> Vec<u8> {
     let len = u16::try_from(8 + payload.len()).unwrap();
     let mut datagram = vec![0u8; 8];
     datagram[0..2].copy_from_slice(&src.to_be_bytes());
@@ -67,7 +67,7 @@ pub(crate) fn udp(src: u16, dst: u16, payload: &[u8]) -> Vec<u8> {
 }
 
 /// Computes the TCP / UDP / ICMP checksum of a packet in place.
-pub(crate) fn fill_l4_checksum(packet: &mut [u8]) {
+pub fn fill_l4_checksum(packet: &mut [u8]) {
     let header = IpHeader::parse(packet).unwrap();
     let start = header.l4_offset;
     let len = header.total_len - start;
@@ -98,7 +98,7 @@ pub(crate) fn fill_l4_checksum(packet: &mut [u8]) {
 }
 
 /// Whether every checksum of the packet verifies.
-pub(crate) fn checksums_valid(packet: &[u8]) -> bool {
+pub fn checksums_valid(packet: &[u8]) -> bool {
     let header = IpHeader::parse(packet).unwrap();
     if !header.is_v6()
         && Checksum::default()

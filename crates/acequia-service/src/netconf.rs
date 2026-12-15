@@ -76,7 +76,7 @@ mod tests {
     use acequia_core::{DeviceId, LocalId, OrgId};
 
     use super::*;
-    use crate::test_support::NetmapFixture;
+    use acequia_tunnel::testing::NetmapFixture;
 
     #[test]
     fn derives_addresses_and_routes_from_the_netmap() {

@@ -389,8 +389,8 @@ mod tests {
     use acequia_core::{LocalId, OrgId};
 
     use super::*;
-    use crate::test_support::NetmapFixture;
-    use crate::test_support::packets::{checksums_valid, ipv4, ipv6, tcp, udp};
+    use crate::testing::NetmapFixture;
+    use crate::testing::packets::{checksums_valid, ipv4, ipv6, tcp, udp};
 
     struct World {
         fx: NetmapFixture,

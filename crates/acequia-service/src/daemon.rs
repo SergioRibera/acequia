@@ -51,7 +51,6 @@
 mod account;
 mod blocklists;
 mod on_demand;
-mod peers;
 mod tunnel;
 mod view;
 
@@ -78,7 +77,6 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use self::blocklists::{Blocklists, error_chain};
 use self::on_demand::{Answer, LazyNames, NameQuery};
-use self::peers::{EffectiveView, ViewChanges};
 use self::tunnel::{
     ExitRoute, Journals, SystemDnsWanted, Tunnel, TunnelEvent, TunnelParams, exit_resolver,
 };
@@ -92,6 +90,7 @@ use crate::ipc::{IpcHandler, IpcService, access_policy};
 use crate::logs::LogRing;
 use crate::posture::{HostPosture, PostureProbe};
 use crate::state::{Identity, Prefs, StateDir, StateError};
+use acequia_tunnel::view::{EffectiveView, ViewChanges};
 
 /// Interval at which a changed netmap and pairs are written to the state
 /// directory, and traffic is reported to keep on-demand pairs alive.

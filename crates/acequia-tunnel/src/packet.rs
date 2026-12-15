@@ -41,7 +41,7 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use super::*;
-    use crate::test_support::packets::{ipv4, ipv6, tcp, udp};
+    use crate::testing::packets::{ipv4, ipv6, tcp, udp};
 
     #[test]
     fn transport_of_tcp_and_udp_behind_extension_headers() {

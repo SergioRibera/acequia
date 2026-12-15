@@ -8,10 +8,8 @@ use std::time::Duration;
 
 use acequia_core::control::PeerEndpoints;
 use acequia_core::{DeviceId, LocalId, OrgId, StaticKeypair};
-use acequia_service::dataplane::{
-    Attach, DataPlane, PacketIo, ZudpDataPlane, ZudpIo, ZudpSettings,
-};
-use acequia_service::packet::PeerBatch;
+use acequia_tunnel::dataplane::{Attach, DataPlane, PacketIo, ZudpDataPlane, ZudpIo, ZudpSettings};
+use acequia_tunnel::packet::PeerBatch;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 

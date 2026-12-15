@@ -177,7 +177,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::test_support::NetmapFixture;
+    use crate::testing::NetmapFixture;
 
     #[test]
     fn merges_ranges() {

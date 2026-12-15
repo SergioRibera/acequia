@@ -17,21 +17,22 @@ use acequia_core::{DeviceId, InboundRule, Netmap, OutboundMode, PeerChanges};
 
 /// What one change did to the effective view.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct ViewChanges {
+pub struct ViewChanges {
     /// The view was rebuilt from a snapshot: consumers rebuild too and
     /// `peers` is empty.
-    pub(crate) rebuilt: bool,
+    pub rebuilt: bool,
     /// Peers added or whose entry changed, and peers removed.
-    pub(crate) peers: PeerChanges,
+    pub peers: PeerChanges,
     /// The rule set changed.
-    pub(crate) rules: bool,
+    pub rules: bool,
     /// The netmap changed (version, DNS settings, outbound mode).
-    pub(crate) netmap: bool,
+    pub netmap: bool,
 }
 
 impl ViewChanges {
     /// Whether nothing changed.
-    pub(crate) fn is_empty(&self) -> bool {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
         !self.rebuilt
             && !self.rules
             && !self.netmap
@@ -42,7 +43,7 @@ impl ViewChanges {
 
 /// The held netmap, the on-demand pairs and the view merged from them.
 #[derive(Debug, Default)]
-pub(crate) struct EffectiveView {
+pub struct EffectiveView {
     held: Option<Arc<Netmap>>,
     pairs: BTreeMap<DeviceId, OnDemandPeer>,
     view: Option<Netmap>,
@@ -50,48 +51,53 @@ pub(crate) struct EffectiveView {
 
 impl EffectiveView {
     /// The netmap as the session holds it (the delta base, persisted).
-    pub(crate) fn held(&self) -> Option<&Arc<Netmap>> {
+    #[must_use]
+    pub fn held(&self) -> Option<&Arc<Netmap>> {
         self.held.as_ref()
     }
 
     /// The netmap plus the on-demand pairs; `None` before the first
     /// netmap.
-    pub(crate) fn view(&self) -> Option<&Netmap> {
+    #[must_use]
+    pub fn view(&self) -> Option<&Netmap> {
         self.view.as_ref()
     }
 
     /// The on-demand pairs, by peer.
-    pub(crate) fn pairs(&self) -> impl ExactSizeIterator<Item = &OnDemandPeer> {
+    pub fn pairs(&self) -> impl ExactSizeIterator<Item = &OnDemandPeer> {
         self.pairs.values()
     }
 
     /// Whether `peer` is in the view only through an on-demand pair.
-    pub(crate) fn is_on_demand(&self, peer: DeviceId) -> bool {
+    #[must_use]
+    pub fn is_on_demand(&self, peer: DeviceId) -> bool {
         self.pairs.contains_key(&peer) && !self.in_netmap(peer)
     }
 
     /// Whether `peer` connected to the node (an inbound pair).
-    pub(crate) fn connected_in(&self, peer: DeviceId) -> bool {
+    #[must_use]
+    pub fn connected_in(&self, peer: DeviceId) -> bool {
         self.pairs
             .get(&peer)
             .is_some_and(|pair| pair.inbound.is_some())
     }
 
     /// Whether the node looks peers up instead of holding them.
-    pub(crate) fn is_lazy(&self) -> bool {
+    #[must_use]
+    pub fn is_lazy(&self) -> bool {
         self.held
             .as_ref()
             .is_some_and(|netmap| netmap.outbound == OutboundMode::Lazy)
     }
 
     /// Forgets everything (logout).
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         *self = Self::default();
     }
 
     /// Applies a netmap from the session: `changes` are the peers its delta
     /// touched, `None` for a snapshot (the view is rebuilt).
-    pub(crate) fn set_netmap(
+    pub fn set_netmap(
         &mut self,
         netmap: Arc<Netmap>,
         changes: Option<&PeerChanges>,
@@ -155,7 +161,7 @@ impl EffectiveView {
 
     /// A device connected to the node: it becomes (or stays) an inbound
     /// pair with the rules that admit it.
-    pub(crate) fn incoming(&mut self, incoming: &Incoming) -> ViewChanges {
+    pub fn incoming(&mut self, incoming: &Incoming) -> ViewChanges {
         let id = incoming.peer.record.id();
         let outbound = self.pairs.get(&id).is_some_and(|pair| pair.outbound);
         let mut peer = incoming.peer.clone();
@@ -168,7 +174,7 @@ impl EffectiveView {
     }
 
     /// Applies the session's report on the pairs.
-    pub(crate) fn on_demand(&mut self, changes: OnDemand) -> ViewChanges {
+    pub fn on_demand(&mut self, changes: OnDemand) -> ViewChanges {
         let mut out = self.remove_pairs(&changes.removed);
         let upserted = self.upsert_pairs(changes.upserts);
         out.peers.upserted = upserted.peers.upserted;
@@ -180,10 +186,7 @@ impl EffectiveView {
     }
 
     /// Adds or updates pairs.
-    pub(crate) fn upsert_pairs(
-        &mut self,
-        entries: impl IntoIterator<Item = OnDemandPeer>,
-    ) -> ViewChanges {
+    pub fn upsert_pairs(&mut self, entries: impl IntoIterator<Item = OnDemandPeer>) -> ViewChanges {
         let mut out = ViewChanges::default();
         for mut entry in entries {
             if !entry.outbound && entry.inbound.is_none() {
@@ -215,7 +218,7 @@ impl EffectiveView {
     }
 
     /// Ends pairs.
-    pub(crate) fn remove_pairs(&mut self, peers: &[DeviceId]) -> ViewChanges {
+    pub fn remove_pairs(&mut self, peers: &[DeviceId]) -> ViewChanges {
         let mut out = ViewChanges::default();
         for &id in peers {
             out.rules |= self.drop_pair(id, &mut out.peers);
@@ -288,7 +291,7 @@ mod tests {
     use acequia_core::{InboundRule, PortRange, Protocol, Subject};
 
     use super::*;
-    use crate::test_support::NetmapFixture;
+    use crate::testing::NetmapFixture;
 
     fn rule(from: DeviceId, port: u16) -> InboundRule {
         InboundRule {

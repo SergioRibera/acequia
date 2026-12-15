@@ -446,7 +446,7 @@ mod tests {
     use acequia_core::OrgSigningKey;
 
     use super::*;
-    use crate::test_support::NetmapFixture;
+    use acequia_tunnel::testing::NetmapFixture;
 
     fn identity(device: DeviceId) -> Identity {
         let key = OrgSigningKey::from_secret(&[3; 32]);
