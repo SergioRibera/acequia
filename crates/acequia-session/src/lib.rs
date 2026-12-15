@@ -29,6 +29,25 @@
 //! coordinator ends (the policy changed, the device was revoked) must be
 //! torn down at once, like a peer a netmap delta removes.
 //!
+//! # Administration, notices and posture
+//!
+//! Admin screens call the coordinator through the session:
+//! [`Session::admin`] sends any [`AdminCall`] (what a proxy such as the
+//! desktop service relaying the app's IPC requests uses), and one typed
+//! method per call ([`Session::rules`], [`Session::submit`],
+//! [`Session::approve`], [`Session::explain`], ...) wraps it. The
+//! coordinator authorises every call by the roles of the device's owner;
+//! refusals arrive as [`AdminCallError::Refused`]. Calls are answered only
+//! while connected ([`RequestError::Disconnected`] otherwise).
+//!
+//! Pushes that are not netmap events (requests to approve, decisions,
+//! posture failing or fixed, exit nodes, new policy versions) arrive on
+//! [`Session::notices`], a broadcast every subscriber gets; the app picks
+//! an OS notification or a snackbar. The coordinator says which posture
+//! checks it wants through [`Session::posture_required`]; the device
+//! reports them with [`Session::report_posture`], and the last report is
+//! sent again first thing after every reconnection.
+//!
 //! The device's X25519 static key is its identity: the transport proves it
 //! to the coordinator, which checks it is the key the device registered.
 //!
