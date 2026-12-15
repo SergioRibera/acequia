@@ -167,7 +167,11 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
             id: local_id(ctx, id),
             name: String::new(),
             region: String::new(),
-            path: PeerPath::Connecting,
+            path: match status.exit.using {
+                acequia_ipc::ExitUse::Active { .. } => PeerPath::Direct { latency_ms: 0 },
+                acequia_ipc::ExitUse::Unavailable { .. } => PeerPath::Offline { since: Ago(0) },
+                acequia_ipc::ExitUse::Direct => PeerPath::Connecting,
+            },
         }),
         dns_blocked_today: 0,
         dns_active: status.preferences.accept_dns,
@@ -473,17 +477,26 @@ impl Backend for IpcBackend {
         self.done(if up { Request::Up } else { Request::Down })
     }
 
+    /// The exit nodes the device's rules let it use, as the netmap lists
+    /// them; the service refuses any other.
     fn exit_nodes_available(&self) -> Pending<Vec<ExitChoice>> {
-        let peers = self.peers();
+        let call = self.call(Request::ExitNodes);
+        let ctx = Arc::clone(&self.ctx);
         Box::pin(async move {
-            Ok(peers
-                .await?
+            let Reply::ExitNodes(exits) = call.await? else {
+                return Err(unexpected());
+            };
+            Ok(exits
                 .into_iter()
-                .map(|p| ExitChoice {
-                    id: p.id,
-                    region: p.owner,
-                    name: p.name,
-                    path: p.path,
+                .map(|exit| ExitChoice {
+                    id: local_id(&ctx, exit.id),
+                    name: exit.name.to_string(),
+                    region: String::new(),
+                    path: if exit.online {
+                        PeerPath::Direct { latency_ms: 0 }
+                    } else {
+                        PeerPath::Offline { since: Ago(0) }
+                    },
                 })
                 .collect())
         })
