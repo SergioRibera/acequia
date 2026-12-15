@@ -1150,17 +1150,27 @@ impl<C: Clock + 'static> Session<C> {
         let Some(frame) = encode(self.version, message, home) else {
             return Flow::Close;
         };
-        let sent = self
-            .shared
-            .sender
-            .send_stream(RawBytes(frame), self.peer, zudp::DEFAULT_STREAM)
-            .await;
-        if sent.is_ok() {
-            Flow::Continue
-        } else {
+        // Reliable sends wait for room in the node's window (zudp flow
+        // control); a node that makes none is stalled and loses its
+        // session instead of holding this task.
+        let sent = tokio::time::timeout(
+            self.shared.config.send_timeout,
+            self.shared
+                .sender
+                .send_stream(RawBytes(frame), self.peer, zudp::DEFAULT_STREAM),
+        )
+        .await;
+        match sent {
+            Ok(Ok(())) => Flow::Continue,
             // zudp errors may name the node's address: not logged.
-            tracing::debug!(session = %self.id, "cannot send to the node");
-            Flow::Close
+            Ok(Err(_)) => {
+                tracing::debug!(session = %self.id, "cannot send to the node");
+                Flow::Close
+            }
+            Err(_) => {
+                tracing::info!(session = %self.id, "node stalled its stream; closing the session");
+                Flow::Close
+            }
         }
     }
 

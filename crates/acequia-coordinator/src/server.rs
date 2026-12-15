@@ -76,10 +76,13 @@ pub const DEFAULT_PORT: u16 = 7447;
 /// fragments of about one MTU, so a larger message would never arrive.
 pub const MAX_FRAME: usize = 1_000_000;
 
-/// Frames per stream kept for retransmission. zudp drops them by age (10 s),
-/// not on delivery, and a frame evicted early can never be retransmitted:
-/// room for a chunked snapshot of about 10 MB sent within that age.
+/// Reliable frames in flight per stream (zudp keeps each until the node
+/// acknowledges it, and never sends past the node's window): room for the
+/// chunk window of a netmap transfer and the pushes around it.
 const SENT_BUFFER_FRAMES: usize = 8_192;
+
+/// Longest wait for the transport to take the `Close` notices at shutdown.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 /// How often due blocklist sources are looked for.
 const BLOCKLIST_CHECK_INTERVAL: Duration = Duration::from_hours(1);
@@ -117,6 +120,10 @@ pub struct ServerConfig {
     /// Transport silence after which zudp drops a peer (a node or a
     /// replica link); zudp probes every third of it.
     pub peer_timeout: Duration,
+    /// Longest wait for room in a node's or replica's reliable stream
+    /// (zudp's flow control): a peer that makes none for this long is
+    /// stalled and its session or link is closed.
+    pub send_timeout: Duration,
     /// Most outbound peers a netmap carries ahead of time; caps the budget
     /// each node declares.
     pub max_outbound: u32,
@@ -145,6 +152,7 @@ impl Default for ServerConfig {
             replica_heartbeat: Duration::from_secs(10),
             replica_expiry: Duration::from_secs(30),
             peer_timeout: Duration::from_secs(30),
+            send_timeout: Duration::from_secs(10),
             max_outbound: 20_000,
             max_on_demand: 4_096,
             requests_per_sec: 20,
@@ -389,6 +397,9 @@ impl<C: Clock + 'static> Server<C> {
             }
         };
         dispatcher.close_all().await;
+        // Every node and replica hears at once that this one is gone
+        // (authenticated `Close`), instead of waiting for its timeout.
+        let _late = tokio::time::timeout(CLOSE_WAIT, socket.close()).await;
         background.shutdown().await;
         if advertised.is_some() {
             let replica = dispatcher.shared.router.replica();
@@ -584,6 +595,7 @@ impl<C: Clock + 'static> Dispatcher<C> {
         }
         let (out, mut queue) = mpsc::channel::<ReplicaMessage>(router::LINK_QUEUE);
         let sender = self.shared.sender.clone();
+        let send_timeout = self.shared.config.send_timeout;
         let home = Some(self.shared.coordinator.org_id());
         let writer = self.link_writers.spawn(async move {
             while let Some(message) = queue.recv().await {
@@ -598,10 +610,14 @@ impl<C: Clock + 'static> Dispatcher<C> {
                         continue;
                     }
                 };
-                let sent = sender
-                    .send_stream(RawBytes(Bytes::from(frame)), peer, zudp::DEFAULT_STREAM)
-                    .await;
-                if sent.is_err() {
+                // A stalled replica fills the link queue behind this send:
+                // the link is dropped and redialed instead.
+                let sent = tokio::time::timeout(
+                    send_timeout,
+                    sender.send_stream(RawBytes(Bytes::from(frame)), peer, zudp::DEFAULT_STREAM),
+                )
+                .await;
+                if !matches!(sent, Ok(Ok(()))) {
                     break;
                 }
             }

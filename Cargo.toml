@@ -47,9 +47,10 @@ tempfile      = "3.27"
 thiserror     = "2.0"
 tokio         = { version = "1.54", default-features = false }
 tracing       = "0.1"
-# Control transport (and later the data plane). `security`: Noise XX with
-# X25519 static keys, which are the devices' and coordinator's identities.
-zudp          = { version = "0.4", default-features = false, features = ["security"] }
+# Control transport and data plane. `security`: Noise (XX, IK) with X25519
+# static keys, which are the devices' and coordinator's identities; the
+# coordinator adds `relay`.
+zudp          = { version = "0.5", default-features = false, features = ["security"] }
 
 # Client service: tunnel device, addresses and routes, system DNS and
 # network change notifications on Linux, macOS and Windows (the desktop
@@ -213,3 +214,7 @@ istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "2
 istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "2f3e07ff789c93a68596f91b25b7c4c705cf96a3" }
 istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "2f3e07ff789c93a68596f91b25b7c4c705cf96a3" }
 istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "2f3e07ff789c93a68596f91b25b7c4c705cf96a3" }
+# zudp from git until 0.5 is published: wire version 6 (flow-controlled
+# reliable streams, authenticated Close), IK-only sockets, the runtime key
+# allowlist and relay path validation.
+zudp                 = { git = "https://github.com/OxidShell/zudp", rev = "cbbae4d4846d34fbe4665fb4069aee762f35c1f6" }

@@ -35,6 +35,7 @@
 //! replica_heartbeat_secs = 10
 //! replica_expiry_secs = 30
 //! peer_timeout_secs = 30
+//! send_timeout_secs = 10
 //!
 //! [netmap]
 //! max_outbound = 20000
@@ -187,6 +188,10 @@ pub struct ServeConfig {
     /// Seconds of transport silence after which a node or a replica link is
     /// dropped. Default: 30.
     pub peer_timeout_secs: Option<u32>,
+    /// Seconds a node or replica may keep its reliable stream without room
+    /// (zudp flow control) before its session or link is closed.
+    /// Default: 10.
+    pub send_timeout_secs: Option<u32>,
 }
 
 /// Overrides from the command line; `None` leaves the lower layers alone.
@@ -479,6 +484,11 @@ impl ServeConfig {
                 self.peer_timeout_secs,
                 "peer_timeout_secs",
                 defaults.peer_timeout,
+            )?,
+            send_timeout: seconds(
+                self.send_timeout_secs,
+                "send_timeout_secs",
+                defaults.send_timeout,
             )?,
             ..defaults
         })

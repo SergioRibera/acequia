@@ -14,7 +14,7 @@ use acequia_core::{OrgId, PostureReport, PostureRequired};
 use bytes::Bytes;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
-use zudp::{Keypair, RawBytes, Zudp, ZudpConn};
+use zudp::{Keypair, Packet, PeerAddr, PeerEvent, PeerEvents, RawBytes, Zudp, ZudpSocket};
 
 use crate::backoff::Backoff;
 use crate::state::{Action, End, LookupStart, Reply, State};
@@ -53,9 +53,20 @@ enum Waiter {
     Admin(AdminWaiter),
 }
 
-/// One connection to the coordinator.
+/// Longest wait for the coordinator to take the `Close` notices when a
+/// connection ends.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// One connection to the coordinator: a socket of its own holding exactly
+/// one session, with the coordinator.
 struct Connection {
-    conn: ZudpConn<RawBytes>,
+    socket: ZudpSocket<RawBytes>,
+    /// The coordinator's handle; follows it when it migrates.
+    peer: PeerAddr,
+    events: PeerEvents,
+    /// Longest wait for room in the reliable stream before the coordinator
+    /// counts as stalled.
+    send_timeout: Duration,
     version: ProtocolVersion,
     /// The organization ids travel relative to; set once known.
     home: Option<OrgId>,
@@ -201,9 +212,12 @@ impl Driver {
             Err(end) => return (end, false),
         };
         if let Err(end) = self.identify(&mut connection).await {
+            connection.close().await;
             return (end, false);
         }
-        (self.stream(&mut connection).await, true)
+        let end = self.stream(&mut connection).await;
+        connection.close().await;
+        (end, true)
     }
 
     async fn open(&self) -> Result<Connection, End> {
@@ -215,21 +229,33 @@ impl Driver {
             SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
             SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
         };
-        let conn = Zudp::default()
+        let coordinator_key = *self.config.coordinator_key.as_bytes();
+        // Noise XX with the coordinator's key pinned: a coordinator that
+        // answers with another key is told apart from one that does not
+        // answer (IK would only time out).
+        let socket = Zudp::default()
             .bind_ip(bind)
             .port(0)
             .security(keypair)
-            .pin_remote_key(*self.config.coordinator_key.as_bytes())
+            .pin_remote_key(coordinator_key)
             .handshake_timeout(self.config.handshake_timeout)
             .peer_timeout(self.config.timeout)
-            .connect::<RawBytes>(self.config.coordinator)
+            .listen::<RawBytes>()
+            .await
+            .map_err(|error| End::Retry(Disconnect::Transport(Arc::new(error))))?;
+        let events = socket.events();
+        let peer = socket
+            .connect(self.config.coordinator)
             .await
             .map_err(|error| match error {
                 zudp::Error::KeyMismatch => End::Stop(Stop::CoordinatorKeyMismatch),
                 error => End::Retry(Disconnect::Transport(Arc::new(error))),
             })?;
         Ok(Connection {
-            conn,
+            socket,
+            peer,
+            events,
+            send_timeout: self.config.timeout,
             version: ProtocolVersion::HELLO,
             home: self.state.home(),
             last_heard: Instant::now(),
@@ -280,7 +306,7 @@ impl Driver {
         sweep.reset();
         loop {
             let step = tokio::select! {
-                frame = connection.conn.recv() => match frame {
+                frame = connection.recv() => match frame {
                     Ok(packet) => {
                         connection.last_heard = Instant::now();
                         match connection.decode(&packet.msg.0) {
@@ -434,7 +460,7 @@ impl Driver {
 
     /// The next message, within the timeout.
     async fn receive(&self, connection: &mut Connection) -> Result<ServerMessage, End> {
-        let packet = tokio::time::timeout(self.config.timeout, connection.conn.recv())
+        let packet = tokio::time::timeout(self.config.timeout, connection.recv())
             .await
             .map_err(|_| Disconnect::Timeout)?
             .map_err(|error| Disconnect::Transport(Arc::new(error)))?;
@@ -456,10 +482,54 @@ impl Connection {
         let frame = Envelope::new(self.version, message)
             .encode(self.home)
             .map_err(Stop::Encode)?;
-        self.conn
-            .send(RawBytes(Bytes::from(frame)))
-            .await
-            .map_err(|error| Disconnect::Transport(Arc::new(error)).into())
+        // Reliable sends wait for room in the coordinator's window; one
+        // that never makes room ends the connection.
+        match tokio::time::timeout(
+            self.send_timeout,
+            self.socket.send(RawBytes(Bytes::from(frame)), self.peer),
+        )
+        .await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(Disconnect::Transport(Arc::new(error)).into()),
+            Err(_) => Err(Disconnect::Timeout.into()),
+        }
+    }
+
+    /// The next message from the coordinator; fails once its session ended
+    /// (closed, timed out, removed). Cancel safe.
+    async fn recv(&mut self) -> Result<Packet<RawBytes>, zudp::Error> {
+        loop {
+            tokio::select! {
+                biased;
+                packet = self.socket.recv() => {
+                    let packet = packet?;
+                    // Only the coordinator holds a session with this socket.
+                    if packet.from == self.peer {
+                        return Ok(packet);
+                    }
+                }
+                event = self.events.recv() => match event? {
+                    PeerEvent::Migrated { from, to } if from == self.peer => self.peer = to,
+                    PeerEvent::Disconnected { addr, reason } if addr == self.peer => {
+                        return Err(match reason {
+                            zudp::DisconnectReason::TimedOut => zudp::Error::PeerTimeout { peer: addr },
+                            zudp::DisconnectReason::Closed(reason) => {
+                                zudp::Error::PeerClosed { peer: addr, reason }
+                            }
+                            _ => zudp::Error::PeerRemoved { peer: addr },
+                        });
+                    }
+                    _ => {}
+                },
+            }
+        }
+    }
+
+    /// Tells the coordinator the session ended (authenticated `Close`), so
+    /// it does not wait for its timeout.
+    async fn close(&self) {
+        let _late = tokio::time::timeout(CLOSE_WAIT, self.socket.close()).await;
     }
 
     fn decode(&self, frame: &[u8]) -> Result<ServerMessage, End> {

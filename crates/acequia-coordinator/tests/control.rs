@@ -64,6 +64,7 @@ macro_rules! on_every_backend {
 
 on_every_backend!(
     redeem_gives_a_snapshot,
+    a_node_that_leaves_ends_its_session_at_once,
     registrations_and_policy_changes_arrive_as_acked_deltas,
     reconnecting_resumes_from_the_held_netmap,
     revoked_devices_are_kicked_and_rejected,
@@ -184,7 +185,7 @@ impl Control {
 fn test_config() -> ServerConfig {
     ServerConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
-        // zudp has no close frame: a node that leaves is noticed by silence.
+        // Nodes that vanish without a `Close` are noticed by silence.
         session_timeout: Duration::from_secs(2),
         revision_poll: Duration::from_millis(50),
         linger: Duration::from_millis(300),
@@ -331,6 +332,22 @@ async fn redeem_gives_a_snapshot(h: Harness) {
     acked(&h, node.device, node.netmap.version).await;
     assert_eq!(control.stats.sessions(), 1);
     node.session.shutdown().await;
+    control.stop().await;
+}
+
+async fn a_node_that_leaves_ends_its_session_at_once(h: Harness) {
+    let control = Control::start(&h).await;
+    let node = Node::register(&h, &control, "laptop").await;
+    control.sessions_reach(1).await;
+    let left = std::time::Instant::now();
+    node.session.shutdown().await;
+    // The authenticated `Close` arrives long before silence would count.
+    control.sessions_reach(0).await;
+    assert!(
+        left.elapsed() < test_config().peer_timeout / 2,
+        "the session ended by timeout, not by the node's close: {:?}",
+        left.elapsed()
+    );
     control.stop().await;
 }
 
