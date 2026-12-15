@@ -15,7 +15,9 @@ use acequia_ipc::{
     CoordinatorTarget, ExitNode, ExitStatus, IpcError, Login, LoginState, Preferences, Request,
     SessionState, SystemDns, TunnelState,
 };
-use acequia_session::{Credentials, Event, Held, Session, SessionConfig, Stop};
+use acequia_session::{
+    CoordinatorResolver, Credentials, Event, Held, Session, SessionConfig, Stop,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -233,7 +235,25 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         mut commands: mpsc::Receiver<Command>,
         options: StartOptions,
     ) {
-        if let Some(login) = options.login {
+        let login = match (options.login, options.join) {
+            (Some(login), _) => Some(login),
+            (None, Some(join)) => {
+                match CoordinatorResolver::default()
+                    .resolve(join.link.endpoints())
+                    .await
+                {
+                    Ok(address) => Some(join.login(address)),
+                    Err(error) => {
+                        let reason = crate::error_chain(&error);
+                        tracing::warn!(%reason, "join at start refused");
+                        self.shared.update(|core| core.last_error = Some(reason));
+                        None
+                    }
+                }
+            }
+            (None, None) => None,
+        };
+        if let Some(login) = login {
             if let Err(error) = self.login(login).await {
                 tracing::warn!(%error, "login at start refused");
                 self.shared
@@ -347,7 +367,10 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::SetOperator { .. }
             | Request::Admin(_)
             | Request::Posture
-            | Request::ExitNodes => Err(IpcError::Malformed),
+            | Request::ExitNodes
+            // The node resolves the link and sends the login it amounts to.
+            | Request::InspectInvite(_)
+            | Request::Join(_) => Err(IpcError::Malformed),
         }
     }
 
@@ -372,8 +395,13 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
     }
 
     async fn login(&mut self, login: Login) -> Result<(), IpcError> {
-        if self.identity.is_some() {
-            return Err(IpcError::AlreadyLoggedIn);
+        if let Some(identity) = &self.identity {
+            return Err(match login.org_key {
+                Some(org_key) if org_key != identity.org_key => IpcError::OtherOrganization {
+                    domain: identity.domain.clone(),
+                },
+                _ => IpcError::AlreadyLoggedIn,
+            });
         }
         let coordinator = login.coordinator.ok_or_else(|| {
             IpcError::Invalid("no coordinator: the invite link carries its address and key".into())
@@ -389,6 +417,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             Credentials::Invite {
                 code: login.code,
                 name: name.clone(),
+                org_key: login.org_key,
             },
             Held::default(),
         );

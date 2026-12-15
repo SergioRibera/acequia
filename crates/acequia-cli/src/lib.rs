@@ -21,11 +21,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminReply};
-use acequia_core::{CoordinatorKey, DeviceName, InviteCode};
+use acequia_core::{CoordinatorKey, DeviceName, InviteCode, InviteLink};
 use acequia_ipc::{
-    Client, ClientError, CoordinatorTarget, Event, ExitNode, ExitNodeInfo, IpcError, Login,
-    LoginState, MAX_PEERS_PAGE, OperatorName, PeerInfo, PreferencesUpdate, Reply, Request, Status,
-    Topics,
+    Client, ClientError, CoordinatorTarget, Event, ExitNode, ExitNodeInfo, InvitePreview, IpcError,
+    Join, Login, LoginState, MAX_PEERS_PAGE, Membership, OperatorName, PeerInfo, PreferencesUpdate,
+    Reply, Request, Status, Topics,
 };
 use clap::{Parser, Subcommand};
 
@@ -57,16 +57,18 @@ pub enum Command {
     Status,
     /// Peers of the netmap.
     Peers,
-    /// Register this device with an invite code.
+    /// Register this device with an invite link or code.
     Login {
-        /// The invite code, or `-` to read it from standard input (a code
-        /// on the command line is visible to other local users in the
-        /// process list).
+        /// The invite link (`acequia://join?…`, `https://…/join#…`) or
+        /// code, or `-` to read it from standard input (an invite on the
+        /// command line is visible to other local users in the process
+        /// list). A link carries the coordinator and the keys to pin.
         code: String,
         /// Device name to ask for (default: the service's `device_name`).
         #[arg(long)]
         name: Option<String>,
-        /// Coordinator address (default: the service's configuration).
+        /// Coordinator address, for a code (default: the service's
+        /// configuration).
         #[arg(long, requires = "coordinator_key")]
         coordinator: Option<SocketAddr>,
         /// Coordinator transport key (64 hex digits).
@@ -245,6 +247,9 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             no_wait,
         } => {
             let login = login_request(&code, name, coordinator, coordinator_key)?;
+            if let Request::Join(join) = &login {
+                inspect(&client, &join.link, out)?;
+            }
             login_and_wait(&client, &login, (!no_wait).then_some(LOGIN_WAIT), out)
         }
         Command::Logout => {
@@ -389,13 +394,45 @@ fn find_peer<'a>(peers: &'a [PeerInfo], query: &str) -> Option<&'a PeerInfo> {
     })
 }
 
+/// Shows what a link joins before joining it, and stops when the device
+/// already belongs to an organization.
+fn inspect(client: &Client, link: &InviteLink, out: &mut impl Write) -> Result<(), CliError> {
+    let Reply::Invite(preview) = client.request(&Request::InspectInvite(Box::new(link.clone())))?
+    else {
+        return Err(CliError::UnexpectedReply);
+    };
+    let InvitePreview {
+        domain,
+        org,
+        coordinator_key,
+        endpoints,
+        membership,
+        ..
+    } = *preview;
+    let endpoints: Vec<String> = endpoints.iter().map(ToString::to_string).collect();
+    let text = format!(
+        "network      {domain}\norganization {org}\ncoordinator  {} (key {coordinator_key})\n",
+        endpoints.join(", ")
+    );
+    out.write_all(text.as_bytes()).map_err(CliError::Output)?;
+    match membership {
+        Membership::None | Membership::Registering => Ok(()),
+        Membership::Member { name } => Err(CliError::Login(format!(
+            "this device is already {name}.{domain}"
+        ))),
+        Membership::Other { domain } => {
+            Err(ClientError::Service(IpcError::OtherOrganization { domain }).into())
+        }
+    }
+}
+
 fn login_request(
-    code: &str,
+    invite: &str,
     name: Option<String>,
     coordinator: Option<SocketAddr>,
     coordinator_key: Option<String>,
 ) -> Result<Request, CliError> {
-    let code = if code == "-" {
+    let invite = if invite == "-" {
         let mut line = String::new();
         io::stdin()
             .lock()
@@ -403,15 +440,9 @@ fn login_request(
             .map_err(CliError::Input)?;
         line
     } else {
-        code.to_owned()
+        invite.to_owned()
     };
-    let code = code
-        .trim()
-        .parse::<InviteCode>()
-        .map_err(|error| CliError::Argument {
-            what: "invite code",
-            reason: error.to_string(),
-        })?;
+    let invite = invite.trim();
     let name = name
         .map(|name| {
             DeviceName::try_from(name).map_err(|error| CliError::Argument {
@@ -420,6 +451,37 @@ fn login_request(
             })
         })
         .transpose()?;
+    if invite.contains("://") {
+        if coordinator.is_some() {
+            return Err(CliError::Argument {
+                what: "coordinator",
+                reason: "an invite link names its coordinator; pass --coordinator only with a code"
+                    .to_owned(),
+            });
+        }
+        let link = invite
+            .parse::<InviteLink>()
+            .map_err(|error| CliError::Argument {
+                what: "invite link",
+                reason: error.to_string(),
+            })?;
+        return Ok(Request::Join(Box::new(Join { link, name })));
+    }
+    let code = invite
+        .parse::<InviteCode>()
+        .map_err(|error| CliError::Argument {
+            what: "invite code",
+            reason: error.to_string(),
+        })?;
+    login_code(code, name, coordinator, coordinator_key)
+}
+
+fn login_code(
+    code: InviteCode,
+    name: Option<DeviceName>,
+    coordinator: Option<SocketAddr>,
+    coordinator_key: Option<String>,
+) -> Result<Request, CliError> {
     let coordinator = match (coordinator, coordinator_key) {
         (Some(address), Some(key)) => Some(CoordinatorTarget {
             address,
@@ -437,6 +499,7 @@ fn login_request(
         code,
         name,
         coordinator,
+        org_key: None,
     })))
 }
 
@@ -591,6 +654,25 @@ mod tests {
             login_request("not-a-code", None, None, None),
             Err(CliError::Argument {
                 what: "invite code",
+                ..
+            })
+        ));
+        assert!(matches!(
+            login_request("acequia://join?v=1&p=AAAA", None, None, None),
+            Err(CliError::Argument {
+                what: "invite link",
+                ..
+            })
+        ));
+        assert!(matches!(
+            login_request(
+                "acequia://join?v=1&p=AAAA",
+                None,
+                Some("192.0.2.1:7447".parse().unwrap()),
+                Some("00".repeat(32))
+            ),
+            Err(CliError::Argument {
+                what: "coordinator",
                 ..
             })
         ));

@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Login, Request, Topics};
+use crate::types::{Join, Login, Request, Topics};
 
 /// What the app sends the tunnel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,8 +35,11 @@ pub enum AppMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StartOptions {
     /// Register with this invite before connecting; `None`: resume the
-    /// registered device.
+    /// registered device (or join with [`StartOptions::join`]).
     pub login: Option<Login>,
+    /// Register with this invite link before connecting (the tunnel
+    /// resolves its coordinator); taken when `login` is `None`.
+    pub join: Option<Join>,
 }
 
 #[cfg(test)]

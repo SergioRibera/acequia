@@ -21,9 +21,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use acequia_core::control::admin::AdminCall;
 use acequia_ipc::{
-    ADMIN_TIMEOUT, Access, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES, MAX_MESSAGE_BYTES,
-    MAX_PEERS_PAGE, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Reply, Request, Response, Topics, codec,
+    ADMIN_TIMEOUT, Access, InvitePreview, IpcError, Join, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES,
+    MAX_MESSAGE_BYTES, MAX_PEERS_PAGE, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Reply, Request,
+    Response, Topics, codec,
 };
+use acequia_session::CoordinatorResolver;
 use istmo_plugins::{AccessPolicy, PeerCredentials, Service, UserId};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
@@ -185,7 +187,26 @@ impl IpcHandler {
             Request::Admin(call) => self.admin(call),
             Request::Posture => Ok(Reply::Posture(Box::new(self.shared.posture()))),
             Request::ExitNodes => Ok(Reply::ExitNodes(self.shared.exit_nodes())),
+            Request::InspectInvite(link) => Ok(Reply::Invite(Box::new(InvitePreview::new(
+                &link,
+                &self.shared.status().login,
+            )))),
+            Request::Join(join) => self.join(*join),
         }
+    }
+
+    /// Resolves the link's coordinator here, outside the daemon task, then
+    /// hands the daemon the login it amounts to: the address resolved and
+    /// both keys from the link.
+    fn join(&self, join: Join) -> Response {
+        InvitePreview::new(&join.link, &self.shared.status().login)
+            .membership
+            .admits_join()?;
+        let address = self
+            .runtime
+            .block_on(CoordinatorResolver::default().resolve(join.link.endpoints()))
+            .map_err(|error| IpcError::Failed(acequia_tunnel::error_chain(&error)))?;
+        self.change(Change::Login(Box::new(join.login(address))))
     }
 
     /// Relays an admin call through the daemon task, which owns the

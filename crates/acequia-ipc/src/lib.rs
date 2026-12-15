@@ -18,9 +18,12 @@
 //!
 //! Nothing secret crosses this API: no private key, no peer underlay
 //! endpoint (only whether a peer is online). The one secret a reply carries
-//! is the code of an invitation an authorized caller just created through
-//! [`Request::Admin`], answered to that caller only (never in events or
-//! logs; `InviteCode`'s `Debug` hides it).
+//! is the code (and link) of an invitation an authorized caller just
+//! created through [`Request::Admin`], answered to that caller only (never
+//! in events or logs; the `Debug` of `InviteCode` and `InviteLink` hides
+//! it). Requests carry invite codes and links the other way
+//! ([`Request::Login`], [`Request::Join`], [`Request::InspectInvite`]);
+//! the service logs neither.
 //!
 //! Admin calls ([`Request::Admin`]) are relayed over the device's control
 //! session and act as the device's owner, so only administrators and the
@@ -41,9 +44,10 @@ pub use client::{Client, ClientError, EventStream};
 pub use codec::{CodecError, PROTOCOL_VERSION};
 pub use types::{
     Access, BlocklistStatus, CoordinatorTarget, DnsStats, DnsStatus, Event, ExitNode, ExitNodeInfo,
-    ExitServing, ExitStatus, ExitUse, IpcError, Login, LoginState, NetmapInfo, OperatorName,
-    OperatorNameError, PeerInfo, PeerPage, PostureState, Preferences, PreferencesUpdate, Reply,
-    Request, Response, SelfDevice, SessionState, Status, SystemDns, Topics, Traffic, TunnelState,
+    ExitServing, ExitStatus, ExitUse, InvitePreview, IpcError, Join, Login, LoginState, Membership,
+    NetmapInfo, OperatorName, OperatorNameError, PeerInfo, PeerPage, PostureState, Preferences,
+    PreferencesUpdate, Reply, Request, Response, SelfDevice, SessionState, Status, SystemDns,
+    Topics, Traffic, TunnelState,
 };
 
 /// Name of the service's system endpoint.

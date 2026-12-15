@@ -3,7 +3,8 @@
 //! tunnel for the interface, and the nodes exchange packets over the
 //! loopback data plane, introduced on demand by the coordinator. Names
 //! resolve inside the tunnel and the inbound filter keeps to the policy.
-//! The app reaches each node with the service's API.
+//! The app reaches each node with the service's API. One phone joins
+//! with an invite code, the other with an invite link.
 
 #![expect(clippy::unwrap_used, reason = "setup failures should fail the test")]
 
@@ -16,7 +17,9 @@ use acequia_coordinator::model::SystemClock;
 use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::store::Store;
 use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
-use acequia_core::{DeviceId, DeviceName, OrgDomain, OrgPrefix, StaticKeypair};
+use acequia_core::{
+    CoordinatorEndpoint, DeviceId, DeviceName, InviteLink, OrgDomain, OrgPrefix, StaticKeypair,
+};
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
 use acequia_ipc::{
     CoordinatorTarget, Event, LoginState, Reply, Request, Response, Status, Topics, TunnelState,
@@ -104,6 +107,17 @@ impl Control {
             .1
     }
 
+    async fn link(&self) -> InviteLink {
+        InviteLink::new(
+            self.invite().await,
+            vec![CoordinatorEndpoint::try_from(self.target.address).unwrap()],
+            self.target.key,
+            self.admin.org_key(),
+            self.admin.domain().clone(),
+        )
+        .unwrap()
+    }
+
     async fn stop(self) {
         let _ = self.stop.send(());
         let _ = tokio::time::timeout(PATIENCE, self.task).await;
@@ -117,15 +131,28 @@ struct Phone {
 }
 
 impl Phone {
-    async fn start(control: &Control, hub: &LoopbackHub, name: &str) -> Self {
+    async fn start(control: &Control, hub: &LoopbackHub, name: &str, link: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let flow = Arc::new(PacketFlow::default());
-        let options = StartOptions {
-            login: Some(acequia_ipc::Login {
-                code: control.invite().await,
-                name: Some(DeviceName::try_from(name).unwrap()),
-                coordinator: Some(control.target),
-            }),
+        let name = Some(DeviceName::try_from(name).unwrap());
+        let options = if link {
+            StartOptions {
+                login: None,
+                join: Some(acequia_ipc::Join {
+                    link: control.link().await,
+                    name,
+                }),
+            }
+        } else {
+            StartOptions {
+                login: Some(acequia_ipc::Login {
+                    code: control.invite().await,
+                    name,
+                    coordinator: Some(control.target),
+                    org_key: None,
+                }),
+                join: None,
+            }
         };
         let node = TunnelNode::start(
             NodeConfig::mobile(dir.path().join("state")),
@@ -225,8 +252,8 @@ async fn two_phones_talk_resolve_and_filter_through_the_tunnel_core() {
     let dir = tempfile::tempdir().unwrap();
     let control = Control::start(dir.path()).await;
     let hub = LoopbackHub::default();
-    let a = Phone::start(&control, &hub, "phone-a").await;
-    let b = Phone::start(&control, &hub, "phone-b").await;
+    let a = Phone::start(&control, &hub, "phone-a", false).await;
+    let b = Phone::start(&control, &hub, "phone-b", true).await;
     let (a_id, b_id) = (a.device().await, b.device().await);
 
     // a may send UDP to b's port 9999 only; b may not open anything.

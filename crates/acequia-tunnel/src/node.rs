@@ -37,10 +37,10 @@ use acequia_core::{AliasTable, Netmap, OrgPrefix};
 use acequia_dns::{MeshDomains, ResolverConfig};
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
 use acequia_ipc::{
-    Event, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES, MAX_PEERS_PAGE, Reply, Request,
-    Response, Topics, TunnelState, codec,
+    Event, InvitePreview, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES, MAX_PEERS_PAGE, Reply,
+    Request, Response, Topics, TunnelState, codec,
 };
-use acequia_session::SocketHook;
+use acequia_session::{CoordinatorResolver, SocketHook};
 use istmo_vpn::IpPrefix;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -333,6 +333,24 @@ impl TunnelNode {
             }
             Request::Posture => Ok(Reply::Posture(Box::new(self.shared.posture()))),
             Request::ExitNodes => Ok(Reply::ExitNodes(self.shared.exit_nodes())),
+            Request::InspectInvite(link) => Ok(Reply::Invite(Box::new(InvitePreview::new(
+                &link,
+                &self.shared.status().login,
+            )))),
+            Request::Join(join) => {
+                InvitePreview::new(&join.link, &self.shared.status().login)
+                    .membership
+                    .admits_join()?;
+                let address = CoordinatorResolver::default()
+                    .resolve(join.link.endpoints())
+                    .await
+                    .map_err(|error| IpcError::Failed(crate::error_chain(&error)))?;
+                let login = Request::Login(Box::new(join.login(address)));
+                let (reply, answer) = oneshot::channel();
+                self.ask(Command::Request(login, reply), answer, CHANGE_WAIT)
+                    .await
+                    .map(|()| Reply::Done)
+            }
             Request::SetOperator { .. } => Err(IpcError::Invalid(
                 "a phone has no operator account: the app is the device's owner".to_owned(),
             )),

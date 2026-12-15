@@ -8,11 +8,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use acequia_core::InviteCode;
 use acequia_core::control::admin::AdminCall;
+use acequia_core::{CoordinatorKey, InviteCode, InviteLink, OrgDomain, OrgSigningKey};
 use acequia_ipc::{
-    Client, ClientError, Event, IpcError, Login, LoginState, OperatorName, PreferencesUpdate,
-    Reply, Request, Response, Topics, codec,
+    Client, ClientError, Event, IpcError, Join, Login, LoginState, Membership, OperatorName,
+    PreferencesUpdate, Reply, Request, Response, Topics, codec,
 };
 use acequia_service::Daemon;
 use acequia_service::config::{Config, Paths};
@@ -49,7 +49,72 @@ fn login_request() -> Request {
         code,
         name: None,
         coordinator: None,
+        org_key: None,
     }))
+}
+
+fn invite_link(endpoint: &str) -> InviteLink {
+    InviteLink::new(
+        InviteCode::generate(acequia_core::LocalId::random().unwrap()).unwrap(),
+        vec![endpoint.parse().unwrap()],
+        CoordinatorKey::from([5; 32]),
+        OrgSigningKey::from_secret(&[6; 32]).public_key(),
+        OrgDomain::try_from("acme.example").unwrap(),
+    )
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn links_are_inspected_by_anyone_and_joined_by_administrators_and_the_operator() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let handler = daemon.handler();
+    let call = |caller: Caller, request: Request| {
+        let handler = handler.clone();
+        blocking(move || {
+            let bytes = codec::encode(&request).unwrap();
+            codec::decode::<Response>(&handler.handle(&caller, &bytes), 1 << 20).unwrap()
+        })
+    };
+    let anyone = Caller::new(UserId::from_uid(4242), false);
+    let admin = Caller::new(UserId::from_uid(0), true);
+    let link = invite_link("unresolvable.invalid:7447");
+
+    // Inspecting reads only what the link carries and the registration.
+    let reply = call(
+        anyone.clone(),
+        Request::InspectInvite(Box::new(link.clone())),
+    )
+    .await
+    .unwrap();
+    let Reply::Invite(preview) = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(preview.domain, *link.domain());
+    assert_eq!(preview.org, link.org_key().org_id());
+    assert_eq!(preview.coordinator_key, link.coordinator_key());
+    assert_eq!(preview.membership, Membership::None);
+
+    // Joining is a change: refused to an ordinary user before anything
+    // is resolved.
+    let join = Request::Join(Box::new(Join {
+        link: link.clone(),
+        name: None,
+    }));
+    assert_eq!(call(anyone, join.clone()).await, Err(IpcError::Denied));
+    // An administrator gets as far as resolving the link's coordinator.
+    let error = call(admin, join).await.unwrap_err();
+    assert!(
+        matches!(&error, IpcError::Failed(reason) if reason.contains("coordinator")),
+        "{error:?}"
+    );
+    daemon.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

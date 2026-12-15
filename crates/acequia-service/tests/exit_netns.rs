@@ -333,6 +333,7 @@ impl Malicious {
             acequia_session::Credentials::Invite {
                 code,
                 name: DeviceName::try_from("evil").unwrap(),
+                org_key: None,
             },
             None,
         );

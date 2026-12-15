@@ -629,8 +629,13 @@ impl<D: DataPlane> Node<D> {
     }
 
     async fn login(&mut self, login: Login) -> Result<(), IpcError> {
-        if self.identity.is_some() {
-            return Err(IpcError::AlreadyLoggedIn);
+        if let Some(identity) = &self.identity {
+            return Err(match login.org_key {
+                Some(org_key) if org_key != identity.org_key => IpcError::OtherOrganization {
+                    domain: identity.domain.clone(),
+                },
+                _ => IpcError::AlreadyLoggedIn,
+            });
         }
         let coordinator = login
             .coordinator
@@ -665,6 +670,7 @@ impl<D: DataPlane> Node<D> {
             Credentials::Invite {
                 code: login.code,
                 name: name.clone(),
+                org_key: login.org_key,
             },
             Held::default(),
         );

@@ -5,8 +5,8 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::{
-    CoordinatorKey, DeviceId, DeviceName, InviteCode, OrgDomain, OutboundMode, PostureReport,
-    PostureRequired,
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, InviteCode, InviteLink, OrgDomain,
+    OrgId, OrgPublicKey, OutboundMode, PostureReport, PostureRequired,
 };
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +70,13 @@ pub enum Request {
     Posture,
     /// The exit nodes this device may use ([`Reply::ExitNodes`]).
     ExitNodes,
+    /// What an invite link would join, and how it relates to this
+    /// device's registration, without contacting anyone
+    /// ([`Reply::Invite`]).
+    InspectInvite(Box<InviteLink>),
+    /// Register this device with an invite link: the coordinator address
+    /// and both keys come from the link.
+    Join(Box<Join>),
 }
 
 impl Request {
@@ -77,12 +84,18 @@ impl Request {
     #[must_use]
     pub const fn access(&self) -> Access {
         match self {
-            Self::Status | Self::Peers { .. } | Self::Dns | Self::Logs { .. } | Self::ExitNodes => {
-                Access::Read
-            }
-            Self::Up | Self::Down | Self::Login(_) | Self::Logout | Self::SetPreferences(_) => {
-                Access::Change
-            }
+            Self::Status
+            | Self::Peers { .. }
+            | Self::Dns
+            | Self::Logs { .. }
+            | Self::ExitNodes
+            | Self::InspectInvite(_) => Access::Read,
+            Self::Up
+            | Self::Down
+            | Self::Login(_)
+            | Self::Join(_)
+            | Self::Logout
+            | Self::SetPreferences(_) => Access::Change,
             Self::SetOperator { .. } => Access::Admin,
             Self::Admin(_) | Self::Posture => Access::Account,
         }
@@ -114,6 +127,8 @@ impl Request {
             Self::Admin(_) => "admin",
             Self::Posture => "posture",
             Self::ExitNodes => "exit-nodes",
+            Self::InspectInvite(_) => "inspect-invite",
+            Self::Join(_) => "join",
         }
     }
 }
@@ -127,6 +142,118 @@ pub struct Login {
     pub name: Option<DeviceName>,
     /// Coordinator to register with; default: the service's configuration.
     pub coordinator: Option<CoordinatorTarget>,
+    /// Organization key to expect; a coordinator presenting another one is
+    /// refused before the code is sent. `None`: whatever key the
+    /// coordinator (pinned by its transport key) presents.
+    pub org_key: Option<OrgPublicKey>,
+}
+
+/// Registration with an invite link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Join {
+    /// The link (it carries the invite code: a secret).
+    pub link: InviteLink,
+    /// Device name to ask for; default: the service's `device_name`.
+    pub name: Option<DeviceName>,
+}
+
+impl Join {
+    /// The login this join amounts to once the link's coordinator
+    /// resolved to `address`.
+    #[must_use]
+    pub fn login(self, address: SocketAddr) -> Login {
+        Login {
+            code: self.link.code().clone(),
+            name: self.name,
+            coordinator: Some(CoordinatorTarget {
+                address,
+                key: self.link.coordinator_key(),
+            }),
+            org_key: Some(self.link.org_key()),
+        }
+    }
+}
+
+/// What an invite link joins, for a confirmation screen. Everything but
+/// [`InvitePreview::membership`] comes from the link itself and is only
+/// as trustworthy as where the link came from: the keys are what joining
+/// pins, the domain is the link's claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitePreview {
+    /// The organization domain the link names.
+    pub domain: OrgDomain,
+    /// The organization its key identifies.
+    pub org: OrgId,
+    /// The organization key joining pins.
+    pub org_key: OrgPublicKey,
+    /// The coordinator transport key joining pins.
+    pub coordinator_key: CoordinatorKey,
+    /// Where the coordinator listens, in the order tried.
+    pub endpoints: Vec<CoordinatorEndpoint>,
+    /// How the link relates to this device's registration.
+    pub membership: Membership,
+}
+
+/// How an invite link relates to this device's registration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Membership {
+    /// Not registered: joining is possible.
+    None,
+    /// A registration is in progress.
+    Registering,
+    /// Already registered with the link's organization.
+    Member {
+        /// This device's name there.
+        name: DeviceName,
+    },
+    /// Registered with another organization: log out first.
+    Other {
+        /// That organization's domain.
+        domain: OrgDomain,
+    },
+}
+
+impl Membership {
+    /// Whether a device in this state may join with the link.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::AlreadyLoggedIn`] when the device is already a member,
+    /// [`IpcError::OtherOrganization`] when it belongs to another
+    /// organization.
+    pub fn admits_join(self) -> Result<(), IpcError> {
+        match self {
+            Self::None | Self::Registering => Ok(()),
+            Self::Member { .. } => Err(IpcError::AlreadyLoggedIn),
+            Self::Other { domain } => Err(IpcError::OtherOrganization { domain }),
+        }
+    }
+}
+
+impl InvitePreview {
+    /// The preview of `link` for a device in `login` state.
+    #[must_use]
+    pub fn new(link: &InviteLink, login: &LoginState) -> Self {
+        let org = link.org_key().org_id();
+        let membership = match login {
+            LoginState::LoggedOut => Membership::None,
+            LoginState::Registering => Membership::Registering,
+            LoginState::LoggedIn(device) if device.id.org() == org => Membership::Member {
+                name: device.name.clone(),
+            },
+            LoginState::LoggedIn(device) => Membership::Other {
+                domain: device.domain.clone(),
+            },
+        };
+        Self {
+            domain: link.domain().clone(),
+            org,
+            org_key: link.org_key(),
+            coordinator_key: link.coordinator_key(),
+            endpoints: link.endpoints().to_vec(),
+            membership,
+        }
+    }
 }
 
 /// Where the coordinator listens and the transport key to pin.
@@ -247,6 +374,8 @@ pub enum Reply {
     Posture(Box<PostureState>),
     /// For [`Request::ExitNodes`], sorted by name.
     ExitNodes(Vec<ExitNodeInfo>),
+    /// For [`Request::InspectInvite`].
+    Invite(Box<InvitePreview>),
 }
 
 /// An exit node this device may use.
@@ -372,6 +501,13 @@ pub enum IpcError {
     /// The answer does not fit in one IPC message.
     #[error("the answer is too large")]
     ReplyTooLarge,
+    /// The device is registered with another organization than the one
+    /// asked for; log out first.
+    #[error("this device belongs to {domain}; log out before joining another network")]
+    OtherOrganization {
+        /// The organization the device belongs to.
+        domain: OrgDomain,
+    },
 }
 
 /// The node's state.
@@ -733,6 +869,86 @@ mod tests {
         ] {
             assert_eq!(topics.access(), Access::Account);
         }
+    }
+
+    fn invite_link(org_secret: u8) -> InviteLink {
+        InviteLink::new(
+            InviteCode::generate(acequia_core::LocalId::from([1; 16])).unwrap(),
+            vec!["vpn.acme.example:7447".parse().unwrap()],
+            CoordinatorKey::from([2; 32]),
+            acequia_core::OrgSigningKey::from_secret(&[org_secret; 32]).public_key(),
+            OrgDomain::try_from("acme.example").unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn invite_links_are_inspected_by_anyone_and_joined_by_changers() {
+        let link = invite_link(7);
+        assert_eq!(
+            Request::InspectInvite(Box::new(link.clone())).access(),
+            Access::Read
+        );
+        let join = Request::Join(Box::new(Join {
+            link: link.clone(),
+            name: None,
+        }));
+        assert_eq!(join.access(), Access::Change);
+        let bytes = crate::codec::encode(&join).unwrap();
+        assert!(bytes.len() < crate::MAX_REQUEST_BYTES);
+        assert_eq!(
+            crate::codec::decode::<Request>(&bytes, crate::MAX_REQUEST_BYTES).unwrap(),
+            join
+        );
+        // The secret never shows in what gets logged.
+        assert!(!format!("{join:?}").contains(&link.code().to_string()));
+        let login = Join {
+            link: link.clone(),
+            name: None,
+        }
+        .login("192.0.2.1:7447".parse().unwrap());
+        assert_eq!(login.org_key, Some(link.org_key()));
+        assert_eq!(login.coordinator.unwrap().key, link.coordinator_key());
+        assert_eq!(&login.code, link.code());
+    }
+
+    #[test]
+    fn previews_tell_how_a_link_relates_to_the_registration() {
+        let link = invite_link(7);
+        let device = |org_secret: u8, domain: &str| {
+            let org = acequia_core::OrgSigningKey::from_secret(&[org_secret; 32])
+                .public_key()
+                .org_id();
+            LoginState::LoggedIn(Box::new(SelfDevice {
+                id: DeviceId::new(org, acequia_core::LocalId::from([3; 16])),
+                name: DeviceName::try_from("laptop").unwrap(),
+                domain: OrgDomain::try_from(domain).unwrap(),
+                ipv6: Ipv6Addr::LOCALHOST,
+                ipv4: None,
+                coordinator: "192.0.2.1:7447".parse().unwrap(),
+            }))
+        };
+        let preview = InvitePreview::new(&link, &LoginState::LoggedOut);
+        assert_eq!(preview.membership, Membership::None);
+        assert_eq!(preview.org, link.org_key().org_id());
+        assert_eq!(preview.endpoints, link.endpoints());
+        assert_eq!(
+            InvitePreview::new(&link, &LoginState::Registering).membership,
+            Membership::Registering
+        );
+        assert_eq!(
+            InvitePreview::new(&link, &device(7, "acme.example")).membership,
+            Membership::Member {
+                name: DeviceName::try_from("laptop").unwrap()
+            }
+        );
+        // Same claimed domain, other key: another organization.
+        assert_eq!(
+            InvitePreview::new(&link, &device(8, "acme.example")).membership,
+            Membership::Other {
+                domain: OrgDomain::try_from("acme.example").unwrap()
+            }
+        );
     }
 
     #[test]

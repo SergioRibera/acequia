@@ -6,7 +6,9 @@
 //! changes from other users, remove everything on `down` and on shutdown,
 //! and come back from its held netmap without the coordinator. A daemon
 //! that crashed leaves its link journal; the next start removes what it
-//! lists.
+//! lists. An invite link alone (no coordinator configured) registers the
+//! device with the keys it carries, and a link pinning other keys never
+//! hands its code to the coordinator.
 //!
 //! Needs `CAP_NET_ADMIN`: `just test-netns` (`unshare -rn`). The system
 //! resolver cannot be driven inside the namespace (the host's resolved and
@@ -34,8 +36,8 @@ use acequia_core::control::admin::{
     RuleFilter, RuleSpec, Selector, Submitted, Target, Verdict,
 };
 use acequia_core::{
-    CheckKind, DeviceId, DeviceName, DevicePublicKey, InviteCode, OrgDomain, OrgPrefix,
-    OutboundMode, PostureCheck, PostureValue, StaticKeypair,
+    CheckKind, CoordinatorEndpoint, DeviceId, DeviceName, DevicePublicKey, InviteCode, InviteLink,
+    OrgDomain, OrgPrefix, OrgSigningKey, OutboundMode, PostureCheck, PostureValue, StaticKeypair,
 };
 use acequia_ipc::{
     Client, Event, IpcError, LoginState, PeerInfo, Reply, Request, Response, Status, Topics,
@@ -135,6 +137,19 @@ impl Control {
             .to_string()
     }
 
+    /// A fresh single-use invite as a link to this coordinator.
+    async fn link(&self) -> InviteLink {
+        let code = self.invite().await.parse::<InviteCode>().unwrap();
+        InviteLink::new(
+            code,
+            vec![CoordinatorEndpoint::try_from(self.addr).unwrap()],
+            self.key.coordinator_key(),
+            self.admin.org_key(),
+            self.admin.domain().clone(),
+        )
+        .unwrap()
+    }
+
     /// Registers a device that never connects (a peer for the node).
     async fn device(&self, name: &str) -> DeviceId {
         let code = self
@@ -176,16 +191,27 @@ fn settings(root: &Path, control: &Control) -> Settings {
 
 /// [`settings`] with `extra` appended to the configuration file.
 fn settings_with(root: &Path, control: &Control, extra: &str) -> Settings {
+    settings_from(root, Some(control), extra)
+}
+
+/// Settings naming `control` as the default coordinator, or none (logins
+/// then need a link), with `extra` appended to the configuration file.
+fn settings_from(root: &Path, control: Option<&Control>, extra: &str) -> Settings {
     let paths = Paths {
         config_dir: root.join("etc"),
         state_dir: root.join("state"),
         cache_dir: root.join("cache"),
     };
-    let key = control.key.coordinator_key();
+    let coordinator = control.map_or_else(String::new, |control| {
+        format!(
+            "[coordinator]\naddress = \"{}\"\nkey = \"{}\"\n",
+            control.addr,
+            control.key.coordinator_key()
+        )
+    });
     let config = format!(
-        "device_name = \"laptop\"\n[coordinator]\naddress = \"{}\"\nkey = \"{key}\"\n\
-         [tunnel]\nname = \"aqd%d\"\n[dns]\nsystem = false\n{extra}",
-        control.addr
+        "device_name = \"laptop\"\n{coordinator}\
+         [tunnel]\nname = \"aqd%d\"\n[dns]\nsystem = false\n{extra}"
     );
     let file = root.join("config.toml");
     std::fs::write(&file, config).unwrap();
@@ -401,6 +427,99 @@ async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
     tokio::time::timeout(PATIENCE, future)
         .await
         .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
+    logs();
+    loopback_up().await;
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    // No coordinator in the configuration: everything comes from the link.
+    let settings = settings_from(dir.path(), None, "");
+    let run_dir: PathBuf = settings.ipc_directory.clone().unwrap();
+    let daemon = Daemon::start(settings, LoopbackHub::default(), Arc::new(LogRing::default()))
+        .await
+        .unwrap();
+    let client = Client::from(acequia_ipc::endpoint().with_directory(&run_dir));
+    let link = control.link().await;
+    let forge = |coordinator_key, org_key| {
+        InviteLink::new(
+            link.code().clone(),
+            link.endpoints().to_vec(),
+            coordinator_key,
+            org_key,
+            link.domain().clone(),
+        )
+        .unwrap()
+        .to_string()
+    };
+
+    // Someone in the path answering for the coordinator's address cannot
+    // prove the key the link pins: the handshake fails, nothing is sent.
+    let impostor = forge(
+        StaticKeypair::generate().unwrap().coordinator_key(),
+        link.org_key(),
+    );
+    let error = within("impostor login", cli(&run_dir, &["login", &impostor]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, acequia_cli::CliError::Login(reason) if reason.contains("key")),
+        "{error}"
+    );
+    // A coordinator of another organization behind the right transport
+    // key is refused at its hello, before the code is sent.
+    let other_org = forge(
+        link.coordinator_key(),
+        OrgSigningKey::generate().unwrap().public_key(),
+    );
+    let error = within("other organization", cli(&run_dir, &["login", &other_org]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, acequia_cli::CliError::Login(reason) if reason.contains("organization")),
+        "{error}"
+    );
+    assert_eq!(fetch_status(&client).await.login, LoginState::LoggedOut);
+
+    // The real link: its single-use code was never spent.
+    let out = within("login", cli(&run_dir, &["login", &link.to_string()]))
+        .await
+        .unwrap();
+    assert!(out.starts_with("network      acme.example\n"), "{out}");
+    assert!(out.ends_with("logged in as laptop.acme.example\n"), "{out}");
+    let status = fetch_status(&client).await;
+    let LoginState::LoggedIn(me) = &status.login else {
+        panic!("{status:#?}")
+    };
+    assert_eq!(me.coordinator, control.addr);
+    assert_eq!(me.id.org(), link.org_key().org_id());
+
+    // A link of another organization is refused while registered.
+    let foreign = InviteLink::new(
+        control.invite().await.parse().unwrap(),
+        link.endpoints().to_vec(),
+        link.coordinator_key(),
+        OrgSigningKey::generate().unwrap().public_key(),
+        OrgDomain::try_from("other.example").unwrap(),
+    )
+    .unwrap();
+    let error = cli(&run_dir, &["login", &foreign.to_string()])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            acequia_cli::CliError::Client(acequia_ipc::ClientError::Service(
+                IpcError::OtherOrganization { domain }
+            )) if domain.as_str() == "acme.example"
+        ),
+        "{error}"
+    );
+    daemon.shutdown().await;
+    control.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -846,6 +965,7 @@ impl Client2 {
             acequia_session::Credentials::Invite {
                 code,
                 name: DeviceName::try_from(name).unwrap(),
+                org_key: None,
             },
             None,
         );
@@ -1403,6 +1523,7 @@ async fn the_operator_administers_through_the_daemon() {
         acequia_session::Credentials::Invite {
             code: bob_code,
             name: DeviceName::try_from("bob-phone").unwrap(),
+            org_key: None,
         },
         None,
     );
