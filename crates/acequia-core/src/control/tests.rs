@@ -122,6 +122,7 @@ impl Fixture {
             ServerMessage::Error(ControlError::AlreadyAuthenticated),
             ServerMessage::Error(ControlError::UnexpectedMessage),
             ServerMessage::Error(ControlError::Internal),
+        ServerMessage::Error(ControlError::KeyMismatch),
             ServerMessage::Registered(Box::new(Registration {
                 record: self.record(1),
                 owner: self.user(),

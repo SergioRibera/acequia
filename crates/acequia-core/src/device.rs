@@ -63,6 +63,12 @@ impl fmt::Display for DeviceName {
 pub struct DevicePublicKey(#[serde(with = "bytes")] [u8; 32]);
 
 impl DevicePublicKey {
+    /// The key with these bytes.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     /// Raw key bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
