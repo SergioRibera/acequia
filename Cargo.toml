@@ -256,8 +256,4 @@ istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "6
 # reliable streams, authenticated Close), IK-only sockets, the runtime key
 # allowlist, relay path validation and the hook that sets options on every
 # data socket (the socket bypass of a tunnel holding the default route).
-# freya-winit 0.5 pulls rfd on every target but Android and rfd has no iOS
-# backend: Freya's only call (the message box of a panicking release build)
-# comes from a stand-in that writes it to standard error (patches/rfd).
-rfd                  = { path = "patches/rfd" }
 zudp                 = { git = "https://github.com/OxidShell/zudp", rev = "65ed39b77e1a1465e86f2366d16dca50ec9fb241" }
