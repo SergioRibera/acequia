@@ -263,8 +263,11 @@ impl Addressing {
         dst: Ipv6Addr,
         role: ExitRole,
     ) -> Result<Delivery, Rejected> {
-        if self.by_v6.contains_key(&src) {
-            if src != OrgPrefix::device_address(peer) {
+        if let Some(&owner) = self.by_v6.get(&src) {
+            // The table maps each peer's derived address to the peer, so
+            // comparing owners avoids hashing the session's device id per
+            // packet.
+            if owner != peer {
                 return Err(Rejected::Spoofed);
             }
             if dst == self.own_v6 {

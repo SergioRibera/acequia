@@ -304,6 +304,28 @@ fn translate_inbound_v4(bencher: divan::Bencher<'_, '_>) {
     });
 }
 
+/// Inbound IPv6 classification of a 1 280-byte TCP packet from a peer of
+/// a 10 000-peer netmap (source identity check, no rewrite).
+#[divan::bench]
+fn translate_inbound_v6(bencher: divan::Bencher<'_, '_>) {
+    let shape = shape(10_000, 100);
+    let addressing = Addressing::new(&shape.netmap, &shape.aliases);
+    let peer = shape.peers[3];
+    let packet = ipv6_tcp(
+        OrgPrefix::device_address(peer),
+        OrgPrefix::device_address(shape.netmap.node),
+        1,
+        &[0; 1220],
+    );
+    let mut work = packet.clone();
+    bencher.bench_local(|| {
+        addressing
+            .inbound(peer, black_box(&mut work))
+            .unwrap()
+            .total_len
+    });
+}
+
 /// Connection tracking of an inbound reply with 10 000 tracked flows.
 #[divan::bench]
 fn conntrack_reply_10k_flows(bencher: divan::Bencher<'_, '_>) {
