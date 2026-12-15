@@ -110,6 +110,8 @@ enum AdminCommand {
         /// Device name or id.
         device: String,
     },
+    /// Show the latest admin actions that are not policy versions.
+    Audit,
     /// Explain why one device may or may not reach another now.
     Explain {
         /// Connecting device, name or id.
@@ -631,6 +633,7 @@ impl AdminCommand {
             Self::Exit(command) => command.run(admin).await?,
             Self::Settings(command) => command.run(admin).await?,
             Self::Posture { device } => access::posture(admin, &device).await?,
+            Self::Audit => access::audit(admin).await?,
             Self::Explain { from, to, port } => {
                 access::explain(admin, &from, &to, port.as_deref()).await?;
             }

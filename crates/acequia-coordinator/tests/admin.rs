@@ -1,0 +1,1530 @@
+//! The admin API end to end: coordinator `Server`s and node `Session`s
+//! over loopback UDP, every call authorised by the roles of the session's
+//! user. Every test runs on SQLite and on Postgres when
+//! `ACEQUIA_TEST_POSTGRES` names a server (`just test-postgres`).
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test bodies and helpers outside #[test] functions panic on failures"
+)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "each scenario reads top to bottom as the contract describes it"
+)]
+
+#[path = "coordinator/support.rs"]
+#[expect(
+    dead_code,
+    reason = "shared with the coordinator tests; not every helper is used here"
+)]
+mod support;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use acequia_coordinator::model::UserName;
+use acequia_coordinator::server::{Router, Server, ServerConfig};
+use acequia_coordinator::{NewInvite, NewInviteTarget};
+use acequia_core::control::admin::{
+    AccessEvent, AdminCall, AdminError, AdminEvent, AdminReply, Change, ChangeRequestView, Effect,
+    ExitState, Field, Member, Notice, OrgSettings, Rebase, RequestBox, RequestStatus, Role,
+    RuleFilter, RuleSpec, RuleView, ScheduleSpec, SearchScope, Selector, SelfAccess, SelfTarget,
+    Submitted, Target, Verdict,
+};
+use acequia_core::{
+    CheckKind, CoordinatorKey, DeviceId, DeviceName, GroupId, LocalId, Netmap, OrgId, PostureCheck,
+    PostureReport, PostureValue, Protocol, RuleId, StaticKeypair, UserId,
+};
+use acequia_session::{AdminCallError, Credentials, Event, Session, SessionConfig};
+use support::{Db, Harness};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+macro_rules! on_every_backend {
+    ($($name:ident),* $(,)?) => {
+        mod sqlite {
+            $(
+                #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+                async fn $name() {
+                    let harness = super::Harness::new(super::Db::Sqlite).await.unwrap();
+                    super::$name(harness).await;
+                }
+            )*
+        }
+        mod postgres {
+            $(
+                #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+                async fn $name() {
+                    if let Some(harness) = super::Harness::new(super::Db::Postgres).await {
+                        super::$name(harness).await;
+                    }
+                }
+            )*
+        }
+    };
+}
+
+on_every_backend!(
+    permissions_follow_the_contract,
+    a_single_member_applies_directly,
+    requests_need_another_member_of_the_role,
+    stale_requests_cannot_be_approved_and_others_rebase,
+    rejection_withdrawal_and_expiry,
+    roles_keep_an_owner_and_need_approval_between_owners,
+    membership_changes_follow_the_people_admins,
+    scheduled_boundaries_bump_once_across_replicas,
+    posture_reports_move_compliance_and_go_stale,
+    exit_nodes_are_advertised_approved_and_used,
+    explain_and_impact_describe_access,
+    notices_reach_sessions_on_other_replicas,
+    foreign_ids_and_member_views_reveal_nothing,
+    history_undo_and_restore,
+);
+
+/// How long a test waits for something that should happen.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// A running control server.
+struct Control {
+    addr: SocketAddr,
+    key: CoordinatorKey,
+    router: Arc<Router>,
+    stop: Option<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Control {
+    async fn start(h: &Harness) -> Self {
+        let coordinator = Arc::new(h.replica().await);
+        let key = StaticKeypair::from_secret(&[0x42; 32]);
+        let config = ServerConfig {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            session_timeout: Duration::from_secs(2),
+            revision_poll: Duration::from_millis(50),
+            linger: Duration::from_millis(300),
+            replica_heartbeat: Duration::from_millis(100),
+            peer_timeout: Duration::from_millis(1_500),
+            sweep_interval: Duration::from_millis(100),
+            ..ServerConfig::default()
+        };
+        let server = Server::bind(coordinator, &key, config).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let router = server.router();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap();
+        });
+        Self {
+            addr,
+            key: key.coordinator_key(),
+            router,
+            stop: Some(stop),
+            task,
+        }
+    }
+
+    fn config(&self, keypair: StaticKeypair) -> SessionConfig {
+        SessionConfig {
+            keepalive: Duration::from_millis(500),
+            timeout: Duration::from_secs(5),
+            backoff_initial: Duration::from_millis(50),
+            backoff_max: Duration::from_millis(200),
+            ..SessionConfig::new(self.addr, self.key, keypair)
+        }
+    }
+
+    async fn links_reach(&self, count: usize) {
+        tokio::time::timeout(PATIENCE, async {
+            while self.router.links() != count {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the replica links never settled");
+    }
+
+    async fn stop(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        tokio::time::timeout(PATIENCE, &mut self.task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+/// A person with one device connected.
+struct Person {
+    user: UserId,
+    device: DeviceId,
+    session: Session,
+    events: mpsc::Receiver<Event>,
+    notices: broadcast::Receiver<Notice>,
+    netmap: Arc<Netmap>,
+}
+
+impl Person {
+    /// Creates the user `name` with `roles` and registers a device of theirs
+    /// named `name` at `control`.
+    async fn join(h: &Harness, control: &Control, name: &str, roles: &[Role]) -> Self {
+        let user = h
+            .admin
+            .create_user(UserName::try_from(name).unwrap(), false, None)
+            .await
+            .unwrap()
+            .id;
+        for &role in roles {
+            h.admin
+                .apply_as_operator(Change::RoleSet {
+                    user,
+                    role,
+                    member: true,
+                })
+                .await
+                .unwrap();
+        }
+        let (_, code) = h
+            .admin
+            .create_invite(NewInvite {
+                target: NewInviteTarget::User(user),
+                max_uses: Some(1),
+                ttl: Duration::from_hours(1),
+            })
+            .await
+            .unwrap();
+        let keypair = StaticKeypair::generate().unwrap();
+        let credentials = Credentials::Invite {
+            code,
+            name: DeviceName::try_from(name).unwrap(),
+        };
+        let (session, mut events) = Session::start(control.config(keypair), credentials, None);
+        let notices = session.notices();
+        let device = until(&mut events, |event| match event {
+            Event::Registered(registration) => Some(registration.record.id()),
+            _ => None,
+        })
+        .await;
+        let netmap = next_netmap(&mut events).await;
+        Self {
+            user,
+            device,
+            session,
+            events,
+            notices,
+            netmap,
+        }
+    }
+
+    async fn call(&self, call: AdminCall) -> Result<AdminReply, AdminError> {
+        match self.session.admin(call).await {
+            Ok(reply) => Ok(reply),
+            Err(AdminCallError::Refused(error)) => Err(error),
+            Err(other) => panic!("admin call failed: {other}"),
+        }
+    }
+
+    async fn version(&self) -> u64 {
+        self.session.who_am_i().await.unwrap().policy_version
+    }
+
+    async fn submit(&self, change: Change) -> Result<Submitted, AdminError> {
+        let base = self.version().await;
+        match self
+            .call(AdminCall::Submit {
+                change,
+                base_version: base,
+                note: "please".to_owned(),
+            })
+            .await?
+        {
+            AdminReply::Submitted(submitted) => Ok(submitted),
+            other => panic!("unexpected reply {other:?}"),
+        }
+    }
+
+    async fn netmap_until(&mut self, done: impl Fn(&Netmap) -> bool) -> Arc<Netmap> {
+        while !done(&self.netmap) {
+            self.netmap = next_netmap(&mut self.events).await;
+        }
+        Arc::clone(&self.netmap)
+    }
+
+    /// The next notice `pick` accepts.
+    async fn notice<T>(&mut self, mut pick: impl FnMut(Notice) -> Option<T>) -> T {
+        tokio::time::timeout(PATIENCE, async {
+            loop {
+                match self.notices.recv().await {
+                    Ok(notice) => {
+                        if let Some(found) = pick(notice) {
+                            return found;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("notices closed"),
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for a notice")
+    }
+}
+
+async fn until<T>(
+    events: &mut mpsc::Receiver<Event>,
+    mut pick: impl FnMut(Event) -> Option<T>,
+) -> T {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let event = events.recv().await.expect("the session ended");
+            if let Some(found) = pick(event) {
+                return found;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for a session event")
+}
+
+async fn next_netmap(events: &mut mpsc::Receiver<Event>) -> Arc<Netmap> {
+    until(events, |event| match event {
+        Event::Netmap { netmap, .. } => Some(netmap),
+        _ => None,
+    })
+    .await
+}
+
+/// "`who` can access `to`, all traffic".
+fn allow(name: &str, who: Target, to: Target) -> RuleSpec {
+    RuleSpec {
+        name: name.to_owned(),
+        description: String::new(),
+        effect: Effect::Allow,
+        enabled: true,
+        who: Selector {
+            any_of: vec![who],
+            except: Vec::new(),
+        },
+        reaches: Selector {
+            any_of: vec![to],
+            except: Vec::new(),
+        },
+        ports: Vec::new(),
+        schedule: None,
+        requires: Vec::new(),
+    }
+}
+
+/// The id of the rule named `name`.
+async fn rule_id(person: &Person, name: &str) -> RuleId {
+    let (rules, _) = person
+        .session
+        .rules(RuleFilter::All, name.to_owned(), 0)
+        .await
+        .unwrap();
+    rules
+        .iter()
+        .find_map(|rule| match &rule.rule {
+            RuleView::Visual { id, rule } if rule.name == name => Some(*id),
+            _ => None,
+        })
+        .expect("no such rule")
+}
+
+fn requested(submitted: &Submitted) -> acequia_core::ChangeRequestId {
+    match submitted {
+        Submitted::Requested { id, .. } => *id,
+        Submitted::Applied { version } => panic!("applied as {version}, expected a request"),
+    }
+}
+
+fn foreign_device() -> DeviceId {
+    DeviceId::new(OrgId::from([7; 32]), LocalId::from([7; 16]))
+}
+
+async fn permissions_follow_the_contract(h: Harness) {
+    let control = Control::start(&h).await;
+    let owner = Person::join(&h, &control, "olga", &[Role::Owner]).await;
+    let network = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let people = Person::join(&h, &control, "pia", &[Role::PeopleAdmin]).await;
+    let auditor = Person::join(&h, &control, "aldo", &[Role::Auditor]).await;
+    let member = Person::join(&h, &control, "mia", &[]).await;
+    let everyone = [&owner, &network, &people, &auditor, &member];
+
+    // See rules, history, check access: every role, never a member.
+    for (person, allowed) in everyone.iter().zip([true, true, true, true, false]) {
+        let rules = person
+            .call(AdminCall::Rules {
+                filter: RuleFilter::All,
+                query: String::new(),
+                cursor: 0,
+            })
+            .await;
+        let history = person
+            .call(AdminCall::History {
+                before: None,
+                rule: None,
+                author: None,
+            })
+            .await;
+        let explain = person
+            .call(AdminCall::Explain {
+                from: owner.device,
+                to: network.device,
+                port: None,
+                at: None,
+            })
+            .await;
+        for result in [rules, history, explain] {
+            assert_eq!(result.is_ok(), allowed, "read by {}", person.user);
+            if !allowed {
+                assert_eq!(result.unwrap_err(), AdminError::Forbidden);
+            }
+        }
+    }
+
+    // Change rules: owner and network admin only.
+    for (n, (person, allowed)) in everyone
+        .iter()
+        .zip([true, true, false, false, false])
+        .enumerate()
+    {
+        let rule = allow(
+            &format!("rule {n}"),
+            Target::Device(member.device),
+            Target::Device(auditor.device),
+        );
+        let result = person.submit(Change::RuleCreate(rule)).await;
+        if allowed {
+            assert!(
+                matches!(result, Ok(Submitted::Applied { .. })),
+                "{result:?}"
+            );
+        } else {
+            assert_eq!(result.unwrap_err(), AdminError::Forbidden);
+        }
+    }
+
+    // Change users, groups and invitations: owner and people admin only.
+    for (n, (person, allowed)) in everyone
+        .iter()
+        .zip([true, false, true, false, false])
+        .enumerate()
+    {
+        let user = person
+            .call(AdminCall::UserCreate {
+                name: format!("new {n}"),
+            })
+            .await;
+        let group = person
+            .call(AdminCall::GroupCreate {
+                name: format!("group {n}"),
+            })
+            .await;
+        let invites = person
+            .call(AdminCall::InviteCreate {
+                target: acequia_core::control::admin::InviteTargetSpec::Guest,
+                max_uses: Some(1),
+                ttl_secs: 3_600,
+            })
+            .await;
+        for result in [user, group, invites] {
+            assert_eq!(result.is_ok(), allowed, "people change by {}", person.user);
+        }
+    }
+
+    // Assign roles: owners only.
+    for (person, allowed) in everyone.iter().zip([true, false, false, false, false]) {
+        let result = person
+            .submit(Change::RoleSet {
+                user: member.user,
+                role: Role::Auditor,
+                member: true,
+            })
+            .await;
+        if allowed {
+            assert!(matches!(result, Ok(Submitted::Applied { .. })));
+        } else {
+            assert_eq!(result.unwrap_err(), AdminError::Forbidden);
+        }
+    }
+    // Settings: owners only.
+    let settings = OrgSettings {
+        posture_stale_secs: 7_200,
+        request_expiry_secs: 86_400,
+    };
+    assert_eq!(
+        network
+            .call(AdminCall::SettingsSet { settings })
+            .await
+            .unwrap_err(),
+        AdminError::Forbidden
+    );
+    assert!(
+        owner
+            .call(AdminCall::SettingsSet { settings })
+            .await
+            .is_ok()
+    );
+    // Direct changes outside policy versions are audited with their actor.
+    let audit = h.admin.audit_log(100).await.unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|(_, actor, action, _)| *actor == people.user && action == "user.create")
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|(_, actor, action, _)| *actor == owner.user && action == "settings.set")
+    );
+    assert!(!audit.iter().any(|(_, actor, _, _)| *actor == member.user));
+
+    // Explain own access: everyone, members included.
+    for person in everyone {
+        let access = person
+            .session
+            .explain_self(SelfTarget::Device(owner.device))
+            .await
+            .unwrap();
+        assert!(matches!(access, SelfAccess::NoAccess | SelfAccess::Allowed));
+    }
+    control.stop().await;
+}
+
+async fn a_single_member_applies_directly(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut admin = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let target = Person::join(&h, &control, "server", &[]).await;
+    let submitted = admin
+        .submit(Change::RuleCreate(allow(
+            "admin to server",
+            Target::Device(admin.device),
+            Target::Device(target.device),
+        )))
+        .await
+        .unwrap();
+    let Submitted::Applied { version } = submitted else {
+        panic!("expected a direct apply, got {submitted:?}");
+    };
+    admin
+        .notice(|notice| match notice {
+            Notice::PolicyChanged { version: seen } if seen == version => Some(()),
+            _ => None,
+        })
+        .await;
+    let device = target.device;
+    admin
+        .netmap_until(|netmap| netmap.peers.contains_key(&device))
+        .await;
+    let history = admin.session.history(None, None, None).await.unwrap();
+    let newest = &history[0];
+    assert_eq!(newest.version, version);
+    assert_eq!(newest.author, Some(admin.user));
+    assert_eq!(newest.approver, None);
+    assert_eq!(newest.summary, "Created rule admin to server.");
+    assert!(newest.impact.as_ref().unwrap().gain_devices >= 1);
+    control.stop().await;
+}
+
+async fn requests_need_another_member_of_the_role(h: Harness) {
+    let control = Control::start(&h).await;
+    let author = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let mut other = Person::join(&h, &control, "nora", &[Role::NetworkAdmin]).await;
+    let mut owner = Person::join(&h, &control, "olga", &[Role::Owner]).await;
+    let people = Person::join(&h, &control, "pia", &[Role::PeopleAdmin]).await;
+    let auditor = Person::join(&h, &control, "aldo", &[Role::Auditor]).await;
+    let target = Person::join(&h, &control, "server", &[]).await;
+
+    let rule = allow(
+        "author to server",
+        Target::Device(author.device),
+        Target::Device(target.device),
+    );
+    let preview = author
+        .session
+        .preview(Change::RuleCreate(rule.clone()), author.version().await)
+        .await
+        .unwrap();
+    assert!(preview.needs_approval);
+    assert_eq!(preview.impact.gain_devices, 1);
+    let id = requested(&author.submit(Change::RuleCreate(rule)).await.unwrap());
+
+    // The other network admin and the owner hear of it; the author does not.
+    for approver in [&mut other, &mut owner] {
+        approver
+            .notice(|notice| match notice {
+                Notice::Admin(AdminEvent::RequestCreated { id: seen, .. }) if seen == id => {
+                    Some(())
+                }
+                _ => None,
+            })
+            .await;
+    }
+    let to_approve = other.session.requests(RequestBox::ToApprove).await.unwrap();
+    assert_eq!(to_approve.len(), 1);
+    assert_eq!(
+        author
+            .session
+            .requests(RequestBox::ToApprove)
+            .await
+            .unwrap(),
+        []
+    );
+    let mine: Vec<ChangeRequestView> = author.session.requests(RequestBox::Mine).await.unwrap();
+    assert_eq!(mine[0].status, RequestStatus::Pending);
+    assert_eq!(mine[0].note, "please");
+
+    // Nobody approves their own; people admins and auditors approve nothing.
+    assert_eq!(
+        approve(&author, id).await.unwrap_err(),
+        AdminError::SelfApproval
+    );
+    assert_eq!(
+        approve(&people, id).await.unwrap_err(),
+        AdminError::Forbidden
+    );
+    assert_eq!(
+        approve(&auditor, id).await.unwrap_err(),
+        AdminError::Forbidden
+    );
+    let detail = other.session.request(id).await.unwrap();
+    assert_eq!(detail.rebase, Rebase::Current);
+    assert!(detail.impact_now.is_some());
+
+    let mut author = author;
+    let version = other.session.approve(id).await.unwrap();
+    author
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::RequestDecided {
+                id: seen,
+                approved: true,
+                version: Some(applied),
+                ..
+            }) if seen == id => Some(applied),
+            _ => None,
+        })
+        .await;
+    let device = target.device;
+    author
+        .netmap_until(|netmap| netmap.peers.contains_key(&device))
+        .await;
+    let history = other.session.version(version).await.unwrap().0;
+    assert_eq!(history.author, Some(author.user));
+    assert_eq!(history.approver, Some(other.user));
+    assert_eq!(history.request, Some(id));
+    // Approving twice is refused.
+    assert_eq!(
+        approve(&other, id).await.unwrap_err(),
+        AdminError::NotPending(RequestStatus::Approved)
+    );
+    // Two approvers at once: exactly one applies it.
+    let racing = requested(
+        &author
+            .submit(Change::RuleCreate(allow(
+                "raced",
+                Target::Device(author.device),
+                Target::Device(target.device),
+            )))
+            .await
+            .unwrap(),
+    );
+    let before = h.admin.policy().await.unwrap().unwrap().version;
+    let (first, second) = tokio::join!(approve(&other, racing), approve(&owner, racing));
+    assert_eq!(
+        [first.is_ok(), second.is_ok()]
+            .iter()
+            .filter(|ok| **ok)
+            .count(),
+        1,
+        "{first:?} {second:?}"
+    );
+    assert_eq!(h.admin.policy().await.unwrap().unwrap().version, before + 1);
+    control.stop().await;
+}
+
+async fn stale_requests_cannot_be_approved_and_others_rebase(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut author = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let other = Person::join(&h, &control, "nora", &[Role::NetworkAdmin]).await;
+    let x = Person::join(&h, &control, "x", &[]).await;
+    let y = Person::join(&h, &control, "y", &[]).await;
+    for name in ["rule x", "rule y", "rule z"] {
+        h.admin
+            .apply_as_operator(Change::RuleCreate(allow(
+                name,
+                Target::Device(x.device),
+                Target::Device(y.device),
+            )))
+            .await
+            .unwrap();
+    }
+    let (rx, ry, rz) = (
+        rule_id(&author, "rule x").await,
+        rule_id(&author, "rule y").await,
+        rule_id(&author, "rule z").await,
+    );
+    let on_x = requested(
+        &author
+            .submit(Change::RuleEnable {
+                id: rx,
+                enabled: false,
+            })
+            .await
+            .unwrap(),
+    );
+    let on_y = requested(
+        &author
+            .submit(Change::RuleEnable {
+                id: ry,
+                enabled: false,
+            })
+            .await
+            .unwrap(),
+    );
+    // A second request on the same rule warns about the first.
+    let duplicate = author.submit(Change::RuleDelete { id: rx }).await.unwrap();
+    assert!(matches!(
+        duplicate,
+        Submitted::Requested { pending_conflict: Some(first), .. } if first == on_x
+    ));
+
+    // The operator changes rule x (same subject) and rule z (another one).
+    let changed_x = h
+        .admin
+        .apply_as_operator(Change::RuleEnable {
+            id: rx,
+            enabled: false,
+        })
+        .await
+        .unwrap();
+    h.admin
+        .apply_as_operator(Change::RuleEnable {
+            id: rz,
+            enabled: false,
+        })
+        .await
+        .unwrap();
+
+    let detail = other.session.request(on_x).await.unwrap();
+    assert_eq!(
+        detail.rebase,
+        Rebase::Stale {
+            changed_in: changed_x
+        }
+    );
+    assert_eq!(detail.request.status, RequestStatus::Stale);
+    assert_eq!(
+        other
+            .call(AdminCall::Approve { id: on_x })
+            .await
+            .unwrap_err(),
+        AdminError::Stale {
+            changed_in: changed_x
+        }
+    );
+    // Submitting against the old base is a stale base for rule x only.
+    assert!(matches!(
+        author
+            .call(AdminCall::Submit {
+                change: Change::RuleDelete { id: rx },
+                base_version: changed_x - 1,
+                note: String::new(),
+            })
+            .await
+            .unwrap_err(),
+        AdminError::StaleBase { .. }
+    ));
+
+    let detail = other.session.request(on_y).await.unwrap();
+    assert_eq!(detail.rebase, Rebase::Rebased);
+    other.session.approve(on_y).await.unwrap();
+    // The author can update the stale one on the current rule.
+    let version = author.version().await;
+    author
+        .session
+        .update_request(on_x, Change::RuleDelete { id: rx }, version)
+        .await
+        .unwrap();
+    assert_eq!(
+        other.session.request(on_x).await.unwrap().rebase,
+        Rebase::Current
+    );
+    author
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::RequestDecided { id, .. }) if id == on_y => Some(()),
+            _ => None,
+        })
+        .await;
+    control.stop().await;
+}
+
+async fn rejection_withdrawal_and_expiry(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut author = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let other = Person::join(&h, &control, "nora", &[Role::NetworkAdmin]).await;
+    let target = Person::join(&h, &control, "server", &[]).await;
+    let change = |name: &str| {
+        Change::RuleCreate(allow(
+            name,
+            Target::Device(author.device),
+            Target::Device(target.device),
+        ))
+    };
+    let rejected = requested(&author.submit(change("a")).await.unwrap());
+    let withdrawn = requested(&author.submit(change("b")).await.unwrap());
+    let expiring = requested(&author.submit(change("c")).await.unwrap());
+
+    other
+        .session
+        .reject(rejected, "Prefiero abrir solo 8080.".to_owned())
+        .await
+        .unwrap();
+    let reason = author
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::RequestDecided {
+                id,
+                approved: false,
+                reason,
+                ..
+            }) if id == rejected => Some(reason),
+            _ => None,
+        })
+        .await;
+    assert_eq!(reason, "Prefiero abrir solo 8080.");
+    // Reasons are bounded.
+    assert!(matches!(
+        other
+            .call(AdminCall::Reject {
+                id: withdrawn,
+                reason: "x".repeat(281),
+            })
+            .await
+            .unwrap_err(),
+        AdminError::Invalid(problems) if problems[0].field == Field::Note
+    ));
+    // Only the author withdraws.
+    assert_eq!(
+        other
+            .call(AdminCall::Withdraw { id: withdrawn })
+            .await
+            .unwrap_err(),
+        AdminError::Forbidden
+    );
+    author.session.withdraw(withdrawn).await.unwrap();
+
+    // Seven days later the last one expires; the author is told.
+    h.clock.advance(7 * 86_400 + 1);
+    assert_eq!(
+        other
+            .session
+            .request(expiring)
+            .await
+            .unwrap()
+            .request
+            .status,
+        RequestStatus::Expired
+    );
+    let expired = author
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::RequestExpired { id }) => Some(id),
+            _ => None,
+        })
+        .await;
+    assert_eq!(expired, expiring);
+    let closed = author.session.requests(RequestBox::Closed).await.unwrap();
+    let status = |id| {
+        closed
+            .iter()
+            .find(|request| request.id == id)
+            .unwrap()
+            .status
+    };
+    assert_eq!(status(rejected), RequestStatus::Rejected);
+    assert_eq!(status(withdrawn), RequestStatus::Withdrawn);
+    assert_eq!(status(expiring), RequestStatus::Expired);
+    assert_eq!(
+        other
+            .call(AdminCall::Approve { id: expiring })
+            .await
+            .unwrap_err(),
+        AdminError::NotPending(RequestStatus::Expired)
+    );
+    control.stop().await;
+}
+
+async fn roles_keep_an_owner_and_need_approval_between_owners(h: Harness) {
+    let control = Control::start(&h).await;
+    let owner = Person::join(&h, &control, "olga", &[Role::Owner]).await;
+    let member = Person::join(&h, &control, "mia", &[]).await;
+    assert_eq!(
+        owner
+            .submit(Change::RoleSet {
+                user: owner.user,
+                role: Role::Owner,
+                member: false,
+            })
+            .await
+            .unwrap_err(),
+        AdminError::LastOwner
+    );
+    // One owner applies directly; with two, role changes are requests.
+    assert!(matches!(
+        owner
+            .submit(Change::RoleSet {
+                user: member.user,
+                role: Role::Owner,
+                member: true,
+            })
+            .await
+            .unwrap(),
+        Submitted::Applied { .. }
+    ));
+    let id = requested(
+        &owner
+            .submit(Change::RoleSet {
+                user: member.user,
+                role: Role::Auditor,
+                member: true,
+            })
+            .await
+            .unwrap(),
+    );
+    member.session.approve(id).await.unwrap();
+    let roles = member.session.roles().await.unwrap();
+    assert!(
+        roles
+            .iter()
+            .any(|held| held.user == member.user && held.role == Role::Auditor)
+    );
+    control.stop().await;
+}
+
+async fn membership_changes_follow_the_people_admins(h: Harness) {
+    let control = Control::start(&h).await;
+    let network = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let first = Person::join(&h, &control, "pia", &[Role::PeopleAdmin]).await;
+    let mut laptop = Person::join(&h, &control, "laptop", &[]).await;
+    let server = Person::join(&h, &control, "server", &[]).await;
+    let AdminReply::Group(group) = first
+        .call(AdminCall::GroupCreate {
+            name: "devs".to_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected a group");
+    };
+    network
+        .submit(Change::RuleCreate(allow(
+            "devs to server",
+            Target::Group(group.id),
+            Target::Device(server.device),
+        )))
+        .await
+        .unwrap();
+    let join = Change::Membership {
+        group: group.id,
+        member: Member::User(laptop.user),
+        join: true,
+    };
+    assert_eq!(
+        network.submit(join.clone()).await.unwrap_err(),
+        AdminError::Forbidden
+    );
+    // One people admin applies directly.
+    assert!(matches!(
+        first.submit(join).await.unwrap(),
+        Submitted::Applied { .. }
+    ));
+    let target = server.device;
+    laptop
+        .netmap_until(|netmap| netmap.peers.contains_key(&target))
+        .await;
+    // With two, leaving needs the other.
+    let second = Person::join(&h, &control, "paz", &[Role::PeopleAdmin]).await;
+    let id = requested(
+        &first
+            .submit(Change::Membership {
+                group: group.id,
+                member: Member::User(laptop.user),
+                join: false,
+            })
+            .await
+            .unwrap(),
+    );
+    second.session.approve(id).await.unwrap();
+    laptop
+        .netmap_until(|netmap| !netmap.peers.contains_key(&target))
+        .await;
+    control.stop().await;
+}
+
+async fn scheduled_boundaries_bump_once_across_replicas(h: Harness) {
+    let laptop = h.device("laptop", "ana").await;
+    let server = h.device("server", "srv").await;
+    // 2026-12-14T09:30:00Z: the 10:00-11:00 window opens in 30 minutes.
+    let mut rule = allow(
+        "office hours",
+        Target::Device(laptop.id),
+        Target::Device(server.id),
+    );
+    rule.schedule = Some(ScheduleSpec {
+        days: 0x7f,
+        from: 600,
+        to: 660,
+        zone: "UTC".to_owned(),
+    });
+    h.admin
+        .apply_as_operator(Change::RuleCreate(rule))
+        .await
+        .unwrap();
+    let a = h.replica().await;
+    let b = h.replica().await;
+    assert!(
+        !h.admin
+            .netmap(laptop.id)
+            .await
+            .unwrap()
+            .peers
+            .contains_key(&server.id)
+    );
+    assert_eq!(a.advance_schedule().await.unwrap(), None);
+
+    h.clock.advance(31 * 60);
+    let before = h.admin.org().await.unwrap().revision;
+    let (won_a, won_b) = tokio::join!(a.advance_schedule(), b.advance_schedule());
+    let winners = [won_a.unwrap(), won_b.unwrap()];
+    assert_eq!(winners.iter().flatten().count(), 1, "{winners:?}");
+    assert_eq!(h.admin.org().await.unwrap().revision, before + 1);
+    assert_eq!(a.advance_schedule().await.unwrap(), None);
+    for replica in [&a, &b, &h.admin] {
+        assert!(
+            replica
+                .netmap(laptop.id)
+                .await
+                .unwrap()
+                .peers
+                .contains_key(&server.id)
+        );
+    }
+
+    // The window closes at 11:00.
+    h.clock.advance(60 * 60);
+    let (won_a, won_b) = tokio::join!(a.advance_schedule(), b.advance_schedule());
+    assert_eq!([won_a.unwrap(), won_b.unwrap()].iter().flatten().count(), 1);
+    assert!(
+        !b.netmap(laptop.id)
+            .await
+            .unwrap()
+            .peers
+            .contains_key(&server.id)
+    );
+}
+
+async fn posture_reports_move_compliance_and_go_stale(h: Harness) {
+    let control = Control::start(&h).await;
+    let admin = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let mut laptop = Person::join(&h, &control, "laptop", &[]).await;
+    let server = Person::join(&h, &control, "server", &[]).await;
+    let mut rule = allow(
+        "encrypted laptops",
+        Target::Device(laptop.device),
+        Target::Device(server.device),
+    );
+    rule.requires = vec![PostureCheck::DiskEncrypted];
+    admin.submit(Change::RuleCreate(rule)).await.unwrap();
+
+    // The node is asked for exactly that check.
+    let mut required = laptop.session.posture_required();
+    tokio::time::timeout(
+        PATIENCE,
+        required.wait_for(|required| required.checks == [CheckKind::DiskEncrypted]),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let target = server.device;
+    let access = laptop
+        .session
+        .explain_self(SelfTarget::Device(target))
+        .await
+        .unwrap();
+    assert_eq!(
+        access,
+        SelfAccess::Unmet {
+            checks: vec![PostureCheck::DiskEncrypted],
+            schedule: None,
+        }
+    );
+
+    let report = |encrypted| PostureReport {
+        values: vec![
+            PostureValue::DiskEncrypted(encrypted),
+            PostureValue::Firewall(true),
+        ],
+        collected_at: 1_797_240_600,
+    };
+    let revision = h.admin.org().await.unwrap().revision;
+    laptop.session.report_posture(report(true)).await.unwrap();
+    laptop
+        .netmap_until(|netmap| netmap.peers.contains_key(&target))
+        .await;
+    assert_eq!(
+        laptop.netmap.access.own_posture,
+        vec![PostureCheck::DiskEncrypted, PostureCheck::Firewall]
+    );
+    laptop
+        .notice(|notice| matches!(notice, Notice::Access(AccessEvent::PostureOk)).then_some(()))
+        .await;
+    let moved = h.admin.org().await.unwrap().revision;
+    assert_eq!(moved, revision + 1);
+    // The same class again moves nothing.
+    laptop.session.report_posture(report(true)).await.unwrap();
+    let posture = laptop.session.my_posture().await.unwrap();
+    assert!(!posture.stale);
+    assert_eq!(h.admin.org().await.unwrap().revision, moved);
+    // Only admins and the device's owner see a device's posture.
+    assert_eq!(
+        server
+            .call(AdminCall::Posture {
+                device: laptop.device
+            })
+            .await
+            .unwrap_err(),
+        AdminError::Forbidden
+    );
+    assert!(admin.session.posture(laptop.device).await.is_ok());
+    // Reports are bounded.
+    let flooded = PostureReport {
+        values: vec![PostureValue::Firewall(true); 6],
+        collected_at: 0,
+    };
+    assert!(matches!(
+        h.admin.report_posture(laptop.device, &flooded).await,
+        Err(acequia_coordinator::Error::InvalidPosture(_))
+    ));
+    assert_eq!(
+        laptop.session.report_posture(flooded).await.unwrap_err(),
+        acequia_session::PostureReportError::TooManyValues
+    );
+
+    // A day without reports: the sweep fails every check.
+    h.clock.advance(24 * 3_600 + 1);
+    let failing = laptop
+        .notice(|notice| match notice {
+            Notice::Access(AccessEvent::PostureFailing { checks, .. }) => Some(checks),
+            _ => None,
+        })
+        .await;
+    assert_eq!(failing, vec![PostureCheck::DiskEncrypted]);
+    laptop
+        .netmap_until(|netmap| !netmap.peers.contains_key(&target))
+        .await;
+    assert_eq!(laptop.netmap.access.own_posture, []);
+    control.stop().await;
+}
+
+async fn exit_nodes_are_advertised_approved_and_used(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut admin = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let mut exit = Person::join(&h, &control, "exit-fra", &[]).await;
+    let mut laptop = Person::join(&h, &control, "laptop", &[]).await;
+    exit.session.advertise_exit("fra".to_owned()).await.unwrap();
+    let advertised = admin
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::ExitNodeAdvertised { device, region }) => {
+                Some((device, region))
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(advertised, (exit.device, "fra".to_owned()));
+    // Rules cannot name it before approval.
+    let internet = allow(
+        "laptop out through fra",
+        Target::Device(laptop.device),
+        Target::Internet { exit: exit.device },
+    );
+    assert!(matches!(
+        admin
+            .submit(Change::RuleCreate(internet.clone()))
+            .await
+            .unwrap_err(),
+        AdminError::Invalid(_)
+    ));
+    // Members cannot approve.
+    assert_eq!(
+        laptop
+            .submit(Change::ExitNodeApprove {
+                device: exit.device,
+                approve: true,
+            })
+            .await
+            .unwrap_err(),
+        AdminError::Forbidden
+    );
+    admin
+        .submit(Change::ExitNodeApprove {
+            device: exit.device,
+            approve: true,
+        })
+        .await
+        .unwrap();
+    let nodes = admin.session.exit_nodes().await.unwrap();
+    assert_eq!(nodes[0].state, ExitState::Approved);
+    assert!(nodes[0].online);
+    admin.submit(Change::RuleCreate(internet)).await.unwrap();
+
+    let exit_device = exit.device;
+    let netmap = laptop
+        .netmap_until(|netmap| netmap.access.exits.contains(&exit_device))
+        .await;
+    assert!(
+        netmap.peers.contains_key(&exit_device),
+        "exit nodes travel as peers"
+    );
+    let user = laptop.device;
+    exit.netmap_until(|netmap| netmap.access.exit_users.contains(&user))
+        .await;
+    let explanation = admin
+        .session
+        .explain_exit(laptop.device, exit.device, None)
+        .await
+        .unwrap();
+    assert_eq!(explanation.verdict, Verdict::Allowed);
+    assert_eq!(
+        explanation.deciding[0].name.as_deref(),
+        Some("laptop out through fra")
+    );
+    assert_eq!(
+        laptop
+            .session
+            .explain_self(SelfTarget::Exit(exit.device))
+            .await
+            .unwrap(),
+        SelfAccess::Allowed
+    );
+    // The exit node's session ends: network admins hear it.
+    exit.session.shutdown().await;
+    admin
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::ExitNodeDown { device }) => Some(device),
+            _ => None,
+        })
+        .await;
+    control.stop().await;
+}
+
+async fn explain_and_impact_describe_access(h: Harness) {
+    let control = Control::start(&h).await;
+    let admin = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let laptop = Person::join(&h, &control, "laptop", &[]).await;
+    let server = Person::join(&h, &control, "server", &[]).await;
+    let mut rule = allow(
+        "ssh",
+        Target::Device(laptop.device),
+        Target::Device(server.device),
+    );
+    rule.ports = vec![acequia_core::control::admin::PortRule::Tcp(
+        acequia_core::PortRange::single(22),
+    )];
+    let preview = admin
+        .session
+        .preview(Change::RuleCreate(rule.clone()), admin.version().await)
+        .await
+        .unwrap();
+    assert_eq!(preview.impact.gain_devices, 1);
+    assert_eq!(preview.impact.gained_pairs, 1);
+    assert_eq!(preview.impact.connected_losing, 0);
+    assert_eq!(preview.summary, "Created rule ssh.");
+    assert_eq!(preview.impact.examples.len(), 1);
+    assert_eq!(preview.impact.examples[0].from, laptop.device);
+    admin
+        .submit(Change::RuleCreate(rule.clone()))
+        .await
+        .unwrap();
+
+    // Validation errors come back per field.
+    let mut broken = rule.clone();
+    broken.name = String::new();
+    broken.who.any_of.clear();
+    let AdminError::Invalid(problems) = admin
+        .session
+        .preview(Change::RuleCreate(broken), admin.version().await)
+        .await
+        .unwrap_err()
+        .refused()
+    else {
+        panic!("expected problems");
+    };
+    let fields: Vec<Field> = problems.iter().map(|problem| problem.field).collect();
+    assert!(
+        fields.contains(&Field::Name) && fields.contains(&Field::Who),
+        "{fields:?}"
+    );
+    // A duplicate name is refused.
+    assert!(matches!(
+        admin.submit(Change::RuleCreate(rule)).await.unwrap_err(),
+        AdminError::Invalid(problems) if problems[0].field == Field::Name
+    ));
+
+    let allowed = admin
+        .session
+        .explain(
+            laptop.device,
+            server.device,
+            Some((Protocol::Tcp, 22)),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed.verdict, Verdict::Allowed);
+    assert_eq!(allowed.deciding[0].name.as_deref(), Some("ssh"));
+    let other_port = admin
+        .session
+        .explain(
+            laptop.device,
+            server.device,
+            Some((Protocol::Tcp, 80)),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(other_port.verdict, Verdict::NoRule);
+    assert_eq!(other_port.other_ports.len(), 1);
+    let reverse = admin
+        .session
+        .explain(server.device, laptop.device, None, None)
+        .await
+        .unwrap();
+    assert_eq!(reverse.verdict, Verdict::NoRule);
+
+    // Pickers search the directory.
+    let (hits, total) = admin
+        .session
+        .search("lap".to_owned(), SearchScope::Reaches, 20)
+        .await
+        .unwrap();
+    assert!(total >= 1);
+    assert!(
+        hits.iter()
+            .any(|hit| hit.target == Target::Device(laptop.device))
+    );
+    let rule = admin
+        .session
+        .rule(rule_id(&admin, "ssh").await)
+        .await
+        .unwrap();
+    assert_eq!(rule.who_devices, 1);
+    assert_eq!(rule.reaches_devices, 1);
+    assert_eq!(rule.sentence, "laptop can access server on TCP 22.");
+    control.stop().await;
+}
+
+async fn notices_reach_sessions_on_other_replicas(h: Harness) {
+    let a = Control::start(&h).await;
+    let b = Control::start(&h).await;
+    a.links_reach(1).await;
+    b.links_reach(1).await;
+    let author = Person::join(&h, &a, "nico", &[Role::NetworkAdmin]).await;
+    let mut other = Person::join(&h, &b, "nora", &[Role::NetworkAdmin]).await;
+    let target = Person::join(&h, &a, "server", &[]).await;
+    let id = requested(
+        &author
+            .submit(Change::RuleCreate(allow(
+                "cross",
+                Target::Device(author.device),
+                Target::Device(target.device),
+            )))
+            .await
+            .unwrap(),
+    );
+    other
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::RequestCreated { id: seen, .. }) if seen == id => Some(()),
+            _ => None,
+        })
+        .await;
+    let mut author = author;
+    other.session.approve(id).await.unwrap();
+    author
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::RequestDecided { id: seen, .. }) if seen == id => Some(()),
+            _ => None,
+        })
+        .await;
+    a.stop().await;
+    b.stop().await;
+}
+
+async fn foreign_ids_and_member_views_reveal_nothing(h: Harness) {
+    let control = Control::start(&h).await;
+    let owner = Person::join(&h, &control, "olga", &[Role::Owner]).await;
+    let member = Person::join(&h, &control, "mia", &[]).await;
+    let foreign = foreign_device();
+    assert_eq!(
+        owner
+            .call(AdminCall::Explain {
+                from: foreign,
+                to: owner.device,
+                port: None,
+                at: None,
+            })
+            .await
+            .unwrap_err(),
+        AdminError::NotFound
+    );
+    assert_eq!(
+        owner
+            .call(AdminCall::Posture { device: foreign })
+            .await
+            .unwrap_err(),
+        AdminError::NotFound
+    );
+    assert_eq!(
+        owner
+            .submit(Change::ExitNodeApprove {
+                device: foreign,
+                approve: true,
+            })
+            .await
+            .unwrap_err(),
+        AdminError::NotFound
+    );
+    let foreign_group = GroupId::new(OrgId::from([7; 32]), LocalId::from([1; 16]));
+    assert!(matches!(
+        owner
+            .submit(Change::RuleCreate(allow(
+                "foreign",
+                Target::Group(foreign_group),
+                Target::Device(member.device),
+            )))
+            .await
+            .unwrap_err(),
+        AdminError::Invalid(_)
+    ));
+    // A member asking about a device they cannot reach learns nothing but
+    // "no access", whether it exists or not.
+    for target in [owner.device, foreign] {
+        assert_eq!(
+            member
+                .session
+                .explain_self(SelfTarget::Device(target))
+                .await
+                .unwrap(),
+            SelfAccess::NoAccess
+        );
+    }
+    for call in [
+        AdminCall::Users {
+            query: String::new(),
+            cursor: None,
+        },
+        AdminCall::Invites,
+        AdminCall::ExitNodes,
+        AdminCall::Requests {
+            mailbox: RequestBox::Mine,
+        },
+    ] {
+        assert_eq!(member.call(call).await.unwrap_err(), AdminError::Forbidden);
+    }
+    // Queries are bounded.
+    assert!(matches!(
+        owner
+            .call(AdminCall::Users {
+                query: "q".repeat(81),
+                cursor: None,
+            })
+            .await
+            .unwrap_err(),
+        AdminError::Invalid(_)
+    ));
+    control.stop().await;
+}
+
+async fn history_undo_and_restore(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut admin = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let server = Person::join(&h, &control, "server", &[]).await;
+    let Submitted::Applied { version: created } = admin
+        .submit(Change::RuleCreate(allow(
+            "to server",
+            Target::Device(admin.device),
+            Target::Device(server.device),
+        )))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a direct apply");
+    };
+    let target = server.device;
+    admin
+        .netmap_until(|netmap| netmap.peers.contains_key(&target))
+        .await;
+    let Submitted::Applied { version: undone } = admin
+        .submit(Change::Undo { version: created })
+        .await
+        .unwrap()
+    else {
+        panic!("expected a direct apply");
+    };
+    admin
+        .netmap_until(|netmap| !netmap.peers.contains_key(&target))
+        .await;
+    let (version, _) = admin.session.version(undone).await.unwrap();
+    assert!(
+        version.summary.starts_with("Undid version"),
+        "{}",
+        version.summary
+    );
+    admin
+        .submit(Change::Restore { version: created })
+        .await
+        .unwrap();
+    admin
+        .netmap_until(|netmap| netmap.peers.contains_key(&target))
+        .await;
+    let history = admin
+        .session
+        .history(None, None, Some(admin.user))
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 3);
+    assert!(
+        admin
+            .session
+            .history(None, Some(rule_id(&admin, "to server").await), None)
+            .await
+            .unwrap()
+            .len()
+            >= 2
+    );
+    control.stop().await;
+}
+
+async fn approve(
+    person: &Person,
+    id: acequia_core::ChangeRequestId,
+) -> Result<AdminReply, AdminError> {
+    person.call(AdminCall::Approve { id }).await
+}
+
+/// The refusal inside an admin call error.
+trait Refused {
+    fn refused(self) -> AdminError;
+}
+
+impl Refused for AdminCallError {
+    fn refused(self) -> AdminError {
+        match self {
+            Self::Refused(error) => error,
+            other => panic!("not a refusal: {other}"),
+        }
+    }
+}

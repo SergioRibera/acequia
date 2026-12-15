@@ -339,6 +339,20 @@ type AdminWaiter = oneshot::Sender<Result<Result<AdminReply, AdminError>, Reques
 /// (the subscriber sees [`broadcast::error::RecvError::Lagged`]).
 const NOTICE_BUFFER: usize = 64;
 
+/// Why a posture report was not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PostureReportError {
+    /// The session ended.
+    #[error(transparent)]
+    Ended(#[from] SessionEnded),
+    /// More values than there are checks.
+    #[error("a report carries at most one value per check")]
+    TooManyValues,
+    /// The same check twice.
+    #[error("a check is reported twice")]
+    Repeated,
+}
+
 /// Why an admin call gave no reply.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AdminCallError {
@@ -533,9 +547,19 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`SessionEnded`] when the session stopped.
-    pub async fn report_posture(&self, report: PostureReport) -> Result<(), SessionEnded> {
-        self.command(Command::Posture(report)).await
+    /// [`PostureReportError`] when the report breaks the protocol's bounds
+    /// (nothing is sent) or the session stopped.
+    pub async fn report_posture(&self, report: PostureReport) -> Result<(), PostureReportError> {
+        if report.values.len() > acequia_core::MAX_POSTURE_VALUES {
+            return Err(PostureReportError::TooManyValues);
+        }
+        let kinds: std::collections::BTreeSet<_> =
+            report.values.iter().map(|value| value.kind()).collect();
+        if kinds.len() != report.values.len() {
+            return Err(PostureReportError::Repeated);
+        }
+        self.command(Command::Posture(report)).await?;
+        Ok(())
     }
 
     /// Sends one admin call and waits for its answer. The typed methods

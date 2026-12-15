@@ -130,6 +130,63 @@ impl From<crate::store::StoreError> for AdminError {
     }
 }
 
+/// The audit entry of a call that changes something outside policy
+/// versions: action and subject. Reads and versioned changes have none
+/// (versions carry their author, approver and request).
+fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
+    Some(match call {
+        AdminCall::ExitAdvertise { region } => ("exit.advertise", region.clone()),
+        AdminCall::ExitWithdraw => ("exit.withdraw", String::new()),
+        AdminCall::UserCreate { name } => ("user.create", name.clone()),
+        AdminCall::UserRename { user, name } => ("user.rename", format!("{user} {name}")),
+        AdminCall::UserDelete { user } => ("user.delete", user.to_string()),
+        AdminCall::GroupCreate { name } => ("group.create", name.clone()),
+        AdminCall::GroupRename { group, name } => ("group.rename", format!("{group} {name}")),
+        AdminCall::GroupDelete { group } => ("group.delete", group.to_string()),
+        AdminCall::DeviceRename { device, name } => ("device.rename", format!("{device} {name}")),
+        AdminCall::DeviceRevoke { device } => ("device.revoke", device.to_string()),
+        AdminCall::InviteCreate { .. } => ("invite.create", String::new()),
+        AdminCall::InviteRevoke { invite } => ("invite.revoke", invite.to_string()),
+        AdminCall::Submit { .. } => ("change.submit", String::new()),
+        AdminCall::Approve { id } => ("request.approve", id.to_string()),
+        AdminCall::Reject { id, .. } => ("request.reject", id.to_string()),
+        AdminCall::Withdraw { id } => ("request.withdraw", id.to_string()),
+        AdminCall::RequestUpdate { id, .. } => ("request.update", id.to_string()),
+        AdminCall::DnsProfileCreate { profile } => ("dns.profile.create", profile.name.clone()),
+        AdminCall::SettingsSet { settings } => (
+            "settings.set",
+            format!(
+                "posture {} s, requests {} s",
+                settings.posture_stale_secs, settings.request_expiry_secs
+            ),
+        ),
+        AdminCall::WhoAmI
+        | AdminCall::MyPosture
+        | AdminCall::ExplainSelf { .. }
+        | AdminCall::Users { .. }
+        | AdminCall::Groups { .. }
+        | AdminCall::Devices { .. }
+        | AdminCall::Posture { .. }
+        | AdminCall::Search { .. }
+        | AdminCall::Invites
+        | AdminCall::Rules { .. }
+        | AdminCall::Rule { .. }
+        | AdminCall::Preview { .. }
+        | AdminCall::Requests { .. }
+        | AdminCall::Request { .. }
+        | AdminCall::Explain { .. }
+        | AdminCall::ExplainExit { .. }
+        | AdminCall::History { .. }
+        | AdminCall::Version { .. }
+        | AdminCall::Roles
+        | AdminCall::ExitNodes
+        | AdminCall::DnsProfiles
+        | AdminCall::DnsGroup { .. }
+        | AdminCall::Shares
+        | AdminCall::Settings => return None,
+    })
+}
+
 /// Maps a coordinator error to what the caller is told. Internal failures
 /// are logged here and never described to the node.
 fn refused(error: Error) -> AdminError {
@@ -273,8 +330,17 @@ impl<C: Clock> Coordinator<C> {
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> AdminOutcome {
         let mut notices = Vec::new();
+        let audit = audited(&call);
         let result = match self.caller(device).await {
-            Ok(caller) => self.call(&caller, call, online, &mut notices).await,
+            Ok(caller) => {
+                let result = self.call(&caller, call, online, &mut notices).await;
+                if let (Ok(_), Some((action, subject))) = (&result, audit)
+                    && let Err(error) = self.record_audit(caller.user, action, &subject).await
+                {
+                    tracing::error!(%error, action, "cannot record an admin action");
+                }
+                result
+            }
             Err(error) => Err(refused(error)),
         };
         if result.is_err() {
@@ -492,6 +558,29 @@ impl<C: Clock> Coordinator<C> {
             device: caller.device,
             policy_version: version,
         }))
+    }
+
+    async fn record_audit(&self, actor: UserId, action: &str, subject: &str) -> Result<(), Error> {
+        let mut tx = self.store.write().await?;
+        tx.audit(actor, action, subject, self.now()).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The latest admin actions that are not policy versions, newest
+    /// first: when, who, what and on what.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`].
+    pub async fn audit_log(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(crate::model::Timestamp, UserId, String, String)>, Error> {
+        let mut tx = self.store.read().await?;
+        let log = tx.audit_log(self.org, limit).await?;
+        tx.commit().await?;
+        Ok(log)
     }
 
     /// Whether the caller owns `device`.

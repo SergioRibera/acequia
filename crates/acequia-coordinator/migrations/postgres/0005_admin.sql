@@ -141,6 +141,18 @@ CREATE TABLE shares (
     PRIMARY KEY (org, id)
 );
 
+-- Admin actions that are not policy versions (people, groups, devices,
+-- invitations, profiles, settings, exit-node advertisements, request
+-- decisions), with who made them. Policy versions carry their own author.
+CREATE TABLE admin_audit (
+    org     BYTEA    NOT NULL REFERENCES orgs (id),
+    at      BIGINT NOT NULL,
+    actor   BYTEA    NOT NULL,
+    action  TEXT    NOT NULL,
+    subject TEXT    NOT NULL
+);
+CREATE INDEX admin_audit_at ON admin_audit (org, at);
+
 -- Netmaps gained exit nodes, forwarding, own posture and allowed domains:
 -- stored ones of the previous layout are dropped (snapshots follow).
 DELETE FROM netmap_state;

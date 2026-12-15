@@ -39,6 +39,11 @@ use crate::error::Error;
 use crate::model::Clock;
 use crate::service::NetmapUpdate;
 
+/// Posture reports a session may send per second, sustained (one every
+/// ten seconds), and in a burst (reconnecting, checks flapping).
+const POSTURE_PER_SEC: f64 = 0.1;
+const POSTURE_BURST: u32 = 10;
+
 /// Underlay endpoints a node may report at once.
 const MAX_ENDPOINTS: usize = 16;
 
@@ -113,6 +118,8 @@ struct Streaming {
     limiter: Limiter,
     /// The posture checks last asked of the node.
     required: Option<PostureRequired>,
+    /// Posture reports: periodic, so a tight bucket of their own.
+    posture_limiter: Limiter,
 }
 
 /// One on-demand pair as the node holds it.
@@ -181,11 +188,11 @@ struct Limiter {
 }
 
 impl Limiter {
-    fn new(rate: u32, burst: u32) -> Self {
+    fn new(rate: impl Into<f64>, burst: u32) -> Self {
         Self {
             tokens: f64::from(burst),
             burst: f64::from(burst),
-            rate: f64::from(rate),
+            rate: rate.into(),
             at: Instant::now(),
         }
     }
@@ -369,11 +376,24 @@ impl<C: Clock + 'static> Session<C> {
         let router = Arc::clone(&self.shared.router);
         let online = move |device| router.is_online(device) || router.is_online_elsewhere(device);
         let outcome = self.shared.coordinator.admin(device, call, &online).await;
-        let answer = AdminResponse {
+        let mut answer = ServerMessage::Admin(Box::new(AdminResponse {
             id,
             result: outcome.result,
-        };
-        let flow = self.send(ServerMessage::Admin(Box::new(answer))).await;
+        }));
+        if encode(
+            self.version,
+            answer.clone(),
+            self.shared.coordinator.org_id(),
+        )
+        .is_none()
+        {
+            // Too large for a frame: refuse the call, keep the session.
+            answer = ServerMessage::Admin(Box::new(AdminResponse {
+                id,
+                result: Err(AdminError::Internal),
+            }));
+        }
+        let flow = self.send(answer).await;
         deliver_notices(&self.shared, outcome.notices).await;
         flow
     }
@@ -385,13 +405,22 @@ impl<C: Clock + 'static> Session<C> {
             return Flow::Continue;
         };
         let device = streaming.device;
-        if !self.allowed() {
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        if !streaming.posture_limiter.take() {
             // Reports are periodic; a dropped one is sent again.
+            tracing::debug!(session = %self.id, "posture report over the rate dropped");
             return Flow::Continue;
         }
         match self.shared.coordinator.report_posture(device, report).await {
             Ok(notices) => {
                 deliver_notices(&self.shared, notices).await;
+                Flow::Continue
+            }
+            // Dropped: the node keeps the session and its last valid class.
+            Err(Error::InvalidPosture(reason)) => {
+                tracing::debug!(session = %self.id, reason, "invalid posture report dropped");
                 Flow::Continue
             }
             Err(error) => self.failed(&error).await,
@@ -541,6 +570,7 @@ impl<C: Clock + 'static> Session<C> {
             pairs: Pairs::default(),
             limiter: Limiter::new(config.requests_per_sec, config.request_burst),
             required: None,
+            posture_limiter: Limiter::new(POSTURE_PER_SEC, POSTURE_BURST),
         }));
         tracing::info!(session = %self.id, %device, "device online");
         let flow = self.sync_from(have).await;

@@ -174,17 +174,6 @@ impl<C: Clock> Coordinator<C> {
             };
         }
         let (version, applied) = self.apply_request(&request, caller.user, online).await?;
-        let mut tx = self.store.write().await?;
-        tx.decide_request(
-            id,
-            RequestStatus::Approved,
-            Some(caller.user),
-            self.now(),
-            "",
-            Some(version),
-        )
-        .await?;
-        tx.commit().await?;
         tracing::info!(request = %id, version, "change request approved");
         notices.push(Dispatch {
             audience: Audience::Users(BTreeSet::from([request.author])),

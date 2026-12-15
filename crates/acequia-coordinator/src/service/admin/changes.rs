@@ -35,6 +35,11 @@ use crate::store::{RequestRow, ShareRow, Tx, VersionMeta};
 /// default cap of outbound peers per netmap.
 pub const PEER_CAP: usize = 20_000;
 
+/// Exceptions a rule may carry at all; past
+/// [`acequia_policy::rules::EXCEPTIONS_MAX`] it is a warning, past this a
+/// refusal (each one is a term of the rule's Cedar condition).
+const EXCEPTIONS_HARD_MAX: usize = 200;
+
 /// Example pairs an impact carries.
 const EXAMPLES: usize = 5;
 
@@ -479,6 +484,11 @@ impl<C: Clock> Coordinator<C> {
             let mut warnings = Vec::new();
             match &change {
                 Change::RuleCreate(spec) | Change::RuleUpdate { rule: spec, .. } => {
+                    if spec.who.except.len() > EXCEPTIONS_HARD_MAX
+                        || spec.reaches.except.len() > EXCEPTIONS_HARD_MAX
+                    {
+                        return Err(invalid(Field::Except, "too many exceptions"));
+                    }
                     let rule = convert::rule(id, spec)
                         .map_err(|problem| AdminError::Invalid(vec![problem]))?;
                     warnings = set
@@ -752,15 +762,34 @@ impl<C: Clock> Coordinator<C> {
 
     /// Writes `prepared` as one version, checking the policy did not move
     /// since it was prepared. `Ok(None)` when it did (prepare again).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per kind of effect, in one transaction"
+    )]
     async fn write(
         &self,
         prepared: &Prepared,
         meta: VersionMeta,
+        base: Option<u64>,
     ) -> Result<Option<u64>, AdminError> {
         let mut tx = self.directory_write().await?;
         let current = tx.policy(self.org).await?;
         if current.as_ref().map_or(0, |policy| policy.version) != prepared.version {
             return Ok(None);
+        }
+        // Checked under the organization lock, so no version on the same
+        // subject can slip in between the check and the write.
+        if let Some(base) = base
+            && let Some(changed_in) =
+                changed_since(&mut tx, self.org, base, &prepared.subject).await?
+        {
+            return Err(if meta.request.is_some() {
+                AdminError::Stale { changed_in }
+            } else {
+                AdminError::StaleBase {
+                    current: prepared.version,
+                }
+            });
         }
         let current_source = current.map(|policy| policy.source).unwrap_or_default();
         let now = self.now();
@@ -839,6 +868,26 @@ impl<C: Clock> Coordinator<C> {
         }
         tx.insert_version_meta(self.org, saved.version, &meta)
             .await?;
+        // The request is approved in the same transaction: of two approvers
+        // racing, one applies and the other finds it decided.
+        if let Some(request) = meta.request {
+            let pending = tx
+                .request(request)
+                .await?
+                .filter(|row| row.status == wire::RequestStatus::Pending && now < row.expires_at);
+            let Some(row) = pending else {
+                return Err(AdminError::NotPending(wire::RequestStatus::Approved));
+            };
+            tx.decide_request(
+                row.id,
+                wire::RequestStatus::Approved,
+                meta.approver,
+                now,
+                "",
+                Some(saved.version),
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(Some(saved.version))
     }
@@ -869,6 +918,7 @@ impl<C: Clock> Coordinator<C> {
         &self,
         change: &Change,
         mut meta: VersionMeta,
+        base: Option<u64>,
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> Result<(u64, Prepared), AdminError> {
         for _ in 0..APPLY_ATTEMPTS {
@@ -880,7 +930,7 @@ impl<C: Clock> Coordinator<C> {
             meta.change = Some(prepared.change.clone());
             meta.inverse.clone_from(&prepared.inverse);
             meta.impact = Some(impact);
-            if let Some(version) = self.write(&prepared, meta.clone()).await? {
+            if let Some(version) = self.write(&prepared, meta.clone(), base).await? {
                 tracing::info!(version, subject = %prepared.subject, "change applied");
                 return Ok((version, prepared));
             }
@@ -969,7 +1019,9 @@ impl<C: Clock> Coordinator<C> {
                 note: note.to_owned(),
                 ..VersionMeta::default()
             };
-            let (version, applied) = self.apply(&change, meta, online).await?;
+            let (version, applied) = self
+                .apply(&change, meta, Some(base_version), online)
+                .await?;
             self.applied_notices(&applied, version, None, notices)
                 .await?;
             return Ok(AdminReply::Submitted(Submitted::Applied { version }));
@@ -1085,7 +1137,8 @@ impl<C: Clock> Coordinator<C> {
             note: request.note.clone(),
             ..VersionMeta::default()
         };
-        self.apply(&request.change, meta, online).await
+        self.apply(&request.change, meta, Some(request.base_version), online)
+            .await
     }
 
     /// Prepares a change for a request: what a request stores.
@@ -1111,7 +1164,7 @@ impl<C: Clock> Coordinator<C> {
             note: "applied with the coordinator CLI".to_owned(),
             ..VersionMeta::default()
         };
-        let (version, _) = self.apply(&change, meta, &|_| false).await?;
+        let (version, _) = self.apply(&change, meta, None, &|_| false).await?;
         Ok(version)
     }
 

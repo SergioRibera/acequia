@@ -1151,6 +1151,55 @@ impl Tx {
         Ok(result.rows_affected() > 0)
     }
 
+    /// Records an admin action that is not a policy version.
+    pub(crate) async fn audit(
+        &mut self,
+        actor: UserId,
+        action: &str,
+        subject: &str,
+        at: Timestamp,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO admin_audit (org, at, actor, action, subject) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(org_blob(actor.org()))
+        .bind(at.0)
+        .bind(local_blob(actor))
+        .bind(action)
+        .bind(subject)
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("record an admin action"))?;
+        Ok(())
+    }
+
+    /// The latest admin actions, newest first.
+    pub(crate) async fn audit_log(
+        &mut self,
+        org: OrgId,
+        limit: usize,
+    ) -> Result<Vec<(Timestamp, UserId, String, String)>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT at, actor, action, subject FROM admin_audit WHERE org = $1 \
+             ORDER BY at DESC LIMIT $2",
+        )
+        .bind(org_blob(org))
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("read the admin audit log"))?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.get_time("at")?,
+                    row.get_id(org, "actor")?,
+                    row.get_text("action")?,
+                    row.get_text("subject")?,
+                ))
+            })
+            .collect()
+    }
+
     /// Live devices of `users`.
     pub(crate) async fn live_devices_of(
         &mut self,
