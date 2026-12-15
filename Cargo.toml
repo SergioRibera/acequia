@@ -181,6 +181,8 @@ flume = { version = "0.11", default-features = false, features = ["async"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
+# The tunnel logs with `tracing`; `log` hands its events to logcat.
+tracing = { workspace = true, features = ["log"] }
 # On Android the tunnel runs in this process (istmo's `IstmoVpnService`).
 acequia-tunnel = { workspace = true, features = ["mobile"] }
 # Freya's winit does not pick an Android activity backend; the host is
