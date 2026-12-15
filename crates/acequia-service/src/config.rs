@@ -1,0 +1,557 @@
+//! Configuration: a TOML file in the configuration directory, overridden by
+//! `ACEQUIA_SERVICE_*` environment variables, overridden by command-line
+//! flags (merged by confex in that order; sections merge key by key).
+//!
+//! Default directories come from istmo's platform paths for the app id
+//! `acequia-service`. The systemd unit points `XDG_CONFIG_HOME`,
+//! `XDG_STATE_HOME` and `XDG_CACHE_HOME` at `/etc/acequia-service`,
+//! `/var/lib/acequia-service` and `/var/cache/acequia-service`.
+//!
+//! ```toml
+//! log = "info"
+//! state_dir = "/var/lib/acequia-service"
+//! cache_dir = "/var/cache/acequia-service"
+//! # Name asked for at registration when `login` names none.
+//! device_name = "laptop"
+//!
+//! # Default coordinator for `login`; both keys or neither.
+//! [coordinator]
+//! address = "203.0.113.7:7447"
+//! key = "<64 hex digits from `acequia-coordinator coordinator-key`>"
+//!
+//! [tunnel]
+//! name = "acequia%d"
+//! queues = 1
+//! mtu = 1280
+//! offload = true
+//!
+//! [dns]
+//! # Configure the system resolver (also needs the `accept_dns` preference).
+//! system = true
+//! # Send every lookup to the stub so blocklists apply to all names.
+//! default_route = false
+//! ```
+//!
+//! Environment variables use `__` for nesting:
+//! `ACEQUIA_SERVICE_TUNNEL__MTU`, `ACEQUIA_SERVICE_LOG`.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use acequia_core::{CoordinatorKey, DeviceName, DnsNameError};
+use acequia_ipc::CoordinatorTarget;
+use confex::{
+    CliSource, ConfigLoader, ConfigSchema, ConfigValue, EnvSource, FileSource, LoadError,
+    TomlFormat,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::netconf::DEFAULT_MTU;
+
+/// App id for istmo's paths: the directory name under each base directory.
+pub const APP_ID: &str = env!("CARGO_PKG_NAME");
+/// Prefix of the environment overrides.
+pub const ENV_PREFIX: &str = "ACEQUIA_SERVICE";
+/// Name of the configuration file in the configuration directory.
+pub const CONFIG_FILE: &str = "config.toml";
+
+/// Smallest tunnel MTU: the IPv6 minimum.
+const MIN_MTU: u32 = 1280;
+/// Largest tunnel MTU the engine handles in one frame.
+const MAX_MTU: u32 = 65_535;
+/// Most TUN queues.
+const MAX_QUEUES: u32 = 64;
+/// `IFNAMSIZ` minus the terminating NUL.
+const MAX_INTERFACE_NAME: usize = 15;
+
+/// Configuration as written in the file and environment. Every field is
+/// optional; [`Config::resolve`] fills the defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
+#[config(app_name = "acequia-service", version = 1)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// `tracing` filter directives.
+    pub log: Option<String>,
+    /// Directory of the device key, identity, preferences and netmap.
+    pub state_dir: Option<PathBuf>,
+    /// Directory of downloaded blocklists.
+    pub cache_dir: Option<PathBuf>,
+    /// Device name asked for at registration when the login names none.
+    pub device_name: Option<String>,
+    /// Default coordinator for logins.
+    #[config(merge = "deep")]
+    pub coordinator: CoordinatorConfig,
+    /// The tunnel interface.
+    #[config(merge = "deep")]
+    pub tunnel: TunnelConfig,
+    /// DNS.
+    #[config(merge = "deep")]
+    pub dns: DnsConfig,
+    /// The IPC endpoint.
+    #[config(merge = "deep")]
+    pub ipc: IpcConfig,
+}
+
+/// `[coordinator]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CoordinatorConfig {
+    /// UDP address of the coordinator.
+    pub address: Option<SocketAddr>,
+    /// Its transport key (64 hex digits).
+    pub key: Option<String>,
+}
+
+/// `[tunnel]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TunnelConfig {
+    /// Interface name; `%d` lets the kernel number it. Default `acequia%d`.
+    pub name: Option<String>,
+    /// TUN queues. Default 1.
+    pub queues: Option<u32>,
+    /// MTU. Default 1280.
+    pub mtu: Option<u32>,
+    /// Checksum and segmentation offloads. Default on.
+    pub offload: Option<bool>,
+}
+
+/// `[dns]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DnsConfig {
+    /// Configure the system resolver. Default on.
+    pub system: Option<bool>,
+    /// Send every name to the stub. Default off.
+    pub default_route: Option<bool>,
+}
+
+/// `[ipc]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IpcConfig {
+    /// Directory of the endpoint's socket instead of istmo's default
+    /// (`/run/istmo` on Linux). Unix only.
+    pub directory: Option<PathBuf>,
+}
+
+/// Overrides from the command line; `None` leaves the lower layers alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Overrides {
+    /// `--state-dir`.
+    pub state_dir: Option<PathBuf>,
+    /// `--log`.
+    pub log: Option<String>,
+    /// `--tun-name`.
+    pub tun_name: Option<String>,
+}
+
+impl From<Overrides> for CliSource {
+    fn from(overrides: Overrides) -> Self {
+        let text = |value: String| ConfigValue::String(value);
+        let mut pairs = Vec::new();
+        if let Some(dir) = overrides.state_dir {
+            pairs.push((
+                "state_dir".to_owned(),
+                text(dir.to_string_lossy().into_owned()),
+            ));
+        }
+        if let Some(log) = overrides.log {
+            pairs.push(("log".to_owned(), text(log)));
+        }
+        if let Some(name) = overrides.tun_name {
+            pairs.push((
+                "tunnel".to_owned(),
+                ConfigValue::Table(BTreeMap::from([("name".to_owned(), text(name))])),
+            ));
+        }
+        pairs.into_iter().collect()
+    }
+}
+
+/// Why the configuration could not be loaded.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// An explicitly named file does not exist.
+    #[error("configuration file {path} not found")]
+    Missing {
+        /// The file.
+        path: PathBuf,
+    },
+    /// confex could not read, merge or deserialize the layers.
+    #[error("invalid configuration (file {path}, environment {ENV_PREFIX}_*)")]
+    Load {
+        /// The file consulted.
+        path: PathBuf,
+        /// What confex rejected.
+        #[source]
+        source: LoadError,
+    },
+    /// `device_name` is not a DNS label.
+    #[error("invalid device_name")]
+    DeviceName(#[source] DnsNameError),
+    /// Only one of `coordinator.address` and `coordinator.key` is set.
+    #[error("coordinator.address and coordinator.key go together")]
+    CoordinatorIncomplete,
+    /// `coordinator.key` is not 64 hex digits.
+    #[error("coordinator.key is not a coordinator key (64 hex digits)")]
+    CoordinatorKey,
+    /// A value is out of range.
+    #[error("{key} must be {expected}")]
+    OutOfRange {
+        /// The key.
+        key: &'static str,
+        /// What is accepted.
+        expected: &'static str,
+    },
+}
+
+/// Platform directories, from istmo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paths {
+    /// Configuration directory.
+    pub config_dir: PathBuf,
+    /// State directory.
+    pub state_dir: PathBuf,
+    /// Cache directory.
+    pub cache_dir: PathBuf,
+}
+
+impl Paths {
+    /// istmo's directories for this binary.
+    #[must_use]
+    pub fn platform() -> Self {
+        // istmo-core resolves the per-app subdirectory from the identity of
+        // the crate that registers it; without this it would use its own.
+        istmo_core::path::set_app_info(None, APP_ID);
+        Self {
+            config_dir: istmo_core::path::config_dir().to_owned(),
+            state_dir: istmo_core::path::state_dir().to_owned(),
+            cache_dir: istmo_core::path::cache_dir().to_owned(),
+        }
+    }
+
+    /// Default configuration file.
+    #[must_use]
+    pub fn config_file(&self) -> PathBuf {
+        self.config_dir.join(CONFIG_FILE)
+    }
+}
+
+/// The tunnel interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TunnelSettings {
+    /// Interface name (`%d` numbered by the kernel).
+    pub name: String,
+    /// Queues.
+    pub queues: NonZeroUsize,
+    /// MTU.
+    pub mtu: u32,
+    /// Offloads.
+    pub offload: bool,
+}
+
+/// DNS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DnsSettings {
+    /// Configure the system resolver.
+    pub system: bool,
+    /// Send every name to the stub.
+    pub default_route: bool,
+}
+
+/// Timings of the control session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionTuning {
+    /// Interval between keepalive probes.
+    pub keepalive: Duration,
+    /// Silence after which the session reconnects.
+    pub timeout: Duration,
+    /// First reconnection delay.
+    pub backoff_initial: Duration,
+    /// Longest reconnection delay.
+    pub backoff_max: Duration,
+}
+
+impl Default for SessionTuning {
+    fn default() -> Self {
+        Self {
+            keepalive: Duration::from_secs(15),
+            timeout: Duration::from_secs(45),
+            backoff_initial: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(60),
+        }
+    }
+}
+
+/// Configuration with every default applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// `tracing` filter.
+    pub log: String,
+    /// State directory.
+    pub state_dir: PathBuf,
+    /// Cache directory.
+    pub cache_dir: PathBuf,
+    /// Default device name.
+    pub device_name: Option<DeviceName>,
+    /// Default coordinator.
+    pub coordinator: Option<CoordinatorTarget>,
+    /// The tunnel interface.
+    pub tunnel: TunnelSettings,
+    /// DNS.
+    pub dns: DnsSettings,
+    /// Directory of the IPC endpoint; `None`: istmo's default.
+    pub ipc_directory: Option<PathBuf>,
+    /// Control session timings (not configurable from the file).
+    pub session: SessionTuning,
+}
+
+impl Config {
+    /// Loads `file` (optional unless `explicit`), the environment and
+    /// `overrides`, in increasing priority.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] when an explicit file is missing or a layer is
+    /// invalid.
+    pub fn load(file: &Path, explicit: bool, overrides: Overrides) -> Result<Self, ConfigError> {
+        if explicit && !file.is_file() {
+            return Err(ConfigError::Missing {
+                path: file.to_owned(),
+            });
+        }
+        ConfigLoader::<Self>::default()
+            .with_source(FileSource::new([file.to_owned()], TomlFormat))
+            .with_source(EnvSource::from(ENV_PREFIX))
+            .with_source(CliSource::from(overrides))
+            .load()
+            .map_err(|source| ConfigError::Load {
+                path: file.to_owned(),
+                source,
+            })
+    }
+
+    /// Applies defaults relative to `paths` and validates every value.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] when a value is invalid or out of range.
+    pub fn resolve(self, paths: &Paths) -> Result<Settings, ConfigError> {
+        let device_name = self
+            .device_name
+            .map(|name| DeviceName::try_from(name).map_err(ConfigError::DeviceName))
+            .transpose()?;
+        let coordinator = match (self.coordinator.address, self.coordinator.key) {
+            (None, None) => None,
+            (Some(address), Some(key)) => Some(CoordinatorTarget {
+                address,
+                key: key
+                    .trim()
+                    .parse::<CoordinatorKey>()
+                    .map_err(|_| ConfigError::CoordinatorKey)?,
+            }),
+            _ => return Err(ConfigError::CoordinatorIncomplete),
+        };
+        let name = self.tunnel.name.unwrap_or_else(|| "acequia%d".to_owned());
+        let name_ok = (1..=MAX_INTERFACE_NAME).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'/' && b != b':');
+        if !name_ok {
+            return Err(ConfigError::OutOfRange {
+                key: "tunnel.name",
+                expected: "1-15 printable ASCII characters without `/` or `:`",
+            });
+        }
+        let queues = self.tunnel.queues.unwrap_or(1);
+        let queues = (1..=MAX_QUEUES)
+            .contains(&queues)
+            .then(|| usize::try_from(queues).ok().and_then(NonZeroUsize::new))
+            .flatten()
+            .ok_or(ConfigError::OutOfRange {
+                key: "tunnel.queues",
+                expected: "between 1 and 64",
+            })?;
+        let mtu = self.tunnel.mtu.unwrap_or(DEFAULT_MTU);
+        if !(MIN_MTU..=MAX_MTU).contains(&mtu) {
+            return Err(ConfigError::OutOfRange {
+                key: "tunnel.mtu",
+                expected: "between 1280 and 65535",
+            });
+        }
+        Ok(Settings {
+            log: self.log.unwrap_or_else(|| "info".to_owned()),
+            state_dir: self.state_dir.unwrap_or_else(|| paths.state_dir.clone()),
+            cache_dir: self.cache_dir.unwrap_or_else(|| paths.cache_dir.clone()),
+            device_name,
+            coordinator,
+            tunnel: TunnelSettings {
+                name,
+                queues,
+                mtu,
+                offload: self.tunnel.offload.unwrap_or(true),
+            },
+            dns: DnsSettings {
+                system: self.dns.system.unwrap_or(true),
+                default_route: self.dns.default_route.unwrap_or(false),
+            },
+            ipc_directory: self.ipc.directory,
+            session: SessionTuning::default(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(root: &Path) -> Paths {
+        Paths {
+            config_dir: root.join("etc"),
+            state_dir: root.join("lib"),
+            cache_dir: root.join("cache"),
+        }
+    }
+
+    #[test]
+    fn defaults_live_in_the_platform_directories() {
+        let root = Path::new("/srv");
+        let settings = Config::default().resolve(&paths(root)).unwrap();
+        assert_eq!(settings.state_dir, root.join("lib"));
+        assert_eq!(settings.cache_dir, root.join("cache"));
+        assert_eq!(settings.log, "info");
+        assert_eq!(settings.coordinator, None);
+        assert_eq!(settings.device_name, None);
+        assert_eq!(settings.tunnel.name, "acequia%d");
+        assert_eq!(settings.tunnel.queues.get(), 1);
+        assert_eq!(settings.tunnel.mtu, DEFAULT_MTU);
+        assert!(settings.tunnel.offload);
+        assert!(settings.dns.system);
+        assert!(!settings.dns.default_route);
+        assert_eq!(settings.ipc_directory, None);
+    }
+
+    #[test]
+    fn file_then_cli_layers_merge_key_by_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        let key = "ab".repeat(32);
+        std::fs::write(
+            &file,
+            format!(
+                "log = \"debug\"\ndevice_name = \"Laptop\"\n\
+                 [coordinator]\naddress = \"192.0.2.1:7447\"\nkey = \"{key}\"\n\
+                 [tunnel]\nname = \"aq0\"\nmtu = 1400\nqueues = 2\n\
+                 [dns]\ndefault_route = true\n"
+            ),
+        )
+        .unwrap();
+        let overrides = Overrides {
+            log: Some("warn".to_owned()),
+            tun_name: Some("aq9".to_owned()),
+            ..Overrides::default()
+        };
+        let settings = Config::load(&file, true, overrides)
+            .unwrap()
+            .resolve(&paths(dir.path()))
+            .unwrap();
+        assert_eq!(settings.log, "warn");
+        assert_eq!(settings.device_name.unwrap().as_str(), "laptop");
+        let coordinator = settings.coordinator.unwrap();
+        assert_eq!(
+            coordinator.address,
+            "192.0.2.1:7447".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(coordinator.key.to_string(), key);
+        // The flag replaced the name and kept the file's other tunnel keys.
+        assert_eq!(settings.tunnel.name, "aq9");
+        assert_eq!(settings.tunnel.mtu, 1400);
+        assert_eq!(settings.tunnel.queues.get(), 2);
+        assert!(settings.dns.default_route);
+        assert!(settings.dns.system);
+    }
+
+    #[test]
+    fn unknown_keys_and_missing_explicit_files_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        assert!(matches!(
+            Config::load(&file, true, Overrides::default()),
+            Err(ConfigError::Missing { .. })
+        ));
+        assert_eq!(
+            Config::load(&file, false, Overrides::default()).unwrap(),
+            Config::default()
+        );
+        std::fs::write(&file, "[tunnel]\nmut = 1400\n").unwrap();
+        assert!(matches!(
+            Config::load(&file, true, Overrides::default()),
+            Err(ConfigError::Load { .. })
+        ));
+    }
+
+    #[test]
+    fn invalid_values_are_rejected() {
+        let root = Path::new("/x");
+        let resolve = |config: Config| config.resolve(&paths(root));
+        let half = Config {
+            coordinator: CoordinatorConfig {
+                address: Some("192.0.2.1:7447".parse().unwrap()),
+                key: None,
+            },
+            ..Config::default()
+        };
+        assert!(matches!(
+            resolve(half),
+            Err(ConfigError::CoordinatorIncomplete)
+        ));
+        let bad_key = Config {
+            coordinator: CoordinatorConfig {
+                address: Some("192.0.2.1:7447".parse().unwrap()),
+                key: Some("zz".to_owned()),
+            },
+            ..Config::default()
+        };
+        assert!(matches!(resolve(bad_key), Err(ConfigError::CoordinatorKey)));
+        for tunnel in [
+            TunnelConfig {
+                mtu: Some(1279),
+                ..TunnelConfig::default()
+            },
+            TunnelConfig {
+                queues: Some(0),
+                ..TunnelConfig::default()
+            },
+            TunnelConfig {
+                queues: Some(65),
+                ..TunnelConfig::default()
+            },
+            TunnelConfig {
+                name: Some("a-very-long-interface".to_owned()),
+                ..TunnelConfig::default()
+            },
+            TunnelConfig {
+                name: Some("../x".to_owned()),
+                ..TunnelConfig::default()
+            },
+        ] {
+            let config = Config {
+                tunnel: tunnel.clone(),
+                ..Config::default()
+            };
+            assert!(
+                matches!(resolve(config), Err(ConfigError::OutOfRange { .. })),
+                "{tunnel:?}"
+            );
+        }
+        let name = Config {
+            device_name: Some("not a label".to_owned()),
+            ..Config::default()
+        };
+        assert!(matches!(resolve(name), Err(ConfigError::DeviceName(_))));
+    }
+}

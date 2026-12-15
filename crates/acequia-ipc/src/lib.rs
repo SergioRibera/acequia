@@ -62,6 +62,10 @@ pub const MAX_SUBSCRIBERS: usize = 32;
 pub const REPLY_WAIT: Duration = Duration::from_secs(10);
 
 /// The service's endpoint with the limits both ends must agree on.
+///
+/// # Panics
+///
+/// Never: [`ENDPOINT_NAME`] is a valid endpoint name (checked by a test).
 #[must_use]
 pub fn endpoint() -> SystemEndpoint {
     let name = EndpointName::try_from(ENDPOINT_NAME)
@@ -71,4 +75,12 @@ pub fn endpoint() -> SystemEndpoint {
         .with_max_clients_per_user(MAX_CLIENTS_PER_USER)
         .with_max_subscribers(MAX_SUBSCRIBERS)
         .with_reply_wait(REPLY_WAIT)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_endpoint_name_is_valid() {
+        assert_eq!(super::endpoint().name().as_str(), super::ENDPOINT_NAME);
+    }
 }

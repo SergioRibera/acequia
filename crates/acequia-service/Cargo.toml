@@ -29,11 +29,23 @@ undocumented_unsafe_blocks = "deny"
 allow_attributes_without_reason = "deny"
 
 [dependencies]
-acequia-core.workspace = true
-acequia-dns            = { workspace = true, default-features = false }
-thiserror.workspace    = true
-tokio                  = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
-tracing.workspace      = true
+acequia-core.workspace       = true
+# `fetch`: nodes download the blocklists their netmap pins.
+acequia-dns                  = { workspace = true, features = ["fetch"] }
+acequia-ipc.workspace        = true
+acequia-session.workspace    = true
+clap.workspace               = true
+confex.workspace             = true
+getrandom.workspace          = true
+istmo-core.workspace         = true
+istmo-macros.workspace       = true
+istmo-plugins.workspace      = true
+postcard.workspace           = true
+serde.workspace              = true
+thiserror.workspace          = true
+tokio                        = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tracing.workspace            = true
+tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util.workspace = true
@@ -44,6 +56,7 @@ zbus.workspace         = true
 [dev-dependencies]
 divan.workspace    = true
 proptest.workspace = true
+tempfile.workspace = true
 tokio              = { workspace = true, features = ["rt-multi-thread"] }
 
 [[bench]]

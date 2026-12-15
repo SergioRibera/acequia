@@ -385,7 +385,7 @@ mod tests {
         ];
         let upstreams = upstreams_excluding(&servers, 7);
         assert_eq!(upstreams.len(), 2);
-        assert_eq!(upstreams[0], "9.9.9.9:53".parse().unwrap());
+        assert_eq!(upstreams[0], "9.9.9.9:53".parse::<SocketAddr>().unwrap());
     }
 
     /// Reads the live `DNS` property; needs a running systemd-resolved.

@@ -1,0 +1,282 @@
+//! The service side of the IPC API (`acequia-ipc`): decoding, authorization
+//! and dispatch of each request.
+//!
+//! The endpoint admits every local user ([`AccessPolicy::AnyUser`]); each
+//! request is authorized from the peer's OS credentials ([`Caller`]):
+//! reads are allowed to everyone, changes only to administrators (root,
+//! elevated Windows administrators, `LocalSystem`) and the operator account
+//! set with `SetOperator`. Requests are capped at
+//! [`acequia_ipc::MAX_REQUEST_BYTES`] before decoding; refusals are logged
+//! with the caller's account and the request's name only, at most a few
+//! times a minute.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use acequia_ipc::{
+    Access, IpcError, MAX_LOG_LINES, MAX_PEERS_PAGE, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Reply,
+    Request, Response, Topics, codec,
+};
+use istmo_plugins::{AccessPolicy, PeerCredentials, Service, UserId};
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::daemon::{Change, Command, Shared};
+
+/// Largest topics message a subscriber may send.
+const MAX_TOPICS_BYTES: usize = 64;
+/// How long a change waits for the daemon task to take and answer it.
+const CHANGE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Refusals logged at `WARN` per minute; the rest go to `DEBUG`.
+const DENIALS_LOGGED_PER_MINUTE: u64 = 10;
+
+/// Who sent a request, as the OS reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    user: UserId,
+    admin: bool,
+}
+
+impl Caller {
+    /// A caller running as `user`, with administrator rights or not.
+    #[must_use]
+    pub const fn new(user: UserId, admin: bool) -> Self {
+        Self { user, admin }
+    }
+
+    /// Whether this caller may send a request of `access` when `operator`
+    /// is the operator account.
+    #[must_use]
+    pub fn may(&self, access: Access, operator: Option<&UserId>) -> bool {
+        match access {
+            Access::Read => true,
+            Access::Change => self.admin || operator == Some(&self.user),
+        }
+    }
+}
+
+impl From<&PeerCredentials> for Caller {
+    fn from(peer: &PeerCredentials) -> Self {
+        Self {
+            user: peer.user().clone(),
+            admin: peer.is_admin(),
+        }
+    }
+}
+
+/// The endpoint's access policy: every local user, authorized per request.
+#[must_use]
+pub fn access_policy() -> AccessPolicy {
+    AccessPolicy::AnyUser
+}
+
+/// Decodes the topics of a subscription.
+pub(crate) fn topics(bytes: &[u8]) -> Option<Topics> {
+    codec::decode::<Topics>(bytes, MAX_TOPICS_BYTES).ok()
+}
+
+/// Answers requests: reads from the shared state, changes through the
+/// daemon task.
+#[derive(Debug, Clone)]
+pub struct IpcHandler {
+    shared: Arc<Shared>,
+    commands: mpsc::Sender<Command>,
+    runtime: Handle,
+    denials: Arc<DenialLog>,
+}
+
+impl IpcHandler {
+    pub(crate) fn new(
+        shared: Arc<Shared>,
+        commands: mpsc::Sender<Command>,
+        runtime: Handle,
+    ) -> Self {
+        Self {
+            shared,
+            commands,
+            runtime,
+            denials: Arc::default(),
+        }
+    }
+
+    /// Answers one encoded request of `caller` with an encoded
+    /// [`Response`].
+    ///
+    /// Blocks until a change is accepted; call it from a thread outside the
+    /// daemon's runtime (istmo runs each request on a thread of its own).
+    ///
+    /// # Panics
+    ///
+    /// On a thread of the daemon's tokio runtime, for changes.
+    #[must_use]
+    pub fn handle(&self, caller: &Caller, request: &[u8]) -> Vec<u8> {
+        let response = self.respond(caller, request);
+        codec::encode(&response).unwrap_or_else(|error| {
+            tracing::error!(%error, "cannot encode an IPC reply");
+            codec::encode(&Response::Err(IpcError::Failed(
+                "internal error".to_owned(),
+            )))
+            .unwrap_or_default()
+        })
+    }
+
+    fn respond(&self, caller: &Caller, bytes: &[u8]) -> Response {
+        let request = codec::decode::<Request>(bytes, MAX_REQUEST_BYTES).map_err(|error| {
+            tracing::debug!(%error, "undecodable IPC request");
+            match error {
+                codec::CodecError::TooLarge { .. } => IpcError::TooLarge,
+                codec::CodecError::UnsupportedVersion { .. } => IpcError::UnsupportedVersion {
+                    supported: PROTOCOL_VERSION,
+                },
+                codec::CodecError::Malformed | codec::CodecError::Encode => IpcError::Malformed,
+            }
+        })?;
+        let operator = self.shared.operator();
+        if !caller.may(request.access(), operator.as_ref()) {
+            self.denials.log(caller, request.name());
+            return Err(IpcError::Denied);
+        }
+        match request {
+            Request::Status => Ok(Reply::Status(Box::new(self.shared.status()))),
+            Request::Peers { offset, limit } => {
+                if !(1..=MAX_PEERS_PAGE).contains(&limit) {
+                    return Err(IpcError::Invalid(format!(
+                        "limit must be between 1 and {MAX_PEERS_PAGE}"
+                    )));
+                }
+                Ok(Reply::Peers(self.shared.peers(offset, limit)))
+            }
+            Request::Dns => Ok(Reply::Dns(Box::new(self.shared.dns()))),
+            Request::Logs { lines } => {
+                if !(1..=MAX_LOG_LINES).contains(&lines) {
+                    return Err(IpcError::Invalid(format!(
+                        "lines must be between 1 and {MAX_LOG_LINES}"
+                    )));
+                }
+                Ok(Reply::Logs(self.shared.logs().tail(usize::from(lines))))
+            }
+            Request::Up => self.change(Change::Up),
+            Request::Down => self.change(Change::Down),
+            Request::Login(login) => self.change(Change::Login(login)),
+            Request::Logout => self.change(Change::Logout),
+            Request::SetOperator { user } => self.change(Change::SetOperator(user)),
+            Request::SetPreferences(update) => self.change(Change::SetPreferences(update)),
+        }
+    }
+
+    fn change(&self, change: Change) -> Response {
+        let (reply, answer) = oneshot::channel();
+        let commands = self.commands.clone();
+        self.runtime.block_on(async move {
+            tokio::time::timeout(CHANGE_TIMEOUT, async {
+                commands
+                    .send(Command::Change(change, reply))
+                    .await
+                    .map_err(|_| IpcError::Failed("the service is stopping".to_owned()))?;
+                answer
+                    .await
+                    .map_err(|_| IpcError::Failed("the service is stopping".to_owned()))?
+            })
+            .await
+            .map_err(|_| IpcError::Busy)?
+            .map(|()| Reply::Done)
+        })
+    }
+
+    /// Answers a subscription: everyone may follow state and peers.
+    fn subscribe(&self, topics_bytes: &[u8]) -> Option<Vec<u8>> {
+        let topics = topics(topics_bytes)?;
+        if !topics.state && !topics.peers {
+            return None;
+        }
+        codec::encode(&self.shared.snapshot(topics)).ok()
+    }
+}
+
+/// The istmo service: credentials in, [`IpcHandler`] out.
+pub(crate) struct IpcService(pub(crate) IpcHandler);
+
+impl Service for IpcService {
+    fn request(&self, peer: &PeerCredentials, request: Vec<u8>) -> Option<Vec<u8>> {
+        Some(self.0.handle(&Caller::from(peer), &request))
+    }
+
+    fn subscribe(&self, _peer: &PeerCredentials, topics: &[u8]) -> Option<Vec<u8>> {
+        self.0.subscribe(topics)
+    }
+}
+
+/// Logs refused changes at `WARN` a few times a minute, so a local user
+/// cannot flood the journal by sending refused requests in a loop.
+#[derive(Debug, Default)]
+struct DenialLog {
+    minute: AtomicU64,
+    count: AtomicU64,
+}
+
+impl DenialLog {
+    fn log(&self, caller: &Caller, request: &'static str) {
+        let minute = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs() / 60);
+        if self.minute.swap(minute, Ordering::Relaxed) != minute {
+            self.count.store(0, Ordering::Relaxed);
+        }
+        if self.count.fetch_add(1, Ordering::Relaxed) < DENIALS_LOGGED_PER_MINUTE {
+            tracing::warn!(user = ?caller.user, request, "IPC change refused: not an administrator or the operator");
+        } else {
+            tracing::debug!(user = ?caller.user, request, "IPC change refused");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn user(uid: u32) -> UserId {
+        UserId::from_uid(uid)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_are_open_and_changes_need_an_admin_or_the_operator() {
+        let root = Caller::new(user(0), true);
+        let operator = Caller::new(user(1000), false);
+        let other = Caller::new(user(1001), false);
+        let op = user(1000);
+        for caller in [&root, &operator, &other] {
+            assert!(caller.may(Access::Read, None));
+            assert!(caller.may(Access::Read, Some(&op)));
+        }
+        assert!(root.may(Access::Change, None));
+        assert!(root.may(Access::Change, Some(&op)));
+        assert!(operator.may(Access::Change, Some(&op)));
+        assert!(
+            !operator.may(Access::Change, None),
+            "no operator configured"
+        );
+        assert!(!other.may(Access::Change, Some(&op)));
+        assert!(!other.may(Access::Change, None));
+    }
+
+    #[test]
+    fn topics_are_bounded() {
+        let bytes = codec::encode(&Topics {
+            state: true,
+            peers: false,
+        })
+        .unwrap();
+        assert_eq!(
+            topics(&bytes),
+            Some(Topics {
+                state: true,
+                peers: false
+            })
+        );
+        assert_eq!(topics(&[0u8; MAX_TOPICS_BYTES + 1]), None);
+        assert_eq!(topics(b"state"), None);
+    }
+}
