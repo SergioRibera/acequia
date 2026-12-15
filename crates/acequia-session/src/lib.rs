@@ -63,17 +63,18 @@ use tokio::task::JoinHandle;
 /// operating systems.
 ///
 /// Sized from the measured per-peer cost (see the decision log): about
-/// 1.4 kB of node memory steady and 25 µs of signature checking per peer,
-/// so 20 000 peers cost about 30 MB and a fraction of a second per full
-/// snapshot; snapshots that large travel in chunks.
+/// 1.7 kB of node memory steady and 6.6 µs of batched signature checking
+/// per peer, so 20 000 peers cost about 33 MB and 0.13 s per full snapshot
+/// (on the reference machine); snapshots that large travel in chunks.
 pub const DESKTOP_OUTBOUND_BUDGET: u32 = 20_000;
 
 /// Default [`SessionConfig::outbound_budget`] on Android and iOS.
 ///
 /// The iOS packet tunnel extension reserves 10 MB for netmap-derived
-/// state, sized against the snapshot replacement peak (the old and the new
-/// netmap and DNS records at once), measured at about 2.4 kB per peer.
-pub const MOBILE_OUTBOUND_BUDGET: u32 = 4_000;
+/// state, sized against the snapshot replacement peak (the frame, the old
+/// and the new netmap and DNS records at once, plus aliases), measured at
+/// about 3.4 kB per peer.
+pub const MOBILE_OUTBOUND_BUDGET: u32 = 2_900;
 
 /// The default outbound budget of the platform this is built for.
 #[must_use]
