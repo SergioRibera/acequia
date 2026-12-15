@@ -42,6 +42,13 @@ tracing       = "0.1"
 # X25519 static keys, which are the devices' and coordinator's identities.
 zudp          = { version = "0.4", default-features = false, features = ["security"] }
 
+# Client service (Linux): TUN ioctls, netlink link/address/route setup and
+# systemd-resolved over D-Bus.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+libc         = "0.2"
+rtnetlink    = { version = "0.24", default-features = false, features = ["tokio_socket"] }
+zbus         = { version = "6.6", default-features = false, features = ["tokio", "proxy"] }
+
 # Coordinator.
 clap               = { version = "4.6", features = ["derive", "env"] }
 # Layered configuration (file + env + CLI); paths come from istmo-core.

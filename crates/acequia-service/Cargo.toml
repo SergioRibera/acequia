@@ -1,5 +1,6 @@
 [package]
 name = "acequia-service"
+description = "acequia client service: tunnel device, addresses and routes, packet filter and DNS integration"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +9,44 @@ repository.workspace = true
 authors.workspace = true
 publish = false
 
-[lints]
-workspace = true
+# The workspace lints, except `unsafe_code`: the TUN device needs `ioctl`,
+# so it is `deny` here (overridable per item with a reason) instead of the
+# workspace's `forbid`. Keep the rest in sync with `[workspace.lints]`.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
 
 [dependencies]
+acequia-core.workspace = true
+acequia-dns            = { workspace = true, default-features = false }
+thiserror.workspace    = true
+tokio                  = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing.workspace      = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util.workspace = true
+libc.workspace         = true
+rtnetlink.workspace    = true
+zbus.workspace         = true
+
+[dev-dependencies]
+divan.workspace    = true
+proptest.workspace = true
+tokio              = { workspace = true, features = ["rt-multi-thread"] }
+
+[[bench]]
+name    = "packet"
+# divan provides its own `main`.
+harness = false
