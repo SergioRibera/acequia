@@ -83,7 +83,8 @@ pub enum Command {
         #[command(subcommand)]
         command: DnsCommand,
     },
-    /// Check that a peer answers (needs the data plane).
+    /// Show a peer's addresses to check it answers (the service has no
+    /// ping request yet: use the system `ping` with them).
     Ping {
         /// Peer name, mesh name or address.
         peer: String,
@@ -229,7 +230,7 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             let found = find_peer(&peers, &peer).ok_or(CliError::NoSuchPeer(peer))?;
             write(out, &peers_table(std::slice::from_ref(found)))?;
             Err(CliError::Unavailable(
-                "ping needs the zudp data plane, which is not wired yet",
+                "the service has no ping request yet; ping the addresses above with the system ping",
             ))
         }
         Command::Set { setting } => {
