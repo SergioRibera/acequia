@@ -51,6 +51,13 @@ matrix:
     nix run .#matrix | jq .
 
 
+# Client service tests that need a real TUN device and netlink, run as root
+# of an unprivileged user + network namespace (no sudo). Built outside the
+# namespace, which has no network.
+test-netns:
+    cargo test -p acequia-service --test netns --no-run
+    unshare -rn cargo test --offline -p acequia-service --test netns -- --ignored --test-threads=1 --nocapture
+
 # Coordinator tests against a throwaway Postgres (initdb in a temp dir,
 # Unix socket only, removed afterwards). Needs `initdb`/`pg_ctl` (dev shell).
 test-postgres:

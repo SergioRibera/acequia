@@ -76,6 +76,23 @@ impl MeshDomains {
     pub fn get(&self, org: OrgId) -> Option<&OrgDomain> {
         self.domains.get(&org)
     }
+
+    /// Every zone the stub answers authoritatively, without trailing dot:
+    /// each organization's domain, its `/48` under `ip6.arpa`, and the 64
+    /// reverse zones of the alias range (`64.100.in-addr.arpa` to
+    /// `127.100.in-addr.arpa`). These are what the system resolver must
+    /// route to the stub.
+    #[must_use]
+    pub fn zones(&self) -> Vec<String> {
+        let mut zones: Vec<String> = Vec::with_capacity(2 * self.domains.len() + 64);
+        for (&org, domain) in &self.domains {
+            zones.push(domain.as_str().to_owned());
+            let apex = reverse_v6_apex(org).to_ascii();
+            zones.push(apex.trim_end_matches('.').to_owned());
+        }
+        zones.extend((64..=127u8).map(|second| format!("{second}.100.in-addr.arpa")));
+        zones
+    }
 }
 
 /// Whether one domain equals or contains the other.
@@ -799,5 +816,19 @@ mod tests {
                 .is_ok()
         );
         assert!(f.domains.remove(other).is_some());
+    }
+
+    #[test]
+    fn zones_list_forward_and_reverse_apexes() {
+        let f = fixture();
+        let zones = f.domains.zones();
+        assert_eq!(zones.len(), 2 + 64);
+        assert_eq!(zones[0], "acme.example");
+        assert!(zones[1].ends_with(".ip6.arpa") && !zones[1].ends_with('.'));
+        // 12 nibble labels of the /48 plus "ip6" and "arpa".
+        assert_eq!(zones[1].split('.').count(), 14);
+        assert!(zones.contains(&"64.100.in-addr.arpa".to_owned()));
+        assert!(zones.contains(&"127.100.in-addr.arpa".to_owned()));
+        assert!(!zones.contains(&"128.100.in-addr.arpa".to_owned()));
     }
 }
