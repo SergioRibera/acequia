@@ -1,0 +1,23 @@
+[package]
+name = "acequia-cli"
+description = "acequia command line: drives the client service over IPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "acequia-cli"
+path = "src/main.rs"
+
+[dependencies]
+acequia-core.workspace = true
+acequia-ipc.workspace  = true
+clap.workspace         = true
+thiserror.workspace    = true

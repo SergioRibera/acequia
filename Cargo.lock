@@ -14,6 +14,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "acequia-cli"
+version = "0.1.0"
+dependencies = [
+ "acequia-core",
+ "acequia-ipc",
+ "clap",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "acequia-coordinator"
 version = "0.1.0"
 dependencies = [

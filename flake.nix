@@ -116,8 +116,31 @@
                 name = "acequia-service";
                 description = "acequia client service: tunnel, routes, packet filter and DNS";
                 exec = installedBin id "acequia-service";
+                # READY=1 once the IPC endpoint serves and, when the node is
+                # up with a held netmap, the tunnel is configured (istmo's
+                # ServiceHost with explicit readiness).
+                type = "notify";
                 restart = "on-failure";
                 startAtBoot = true;
+                # Root by design (TUN, routes, system DNS). The XDG
+                # variables point istmo's paths at the systemd-managed
+                # directories: state (device key, identity, netmap) in
+                # /var/lib/acequia-service, downloaded blocklists in
+                # /var/cache/acequia-service, configuration in
+                # /etc/acequia-service.
+                systemd.serviceOverrides = {
+                  StateDirectory = "acequia-service";
+                  StateDirectoryMode = "0700";
+                  CacheDirectory = "acequia-service";
+                  ConfigurationDirectory = "acequia-service";
+                  Environment = [
+                    "XDG_DATA_HOME=/var/lib/acequia-service"
+                    "XDG_STATE_HOME=/var/lib/acequia-service"
+                    "XDG_CACHE_HOME=/var/cache/acequia-service"
+                    "XDG_CONFIG_HOME=/etc/acequia-service"
+                  ];
+                  UMask = "0077";
+                };
                 windows.displayName = "Acequia Service";
               }
             ];
