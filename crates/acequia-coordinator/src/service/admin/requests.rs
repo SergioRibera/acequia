@@ -8,7 +8,7 @@ use acequia_core::control::admin::{
     AdminError, AdminEvent, AdminReply, Change, ChangeRequestView, Field, NOTE_MAX, Notice, Rebase,
     RequestBox, RequestDetail, RequestStatus, Role,
 };
-use acequia_core::{ChangeRequestId, DeviceId};
+use acequia_core::{ChangeRequestId, DeviceId, UserId};
 
 use super::{Audience, Caller, Dispatch, Permission, bounded, invalid};
 use crate::Coordinator;
@@ -61,6 +61,12 @@ impl<C: Clock> Coordinator<C> {
         caller.holds(Role::Owner) || caller.holds(role)
     }
 
+    /// Whether `caller` may see a request by `author` made as `role`: its
+    /// author, those who may approve it (owners included) and auditors.
+    fn sees(caller: &Caller, author: UserId, role: Role) -> bool {
+        author == caller.user || Self::approves(caller, role) || caller.holds(Role::Auditor)
+    }
+
     async fn load_request(&self, id: ChangeRequestId) -> Result<RequestRow, AdminError> {
         if id.org() != self.org {
             return Err(AdminError::NotFound);
@@ -89,7 +95,7 @@ impl<C: Clock> Coordinator<C> {
                     row.author != caller.user && Self::approves(caller, row.role)
                 }
                 RequestBox::Mine => row.author == caller.user,
-                RequestBox::Closed => true,
+                RequestBox::Closed => Self::sees(caller, row.author, row.role),
             };
             if keep {
                 let view = self.view(row).await?;
@@ -108,11 +114,7 @@ impl<C: Clock> Coordinator<C> {
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> Result<AdminReply, AdminError> {
         let request = self.load_request(id).await?;
-        // Author, approvers, owners and auditors.
-        let visible = request.author == caller.user
-            || Self::approves(caller, request.role)
-            || caller.holds(Role::Auditor);
-        if !visible {
+        if !Self::sees(caller, request.author, request.role) {
             return Err(AdminError::Forbidden);
         }
         let stale = self.stale_in(&request).await?;

@@ -848,6 +848,21 @@ async fn rejection_withdrawal_and_expiry(h: Harness) {
     assert_eq!(status(rejected), RequestStatus::Rejected);
     assert_eq!(status(withdrawn), RequestStatus::Withdrawn);
     assert_eq!(status(expiring), RequestStatus::Expired);
+    // Closed network requests are not listed to a people admin, who may
+    // not open them either.
+    let people = Person::join(&h, &control, "pia", &[Role::PeopleAdmin]).await;
+    let listed = people.session.requests(RequestBox::Closed).await.unwrap();
+    assert!(
+        listed.iter().all(|request| request.id != rejected),
+        "{listed:?}"
+    );
+    assert_eq!(
+        people
+            .call(AdminCall::Request { id: rejected })
+            .await
+            .unwrap_err(),
+        AdminError::Forbidden
+    );
     assert_eq!(
         other
             .call(AdminCall::Approve { id: expiring })
