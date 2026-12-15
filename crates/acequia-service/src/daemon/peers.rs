@@ -118,6 +118,7 @@ impl EffectiveView {
         view.version = netmap.version;
         view.dns.clone_from(&netmap.dns);
         view.outbound = netmap.outbound;
+        view.access.clone_from(&netmap.access);
         let mut out = ViewChanges {
             netmap: true,
             ..ViewChanges::default()
