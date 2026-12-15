@@ -34,11 +34,19 @@ fn scenario(name: &str) -> Scenario {
 
 /// The mock, configured from the environment (debug builds only).
 fn mock_from_env() -> MockBackend {
-    let scale = std::env::var("ACEQUIA_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let latency = std::env::var("ACEQUIA_LATENCY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(250);
+    let scale = std::env::var("ACEQUIA_SCALE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let latency = std::env::var("ACEQUIA_LATENCY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(250);
     MockBackend::new(
         MockConfig::default()
-            .scenario(scenario(&std::env::var("ACEQUIA_SCENARIO").unwrap_or_default()))
+            .scenario(scenario(
+                &std::env::var("ACEQUIA_SCENARIO").unwrap_or_default(),
+            ))
             .scale(scale)
             .latency(std::time::Duration::from_millis(latency)),
     )
@@ -78,7 +86,15 @@ impl App {
 
     /// Configuration of one window of the interface.
     #[must_use]
-    pub fn config(&self, platform: Rc<IstmoPlatform>, form: FormFactor, insets: Insets, system_dark: bool, theme_feed: Feed<bool>, links: Feed<String>) -> UiConfig {
+    pub fn config(
+        &self,
+        platform: Rc<IstmoPlatform>,
+        form: FormFactor,
+        insets: Insets,
+        system_dark: bool,
+        theme_feed: Feed<bool>,
+        links: Feed<String>,
+    ) -> UiConfig {
         UiConfig {
             backend: Self::backend(),
             platform: PlatformHandle(platform),
@@ -106,7 +122,8 @@ impl App {
 }
 
 /// The root element for a config.
-#[must_use]
 pub fn root(config: UiConfig) -> impl Fn() -> Root {
-    move || Root { config: config.clone() }
+    move || Root {
+        config: config.clone(),
+    }
 }

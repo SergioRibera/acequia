@@ -5,7 +5,7 @@ use std::future::Future;
 
 use freya::prelude::*;
 
-use crate::backend::{BackendError, BackendHandle, Pending, Peer, Status};
+use crate::backend::{BackendError, BackendHandle, Peer, Pending, Status};
 use crate::ui::kit::{Action, Snack};
 use crate::ui::nav::{Nav, Route, Tab};
 use crate::ui::screens::rules::Draft;
@@ -37,7 +37,10 @@ pub struct Snacks {
 
 impl Snacks {
     pub fn push(&mut self, snack: Snack) {
-        let replaces = self.visible.as_ref().is_some_and(|(_, v)| v.subject == snack.subject);
+        let replaces = self
+            .visible
+            .as_ref()
+            .is_some_and(|(_, v)| v.subject == snack.subject);
         if self.visible.is_none() || replaces {
             self.next += 1;
             self.visible = Some((self.next, snack));
@@ -62,7 +65,7 @@ impl Snacks {
 }
 
 /// Everything shared between screens.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Store {
     pub status: State<Option<Status>>,
     pub peers: State<Option<Vec<Peer>>>,
@@ -102,22 +105,25 @@ impl Store {
     }
 
     /// Back action for headers.
+    #[must_use]
     pub fn back_action(&self) -> Action {
         let store = *self;
         Action::new(move || store.back())
     }
 }
 
+#[must_use]
 pub fn use_store() -> Store {
     use_consume::<Store>()
 }
 
+#[must_use]
 pub fn use_backend() -> BackendHandle {
     use_consume::<BackendHandle>()
 }
 
 /// State of an async fetch.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Load<T> {
     Loading,
     Ready(T),
@@ -135,7 +141,7 @@ impl<T> Load<T> {
 
 /// A fetch tied to a component: loads on mount and on `reload`, and again
 /// when the store revision changes.
-#[derive(PartialEq)]
+#[derive(PartialEq, Eq)]
 pub struct Loader<T: 'static> {
     pub state: State<Load<T>>,
     trigger: State<u64>,
@@ -157,7 +163,9 @@ impl<T: 'static> Loader<T> {
 }
 
 /// Loads `fetch` and keeps the result in component state.
-pub fn use_load<T: Clone + PartialEq + 'static>(fetch: impl Fn(&BackendHandle) -> Pending<T> + 'static) -> Loader<T> {
+pub fn use_load<T: Clone + PartialEq + 'static>(
+    fetch: impl Fn(&BackendHandle) -> Pending<T> + 'static,
+) -> Loader<T> {
     let backend = use_backend();
     let store = use_store();
     let mut state = use_state(|| Load::<T>::Loading);

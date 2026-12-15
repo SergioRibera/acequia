@@ -5,14 +5,17 @@ use freya::prelude::*;
 use super::{hero, page};
 use crate::backend::{BackendError, CoordinatorInfo};
 use crate::ui::icons::{Icon, IconName};
-use crate::ui::kit::*;
+use crate::ui::kit::{
+    Action, Btn, FieldRow, IconButton, Logo, Snack, Spinner, StackHeader, TextField, line, meta,
+    rows, text,
+};
 use crate::ui::nav::Route;
 use crate::ui::shell::use_platform;
 use crate::ui::store::{Store, run, use_backend, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// The onboarding stack.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Onboarding;
 
 impl Component for Onboarding {
@@ -24,6 +27,7 @@ impl Component for Onboarding {
 }
 
 /// The component of an onboarding route.
+#[must_use]
 pub fn step(route: &Route) -> Element {
     match route.clone() {
         Route::JoinAddress => JoinAddress { on_back: None }.into_element(),
@@ -48,19 +52,35 @@ fn back(store: Store) -> Action {
 
 /// Full-screen column with generous side margins.
 fn column(p: Palette, children: Vec<Element>) -> Rect {
-    let mut inner = rect().width(Size::fill()).padding((24., 24., 24., 24.)).spacing(16.).cross_align(Alignment::center());
+    let mut inner = rect()
+        .width(Size::fill())
+        .padding((24., 24., 24., 24.))
+        .spacing(16.)
+        .cross_align(Alignment::center());
     for c in children {
         inner = inner.child(c);
     }
-    rect().expanded().background(p.ground).child(ScrollView::new().width(Size::fill()).height(Size::fill()).child(inner))
+    rect().expanded().background(p.ground).child(
+        ScrollView::new()
+            .width(Size::fill())
+            .height(Size::fill())
+            .child(inner),
+    )
 }
 
 fn circle(icon: IconName, bg: Color, ink: Color) -> Element {
-    rect().width(Size::px(64.)).height(Size::px(64.)).corner_radius(32.).background(bg).center().child(Icon::new(icon, 26., ink)).into_element()
+    rect()
+        .width(Size::px(64.))
+        .height(Size::px(64.))
+        .corner_radius(32.)
+        .background(bg)
+        .center()
+        .child(Icon::new(icon, 26., ink))
+        .into_element()
 }
 
 /// O1 Bienvenida (Mo06 on phones).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Welcome;
 
 impl Component for Welcome {
@@ -96,7 +116,7 @@ impl Component for JoinAddress {
         let mut error = use_state(|| false);
         let busy = use_state(|| false);
         let submit = {
-            let backend = backend.clone();
+            let backend = backend;
             move || {
                 let future = backend.probe_coordinator(address.read().clone());
                 run(busy, future, move |r| match r {
@@ -112,7 +132,17 @@ impl Component for JoinAddress {
         let submit_button = submit.clone();
         let on_back = self.on_back.clone().unwrap_or_else(|| back(store));
         let body = vec![
-            rect().width(Size::fill()).spacing(8.).padding((8., 8., 0., 8.)).child(hero(None, "¿Dónde vive tu red?", "Escribí la dirección del coordinador o pegá un enlace de invitación.", p)).into_element(),
+            rect()
+                .width(Size::fill())
+                .spacing(8.)
+                .padding((8., 8., 0., 8.))
+                .child(hero(
+                    None,
+                    "¿Dónde vive tu red?",
+                    "Escribí la dirección del coordinador o pegá un enlace de invitación.",
+                    p,
+                ))
+                .into_element(),
             rect()
                 .width(Size::fill())
                 .padding((0., 8.))
@@ -123,13 +153,19 @@ impl Component for JoinAddress {
                         .helper("Te lo da quien administra la red")
                         .error(failed.then(|| "No se pudo contactar al coordinador".to_owned()))
                         .auto_focus()
-                        .on_submit(move || submit()),
+                        .on_submit(submit),
                 )
                 .into_element(),
             rect()
                 .width(Size::fill())
                 .padding((0., 8.))
-                .child(Btn::new(if failed { "Reintentar" } else { "Continuar" }).fill().loading(*busy.read()).enabled(!address.read().trim().is_empty()).on_press(move || submit_button()))
+                .child(
+                    Btn::new(if failed { "Reintentar" } else { "Continuar" })
+                        .fill()
+                        .loading(*busy.read())
+                        .enabled(!address.read().trim().is_empty())
+                        .on_press(submit_button),
+                )
                 .into_element(),
         ];
         let mut body = body;
@@ -141,7 +177,7 @@ impl Component for JoinAddress {
 }
 
 /// O4 Elegir acceso: identity providers or an invite code.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ChooseAccess {
     pub info: CoordinatorInfo,
 }
@@ -153,7 +189,16 @@ impl Component for ChooseAccess {
         let backend = use_backend();
         let busy = use_state(|| None::<String>);
         let mut body = vec![
-            rect().width(Size::fill()).padding((8., 8., 0., 8.)).child(hero(Some(circle(IconName::Shield, p.accent_subtle, p.accent_ink)), &format!("Entrá a {}", self.info.domain), "Elegí cómo identificarte. Este dispositivo queda a tu nombre.", p)).into_element(),
+            rect()
+                .width(Size::fill())
+                .padding((8., 8., 0., 8.))
+                .child(hero(
+                    Some(circle(IconName::Shield, p.accent_subtle, p.accent_ink)),
+                    &format!("Entrá a {}", self.info.domain),
+                    "Elegí cómo identificarte. Este dispositivo queda a tu nombre.",
+                    p,
+                ))
+                .into_element(),
         ];
         for provider in &self.info.providers {
             let backend = backend.clone();
@@ -164,29 +209,53 @@ impl Component for ChooseAccess {
                 rect()
                     .width(Size::fill())
                     .padding((0., 8.))
-                    .child(Btn::new(format!("Continuar con {provider}")).secondary().fill().loading(loading).on_press(move || {
-                        busy.set(Some(name.clone()));
-                        let future = backend.sign_in(name.clone());
-                        crate::ui::store::detach(async move {
-                            let r = future.await;
-                            busy.set(None);
-                            if let Err(e) = r {
-                                store.snack(Snack::error("signin", format!("No se pudo iniciar sesión: {e}")));
-                            }
-                        });
-                    }))
+                    .child(
+                        Btn::new(format!("Continuar con {provider}"))
+                            .secondary()
+                            .fill()
+                            .loading(loading)
+                            .on_press(move || {
+                                busy.set(Some(name.clone()));
+                                let future = backend.sign_in(name.clone());
+                                crate::ui::store::detach(async move {
+                                    let r = future.await;
+                                    busy.set(None);
+                                    if let Err(e) = r {
+                                        store.snack(Snack::error(
+                                            "signin",
+                                            format!("No se pudo iniciar sesión: {e}"),
+                                        ));
+                                    }
+                                });
+                            }),
+                    )
                     .into_element(),
             );
         }
         if self.info.invites_allowed {
-            body.push(rect().width(Size::fill()).padding((0., 8.)).child(Btn::new("Usar un código de invitación").ghost().fill().on_press(move || push(store, Route::InviteCode))).into_element());
+            body.push(
+                rect()
+                    .width(Size::fill())
+                    .padding((0., 8.))
+                    .child(
+                        Btn::new("Usar un código de invitación")
+                            .ghost()
+                            .fill()
+                            .on_press(move || push(store, Route::InviteCode)),
+                    )
+                    .into_element(),
+            );
         }
-        page(StackHeader::new(self.info.domain.clone(), back(store)), body, None)
+        page(
+            StackHeader::new(self.info.domain.clone(), back(store)),
+            body,
+            None,
+        )
     }
 }
 
 /// O5 Código de invitación.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct InviteCode;
 
 impl Component for InviteCode {
@@ -200,7 +269,7 @@ impl Component for InviteCode {
         let busy = use_state(|| false);
         let phone = look.form.is_phone();
         let submit = {
-            let backend = backend.clone();
+            let backend = backend;
             move || {
                 if phone && !matches!(store.nav.peek().onboarding(), Route::VpnPermission) {
                     let mut draft = store.draft;
@@ -229,21 +298,25 @@ impl Component for InviteCode {
                         .helper("Vale para los dispositivos y el tiempo que eligió quien te invitó")
                         .error(error.read().clone())
                         .auto_focus()
-                        .on_submit(move || submit()),
+                        .on_submit(submit),
                 )
                 .into_element(),
             rect()
                 .width(Size::fill())
                 .padding((0., 8.))
-                .child(Btn::new("Entrar a la red").fill().loading(*busy.read()).enabled(code.read().trim().len() >= 6).on_press(move || s2()))
+                .child(Btn::new("Entrar a la red").fill().loading(*busy.read()).enabled(code.read().trim().len() >= 6).on_press(s2))
                 .into_element(),
         ];
-        page(StackHeader::new("Código de invitación", back(store)), body, None)
+        page(
+            StackHeader::new("Código de invitación", back(store)),
+            body,
+            None,
+        )
     }
 }
 
 /// Mo03: the OS VPN permission, explained before the system dialog.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct VpnPermission;
 
 impl Component for VpnPermission {
@@ -252,9 +325,18 @@ impl Component for VpnPermission {
         let store = use_store();
         let backend = use_backend();
         let busy = use_state(|| false);
-        let os = if cfg!(target_os = "ios") { "iOS" } else { "Android" };
+        let os = if cfg!(target_os = "ios") {
+            "iOS"
+        } else {
+            "Android"
+        };
         let go = move || {
-            let code = store.draft.peek().pending_invite.clone().unwrap_or_default();
+            let code = store
+                .draft
+                .peek()
+                .pending_invite
+                .clone()
+                .unwrap_or_default();
             let future = backend.redeem_invite(code);
             run(busy, future, move |r| {
                 if let Err(e) = r {
@@ -285,7 +367,7 @@ impl Component for VpnPermission {
 }
 
 /// O6 Esperando aprobación.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Waiting {
     pub device: String,
     pub code: String,
@@ -298,7 +380,11 @@ impl Component for Waiting {
         let backend = use_backend();
         let platform = use_platform();
         let busy = use_state(|| false);
-        let org = store.status.read().as_ref().map_or_else(String::new, |s| s.org.clone());
+        let org = store
+            .status
+            .read()
+            .as_ref()
+            .map_or_else(String::new, |s| s.org.clone());
         let parts: Vec<String> = self.code.split_whitespace().map(str::to_owned).collect();
         let code = self.code.clone();
         column(
@@ -345,7 +431,7 @@ impl Component for Waiting {
 }
 
 /// O7 Servicio no instalado.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ServiceMissing;
 
 impl Component for ServiceMissing {

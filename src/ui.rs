@@ -2,7 +2,10 @@
 //! phone screen.
 
 // Components hold elements, states and callbacks that have no Debug.
-#![expect(missing_debug_implementations, reason = "Freya components hold elements and callbacks without Debug")]
+#![expect(
+    missing_debug_implementations,
+    reason = "Freya components hold elements and callbacks without Debug"
+)]
 
 pub mod icons;
 pub mod kit;

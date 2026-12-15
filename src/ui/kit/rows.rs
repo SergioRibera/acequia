@@ -1,15 +1,18 @@
-//! Rows inside cards: NavRow, PeerRow, field rows, result rows and the
+//! Rows inside cards: `NavRow`, `PeerRow`, field rows, result rows and the
 //! Connection card.
 
 use freya::prelude::*;
 
-use super::{Action, Spinner, Toggle, avatar, badge, interactive, line, meta, status_mark, text, use_interaction};
+use super::{
+    Action, Spinner, Toggle, avatar, badge, interactive, line, meta, status_mark, text,
+    use_interaction,
+};
 use crate::backend::{Connection, DeviceKind, Peer, PeerPath};
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::theme::{Palette, use_look};
 
 /// What sits at the right end of a [`NavRow`].
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Trailing {
     Chevron,
     Value(String),
@@ -17,11 +20,14 @@ pub enum Trailing {
     Meta(Vec<String>),
     Badge(u32),
     Count(u32),
-    Toggle { on: bool, locked: bool },
+    Toggle {
+        on: bool,
+        locked: bool,
+    },
     Nothing,
 }
 
-/// NavRow: link, value, badge, toggle, destructive and disabled variants.
+/// `NavRow`: link, value, badge, toggle, destructive and disabled variants.
 #[derive(Clone, PartialEq)]
 pub struct NavRow {
     icon: Option<IconName>,
@@ -78,10 +84,16 @@ impl Component for NavRow {
         let state = use_interaction();
         let hovered = *state.hovered.read() && self.enabled;
         let ink = if self.destructive { p.danger } else { p.ink };
-        let icon_ink = if self.destructive { p.danger } else { p.ink_muted };
+        let icon_ink = if self.destructive {
+            p.danger
+        } else {
+            p.ink_muted
+        };
         let is_toggle = matches!(self.trailing, Trailing::Toggle { .. });
         let trailing: Element = match &self.trailing {
-            Trailing::Chevron => Icon::new(IconName::ChevronRight, 16., p.ink_subtle).into_element(),
+            Trailing::Chevron => {
+                Icon::new(IconName::ChevronRight, 16., p.ink_subtle).into_element()
+            }
             Trailing::Value(v) => rect()
                 .horizontal()
                 .cross_align(Alignment::center())
@@ -132,10 +144,22 @@ impl Component for NavRow {
             .width(Size::fill())
             .height(Size::px(48.))
             .padding((0., 12.))
-            .background(if hovered && !is_toggle { p.sunken } else { p.surface })
+            .background(if hovered && !is_toggle {
+                p.sunken
+            } else {
+                p.surface
+            })
             .opacity(if self.enabled { 1. } else { 0.4 })
             .map(self.icon, |r, i| r.child(Icon::new(i, 18., icon_ink)))
-            .child(line(self.label.clone(), look.form.body(), if self.destructive { 600 } else { 400 }, ink).width(Size::flex(1.)))
+            .child(
+                line(
+                    self.label.clone(),
+                    look.form.body(),
+                    if self.destructive { 600 } else { 400 },
+                    ink,
+                )
+                .width(Size::flex(1.)),
+            )
             .child(trailing);
         if state.keyboard_focused() && !is_toggle {
             el = el.shadow(Shadow::new().inset().spread(2.).color(p.focus));
@@ -143,7 +167,13 @@ impl Component for NavRow {
         if is_toggle {
             el
         } else {
-            interactive(el, state, self.enabled, AccessibilityRole::Link, self.on_press.clone())
+            interactive(
+                el,
+                state,
+                self.enabled,
+                AccessibilityRole::Link,
+                self.on_press.clone(),
+            )
         }
     }
 }
@@ -163,14 +193,16 @@ pub const fn device_icon(kind: DeviceKind) -> IconName {
 pub fn path_parts(path: &PeerPath) -> Vec<String> {
     match path {
         PeerPath::Direct { latency_ms } => vec!["directo".into(), format!("{latency_ms} ms")],
-        PeerPath::Relay { region, latency_ms } => vec![format!("relay {region}"), format!("{latency_ms} ms")],
+        PeerPath::Relay { region, latency_ms } => {
+            vec![format!("relay {region}"), format!("{latency_ms} ms")]
+        }
         PeerPath::Connecting => vec!["conectando".into()],
         PeerPath::Offline { since } => vec![since.to_string()],
         PeerPath::Blocked => vec!["bloqueado".into()],
     }
 }
 
-/// PeerRow: 5 states by selected.
+/// `PeerRow`: 5 states by selected.
 #[derive(Clone, PartialEq)]
 pub struct PeerRow {
     peer: Peer,
@@ -181,7 +213,8 @@ pub struct PeerRow {
 }
 
 impl PeerRow {
-    pub fn new(peer: Peer) -> Self {
+    #[must_use]
+    pub const fn new(peer: Peer) -> Self {
         Self {
             peer,
             subtitle: None,
@@ -222,8 +255,15 @@ impl Component for PeerRow {
         let mut owner = vec![peer.owner.clone()];
         owner.extend(peer.groups.iter().cloned());
         let subtitle = self.subtitle.clone().unwrap_or(owner);
-        let path = self.path_override.clone().unwrap_or_else(|| path_parts(&peer.path));
-        let path_color = if peer.path == PeerPath::Blocked { p.danger } else { p.ink_subtle };
+        let path = self
+            .path_override
+            .clone()
+            .unwrap_or_else(|| path_parts(&peer.path));
+        let path_color = if peer.path == PeerPath::Blocked {
+            p.danger
+        } else {
+            p.ink_subtle
+        };
         let bg = if self.selected {
             p.selection
         } else if hovered {
@@ -254,7 +294,13 @@ impl Component for PeerRow {
         if state.keyboard_focused() {
             el = el.shadow(Shadow::new().inset().spread(2.).color(p.focus));
         }
-        interactive(el, state, true, AccessibilityRole::Link, self.on_press.clone())
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Link,
+            self.on_press.clone(),
+        )
     }
 }
 
@@ -304,18 +350,34 @@ impl Component for FieldRow {
                     .width(Size::flex(1.))
                     .spacing(2.)
                     .child(line(self.label.clone(), 12., 400, p.ink_subtle))
-                    .child(text(self.value.clone(), look.form.body(), 400, self.value_color.unwrap_or(p.ink)).width(Size::fill())),
+                    .child(
+                        text(
+                            self.value.clone(),
+                            look.form.body(),
+                            400,
+                            self.value_color.unwrap_or(p.ink),
+                        )
+                        .width(Size::fill()),
+                    ),
             )
             .maybe_child(copy.map(|action| {
-                super::IconButton::new(IconName::Copy, format!("Copiar {}", self.label.to_lowercase()))
-                    .icon_size(16.)
-                    .on_press(move || action.call())
+                super::IconButton::new(
+                    IconName::Copy,
+                    format!("Copiar {}", self.label.to_lowercase()),
+                )
+                .icon_size(16.)
+                .on_press(move || action.call())
             }))
     }
 }
 
 /// Small row with a label at the left and a bold value at the right.
-pub fn stat_row(label: impl Into<String>, value: impl Into<String>, value_color: Color, palette: Palette) -> Rect {
+pub fn stat_row(
+    label: impl Into<String>,
+    value: impl Into<String>,
+    value_color: Color,
+    palette: Palette,
+) -> Rect {
     rect()
         .horizontal()
         .content(Content::flex())
@@ -326,7 +388,7 @@ pub fn stat_row(label: impl Into<String>, value: impl Into<String>, value_color:
 }
 
 /// What a [`ResultRow`] shows at its right end.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ResultEnd {
     Chevron,
     Check(bool),
@@ -412,7 +474,9 @@ impl Component for ResultRow {
         let hovered = *state.hovered.read() && self.on_press.is_some();
         let action = self.on_press.clone();
         let end: Element = match &self.end {
-            ResultEnd::Chevron => Icon::new(IconName::ChevronRight, 16., p.ink_subtle).into_element(),
+            ResultEnd::Chevron => {
+                Icon::new(IconName::ChevronRight, 16., p.ink_subtle).into_element()
+            }
             ResultEnd::Check(true) => Icon::new(IconName::Check, 18., p.accent_ink).into_element(),
             ResultEnd::Check(false) | ResultEnd::Nothing => rect().into_element(),
             ResultEnd::Toggle(on) => Toggle::new(*on, self.title.clone())
@@ -439,7 +503,13 @@ impl Component for ResultRow {
             .width(Size::fill())
             .min_height(Size::px(52.))
             .padding((10., 12.))
-            .background(if self.selected { p.selection } else if hovered { p.sunken } else { p.surface })
+            .background(if self.selected {
+                p.selection
+            } else if hovered {
+                p.sunken
+            } else {
+                p.surface
+            })
             .opacity(if self.dimmed { 0.6 } else { 1. })
             .child(lead)
             .child(
@@ -447,7 +517,11 @@ impl Component for ResultRow {
                     .width(Size::flex(1.))
                     .spacing(2.)
                     .child(line(self.title.clone(), look.form.body(), 600, p.ink))
-                    .maybe(!self.detail.is_empty(), |r| r.child(text(self.detail.clone(), 12., 400, p.ink_subtle).width(Size::fill())))
+                    .maybe(!self.detail.is_empty(), |r| {
+                        r.child(
+                            text(self.detail.clone(), 12., 400, p.ink_subtle).width(Size::fill()),
+                        )
+                    })
                     .maybe_child(self.extra.clone()),
             )
             .child(end);
@@ -457,7 +531,13 @@ impl Component for ResultRow {
         if toggle {
             el
         } else {
-            interactive(el, state, self.on_press.is_some(), AccessibilityRole::Button, self.on_press.clone())
+            interactive(
+                el,
+                state,
+                self.on_press.is_some(),
+                AccessibilityRole::Button,
+                self.on_press.clone(),
+            )
         }
     }
 }
@@ -474,11 +554,46 @@ impl Component for ConnectionCard {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let (title, icon, tint, bg, on, enabled) = match &self.connection {
-            Connection::Connected => ("Conectado", IconName::Power, p.status_connected, p.accent_subtle, true, true),
-            Connection::Connecting { .. } => ("Conectando", IconName::Loader, p.status_connecting, p.warning_subtle, true, true),
-            Connection::Degraded => ("Conectado con avisos", IconName::Alert, p.status_connecting, p.warning_subtle, true, true),
-            Connection::Disconnected | Connection::SessionExpired => ("Desconectado", IconName::Power, p.ink_subtle, p.sunken, false, true),
-            Connection::ServiceDown { .. } => ("Servicio no disponible", IconName::Alert, p.danger, p.danger_subtle, false, false),
+            Connection::Connected => (
+                "Conectado",
+                IconName::Power,
+                p.status_connected,
+                p.accent_subtle,
+                true,
+                true,
+            ),
+            Connection::Connecting { .. } => (
+                "Conectando",
+                IconName::Loader,
+                p.status_connecting,
+                p.warning_subtle,
+                true,
+                true,
+            ),
+            Connection::Degraded => (
+                "Conectado con avisos",
+                IconName::Alert,
+                p.status_connecting,
+                p.warning_subtle,
+                true,
+                true,
+            ),
+            Connection::Disconnected | Connection::SessionExpired => (
+                "Desconectado",
+                IconName::Power,
+                p.ink_subtle,
+                p.sunken,
+                false,
+                true,
+            ),
+            Connection::ServiceDown { .. } => (
+                "Servicio no disponible",
+                IconName::Alert,
+                p.danger,
+                p.danger_subtle,
+                false,
+                false,
+            ),
         };
         let indicator: Element = if matches!(self.connection, Connection::Connecting { .. }) {
             Spinner::new(22., tint).into_element()
@@ -495,13 +610,27 @@ impl Component for ConnectionCard {
             .padding((12., 16., 12., 12.))
             .a11y_role(AccessibilityRole::Group)
             .a11y_alt(format!("{title}. {}", subtitle.join(", ")))
-            .child(rect().width(Size::px(44.)).height(Size::px(44.)).corner_radius(22.).background(bg).center().child(indicator))
+            .child(
+                rect()
+                    .width(Size::px(44.))
+                    .height(Size::px(44.))
+                    .corner_radius(22.)
+                    .background(bg)
+                    .center()
+                    .child(indicator),
+            )
             .child(
                 rect()
                     .width(Size::flex(1.))
                     .spacing(2.)
                     .child(line(title, 16., 600, p.ink))
-                    .child(if subtitle.len() > 1 { meta(&subtitle, 13., p.ink_muted) } else { text(subtitle.join(""), 13., 400, p.ink_muted).width(Size::fill()).into_element() }),
+                    .child(if subtitle.len() > 1 {
+                        meta(&subtitle, 13., p.ink_muted)
+                    } else {
+                        text(subtitle.join(""), 13., 400, p.ink_muted)
+                            .width(Size::fill())
+                            .into_element()
+                    }),
             )
             .child(
                 Toggle::new(on, "Conexión a la red")

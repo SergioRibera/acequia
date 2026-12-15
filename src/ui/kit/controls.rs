@@ -1,7 +1,10 @@
-//! Btn, IconButton, Switch, ChipItem, Segmented, Input, Search, Avatar,
+//! Btn, `IconButton`, Switch, `ChipItem`, Segmented, Input, Search, Avatar,
 //! Badge and Status.
 
-use freya::animation::*;
+use freya::animation::{
+    AnimNum, AnimatedValue, Ease, Function, OnChange, OnCreation, OnFinish, use_animation,
+    use_animation_with_dependencies,
+};
 use freya::prelude::*;
 
 use super::{Action, line, text};
@@ -10,7 +13,7 @@ use crate::ui::icons::{Icon, IconName};
 use crate::ui::theme::{Palette, use_look};
 
 /// Shared hover / press / keyboard-focus state of interactive elements.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Interaction {
     pub hovered: State<bool>,
     pub pressed: State<bool>,
@@ -19,12 +22,14 @@ pub struct Interaction {
 }
 
 impl Interaction {
+    #[must_use]
     pub fn keyboard_focused(&self) -> bool {
         *self.focus.read() == Focus::Keyboard
     }
 }
 
 /// Hook building an [`Interaction`].
+#[must_use]
 pub fn use_interaction() -> Interaction {
     let hovered = use_state(|| false);
     let pressed = use_state(|| false);
@@ -39,7 +44,14 @@ pub fn use_interaction() -> Interaction {
 }
 
 /// Wires hover, press and focus handlers onto a container.
-pub fn interactive(element: Rect, mut state: Interaction, enabled: bool, role: AccessibilityRole, on_press: Option<Action>) -> Rect {
+#[must_use]
+pub fn interactive(
+    element: Rect,
+    mut state: Interaction,
+    enabled: bool,
+    role: AccessibilityRole,
+    on_press: Option<Action>,
+) -> Rect {
     let base = element
         .a11y_id(state.a11y)
         .a11y_role(role)
@@ -53,11 +65,14 @@ pub fn interactive(element: Rect, mut state: Interaction, enabled: bool, role: A
         .on_pointer_down(move |_| state.pressed.set(true))
         .on_global_pointer_up(move |_| state.pressed.set_if_modified(false));
     match (enabled, on_press) {
-        (true, Some(action)) => base.cursor(CursorIcon::Pointer).on_press(move |e: Event<PressEventData>| {
-            // Nested controls (a switch inside a card) must not also press the card.
-            e.stop_propagation();
-            action.call();
-        }),
+        (true, Some(action)) => {
+            base.cursor(CursorIcon::Pointer)
+                .on_press(move |e: Event<PressEventData>| {
+                    // Nested controls (a switch inside a card) must not also press the card.
+                    e.stop_propagation();
+                    action.call();
+                })
+        }
         (false, _) => base.cursor(CursorIcon::NotAllowed),
         (true, None) => base,
     }
@@ -150,22 +165,38 @@ impl Component for Btn {
         let enabled = self.enabled && !self.loading;
         let (bg, ink, border) = match self.kind {
             ButtonKind::Primary => (
-                if pressed || hovered { p.accent_hover } else { p.accent },
+                if pressed || hovered {
+                    p.accent_hover
+                } else {
+                    p.accent
+                },
                 p.on_accent,
                 None,
             ),
             ButtonKind::Secondary => (
-                if pressed || hovered { p.sunken } else { p.surface },
+                if pressed || hovered {
+                    p.sunken
+                } else {
+                    p.surface
+                },
                 p.ink,
                 Some(p.border_strong),
             ),
             ButtonKind::Ghost => (
-                if pressed || hovered { p.accent_subtle } else { Color::TRANSPARENT },
+                if pressed || hovered {
+                    p.accent_subtle
+                } else {
+                    Color::TRANSPARENT
+                },
                 p.accent_ink,
                 None,
             ),
             ButtonKind::Danger => (
-                if pressed || hovered { p.danger.with_af32(0.9) } else { p.danger },
+                if pressed || hovered {
+                    p.danger.with_af32(0.9)
+                } else {
+                    p.danger
+                },
                 p.on_danger,
                 None,
             ),
@@ -183,19 +214,37 @@ impl Component for Btn {
             .opacity(if self.enabled { 1. } else { 0.4 })
             .a11y_alt(self.label.clone());
         if let Some(b) = border {
-            el = el.border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(b));
+            el = el.border(
+                Border::new()
+                    .width(1.)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(b),
+            );
         }
         if pressed && enabled {
-            el = el.shadow(Shadow::new().y(1.).blur(2.).color(Color::BLACK.with_af32(0.2)));
+            el = el.shadow(
+                Shadow::new()
+                    .y(1.)
+                    .blur(2.)
+                    .color(Color::BLACK.with_af32(0.2)),
+            );
         }
         if state.keyboard_focused() {
             el = el.shadow(p.focus_ring());
         }
         let el = el
             .maybe(self.loading, |r| r.child(Spinner::new(16., ink)))
-            .map(self.icon.filter(|_| !self.loading), |r, icon| r.child(Icon::new(icon, 16., ink)))
+            .map(self.icon.filter(|_| !self.loading), |r, icon| {
+                r.child(Icon::new(icon, 16., ink))
+            })
             .child(line(self.label.clone(), 14., 600, ink));
-        interactive(el, state, enabled, AccessibilityRole::Button, self.on_press.clone())
+        interactive(
+            el,
+            state,
+            enabled,
+            AccessibilityRole::Button,
+            self.on_press.clone(),
+        )
     }
 }
 
@@ -279,11 +328,21 @@ impl Component for IconButton {
             .center()
             .background(if active { p.sunken } else { Color::TRANSPARENT })
             .a11y_alt(self.label.clone())
-            .child(Icon::new(self.icon, self.size, self.color.unwrap_or(p.ink_muted)));
+            .child(Icon::new(
+                self.icon,
+                self.size,
+                self.color.unwrap_or(p.ink_muted),
+            ));
         if state.keyboard_focused() {
             el = el.shadow(p.focus_ring());
         }
-        interactive(el, state, true, AccessibilityRole::Button, self.on_press.clone())
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Button,
+            self.on_press.clone(),
+        )
     }
 }
 
@@ -333,7 +392,10 @@ impl Component for Toggle {
         let knob = use_animation_with_dependencies(&on, |conf, on| {
             conf.on_creation(OnCreation::Finish);
             conf.on_change(OnChange::Rerun);
-            let anim = AnimNum::new(0., 16.).time(180).function(Function::Cubic).ease(Ease::Out);
+            let anim = AnimNum::new(0., 16.)
+                .time(180)
+                .function(Function::Cubic)
+                .ease(Ease::Out);
             if *on { anim } else { anim.into_reversed() }
         });
         let offset = knob.get().value();
@@ -349,22 +411,48 @@ impl Component for Toggle {
             .padding(2.)
             .background(track)
             .offset_x(offset)
-            .opacity(if self.locked && on { 0.45 } else if self.enabled { 1. } else { 0.4 })
+            .opacity(if self.locked && on {
+                0.45
+            } else if self.enabled {
+                1.
+            } else {
+                0.4
+            })
             .a11y_alt(self.label.clone())
-            .a11y_builder(move |node| node.set_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False }))
-            .child(rect().width(Size::px(16.)).height(Size::px(16.)).corner_radius(8.).background(knob_fill));
+            .a11y_builder(move |node| {
+                node.set_toggled(if on {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                });
+            })
+            .child(
+                rect()
+                    .width(Size::px(16.))
+                    .height(Size::px(16.))
+                    .corner_radius(8.)
+                    .background(knob_fill),
+            );
         if let Some(b) = border {
-            el = el.border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(b));
+            el = el.border(
+                Border::new()
+                    .width(1.)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(b),
+            );
         }
         if state.keyboard_focused() {
             el = el.shadow(p.focus_ring());
         }
         // Touch targets grow to the form factor without changing the drawing.
-        let hit = rect()
-            .padding((6., 4.))
-            .center()
-            .child(el);
-        interactive(hit, state, self.enabled && !self.locked, AccessibilityRole::Switch, self.on_change.clone())
+        let hit = rect().padding((6., 4.)).center().child(el);
+        interactive(
+            hit,
+            state,
+            self.enabled && !self.locked,
+            AccessibilityRole::Switch,
+            self.on_change.clone(),
+        )
     }
 }
 
@@ -388,7 +476,7 @@ pub enum ChipTone {
     Except,
 }
 
-/// ChipItem, 26 high, radius 13.
+/// `ChipItem`, 26 high, radius 13.
 #[derive(Clone, PartialEq)]
 pub struct ChipItem {
     label: String,
@@ -429,7 +517,11 @@ impl Component for ChipItem {
         let state = use_interaction();
         let hovered = *state.hovered.read() && self.on_press.is_some();
         let (bg, ink, border) = match self.tone {
-            ChipTone::Outline => (if hovered { p.sunken } else { p.surface }, p.ink_muted, Some(p.border)),
+            ChipTone::Outline => (
+                if hovered { p.sunken } else { p.surface },
+                p.ink_muted,
+                Some(p.border),
+            ),
             ChipTone::Selected => (p.accent_subtle, p.accent_ink, None),
             ChipTone::Filled => (if hovered { p.border } else { p.sunken }, p.ink_muted, None),
             ChipTone::Info | ChipTone::Exit => (p.info_subtle, p.info, None),
@@ -441,8 +533,14 @@ impl Component for ChipItem {
             ChipTone::Selected => Some(IconName::Check),
             _ => None,
         });
-        let icon_size = if matches!(self.tone, ChipTone::Exit | ChipTone::Partner) { 12. } else { 14. };
-        let width = crate::ui::measure::text_width(&self.label, 12., 500) + 20. + icon.map_or(0., |_| icon_size + 2.);
+        let icon_size = if matches!(self.tone, ChipTone::Exit | ChipTone::Partner) {
+            12.
+        } else {
+            14.
+        };
+        let width = crate::ui::measure::text_width(&self.label, 12., 500)
+            + 20.
+            + icon.map_or(0., |_| icon_size + 2.);
         let mut el = rect()
             .horizontal()
             .cross_align(Alignment::center())
@@ -455,13 +553,24 @@ impl Component for ChipItem {
             .map(icon, |r, i| r.child(Icon::new(i, icon_size, ink)))
             .child(text(self.label.clone(), 12., 500, ink).max_lines(1));
         if let Some(b) = border {
-            el = el.border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(b));
+            el = el.border(
+                Border::new()
+                    .width(1.)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(b),
+            );
         }
         if state.keyboard_focused() {
             el = el.shadow(p.focus_ring());
         }
         let enabled = self.on_press.is_some();
-        interactive(el, state, enabled, AccessibilityRole::Button, self.on_press.clone())
+        interactive(
+            el,
+            state,
+            enabled,
+            AccessibilityRole::Button,
+            self.on_press.clone(),
+        )
     }
 }
 
@@ -497,11 +606,14 @@ impl PartialEq for OnSelect {
 
 impl std::fmt::Debug for Segmented {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Segmented").field("selected", &self.selected).finish_non_exhaustive()
+        f.debug_struct("Segmented")
+            .field("selected", &self.selected)
+            .finish_non_exhaustive()
     }
 }
 
 impl Segmented {
+    #[must_use]
     pub fn new(options: &[&str], selected: usize) -> Self {
         Self {
             options: options.iter().map(|o| (*o).to_owned()).collect(),
@@ -559,15 +671,37 @@ impl Component for Segment {
             .height(Size::fill())
             .center()
             .corner_radius(6.)
-            .background(if self.selected { p.surface } else if hovered { p.border.with_af32(0.5) } else { Color::TRANSPARENT })
-            .child(line(self.label.clone(), 13., if self.selected { 600 } else { 500 }, if self.selected { p.ink } else { p.ink_muted }));
+            .background(if self.selected {
+                p.surface
+            } else if hovered {
+                p.border.with_af32(0.5)
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(line(
+                self.label.clone(),
+                13.,
+                if self.selected { 600 } else { 500 },
+                if self.selected { p.ink } else { p.ink_muted },
+            ));
         if self.selected {
-            el = el.border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(p.border));
+            el = el.border(
+                Border::new()
+                    .width(1.)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(p.border),
+            );
         }
         if state.keyboard_focused() {
             el = el.shadow(p.focus_ring());
         }
-        interactive(el, state, true, AccessibilityRole::Tab, self.on_press.clone())
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Tab,
+            self.on_press.clone(),
+        )
     }
 }
 
@@ -586,7 +720,8 @@ pub struct TextField {
 }
 
 impl TextField {
-    pub fn new(value: State<String>) -> Self {
+    #[must_use]
+    pub const fn new(value: State<String>) -> Self {
         Self {
             label: None,
             value,
@@ -663,7 +798,12 @@ impl Component for TextField {
             .color(p.ink)
             .placeholder_color(p.ink_subtle)
             .corner_radius(CornerRadius::new_all(8.))
-            .padding(Gaps::new(if look.form.is_phone() { 12. } else { 8.5 }, 12., 8., 12.))
+            .padding(Gaps::new(
+                if look.form.is_phone() { 12. } else { 8.5 },
+                12.,
+                8.,
+                12.,
+            ))
             .on_submit(move |_| {
                 if let Some(action) = &on_submit {
                     action.call();
@@ -675,28 +815,42 @@ impl Component for TextField {
         let field = rect()
             .width(Size::fill())
             .font_size(look.form.body())
-            .maybe(has_error, |r| r.border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(p.danger)).corner_radius(8.))
+            .maybe(has_error, |r| {
+                r.border(
+                    Border::new()
+                        .width(1.)
+                        .alignment(BorderAlignment::Inner)
+                        .fill(p.danger),
+                )
+                .corner_radius(8.)
+            })
             .child(input);
         rect()
             .width(Size::fill())
             .spacing(6.)
             .opacity(if self.enabled { 1. } else { 0.6 })
-            .map(self.label.clone(), |r, l| r.child(line(l, 13., 500, p.ink_muted)))
+            .map(self.label.clone(), |r, l| {
+                r.child(line(l, 13., 500, p.ink_muted))
+            })
             .child(field)
             .map(self.error.clone(), |r, e| r.child(FieldMessage::error(e)))
-            .map(self.helper.clone().filter(|_| !has_error), |r, h| r.child(super::hint(h, p)))
+            .map(self.helper.clone().filter(|_| !has_error), |r, h| {
+                r.child(super::hint(h, p))
+            })
     }
 }
 
 /// Red error line with an alert icon under a field.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FieldMessage {
     message: String,
 }
 
 impl FieldMessage {
     pub fn error(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self {
+            message: message.into(),
+        }
     }
 }
 
@@ -708,14 +862,18 @@ impl Component for FieldMessage {
             .width(Size::fill())
             .spacing(6.)
             .cross_align(Alignment::start())
-            .child(rect().padding((2., 0., 0., 0.)).child(Icon::new(IconName::Alert, 14., p.danger)))
+            .child(rect().padding((2., 0., 0., 0.)).child(Icon::new(
+                IconName::Alert,
+                14.,
+                p.danger,
+            )))
             .child(text(self.message.clone(), 12., 400, p.danger).width(Size::flex(1.)))
             .content(Content::flex())
     }
 }
 
 /// Search field: sunken fill, magnifier, clear button when filled.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SearchField {
     value: State<String>,
     placeholder: String,
@@ -756,8 +914,17 @@ impl Component for SearchField {
             .color(p.ink)
             .placeholder_color(p.ink_subtle)
             .corner_radius(CornerRadius::new_all(8.))
-            .padding(Gaps::new(if look.form.is_phone() { 12. } else { 8.5 }, 8., 8., 8.))
-            .leading(rect().padding((0., 0., 0., 2.)).child(Icon::new(IconName::Search, 16., p.ink_subtle)))
+            .padding(Gaps::new(
+                if look.form.is_phone() { 12. } else { 8.5 },
+                8.,
+                8.,
+                8.,
+            ))
+            .leading(rect().padding((0., 0., 0., 2.)).child(Icon::new(
+                IconName::Search,
+                16.,
+                p.ink_subtle,
+            )))
             .maybe(filled, |i| {
                 i.trailing(
                     IconButton::new(IconName::X, "Borrar búsqueda")
@@ -769,11 +936,15 @@ impl Component for SearchField {
                         }),
                 )
             });
-        rect().width(Size::fill()).font_size(look.form.body()).child(input)
+        rect()
+            .width(Size::fill())
+            .font_size(look.form.body())
+            .child(input)
     }
 }
 
 /// Avatar: initials on accent subtle, or the guest silhouette.
+#[must_use]
 pub fn avatar(initials: &str, size: f32, palette: Palette) -> Rect {
     let guest = initials.is_empty();
     rect()
@@ -781,13 +952,29 @@ pub fn avatar(initials: &str, size: f32, palette: Palette) -> Rect {
         .height(Size::px(size))
         .corner_radius(size / 2.)
         .center()
-        .background(if guest { palette.sunken } else { palette.accent_subtle })
-        .maybe(guest, |r| r.border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(palette.border_strong)))
-        .maybe(guest, |r| r.child(Icon::new(IconName::User, size / 2., palette.ink_subtle)))
-        .maybe(!guest, |r| r.child(text(initials.to_owned(), 12., 600, palette.accent_ink)))
+        .background(if guest {
+            palette.sunken
+        } else {
+            palette.accent_subtle
+        })
+        .maybe(guest, |r| {
+            r.border(
+                Border::new()
+                    .width(1.)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(palette.border_strong),
+            )
+        })
+        .maybe(guest, |r| {
+            r.child(Icon::new(IconName::User, size / 2., palette.ink_subtle))
+        })
+        .maybe(!guest, |r| {
+            r.child(text(initials.to_owned(), 12., 600, palette.accent_ink))
+        })
 }
 
 /// Count badge: red for things to act on, grey for totals.
+#[must_use]
 pub fn badge(count: u32, alert: bool, palette: Palette) -> Rect {
     let (bg, ink) = if alert {
         (palette.danger, palette.on_danger)
@@ -805,10 +992,17 @@ pub fn badge(count: u32, alert: bool, palette: Palette) -> Rect {
 }
 
 /// Status mark: a shape per state, never colour alone.
+#[must_use]
 pub fn status_mark(path: &PeerPath, palette: Palette) -> Rect {
     let frame = rect().width(Size::px(12.)).height(Size::px(12.)).center();
     match path {
-        PeerPath::Direct { .. } => frame.child(rect().width(Size::px(10.)).height(Size::px(10.)).corner_radius(5.).background(palette.status_connected)),
+        PeerPath::Direct { .. } => frame.child(
+            rect()
+                .width(Size::px(10.))
+                .height(Size::px(10.))
+                .corner_radius(5.)
+                .background(palette.status_connected),
+        ),
         PeerPath::Relay { .. } => frame.child(
             rect()
                 .width(Size::px(8.))
@@ -823,22 +1017,39 @@ pub fn status_mark(path: &PeerPath, palette: Palette) -> Rect {
                 .width(Size::px(10.))
                 .height(Size::px(10.))
                 .corner_radius(5.)
-                .border(Border::new().width(2.).alignment(BorderAlignment::Inner).fill(palette.status_disconnected)),
+                .border(
+                    Border::new()
+                        .width(2.)
+                        .alignment(BorderAlignment::Inner)
+                        .fill(palette.status_disconnected),
+                ),
         ),
-        PeerPath::Blocked => frame.child(Icon::new(IconName::Ban, 12., palette.status_blocked).stroke(2.5)),
+        PeerPath::Blocked => {
+            frame.child(Icon::new(IconName::Ban, 12., palette.status_blocked).stroke(2.5))
+        }
     }
 }
 
 /// Radio mark of the exit node and network pickers.
+#[must_use]
 pub fn radio_mark(selected: bool, enabled: bool, palette: Palette) -> Rect {
-    let border = if selected { palette.accent } else { palette.border_strong };
+    let border = if selected {
+        palette.accent
+    } else {
+        palette.border_strong
+    };
     rect()
         .width(Size::px(22.))
         .height(Size::px(22.))
         .corner_radius(11.)
         .center()
         .opacity(if enabled { 1. } else { 0.4 })
-        .border(Border::new().width(if selected { 6. } else { 1.5 }).alignment(BorderAlignment::Inner).fill(border))
+        .border(
+            Border::new()
+                .width(if selected { 6. } else { 1.5 })
+                .alignment(BorderAlignment::Inner)
+                .fill(border),
+        )
         .background(palette.surface)
 }
 
@@ -872,19 +1083,47 @@ impl Component for DayToggle {
             .height(Size::px(36.))
             .corner_radius(18.)
             .center()
-            .background(if self.on { p.accent } else if hovered { p.sunken } else { p.surface })
+            .background(if self.on {
+                p.accent
+            } else if hovered {
+                p.sunken
+            } else {
+                p.surface
+            })
             .a11y_alt(self.full.clone())
             .a11y_builder({
                 let on = self.on;
-                move |n| n.set_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False })
+                move |n| {
+                    n.set_toggled(if on {
+                        accesskit::Toggled::True
+                    } else {
+                        accesskit::Toggled::False
+                    });
+                }
             })
-            .child(text(self.label.clone(), 13., 600, if self.on { p.on_accent } else { p.ink_muted }));
+            .child(text(
+                self.label.clone(),
+                13.,
+                600,
+                if self.on { p.on_accent } else { p.ink_muted },
+            ));
         if !self.on {
-            el = el.border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(p.border));
+            el = el.border(
+                Border::new()
+                    .width(1.)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(p.border),
+            );
         }
         if state.keyboard_focused() {
             el = el.shadow(p.focus_ring());
         }
-        interactive(el, state, true, AccessibilityRole::Button, self.on_press.clone())
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Button,
+            self.on_press.clone(),
+        )
     }
 }

@@ -16,6 +16,7 @@ use crate::ui::store::{Load, Store};
 use crate::ui::theme::Palette;
 
 /// The component of a route.
+#[must_use]
 pub fn screen(route: &Route) -> Element {
     match route.clone() {
         Route::Network => network::NetworkScreen.into_element(),
@@ -28,9 +29,11 @@ pub fn screen(route: &Route) -> Element {
         Route::MyDevices => settings::MyDevicesScreen.into_element(),
         Route::Networks => settings::NetworksScreen.into_element(),
         Route::Diagnostics => settings::DiagnosticsScreen.into_element(),
-        Route::Welcome | Route::JoinAddress | Route::ChooseAccess(_) | Route::InviteCode | Route::VpnPermission => {
-            onboarding::step(route).into_element()
-        }
+        Route::Welcome
+        | Route::JoinAddress
+        | Route::ChooseAccess(_)
+        | Route::InviteCode
+        | Route::VpnPermission => onboarding::step(route).into_element(),
         Route::Admin => admin::AdminHome.into_element(),
         Route::Approvals => admin::ApprovalsScreen.into_element(),
         Route::Invites => admin::InvitesScreen.into_element(),
@@ -47,8 +50,14 @@ pub fn screen(route: &Route) -> Element {
         Route::NewFederation => admin::NewFederationScreen.into_element(),
         Route::Rules => rules::RulesScreen.into_element(),
         Route::RuleEditor => rules::EditorScreen.into_element(),
-        Route::PickWho { except } => rules::PickTargetScreen { scope: rules::PickFor::Who { except } }.into_element(),
-        Route::PickReaches => rules::PickTargetScreen { scope: rules::PickFor::Reaches }.into_element(),
+        Route::PickWho { except } => rules::PickTargetScreen {
+            scope: rules::PickFor::Who { except },
+        }
+        .into_element(),
+        Route::PickReaches => rules::PickTargetScreen {
+            scope: rules::PickFor::Reaches,
+        }
+        .into_element(),
         Route::PickPorts => rules::PortsScreen.into_element(),
         Route::PickSchedule => rules::ScheduleScreen.into_element(),
         Route::PickPosture => rules::PostureScreen.into_element(),
@@ -102,7 +111,10 @@ pub fn open_link(store: Store, link: &str) {
 
 /// Header, scrolling body and an optional sticky action bar.
 pub fn page(header: impl IntoElement, body: Vec<Element>, bar: Option<Element>) -> Rect {
-    let mut content = rect().width(Size::fill()).padding((4., 16., 16., 16.)).spacing(12.);
+    let mut content = rect()
+        .width(Size::fill())
+        .padding((4., 16., 16., 16.))
+        .spacing(12.);
     for child in body {
         content = content.child(child);
     }
@@ -110,12 +122,23 @@ pub fn page(header: impl IntoElement, body: Vec<Element>, bar: Option<Element>) 
         .expanded()
         .content(Content::flex())
         .child(header)
-        .child(ScrollView::new().width(Size::fill()).height(Size::flex(1.)).show_scrollbar(false).child(content))
+        .child(
+            ScrollView::new()
+                .width(Size::fill())
+                .height(Size::flex(1.))
+                .show_scrollbar(false)
+                .child(content),
+        )
         .maybe_child(bar)
 }
 
 /// Body for a fetch: spinner, error with retry, or the content.
-pub fn loaded<T: Clone>(state: &Load<T>, p: Palette, retry: impl Fn() + 'static, ready: impl FnOnce(&T) -> Vec<Element>) -> Vec<Element> {
+pub fn loaded<T: Clone>(
+    state: &Load<T>,
+    p: Palette,
+    retry: impl Fn() + 'static,
+    ready: impl FnOnce(&T) -> Vec<Element>,
+) -> Vec<Element> {
     match state {
         Load::Loading => vec![loading(p).into_element()],
         Load::Failed(err) => vec![failure(err, retry)],
@@ -126,15 +149,27 @@ pub fn loaded<T: Clone>(state: &Load<T>, p: Palette, retry: impl Fn() + 'static,
 /// Error banner with a retry action.
 pub fn failure(err: &BackendError, retry: impl Fn() + 'static) -> Element {
     let (title, body) = match err {
-        BackendError::ServiceDown => ("El servicio de acequia no responde", "La app no puede hablar con acequia-service en este equipo.".to_owned()),
-        BackendError::CoordinatorUnreachable => ("No hay conexión con el coordinador", "No se aplicó nada. Probá de nuevo en un momento.".to_owned()),
-        BackendError::Unavailable => ("Todavía no está disponible", "Esta versión del servicio no ofrece este dato.".to_owned()),
+        BackendError::ServiceDown => (
+            "El servicio de acequia no responde",
+            "La app no puede hablar con acequia-service en este equipo.".to_owned(),
+        ),
+        BackendError::CoordinatorUnreachable => (
+            "No hay conexión con el coordinador",
+            "No se aplicó nada. Probá de nuevo en un momento.".to_owned(),
+        ),
+        BackendError::Unavailable => (
+            "Todavía no está disponible",
+            "Esta versión del servicio no ofrece este dato.".to_owned(),
+        ),
         other => ("No se pudo cargar", other.to_string()),
     };
-    Banner::new(Tone::Danger, title, body).action("Reintentar", retry).into_element()
+    Banner::new(Tone::Danger, title, body)
+        .action("Reintentar", retry)
+        .into_element()
 }
 
 /// Two buttons side by side, each half the width.
+#[must_use]
 pub fn pair(left: Btn, right: Btn) -> Rect {
     rect()
         .horizontal()
@@ -146,6 +181,7 @@ pub fn pair(left: Btn, right: Btn) -> Rect {
 }
 
 /// Centred hero block of onboarding and full-screen states.
+#[must_use]
 pub fn hero(icon: Option<Element>, title: &str, body: &str, p: Palette) -> Rect {
     use crate::ui::kit::text;
     rect()
@@ -153,6 +189,14 @@ pub fn hero(icon: Option<Element>, title: &str, body: &str, p: Palette) -> Rect 
         .spacing(12.)
         .cross_align(Alignment::center())
         .maybe_child(icon)
-        .child(text(title.to_owned(), 20., 600, p.ink).text_align(TextAlign::Center).width(Size::fill()))
-        .child(text(body.to_owned(), 14., 400, p.ink_muted).text_align(TextAlign::Center).width(Size::fill()))
+        .child(
+            text(title.to_owned(), 20., 600, p.ink)
+                .text_align(TextAlign::Center)
+                .width(Size::fill()),
+        )
+        .child(
+            text(body.to_owned(), 14., 400, p.ink_muted)
+                .text_align(TextAlign::Center)
+                .width(Size::fill()),
+        )
 }

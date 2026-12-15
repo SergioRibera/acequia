@@ -1,7 +1,8 @@
-//! In-memory backend with the organization of the boards, scaled up on
-//! demand, plus latency and failure injection. Used by screenshots and
-//! interaction tests, selectable at run time in debug builds, and serving
-//! the admin side until the coordinator admin API exists.
+//! In-memory backend with the organization of the boards.
+//!
+//! Scaled up on demand, with latency and failure injection. Used by the
+//! screenshots and interaction tests, selectable at run time in debug
+//! builds, and serving the admin side until the coordinator admin API exists.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -10,7 +11,20 @@ use std::time::Duration;
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 
 use super::{Backend, BackendError, BackendEvent, Events, Pending};
-use crate::backend::types::*;
+use crate::backend::types::{
+    Account, AdminOverview, AdminRoles, Ago, BlockList, BlockedDomain, Change, ChangeRequest,
+    Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceId, DeviceKind, DevicePosture,
+    Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsInfo, DnsProfile, Effect, Enrollment, ExitChoice,
+    ExitNodeAdmin, Explanation, Federation, FederationPreview, Field, FieldError, GroupDetail,
+    GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact, InfraNode, Infrastructure,
+    Invite, InviteId, InviteState, InviteUses, ListTone, Mailbox, Moment, MyDevice, NetworkEntry,
+    NewInvite, NewProvider, Notice, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction,
+    PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider,
+    RequestDetail, RequestId, RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule,
+    RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit, SearchResults, Selector,
+    SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, Target, TargetKind, UserDetail,
+    UserId, UserState, UserSummary, Verdict, Warning,
+};
 
 /// Starting state of the mock, one per family of boards.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -155,21 +169,24 @@ impl MockBackend {
             world.status.connection = connection;
             world.status.clone()
         };
-        self.emit(BackendEvent::Status(status));
+        self.emit(&BackendEvent::Status(status));
     }
 
     /// Pushes a notice, as the coordinator does for approvals and access.
     pub fn notify(&self, notice: Notice) {
-        self.emit(BackendEvent::Notice(notice));
+        self.emit(&BackendEvent::Notice(notice));
     }
 
-    fn emit(&self, event: BackendEvent) {
+    fn emit(&self, event: &BackendEvent) {
         self.listeners
             .borrow_mut()
             .retain(|tx| tx.unbounded_send(event.clone()).is_ok());
     }
 
-    fn reply<T: 'static>(&self, value: impl FnOnce(&mut World) -> Result<T, BackendError> + 'static) -> Pending<T> {
+    fn reply<T: 'static>(
+        &self,
+        value: impl FnOnce(&mut World) -> Result<T, BackendError> + 'static,
+    ) -> Pending<T> {
         let latency = self.config.get().latency;
         let fault = self.fault.borrow().clone();
         let world = Rc::clone(&self.world);
@@ -197,11 +214,14 @@ impl MockBackend {
             let world = self.world.borrow();
             (world.status.clone(), world.peers.clone())
         };
-        self.emit(BackendEvent::Status(status));
-        self.emit(BackendEvent::Peers(peers));
+        self.emit(&BackendEvent::Status(status));
+        self.emit(&BackendEvent::Peers(peers));
     }
 
-    fn change<T: 'static>(&self, value: impl FnOnce(&mut World) -> Result<T, BackendError> + 'static) -> Pending<T> {
+    fn change<T: 'static>(
+        &self,
+        value: impl FnOnce(&mut World) -> Result<T, BackendError> + 'static,
+    ) -> Pending<T> {
         let this = self.clone();
         let inner = self.reply(value);
         Box::pin(async move {
@@ -231,7 +251,7 @@ fn group(id: u32, name: &str, people: u32, devices: u32) -> Target {
     }
 }
 
-fn tcp(from: u32, to: u32) -> PortRange {
+const fn tcp(from: u32, to: u32) -> PortRange {
     PortRange {
         protocol: Protocol::Tcp,
         from,
@@ -278,7 +298,11 @@ pub fn describe_ports(ports: &[PortRange]) -> String {
     };
     let mut out = String::new();
     for proto in [Protocol::Tcp, Protocol::Udp, Protocol::Icmp] {
-        let items: Vec<String> = ports.iter().filter(|p| p.protocol == proto).map(name).collect();
+        let items: Vec<String> = ports
+            .iter()
+            .filter(|p| p.protocol == proto)
+            .map(name)
+            .collect();
         if items.is_empty() {
             continue;
         }
@@ -310,14 +334,27 @@ pub fn describe_ports(ports: &[PortRange]) -> String {
 /// "Lunes a viernes, 8:00 a 20:00".
 #[must_use]
 pub fn describe_schedule(schedule: &Schedule) -> String {
-    const NAMES: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+    const NAMES: [&str; 7] = [
+        "lunes",
+        "martes",
+        "miércoles",
+        "jueves",
+        "viernes",
+        "sábado",
+        "domingo",
+    ];
     let days = schedule.days;
     let days_label = if days == [true, true, true, true, true, false, false] {
         "Lunes a viernes".to_owned()
     } else if days.iter().all(|d| *d) {
         "Todos los días".to_owned()
     } else {
-        let picked: Vec<&str> = NAMES.iter().zip(days).filter(|(_, on)| *on).map(|(n, _)| *n).collect();
+        let picked: Vec<&str> = NAMES
+            .iter()
+            .zip(days)
+            .filter(|(_, on)| *on)
+            .map(|(n, _)| *n)
+            .collect();
         let mut s = picked.join(", ");
         if let Some(first) = s.get_mut(0..1) {
             first.make_ascii_uppercase();
@@ -333,7 +370,13 @@ pub fn describe_schedule(schedule: &Schedule) -> String {
 /// One sentence for the whole rule ("devs puede acceder a build-servers").
 #[must_use]
 pub fn describe_rule(rule: &Rule) -> String {
-    let join = |s: &Selector| s.any_of.iter().map(Target::label).collect::<Vec<_>>().join(", ");
+    let join = |s: &Selector| {
+        s.any_of
+            .iter()
+            .map(Target::label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let verb = match rule.effect {
         Effect::Allow => "puede acceder a",
         Effect::Block => "bloquea",
@@ -342,9 +385,15 @@ pub fn describe_rule(rule: &Rule) -> String {
 }
 
 impl World {
-    #[expect(clippy::too_many_lines, reason = "the seed data of every board lives in one place")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the seed data of every board lives in one place"
+    )]
     fn build(config: MockConfig) -> Self {
-        let admin = matches!(config.scenario, Scenario::Admin | Scenario::SoleAdmin | Scenario::Auditor);
+        let admin = matches!(
+            config.scenario,
+            Scenario::Admin | Scenario::SoleAdmin | Scenario::Auditor
+        );
         let roles = match config.scenario {
             Scenario::Admin | Scenario::SoleAdmin => Some(AdminRoles {
                 owner: true,
@@ -438,11 +487,21 @@ impl World {
         let generated = 6 + config.scale;
         for i in 0..generated {
             let (base, owner, grp) = extra_names[(i as usize) % extra_names.len()];
-            let name = if i < 6 { base.to_owned() } else { format!("{base}-{i}") };
+            let name = if i < 6 {
+                base.to_owned()
+            } else {
+                format!("{base}-{i}")
+            };
             let id = DeviceId(100 + i);
-            let kind = if owner == "infra" { DeviceKind::Server } else { DeviceKind::Laptop };
+            let kind = if owner == "infra" {
+                DeviceKind::Server
+            } else {
+                DeviceKind::Laptop
+            };
             let path = match i % 7 {
-                0 | 1 | 2 => PeerPath::Direct { latency_ms: 4 + i % 30 },
+                0..=2 => PeerPath::Direct {
+                    latency_ms: 4 + i % 30,
+                },
                 3 => PeerPath::Relay {
                     region: "us-east".into(),
                     latency_ms: 80 + i % 40,
@@ -522,7 +581,12 @@ impl World {
             name: "nas-casa".into(),
             owner: "sergio".into(),
         };
-        let base = |id: u32, name: &str, effect, who: Vec<Target>, reaches: Vec<Target>, ports: Vec<PortRange>| Rule {
+        let base = |id: u32,
+                    name: &str,
+                    effect,
+                    who: Vec<Target>,
+                    reaches: Vec<Target>,
+                    ports: Vec<PortRange>| Rule {
             id: RuleId(id),
             name: name.into(),
             description: String::new(),
@@ -547,18 +611,18 @@ impl World {
             error: None,
             dns_profile: None,
         };
-        let mut rules = vec![
+        let mut seeded = vec![
             Rule {
                 devices: 12,
                 description: "Auditoría de producción".into(),
-                ..base(1, "contratistas bloquea prod-db", Effect::Block, vec![contractors.clone()], vec![prod.clone()], vec![])
+                ..base(1, "contratistas bloquea prod-db", Effect::Block, vec![contractors], vec![prod], vec![])
             },
             Rule {
                 devices: 48,
                 schedule: Some(weekdays()),
                 requires: vec![PostureCheck::DiskEncrypted, PostureCheck::OsCurrent],
                 description: "Desarrollo a servidores de build".into(),
-                ..base(2, "devs puede acceder a build-servers", Effect::Allow, vec![devs.clone()], vec![build.clone()], vec![tcp(22, 22), tcp(443, 443)])
+                ..base(2, "devs puede acceder a build-servers", Effect::Allow, vec![devs.clone()], vec![build], vec![tcp(22, 22), tcp(443, 443)])
             },
             Rule {
                 devices: 12,
@@ -569,7 +633,7 @@ impl World {
                     3,
                     "viajeros puede acceder a Internet por exit-fra",
                     Effect::Allow,
-                    vec![travelers.clone()],
+                    vec![travelers],
                     vec![Target::Internet {
                         exit: DeviceId(300),
                         name: "exit-fra".into(),
@@ -582,7 +646,7 @@ impl World {
             Rule {
                 devices: 5,
                 description: "Acceso de la familia al NAS".into(),
-                ..base(4, "hogar puede acceder a nas-casa", Effect::Allow, vec![hogar.clone()], vec![nas], vec![])
+                ..base(4, "hogar puede acceder a nas-casa", Effect::Allow, vec![hogar], vec![nas], vec![])
             },
             Rule {
                 devices: 48,
@@ -618,11 +682,11 @@ impl World {
                 devices: 48,
                 dns_profile: Some("Estricto".into()),
                 description: "Publicidad y rastreo, malware y DoH externo".into(),
-                ..base(8, "devs filtra DNS con Estricto", Effect::Allow, vec![devs.clone()], vec![], vec![])
+                ..base(8, "devs filtra DNS con Estricto", Effect::Allow, vec![devs], vec![], vec![])
             },
         ];
         for i in 0..config.scale.min(400) / 4 {
-            rules.push(Rule {
+            seeded.push(Rule {
                 devices: 3 + i % 40,
                 description: format!("Equipo {i} a sus servidores"),
                 ..base(
@@ -745,8 +809,8 @@ impl World {
             });
         }
 
-        let viaje = rules[2].clone();
-        let mut edited = rules[1].clone();
+        let viaje = seeded[2].clone();
+        let mut edited = seeded[1].clone();
         edited.ports.push(tcp(8_000, 8_100));
         let requests = vec![
             (
@@ -755,7 +819,8 @@ impl World {
                     author: "Sergio Ribera".into(),
                     author_initials: "SR".into(),
                     when: Ago(600),
-                    summary: "Activar la regla viajeros puede acceder a Internet por exit-fra.".into(),
+                    summary: "Activar la regla viajeros puede acceder a Internet por exit-fra."
+                        .into(),
                     status: RequestStatus::Pending,
                     gain: 12,
                     lose: 0,
@@ -800,7 +865,8 @@ impl World {
                     author: "Sergio Ribera".into(),
                     author_initials: "SR".into(),
                     when: Ago(3_600),
-                    summary: "Editar devs puede acceder a build-servers: agregar TCP 8000-8100.".into(),
+                    summary: "Editar devs puede acceder a build-servers: agregar TCP 8000-8100."
+                        .into(),
                     status: RequestStatus::Stale,
                     gain: 48,
                     lose: 0,
@@ -820,7 +886,7 @@ impl World {
                     },
                     note: String::new(),
                     change: Change::RuleUpdate {
-                        before: Box::new(rules[1].clone()),
+                        before: Box::new(seeded[1].clone()),
                         after: Box::new(edited.clone()),
                     },
                     diff: vec![DiffRow {
@@ -853,7 +919,8 @@ impl World {
                     author: "Vos".into(),
                     author_initials: "SR".into(),
                     when: Ago(5_400),
-                    summary: "Editar devs puede acceder a build-servers: agregar TCP 8000-8100.".into(),
+                    summary: "Editar devs puede acceder a build-servers: agregar TCP 8000-8100."
+                        .into(),
                     status: RequestStatus::Rejected,
                     gain: 48,
                     lose: 0,
@@ -873,7 +940,7 @@ impl World {
                     },
                     note: String::new(),
                     change: Change::RuleUpdate {
-                        before: Box::new(rules[1].clone()),
+                        before: Box::new(seeded[1].clone()),
                         after: Box::new(edited),
                     },
                     diff: vec![],
@@ -897,7 +964,7 @@ impl World {
                 lose: 6,
                 gain: 0,
                 current: true,
-                rule: Some(rules[1].clone()),
+                rule: Some(seeded[1].clone()),
                 requested_at: "Marta Gómez, 15 dic 10:05".into(),
                 approved_at: Some("Sergio Ribera, 15 dic 10:12".into()),
             },
@@ -911,7 +978,7 @@ impl World {
                 lose: 0,
                 gain: 0,
                 current: false,
-                rule: Some(rules[3].clone()),
+                rule: Some(seeded[3].clone()),
                 requested_at: "Sergio Ribera, 14 dic 18:00".into(),
                 approved_at: Some("Marta Gómez, 14 dic 18:02".into()),
             },
@@ -925,7 +992,7 @@ impl World {
                 lose: 12,
                 gain: 0,
                 current: false,
-                rule: Some(rules[0].clone()),
+                rule: Some(seeded[0].clone()),
                 requested_at: "Marta Gómez, 12 dic 10:05".into(),
                 approved_at: Some("Sergio Ribera, 12 dic 10:40".into()),
             },
@@ -1067,7 +1134,7 @@ impl World {
             ],
             users,
             groups,
-            rules,
+            rules: seeded,
             requests,
             history,
             version: 16,
@@ -1111,7 +1178,7 @@ impl World {
         }
     }
 
-    fn fresh_id(&mut self) -> u32 {
+    const fn fresh_id(&mut self) -> u32 {
         self.next_id += 1;
         self.next_id
     }
@@ -1130,7 +1197,12 @@ impl World {
                 message: "Elegí al menos un destino.".into(),
             });
         }
-        if let Some(Target::Missing { name }) = rule.reaches.any_of.iter().find(|t| matches!(t, Target::Missing { .. })) {
+        if let Some(Target::Missing { name }) = rule
+            .reaches
+            .any_of
+            .iter()
+            .find(|t| matches!(t, Target::Missing { .. }))
+        {
             errors.push(FieldError {
                 field: Field::Reaches,
                 message: format!("El grupo {name} ya no existe. Quitalo o elegí otro."),
@@ -1140,7 +1212,10 @@ impl World {
             if port.to > 65_535 || port.from > 65_535 || port.from == 0 {
                 errors.push(FieldError {
                     field: Field::Ports,
-                    message: format!("{} no es un puerto: van de 1 a 65535.", port.to.max(port.from)),
+                    message: format!(
+                        "{} no es un puerto: van de 1 a 65535.",
+                        port.to.max(port.from)
+                    ),
                 });
             } else if port.from > port.to {
                 errors.push(FieldError {
@@ -1149,13 +1224,13 @@ impl World {
                 });
             }
         }
-        if let Some(schedule) = &rule.schedule {
-            if !schedule.days.iter().any(|d| *d) {
-                errors.push(FieldError {
-                    field: Field::Schedule,
-                    message: "Elegí al menos un día.".into(),
-                });
-            }
+        if let Some(schedule) = &rule.schedule
+            && !schedule.days.iter().any(|d| *d)
+        {
+            errors.push(FieldError {
+                field: Field::Schedule,
+                message: "Elegí al menos un día.".into(),
+            });
         }
         errors
     }
@@ -1174,14 +1249,30 @@ impl World {
                     impact.wins_over = self
                         .rules
                         .iter()
-                        .filter(|r| r.effect == Effect::Allow && r.reaches.any_of.iter().any(|t| rule.reaches.any_of.contains(t)))
+                        .filter(|r| {
+                            r.effect == Effect::Allow
+                                && r.reaches
+                                    .any_of
+                                    .iter()
+                                    .any(|t| rule.reaches.any_of.contains(t))
+                        })
                         .cloned()
                         .collect();
                 } else {
-                    impact.gain = rule.who.any_of.iter().map(target_devices).sum::<u32>().max(1);
+                    impact.gain = rule
+                        .who
+                        .any_of
+                        .iter()
+                        .map(target_devices)
+                        .sum::<u32>()
+                        .max(1);
                     impact.updated = impact.gain + 6;
                     impact.max_outbound = Some(("build-01".into(), 312, 0));
-                    impact.examples.push(("lucia-mbp a build-01".into(), "Ahora también puede acceder".into(), "Nuevo".into()));
+                    impact.examples.push((
+                        "lucia-mbp a build-01".into(),
+                        "Ahora también puede acceder".into(),
+                        "Nuevo".into(),
+                    ));
                 }
                 diff.push(DiffRow {
                     field: "Regla".into(),
@@ -1201,22 +1292,52 @@ impl World {
                 if before.who != after.who {
                     diff.push(DiffRow {
                         field: "Quién".into(),
-                        before: before.who.any_of.iter().map(Target::label).collect::<Vec<_>>().join(", "),
-                        after: after.who.any_of.iter().map(Target::label).collect::<Vec<_>>().join(", "),
+                        before: before
+                            .who
+                            .any_of
+                            .iter()
+                            .map(Target::label)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        after: after
+                            .who
+                            .any_of
+                            .iter()
+                            .map(Target::label)
+                            .collect::<Vec<_>>()
+                            .join(", "),
                     });
                 }
                 if before.reaches != after.reaches {
                     diff.push(DiffRow {
                         field: "Puede acceder a".into(),
-                        before: before.reaches.any_of.iter().map(Target::label).collect::<Vec<_>>().join(", "),
-                        after: after.reaches.any_of.iter().map(Target::label).collect::<Vec<_>>().join(", "),
+                        before: before
+                            .reaches
+                            .any_of
+                            .iter()
+                            .map(Target::label)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        after: after
+                            .reaches
+                            .any_of
+                            .iter()
+                            .map(Target::label)
+                            .collect::<Vec<_>>()
+                            .join(", "),
                     });
                 }
                 if before.schedule != after.schedule {
                     diff.push(DiffRow {
                         field: "Cuándo".into(),
-                        before: before.schedule.as_ref().map_or_else(|| "Siempre".into(), describe_schedule),
-                        after: after.schedule.as_ref().map_or_else(|| "Siempre".into(), describe_schedule),
+                        before: before
+                            .schedule
+                            .as_ref()
+                            .map_or_else(|| "Siempre".into(), describe_schedule),
+                        after: after
+                            .schedule
+                            .as_ref()
+                            .map_or_else(|| "Siempre".into(), describe_schedule),
                     });
                 }
                 if before.effect != after.effect {
@@ -1229,8 +1350,17 @@ impl World {
                 impact.gain = after.devices;
                 impact.updated = after.devices + 6;
                 impact.max_outbound = Some(("build-01".into(), 312, 0));
-                impact.examples.push(("lucia-mbp a build-01".into(), "Ahora también TCP 8000-8100".into(), "Nuevo".into()));
-                if self.rules.iter().any(|r| r.id != after.id && r.effect == Effect::Allow && r.who == after.who && r.reaches == after.reaches) {
+                impact.examples.push((
+                    "lucia-mbp a build-01".into(),
+                    "Ahora también TCP 8000-8100".into(),
+                    "Nuevo".into(),
+                ));
+                if self.rules.iter().any(|r| {
+                    r.id != after.id
+                        && r.effect == Effect::Allow
+                        && r.who == after.who
+                        && r.reaches == after.reaches
+                }) {
                     impact.warnings.push(Warning::NoEffect {
                         covered_by: "admins a toda la organización".into(),
                     });
@@ -1289,7 +1419,7 @@ impl World {
     fn apply(&mut self, change: &Change) {
         match change {
             Change::RuleCreate(rule) => {
-                let mut rule = rule.clone();
+                let mut rule = (**rule).clone();
                 rule.id = RuleId(self.fresh_id());
                 rule.version = self.version + 1;
                 self.rules.push(rule);
@@ -1314,7 +1444,10 @@ impl World {
         for v in &mut self.history {
             v.current = false;
         }
-        let summary = change.rule().map_or_else(|| "Volvió a una versión anterior.".into(), |r| format!("{}.", describe_rule(r)));
+        let summary = change.rule().map_or_else(
+            || "Volvió a una versión anterior.".into(),
+            |r| format!("{}.", describe_rule(r)),
+        );
         self.history.insert(
             0,
             PolicyVersion {
@@ -1335,9 +1468,11 @@ impl World {
     }
 }
 
-fn target_devices(target: &Target) -> u32 {
+const fn target_devices(target: &Target) -> u32 {
     match target {
-        Target::Org { devices, .. } | Target::Group { devices, .. } | Target::User { devices, .. } => *devices,
+        Target::Org { devices, .. }
+        | Target::Group { devices, .. }
+        | Target::User { devices, .. } => *devices,
         Target::Device { .. } => 1,
         _ => 0,
     }
@@ -1485,7 +1620,12 @@ impl Backend for MockBackend {
         let latency = self.config.get().latency;
         let fault = self.fault.borrow().clone();
         Box::pin(async move {
-            if fault.is_some() || matches!(this.world.borrow().status.connection, Connection::ServiceDown { .. }) {
+            if fault.is_some()
+                || matches!(
+                    this.world.borrow().status.connection,
+                    Connection::ServiceDown { .. }
+                )
+            {
                 return Err(BackendError::ServiceDown);
             }
             if up {
@@ -1508,7 +1648,8 @@ impl Backend for MockBackend {
 
     fn set_exit_node(&self, exit: Option<DeviceId>) -> Pending<()> {
         self.change(move |w| {
-            w.status.exit_node = exit.and_then(|id| w.exit_choices.iter().find(|c| c.id == id).cloned());
+            w.status.exit_node =
+                exit.and_then(|id| w.exit_choices.iter().find(|c| c.id == id).cloned());
             Ok(())
         })
     }
@@ -1527,7 +1668,9 @@ impl Backend for MockBackend {
     fn set_dns_enabled(&self, enabled: bool) -> Pending<()> {
         self.change(move |w| {
             if w.dns.enforced {
-                return Err(BackendError::Refused("tu organización exige el filtro".into()));
+                return Err(BackendError::Refused(
+                    "tu organización exige el filtro".into(),
+                ));
             }
             w.dns.enabled = enabled;
             w.status.dns_active = enabled;
@@ -1622,7 +1765,14 @@ impl Backend for MockBackend {
     }
 
     fn support_report(&self) -> Pending<String> {
-        self.read(|w| format!("acequia {} en {}, {} peers", w.status.version, w.status.org, w.peers.len()))
+        self.read(|w| {
+            format!(
+                "acequia {} en {}, {} peers",
+                w.status.version,
+                w.status.org,
+                w.peers.len()
+            )
+        })
     }
 
     fn logout(&self) -> Pending<()> {
@@ -1678,7 +1828,9 @@ impl Backend for MockBackend {
         self.change(move |w| {
             let clean: String = code.chars().filter(char::is_ascii_alphanumeric).collect();
             if clean.len() < 10 {
-                return Err(BackendError::Refused("El código no es válido o venció.".into()));
+                return Err(BackendError::Refused(
+                    "El código no es válido o venció.".into(),
+                ));
             }
             w.status.enrollment = Enrollment::Enrolled;
             w.status.connection = Connection::Connected;
@@ -1719,7 +1871,15 @@ impl Backend for MockBackend {
             users: 24 + u32::try_from(w.users.len()).unwrap_or(0).saturating_sub(4),
             groups: 6 + u32::try_from(w.groups.len()).unwrap_or(0).saturating_sub(5),
             rules: u32::try_from(w.rules.len()).unwrap_or(u32::MAX) + 6,
-            requests: u32::try_from(w.requests.iter().filter(|(r, _)| !r.mine && matches!(r.status, RequestStatus::Pending | RequestStatus::Stale)).count()).unwrap_or(0),
+            requests: u32::try_from(
+                w.requests
+                    .iter()
+                    .filter(|(r, _)| {
+                        !r.mine && matches!(r.status, RequestStatus::Pending | RequestStatus::Stale)
+                    })
+                    .count(),
+            )
+            .unwrap_or(0),
             dns_lists: 3,
             infra_warnings: 1,
             providers: 2,
@@ -1743,7 +1903,7 @@ impl Backend for MockBackend {
         Box::pin(async move {
             inner.await?;
             let n = this.world.borrow().approvals.len();
-            this.emit(BackendEvent::Approvals(u32::try_from(n).unwrap_or(0)));
+            this.emit(&BackendEvent::Approvals(u32::try_from(n).unwrap_or(0)));
             Ok(())
         })
     }
@@ -1789,7 +1949,11 @@ impl Backend for MockBackend {
             let q = query.to_lowercase();
             w.users
                 .iter()
-                .filter(|u| q.is_empty() || u.name.to_lowercase().contains(&q) || u.email.as_deref().is_some_and(|e| e.contains(&q)))
+                .filter(|u| {
+                    q.is_empty()
+                        || u.name.to_lowercase().contains(&q)
+                        || u.email.as_deref().is_some_and(|e| e.contains(&q))
+                })
                 .cloned()
                 .collect()
         })
@@ -1797,9 +1961,19 @@ impl Backend for MockBackend {
 
     fn user(&self, id: UserId) -> Pending<UserDetail> {
         self.reply(move |w| {
-            let summary = w.users.iter().find(|u| u.id == id).cloned().ok_or_else(|| BackendError::Refused("ese usuario ya no existe".into()))?;
+            let summary = w
+                .users
+                .iter()
+                .find(|u| u.id == id)
+                .cloned()
+                .ok_or_else(|| BackendError::Refused("ese usuario ya no existe".into()))?;
             let guest = summary.state == UserState::Guest;
-            let first = summary.name.split_whitespace().next().unwrap_or("x").to_lowercase();
+            let first = summary
+                .name
+                .split_whitespace()
+                .next()
+                .unwrap_or("x")
+                .to_lowercase();
             Ok(UserDetail {
                 provider: (!guest).then(|| "GitHub".into()),
                 since: "desde marzo".into(),
@@ -1842,7 +2016,11 @@ impl Backend for MockBackend {
     fn suspend_user(&self, id: UserId, suspended: bool) -> Pending<()> {
         self.change(move |w| {
             if let Some(u) = w.users.iter_mut().find(|u| u.id == id) {
-                u.state = if suspended { UserState::Suspended } else { UserState::Active };
+                u.state = if suspended {
+                    UserState::Suspended
+                } else {
+                    UserState::Active
+                };
             }
             Ok(())
         })
@@ -1870,17 +2048,33 @@ impl Backend for MockBackend {
 
     fn group(&self, id: GroupId) -> Pending<GroupDetail> {
         self.reply(move |w| {
-            let summary = w.groups.iter().find(|g| g.id == id).cloned().ok_or_else(|| BackendError::Refused("ese grupo ya no existe".into()))?;
+            let summary = w
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .cloned()
+                .ok_or_else(|| BackendError::Refused("ese grupo ya no existe".into()))?;
             let rules = w
                 .rules
                 .iter()
-                .filter(|r| r.who.any_of.iter().chain(&r.reaches.any_of).any(|t| t.label() == summary.name))
+                .filter(|r| {
+                    r.who
+                        .any_of
+                        .iter()
+                        .chain(&r.reaches.any_of)
+                        .any(|t| t.label() == summary.name)
+                })
                 .take(3)
                 .cloned()
                 .collect();
             Ok(GroupDetail {
                 zone: format!("*.{}.acme.example", summary.name),
-                members: vec!["Sergio Ribera".into(), "Lucía Gómez".into(), "Ana Ruiz".into(), "ci-runner-04".into()],
+                members: vec![
+                    "Sergio Ribera".into(),
+                    "Lucía Gómez".into(),
+                    "Ana Ruiz".into(),
+                    "ci-runner-04".into(),
+                ],
                 rules,
                 summary,
             })
@@ -1956,7 +2150,9 @@ impl Backend for MockBackend {
     fn save_provider(&self, provider: NewProvider) -> Pending<()> {
         self.reply(move |_| {
             if !provider.issuer.starts_with("https://") {
-                return Err(BackendError::Refused("El issuer tiene que empezar con https://".into()));
+                return Err(BackendError::Refused(
+                    "El issuer tiene que empezar con https://".into(),
+                ));
             }
             Ok(())
         })
@@ -1982,12 +2178,18 @@ impl Backend for MockBackend {
     fn preview_federation(&self, code: String) -> Pending<FederationPreview> {
         self.reply(move |_| {
             if !code.starts_with("ACQF-") {
-                return Err(BackendError::Refused("Ese código no es de una organización.".into()));
+                return Err(BackendError::Refused(
+                    "Ese código no es de una organización.".into(),
+                ));
             }
             Ok(FederationPreview {
                 domain: "cliente.example".into(),
                 fingerprint: "8D2F 11A0 C3E9 7B42".into(),
-                shareable: vec![(GroupId(11), "build-servers".into()), (GroupId(21), "staging".into()), (GroupId(19), "oficina".into())],
+                shareable: vec![
+                    (GroupId(11), "build-servers".into()),
+                    (GroupId(21), "staging".into()),
+                    (GroupId(19), "oficina".into()),
+                ],
             })
         })
     }
@@ -2008,12 +2210,25 @@ impl Backend for MockBackend {
                     RuleFilter::Errors => r.error.is_some(),
                     RuleFilter::Pending => r.pending.is_some(),
                 })
-                .filter(|r| q.is_empty() || describe_rule(r).to_lowercase().contains(&q) || r.description.to_lowercase().contains(&q))
+                .filter(|r| {
+                    q.is_empty()
+                        || describe_rule(r).to_lowercase().contains(&q)
+                        || r.description.to_lowercase().contains(&q)
+                })
                 .cloned()
                 .collect();
             RuleList {
                 rules,
-                requests_to_approve: u32::try_from(w.requests.iter().filter(|(r, _)| !r.mine && matches!(r.status, RequestStatus::Pending | RequestStatus::Stale)).count()).unwrap_or(0),
+                requests_to_approve: u32::try_from(
+                    w.requests
+                        .iter()
+                        .filter(|(r, _)| {
+                            !r.mine
+                                && matches!(r.status, RequestStatus::Pending | RequestStatus::Stale)
+                        })
+                        .count(),
+                )
+                .unwrap_or(0),
                 read_only: w.status.admin.is_some_and(|r| !r.can_change_rules()),
                 single_admin: w.network_admins.len() < 2,
             }
@@ -2021,10 +2236,21 @@ impl Backend for MockBackend {
     }
 
     fn rule(&self, id: RuleId) -> Pending<Rule> {
-        self.reply(move |w| w.rules.iter().find(|r| r.id == id).cloned().ok_or_else(|| BackendError::Refused("esa regla ya no existe".into())))
+        self.reply(move |w| {
+            w.rules
+                .iter()
+                .find(|r| r.id == id)
+                .cloned()
+                .ok_or_else(|| BackendError::Refused("esa regla ya no existe".into()))
+        })
     }
 
-    fn directory_search(&self, query: String, kind: TargetKind, scope: PickScope) -> Pending<SearchResults> {
+    fn directory_search(
+        &self,
+        query: String,
+        kind: TargetKind,
+        scope: PickScope,
+    ) -> Pending<SearchResults> {
         self.read(move |w| {
             let q = query.to_lowercase();
             let matching: Vec<SearchHit> = search_pool(w)
@@ -2042,7 +2268,10 @@ impl Backend for MockBackend {
             };
             let reaches = scope == PickScope::Reaches;
             SearchResults {
-                hits: matching.into_iter().take(if q.is_empty() && reaches { 0 } else { 20 }).collect(),
+                hits: matching
+                    .into_iter()
+                    .take(if q.is_empty() && reaches { 0 } else { 20 })
+                    .collect(),
                 total,
                 shortcuts: if reaches {
                     vec![
@@ -2117,10 +2346,10 @@ impl Backend for MockBackend {
                     Change::RuleDelete(_) => PendingAction::Delete,
                     _ => PendingAction::Edit,
                 };
-                if let Some(rule) = change.rule() {
-                    if let Some(slot) = w.rules.iter_mut().find(|r| r.id == rule.id) {
-                        slot.pending = Some((id, action));
-                    }
+                if let Some(rule) = change.rule()
+                    && let Some(slot) = w.rules.iter_mut().find(|r| r.id == rule.id)
+                {
+                    slot.pending = Some((id, action));
                 }
                 let summary = change.rule().map_or_else(String::new, describe_rule);
                 let request = ChangeRequest {
@@ -2134,7 +2363,11 @@ impl Backend for MockBackend {
                     lose: preview.impact.lose,
                     mine: true,
                 };
-                let approver = preview.approvers.first().map(|(n, _)| n.split_whitespace().next().unwrap_or("").to_owned()).unwrap_or_default();
+                let approver = preview
+                    .approvers
+                    .first()
+                    .map(|(n, _)| n.split_whitespace().next().unwrap_or("").to_owned())
+                    .unwrap_or_default();
                 w.requests.push((
                     request.clone(),
                     RequestDetail {
@@ -2163,9 +2396,17 @@ impl Backend for MockBackend {
                 .iter()
                 .map(|(r, _)| r)
                 .filter(|r| match mailbox {
-                    Mailbox::ToApprove => !r.mine && matches!(r.status, RequestStatus::Pending | RequestStatus::Stale),
+                    Mailbox::ToApprove => {
+                        !r.mine && matches!(r.status, RequestStatus::Pending | RequestStatus::Stale)
+                    }
                     Mailbox::Mine => r.mine,
-                    Mailbox::Closed => matches!(r.status, RequestStatus::Approved | RequestStatus::Rejected | RequestStatus::Withdrawn | RequestStatus::Expired),
+                    Mailbox::Closed => matches!(
+                        r.status,
+                        RequestStatus::Approved
+                            | RequestStatus::Rejected
+                            | RequestStatus::Withdrawn
+                            | RequestStatus::Expired
+                    ),
                 })
                 .cloned()
                 .collect()
@@ -2229,7 +2470,13 @@ impl Backend for MockBackend {
         self.reply(|_| Ok(()))
     }
 
-    fn explain(&self, from: DeviceId, to: DeviceId, _port: Option<u16>, at: Moment) -> Pending<Explanation> {
+    fn explain(
+        &self,
+        from: DeviceId,
+        to: DeviceId,
+        _port: Option<u16>,
+        at: Moment,
+    ) -> Pending<Explanation> {
         self.read(move |w| {
             let allow = w.rules.iter().find(|r| r.id == RuleId(2)).cloned();
             let block = w.rules.iter().find(|r| r.id == RuleId(1)).cloned();
@@ -2297,7 +2544,13 @@ impl Backend for MockBackend {
     }
 
     fn version(&self, version: u64) -> Pending<PolicyVersion> {
-        self.reply(move |w| w.history.iter().find(|v| v.version == version).cloned().ok_or_else(|| BackendError::Refused("esa versión no existe".into())))
+        self.reply(move |w| {
+            w.history
+                .iter()
+                .find(|v| v.version == version)
+                .cloned()
+                .ok_or_else(|| BackendError::Refused("esa versión no existe".into()))
+        })
     }
 
     fn roles(&self) -> Pending<Vec<RoleSummary>> {
@@ -2340,15 +2593,27 @@ impl Backend for MockBackend {
                 }],
             },
             permissions: match role {
-                Role::Owner => vec!["Todo lo de los demás roles".into(), "Asignar roles".into(), "Configurar la organización".into()],
+                Role::Owner => vec![
+                    "Todo lo de los demás roles".into(),
+                    "Asignar roles".into(),
+                    "Configurar la organización".into(),
+                ],
                 Role::NetworkAdmin => vec![
                     "Crear, editar, activar y desactivar reglas".into(),
                     "Exit nodes y compartidos con otras organizaciones".into(),
                     "Filtro DNS de los grupos".into(),
                     "Aprobar cambios de otros admins de red".into(),
                 ],
-                Role::PeopleAdmin => vec!["Usuarios y grupos".into(), "Invitaciones".into(), "Aprobar dispositivos nuevos".into()],
-                Role::Auditor => vec!["Ver todo".into(), "Probar acceso".into(), "Leer el historial".into()],
+                Role::PeopleAdmin => vec![
+                    "Usuarios y grupos".into(),
+                    "Invitaciones".into(),
+                    "Aprobar dispositivos nuevos".into(),
+                ],
+                Role::Auditor => vec![
+                    "Ver todo".into(),
+                    "Probar acceso".into(),
+                    "Leer el historial".into(),
+                ],
             },
             can_assign: w.status.admin.is_some_and(|r| r.owner),
         })
@@ -2359,7 +2624,11 @@ impl Backend for MockBackend {
             if role == Role::NetworkAdmin {
                 if member {
                     if !w.network_admins.iter().any(|m| m.user == user) {
-                        let name = w.users.iter().find(|u| u.id == user).map_or_else(|| "Persona".into(), |u| u.name.clone());
+                        let name = w
+                            .users
+                            .iter()
+                            .find(|u| u.id == user)
+                            .map_or_else(|| "Persona".into(), |u| u.name.clone());
                         w.network_admins.push(RoleMember {
                             user,
                             initials: initials(&name),
@@ -2422,7 +2691,10 @@ impl Backend for MockBackend {
                 DnsProfile {
                     name: "Estricto".into(),
                     summary: "Publicidad, rastreo, malware, DoH externo".into(),
-                    groups: vec![(GroupId(10), "devs".into()), (GroupId(19), "oficina".into())],
+                    groups: vec![
+                        (GroupId(10), "devs".into()),
+                        (GroupId(19), "oficina".into()),
+                    ],
                 },
                 DnsProfile {
                     name: "Familiar".into(),
@@ -2443,7 +2715,11 @@ impl Backend for MockBackend {
 
     fn dns_group(&self, group: GroupId) -> Pending<DnsGroup> {
         self.read(move |w| {
-            let name = w.groups.iter().find(|g| g.id == group).map_or_else(|| "devs".into(), |g| g.name.clone());
+            let name = w
+                .groups
+                .iter()
+                .find(|g| g.id == group)
+                .map_or_else(|| "devs".into(), |g| g.name.clone());
             DnsGroup {
                 group: name,
                 devices: 48,
@@ -2474,7 +2750,8 @@ impl Backend for MockBackend {
 
     fn posture(&self, device: DeviceId) -> Pending<DevicePosture> {
         self.read(move |w| DevicePosture {
-            device: device_named(w, device).map_or_else(|| "tomas-thinkpad".into(), |p| p.name.clone()),
+            device: device_named(w, device)
+                .map_or_else(|| "tomas-thinkpad".into(), |p| p.name.clone()),
             items: vec![
                 PostureItem {
                     check: PostureCheck::OsCurrent,
@@ -2521,7 +2798,7 @@ impl MockBackend {
 pub struct MockWorld<'a>(&'a mut World);
 
 impl MockWorld<'_> {
-    pub fn connection(&mut self, connection: Connection) {
+    pub const fn connection(&mut self, connection: Connection) {
         self.0.status.connection = connection;
     }
     pub fn enrollment(&mut self, enrollment: Enrollment) {
@@ -2533,7 +2810,7 @@ impl MockWorld<'_> {
     pub fn exit_node(&mut self, index: usize) {
         self.0.status.exit_node = self.0.exit_choices.get(index).cloned();
     }
-    pub fn dns_enforced(&mut self, enforced: bool) {
+    pub const fn dns_enforced(&mut self, enforced: bool) {
         self.0.dns.enforced = enforced;
     }
     pub fn dns_empty(&mut self) {
@@ -2549,7 +2826,7 @@ impl MockWorld<'_> {
     pub fn clear_rules(&mut self) {
         self.0.rules.clear();
     }
-    pub fn dns_paused(&mut self) {
+    pub const fn dns_paused(&mut self) {
         self.0.dns.enabled = false;
         self.0.status.dns_active = false;
     }
@@ -2560,15 +2837,15 @@ impl MockWorld<'_> {
         }
     }
     #[must_use]
-    pub fn peer_count(&self) -> usize {
+    pub const fn peer_count(&self) -> usize {
         self.0.peers.len()
     }
     #[must_use]
-    pub fn rule_count(&self) -> usize {
+    pub const fn rule_count(&self) -> usize {
         self.0.rules.len()
     }
     #[must_use]
-    pub fn version(&self) -> u64 {
+    pub const fn version(&self) -> u64 {
         self.0.version
     }
 }

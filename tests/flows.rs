@@ -21,7 +21,9 @@ fn opts(scenario: Scenario, start: Option<(Tab, Route)>) -> Opts {
 
 #[test]
 fn connect_and_disconnect() {
-    let mut h = Harness::with(opts(Scenario::Member, None), |b| b.with_world(|w| w.connection(Connection::Disconnected)));
+    let mut h = Harness::with(opts(Scenario::Member, None), |b| {
+        b.with_world(|w| w.connection(Connection::Disconnected));
+    });
     assert!(h.has("Desconectado"));
     h.click_toggle_of("Desconectado");
     assert!(h.has("Conectado"), "{:?}", h.texts());
@@ -58,14 +60,24 @@ fn peers_filter_search_detail_and_back() {
     h.click("pixel-sergio");
     assert!(h.has("pixel-sergio.acme.example"), "{:?}", h.texts());
     h.key(Key::Named(NamedKey::Escape));
-    assert!(h.has("Buscar dispositivos") || h.has_part("de 12"), "{:?}", h.texts());
+    assert!(
+        h.has("Buscar dispositivos") || h.has_part("de 12"),
+        "{:?}",
+        h.texts()
+    );
 }
 
 #[test]
 fn copy_address_shows_and_dismisses_snackbar() {
-    let mut h = Harness::new(opts(Scenario::Member, Some((Tab::Network, Route::Peer(acequia::backend::DeviceId(3))))));
+    let mut h = Harness::new(opts(
+        Scenario::Member,
+        Some((Tab::Network, Route::Peer(acequia::backend::DeviceId(3)))),
+    ));
     h.click("Copiar dirección");
-    assert_eq!(h.platform.copied.borrow().as_slice(), ["pixel-sergio.acme.example"]);
+    assert_eq!(
+        h.platform.copied.borrow().as_slice(),
+        ["pixel-sergio.acme.example"]
+    );
     assert!(h.has("Dirección copiada"));
     h.wait(4_400);
     assert!(!h.has("Dirección copiada"), "the snackbar stays after 4 s");
@@ -83,7 +95,10 @@ fn exit_node_with_confirmation() {
     assert!(h.has("Todo el tráfico sale por gw-ba"), "{:?}", h.texts());
     h.click("Exit node");
     h.click("gw-us");
-    assert!(!h.has("¿Usar gw-us como exit node?"), "an offline exit node cannot be picked");
+    assert!(
+        !h.has("¿Usar gw-us como exit node?"),
+        "an offline exit node cannot be picked"
+    );
 }
 
 #[test]
@@ -92,11 +107,23 @@ fn dns_pause_and_unblock_request() {
     h.click("DNS");
     assert!(h.has("ads.tracker.example"));
     h.click("ads.tracker.example");
-    assert!(h.has("Pediste habilitar ads.tracker.example"), "{:?}", h.texts());
+    assert!(
+        h.has("Pediste habilitar ads.tracker.example"),
+        "{:?}",
+        h.texts()
+    );
     h.click_toggle_of("Filtro DNS");
-    assert!(h.has("En pausa: tus consultas no se filtran"), "{:?}", h.texts());
+    assert!(
+        h.has("En pausa: tus consultas no se filtran"),
+        "{:?}",
+        h.texts()
+    );
     h.wait(4_400);
-    assert!(h.has("Filtro DNS en pausa"), "the queued snackbar follows the first one: {:?}", h.texts());
+    assert!(
+        h.has("Filtro DNS en pausa"),
+        "the queued snackbar follows the first one: {:?}",
+        h.texts()
+    );
 }
 
 #[test]
@@ -155,7 +182,11 @@ fn notices_go_to_snackbar_or_os() {
     h.settle();
     assert!(h.has("Solicitud de cambio"));
     h.click_last("Revisar");
-    assert!(h.has("Aprobar y aplicar"), "the snackbar action opens the request: {:?}", h.texts());
+    assert!(
+        h.has("Aprobar y aplicar"),
+        "the snackbar action opens the request: {:?}",
+        h.texts()
+    );
     h.platform.background.set(true);
     h.backend.notify(notice);
     h.settle();
@@ -164,7 +195,9 @@ fn notices_go_to_snackbar_or_os() {
 
 #[test]
 fn service_down_and_back() {
-    let mut h = Harness::with(opts(Scenario::Member, None), |b| b.with_world(|w| w.connection(Connection::ServiceDown { retry_in: 5 })));
+    let mut h = Harness::with(opts(Scenario::Member, None), |b| {
+        b.with_world(|w| w.connection(Connection::ServiceDown { retry_in: 5 }));
+    });
     assert!(h.has("El servicio de acequia no responde"));
     h.backend.set_connection(Connection::Connected);
     h.settle();
@@ -174,11 +207,15 @@ fn service_down_and_back() {
 
 #[test]
 fn large_networks_page_their_peers() {
-    let mut h = Harness::new(Opts {
+    let h = Harness::new(Opts {
         mock: MockConfig::default().scale(400),
         ..Opts::default()
     });
-    assert!(h.has("412 dispositivos"), "{:?}", h.texts().iter().take(30).collect::<Vec<_>>());
+    assert!(
+        h.has("412 dispositivos"),
+        "{:?}",
+        h.texts().iter().take(30).collect::<Vec<_>>()
+    );
     assert!(h.has("Mostrar 100 más"));
 }
 
@@ -232,7 +269,11 @@ fn edit_rule_and_apply_as_sole_admin() {
     h.click("RDP 3389");
     h.click("Listo");
     h.click("Revisar cambios");
-    assert!(h.has_part("Sos la única persona con el rol Admin de red"), "{:?}", h.texts());
+    assert!(
+        h.has_part("Sos la única persona con el rol Admin de red"),
+        "{:?}",
+        h.texts()
+    );
     h.click("Aplicar");
     assert!(h.has("Regla aplicada como v17"), "{:?}", h.texts());
     h.click("Ver");
@@ -258,7 +299,11 @@ fn new_rule_needs_approval_with_two_admins() {
     assert!(h.has("Solicitud enviada a Marta"), "{:?}", h.texts());
     h.click("Ver");
     h.click("Mías (2)");
-    assert!(h.has_part("viajeros puede acceder a Toda la organización"), "{:?}", h.texts());
+    assert!(
+        h.has_part("viajeros puede acceder a Toda la organización"),
+        "{:?}",
+        h.texts()
+    );
 }
 
 #[test]
@@ -272,7 +317,10 @@ fn rule_editor_validates_before_review() {
     h.type_text("devs");
     h.click_last("devs");
     h.click("Listo, 1 elegido");
-    assert!(!h.has("Elegí al menos un grupo, persona o dispositivo."), "fixed fields clear their error");
+    assert!(
+        !h.has("Elegí al menos un grupo, persona o dispositivo."),
+        "fixed fields clear their error"
+    );
 }
 
 #[test]
@@ -307,7 +355,11 @@ fn coordinator_offline_keeps_the_draft() {
     h.click("Revisar cambios");
     h.backend.inject(Some(Fault::CoordinatorUnreachable));
     h.click("Aplicar");
-    assert!(h.has_part("No hay conexión con el coordinador"), "{:?}", h.texts());
+    assert!(
+        h.has_part("No hay conexión con el coordinador"),
+        "{:?}",
+        h.texts()
+    );
     assert!(h.has("Aplicar"), "the review stays open");
     h.backend.inject(None);
     h.click("Aplicar");
@@ -328,7 +380,10 @@ fn check_access_moments() {
 
 #[test]
 fn history_undo_goes_through_review() {
-    let mut h = Harness::new(opts(Scenario::SoleAdmin, Some((Tab::Admin, Route::History))));
+    let mut h = Harness::new(opts(
+        Scenario::SoleAdmin,
+        Some((Tab::Admin, Route::History)),
+    ));
     h.click("v14");
     h.click("Deshacer este cambio");
     assert!(h.has("Revisar cambios"), "{:?}", h.texts());
@@ -341,7 +396,11 @@ fn keyboard_navigation() {
     let mut h = Harness::new(opts(Scenario::Onboarding, None));
     h.tab();
     h.key(Key::Named(NamedKey::Enter));
-    assert!(h.has("¿Dónde vive tu red?"), "Tab then Enter activates the first button: {:?}", h.texts());
+    assert!(
+        h.has("¿Dónde vive tu red?"),
+        "Tab then Enter activates the first button: {:?}",
+        h.texts()
+    );
     h.key(Key::Named(NamedKey::Escape));
 }
 

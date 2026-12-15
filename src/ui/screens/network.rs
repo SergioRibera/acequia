@@ -5,7 +5,12 @@ use freya::prelude::*;
 use super::{loaded, page, pair};
 use crate::backend::{Connection, DeviceId, ExitChoice, Peer, PeerDetail, PeerPath, Status};
 use crate::ui::icons::{Icon, IconName};
-use crate::ui::kit::*;
+use crate::ui::kit::{
+    Action, Banner, Btn, ChipItem, ChipTone, ConfirmDialog, ConnectionCard, EmptyState, FieldRow,
+    NavRow, PeerRow, ResultEnd, ResultRow, RootHeader, SearchField, Snack, StackHeader, Tone,
+    Trailing, card, device_icon, hint, icon_tile, interactive, keyed, lead, line, loading, meta,
+    radio_mark, rows, section, status_mark, text, use_interaction, verdict,
+};
 use crate::ui::nav::{Route, Tab};
 use crate::ui::shell::use_platform;
 use crate::ui::store::{run, use_backend, use_load, use_store};
@@ -21,7 +26,14 @@ fn connection_subtitle(status: &Status, peers: usize) -> Vec<String> {
             Some(exit) => vec![format!("Todo el tráfico sale por {}", exit.name)],
             None => vec![status.device.clone(), status.ipv6.clone()],
         },
-        Connection::Connecting { peers: n } => vec![format!("Negociando rutas con {} dispositivos", if *n == 0 { peers as u32 } else { *n })],
+        Connection::Connecting { peers: n } => vec![format!(
+            "Negociando rutas con {} dispositivos",
+            if *n == 0 {
+                u32::try_from(peers).unwrap_or(u32::MAX)
+            } else {
+                *n
+            }
+        )],
         Connection::Degraded => vec!["Coordinador inaccesible; los peers siguen".into()],
         Connection::Disconnected => vec!["Tu tráfico no pasa por acequia".into()],
         Connection::SessionExpired => vec!["La sesión de este dispositivo expiró".into()],
@@ -34,14 +46,20 @@ pub fn root_header(store: crate::ui::store::Store) -> RootHeader {
     let status = store.status.read().clone();
     RootHeader {
         org: status.as_ref().map_or_else(String::new, |s| s.org.clone()),
-        initials: status.as_ref().map_or_else(String::new, |s| s.initials.clone()),
-        on_network: Some(Action::new(move || store.open(Tab::Settings, Route::Networks))),
-        on_avatar: Some(Action::new(move || store.open(Tab::Settings, Route::Account))),
+        initials: status
+            .as_ref()
+            .map_or_else(String::new, |s| s.initials.clone()),
+        on_network: Some(Action::new(move || {
+            store.open(Tab::Settings, Route::Networks);
+        })),
+        on_avatar: Some(Action::new(move || {
+            store.open(Tab::Settings, Route::Account);
+        })),
     }
 }
 
 /// M01 Red: connection, quick rows, search, group filter and peers.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct NetworkScreen;
 
 impl Component for NetworkScreen {
@@ -54,8 +72,18 @@ impl Component for NetworkScreen {
         let mut group = use_state(|| None::<String>);
         let mut shown = use_state(|| PAGE);
         let busy = use_state(|| false);
-        let is_admin = store.status.read().as_ref().is_some_and(|s| s.admin.is_some());
-        let approvals = use_load(move |b| if is_admin { b.approvals() } else { Box::pin(async { Ok(vec![]) }) });
+        let is_admin = store
+            .status
+            .read()
+            .as_ref()
+            .is_some_and(|s| s.admin.is_some());
+        let approvals = use_load(move |b| {
+            if is_admin {
+                b.approvals()
+            } else {
+                Box::pin(async { Ok(vec![]) })
+            }
+        });
 
         let Some(status) = store.status.read().clone() else {
             return page(root_header(store), vec![loading(p).into_element()], None);
@@ -70,7 +98,13 @@ impl Component for NetworkScreen {
                 let future = backend.set_connected(!on);
                 run(busy, future, move |result| {
                     if let Err(err) = result {
-                        store.snack(Snack::error("connection", format!("No se pudo {}: {err}", if on { "desconectar" } else { "conectar" })));
+                        store.snack(Snack::error(
+                            "connection",
+                            format!(
+                                "No se pudo {}: {err}",
+                                if on { "desconectar" } else { "conectar" }
+                            ),
+                        ));
                     }
                 });
             })
@@ -79,39 +113,59 @@ impl Component for NetworkScreen {
         let mut body = Vec::new();
         match &status.connection {
             Connection::Degraded => body.push(
-                Banner::new(Tone::Warning, "Coordinador inaccesible", "Los peers conocidos siguen conectados; los cambios de policy esperan.")
-                    .action("Ver detalles", move || store.open(Tab::Settings, Route::Diagnostics))
-                    .into_element(),
+                Banner::new(
+                    Tone::Warning,
+                    "Coordinador inaccesible",
+                    "Los peers conocidos siguen conectados; los cambios de policy esperan.",
+                )
+                .action("Ver detalles", move || {
+                    store.open(Tab::Settings, Route::Diagnostics);
+                })
+                .into_element(),
             ),
             Connection::ServiceDown { .. } => {
-                let backend = backend.clone();
+                let backend = backend;
                 body.push(
-                    Banner::new(Tone::Danger, "El servicio de acequia no responde", "La app no puede hablar con acequia-service en este equipo.")
-                        .action("Reintentar ahora", move || {
-                            let future = backend.status();
-                            let mut status_state = store.status;
-                            crate::ui::store::detach(async move {
-                                if let Ok(s) = future.await {
-                                    status_state.set(Some(s));
-                                }
-                            });
-                        })
-                        .into_element(),
+                    Banner::new(
+                        Tone::Danger,
+                        "El servicio de acequia no responde",
+                        "La app no puede hablar con acequia-service en este equipo.",
+                    )
+                    .action("Reintentar ahora", move || {
+                        let future = backend.status();
+                        let mut status_state = store.status;
+                        crate::ui::store::detach(async move {
+                            if let Ok(s) = future.await {
+                                status_state.set(Some(s));
+                            }
+                        });
+                    })
+                    .into_element(),
                 );
             }
             Connection::SessionExpired => body.push(
-                Banner::new(Tone::Danger, "La sesión expiró", "Volvé a iniciar sesión para seguir conectado.")
-                    .action("Iniciar sesión", move || store.open(Tab::Settings, Route::Account))
-                    .into_element(),
+                Banner::new(
+                    Tone::Danger,
+                    "La sesión expiró",
+                    "Volvé a iniciar sesión para seguir conectado.",
+                )
+                .action("Iniciar sesión", move || {
+                    store.open(Tab::Settings, Route::Account);
+                })
+                .into_element(),
             ),
             _ => {}
         }
         if let Some(list) = approvals.state.read().ready().filter(|l| !l.is_empty()) {
             let names: Vec<String> = list.iter().map(|a| a.name.clone()).collect();
             body.push(
-                Banner::new(Tone::Info, format!("{} dispositivos esperan aprobación", list.len()), format!("{}.", names.join(", ")))
-                    .action("Revisar", move || store.open(Tab::Admin, Route::Approvals))
-                    .into_element(),
+                Banner::new(
+                    Tone::Info,
+                    format!("{} dispositivos esperan aprobación", list.len()),
+                    format!("{}.", names.join(", ")),
+                )
+                .action("Revisar", move || store.open(Tab::Admin, Route::Approvals))
+                .into_element(),
             );
         }
         body.push(
@@ -122,7 +176,10 @@ impl Component for NetworkScreen {
             }
             .into_element(),
         );
-        let reachable = matches!(status.connection, Connection::Connected | Connection::Connecting { .. } | Connection::Degraded);
+        let reachable = matches!(
+            status.connection,
+            Connection::Connected | Connection::Connecting { .. } | Connection::Degraded
+        );
         let exit_value = match &status.exit_node {
             Some(exit) => Trailing::Meta(vec![exit.name.clone(), exit_region(exit)]),
             None => Trailing::Value("Ninguno".into()),
@@ -136,8 +193,14 @@ impl Component for NetworkScreen {
             rows(
                 p,
                 vec![
-                    NavRow::new(IconName::Exit, "Exit node").trailing(exit_value).on_press(move || store.go(Route::ExitNode)).into_element(),
-                    NavRow::new(IconName::Filter, "Filtro DNS").value(dns_value).on_press(move || store.open(Tab::Dns, Route::Dns)).into_element(),
+                    NavRow::new(IconName::Exit, "Exit node")
+                        .trailing(exit_value)
+                        .on_press(move || store.go(Route::ExitNode))
+                        .into_element(),
+                    NavRow::new(IconName::Filter, "Filtro DNS")
+                        .value(dns_value)
+                        .on_press(move || store.open(Tab::Dns, Route::Dns))
+                        .into_element(),
                 ],
             )
             .into_element(),
@@ -147,23 +210,45 @@ impl Component for NetworkScreen {
             if is_admin {
                 store.open(Tab::Admin, Route::NewInvite);
             } else {
-                store.snack(Snack::info("invite", "Pedile una invitación a quien administra la red"));
+                store.snack(Snack::info(
+                    "invite",
+                    "Pedile una invitación a quien administra la red",
+                ));
             }
         };
         match &status.connection {
-            Connection::Disconnected | Connection::SessionExpired | Connection::ServiceDown { .. } => {
+            Connection::Disconnected
+            | Connection::SessionExpired
+            | Connection::ServiceDown { .. } => {
                 let (title, text) = match &status.connection {
-                    Connection::SessionExpired => ("Volvé a entrar para reconectar", "Tus dispositivos y grupos se mantienen."),
-                    Connection::ServiceDown { .. } => ("Sin servicio, sin red", "Si el problema sigue, revisá Diagnóstico en Ajustes."),
-                    _ => ("Estás fuera de la red", "Activá la conexión para ver y alcanzar los dispositivos de tus grupos."),
+                    Connection::SessionExpired => (
+                        "Volvé a entrar para reconectar",
+                        "Tus dispositivos y grupos se mantienen.",
+                    ),
+                    Connection::ServiceDown { .. } => (
+                        "Sin servicio, sin red",
+                        "Si el problema sigue, revisá Diagnóstico en Ajustes.",
+                    ),
+                    _ => (
+                        "Estás fuera de la red",
+                        "Activá la conexión para ver y alcanzar los dispositivos de tus grupos.",
+                    ),
                 };
-                body.push(EmptyState::new(IconName::Network, title, text).button("Invitar a alguien", IconName::Ticket, invite).into_element());
+                body.push(
+                    EmptyState::new(IconName::Network, title, text)
+                        .button("Invitar a alguien", IconName::Ticket, invite)
+                        .into_element(),
+                );
             }
             _ if others.is_empty() => {
                 body.push(
-                    EmptyState::new(IconName::Network, "Todavía no ves otros dispositivos", "Cuando alguien de tus grupos se conecte, aparece acá.")
-                        .button("Invitar a alguien", IconName::Ticket, invite)
-                        .into_element(),
+                    EmptyState::new(
+                        IconName::Network,
+                        "Todavía no ves otros dispositivos",
+                        "Cuando alguien de tus grupos se conecte, aparece acá.",
+                    )
+                    .button("Invitar a alguien", IconName::Ticket, invite)
+                    .into_element(),
                 );
             }
             _ => {
@@ -179,13 +264,25 @@ impl Component for NetworkScreen {
                 let matches: Vec<&Peer> = peers
                     .iter()
                     .filter(|peer| selected.as_ref().is_none_or(|g| peer.groups.contains(g)))
-                    .filter(|peer| q.is_empty() || peer.name.to_lowercase().contains(&q) || peer.owner.to_lowercase().contains(&q))
+                    .filter(|peer| {
+                        q.is_empty()
+                            || peer.name.to_lowercase().contains(&q)
+                            || peer.owner.to_lowercase().contains(&q)
+                    })
                     .collect();
                 body.push(SearchField::new(query, "Buscar dispositivos").into_element());
-                let mut chips = rect().horizontal().content(Content::wrap_spacing(6.)).spacing(6.).width(Size::fill());
+                let mut chips = rect()
+                    .horizontal()
+                    .content(Content::wrap_spacing(6.))
+                    .spacing(6.)
+                    .width(Size::fill());
                 chips = chips.child(
                     ChipItem::new("Todos")
-                        .tone(if selected.is_none() { ChipTone::Selected } else { ChipTone::Outline })
+                        .tone(if selected.is_none() {
+                            ChipTone::Selected
+                        } else {
+                            ChipTone::Outline
+                        })
                         .on_press(move || group.set(None)),
                 );
                 for g in groups {
@@ -193,22 +290,43 @@ impl Component for NetworkScreen {
                     let value = g.clone();
                     chips = chips.child(
                         ChipItem::new(g)
-                            .tone(if active { ChipTone::Selected } else { ChipTone::Outline })
-                            .on_press(move || group.set(if active { None } else { Some(value.clone()) })),
+                            .tone(if active {
+                                ChipTone::Selected
+                            } else {
+                                ChipTone::Outline
+                            })
+                            .on_press(move || {
+                                group.set(if active { None } else { Some(value.clone()) });
+                            }),
                     );
                 }
                 body.push(chips.into_element());
                 let filtering = !q.is_empty() || selected.is_some();
                 body.push(
                     section(
-                        if filtering { format!("{} de {}", matches.len(), peers.len()) } else { format!("{} dispositivos", peers.len()) },
+                        if filtering {
+                            format!("{} de {}", matches.len(), peers.len())
+                        } else {
+                            format!("{} dispositivos", peers.len())
+                        },
                         p,
                     )
                     .into_element(),
                 );
                 if matches.is_empty() {
-                    let what = if q.is_empty() { selected.unwrap_or_default() } else { query.read().clone() };
-                    body.push(EmptyState::new(IconName::Search, format!("Nada coincide con «{what}»"), "Probá con otro nombre o quitá el filtro de grupo.").into_element());
+                    let what = if q.is_empty() {
+                        selected.unwrap_or_default()
+                    } else {
+                        query.read().clone()
+                    };
+                    body.push(
+                        EmptyState::new(
+                            IconName::Search,
+                            format!("Nada coincide con «{what}»"),
+                            "Probá con otro nombre o quitá el filtro de grupo.",
+                        )
+                        .into_element(),
+                    );
                 } else {
                     let limit = *shown.read();
                     let total = matches.len();
@@ -228,7 +346,13 @@ impl Component for NetworkScreen {
                         .collect();
                     body.push(rows(p, items).into_element());
                     if total > limit {
-                        body.push(Btn::new(format!("Mostrar {} más", (total - limit).min(PAGE))).secondary().fill().on_press(move || *shown.write() += PAGE).into_element());
+                        body.push(
+                            Btn::new(format!("Mostrar {} más", (total - limit).min(PAGE)))
+                                .secondary()
+                                .fill()
+                                .on_press(move || *shown.write() += PAGE)
+                                .into_element(),
+                        );
                     }
                 }
             }
@@ -245,7 +369,7 @@ fn exit_region(exit: &ExitChoice) -> String {
 }
 
 /// M10, M11, M12, A24: one device.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PeerScreen {
     pub id: DeviceId,
 }
@@ -260,22 +384,59 @@ impl Component for PeerScreen {
         let detail = use_load(move |b| b.peer(id));
         let busy = use_state(|| false);
         let admin = store.status.read().as_ref().and_then(|s| s.admin).is_some();
-        let title = detail.state.read().ready().map_or_else(String::new, |d| d.peer.name.clone());
-        let body = loaded(&detail.state.read(), p, move || detail.reload(), |d| peer_body(d, p, store, &platform, &backend, busy, admin));
+        let title = detail
+            .state
+            .read()
+            .ready()
+            .map_or_else(String::new, |d| d.peer.name.clone());
+        let body = loaded(
+            &detail.state.read(),
+            p,
+            move || detail.reload(),
+            |d| peer_body(d, p, store, &platform, &backend, busy, admin),
+        );
         page(StackHeader::new(title, store.back_action()), body, None)
     }
 }
 
-fn peer_body(d: &PeerDetail, p: Palette, store: crate::ui::store::Store, platform: &crate::ui::shell::PlatformHandle, backend: &crate::backend::BackendHandle, busy: State<bool>, admin: bool) -> Vec<Element> {
+fn peer_body(
+    d: &PeerDetail,
+    p: Palette,
+    store: crate::ui::store::Store,
+    platform: &crate::ui::shell::PlatformHandle,
+    backend: &crate::backend::BackendHandle,
+    busy: State<bool>,
+    admin: bool,
+) -> Vec<Element> {
     let peer = &d.peer;
     let (state_line, detail): (Vec<String>, Vec<String>) = match &peer.path {
-        PeerPath::Direct { latency_ms } => (vec!["Conectado".into(), "directo".into()], vec![format!("{latency_ms} ms"), d.seen.to_string().replace("ahora", "visto ahora"), d.os.clone()]),
-        PeerPath::Relay { region, latency_ms } => (vec!["Conectado".into(), format!("relay {region}")], vec![format!("{latency_ms} ms"), "ruta directa no disponible".into()]),
+        PeerPath::Direct { latency_ms } => (
+            vec!["Conectado".into(), "directo".into()],
+            vec![
+                format!("{latency_ms} ms"),
+                d.seen.to_string().replace("ahora", "visto ahora"),
+                d.os.clone(),
+            ],
+        ),
+        PeerPath::Relay { region, latency_ms } => (
+            vec!["Conectado".into(), format!("relay {region}")],
+            vec![
+                format!("{latency_ms} ms"),
+                "ruta directa no disponible".into(),
+            ],
+        ),
         PeerPath::Connecting => (vec!["Conectando".into()], vec![d.os.clone()]),
-        PeerPath::Offline { since } => (vec!["Fuera de línea".into()], vec![format!("visto {since}"), d.os.clone()]),
+        PeerPath::Offline { since } => (
+            vec!["Fuera de línea".into()],
+            vec![format!("visto {since}"), d.os.clone()],
+        ),
         PeerPath::Blocked => (
             vec!["Bloqueado por la policy".into()],
-            vec![if admin { "Ningún grupo tuyo llega a «oficina»".into() } else { "Existe en la red, pero no tenés acceso".into() }],
+            vec![if admin {
+                "Ningún grupo tuyo llega a «oficina»".into()
+            } else {
+                "Existe en la red, pero no tenés acceso".into()
+            }],
         ),
     };
     let mut out = Vec::new();
@@ -286,7 +447,12 @@ fn peer_body(d: &PeerDetail, p: Palette, store: crate::ui::store::Store, platfor
             .cross_align(Alignment::center())
             .spacing(12.)
             .padding(12.)
-            .child(icon_tile(device_icon(peer.kind), 44., p.sunken, p.ink_muted))
+            .child(icon_tile(
+                device_icon(peer.kind),
+                44.,
+                p.sunken,
+                p.ink_muted,
+            ))
             .child(
                 rect()
                     .width(Size::flex(1.))
@@ -306,10 +472,19 @@ fn peer_body(d: &PeerDetail, p: Palette, store: crate::ui::store::Store, platfor
     if let Some(block) = &d.posture_block {
         let id = peer.id;
         out.push(
-            Banner::new(Tone::Warning, "No podés acceder por ahora", format!("Tu equipo no cumple un requisito de la regla que te da acceso: {}.", crate::ui::kit::requirements(&block.unmet).to_lowercase()))
-                .icon(IconName::Shield)
-                .action("Cómo resolverlo", move || store.go(Route::PostureBlocked(id)))
-                .into_element(),
+            Banner::new(
+                Tone::Warning,
+                "No podés acceder por ahora",
+                format!(
+                    "Tu equipo no cumple un requisito de la regla que te da acceso: {}.",
+                    crate::ui::kit::requirements(&block.unmet).to_lowercase()
+                ),
+            )
+            .icon(IconName::Shield)
+            .action("Cómo resolverlo", move || {
+                store.go(Route::PostureBlocked(id));
+            })
+            .into_element(),
         );
     }
     match &peer.path {
@@ -362,11 +537,19 @@ fn peer_body(d: &PeerDetail, p: Palette, store: crate::ui::store::Store, platfor
         rows(
             p,
             vec![
-                FieldRow::new("Nombre", d.fqdn.clone()).on_copy(copy("Dirección", d.fqdn.clone())).into_element(),
-                FieldRow::new("IPv6", d.ipv6.clone()).on_copy(copy("Dirección", d.ipv6.clone())).into_element(),
+                FieldRow::new("Nombre", d.fqdn.clone())
+                    .on_copy(copy("Dirección", d.fqdn.clone()))
+                    .into_element(),
+                FieldRow::new("IPv6", d.ipv6.clone())
+                    .on_copy(copy("Dirección", d.ipv6.clone()))
+                    .into_element(),
                 match &d.ipv4 {
-                    Some(v4) => FieldRow::new("IPv4 en este equipo", v4.clone()).on_copy(copy("Dirección", v4.clone())).into_element(),
-                    None => FieldRow::new("IPv4 en este equipo", "Sin asignar").color(p.ink_subtle).into_element(),
+                    Some(v4) => FieldRow::new("IPv4 en este equipo", v4.clone())
+                        .on_copy(copy("Dirección", v4.clone()))
+                        .into_element(),
+                    None => FieldRow::new("IPv4 en este equipo", "Sin asignar")
+                        .color(p.ink_subtle)
+                        .into_element(),
                 },
             ],
         )
@@ -385,22 +568,49 @@ fn peer_body(d: &PeerDetail, p: Palette, store: crate::ui::store::Store, platfor
                     .cross_align(Alignment::center())
                     .spacing(5.)
                     .child(line(a.ports.clone(), 14., 400, p.ink))
-                    .child(rect().width(Size::px(2.5)).height(Size::px(2.5)).corner_radius(2.).background(p.ink))
+                    .child(
+                        rect()
+                            .width(Size::px(2.5))
+                            .height(Size::px(2.5))
+                            .corner_radius(2.)
+                            .background(p.ink),
+                    )
                     .child(line(format!("regla {}", a.rule_from), 14., 400, p.ink))
                     .child(Icon::new(IconName::ChevronRight, 14., p.ink_subtle))
                     .child(line(a.rule_to.clone(), 14., 400, p.ink)),
             )
             .into_element(),
-        None => FieldRow::new("Desde tus grupos", "Sin acceso").color(p.danger).into_element(),
+        None => FieldRow::new("Desde tus grupos", "Sin acceso")
+            .color(p.danger)
+            .into_element(),
     };
-    out.push(rows(p, vec![access, FieldRow::new("Grupos", if peer.groups.is_empty() { "Ninguno".into() } else { peer.groups.join(", ") }).into_element()]).into_element());
+    out.push(
+        rows(
+            p,
+            vec![
+                access,
+                FieldRow::new(
+                    "Grupos",
+                    if peer.groups.is_empty() {
+                        "Ninguno".into()
+                    } else {
+                        peer.groups.join(", ")
+                    },
+                )
+                .into_element(),
+            ],
+        )
+        .into_element(),
+    );
     if peer.path.reachable() {
         let fqdn = d.fqdn.clone();
         let platform = platform.clone();
         let name = peer.name.clone();
         out.push(
             pair(
-                Btn::new("Probar conexión").secondary().on_press(move || store.snack(Snack::success("ping", format!("{name} respondió")))),
+                Btn::new("Probar conexión").secondary().on_press(move || {
+                    store.snack(Snack::success("ping", format!("{name} respondió")));
+                }),
                 Btn::new("Copiar dirección").ghost().on_press(move || {
                     platform.copy(&fqdn);
                     store.snack(Snack::success("copy", "Dirección copiada"));
@@ -414,10 +624,19 @@ fn peer_body(d: &PeerDetail, p: Palette, store: crate::ui::store::Store, platfor
 
 /// "Conectado · directo" with the first part in bold.
 fn meta_strong(parts: &[String], p: Palette) -> Rect {
-    let mut row = rect().horizontal().cross_align(Alignment::center()).spacing(5.);
+    let mut row = rect()
+        .horizontal()
+        .cross_align(Alignment::center())
+        .spacing(5.);
     for (i, part) in parts.iter().enumerate() {
         if i > 0 {
-            row = row.child(rect().width(Size::px(3.)).height(Size::px(3.)).corner_radius(2.).background(p.ink));
+            row = row.child(
+                rect()
+                    .width(Size::px(3.))
+                    .height(Size::px(3.))
+                    .corner_radius(2.)
+                    .background(p.ink),
+            );
         }
         row = row.child(line(part.clone(), 14., 600, p.ink));
     }
@@ -425,7 +644,7 @@ fn meta_strong(parts: &[String], p: Palette) -> Rect {
 }
 
 /// M13 Exit node picker, with M22 confirmation.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ExitNodeScreen;
 
 impl Component for ExitNodeScreen {
@@ -437,7 +656,11 @@ impl Component for ExitNodeScreen {
         let mut confirm = use_state(|| None::<ExitChoice>);
         let mut local = use_state(|| true);
         let busy = use_state(|| false);
-        let current = store.status.read().as_ref().and_then(|s| s.exit_node.as_ref().map(|e| e.id));
+        let current = store
+            .status
+            .read()
+            .as_ref()
+            .and_then(|s| s.exit_node.as_ref().map(|e| e.id));
         let apply = {
             let backend = backend.clone();
             move |exit: Option<ExitChoice>| {
@@ -446,32 +669,60 @@ impl Component for ExitNodeScreen {
                 run(busy, future, move |r| {
                     confirm.set(None);
                     store.snack(match (r, exit) {
-                        (Ok(()), Some(e)) => Snack::success("exit", format!("Tu tráfico sale por {}", e.name)),
+                        (Ok(()), Some(e)) => {
+                            Snack::success("exit", format!("Tu tráfico sale por {}", e.name))
+                        }
                         (Ok(()), None) => Snack::success("exit", "Salís por tu conexión"),
-                        (Err(e), _) => Snack::error("exit", format!("No se pudo cambiar el exit node: {e}")),
+                        (Err(e), _) => {
+                            Snack::error("exit", format!("No se pudo cambiar el exit node: {e}"))
+                        }
                     });
                 });
             }
         };
-        let body = loaded(&choices.state.read(), p, move || choices.reload(), |list| {
-            let none_apply = apply.clone();
-            let mut items = vec![exit_row("Ninguno".into(), vec!["Salís por tu conexión".into()], None, current.is_none(), true, Action::new(move || none_apply(None))).into_element()];
-            for choice in list {
-                let online = choice.path.reachable();
-                let mut detail = vec![choice.region.clone()];
-                match &choice.path {
-                    PeerPath::Direct { latency_ms } => detail.push(format!("{latency_ms} ms")),
-                    PeerPath::Relay { latency_ms, .. } => {
-                        detail.push(format!("{latency_ms} ms"));
-                        detail.push("por relay".into());
+        let body = loaded(
+            &choices.state.read(),
+            p,
+            move || choices.reload(),
+            |list| {
+                let none_apply = apply.clone();
+                let mut items = vec![
+                    exit_row(
+                        "Ninguno".into(),
+                        vec!["Salís por tu conexión".into()],
+                        None,
+                        current.is_none(),
+                        true,
+                        Action::new(move || none_apply(None)),
+                    )
+                    .into_element(),
+                ];
+                for choice in list {
+                    let online = choice.path.reachable();
+                    let mut detail = vec![choice.region.clone()];
+                    match &choice.path {
+                        PeerPath::Direct { latency_ms } => detail.push(format!("{latency_ms} ms")),
+                        PeerPath::Relay { latency_ms, .. } => {
+                            detail.push(format!("{latency_ms} ms"));
+                            detail.push("por relay".into());
+                        }
+                        _ => detail.push("fuera de línea".into()),
                     }
-                    _ => detail.push("fuera de línea".into()),
+                    let c = choice.clone();
+                    items.push(
+                        exit_row(
+                            choice.name.clone(),
+                            detail,
+                            Some(choice.path.clone()),
+                            current == Some(choice.id),
+                            online,
+                            Action::new(move || confirm.set(Some(c.clone()))),
+                        )
+                        .into_element(),
+                    );
                 }
-                let c = choice.clone();
-                items.push(exit_row(choice.name.clone(), detail, Some(choice.path.clone()), current == Some(choice.id), online, Action::new(move || confirm.set(Some(c.clone())))).into_element());
-            }
-            let backend = backend.clone();
-            vec![
+                let backend = backend.clone();
+                vec![
                 lead("Elegí por dónde sale tu tráfico a internet. Lo de la red acequia siempre va directo.", p).into_element(),
                 rows(p, items).into_element(),
                 card(p)
@@ -487,14 +738,24 @@ impl Component for ExitNodeScreen {
                     }))
                     .into_element(),
             ]
-        });
+            },
+        );
         let pending = confirm.read().clone();
-        page(StackHeader::new("Exit node", store.back_action()), body, None).maybe_child(pending.map(|exit| {
+        page(
+            StackHeader::new("Exit node", store.back_action()),
+            body,
+            None,
+        )
+        .maybe_child(pending.map(|exit| {
             let apply = apply.clone();
             let e = exit.clone();
             ConfirmDialog {
                 title: format!("¿Usar {} como exit node?", exit.name),
-                body: format!("Todo tu tráfico a internet va a salir por {} ({}).", exit.name, exit_region(&exit)),
+                body: format!(
+                    "Todo tu tráfico a internet va a salir por {} ({}).",
+                    exit.name,
+                    exit_region(&exit)
+                ),
                 confirm: "Usar exit node".into(),
                 danger: false,
                 busy: *busy.read(),
@@ -505,7 +766,14 @@ impl Component for ExitNodeScreen {
     }
 }
 
-fn exit_row(name: String, detail: Vec<String>, path: Option<PeerPath>, selected: bool, enabled: bool, action: Action) -> ExitRow {
+const fn exit_row(
+    name: String,
+    detail: Vec<String>,
+    path: Option<PeerPath>,
+    selected: bool,
+    enabled: bool,
+    action: Action,
+) -> ExitRow {
     ExitRow {
         name,
         detail,
@@ -546,15 +814,29 @@ impl Component for ExitRow {
                 move |n| n.set_selected(selected)
             })
             .child(radio_mark(self.selected, self.enabled, p))
-            .child(rect().width(Size::flex(1.)).spacing(2.).child(line(self.name.clone(), 14., 500, p.ink)).child(meta(&self.detail, 12., p.ink_subtle)))
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .spacing(2.)
+                    .child(line(self.name.clone(), 14., 500, p.ink))
+                    .child(meta(&self.detail, 12., p.ink_subtle)),
+            )
             .maybe_child(self.path.as_ref().map(|path| status_mark(path, p)))
-            .maybe(state.keyboard_focused(), |r| r.shadow(Shadow::new().inset().spread(2.).color(p.focus)));
-        interactive(el, state, self.enabled && !self.selected, AccessibilityRole::RadioButton, Some(self.action.clone()))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(Shadow::new().inset().spread(2.).color(p.focus))
+            });
+        interactive(
+            el,
+            state,
+            self.enabled && !self.selected,
+            AccessibilityRole::RadioButton,
+            Some(self.action.clone()),
+        )
     }
 }
 
 /// P28: the member is blocked by a device requirement.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PostureBlockedScreen {
     pub id: DeviceId,
 }
@@ -568,14 +850,29 @@ impl Component for PostureBlockedScreen {
         let id = self.id;
         let detail = use_load(move |b| b.peer(id));
         let busy = use_state(|| false);
-        let title = detail.state.read().ready().map_or_else(String::new, |d| d.peer.name.clone());
-        let body = loaded(&detail.state.read(), p, move || detail.reload(), |d| {
-            let Some(block) = d.posture_block.clone() else {
-                return vec![Banner::new(Tone::Success, "Ya cumplís los requisitos", "Podés acceder a este dispositivo.").into_element()];
-            };
-            let platform = platform.clone();
-            let backend = backend.clone();
-            vec![
+        let title = detail
+            .state
+            .read()
+            .ready()
+            .map_or_else(String::new, |d| d.peer.name.clone());
+        let body = loaded(
+            &detail.state.read(),
+            p,
+            move || detail.reload(),
+            |d| {
+                let Some(block) = d.posture_block.clone() else {
+                    return vec![
+                        Banner::new(
+                            Tone::Success,
+                            "Ya cumplís los requisitos",
+                            "Podés acceder a este dispositivo.",
+                        )
+                        .into_element(),
+                    ];
+                };
+                let platform = platform.clone();
+                let backend = backend.clone();
+                vec![
                 verdict(Tone::Warning, IconName::Shield, "No podés acceder por ahora", &format!("Tu equipo no cumple un requisito de la regla que te da acceso: {}.", describe_unmet(&block.unmet)), p).into_element(),
                 card(p)
                     .padding(12.)
@@ -600,9 +897,10 @@ impl Component for PostureBlockedScreen {
                         });
                     })
                     .into_element(),
-                ResultRow::new(IconName::Clock, "Además, solo en horario", block.schedule.clone().unwrap_or_default()).end(ResultEnd::Nothing).into_element(),
+                ResultRow::new(IconName::Clock, "Además, solo en horario", block.schedule.unwrap_or_default()).end(ResultEnd::Nothing).into_element(),
             ]
-        });
+            },
+        );
         page(StackHeader::new(title, store.back_action()), body, None)
     }
 }

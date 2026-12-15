@@ -47,7 +47,7 @@ pub enum BackendError {
 }
 
 /// Events pushed by the backend while the app runs.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BackendEvent {
     /// Connection, session or service state changed.
     Status(Status),
@@ -124,7 +124,12 @@ pub trait Backend {
     // ----- admin: access rules (design/policy-editor.md 9.2) -----
     fn rules_list(&self, filter: RuleFilter, query: String) -> Pending<RuleList>;
     fn rule(&self, id: RuleId) -> Pending<Rule>;
-    fn directory_search(&self, query: String, kind: TargetKind, scope: PickScope) -> Pending<SearchResults>;
+    fn directory_search(
+        &self,
+        query: String,
+        kind: TargetKind,
+        scope: PickScope,
+    ) -> Pending<SearchResults>;
     fn changes_preview(&self, change: Change) -> Pending<Preview>;
     fn changes_submit(&self, change: Change, note: String) -> Pending<Submitted>;
     fn requests_list(&self, mailbox: Mailbox) -> Pending<Vec<ChangeRequest>>;
@@ -133,7 +138,13 @@ pub trait Backend {
     fn reject_request(&self, id: RequestId, reason: String) -> Pending<()>;
     fn withdraw_request(&self, id: RequestId) -> Pending<()>;
     fn ask_update(&self, id: RequestId) -> Pending<()>;
-    fn explain(&self, from: DeviceId, to: DeviceId, port: Option<u16>, at: Moment) -> Pending<Explanation>;
+    fn explain(
+        &self,
+        from: DeviceId,
+        to: DeviceId,
+        port: Option<u16>,
+        at: Moment,
+    ) -> Pending<Explanation>;
     fn history(&self, filter: HistoryFilter) -> Pending<Vec<PolicyVersion>>;
     fn version(&self, version: u64) -> Pending<PolicyVersion>;
     fn roles(&self) -> Pending<Vec<RoleSummary>>;

@@ -1,7 +1,15 @@
 //! Headless harness: the real interface on the mock backend, driven like a
 //! person would (clicks, typing, keys) and rendered to PNG.
 
-#![allow(dead_code, reason = "each test binary uses a different part of the harness")]
+#![allow(
+    dead_code,
+    reason = "each test binary uses a different part of the harness"
+)]
+#![allow(
+    unreachable_pub,
+    clippy::redundant_pub_crate,
+    reason = "shared by several test binaries"
+)]
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -21,7 +29,10 @@ macro_rules! text_of {
     ($element:expr) => {
         Label::try_downcast($element)
             .map(|l| l.text.to_string())
-            .or_else(|| Paragraph::try_downcast($element).map(|p| p.spans.iter().map(|s| s.text.as_ref()).collect::<String>()))
+            .or_else(|| {
+                Paragraph::try_downcast($element)
+                    .map(|p| p.spans.iter().map(|s| s.text.as_ref()).collect::<String>())
+            })
     };
 }
 
@@ -103,23 +114,38 @@ impl Harness {
         let platform = Rc::new(Recorder::default());
         let (width, height, insets) = match opts.form {
             FormFactor::Tray => (360., 600., Insets::default()),
-            FormFactor::Phone => (390., 844., Insets { top: 44., bottom: 28. }),
+            FormFactor::Phone => (
+                390.,
+                844.,
+                Insets {
+                    top: 44.,
+                    bottom: 28.,
+                },
+            ),
         };
         let config = UiConfig {
             backend: BackendHandle(Rc::new(backend.clone())),
             platform: PlatformHandle(platform.clone()),
             form: opts.form,
             insets,
-            theme: if opts.dark { ThemeMode::Dark } else { ThemeMode::Light },
+            theme: if opts.dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
             system_dark: opts.dark,
             theme_feed: Feed::none(),
             links: Feed::none(),
-            start: opts.start.clone(),
+            start: opts.start,
         };
         let scale = opts.scale;
+        #[expect(clippy::cast_possible_truncation, reason = "scales are 1 or 2")]
+        let physical = (width * scale as f32, height * scale as f32);
         let (mut runner, ()) = TestingRunner::new(
-            move || Root { config: config.clone() },
-            (width * scale as f32, height * scale as f32).into(),
+            move || Root {
+                config: config.clone(),
+            },
+            physical.into(),
             |_| {},
             scale,
         );
@@ -145,13 +171,17 @@ impl Harness {
 
     /// Waits real time (latency injection, snackbar timers).
     pub fn wait(&mut self, ms: u64) {
-        self.runner.poll(Duration::from_millis(4), Duration::from_millis(ms));
+        self.runner
+            .poll(Duration::from_millis(4), Duration::from_millis(ms));
     }
 
     /// Writes the current frame to `<SCREENSHOT_DIR>/<name>.png`.
     pub fn shot(&mut self, name: &str) -> PathBuf {
         self.settle();
-        let dir = std::env::var("SCREENSHOT_DIR").map_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"), PathBuf::from);
+        let dir = std::env::var("SCREENSHOT_DIR").map_or_else(
+            |_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"),
+            PathBuf::from,
+        );
         std::fs::create_dir_all(&dir).expect("screenshot directory");
         let path = dir.join(format!("{name}.png"));
         self.runner.render_to_file(&path);
@@ -170,7 +200,9 @@ impl Harness {
     /// Whether some text contains `part`, ignoring case.
     pub fn has_part(&self, part: &str) -> bool {
         let part = part.to_lowercase();
-        self.texts().iter().any(|t| t.to_lowercase().contains(&part))
+        self.texts()
+            .iter()
+            .any(|t| t.to_lowercase().contains(&part))
     }
 
     /// Centres of the texts equal to `text`, in physical pixels.
@@ -189,21 +221,28 @@ impl Harness {
 
     /// Clicks the first text `text`; panics with what is on screen otherwise.
     pub fn click(&mut self, text: &str) {
-        let (x, y) = self.locate(text).unwrap_or_else(|| panic!("no «{text}» on screen; texts: {:?}", self.texts()));
+        let (x, y) = self
+            .locate(text)
+            .unwrap_or_else(|| panic!("no «{text}» on screen; texts: {:?}", self.texts()));
         self.runner.click_cursor((x, y));
         self.settle();
     }
 
     /// Clicks the last occurrence of `text` (e.g. the second "Agregar").
     pub fn click_last(&mut self, text: &str) {
-        let (x, y) = *self.locate_all(text).last().unwrap_or_else(|| panic!("no «{text}» on screen; texts: {:?}", self.texts()));
+        let (x, y) = *self
+            .locate_all(text)
+            .last()
+            .unwrap_or_else(|| panic!("no «{text}» on screen; texts: {:?}", self.texts()));
         self.runner.click_cursor((x, y));
         self.settle();
     }
 
     /// Clicks the switch on the same line as `text`, at the right edge.
     pub fn click_toggle_of(&mut self, text: &str) {
-        let (_, y) = self.locate(text).unwrap_or_else(|| panic!("no «{text}» on screen; texts: {:?}", self.texts()));
+        let (_, y) = self
+            .locate(text)
+            .unwrap_or_else(|| panic!("no «{text}» on screen; texts: {:?}", self.texts()));
         let x = (self.width - 46.) * self.scale;
         self.runner.click_cursor((x, y));
         self.settle();
@@ -222,7 +261,9 @@ impl Harness {
     }
 
     pub fn hover(&mut self, text: &str) {
-        let (x, y) = self.locate(text).unwrap_or_else(|| panic!("no «{text}» on screen"));
+        let (x, y) = self
+            .locate(text)
+            .unwrap_or_else(|| panic!("no «{text}» on screen"));
         self.runner.move_cursor((x, y));
         self.settle();
     }
@@ -244,8 +285,8 @@ impl Harness {
     }
 
     pub fn scroll(&mut self, x: f64, y: f64, dy: f64) {
-        self.runner.scroll((x * self.scale, y * self.scale), (0., dy));
+        self.runner
+            .scroll((x * self.scale, y * self.scale), (0., dy));
         self.settle();
     }
 }
-

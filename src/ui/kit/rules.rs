@@ -1,9 +1,11 @@
-//! Access-rule pieces of page 07: RuleCard, EffectTag, TargetChip,
-//! ValueField, chip fields, Diff and condition lines.
+//! Access-rule pieces of page 07: `RuleCard`, `EffectTag`, `TargetChip`,
+//! `ValueField`, chip fields, Diff and condition lines.
 
 use freya::prelude::*;
 
-use super::{Action, ChipItem, ChipTone, Toggle, interactive, line, pill, text, use_interaction, PillTone};
+use super::{
+    Action, ChipItem, ChipTone, PillTone, Toggle, interactive, line, pill, text, use_interaction,
+};
 use crate::backend::mock::{describe_ports, describe_schedule};
 use crate::backend::{Effect, PostureCheck, Rule, RuleKind, Target};
 use crate::ui::icons::{Icon, IconName};
@@ -16,7 +18,8 @@ pub enum Tag {
     Dns,
 }
 
-/// EffectTag: icon plus word, never colour alone.
+/// `EffectTag`: icon plus word, never colour alone.
+#[must_use]
 pub fn effect_tag(tag: Tag, p: Palette) -> Rect {
     let (bg, ink, icon, word) = match tag {
         Tag::Allow => (p.accent_subtle, p.accent_ink, IconName::Check, "Permite"),
@@ -34,38 +37,64 @@ pub fn effect_tag(tag: Tag, p: Palette) -> Rect {
         .child(line(word, 11., 700, ink))
 }
 
-/// ChipItem of a rule target with its type icon and tone.
+/// `ChipItem` of a rule target with its type icon and tone.
+#[must_use]
 pub fn target_chip(target: &Target, except: bool) -> ChipItem {
     let label = target.label();
     match target {
-        Target::OwnDevices => ChipItem::new(label).tone(ChipTone::Filled).icon(IconName::User),
-        Target::Internet { .. } => ChipItem::new(label).tone(ChipTone::Exit).icon(IconName::Globe),
-        Target::Shared { partner, .. } => ChipItem::new(format!("{label} de {partner}")).tone(ChipTone::Partner).icon(IconName::Building),
-        Target::Missing { .. } => ChipItem::new(label).tone(ChipTone::Danger).icon(IconName::Ban),
-        Target::Org { .. } => ChipItem::new(label).tone(ChipTone::Filled).icon(IconName::Network),
-        _ if except => ChipItem::new(label).tone(ChipTone::Except).icon(IconName::X),
+        Target::OwnDevices => ChipItem::new(label)
+            .tone(ChipTone::Filled)
+            .icon(IconName::User),
+        Target::Internet { .. } => ChipItem::new(label)
+            .tone(ChipTone::Exit)
+            .icon(IconName::Globe),
+        Target::Shared { partner, .. } => ChipItem::new(format!("{label} de {partner}"))
+            .tone(ChipTone::Partner)
+            .icon(IconName::Building),
+        Target::Missing { .. } => ChipItem::new(label)
+            .tone(ChipTone::Danger)
+            .icon(IconName::Ban),
+        Target::Org { .. } => ChipItem::new(label)
+            .tone(ChipTone::Filled)
+            .icon(IconName::Network),
+        _ if except => ChipItem::new(label)
+            .tone(ChipTone::Except)
+            .icon(IconName::X),
         _ => ChipItem::new(label).tone(ChipTone::Filled),
     }
 }
 
 /// Subject chips, the direction chevron and target chips.
+#[must_use]
 pub fn subject_line(rule: &Rule, p: Palette) -> Rect {
-    let mut row = rect().horizontal().cross_align(Alignment::center()).spacing(6.).content(Content::wrap_spacing(6.)).width(Size::fill());
+    let mut row = rect()
+        .horizontal()
+        .cross_align(Alignment::center())
+        .spacing(6.)
+        .content(Content::wrap_spacing(6.))
+        .width(Size::fill());
     for who in &rule.who.any_of {
         row = row.child(target_chip(who, false));
     }
     for except in &rule.who.except {
         row = row.child(target_chip(except, true));
     }
-    row = row.child(rect().height(Size::px(26.)).center().child(Icon::new(IconName::ChevronRight, 14., p.ink_subtle)));
-    match &rule.dns_profile {
-        Some(profile) => row.child(ChipItem::new(format!("Perfil {profile}")).tone(ChipTone::Info).icon(IconName::Filter)),
-        None => {
-            for target in &rule.reaches.any_of {
-                row = row.child(target_chip(target, false));
-            }
-            row
+    row = row.child(rect().height(Size::px(26.)).center().child(Icon::new(
+        IconName::ChevronRight,
+        14.,
+        p.ink_subtle,
+    )));
+    if let Some(profile) = &rule.dns_profile {
+        row.child(
+            ChipItem::new(format!("Perfil {profile}"))
+                .tone(ChipTone::Info)
+                .icon(IconName::Filter),
+        )
+    } else {
+        for target in &rule.reaches.any_of {
+            row = row.child(target_chip(target, false));
         }
+        row
     }
 }
 
@@ -83,7 +112,7 @@ pub enum CardMode {
     Overridden,
 }
 
-/// RuleCard (extended): tag, count, switch, chips, ports, condition lines.
+/// `RuleCard` (extended): tag, count, switch, chips, ports, condition lines.
 #[derive(Clone, PartialEq)]
 pub struct RuleCard {
     pub rule: Rule,
@@ -95,7 +124,8 @@ pub struct RuleCard {
 }
 
 impl RuleCard {
-    pub fn new(rule: Rule) -> Self {
+    #[must_use]
+    pub const fn new(rule: Rule) -> Self {
         Self {
             rule,
             mode: CardMode::Editable,
@@ -161,8 +191,16 @@ impl Component for RuleCard {
         let off = !rule.enabled;
         let count = match (self.mode, rule.kind) {
             (CardMode::ReadOnly, _) => {
-                let state = if rule.enabled { "Activa" } else { "Desactivada" };
-                if rule.devices > 0 && !block { format!("{state}, {} dispositivos", rule.devices) } else { state.to_owned() }
+                let state = if rule.enabled {
+                    "Activa"
+                } else {
+                    "Desactivada"
+                };
+                if rule.devices > 0 && !block {
+                    format!("{state}, {} dispositivos", rule.devices)
+                } else {
+                    state.to_owned()
+                }
             }
             (_, RuleKind::Advanced) => format!("Avanzada, desde v{}", rule.version),
             _ if rule.devices > 0 && !block => format!("{} dispositivos", rule.devices),
@@ -189,24 +227,53 @@ impl Component for RuleCard {
                 )
             });
         let ink = if off { p.ink_subtle } else { p.ink };
-        let ports = if rule.dns_profile.is_some() { rule.description.clone() } else { describe_ports(&rule.ports) };
+        let ports = if rule.dns_profile.is_some() {
+            rule.description.clone()
+        } else {
+            describe_ports(&rule.ports)
+        };
         let mut body = rect()
             .width(Size::fill())
             .padding(12.)
             .spacing(8.)
             .corner_radius(10.)
-            .background(if hovered { if block { p.danger_subtle } else { p.sunken.with_af32(0.6) } } else { bg })
-            .border(Border::new().width(width).alignment(BorderAlignment::Inner).fill(border))
-            .opacity(if self.mode == CardMode::Overridden { 0.6 } else { 1. })
+            .background(if hovered {
+                if block {
+                    p.danger_subtle
+                } else {
+                    p.sunken.with_af32(0.6)
+                }
+            } else {
+                bg
+            })
+            .border(
+                Border::new()
+                    .width(width)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(border),
+            )
+            .opacity(if self.mode == CardMode::Overridden {
+                0.6
+            } else {
+                1.
+            })
             .a11y_alt(card_name(rule))
             .child(top)
             .child(subject_line(rule, p))
             .child(text(ports, 13., 500, ink).width(Size::fill()));
         if let Some(schedule) = &rule.schedule {
-            body = body.child(condition(IconName::Clock, &describe_schedule(schedule), p.ink_muted));
+            body = body.child(condition(
+                IconName::Clock,
+                &describe_schedule(schedule),
+                p.ink_muted,
+            ));
         }
         if !rule.requires.is_empty() {
-            body = body.child(condition(IconName::ShieldCheck, &requirements(&rule.requires), p.ink_muted));
+            body = body.child(condition(
+                IconName::ShieldCheck,
+                &requirements(&rule.requires),
+                p.ink_muted,
+            ));
         }
         if let Some(action) = pending {
             body = body.child(pill(action.label(), PillTone::Wait, p));
@@ -216,14 +283,25 @@ impl Component for RuleCard {
         }
         if let Some(note) = &self.note {
             body = body.child(line(note.clone(), 12., 400, p.ink_subtle));
-        } else if !rule.description.is_empty() && rule.dns_profile.is_none() && rule.error.is_none() && self.mode != CardMode::ReadOnly {
-            body = body.child(text(rule.description.clone(), 12., 400, p.ink_subtle).width(Size::fill()));
+        } else if !rule.description.is_empty()
+            && rule.dns_profile.is_none()
+            && rule.error.is_none()
+            && self.mode != CardMode::ReadOnly
+        {
+            body = body
+                .child(text(rule.description.clone(), 12., 400, p.ink_subtle).width(Size::fill()));
         }
         if state.keyboard_focused() {
             body = body.shadow(p.focus_ring());
         }
         let enabled = self.on_press.is_some();
-        interactive(body, state, enabled, AccessibilityRole::Button, self.on_press.clone())
+        interactive(
+            body,
+            state,
+            enabled,
+            AccessibilityRole::Button,
+            self.on_press.clone(),
+        )
     }
 }
 
@@ -245,23 +323,40 @@ pub fn requirements(checks: &[PostureCheck]) -> String {
 /// Accessible name of a card.
 #[must_use]
 pub fn card_name(rule: &Rule) -> String {
-    let effect = if rule.effect == Effect::Block { "Bloquea" } else { "Permite" };
-    let state = if rule.enabled { "Activa" } else { "Desactivada" };
-    format!("{effect}: {}, {}. {state}", crate::backend::mock::describe_rule(rule), describe_ports(&rule.ports))
+    let effect = if rule.effect == Effect::Block {
+        "Bloquea"
+    } else {
+        "Permite"
+    };
+    let state = if rule.enabled {
+        "Activa"
+    } else {
+        "Desactivada"
+    };
+    format!(
+        "{effect}: {}, {}. {state}",
+        crate::backend::mock::describe_rule(rule),
+        describe_ports(&rule.ports)
+    )
 }
 
 /// Condition line: 14 px icon plus 12/400 text.
+#[must_use]
 pub fn condition(icon: IconName, content: &str, color: Color) -> Rect {
     rect()
         .horizontal()
         .content(Content::flex())
         .width(Size::fill())
         .spacing(6.)
-        .child(rect().padding((1., 0., 0., 0.)).child(Icon::new(icon, 14., color)))
+        .child(
+            rect()
+                .padding((1., 0., 0., 0.))
+                .child(Icon::new(icon, 14., color)),
+        )
         .child(text(content.to_owned(), 12., 400, color).width(Size::flex(1.)))
 }
 
-/// ValueField: label, field with leading icon, value and chevron.
+/// `ValueField`: label, field with leading icon, value and chevron.
 #[derive(Clone, PartialEq)]
 pub struct ValueField {
     pub label: String,
@@ -288,7 +383,12 @@ impl Component for ValueField {
             .padding((0., 12., 0., 10.))
             .corner_radius(8.)
             .background(if hovered { p.sunken } else { p.surface })
-            .border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(p.border_strong))
+            .border(
+                Border::new()
+                    .width(1.)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(p.border_strong),
+            )
             .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
             .a11y_alt(format!("{}: {}", self.label, self.value))
             .child(Icon::new(self.icon, 16., p.ink_muted))
@@ -298,8 +398,19 @@ impl Component for ValueField {
             .width(Size::fill())
             .spacing(6.)
             .child(line(self.label.clone(), 13., 500, p.ink_muted))
-            .child(interactive(field, state, true, AccessibilityRole::Button, Some(self.on_press.clone())))
-            .map(self.helper.clone(), |r, h| r.child(text(h, 12., 400, self.helper_color.unwrap_or(p.ink_subtle)).width(Size::fill())))
+            .child(interactive(
+                field,
+                state,
+                true,
+                AccessibilityRole::Button,
+                Some(self.on_press.clone()),
+            ))
+            .map(self.helper.clone(), |r, h| {
+                r.child(
+                    text(h, 12., 400, self.helper_color.unwrap_or(p.ink_subtle))
+                        .width(Size::fill()),
+                )
+            })
     }
 }
 
@@ -325,7 +436,16 @@ impl Component for ChipField {
             .padding((5., 8.))
             .corner_radius(8.)
             .background(p.surface)
-            .border(Border::new().width(if self.error { 1.5 } else { 1. }).alignment(BorderAlignment::Inner).fill(if self.error { p.danger } else { p.border_strong }));
+            .border(
+                Border::new()
+                    .width(if self.error { 1.5 } else { 1. })
+                    .alignment(BorderAlignment::Inner)
+                    .fill(if self.error {
+                        p.danger
+                    } else {
+                        p.border_strong
+                    }),
+            );
         for (i, (target, except)) in self.chips.iter().enumerate() {
             let remove = self.on_remove.clone();
             let mut chip = target_chip(target, *except);
@@ -357,19 +477,32 @@ impl Component for AddLink {
             .horizontal()
             .cross_align(Alignment::center())
             .spacing(4.)
-            .width(Size::px(crate::ui::measure::text_width(&self.label, 13., 600) + 30.))
+            .width(Size::px(
+                crate::ui::measure::text_width(&self.label, 13., 600) + 30.,
+            ))
             .height(Size::px(26.))
             .padding((0., 6.))
             .corner_radius(6.)
-            .background(if hovered { p.accent_subtle } else { Color::TRANSPARENT })
+            .background(if hovered {
+                p.accent_subtle
+            } else {
+                Color::TRANSPARENT
+            })
             .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
             .child(Icon::new(IconName::Plus, 14., p.accent_ink))
             .child(text(self.label.clone(), 13., 600, p.accent_ink).max_lines(1));
-        interactive(el, state, true, AccessibilityRole::Button, Some(self.on_press.clone()))
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Button,
+            Some(self.on_press.clone()),
+        )
     }
 }
 
 /// Diff: "ANTES" on sunken and "AHORA" on accent subtle.
+#[must_use]
 pub fn diff(field: &str, before: &str, after: &str, p: Palette) -> Rect {
     let column = |label: &str, value: &str, bg: Color, ink: Color| {
         rect()
@@ -384,7 +517,9 @@ pub fn diff(field: &str, before: &str, after: &str, p: Palette) -> Rect {
     rect()
         .width(Size::fill())
         .spacing(6.)
-        .maybe(!field.is_empty(), |r| r.child(line(field.to_owned(), 12., 600, p.ink_muted)))
+        .maybe(!field.is_empty(), |r| {
+            r.child(line(field.to_owned(), 12., 600, p.ink_muted))
+        })
         .child(
             rect()
                 .horizontal()

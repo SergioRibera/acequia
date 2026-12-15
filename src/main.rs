@@ -11,7 +11,10 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use acequia::{app::App, desktop};
 
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,freya_core=warn,zbus=warn,tracing=warn")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,freya_core=warn,zbus=warn,tracing=warn"),
+    )
+    .init();
     let runtime = desktop::start()?;
 
     // `istmo::app_icon!()` holds the `[app.icon]` PNG for the window icon.

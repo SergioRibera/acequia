@@ -63,6 +63,10 @@ pub struct Palette {
     pub scrim: Color,
 }
 
+#[expect(
+    clippy::unreadable_literal,
+    reason = "colours read as the #RRGGBB codes of tokens.json"
+)]
 impl Palette {
     pub const LIGHT: Self = Self {
         dark: false,
@@ -173,11 +177,10 @@ impl ThemeMode {
     /// Resolves the palette, with `system_dark` coming from the OS.
     #[must_use]
     pub const fn palette(self, system_dark: bool) -> Palette {
-        match self {
-            Self::Light => Palette::LIGHT,
-            Self::Dark => Palette::DARK,
-            Self::System if system_dark => Palette::DARK,
-            Self::System => Palette::LIGHT,
+        if matches!(self, Self::Dark) || (matches!(self, Self::System) && system_dark) {
+            Palette::DARK
+        } else {
+            Palette::LIGHT
         }
     }
 }
@@ -242,12 +245,14 @@ impl Default for Look {
 }
 
 /// The reactive look provided at the root.
+#[must_use]
 pub fn use_look() -> Look {
     let look = use_consume::<State<Look>>();
     *look.read()
 }
 
 /// The active palette.
+#[must_use]
 pub fn use_palette() -> Palette {
     use_look().palette
 }
@@ -257,8 +262,20 @@ pub const FONT_FAMILY: &str = "Inter";
 
 /// The four weights of Inter Display, the cut the Penpot file renders.
 pub const FONTS: [(&str, &[u8]); 4] = [
-    ("Inter", include_bytes!("../../assets/fonts/InterDisplay-Regular.ttf")),
-    ("Inter", include_bytes!("../../assets/fonts/InterDisplay-Medium.ttf")),
-    ("Inter", include_bytes!("../../assets/fonts/InterDisplay-SemiBold.ttf")),
-    ("Inter", include_bytes!("../../assets/fonts/InterDisplay-Bold.ttf")),
+    (
+        "Inter",
+        include_bytes!("../../assets/fonts/InterDisplay-Regular.ttf"),
+    ),
+    (
+        "Inter",
+        include_bytes!("../../assets/fonts/InterDisplay-Medium.ttf"),
+    ),
+    (
+        "Inter",
+        include_bytes!("../../assets/fonts/InterDisplay-SemiBold.ttf"),
+    ),
+    (
+        "Inter",
+        include_bytes!("../../assets/fonts/InterDisplay-Bold.ttf"),
+    ),
 ];

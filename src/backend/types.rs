@@ -10,7 +10,9 @@ macro_rules! ids {
     )*};
 }
 
-ids!(DeviceId, UserId, GroupId, RuleId, RequestId, InviteId, ShareId);
+ids!(
+    DeviceId, UserId, GroupId, RuleId, RequestId, InviteId, ShareId
+);
 
 /// Seconds elapsed since an event, rendered as "hace 2 h".
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -95,18 +97,25 @@ pub struct PeerAccess {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Connection {
     Connected,
-    Connecting { peers: u32 },
+    Connecting {
+        peers: u32,
+    },
     /// Tunnel up, coordinator unreachable: known peers keep working.
     Degraded,
     Disconnected,
-    ServiceDown { retry_in: u32 },
+    ServiceDown {
+        retry_in: u32,
+    },
     SessionExpired,
 }
 
 impl Connection {
     #[must_use]
     pub const fn wants_up(&self) -> bool {
-        matches!(self, Self::Connected | Self::Connecting { .. } | Self::Degraded)
+        matches!(
+            self,
+            Self::Connected | Self::Connecting { .. } | Self::Degraded
+        )
     }
 }
 
@@ -116,7 +125,10 @@ pub enum Enrollment {
     /// No network joined yet: onboarding.
     None,
     /// Registered, waiting for an admin (O6).
-    Pending { device: String, code: String },
+    Pending {
+        device: String,
+        code: String,
+    },
     Enrolled,
     /// The desktop service is not installed (O7).
     ServiceMissing,
@@ -141,6 +153,10 @@ pub struct Status {
 }
 
 /// Roles the viewer holds (design/policy-editor.md 3.1).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a person may hold any combination of the four roles"
+)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct AdminRoles {
     pub owner: bool,
@@ -469,15 +485,43 @@ pub enum Effect {
 /// What a selector can name (contract 9.1 `Target`).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Target {
-    Org { name: String, devices: u32 },
-    Group { id: GroupId, name: String, people: u32, devices: u32 },
-    User { id: UserId, name: String, devices: u32 },
-    Device { id: DeviceId, name: String, owner: String },
+    Org {
+        name: String,
+        devices: u32,
+    },
+    Group {
+        id: GroupId,
+        name: String,
+        people: u32,
+        devices: u32,
+    },
+    User {
+        id: UserId,
+        name: String,
+        devices: u32,
+    },
+    Device {
+        id: DeviceId,
+        name: String,
+        owner: String,
+    },
     OwnDevices,
-    Internet { exit: DeviceId, name: String, online: bool, place: String },
-    Shared { share: ShareId, name: String, partner: String, ports: String },
+    Internet {
+        exit: DeviceId,
+        name: String,
+        online: bool,
+        place: String,
+    },
+    Shared {
+        share: ShareId,
+        name: String,
+        partner: String,
+        ports: String,
+    },
     /// A reference whose entity no longer exists.
-    Missing { name: String },
+    Missing {
+        name: String,
+    },
 }
 
 impl Target {
@@ -634,7 +678,7 @@ pub struct SearchResults {
 /// One change per request and version (contract 9.1 `Change`).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Change {
-    RuleCreate(Rule),
+    RuleCreate(Box<Rule>),
     RuleUpdate { before: Box<Rule>, after: Box<Rule> },
     RuleDelete(Box<Rule>),
     RuleEnable { rule: Box<Rule>, enabled: bool },
@@ -647,10 +691,10 @@ impl Change {
     #[must_use]
     pub fn rule(&self) -> Option<&Rule> {
         match self {
-            Self::RuleCreate(rule) => Some(rule),
-            Self::RuleDelete(rule) => Some(rule),
-            Self::RuleUpdate { after, .. } => Some(after),
-            Self::RuleEnable { rule, .. } => Some(rule),
+            Self::RuleCreate(rule)
+            | Self::RuleDelete(rule)
+            | Self::RuleUpdate { after: rule, .. }
+            | Self::RuleEnable { rule, .. } => Some(rule),
             Self::Undo { .. } | Self::Restore { .. } => None,
         }
     }
@@ -658,10 +702,18 @@ impl Change {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Warning {
-    NoEffect { covered_by: String },
-    Overridden { by: String },
+    NoEffect {
+        covered_by: String,
+    },
+    Overridden {
+        by: String,
+    },
     NoDeviceMeetsRequirements,
-    PeerBudget { device: String, peers: u32, cap: u32 },
+    PeerBudget {
+        device: String,
+        peers: u32,
+        cap: u32,
+    },
     TooManyExceptions,
 }
 
@@ -835,7 +887,12 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Self; 4] = [Self::Owner, Self::NetworkAdmin, Self::PeopleAdmin, Self::Auditor];
+    pub const ALL: [Self; 4] = [
+        Self::Owner,
+        Self::NetworkAdmin,
+        Self::PeopleAdmin,
+        Self::Auditor,
+    ];
 
     #[must_use]
     pub const fn label(self) -> &'static str {

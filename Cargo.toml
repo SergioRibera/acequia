@@ -175,6 +175,15 @@ missing_panics_doc = "allow"
 # Plugin traits are async; sync backends implement them with `async fn`
 # rather than hand-built `std::future::ready` futures.
 unused_async_trait_impl = "allow"
+# Screen render functions mirror whole boards; splitting them by line count
+# scatters one layout over helpers that are used once.
+too_many_lines = "allow"
+# `ui::store::Store` is a `Copy` bundle of Freya state handles; it is passed
+# by value like the handles themselves.
+large_types_passed_by_value = "allow"
+# Nursery: `map_or_else` with two closures reads worse than the match it
+# replaces in element builders.
+option_if_let_else = "allow"
 
 [dev-dependencies]
 freya-testing = "0.5"

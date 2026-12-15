@@ -1,4 +1,4 @@
-//! Header (root, stack, stack with action), TabBar and ActionBar.
+//! Header (root, stack, stack with action), `TabBar` and `ActionBar`.
 
 use freya::prelude::*;
 
@@ -44,7 +44,9 @@ impl Component for RootHeader {
         let avatar_state = use_interaction();
         let avatar_el = rect()
             .corner_radius(16.)
-            .maybe(avatar_state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
+            .maybe(avatar_state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring())
+            })
             .a11y_alt("Cuenta".to_owned())
             .child(avatar(&self.initials, 32., p));
         rect()
@@ -58,7 +60,13 @@ impl Component for RootHeader {
             .background(p.ground)
             .child(Logo { size: 24. })
             .child(rect().width(Size::flex(1.)).child(network))
-            .child(interactive(avatar_el, avatar_state, true, AccessibilityRole::Button, self.on_avatar.clone()))
+            .child(interactive(
+                avatar_el,
+                avatar_state,
+                true,
+                AccessibilityRole::Button,
+                self.on_avatar.clone(),
+            ))
     }
 }
 
@@ -85,7 +93,13 @@ impl Component for NetworkSwitch {
             .a11y_alt(format!("Red {}", self.org))
             .child(line(self.org.clone(), 15., 600, p.ink))
             .child(Icon::new(IconName::ChevronDown, 16., p.ink_subtle));
-        interactive(el, state, true, AccessibilityRole::Button, self.on_press.clone())
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Button,
+            self.on_press.clone(),
+        )
     }
 }
 
@@ -106,7 +120,12 @@ impl StackHeader {
         }
     }
     #[must_use]
-    pub fn action(mut self, icon: IconName, label: impl Into<String>, action: impl FnMut() + 'static) -> Self {
+    pub fn action(
+        mut self,
+        icon: IconName,
+        label: impl Into<String>,
+        action: impl FnMut() + 'static,
+    ) -> Self {
         self.action = Some((icon, label.into(), Action::new(action)));
         self
     }
@@ -125,9 +144,17 @@ impl Component for StackHeader {
             .height(Size::px(56.))
             .padding((0., 12., 0., 8.))
             .background(p.ground)
-            .maybe_child(back.map(|b| IconButton::new(IconName::ChevronLeft, "Volver").on_press(move || b.call())))
-            .child(line(self.title.clone(), 16., 600, p.ink).width(Size::flex(1.)).a11y_role(AccessibilityRole::Heading))
-            .maybe_child(self.action.clone().map(|(icon, label, action)| IconButton::new(icon, label).on_press(move || action.call())))
+            .maybe_child(back.map(|b| {
+                IconButton::new(IconName::ChevronLeft, "Volver").on_press(move || b.call())
+            }))
+            .child(
+                line(self.title.clone(), 16., 600, p.ink)
+                    .width(Size::flex(1.))
+                    .a11y_role(AccessibilityRole::Heading),
+            )
+            .maybe_child(self.action.clone().map(|(icon, label, action)| {
+                IconButton::new(icon, label).on_press(move || action.call())
+            }))
     }
 }
 
@@ -144,7 +171,10 @@ impl Component for TabBar {
     fn render(&self) -> impl IntoElement {
         let look = use_look();
         let p = look.palette;
-        let mut tabs = vec![(Tab::Network, IconName::Network, "Red"), (Tab::Dns, IconName::Filter, "DNS")];
+        let mut tabs = vec![
+            (Tab::Network, IconName::Network, "Red"),
+            (Tab::Dns, IconName::Filter, "DNS"),
+        ];
         if self.admin {
             tabs.push((Tab::Admin, IconName::Shield, "Admin"));
         }
@@ -170,7 +200,12 @@ impl Component for TabBar {
         // Only the top edge carries the divider.
         rect()
             .width(Size::fill())
-            .child(rect().width(Size::fill()).height(Size::px(1.)).background(p.border))
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(1.))
+                    .background(p.border),
+            )
             .child(row)
     }
 }
@@ -189,13 +224,21 @@ impl Component for TabItem {
         let p = use_look().palette;
         let state = use_interaction();
         let hovered = *state.hovered.read();
-        let color = if self.selected { p.accent_ink } else { p.ink_subtle };
+        let color = if self.selected {
+            p.accent_ink
+        } else {
+            p.ink_subtle
+        };
         let icon = rect()
             .width(Size::px(20.))
             .height(Size::px(20.))
             .child(Icon::new(self.icon, 20., color))
             .maybe(self.badge > 0, |r| {
-                r.child(rect().position(Position::new_absolute().top(-6.).left(12.)).child(badge(self.badge, true, p)))
+                r.child(
+                    rect()
+                        .position(Position::new_absolute().top(-6.).left(12.))
+                        .child(badge(self.badge, true, p)),
+                )
             });
         let el = rect()
             .width(Size::flex(1.))
@@ -203,28 +246,61 @@ impl Component for TabItem {
             .center()
             .spacing(2.)
             .corner_radius(8.)
-            .background(if hovered && !self.selected { p.sunken } else { Color::TRANSPARENT })
+            .background(if hovered && !self.selected {
+                p.sunken
+            } else {
+                Color::TRANSPARENT
+            })
             .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
-            .a11y_alt(if self.badge > 0 { format!("{}, {} pendientes", self.label, self.badge) } else { self.label.to_owned() })
+            .a11y_alt(if self.badge > 0 {
+                format!("{}, {} pendientes", self.label, self.badge)
+            } else {
+                self.label.to_owned()
+            })
             .a11y_builder({
                 let selected = self.selected;
                 move |n| n.set_selected(selected)
             })
             .child(icon)
-            .child(text(self.label, 11., if self.selected { 600 } else { 500 }, color));
-        interactive(el, state, true, AccessibilityRole::Tab, Some(self.on_press.clone()))
+            .child(text(
+                self.label,
+                11.,
+                if self.selected { 600 } else { 500 },
+                color,
+            ));
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Tab,
+            Some(self.on_press.clone()),
+        )
     }
 }
 
 /// Sticky action bar of editors, pickers and reviews.
-pub fn action_bar(info: Option<Element>, buttons: Vec<Element>, p: crate::ui::theme::Palette) -> Rect {
-    let mut row = rect().horizontal().content(Content::flex()).width(Size::fill()).spacing(8.);
+#[must_use]
+pub fn action_bar(
+    info: Option<Element>,
+    buttons: Vec<Element>,
+    p: crate::ui::theme::Palette,
+) -> Rect {
+    let mut row = rect()
+        .horizontal()
+        .content(Content::flex())
+        .width(Size::fill())
+        .spacing(8.);
     for b in buttons {
         row = row.child(rect().width(Size::flex(1.)).child(b));
     }
     rect()
         .width(Size::fill())
-        .child(rect().width(Size::fill()).height(Size::px(1.)).background(p.border))
+        .child(
+            rect()
+                .width(Size::fill())
+                .height(Size::px(1.))
+                .background(p.border),
+        )
         .child(
             rect()
                 .width(Size::fill())

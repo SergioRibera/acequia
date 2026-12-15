@@ -113,6 +113,7 @@ impl<T> PartialEq for Feed<T> {
     }
 }
 
+#[must_use]
 pub fn use_platform() -> PlatformHandle {
     use_consume::<PlatformHandle>()
 }
@@ -173,7 +174,11 @@ impl Component for Root {
         let insets = config.insets;
         use_side_effect(move || {
             let palette = store.theme.read().palette(*system_dark.read());
-            look.set_if_modified(Look { palette, form, insets });
+            look.set_if_modified(Look {
+                palette,
+                form,
+                insets,
+            });
         });
 
         let links = config.links.clone();
@@ -188,14 +193,16 @@ impl Component for Root {
         });
         let dismiss_platform = config.platform.clone();
         let tray = config.form == FormFactor::Tray;
-        let focused = freya::prelude::Platform::get().current_window().is_app_focused;
+        let focused = freya::prelude::Platform::get()
+            .current_window()
+            .is_app_focused;
         use_side_effect(move || {
             if tray && !*focused.read() {
                 dismiss_platform.dismiss();
             }
         });
         let backend = config.backend.clone();
-        let platform = config.platform.clone();
+        let platform = config.platform;
         use_hook(move || {
             let mut status = store.status;
             let mut peers = store.peers;
@@ -245,9 +252,28 @@ impl Component for Root {
             .color(p.ink)
             .font_family(FONT_FAMILY)
             .content(Content::flex())
-            .maybe(insets.top > 0., |r| r.child(rect().width(Size::fill()).height(Size::px(insets.top)).background(p.ground)))
-            .child(rect().width(Size::fill()).height(Size::flex(1.)).child(body))
-            .maybe(insets.bottom > 0., |r| r.child(rect().width(Size::fill()).height(Size::px(insets.bottom)).background(p.ground)))
+            .maybe(insets.top > 0., |r| {
+                r.child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::px(insets.top))
+                        .background(p.ground),
+                )
+            })
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .child(body),
+            )
+            .maybe(insets.bottom > 0., |r| {
+                r.child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::px(insets.bottom))
+                        .background(p.ground),
+                )
+            })
             .child(SnackHost)
     }
 }
@@ -260,7 +286,7 @@ fn deliver(platform: &PlatformHandle, store: Store, notice: Notice) {
     }
     let mut snack = crate::ui::kit::Snack::info(notice.id.clone(), notice.title.clone());
     if let Some(action) = notice.action.clone() {
-        let link = notice.link.clone();
+        let link = notice.link;
         snack = snack.action(action, move || screens::open_link(store, &link));
     }
     store.snack(snack);
@@ -301,7 +327,14 @@ impl Component for Tabs {
                     }
                 }
             })
-            .child(rect().width(Size::fill()).height(Size::flex(1.)).child(rect().expanded().key(format!("{:?}{}", route, nav.depth())).child(screens::screen(&route))))
+            .child(
+                rect().width(Size::fill()).height(Size::flex(1.)).child(
+                    rect()
+                        .expanded()
+                        .key(format!("{:?}{}", route, nav.depth()))
+                        .child(screens::screen(&route)),
+                ),
+            )
             .maybe(!hides, |r| {
                 r.child(TabBar {
                     selected: nav.tab,
@@ -344,7 +377,11 @@ impl Component for SnackHost {
             return rect().into_element();
         };
         let route = store.nav.read().current().clone();
-        let enrolled = store.status.read().as_ref().is_some_and(|s| s.enrollment == Enrollment::Enrolled);
+        let enrolled = store
+            .status
+            .read()
+            .as_ref()
+            .is_some_and(|s| s.enrollment == Enrollment::Enrolled);
         let bar = if !enrolled {
             0.
         } else if route.hides_tabs() {

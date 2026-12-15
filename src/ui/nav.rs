@@ -24,7 +24,7 @@ impl Tab {
 }
 
 /// Every screen that can sit on a stack.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Route {
     // Tab roots.
     Network,
@@ -56,7 +56,9 @@ pub enum Route {
     Group(GroupId),
     Rules,
     RuleEditor,
-    PickWho { except: bool },
+    PickWho {
+        except: bool,
+    },
     PickReaches,
     PickPorts,
     PickSchedule,
@@ -64,7 +66,10 @@ pub enum Route {
     Review,
     Requests,
     Request(RequestId),
-    CheckAccess { from: Option<DeviceId>, to: Option<DeviceId> },
+    CheckAccess {
+        from: Option<DeviceId>,
+        to: Option<DeviceId>,
+    },
     History,
     Version(u64),
     Roles,
@@ -107,7 +112,7 @@ impl Route {
 }
 
 /// The stacks and the selected tab.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Nav {
     pub tab: Tab,
     stacks: [Vec<Route>; 4],
@@ -118,7 +123,12 @@ impl Default for Nav {
     fn default() -> Self {
         Self {
             tab: Tab::Network,
-            stacks: [vec![Route::Network], vec![Route::Dns], vec![Route::Admin], vec![Route::Settings]],
+            stacks: [
+                vec![Route::Network],
+                vec![Route::Dns],
+                vec![Route::Admin],
+                vec![Route::Settings],
+            ],
             onboarding: vec![Route::Welcome],
         }
     }
@@ -128,7 +138,9 @@ impl Nav {
     /// Top of the current tab's stack.
     #[must_use]
     pub fn current(&self) -> &Route {
-        self.stacks[self.tab.index()].last().unwrap_or(&Route::Network)
+        self.stacks[self.tab.index()]
+            .last()
+            .unwrap_or(&Route::Network)
     }
 
     #[must_use]
@@ -137,7 +149,7 @@ impl Nav {
     }
 
     #[must_use]
-    pub fn depth(&self) -> usize {
+    pub const fn depth(&self) -> usize {
         self.stacks[self.tab.index()].len()
     }
 
@@ -201,6 +213,7 @@ impl Nav {
 }
 
 /// The navigation state provided at the root.
+#[must_use]
 pub fn use_nav() -> State<Nav> {
     use_consume::<State<Nav>>()
 }

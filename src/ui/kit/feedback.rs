@@ -1,4 +1,4 @@
-//! Banner, EmptyState, Dialog, bottom sheet, floating Snackbar, Verdict,
+//! Banner, `EmptyState`, Dialog, bottom sheet, floating Snackbar, Verdict,
 //! Pill and icon tiles.
 
 use freya::prelude::*;
@@ -81,14 +81,24 @@ impl Component for Banner {
             .corner_radius(10.)
             .background(bg)
             .a11y_role(AccessibilityRole::Alert)
-            .child(rect().padding((1., 0., 0., 0.)).child(Icon::new(self.icon.unwrap_or(self.tone.icon()), 16., ink)))
+            .child(rect().padding((1., 0., 0., 0.)).child(Icon::new(
+                self.icon.unwrap_or_else(|| self.tone.icon()),
+                16.,
+                ink,
+            )))
             .child(
                 rect()
                     .width(Size::flex(1.))
                     .spacing(2.)
                     .child(text(self.title.clone(), 13., 600, ink).width(Size::fill()))
-                    .maybe(!self.body.is_empty(), |r| r.child(text(self.body.clone(), 13., 400, p.ink).width(Size::fill())))
-                    .maybe_child(self.action.clone().map(|(label, action)| TextLink::new(label, ink, action))),
+                    .maybe(!self.body.is_empty(), |r| {
+                        r.child(text(self.body.clone(), 13., 400, p.ink).width(Size::fill()))
+                    })
+                    .maybe_child(
+                        self.action
+                            .clone()
+                            .map(|(label, action)| TextLink::new(label, ink, action)),
+                    ),
             )
     }
 }
@@ -116,17 +126,20 @@ impl Component for TextLink {
         let p = use_look().palette;
         let state = use_interaction();
         let hovered = *state.hovered.read();
-        let mut el = rect()
-            .padding((2., 0.))
-            .corner_radius(4.)
-            .child(
-                text(self.label.clone(), 13., 600, self.color)
-                    .maybe(hovered, |l| l.text_decoration(TextDecoration::Underline)),
-            );
+        let mut el = rect().padding((2., 0.)).corner_radius(4.).child(
+            text(self.label.clone(), 13., 600, self.color)
+                .maybe(hovered, |l| l.text_decoration(TextDecoration::Underline)),
+        );
         if state.keyboard_focused() {
             el = el.shadow(p.focus_ring());
         }
-        interactive(el, state, true, AccessibilityRole::Link, Some(self.action.clone()))
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Link,
+            Some(self.action.clone()),
+        )
     }
 }
 
@@ -149,7 +162,12 @@ impl EmptyState {
         }
     }
     #[must_use]
-    pub fn button(mut self, label: impl Into<String>, icon: IconName, action: impl FnMut() + 'static) -> Self {
+    pub fn button(
+        mut self,
+        label: impl Into<String>,
+        icon: IconName,
+        action: impl FnMut() + 'static,
+    ) -> Self {
         self.button = Some((label.into(), icon, Action::new(action)));
         self
     }
@@ -164,34 +182,71 @@ impl Component for EmptyState {
             .spacing(8.)
             .cross_align(Alignment::center())
             .background(p.surface)
-            .child(rect().width(Size::px(48.)).height(Size::px(48.)).corner_radius(24.).background(p.sunken).center().child(Icon::new(self.icon, 22., p.ink_subtle)))
+            .child(
+                rect()
+                    .width(Size::px(48.))
+                    .height(Size::px(48.))
+                    .corner_radius(24.)
+                    .background(p.sunken)
+                    .center()
+                    .child(Icon::new(self.icon, 22., p.ink_subtle)),
+            )
             .child(rect().height(Size::px(4.)))
-            .child(text(self.title.clone(), 15., 600, p.ink).text_align(TextAlign::Center).width(Size::fill()))
-            .child(text(self.body.clone(), 13., 400, p.ink_muted).text_align(TextAlign::Center).width(Size::fill()))
+            .child(
+                text(self.title.clone(), 15., 600, p.ink)
+                    .text_align(TextAlign::Center)
+                    .width(Size::fill()),
+            )
+            .child(
+                text(self.body.clone(), 13., 400, p.ink_muted)
+                    .text_align(TextAlign::Center)
+                    .width(Size::fill()),
+            )
             .maybe_child(self.button.clone().map(|(label, icon, action)| {
-                rect().padding((4., 0., 0., 0.)).child(Btn::new(label).secondary().icon(icon).on_press(move || action.call()))
+                rect().padding((4., 0., 0., 0.)).child(
+                    Btn::new(label)
+                        .secondary()
+                        .icon(icon)
+                        .on_press(move || action.call()),
+                )
             }))
     }
 }
 
 /// A modal layer: scrim plus a centred dialog (tray) or a bottom sheet
 /// (phone, or when `sheet` is asked for).
+#[must_use]
 pub fn modal(palette: Palette, sheet: bool, on_dismiss: Action, content: Element) -> Rect {
     modal_sized(palette, sheet, 312., on_dismiss, content)
 }
 
 /// [`modal`] with the dialog width of the board (312 confirm, 328 approval).
-pub fn modal_sized(palette: Palette, sheet: bool, width: f32, on_dismiss: Action, content: Element) -> Rect {
-    let dismiss = on_dismiss.clone();
+#[must_use]
+pub fn modal_sized(
+    palette: Palette,
+    sheet: bool,
+    width: f32,
+    on_dismiss: Action,
+    content: Element,
+) -> Rect {
+    let dismiss = on_dismiss;
     rect()
         .position(Position::new_global().top(0.).left(0.))
         .layer(Layer::Overlay)
         .width(Size::window_percent(100.))
         .height(Size::window_percent(100.))
         .background(palette.scrim)
-        .main_align(if sheet { Alignment::end() } else { Alignment::center() })
+        .main_align(if sheet {
+            Alignment::end()
+        } else {
+            Alignment::center()
+        })
         .cross_align(Alignment::center())
-        .padding(if sheet { Gaps::new_all(0.) } else { Gaps::new_all(16.) })
+        .padding(if sheet {
+            Gaps::new_all(0.)
+        } else {
+            Gaps::new_all(16.)
+        })
         .on_key_down(move |e: Event<KeyboardEventData>| {
             if e.key == Key::Named(NamedKey::Escape) {
                 dismiss.call();
@@ -202,14 +257,35 @@ pub fn modal_sized(palette: Palette, sheet: bool, width: f32, on_dismiss: Action
                 .width(Size::fill())
                 .max_width(Size::px(if sheet { 600. } else { width }))
                 .background(palette.surface)
-                .padding(if sheet { Gaps::new(8., 20., 34., 20.) } else { Gaps::new(20., 20., 16., 20.) })
+                .padding(if sheet {
+                    Gaps::new(8., 20., 34., 20.)
+                } else {
+                    Gaps::new(20., 20., 16., 20.)
+                })
                 .spacing(16.)
-                .corner_radius(if sheet { CornerRadius::new(16., 16., 0., 0.) } else { CornerRadius::new_all(14.) })
-                .border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(palette.border))
+                .corner_radius(if sheet {
+                    CornerRadius::new(16., 16., 0., 0.)
+                } else {
+                    CornerRadius::new_all(14.)
+                })
+                .border(
+                    Border::new()
+                        .width(1.)
+                        .alignment(BorderAlignment::Inner)
+                        .fill(palette.border),
+                )
                 .shadow(palette.elevation(8., 24., 0.2))
                 .a11y_role(AccessibilityRole::Dialog)
                 .maybe(sheet, |r| {
-                    r.child(rect().width(Size::fill()).center().child(rect().width(Size::px(36.)).height(Size::px(5.)).corner_radius(3.).background(palette.border)))
+                    r.child(
+                        rect().width(Size::fill()).center().child(
+                            rect()
+                                .width(Size::px(36.))
+                                .height(Size::px(5.))
+                                .corner_radius(3.)
+                                .background(palette.border),
+                        ),
+                    )
                 })
                 .child(content),
         )
@@ -244,15 +320,28 @@ impl Component for ConfirmDialog {
                     .width(Size::fill())
                     .main_align(Alignment::end())
                     .spacing(8.)
-                    .child(Btn::new("Cancelar").secondary().on_press(move || cancel.call()))
+                    .child(
+                        Btn::new("Cancelar")
+                            .secondary()
+                            .on_press(move || cancel.call()),
+                    )
                     .child(
                         Btn::new(self.confirm.clone())
-                            .kind(if self.danger { super::ButtonKind::Danger } else { super::ButtonKind::Primary })
+                            .kind(if self.danger {
+                                super::ButtonKind::Danger
+                            } else {
+                                super::ButtonKind::Primary
+                            })
                             .loading(self.busy)
                             .on_press(move || confirm.call()),
                     ),
             );
-        modal(p, look.form.is_phone(), self.on_cancel.clone(), body.into_element())
+        modal(
+            p,
+            look.form.is_phone(),
+            self.on_cancel.clone(),
+            body.into_element(),
+        )
     }
 }
 
@@ -331,7 +420,12 @@ impl Component for SnackView {
             .spacing(10.)
             .corner_radius(10.)
             .background(p.toast)
-            .shadow(Shadow::new().y(6.).blur(20.).color(p.shadow.with_af32(0.28)))
+            .shadow(
+                Shadow::new()
+                    .y(6.)
+                    .blur(20.)
+                    .color(p.shadow.with_af32(0.28)),
+            )
             .a11y_role(AccessibilityRole::Status)
             .a11y_alt(self.snack.message.clone())
             .on_pointer_enter(move |_| hovered.set(true))
@@ -342,13 +436,25 @@ impl Component for SnackView {
                 }
             })
             .child(Icon::new(icon, 16., tint))
-            .child(text(self.snack.message.clone(), 13., 500, p.toast_ink).max_lines(2).text_overflow(TextOverflow::Ellipsis).width(Size::flex(1.)))
-            .maybe_child(self.snack.action.clone().map(|(label, action)| SnackAction {
-                label,
-                action,
-                dismiss: self.on_dismiss.clone(),
-            }))
-            .maybe(self.snack.action.is_none(), |r| r.child(rect().width(Size::px(10.))))
+            .child(
+                text(self.snack.message.clone(), 13., 500, p.toast_ink)
+                    .max_lines(2)
+                    .text_overflow(TextOverflow::Ellipsis)
+                    .width(Size::flex(1.)),
+            )
+            .maybe_child(
+                self.snack
+                    .action
+                    .clone()
+                    .map(|(label, action)| SnackAction {
+                        label,
+                        action,
+                        dismiss: self.on_dismiss.clone(),
+                    }),
+            )
+            .maybe(self.snack.action.is_none(), |r| {
+                r.child(rect().width(Size::px(10.)))
+            })
     }
 }
 
@@ -372,8 +478,14 @@ impl Component for SnackAction {
             .padding((0., 10.))
             .center()
             .corner_radius(8.)
-            .background(if hovered { p.toast_ink.with_af32(0.08) } else { Color::TRANSPARENT })
-            .maybe(state.keyboard_focused(), |r| r.shadow(Shadow::new().spread(2.).color(p.toast_accent)))
+            .background(if hovered {
+                p.toast_ink.with_af32(0.08)
+            } else {
+                Color::TRANSPARENT
+            })
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(Shadow::new().spread(2.).color(p.toast_accent))
+            })
             .child(line(self.label.clone(), 13., 600, p.toast_accent));
         interactive(
             el,
@@ -398,6 +510,7 @@ pub enum PillTone {
 }
 
 /// Pill: padding 2 by 8, radius 6, 11/600.
+#[must_use]
 pub fn pill(label: &str, tone: PillTone, p: Palette) -> Rect {
     let (bg, ink) = match tone {
         PillTone::Gain => (p.success_subtle, p.success),
@@ -406,7 +519,11 @@ pub fn pill(label: &str, tone: PillTone, p: Palette) -> Rect {
         PillTone::Info => (p.info_subtle, p.info),
         PillTone::Neutral => (p.sunken, p.ink_muted),
     };
-    rect().padding((2., 8.)).corner_radius(6.).background(bg).child(line(label.to_owned(), 11., 600, ink))
+    rect()
+        .padding((2., 8.))
+        .corner_radius(6.)
+        .background(bg)
+        .child(line(label.to_owned(), 11., 600, ink))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -420,6 +537,7 @@ pub enum TileTone {
 }
 
 /// 32 px icon tile of result rows.
+#[must_use]
 pub fn tile(icon: IconName, tone: TileTone, p: Palette) -> Rect {
     let (bg, ink) = match tone {
         TileTone::Neutral => (p.sunken, p.ink_muted),
@@ -429,10 +547,17 @@ pub fn tile(icon: IconName, tone: TileTone, p: Palette) -> Rect {
         TileTone::Danger => (p.danger_subtle, p.danger),
         TileTone::Success => (p.success_subtle, p.success),
     };
-    rect().width(Size::px(32.)).height(Size::px(32.)).corner_radius(8.).background(bg).center().child(Icon::new(icon, 16., ink))
+    rect()
+        .width(Size::px(32.))
+        .height(Size::px(32.))
+        .corner_radius(8.)
+        .background(bg)
+        .center()
+        .child(Icon::new(icon, 16., ink))
 }
 
 /// Verdict block: icon plus title plus body, with a tinted border.
+#[must_use]
 pub fn verdict(tone: Tone, icon: IconName, title: &str, body: &str, p: Palette) -> Rect {
     let (bg, ink) = tone.colors(p);
     rect()
@@ -441,7 +566,12 @@ pub fn verdict(tone: Tone, icon: IconName, title: &str, body: &str, p: Palette) 
         .spacing(6.)
         .corner_radius(10.)
         .background(bg)
-        .border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(ink))
+        .border(
+            Border::new()
+                .width(1.)
+                .alignment(BorderAlignment::Inner)
+                .fill(ink),
+        )
         .a11y_role(AccessibilityRole::Status)
         .child(
             rect()
@@ -451,21 +581,29 @@ pub fn verdict(tone: Tone, icon: IconName, title: &str, body: &str, p: Palette) 
                 .child(Icon::new(icon, 18., ink))
                 .child(line(title.to_owned(), 15., 700, ink)),
         )
-        .maybe(!body.is_empty(), |r| r.child(text(body.to_owned(), 13., 400, p.ink).width(Size::fill())))
+        .maybe(!body.is_empty(), |r| {
+            r.child(text(body.to_owned(), 13., 400, p.ink).width(Size::fill()))
+        })
 }
 
 /// Informational footnote with a small info icon.
+#[must_use]
 pub fn note(content: &str, p: Palette) -> Rect {
     rect()
         .horizontal()
         .content(Content::flex())
         .width(Size::fill())
         .spacing(6.)
-        .child(rect().padding((1., 0., 0., 0.)).child(Icon::new(IconName::Info, 14., p.ink_subtle)))
+        .child(
+            rect()
+                .padding((1., 0., 0., 0.))
+                .child(Icon::new(IconName::Info, 14., p.ink_subtle)),
+        )
         .child(text(content.to_owned(), 12., 400, p.ink_subtle).width(Size::flex(1.)))
 }
 
 /// Loading placeholder for a whole screen body.
+#[must_use]
 pub fn loading(p: Palette) -> Rect {
     rect()
         .width(Size::fill())

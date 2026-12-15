@@ -6,13 +6,17 @@ use super::network::root_header;
 use super::{loaded, page};
 use crate::backend::{MyDevice, Peer};
 use crate::ui::icons::IconName;
-use crate::ui::kit::*;
+use crate::ui::kit::{
+    Action, Banner, Btn, ChipItem, ChipTone, ConfirmDialog, NavRow, PeerRow, Segmented, Snack,
+    StackHeader, Tone, Trailing, avatar, card, hint, interactive, line, loading, meta, path_parts,
+    radio_mark, rows, section, use_interaction,
+};
 use crate::ui::nav::Route;
 use crate::ui::shell::use_platform;
 use crate::ui::store::{run, use_backend, use_load, use_store};
 use crate::ui::theme::{ThemeMode, use_look};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SettingsScreen;
 
 impl Component for SettingsScreen {
@@ -37,7 +41,10 @@ impl Component for SettingsScreen {
                 let detail = if a.guest {
                     vec!["Entraste con una invitación".to_owned()]
                 } else {
-                    vec![a.email.clone().unwrap_or_default(), a.provider.clone().unwrap_or_default()]
+                    vec![
+                        a.email.clone().unwrap_or_default(),
+                        a.provider.clone().unwrap_or_default(),
+                    ]
                 };
                 AccountCard {
                     name: a.name.clone(),
@@ -52,7 +59,9 @@ impl Component for SettingsScreen {
         };
         let devices = account.state.read().ready().map_or(0, |a| a.devices);
         let org = status.as_ref().map_or_else(String::new, |s| s.org.clone());
-        let version = status.as_ref().map_or_else(String::new, |s| s.version.clone());
+        let version = status
+            .as_ref()
+            .map_or_else(String::new, |s| s.version.clone());
         let mut settings_state = store.settings;
         let autostart_platform = platform.clone();
         let body = vec![
@@ -60,10 +69,19 @@ impl Component for SettingsScreen {
             rows(
                 p,
                 vec![
-                    NavRow::new(IconName::Laptop, "Mis dispositivos").trailing(Trailing::Count(devices)).on_press(move || store.go(Route::MyDevices)).into_element(),
-                    NavRow::new(IconName::Network, "Redes").value(org).on_press(move || store.go(Route::Networks)).into_element(),
+                    NavRow::new(IconName::Laptop, "Mis dispositivos")
+                        .trailing(Trailing::Count(devices))
+                        .on_press(move || store.go(Route::MyDevices))
+                        .into_element(),
+                    NavRow::new(IconName::Network, "Redes")
+                        .value(org)
+                        .on_press(move || store.go(Route::Networks))
+                        .into_element(),
                     NavRow::new(IconName::Power, "Iniciar con el sistema")
-                        .trailing(Trailing::Toggle { on: settings.autostart, locked: false })
+                        .trailing(Trailing::Toggle {
+                            on: settings.autostart,
+                            locked: false,
+                        })
                         .on_press(move || {
                             let next = !settings_state.read().autostart;
                             settings_state.write().autostart = next;
@@ -71,7 +89,10 @@ impl Component for SettingsScreen {
                         })
                         .into_element(),
                     NavRow::new(IconName::Bell, "Notificaciones")
-                        .trailing(Trailing::Toggle { on: settings.notifications, locked: false })
+                        .trailing(Trailing::Toggle {
+                            on: settings.notifications,
+                            locked: false,
+                        })
                         .on_press(move || {
                             let next = !settings_state.read().notifications;
                             settings_state.write().notifications = next;
@@ -93,19 +114,26 @@ impl Component for SettingsScreen {
             rows(
                 p,
                 vec![
-                    NavRow::new(IconName::Activity, "Diagnóstico").on_press(move || store.go(Route::Diagnostics)).into_element(),
-                    NavRow::new(IconName::Info, "Acerca de").value(version).on_press({
-                        let platform = platform.clone();
-                        move || platform.open("https://github.com/SergioRibera/acequia")
-                    })
-                    .into_element(),
-                    NavRow::new(IconName::Logout, "Cerrar sesión").destructive().on_press(move || confirm_logout.set(true)).into_element(),
+                    NavRow::new(IconName::Activity, "Diagnóstico")
+                        .on_press(move || store.go(Route::Diagnostics))
+                        .into_element(),
+                    NavRow::new(IconName::Info, "Acerca de")
+                        .value(version)
+                        .on_press({
+                            let platform = platform;
+                            move || platform.open("https://github.com/SergioRibera/acequia")
+                        })
+                        .into_element(),
+                    NavRow::new(IconName::Logout, "Cerrar sesión")
+                        .destructive()
+                        .on_press(move || confirm_logout.set(true))
+                        .into_element(),
                 ],
             )
             .into_element(),
         ];
         let logout = {
-            let backend = backend.clone();
+            let backend = backend;
             Action::new(move || {
                 let future = backend.logout();
                 let mut nav = store.nav;
@@ -113,7 +141,10 @@ impl Component for SettingsScreen {
                     confirm_logout.set(false);
                     match r {
                         Ok(()) => nav.write().reset_onboarding(),
-                        Err(e) => store.snack(Snack::error("logout", format!("No se pudo cerrar sesión: {e}"))),
+                        Err(e) => store.snack(Snack::error(
+                            "logout",
+                            format!("No se pudo cerrar sesión: {e}"),
+                        )),
                     }
                 });
             })
@@ -155,15 +186,33 @@ impl Component for AccountCard {
             .background(if hovered { p.sunken } else { p.surface })
             .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
             .child(avatar(&self.initials, 32., p))
-            .child(rect().width(Size::flex(1.)).spacing(2.).child(line(self.name.clone(), 15., 600, p.ink)).child(meta(&self.detail, 12., p.ink_subtle)))
-            .maybe(self.guest, |r| r.child(ChipItem::new("Invitado").tone(ChipTone::Info)))
-            .child(crate::ui::icons::Icon::new(IconName::ChevronRight, 16., p.ink_subtle));
-        interactive(el, state, true, AccessibilityRole::Link, Some(self.action.clone()))
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .spacing(2.)
+                    .child(line(self.name.clone(), 15., 600, p.ink))
+                    .child(meta(&self.detail, 12., p.ink_subtle)),
+            )
+            .maybe(self.guest, |r| {
+                r.child(ChipItem::new("Invitado").tone(ChipTone::Info))
+            })
+            .child(crate::ui::icons::Icon::new(
+                IconName::ChevronRight,
+                16.,
+                p.ink_subtle,
+            ));
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Link,
+            Some(self.action.clone()),
+        )
     }
 }
 
 /// M18 Cuenta (guest with providers to link) or the linked account.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AccountScreen;
 
 impl Component for AccountScreen {
@@ -173,62 +222,88 @@ impl Component for AccountScreen {
         let backend = use_backend();
         let account = use_load(|b| b.account());
         let busy = use_state(|| None::<String>);
-        let body = loaded(&account.state.read(), p, move || account.reload(), |a| {
-            let detail = if a.guest {
-                vec!["Entraste con una invitación".to_owned()]
-            } else {
-                vec![a.email.clone().unwrap_or_default(), a.provider.clone().unwrap_or_default()]
-            };
-            let mut out = vec![AccountCard {
-                name: a.name.clone(),
-                initials: a.initials.clone(),
-                detail,
-                guest: a.guest,
-                action: Action::new(|| {}),
-            }
-            .into_element()];
-            if a.guest {
-                out.push(Banner::new(Tone::Info, "Vinculá una cuenta", format!("Tus {} dispositivos pasan a tu cuenta real y los recuperás desde cualquier equipo.", a.devices)).into_element());
-                for provider in &a.providers {
-                    let backend = backend.clone();
-                    let name = provider.clone();
-                    let mut busy = busy;
-                    let loading = busy.read().as_deref() == Some(provider.as_str());
-                    out.push(
-                        Btn::new(format!("Continuar con {provider}"))
-                            .secondary()
-                            .fill()
-                            .loading(loading)
-                            .on_press(move || {
-                                busy.set(Some(name.clone()));
-                                let future = backend.link_account(name.clone());
-                                crate::ui::store::detach(async move {
-                                    let r = future.await;
-                                    busy.set(None);
-                                    match r {
-                                        Ok(()) => {
-                                            account.reload();
-                                            store.snack(Snack::success("link", "Cuenta vinculada"));
+        let body = loaded(
+            &account.state.read(),
+            p,
+            move || account.reload(),
+            |a| {
+                let detail = if a.guest {
+                    vec!["Entraste con una invitación".to_owned()]
+                } else {
+                    vec![
+                        a.email.clone().unwrap_or_default(),
+                        a.provider.clone().unwrap_or_default(),
+                    ]
+                };
+                let mut out = vec![
+                    AccountCard {
+                        name: a.name.clone(),
+                        initials: a.initials.clone(),
+                        detail,
+                        guest: a.guest,
+                        action: Action::new(|| {}),
+                    }
+                    .into_element(),
+                ];
+                if a.guest {
+                    out.push(Banner::new(Tone::Info, "Vinculá una cuenta", format!("Tus {} dispositivos pasan a tu cuenta real y los recuperás desde cualquier equipo.", a.devices)).into_element());
+                    for provider in &a.providers {
+                        let backend = backend.clone();
+                        let name = provider.clone();
+                        let mut busy = busy;
+                        let loading = busy.read().as_deref() == Some(provider.as_str());
+                        out.push(
+                            Btn::new(format!("Continuar con {provider}"))
+                                .secondary()
+                                .fill()
+                                .loading(loading)
+                                .on_press(move || {
+                                    busy.set(Some(name.clone()));
+                                    let future = backend.link_account(name.clone());
+                                    crate::ui::store::detach(async move {
+                                        let r = future.await;
+                                        busy.set(None);
+                                        match r {
+                                            Ok(()) => {
+                                                account.reload();
+                                                store.snack(Snack::success(
+                                                    "link",
+                                                    "Cuenta vinculada",
+                                                ));
+                                            }
+                                            Err(e) => store.snack(Snack::error(
+                                                "link",
+                                                format!("No se pudo vincular: {e}"),
+                                            )),
                                         }
-                                        Err(e) => store.snack(Snack::error("link", format!("No se pudo vincular: {e}"))),
-                                    }
-                                });
-                            })
-                            .into_element(),
+                                    });
+                                })
+                                .into_element(),
+                        );
+                    }
+                    out.push(hint("Tu organización eligió estos proveedores. No se comparte nada hasta que confirmes.", p).into_element());
+                } else {
+                    out.push(
+                        Banner::new(
+                            Tone::Success,
+                            "Cuenta vinculada",
+                            format!(
+                                "Tus dispositivos son de {}.",
+                                a.email.clone().unwrap_or_default()
+                            ),
+                        )
+                        .into_element(),
                     );
                 }
-                out.push(hint("Tu organización eligió estos proveedores. No se comparte nada hasta que confirmes.", p).into_element());
-            } else {
-                out.push(Banner::new(Tone::Success, "Cuenta vinculada", format!("Tus dispositivos son de {}.", a.email.clone().unwrap_or_default())).into_element());
-            }
-            out
-        });
+                out
+            },
+        );
         page(StackHeader::new("Cuenta", store.back_action()), body, None)
     }
 }
 
 /// M19 Mis dispositivos, with the key-expiry warning.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MyDevicesScreen;
 
 impl Component for MyDevicesScreen {
@@ -236,11 +311,20 @@ impl Component for MyDevicesScreen {
         let p = use_look().palette;
         let store = use_store();
         let devices = use_load(|b| b.my_devices());
-        let body = loaded(&devices.state.read(), p, move || devices.reload(), |list| {
-            let mut out = vec![rows(p, list.iter().map(|d| my_device_row(d, store)).collect()).into_element()];
-            if let Some(expiring) = list.iter().find(|d| d.key_expires_days.is_some_and(|n| n <= 7)) {
-                let days = expiring.key_expires_days.unwrap_or(0);
-                out.push(
+        let body = loaded(
+            &devices.state.read(),
+            p,
+            move || devices.reload(),
+            |list| {
+                let mut out = vec![
+                    rows(p, list.iter().map(|d| my_device_row(d, store)).collect()).into_element(),
+                ];
+                if let Some(expiring) = list
+                    .iter()
+                    .find(|d| d.key_expires_days.is_some_and(|n| n <= 7))
+                {
+                    let days = expiring.key_expires_days.unwrap_or(0);
+                    out.push(
                     Banner::new(
                         Tone::Warning,
                         format!("La clave de {} vence pronto", expiring.name),
@@ -248,16 +332,26 @@ impl Component for MyDevicesScreen {
                     )
                     .into_element(),
                 );
-            }
-            out
-        });
-        page(StackHeader::new("Mis dispositivos", store.back_action()), body, None)
+                }
+                out
+            },
+        );
+        page(
+            StackHeader::new("Mis dispositivos", store.back_action()),
+            body,
+            None,
+        )
     }
 }
 
 /// Row of a device of the person (also used by the admin user screen).
+#[must_use]
 pub fn my_device_row(d: &MyDevice, store: crate::ui::store::Store) -> Element {
-    let mut sub = vec![if d.this_device { "Este dispositivo".to_owned() } else { d.os.clone() }];
+    let mut sub = vec![if d.this_device {
+        "Este dispositivo".to_owned()
+    } else {
+        d.os.clone()
+    }];
     if d.this_device {
         sub.push(d.os.clone());
     }
@@ -285,7 +379,7 @@ pub fn my_device_row(d: &MyDevice, store: crate::ui::store::Store) -> Element {
 }
 
 /// M20 Redes.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct NetworksScreen;
 
 impl Component for NetworksScreen {
@@ -295,41 +389,55 @@ impl Component for NetworksScreen {
         let backend = use_backend();
         let networks = use_load(|b| b.networks());
         let mut join = use_state(|| false);
-        let body = loaded(&networks.state.read(), p, move || networks.reload(), |list| {
-            let items = list
-                .iter()
-                .map(|n| {
-                    let backend = backend.clone();
-                    let domain = n.domain.clone();
-                    NetworkRow {
-                        domain: n.domain.clone(),
-                        detail: vec![n.label.clone(), n.detail.clone()],
-                        active: n.active,
-                        action: Action::new(move || {
-                            let future = backend.switch_network(domain.clone());
-                            let domain = domain.clone();
-                            crate::ui::store::detach(async move {
-                                match future.await {
-                                    Ok(()) => {
-                                        networks.reload();
-                                        store.snack(Snack::success("network", format!("Conectado a {domain}")));
+        let body = loaded(
+            &networks.state.read(),
+            p,
+            move || networks.reload(),
+            |list| {
+                let items = list
+                    .iter()
+                    .map(|n| {
+                        let backend = backend.clone();
+                        let domain = n.domain.clone();
+                        NetworkRow {
+                            domain: n.domain.clone(),
+                            detail: vec![n.label.clone(), n.detail.clone()],
+                            active: n.active,
+                            action: Action::new(move || {
+                                let future = backend.switch_network(domain.clone());
+                                let domain = domain.clone();
+                                crate::ui::store::detach(async move {
+                                    match future.await {
+                                        Ok(()) => {
+                                            networks.reload();
+                                            store.snack(Snack::success(
+                                                "network",
+                                                format!("Conectado a {domain}"),
+                                            ));
+                                        }
+                                        Err(e) => store.snack(Snack::error(
+                                            "network",
+                                            format!("No se pudo cambiar de red: {e}"),
+                                        )),
                                     }
-                                    Err(e) => store.snack(Snack::error("network", format!("No se pudo cambiar de red: {e}"))),
-                                }
-                            });
-                        }),
-                    }
-                    .into_element()
-                })
-                .collect();
-            vec![
+                                });
+                            }),
+                        }
+                        .into_element()
+                    })
+                    .collect();
+                vec![
                 rows(p, items).into_element(),
                 Btn::new("Unirme a otra red").secondary().fill().on_press(move || join.set(true)).into_element(),
                 hint("Solo una red está activa a la vez. Cambiar de red reconecta este dispositivo.", p).into_element(),
             ]
-        });
+            },
+        );
         if *join.read() {
-            return super::onboarding::JoinAddress { on_back: Some(Action::new(move || join.set(false))) }.into_element();
+            return super::onboarding::JoinAddress {
+                on_back: Some(Action::new(move || join.set(false))),
+            }
+            .into_element();
         }
         page(StackHeader::new("Redes", store.back_action()), body, None).into_element()
     }
@@ -357,15 +465,29 @@ impl Component for NetworkRow {
             .height(Size::px(56.))
             .padding((0., 12., 0., 10.))
             .background(if hovered { p.sunken } else { p.surface })
-            .maybe(state.keyboard_focused(), |r| r.shadow(Shadow::new().inset().spread(2.).color(p.focus)))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(Shadow::new().inset().spread(2.).color(p.focus))
+            })
             .child(radio_mark(self.active, true, p))
-            .child(rect().width(Size::flex(1.)).spacing(2.).child(line(self.domain.clone(), 14., 500, p.ink)).child(meta(&self.detail, 12., p.ink_subtle)));
-        interactive(el, state, !self.active, AccessibilityRole::RadioButton, Some(self.action.clone()))
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .spacing(2.)
+                    .child(line(self.domain.clone(), 14., 500, p.ink))
+                    .child(meta(&self.detail, 12., p.ink_subtle)),
+            );
+        interactive(
+            el,
+            state,
+            !self.active,
+            AccessibilityRole::RadioButton,
+            Some(self.action.clone()),
+        )
     }
 }
 
 /// M21 Diagnóstico.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DiagnosticsScreen;
 
 impl Component for DiagnosticsScreen {
@@ -376,12 +498,16 @@ impl Component for DiagnosticsScreen {
         let platform = use_platform();
         let diagnostics = use_load(|b| b.diagnostics());
         let exporting = use_state(|| false);
-        let body = loaded(&diagnostics.state.read(), p, move || diagnostics.reload(), |d| {
-            let split = |s: &str| s.split(", ").map(str::to_owned).collect::<Vec<_>>();
-            let backend_logs = backend.clone();
-            let backend_report = backend.clone();
-            let platform = platform.clone();
-            vec![
+        let body = loaded(
+            &diagnostics.state.read(),
+            p,
+            move || diagnostics.reload(),
+            |d| {
+                let split = |s: &str| s.split(", ").map(str::to_owned).collect::<Vec<_>>();
+                let backend_logs = backend.clone();
+                let backend_report = backend.clone();
+                let platform = platform.clone();
+                vec![
                 rows(
                     p,
                     vec![
@@ -425,13 +551,18 @@ impl Component for DiagnosticsScreen {
                     .into_element(),
                 hint("El registro guarda los últimos 30 minutos en este equipo. No incluye el contenido de tu tráfico.", p).into_element(),
             ]
-        });
-        page(StackHeader::new("Diagnóstico", store.back_action()), body, None)
+            },
+        );
+        page(
+            StackHeader::new("Diagnóstico", store.back_action()),
+            body,
+            None,
+        )
     }
 }
 
 /// Label above a value made of dot-separated parts.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MetaField {
     pub label: String,
     pub parts: Vec<String>,

@@ -8,7 +8,10 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use freya::engine::prelude::{FontCollection, FontMgr, FontStyle, ParagraphBuilder, ParagraphStyle, Slant, TextStyle, TypefaceFontProvider, Weight, Width};
+use freya::engine::prelude::{
+    FontCollection, FontMgr, FontStyle, ParagraphBuilder, ParagraphStyle, Slant, TextStyle,
+    TypefaceFontProvider, Weight, Width,
+};
 
 use crate::ui::theme::{FONT_FAMILY, FONTS};
 
@@ -21,7 +24,9 @@ fn collection() -> FontCollection {
     let mut provider = TypefaceFontProvider::new();
     let manager = FontMgr::default();
     for (_, bytes) in FONTS {
-        if let Some(typeface) = manager.new_from_data(freya::engine::prelude::SkData::new_copy(bytes), None) {
+        if let Some(typeface) =
+            manager.new_from_data(freya::engine::prelude::SkData::new_copy(bytes), None)
+        {
             provider.register_typeface(typeface, Some(FONT_FAMILY));
         }
     }
@@ -41,7 +46,11 @@ pub fn text_width(text: &str, size: f32, weight: i32) -> f32 {
         let mut style = TextStyle::new();
         style.set_font_size(size);
         style.set_font_families(&[FONT_FAMILY]);
-        style.set_font_style(FontStyle::new(Weight::from(weight), Width::NORMAL, Slant::Upright));
+        style.set_font_style(FontStyle::new(
+            Weight::from(weight),
+            Width::NORMAL,
+            Slant::Upright,
+        ));
         let mut builder = ParagraphBuilder::new(&ParagraphStyle::new(), collection.clone());
         builder.push_style(&style);
         builder.add_text(text);

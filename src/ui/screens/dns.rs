@@ -6,7 +6,10 @@ use super::network::root_header;
 use super::{loaded, page};
 use crate::backend::DnsInfo;
 use crate::ui::icons::IconName;
-use crate::ui::kit::*;
+use crate::ui::kit::{
+    Action, Banner, EmptyState, Snack, Toggle, Tone, card, hint, interactive, line, meta, rows,
+    section, use_interaction,
+};
 use crate::ui::store::{Store, use_backend, use_load, use_store};
 use crate::ui::theme::{Palette, use_look};
 
@@ -16,7 +19,7 @@ pub fn thousands(n: u32) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push('\u{202F}');
         }
         out.push(c);
@@ -24,7 +27,7 @@ pub fn thousands(n: u32) -> String {
     out
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DnsScreen;
 
 impl Component for DnsScreen {
@@ -34,19 +37,34 @@ impl Component for DnsScreen {
         let dns = use_load(|b| b.dns());
         let backend = use_backend();
         let platform = crate::ui::shell::use_platform();
-        let body = loaded(&dns.state.read(), p, move || dns.reload(), |info| dns_body(info, p, store, &backend, &platform, dns));
+        let body = loaded(
+            &dns.state.read(),
+            p,
+            move || dns.reload(),
+            |info| dns_body(info, p, store, &backend, &platform, dns),
+        );
         page(root_header(store), body, None)
     }
 }
 
-fn dns_body(info: &DnsInfo, p: Palette, store: Store, backend: &crate::backend::BackendHandle, platform: &crate::ui::shell::PlatformHandle, loader: crate::ui::store::Loader<DnsInfo>) -> Vec<Element> {
+fn dns_body(
+    info: &DnsInfo,
+    p: Palette,
+    store: Store,
+    backend: &crate::backend::BackendHandle,
+    platform: &crate::ui::shell::PlatformHandle,
+    loader: crate::ui::store::Loader<DnsInfo>,
+) -> Vec<Element> {
     let enabled = info.enabled;
     let enforced = info.enforced;
     let backend_toggle = backend.clone();
     let subtitle = if enforced {
         vec![format!("Lo exige la política de {}", info.policy_group)]
     } else if enabled {
-        vec![format!("Política de {}", info.policy_group), format!("{} listas", info.lists)]
+        vec![
+            format!("Política de {}", info.policy_group),
+            format!("{} listas", info.lists),
+        ]
     } else {
         vec!["En pausa: tus consultas no se filtran".into()]
     };
@@ -63,22 +81,50 @@ fn dns_body(info: &DnsInfo, p: Palette, store: Store, backend: &crate::backend::
                 .child(line("Filtro DNS", 16., 600, p.ink))
                 .child(meta(&subtitle, 12., p.ink_subtle)),
         )
-        .maybe(enforced, |r| r.child(crate::ui::icons::Icon::new(IconName::Lock, 16., p.ink_muted)))
-        .child(Toggle::new(enabled, "Filtro DNS").locked(enforced).on_change(move || {
-            let future = backend_toggle.set_dns_enabled(!enabled);
-            crate::ui::store::detach(async move {
-                match future.await {
-                    Ok(()) => {
-                        loader.reload();
-                        store.snack(Snack::success("dns", if enabled { "Filtro DNS en pausa" } else { "Filtro DNS activo" }));
-                    }
-                    Err(e) => store.snack(Snack::error("dns", format!("No se pudo cambiar el filtro: {e}"))),
-                }
-            });
-        }));
-    let pct = if info.queries_today == 0 { 0 } else { (u64::from(info.blocked_today) * 100 / u64::from(info.queries_today)) as u32 };
+        .maybe(enforced, |r| {
+            r.child(crate::ui::icons::Icon::new(
+                IconName::Lock,
+                16.,
+                p.ink_muted,
+            ))
+        })
+        .child(
+            Toggle::new(enabled, "Filtro DNS")
+                .locked(enforced)
+                .on_change(move || {
+                    let future = backend_toggle.set_dns_enabled(!enabled);
+                    crate::ui::store::detach(async move {
+                        match future.await {
+                            Ok(()) => {
+                                loader.reload();
+                                store.snack(Snack::success(
+                                    "dns",
+                                    if enabled {
+                                        "Filtro DNS en pausa"
+                                    } else {
+                                        "Filtro DNS activo"
+                                    },
+                                ));
+                            }
+                            Err(e) => store.snack(Snack::error(
+                                "dns",
+                                format!("No se pudo cambiar el filtro: {e}"),
+                            )),
+                        }
+                    });
+                }),
+        );
+    let pct = if info.queries_today == 0 {
+        0
+    } else {
+        u64::from(info.blocked_today) * 100 / u64::from(info.queries_today)
+    };
     let stat = |value: String, label: &str| {
-        rect().width(Size::flex(1.)).spacing(2.).child(line(value, 18., 600, p.ink)).child(line(label.to_owned(), 12., 400, p.ink_muted))
+        rect()
+            .width(Size::flex(1.))
+            .spacing(2.)
+            .child(line(value, 18., 600, p.ink))
+            .child(line(label.to_owned(), 12., 400, p.ink_muted))
     };
     let stats = card(p)
         .horizontal()
@@ -91,16 +137,32 @@ fn dns_body(info: &DnsInfo, p: Palette, store: Store, backend: &crate::backend::
     if enforced {
         let platform = platform.clone();
         out.push(
-            Banner::new(Tone::Info, "No se puede pausar", format!("Tu organización exige el filtro en los dispositivos de {}.", info.policy_group))
-                .action("Ver política", move || platform.open("https://acme.example/politica-dns"))
-                .into_element(),
+            Banner::new(
+                Tone::Info,
+                "No se puede pausar",
+                format!(
+                    "Tu organización exige el filtro en los dispositivos de {}.",
+                    info.policy_group
+                ),
+            )
+            .action("Ver política", move || {
+                platform.open("https://acme.example/politica-dns");
+            })
+            .into_element(),
         );
         out.push(stats.into_element());
         return out;
     }
     out.push(stats.into_element());
     if info.recent.is_empty() {
-        out.push(EmptyState::new(IconName::Filter, "Nada bloqueado hoy", "Los dominios que filtra tu política de DNS aparecen acá.").into_element());
+        out.push(
+            EmptyState::new(
+                IconName::Filter,
+                "Nada bloqueado hoy",
+                "Los dominios que filtra tu política de DNS aparecen acá.",
+            )
+            .into_element(),
+        );
         return out;
     }
     out.push(section("Bloqueados recientemente", p).into_element());
@@ -119,7 +181,9 @@ fn dns_body(info: &DnsInfo, p: Palette, store: Store, backend: &crate::backend::
                     let domain = domain.clone();
                     crate::ui::store::detach(async move {
                         store.snack(match future.await {
-                            Ok(()) => Snack::success("unblock", format!("Pediste habilitar {domain}")),
+                            Ok(()) => {
+                                Snack::success("unblock", format!("Pediste habilitar {domain}"))
+                            }
                             Err(e) => Snack::error("unblock", format!("No se pudo pedir: {e}")),
                         });
                     });
@@ -129,7 +193,13 @@ fn dns_body(info: &DnsInfo, p: Palette, store: Store, backend: &crate::backend::
         })
         .collect();
     out.push(rows(p, items).into_element());
-    out.push(hint("¿Algo dejó de andar? Tocá un dominio para pedir que lo habiliten.", p).into_element());
+    out.push(
+        hint(
+            "¿Algo dejó de andar? Tocá un dominio para pedir que lo habiliten.",
+            p,
+        )
+        .into_element(),
+    );
     out
 }
 
@@ -156,8 +226,13 @@ impl Component for BlockedRow {
             .height(Size::px(if look.form.is_phone() { 52. } else { 48. }))
             .padding((0., 12.))
             .background(if hovered { p.sunken } else { p.surface })
-            .a11y_alt(format!("{}, {}. Pedir que lo habiliten", self.domain, self.category))
-            .maybe(state.keyboard_focused(), |r| r.shadow(Shadow::new().inset().spread(2.).color(p.focus)))
+            .a11y_alt(format!(
+                "{}, {}. Pedir que lo habiliten",
+                self.domain, self.category
+            ))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(Shadow::new().inset().spread(2.).color(p.focus))
+            })
             .child(crate::ui::icons::Icon::new(IconName::Ban, 14., p.status_blocked).stroke(2.5))
             .child(
                 rect()
@@ -166,6 +241,12 @@ impl Component for BlockedRow {
                     .child(line(self.category.clone(), 12., 400, p.ink_subtle)),
             )
             .child(line(self.when.clone(), 12., 400, p.ink_subtle));
-        interactive(el, state, true, AccessibilityRole::Button, Some(self.action.clone()))
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Button,
+            Some(self.action.clone()),
+        )
     }
 }

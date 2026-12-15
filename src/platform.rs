@@ -39,15 +39,24 @@ impl IstmoPlatform {
     /// disables its feature (and is logged).
     #[must_use]
     pub fn new(runtime: &Arc<Runtime>) -> Self {
-        let notifications = NotificationsClient::from_runtime(runtime).inspect_err(|e| log::warn!("notifications unavailable: {e}")).ok();
-        let opener = OpenerClient::from_runtime(runtime).inspect_err(|e| log::warn!("opener unavailable: {e}")).ok();
-        let share = ShareClient::from_runtime(runtime).inspect_err(|e| log::warn!("share sheet unavailable: {e}")).ok();
+        let notifications = NotificationsClient::from_runtime(runtime)
+            .inspect_err(|e| log::warn!("notifications unavailable: {e}"))
+            .ok();
+        let opener = OpenerClient::from_runtime(runtime)
+            .inspect_err(|e| log::warn!("opener unavailable: {e}"))
+            .ok();
+        let share = ShareClient::from_runtime(runtime)
+            .inspect_err(|e| log::warn!("share sheet unavailable: {e}"))
+            .ok();
         Self {
             notifications: notifications.map(Rc::new),
             opener: opener.map(Rc::new),
             share: share.map(Rc::new),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            autostart: istmo_autostart::AutostartClient::from_runtime(runtime).inspect_err(|e| log::warn!("autostart unavailable: {e}")).ok().map(Rc::new),
+            autostart: istmo_autostart::AutostartClient::from_runtime(runtime)
+                .inspect_err(|e| log::warn!("autostart unavailable: {e}"))
+                .ok()
+                .map(Rc::new),
             dismiss: RefCell::new(None),
         }
     }
@@ -65,10 +74,10 @@ fn notification(notice: &Notice) -> Option<Notification> {
         .ok()?
         .with_body(notice.body.clone())
         .with_url(notice.link.clone());
-    if let Some(label) = &notice.action {
-        if let Ok(button) = NotificationAction::button("open", label.clone()) {
-            n = n.with_action(button.with_url(notice.link.clone()));
-        }
+    if let Some(label) = &notice.action
+        && let Ok(button) = NotificationAction::button("open", label.clone())
+    {
+        n = n.with_action(button.with_url(notice.link.clone()));
     }
     Some(n)
 }
@@ -121,7 +130,10 @@ impl Platform for IstmoPlatform {
         if let Some(client) = self.autostart.clone() {
             spawn(async move {
                 let result = if on {
-                    client.enable(istmo_autostart::AutostartOptions::default()).await.map(|_| ())
+                    client
+                        .enable(istmo_autostart::AutostartOptions::default())
+                        .await
+                        .map(|_| ())
                 } else {
                     client.disable().await.map(|_| ())
                 };
@@ -135,7 +147,10 @@ impl Platform for IstmoPlatform {
     }
 
     fn foreground(&self) -> bool {
-        *freya::prelude::Platform::get().current_window().is_app_focused.peek()
+        *freya::prelude::Platform::get()
+            .current_window()
+            .is_app_focused
+            .peek()
     }
 
     fn dismiss(&self) {

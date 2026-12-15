@@ -2,6 +2,11 @@
 //! 2x scale; `SCREENSHOT_DIR` picks the output directory. Each test also
 //! asserts the content that defines its board.
 
+#![allow(
+    clippy::redundant_closure_for_method_calls,
+    reason = "the mock world borrows; method paths do not infer its lifetime"
+)]
+
 mod common;
 
 use acequia::backend::mock::{MockBackend, MockConfig, Scenario};
@@ -40,7 +45,11 @@ fn dark(mut o: Opts) -> Opts {
 fn shoot(name: &str, o: Opts, setup: impl FnOnce(&MockBackend), expect: &[&str]) -> Harness {
     let mut h = Harness::with(o, setup);
     for text in expect {
-        assert!(h.has_part(text), "{name}: «{text}» missing; on screen: {:?}", h.texts());
+        assert!(
+            h.has_part(text),
+            "{name}: «{text}» missing; on screen: {:?}",
+            h.texts()
+        );
     }
     h.shot(name);
     h
@@ -50,22 +59,68 @@ fn shoot(name: &str, o: Opts, setup: impl FnOnce(&MockBackend), expect: &[&str])
 
 #[test]
 fn member_network_states() {
-    shoot("M01-red-conectado", member(None), |_| {}, &["Conectado", "12 dispositivos", "laptop-sergio"]);
-    shoot("M02-red-conectando", member(None), |b| {
-        b.with_world(|w| {
-            w.connection(Connection::Connecting { peers: 12 });
-            w.all_peers(&PeerPath::Connecting);
-        });
-    }, &["Conectando", "Negociando rutas con 12 dispositivos"]);
-    shoot("M03-red-desconectado", member(None), |b| b.with_world(|w| {
-        w.connection(Connection::Disconnected);
-        w.dns_paused();
-    }), &["Desconectado", "Estás fuera de la red", "En pausa"]);
-    shoot("M04-red-coordinador-inaccesible", member(None), |b| b.with_world(|w| w.connection(Connection::Degraded)), &["Coordinador inaccesible", "Conectado con avisos"]);
-    shoot("M05-red-servicio-caido", member(None), |b| b.with_world(|w| w.connection(Connection::ServiceDown { retry_in: 5 })), &["Servicio no disponible", "Reintentando en 5 s", "Sin servicio, sin red"]);
-    shoot("M06-red-sesion-expirada", member(None), |b| b.with_world(|w| w.connection(Connection::SessionExpired)), &["La sesión expiró", "Volvé a entrar para reconectar"]);
-    shoot("M07-red-sin-dispositivos", member(None), |b| b.with_world(|w| w.clear_peers()), &["Todavía no ves otros dispositivos"]);
-    shoot("M09-red-con-exit-node", member(None), |b| b.with_world(|w| w.exit_node(1)), &["Todo el tráfico sale por build-01", "sa-east"]);
+    shoot(
+        "M01-red-conectado",
+        member(None),
+        |_| {},
+        &["Conectado", "12 dispositivos", "laptop-sergio"],
+    );
+    shoot(
+        "M02-red-conectando",
+        member(None),
+        |b| {
+            b.with_world(|w| {
+                w.connection(Connection::Connecting { peers: 12 });
+                w.all_peers(&PeerPath::Connecting);
+            });
+        },
+        &["Conectando", "Negociando rutas con 12 dispositivos"],
+    );
+    shoot(
+        "M03-red-desconectado",
+        member(None),
+        |b| {
+            b.with_world(|w| {
+                w.connection(Connection::Disconnected);
+                w.dns_paused();
+            });
+        },
+        &["Desconectado", "Estás fuera de la red", "En pausa"],
+    );
+    shoot(
+        "M04-red-coordinador-inaccesible",
+        member(None),
+        |b| b.with_world(|w| w.connection(Connection::Degraded)),
+        &["Coordinador inaccesible", "Conectado con avisos"],
+    );
+    shoot(
+        "M05-red-servicio-caido",
+        member(None),
+        |b| b.with_world(|w| w.connection(Connection::ServiceDown { retry_in: 5 })),
+        &[
+            "Servicio no disponible",
+            "Reintentando en 5 s",
+            "Sin servicio, sin red",
+        ],
+    );
+    shoot(
+        "M06-red-sesion-expirada",
+        member(None),
+        |b| b.with_world(|w| w.connection(Connection::SessionExpired)),
+        &["La sesión expiró", "Volvé a entrar para reconectar"],
+    );
+    shoot(
+        "M07-red-sin-dispositivos",
+        member(None),
+        |b| b.with_world(|w| w.clear_peers()),
+        &["Todavía no ves otros dispositivos"],
+    );
+    shoot(
+        "M09-red-con-exit-node",
+        member(None),
+        |b| b.with_world(|w| w.exit_node(1)),
+        &["Todo el tráfico sale por build-01", "sa-east"],
+    );
 }
 
 #[test]
@@ -80,15 +135,60 @@ fn member_search_without_results() {
 
 #[test]
 fn member_devices() {
-    shoot("M10-dispositivo-directo", member(Some((Tab::Network, Route::Peer(DeviceId(3))))), |_| {}, &["pixel-sergio", "Conectado", "pixel-sergio.acme.example", "Podés usar"]);
-    shoot("M11-dispositivo-relay", member(Some((Tab::Network, Route::Peer(DeviceId(2))))), |_| {}, &["Va por un relay", "relay sa-east"]);
-    shoot("M12-dispositivo-bloqueado", member(Some((Tab::Network, Route::Peer(DeviceId(6))))), |_| {}, &["Bloqueado por la policy", "Ninguna regla te da acceso", "Pedir acceso", "Sin acceso"]);
-    shoot("P28-miembro-bloqueado-por-requisitos", member(Some((Tab::Network, Route::PostureBlocked(DeviceId(104))))), |_| {}, &["No podés acceder por ahora", "Cómo resolverlo", "Comprobar ahora"]);
+    shoot(
+        "M10-dispositivo-directo",
+        member(Some((Tab::Network, Route::Peer(DeviceId(3))))),
+        |_| {},
+        &[
+            "pixel-sergio",
+            "Conectado",
+            "pixel-sergio.acme.example",
+            "Podés usar",
+        ],
+    );
+    shoot(
+        "M11-dispositivo-relay",
+        member(Some((Tab::Network, Route::Peer(DeviceId(2))))),
+        |_| {},
+        &["Va por un relay", "relay sa-east"],
+    );
+    shoot(
+        "M12-dispositivo-bloqueado",
+        member(Some((Tab::Network, Route::Peer(DeviceId(6))))),
+        |_| {},
+        &[
+            "Bloqueado por la policy",
+            "Ninguna regla te da acceso",
+            "Pedir acceso",
+            "Sin acceso",
+        ],
+    );
+    shoot(
+        "P28-miembro-bloqueado-por-requisitos",
+        member(Some((Tab::Network, Route::PostureBlocked(DeviceId(104))))),
+        |_| {},
+        &[
+            "No podés acceder por ahora",
+            "Cómo resolverlo",
+            "Comprobar ahora",
+        ],
+    );
 }
 
 #[test]
 fn member_exit_node() {
-    let mut h = shoot("M13-exit-node", member(Some((Tab::Network, Route::ExitNode))), |_| {}, &["Ninguno", "gw-ba", "build-01", "gw-us", "Acceso a mi red local"]);
+    let mut h = shoot(
+        "M13-exit-node",
+        member(Some((Tab::Network, Route::ExitNode))),
+        |_| {},
+        &[
+            "Ninguno",
+            "gw-ba",
+            "build-01",
+            "gw-us",
+            "Acceso a mi red local",
+        ],
+    );
     h.click("build-01");
     assert!(h.has("¿Usar build-01 como exit node?"));
     h.shot("M22-confirmar-exit-node");
@@ -96,9 +196,24 @@ fn member_exit_node() {
 
 #[test]
 fn member_dns() {
-    shoot("M14-dns-activo", member(Some((Tab::Dns, Route::Dns))), |_| {}, &["Filtro DNS", "128", "ads.tracker.example"]);
-    shoot("M15-dns-sin-bloqueos", member(Some((Tab::Dns, Route::Dns))), |b| b.with_world(|w| w.dns_empty()), &["Nada bloqueado hoy"]);
-    shoot("M16-dns-exigido", member(Some((Tab::Dns, Route::Dns))), |b| b.with_world(|w| w.dns_enforced(true)), &["No se puede pausar", "Lo exige la política de devs"]);
+    shoot(
+        "M14-dns-activo",
+        member(Some((Tab::Dns, Route::Dns))),
+        |_| {},
+        &["Filtro DNS", "128", "ads.tracker.example"],
+    );
+    shoot(
+        "M15-dns-sin-bloqueos",
+        member(Some((Tab::Dns, Route::Dns))),
+        |b| b.with_world(|w| w.dns_empty()),
+        &["Nada bloqueado hoy"],
+    );
+    shoot(
+        "M16-dns-exigido",
+        member(Some((Tab::Dns, Route::Dns))),
+        |b| b.with_world(|w| w.dns_enforced(true)),
+        &["No se puede pausar", "Lo exige la política de devs"],
+    );
     let mut h = Harness::new(member(Some((Tab::Network, Route::Peer(DeviceId(3))))));
     h.runner.scroll((360., 600.), (0., -400.));
     h.settle();
@@ -109,16 +224,57 @@ fn member_dns() {
 
 #[test]
 fn member_settings() {
-    shoot("M17-ajustes", member(Some((Tab::Settings, Route::Settings))), |_| {}, &["Sergio Ribera", "Mis dispositivos", "Iniciar con el sistema", "Sistema", "Diagnóstico", "Cerrar sesión"]);
-    shoot("M18-cuenta-invitado", opts(Scenario::Guest, Some((Tab::Settings, Route::Account))), |_| {}, &["invitado-ámbar-42", "Vinculá una cuenta", "Continuar con Google"]);
-    shoot("M19-mis-dispositivos", member(Some((Tab::Settings, Route::MyDevices))), |_| {}, &["La clave de nas-casa vence pronto"]);
-    shoot("M20-redes", member(Some((Tab::Settings, Route::Networks))), |_| {}, &["acme.example", "casa.sergio", "Unirme a otra red"]);
-    shoot("M21-diagnostico", member(Some((Tab::Settings, Route::Diagnostics))), |_| {}, &["acequia-service", "Exportar registro"]);
+    shoot(
+        "M17-ajustes",
+        member(Some((Tab::Settings, Route::Settings))),
+        |_| {},
+        &[
+            "Sergio Ribera",
+            "Mis dispositivos",
+            "Iniciar con el sistema",
+            "Sistema",
+            "Diagnóstico",
+            "Cerrar sesión",
+        ],
+    );
+    shoot(
+        "M18-cuenta-invitado",
+        opts(Scenario::Guest, Some((Tab::Settings, Route::Account))),
+        |_| {},
+        &[
+            "invitado-ámbar-42",
+            "Vinculá una cuenta",
+            "Continuar con Google",
+        ],
+    );
+    shoot(
+        "M19-mis-dispositivos",
+        member(Some((Tab::Settings, Route::MyDevices))),
+        |_| {},
+        &["La clave de nas-casa vence pronto"],
+    );
+    shoot(
+        "M20-redes",
+        member(Some((Tab::Settings, Route::Networks))),
+        |_| {},
+        &["acme.example", "casa.sergio", "Unirme a otra red"],
+    );
+    shoot(
+        "M21-diagnostico",
+        member(Some((Tab::Settings, Route::Diagnostics))),
+        |_| {},
+        &["acequia-service", "Exportar registro"],
+    );
 }
 
 #[test]
 fn onboarding() {
-    shoot("O1-bienvenida", opts(Scenario::Onboarding, None), |_| {}, &["Tu red privada, a tu manera", "Unirme a una red"]);
+    shoot(
+        "O1-bienvenida",
+        opts(Scenario::Onboarding, None),
+        |_| {},
+        &["Tu red privada, a tu manera", "Unirme a una red"],
+    );
     let mut h = Harness::new(opts(Scenario::Onboarding, None));
     h.click("Unirme a una red");
     h.click("acequia.tu-dominio.com");
@@ -129,7 +285,11 @@ fn onboarding() {
     h.click("acequia.tu-dominio.com");
     h.type_text("acequia.acme.exmaple");
     h.click("Continuar");
-    assert!(h.has("No se pudo contactar al coordinador"), "{:?}", h.texts());
+    assert!(
+        h.has("No se pudo contactar al coordinador"),
+        "{:?}",
+        h.texts()
+    );
     h.shot("O3-unirse-error");
     let mut h = Harness::new(opts(Scenario::Onboarding, None));
     h.click("Unirme a una red");
@@ -143,47 +303,185 @@ fn onboarding() {
     h.click("ACQ-XXXX-XXXX");
     h.type_text("ACQ-7F3K-92LD");
     h.shot("O5-codigo-invitacion");
-    shoot("O6-esperando-aprobacion", opts(Scenario::PendingApproval, None), |_| {}, &["Esperando aprobación", "laptop-sergio", "Cancelar solicitud"]);
-    shoot("O7-servicio-no-instalado", opts(Scenario::ServiceMissing, None), |_| {}, &["Falta el servicio de acequia", "Instalar servicio"]);
+    shoot(
+        "O6-esperando-aprobacion",
+        opts(Scenario::PendingApproval, None),
+        |_| {},
+        &[
+            "Esperando aprobación",
+            "laptop-sergio",
+            "Cancelar solicitud",
+        ],
+    );
+    shoot(
+        "O7-servicio-no-instalado",
+        opts(Scenario::ServiceMissing, None),
+        |_| {},
+        &["Falta el servicio de acequia", "Instalar servicio"],
+    );
 }
 
 // -------------------------------------------------------------- admin
 
 #[test]
 fn admin_home_and_directory() {
-    shoot("A01-red-admin", opts(Scenario::Admin, None), |_| {}, &["3 dispositivos esperan aprobación", "Admin"]);
-    shoot("A02-admin-inicio", admin(Route::Admin), |_| {}, &["Aprobaciones", "Invitaciones", "Reglas de acceso", "Federación"]);
-    shoot("A03-aprobaciones", admin(Route::Approvals), |_| {}, &["lucia-mbp", "ci-runner-04", "Aprobar", "Rechazar"]);
-    shoot("A04-aprobaciones-vacio", admin(Route::Approvals), |b| b.with_world(|w| w.clear_approvals()), &["No hay dispositivos esperando", "Aprobar a miembros con cuenta"]);
-    shoot("A05-invitaciones", admin(Route::Invites), |_| {}, &["ACQ-7F3K-92LD", "vencida", "Nueva invitación"]);
-    shoot("A06-nueva-invitacion", admin(Route::NewInvite), |_| {}, &["Nombre para quien entra", "1 dispositivo", "Requiere aprobación", "Crear invitación"]);
+    shoot(
+        "A01-red-admin",
+        opts(Scenario::Admin, None),
+        |_| {},
+        &["3 dispositivos esperan aprobación", "Admin"],
+    );
+    shoot(
+        "A02-admin-inicio",
+        admin(Route::Admin),
+        |_| {},
+        &[
+            "Aprobaciones",
+            "Invitaciones",
+            "Reglas de acceso",
+            "Federación",
+        ],
+    );
+    shoot(
+        "A03-aprobaciones",
+        admin(Route::Approvals),
+        |_| {},
+        &["lucia-mbp", "ci-runner-04", "Aprobar", "Rechazar"],
+    );
+    shoot(
+        "A04-aprobaciones-vacio",
+        admin(Route::Approvals),
+        |b| b.with_world(|w| w.clear_approvals()),
+        &[
+            "No hay dispositivos esperando",
+            "Aprobar a miembros con cuenta",
+        ],
+    );
+    shoot(
+        "A05-invitaciones",
+        admin(Route::Invites),
+        |_| {},
+        &["ACQ-7F3K-92LD", "vencida", "Nueva invitación"],
+    );
+    shoot(
+        "A06-nueva-invitacion",
+        admin(Route::NewInvite),
+        |_| {},
+        &[
+            "Nombre para quien entra",
+            "1 dispositivo",
+            "Requiere aprobación",
+            "Crear invitación",
+        ],
+    );
     let mut h = Harness::new(admin(Route::NewInvite));
     h.click("Crear invitación");
     assert!(h.has("Invitación lista"), "{:?}", h.texts());
     h.shot("A07-invitacion-creada");
-    shoot("A08-usuarios", admin(Route::Users), |_| {}, &["Sergio Ribera", "Lucía Gómez", "Invitado", "Suspendido"]);
-    let mut h = shoot("A09-usuario", admin(Route::User(UserId(2))), |_| {}, &["Lucía Gómez", "Es admin", "Eliminar usuario"]);
+    shoot(
+        "A08-usuarios",
+        admin(Route::Users),
+        |_| {},
+        &["Sergio Ribera", "Lucía Gómez", "Invitado", "Suspendido"],
+    );
+    let mut h = shoot(
+        "A09-usuario",
+        admin(Route::User(UserId(2))),
+        |_| {},
+        &["Lucía Gómez", "Es admin", "Eliminar usuario"],
+    );
     h.click("Eliminar usuario");
     assert!(h.has("¿Eliminar a lucia@acme.example?"));
     h.shot("A23-eliminar-usuario");
-    shoot("A10-usuario-invitado", admin(Route::User(UserId(3))), |_| {}, &["Todavía no vinculó una cuenta", "Nombre visible"]);
-    shoot("A11-grupos", admin(Route::Groups), |_| {}, &["devs", "build-servers", "oficina"]);
-    shoot("A12-grupo", admin(Route::Group(GroupId(10))), |_| {}, &["Reglas que lo usan", "Perfil DNS", "Eliminar grupo"]);
-    shoot("A17-filtro-dns-admin", admin(Route::DnsAdmin), |_| {}, &["Estricto", "Familiar", "Mínimo", "Exigir el filtro"]);
-    shoot("A18-infraestructura", admin(Route::Infrastructure), |_| {}, &["Coordinadores", "gw-us no responde"]);
-    shoot("A19-identidad", admin(Route::Identity), |_| {}, &["Google", "GitHub", "Permitir invitaciones sin cuenta"]);
-    shoot("A20-proveedor-oidc", admin(Route::NewProvider), |_| {}, &["Issuer", "Client secret", "Guardar"]);
-    shoot("A21-federacion", admin(Route::Federations), |_| {}, &["cliente.example", "proveedor.example"]);
-    shoot("A22-nueva-federacion", admin(Route::NewFederation), |_| {}, &["8D2F 11A0 C3E9 7B42", "La huella coincide"]);
-    shoot("A24-dispositivo-bloqueado-admin", opts(Scenario::Admin, Some((Tab::Network, Route::Peer(DeviceId(6))))), |_| {}, &["Como admin podés abrir el acceso", "Crear regla"]);
+    shoot(
+        "A10-usuario-invitado",
+        admin(Route::User(UserId(3))),
+        |_| {},
+        &["Todavía no vinculó una cuenta", "Nombre visible"],
+    );
+    shoot(
+        "A11-grupos",
+        admin(Route::Groups),
+        |_| {},
+        &["devs", "build-servers", "oficina"],
+    );
+    shoot(
+        "A12-grupo",
+        admin(Route::Group(GroupId(10))),
+        |_| {},
+        &["Reglas que lo usan", "Perfil DNS", "Eliminar grupo"],
+    );
+    shoot(
+        "A17-filtro-dns-admin",
+        admin(Route::DnsAdmin),
+        |_| {},
+        &["Estricto", "Familiar", "Mínimo", "Exigir el filtro"],
+    );
+    shoot(
+        "A18-infraestructura",
+        admin(Route::Infrastructure),
+        |_| {},
+        &["Coordinadores", "gw-us no responde"],
+    );
+    shoot(
+        "A19-identidad",
+        admin(Route::Identity),
+        |_| {},
+        &["Google", "GitHub", "Permitir invitaciones sin cuenta"],
+    );
+    shoot(
+        "A20-proveedor-oidc",
+        admin(Route::NewProvider),
+        |_| {},
+        &["Issuer", "Client secret", "Guardar"],
+    );
+    shoot(
+        "A21-federacion",
+        admin(Route::Federations),
+        |_| {},
+        &["cliente.example", "proveedor.example"],
+    );
+    shoot(
+        "A22-nueva-federacion",
+        admin(Route::NewFederation),
+        |_| {},
+        &["8D2F 11A0 C3E9 7B42", "La huella coincide"],
+    );
+    shoot(
+        "A24-dispositivo-bloqueado-admin",
+        opts(
+            Scenario::Admin,
+            Some((Tab::Network, Route::Peer(DeviceId(6)))),
+        ),
+        |_| {},
+        &["Como admin podés abrir el acceso", "Crear regla"],
+    );
 }
 
 // -------------------------------------------------------- access rules
 
 #[test]
 fn rules_list_and_editor() {
-    shoot("P01-reglas-lista", admin(Route::Rules), |_| {}, &["Bloqueos, siempre ganan", "Permisos, el orden no importa", "Solicitudes (2)", "Pendiente: activar"]);
-    shoot("P02-reglas-vacio", admin(Route::Rules), |b| b.with_world(|w| w.clear_rules()), &["Todavía no hay reglas", "Cada persona a sus propios dispositivos"]);
+    shoot(
+        "P01-reglas-lista",
+        admin(Route::Rules),
+        |_| {},
+        &[
+            "Bloqueos, siempre ganan",
+            "Permisos, el orden no importa",
+            "Solicitudes (2)",
+            "Pendiente: activar",
+        ],
+    );
+    shoot(
+        "P02-reglas-vacio",
+        admin(Route::Rules),
+        |b| b.with_world(|w| w.clear_rules()),
+        &[
+            "Todavía no hay reglas",
+            "Cada persona a sus propios dispositivos",
+        ],
+    );
     let mut h = Harness::new(admin(Route::Rules));
     h.click("Lunes a viernes, 8:00 a 20:00");
     assert!(h.has("Editar regla"), "{:?}", h.texts());
@@ -193,14 +491,33 @@ fn rules_list_and_editor() {
     h.click("Buscar grupos, personas o dispositivos");
     h.type_text("dev");
     h.shot("P04-selector-quien");
-    shoot("P29-reglas-solo-lectura", opts(Scenario::Auditor, Some((Tab::Admin, Route::Rules))), |_| {}, &["Solo lectura", "Activa"]);
-    shoot("P30-regla-avanzada", admin(Route::AdvancedRule(RuleId(7))), |_| {}, &["Escrita como texto", "Avanzada, desde v9", "Borrar regla"]);
+    shoot(
+        "P29-reglas-solo-lectura",
+        opts(Scenario::Auditor, Some((Tab::Admin, Route::Rules))),
+        |_| {},
+        &["Solo lectura", "Activa"],
+    );
+    shoot(
+        "P30-regla-avanzada",
+        admin(Route::AdvancedRule(RuleId(7))),
+        |_| {},
+        &["Escrita como texto", "Avanzada, desde v9", "Borrar regla"],
+    );
 }
 
 #[test]
 fn rules_pickers() {
     let start = |r| admin(r);
-    shoot("P05-selector-puede-acceder-a", start(Route::PickReaches), |_| {}, &["Sus propios dispositivos", "exit-fra", "Otras organizaciones"]);
+    shoot(
+        "P05-selector-puede-acceder-a",
+        start(Route::PickReaches),
+        |_| {},
+        &[
+            "Sus propios dispositivos",
+            "exit-fra",
+            "Otras organizaciones",
+        ],
+    );
     let mut h = Harness::new(start(Route::PickPorts));
     h.click("Elegir puertos");
     h.click("SSH 22");
@@ -222,7 +539,11 @@ fn rules_errors_and_review() {
     let mut h = Harness::new(admin(Route::Rules));
     h.click_header_action();
     h.click("Revisar cambios");
-    assert!(h.has("Elegí al menos un grupo, persona o dispositivo."), "{:?}", h.texts());
+    assert!(
+        h.has("Elegí al menos un grupo, persona o dispositivo."),
+        "{:?}",
+        h.texts()
+    );
     h.shot("P09-regla-errores");
     let mut h = Harness::new(opts(Scenario::SoleAdmin, Some((Tab::Admin, Route::Rules))));
     h.click("Lunes a viernes, 8:00 a 20:00");
@@ -231,7 +552,11 @@ fn rules_errors_and_review() {
     h.click("Agregar");
     h.click("Listo");
     h.click("Revisar cambios");
-    assert!(h.has("Qué cambia".to_uppercase().as_str()) || h.has("QUÉ CAMBIA"), "{:?}", h.texts());
+    assert!(
+        h.has("Qué cambia".to_uppercase().as_str()) || h.has("QUÉ CAMBIA"),
+        "{:?}",
+        h.texts()
+    );
     h.shot("P10-revisar-cambios");
     let mut h = Harness::new(admin(Route::Rules));
     h.click_header_action();
@@ -254,17 +579,63 @@ fn rules_errors_and_review() {
 
 #[test]
 fn rules_requests() {
-    shoot("P13-solicitudes", admin(Route::Requests), |_| {}, &["Para aprobar (2)", "Desactualizada", "12 ganan acceso"]);
-    shoot("P14-solicitud-revisar", admin(Route::Request(RequestId(1))), |_| {}, &["Nota de Sergio", "Aprobar y aplicar", "Calculado sobre la versión actual, v15."]);
-    shoot("P15-solicitud-desactualizada", admin(Route::Request(RequestId(2))), |_| {}, &["La regla cambió desde que se pidió", "Pedir que la actualice"]);
-    shoot("P16-mis-solicitudes-rechazada", admin(Route::Request(RequestId(3))), |_| {}, &["Rechazada", "Motivo", "Editar y reenviar"]);
+    shoot(
+        "P13-solicitudes",
+        admin(Route::Requests),
+        |_| {},
+        &["Para aprobar (2)", "Desactualizada", "12 ganan acceso"],
+    );
+    shoot(
+        "P14-solicitud-revisar",
+        admin(Route::Request(RequestId(1))),
+        |_| {},
+        &[
+            "Nota de Sergio",
+            "Aprobar y aplicar",
+            "Calculado sobre la versión actual, v15.",
+        ],
+    );
+    shoot(
+        "P15-solicitud-desactualizada",
+        admin(Route::Request(RequestId(2))),
+        |_| {},
+        &[
+            "La regla cambió desde que se pidió",
+            "Pedir que la actualice",
+        ],
+    );
+    shoot(
+        "P16-mis-solicitudes-rechazada",
+        admin(Route::Request(RequestId(3))),
+        |_| {},
+        &["Rechazada", "Motivo", "Editar y reenviar"],
+    );
 }
 
 #[test]
 fn rules_check_access() {
-    shoot("P17-probar-acceso-permitido", admin(Route::CheckAccess { from: Some(DeviceId(102)), to: Some(DeviceId(2)) }), |_| {}, &["Permitido", "Por qué".to_uppercase().as_str()]);
-    shoot("P18-probar-acceso-bloqueado", admin(Route::CheckAccess { from: Some(DeviceId(102)), to: Some(DeviceId(13)) }), |_| {}, &["Bloqueado por una regla"]);
-    let mut h = Harness::new(admin(Route::CheckAccess { from: Some(DeviceId(103)), to: Some(DeviceId(2)) }));
+    shoot(
+        "P17-probar-acceso-permitido",
+        admin(Route::CheckAccess {
+            from: Some(DeviceId(102)),
+            to: Some(DeviceId(2)),
+        }),
+        |_| {},
+        &["Permitido", "Por qué".to_uppercase().as_str()],
+    );
+    shoot(
+        "P18-probar-acceso-bloqueado",
+        admin(Route::CheckAccess {
+            from: Some(DeviceId(102)),
+            to: Some(DeviceId(13)),
+        }),
+        |_| {},
+        &["Bloqueado por una regla"],
+    );
+    let mut h = Harness::new(admin(Route::CheckAccess {
+        from: Some(DeviceId(103)),
+        to: Some(DeviceId(2)),
+    }));
     h.click("Ahora");
     assert!(h.has("No permitido ahora"), "{:?}", h.texts());
     h.shot("P19-probar-acceso-horario-y-requisitos");
@@ -272,22 +643,76 @@ fn rules_check_access() {
 
 #[test]
 fn rules_governance() {
-    shoot("P20-historial", admin(Route::History), |_| {}, &["v16", "Actual", "Aprobó Sergio"]);
-    shoot("P21-historial-version", admin(Route::Version(14)), |_| {}, &["Pidió", "Nueva en esta versión", "Volver a v14"]);
-    shoot("P22-roles", admin(Route::Roles), |_| {}, &["Propietario", "Admin de red", "Cambios con aprobación"]);
-    shoot("P23-rol-admin-de-red", admin(Route::Role(Role::NetworkAdmin)), |_| {}, &["Marta Gómez", "Aprobación activa", "Agregar persona"]);
-    shoot("P24-exit-nodes", admin(Route::ExitNodes), |_| {}, &["exit-mia", "Revisar", "En línea", "Sin conexión"]);
-    shoot("P25-compartidos", admin(Route::Shares), |_| {}, &["Ofrecemos", "cliente.example", "Pendiente: nuevo compartido"]);
-    shoot("P26-filtro-dns-grupo", admin(Route::DnsGroup(GroupId(10))), |_| {}, &["Filtra DNS", "Perfil Estricto", "Malware"]);
-    shoot("P27-dispositivo-requisitos", admin(Route::DevicePosture(DeviceId(999))), |_| {}, &["No cumple 1 requisito", "BitLocker apagado"]);
+    shoot(
+        "P20-historial",
+        admin(Route::History),
+        |_| {},
+        &["v16", "Actual", "Aprobó Sergio"],
+    );
+    shoot(
+        "P21-historial-version",
+        admin(Route::Version(14)),
+        |_| {},
+        &["Pidió", "Nueva en esta versión", "Volver a v14"],
+    );
+    shoot(
+        "P22-roles",
+        admin(Route::Roles),
+        |_| {},
+        &["Propietario", "Admin de red", "Cambios con aprobación"],
+    );
+    shoot(
+        "P23-rol-admin-de-red",
+        admin(Route::Role(Role::NetworkAdmin)),
+        |_| {},
+        &["Marta Gómez", "Aprobación activa", "Agregar persona"],
+    );
+    shoot(
+        "P24-exit-nodes",
+        admin(Route::ExitNodes),
+        |_| {},
+        &["exit-mia", "Revisar", "En línea", "Sin conexión"],
+    );
+    shoot(
+        "P25-compartidos",
+        admin(Route::Shares),
+        |_| {},
+        &[
+            "Ofrecemos",
+            "cliente.example",
+            "Pendiente: nuevo compartido",
+        ],
+    );
+    shoot(
+        "P26-filtro-dns-grupo",
+        admin(Route::DnsGroup(GroupId(10))),
+        |_| {},
+        &["Filtra DNS", "Perfil Estricto", "Malware"],
+    );
+    shoot(
+        "P27-dispositivo-requisitos",
+        admin(Route::DevicePosture(DeviceId(999))),
+        |_| {},
+        &["No cumple 1 requisito", "BitLocker apagado"],
+    );
 }
 
 // ------------------------------------------------------------- mobile
 
 #[test]
 fn mobile() {
-    shoot("Mo01-red-conectado", phone(member(None)), |_| {}, &["Conectado"]);
-    shoot("Mo02-red-admin-con-aprobaciones", phone(opts(Scenario::Admin, None)), |_| {}, &["3 dispositivos esperan aprobación"]);
+    shoot(
+        "Mo01-red-conectado",
+        phone(member(None)),
+        |_| {},
+        &["Conectado"],
+    );
+    shoot(
+        "Mo02-red-admin-con-aprobaciones",
+        phone(opts(Scenario::Admin, None)),
+        |_| {},
+        &["3 dispositivos esperan aprobación"],
+    );
     let mut h = Harness::new(phone(opts(Scenario::Onboarding, None)));
     h.click("Tengo un código de invitación");
     h.click("ACQ-XXXX-XXXX");
@@ -295,35 +720,118 @@ fn mobile() {
     h.click("Entrar a la red");
     assert!(h.has("Permití la conexión VPN"), "{:?}", h.texts());
     h.shot("Mo03-permiso-vpn");
-    shoot("Mo04-dispositivo", phone(member(Some((Tab::Network, Route::Peer(DeviceId(3)))))), |_| {}, &["pixel-sergio"]);
+    shoot(
+        "Mo04-dispositivo",
+        phone(member(Some((Tab::Network, Route::Peer(DeviceId(3)))))),
+        |_| {},
+        &["pixel-sergio"],
+    );
     let mut h = Harness::new(phone(admin(Route::NewInvite)));
     h.click("Crear invitación");
     h.shot("Mo05-invitacion-creada");
-    shoot("Mo06-bienvenida", phone(opts(Scenario::Onboarding, None)), |_| {}, &["Tu red privada, a tu manera"]);
-    shoot("MP01-reglas-lista-movil", phone(admin(Route::Rules)), |_| {}, &["Reglas de acceso"]);
-    shoot("MP05-selector-puede-acceder-a-movil", phone(admin(Route::PickReaches)), |_| {}, &["Sus propios dispositivos"]);
+    shoot(
+        "Mo06-bienvenida",
+        phone(opts(Scenario::Onboarding, None)),
+        |_| {},
+        &["Tu red privada, a tu manera"],
+    );
+    shoot(
+        "MP01-reglas-lista-movil",
+        phone(admin(Route::Rules)),
+        |_| {},
+        &["Reglas de acceso"],
+    );
+    shoot(
+        "MP05-selector-puede-acceder-a-movil",
+        phone(admin(Route::PickReaches)),
+        |_| {},
+        &["Sus propios dispositivos"],
+    );
     let mut h = Harness::new(phone(admin(Route::Rules)));
     h.runner.scroll((390., 600.), (0., -500.));
     h.settle();
     h.click_toggle_of("5 dispositivos");
     assert!(h.has("Enviar para aprobación"), "{:?}", h.texts());
     h.shot("MP12-enviar-para-aprobacion-movil");
-    shoot("MP14-solicitud-revisar-movil", phone(admin(Route::Request(RequestId(1)))), |_| {}, &["Aprobar y aplicar"]);
-    shoot("MP28-miembro-bloqueado-por-requisitos-movil", phone(member(Some((Tab::Network, Route::PostureBlocked(DeviceId(104)))))), |_| {}, &["No podés acceder por ahora"]);
+    shoot(
+        "MP14-solicitud-revisar-movil",
+        phone(admin(Route::Request(RequestId(1)))),
+        |_| {},
+        &["Aprobar y aplicar"],
+    );
+    shoot(
+        "MP28-miembro-bloqueado-por-requisitos-movil",
+        phone(member(Some((
+            Tab::Network,
+            Route::PostureBlocked(DeviceId(104)),
+        )))),
+        |_| {},
+        &["No podés acceder por ahora"],
+    );
 }
 
 // --------------------------------------------------------------- dark
 
 #[test]
 fn dark_theme() {
-    shoot("D01-red-conectado", dark(member(None)), |_| {}, &["Conectado"]);
-    shoot("D02-red-coordinador-inaccesible", dark(member(None)), |b| b.with_world(|w| w.connection(Connection::Degraded)), &["Coordinador inaccesible"]);
-    shoot("D03-red-desconectado", dark(member(None)), |b| b.with_world(|w| w.connection(Connection::Disconnected)), &["Desconectado"]);
-    shoot("D04-dispositivo-bloqueado", dark(member(Some((Tab::Network, Route::Peer(DeviceId(6)))))), |_| {}, &["Bloqueado por la policy"]);
-    shoot("D05-dns-activo", dark(member(Some((Tab::Dns, Route::Dns)))), |_| {}, &["Filtro DNS"]);
-    shoot("D06-ajustes", dark(member(Some((Tab::Settings, Route::Settings)))), |_| {}, &["Oscuro"]);
-    shoot("D07-admin-inicio", dark(admin(Route::Admin)), |_| {}, &["Aprobaciones"]);
-    shoot("D08-reglas", dark(admin(Route::Rules)), |_| {}, &["Reglas de acceso"]);
-    shoot("D09-bienvenida", dark(opts(Scenario::Onboarding, None)), |_| {}, &["Tu red privada, a tu manera"]);
-    shoot("D10-mobile-red-conectado", dark(phone(member(None))), |_| {}, &["Conectado"]);
+    shoot(
+        "D01-red-conectado",
+        dark(member(None)),
+        |_| {},
+        &["Conectado"],
+    );
+    shoot(
+        "D02-red-coordinador-inaccesible",
+        dark(member(None)),
+        |b| b.with_world(|w| w.connection(Connection::Degraded)),
+        &["Coordinador inaccesible"],
+    );
+    shoot(
+        "D03-red-desconectado",
+        dark(member(None)),
+        |b| b.with_world(|w| w.connection(Connection::Disconnected)),
+        &["Desconectado"],
+    );
+    shoot(
+        "D04-dispositivo-bloqueado",
+        dark(member(Some((Tab::Network, Route::Peer(DeviceId(6)))))),
+        |_| {},
+        &["Bloqueado por la policy"],
+    );
+    shoot(
+        "D05-dns-activo",
+        dark(member(Some((Tab::Dns, Route::Dns)))),
+        |_| {},
+        &["Filtro DNS"],
+    );
+    shoot(
+        "D06-ajustes",
+        dark(member(Some((Tab::Settings, Route::Settings)))),
+        |_| {},
+        &["Oscuro"],
+    );
+    shoot(
+        "D07-admin-inicio",
+        dark(admin(Route::Admin)),
+        |_| {},
+        &["Aprobaciones"],
+    );
+    shoot(
+        "D08-reglas",
+        dark(admin(Route::Rules)),
+        |_| {},
+        &["Reglas de acceso"],
+    );
+    shoot(
+        "D09-bienvenida",
+        dark(opts(Scenario::Onboarding, None)),
+        |_| {},
+        &["Tu red privada, a tu manera"],
+    );
+    shoot(
+        "D10-mobile-red-conectado",
+        dark(phone(member(None))),
+        |_| {},
+        &["Conectado"],
+    );
 }

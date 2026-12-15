@@ -38,12 +38,22 @@ pub fn line(content: impl Into<String>, size: f32, weight: i32, color: Color) ->
 }
 
 /// Pieces of metadata separated by a small dot drawn as a shape.
+#[must_use]
 pub fn meta(parts: &[String], size: f32, color: Color) -> Element {
-    let mut row = rect().horizontal().cross_align(Alignment::center()).spacing(3.5);
+    let mut row = rect()
+        .horizontal()
+        .cross_align(Alignment::center())
+        .spacing(3.5);
     let mut first = true;
     for part in parts.iter().filter(|p| !p.is_empty()) {
         if !first {
-            row = row.child(rect().width(Size::px(2.)).height(Size::px(2.)).corner_radius(1.).background(color));
+            row = row.child(
+                rect()
+                    .width(Size::px(2.))
+                    .height(Size::px(2.))
+                    .corner_radius(1.)
+                    .background(color),
+            );
         }
         first = false;
         row = row.child(line(part.clone(), size, 400, color));
@@ -52,8 +62,14 @@ pub fn meta(parts: &[String], size: f32, color: Color) -> Element {
 }
 
 /// Wrapping variant of [`meta`] for long descriptions: words joined by commas.
+#[must_use]
 pub fn sentence(parts: &[String]) -> String {
-    parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(", ")
+    parts
+        .iter()
+        .filter(|p| !p.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Section label above a card ("Direcciones", "BLOQUEOS, SIEMPRE GANAN").
@@ -62,6 +78,7 @@ pub fn section(title: impl Into<String>, palette: Palette) -> Label {
 }
 
 /// Upper-case section label of page 07.
+#[must_use]
 pub fn caps(title: &str, palette: Palette) -> Label {
     line(title.to_uppercase(), 11., 700, palette.ink_subtle).letter_spacing(0.2)
 }
@@ -105,24 +122,34 @@ impl std::fmt::Debug for Action {
 }
 
 /// White card with border and radius 12 that groups rows.
+#[must_use]
 pub fn card(palette: Palette) -> Rect {
     rect()
         .width(Size::fill())
         .background(palette.surface)
-        .border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(palette.border))
+        .border(
+            Border::new()
+                .width(1.)
+                .alignment(BorderAlignment::Inner)
+                .fill(palette.border),
+        )
         .corner_radius(12.)
         .overflow(Overflow::Clip)
 }
 
 /// Divider inset 12 px from the left, between rows of a card.
+#[must_use]
 pub fn divider(palette: Palette) -> Rect {
-    rect()
-        .width(Size::fill())
-        .padding((0., 0., 0., 12.))
-        .child(rect().width(Size::fill()).height(Size::px(1.)).background(palette.border))
+    rect().width(Size::fill()).padding((0., 0., 0., 12.)).child(
+        rect()
+            .width(Size::fill())
+            .height(Size::px(1.))
+            .background(palette.border),
+    )
 }
 
 /// Joins rows with dividers.
+#[must_use]
 pub fn rows(palette: Palette, items: Vec<Element>) -> Rect {
     let mut out = card(palette);
     let count = items.len();
@@ -136,7 +163,13 @@ pub fn rows(palette: Palette, items: Vec<Element>) -> Rect {
 }
 
 /// Square tile with an icon, as in list rows of admin screens.
-pub fn icon_tile(icon: crate::ui::icons::IconName, size: f32, background: Color, color: Color) -> Rect {
+#[must_use]
+pub fn icon_tile(
+    icon: crate::ui::icons::IconName,
+    size: f32,
+    background: Color,
+    color: Color,
+) -> Rect {
     rect()
         .width(Size::px(size))
         .height(Size::px(size))
@@ -148,5 +181,9 @@ pub fn icon_tile(icon: crate::ui::icons::IconName, size: f32, background: Color,
 
 /// Gives a list item a stable identity across reorders.
 pub fn keyed(key: impl std::hash::Hash, element: impl IntoElement) -> Element {
-    rect().width(Size::fill()).key(key).child(element).into_element()
+    rect()
+        .width(Size::fill())
+        .key(key)
+        .child(element)
+        .into_element()
 }

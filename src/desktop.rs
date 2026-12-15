@@ -33,8 +33,12 @@ pub fn start() -> Result<Arc<Runtime>, IstmoError> {
 
     // Local hosts answer in-process; their calls never reach `outbound`.
     runtime.register_host(OpenerHost::new(DesktopOpener::default()));
-    runtime.register_host(istmo_notifications::NotificationsHost::new(istmo_notifications::DesktopNotifications::default()));
-    runtime.register_host(istmo_autostart::AutostartHost::new(istmo_autostart::DesktopAutostart::new(istmo_autostart::autostart_config!())));
+    runtime.register_host(istmo_notifications::NotificationsHost::new(
+        istmo_notifications::DesktopNotifications::default(),
+    ));
+    runtime.register_host(istmo_autostart::AutostartHost::new(
+        istmo_autostart::DesktopAutostart::new(istmo_autostart::autostart_config!()),
+    ));
     match istmo_share::DesktopShare::with_global_registry() {
         Ok(share) => runtime.register_host(istmo_share::ShareHost::new(share)),
         Err(err) => log::warn!("no desktop share sheet: {err}"),
@@ -104,10 +108,20 @@ fn tray_svg(state: TrayState) -> String {
         TrayState::Connecting => (0.5, true, ""),
         TrayState::Disconnected => (0.35, false, ""),
         TrayState::Attention => (1.0, true, "<circle cx='212' cy='44' r='44' fill='#000'/>"),
-        TrayState::Error => (0.35, false, "<rect x='-12' y='116' width='280' height='24' transform='rotate(45 128 128)' fill='#000'/>"),
+        TrayState::Error => (
+            0.35,
+            false,
+            "<rect x='-12' y='116' width='280' height='24' transform='rotate(45 128 128)' fill='#000'/>",
+        ),
     };
-    let dot = if dot { "<circle cx='128' cy='128' r='18'/>" } else { "" };
-    format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'><g fill='#000' opacity='{opacity}'>{SYMBOL}{dot}</g>{extra}</svg>")
+    let dot = if dot {
+        "<circle cx='128' cy='128' r='18'/>"
+    } else {
+        ""
+    };
+    format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'><g fill='#000' opacity='{opacity}'>{SYMBOL}{dot}</g>{extra}</svg>"
+    )
 }
 
 /// Native menu items (board T1).
@@ -130,7 +144,11 @@ enum PopoverCommand {
     Quit,
 }
 
-fn menu(state: TrayState, org: &str, dns: bool) -> impl istmo_tray::MenuSource<Action = TrayAction> {
+fn menu(
+    state: TrayState,
+    org: &str,
+    dns: bool,
+) -> impl istmo_tray::MenuSource<Action = TrayAction> {
     let header = match state {
         TrayState::Connected => format!("Conectado a {org}"),
         TrayState::Connecting => "Conectando".to_owned(),
@@ -138,11 +156,17 @@ fn menu(state: TrayState, org: &str, dns: bool) -> impl istmo_tray::MenuSource<A
         TrayState::Error => "Servicio no disponible".to_owned(),
         TrayState::Disconnected => "Desconectado".to_owned(),
     };
-    let connected = matches!(state, TrayState::Connected | TrayState::Connecting | TrayState::Attention);
+    let connected = matches!(
+        state,
+        TrayState::Connected | TrayState::Connecting | TrayState::Attention
+    );
     Menu::new()
         .header(header)
         .separator()
-        .item(TrayAction::Toggle, if connected { "Desconectar" } else { "Conectar" })
+        .item(
+            TrayAction::Toggle,
+            if connected { "Desconectar" } else { "Conectar" },
+        )
         .shortcut("CmdOrCtrl+D")
         .item(TrayAction::ExitNode, "Exit node")
         .check(TrayAction::Dns, "Filtro DNS activo", dns)
@@ -168,7 +192,9 @@ fn tray_state(client: &Client) -> (TrayState, String, bool) {
                 (_, TunnelState::Failed { .. }, _) => TrayState::Error,
                 (_, _, false) => TrayState::Disconnected,
                 (SessionState::Connected, TunnelState::Up { .. }, true) => TrayState::Connected,
-                (SessionState::Disconnected { .. } | SessionState::Stopped { .. }, _, true) => TrayState::Attention,
+                (SessionState::Disconnected { .. } | SessionState::Stopped { .. }, _, true) => {
+                    TrayState::Attention
+                }
                 _ => TrayState::Connecting,
             };
             (state, org, s.preferences.accept_dns)
@@ -179,12 +205,18 @@ fn tray_state(client: &Client) -> (TrayState, String, bool) {
 
 /// Builds the tray; menu actions that change the service go straight to
 /// the IPC client, the rest to the popover.
-fn tray(popover: UnboundedSender<PopoverCommand>, links: UnboundedSender<String>) -> Option<Tray<TrayAction>> {
+fn tray(
+    popover: UnboundedSender<PopoverCommand>,
+    links: UnboundedSender<String>,
+) -> Option<Tray<TrayAction>> {
     let client = Client::default();
     let (state, org, dns) = tray_state(&client);
-    let icon = Icon::svg(tray_svg(state).into_bytes()).inspect_err(|e| log::warn!("tray icon: {e}")).ok()?.template();
+    let icon = Icon::svg(tray_svg(state).into_bytes())
+        .inspect_err(|e| log::warn!("tray icon: {e}"))
+        .ok()?
+        .template();
     let click = popover.clone();
-    let menu_client = client.clone();
+    let menu_client = client;
     let tray = Tray::builder()
         .icon(icon)
         .tooltip("acequia")
@@ -194,14 +226,21 @@ fn tray(popover: UnboundedSender<PopoverCommand>, links: UnboundedSender<String>
         })
         .on_menu(move |action, _| match action {
             TrayAction::Toggle => {
-                let up = !matches!(tray_state(&menu_client).0, TrayState::Connected | TrayState::Connecting | TrayState::Attention);
-                if let Err(e) = menu_client.request(if up { &Request::Up } else { &Request::Down }) {
+                let up = !matches!(
+                    tray_state(&menu_client).0,
+                    TrayState::Connected | TrayState::Connecting | TrayState::Attention
+                );
+                if let Err(e) = menu_client.request(if up { &Request::Up } else { &Request::Down })
+                {
                     log::warn!("tray could not change the connection: {e}");
                 }
             }
             TrayAction::Dns => {
                 let (_, _, dns) = tray_state(&menu_client);
-                let update = acequia_ipc::PreferencesUpdate { accept_dns: Some(!dns), exit_node: None };
+                let update = acequia_ipc::PreferencesUpdate {
+                    accept_dns: Some(!dns),
+                    exit_node: None,
+                };
                 if let Err(e) = menu_client.request(&Request::SetPreferences(update)) {
                     log::warn!("tray could not change DNS: {e}");
                 }
@@ -230,32 +269,37 @@ fn tray(popover: UnboundedSender<PopoverCommand>, links: UnboundedSender<String>
 
 /// Keeps the tray icon and menu in step with the service's state events.
 fn watch_service(handle: istmo_tray::TrayHandle<TrayAction>) {
-    let spawned = std::thread::Builder::new().name("acequia-tray".into()).spawn(move || {
-        let client = Client::default();
-        loop {
-            match client.subscribe(Topics { state: true, peers: false }) {
-                Ok(stream) => loop {
-                    match stream.recv_timeout(Duration::from_secs(30)) {
-                        Ok(Some(Event::State(_)) | None) => {
-                            let (state, org, dns) = tray_state(&client);
-                            if let Ok(icon) = Icon::svg(tray_svg(state).into_bytes()) {
-                                let _ = handle.set_icon(icon.template());
+    let spawned = std::thread::Builder::new()
+        .name("acequia-tray".into())
+        .spawn(move || {
+            let client = Client::default();
+            loop {
+                match client.subscribe(Topics {
+                    state: true,
+                    peers: false,
+                }) {
+                    Ok(stream) => loop {
+                        match stream.recv_timeout(Duration::from_secs(30)) {
+                            Ok(Some(Event::State(_)) | None) => {
+                                let (state, org, dns) = tray_state(&client);
+                                if let Ok(icon) = Icon::svg(tray_svg(state).into_bytes()) {
+                                    let _ = handle.set_icon(icon.template());
+                                }
+                                let _ = handle.set_menu(menu(state, &org, dns));
                             }
-                            let _ = handle.set_menu(menu(state, &org, dns));
+                            Ok(Some(_)) => {}
+                            Err(_) => break,
                         }
-                        Ok(Some(_)) => {}
-                        Err(_) => break,
-                    }
-                },
-                Err(_) => {
-                    if let Ok(icon) = Icon::svg(tray_svg(TrayState::Error).into_bytes()) {
-                        let _ = handle.set_icon(icon.template());
+                    },
+                    Err(_) => {
+                        if let Ok(icon) = Icon::svg(tray_svg(TrayState::Error).into_bytes()) {
+                            let _ = handle.set_icon(icon.template());
+                        }
                     }
                 }
+                std::thread::sleep(Duration::from_secs(5));
             }
-            std::thread::sleep(Duration::from_secs(5));
-        }
-    });
+        });
     if let Err(e) = spawned {
         log::error!("cannot watch the service for the tray: {e}");
     }
@@ -263,21 +307,41 @@ fn watch_service(handle: istmo_tray::TrayHandle<TrayAction>) {
 
 /// Where the popover goes: under the icon for a top panel, above it for a
 /// bottom one, inside the monitor.
-fn popover_position(anchor: Option<istmo_tray::Anchor>, window: &winit::window::Window) -> Option<winit::dpi::PhysicalPosition<i32>> {
+fn popover_position(
+    anchor: Option<istmo_tray::Anchor>,
+    window: &winit::window::Window,
+) -> Option<winit::dpi::PhysicalPosition<i32>> {
     let anchor = anchor?;
     if matches!(anchor.precision, istmo_tray::AnchorPrecision::Unreliable) {
         return None;
     }
-    let scale = window.scale_factor();
-    let (w, h) = ((POPOVER.0 * scale) as i32, (POPOVER.1 * scale) as i32);
+    let size = window.outer_size();
+    let (width, height) = (
+        i32::try_from(size.width).ok()?,
+        i32::try_from(size.height).ok()?,
+    );
     let monitor = window.current_monitor()?;
-    let (mx, my) = (monitor.position().x, monitor.position().y);
-    let (mw, mh) = (monitor.size().width as i32, monitor.size().height as i32);
-    let r = anchor.rect;
-    let below = r.y < my + mh / 2;
-    let x = (r.x + r.width as i32 / 2 - w / 2).clamp(mx + 8, mx + mw - w - 8);
-    let y = if below { r.y + r.height as i32 + 8 } else { r.y - h - 8 };
-    Some(winit::dpi::PhysicalPosition::new(x, y))
+    let origin = monitor.position();
+    let (screen_width, screen_height) = (
+        i32::try_from(monitor.size().width).ok()?,
+        i32::try_from(monitor.size().height).ok()?,
+    );
+    let icon = anchor.rect;
+    let (icon_width, icon_height) = (
+        i32::try_from(icon.width).ok()?,
+        i32::try_from(icon.height).ok()?,
+    );
+    let top_panel = icon.y < origin.y + screen_height / 2;
+    let left = (icon.x + icon_width / 2 - width / 2).clamp(
+        origin.x + 8,
+        (origin.x + screen_width - width - 8).max(origin.x + 8),
+    );
+    let top = if top_panel {
+        icon.y + icon_height + 8
+    } else {
+        icon.y - height - 8
+    };
+    Some(winit::dpi::PhysicalPosition::new(left, top))
 }
 
 thread_local! {
@@ -306,100 +370,128 @@ pub fn run(app: &App) {
     // OS theme through istmo: the desktop publisher samples the system
     // setting; the client stream feeds the interface.
     let theme = istmo::plugins::ThemePreferenceClient::from_runtime(&runtime).ok();
-    let dark_now = theme.as_ref().and_then(|t| t.current().ok().flatten()).is_some_and(|t| t.color_scheme == istmo::plugins::ColorScheme::Dark);
+    let dark_now = theme
+        .as_ref()
+        .and_then(|t| t.current().ok().flatten())
+        .is_some_and(|t| t.color_scheme == istmo::plugins::ColorScheme::Dark);
     if let Ok(mut publisher) = istmo::plugins::ThemePreferencePublisher::install(&runtime) {
-        let _ = std::thread::Builder::new().name("acequia-theme".into()).spawn(move || {
-            loop {
-                publisher.tick();
-                std::thread::sleep(Duration::from_secs(5));
-            }
-        });
+        let _ = std::thread::Builder::new()
+            .name("acequia-theme".into())
+            .spawn(move || {
+                loop {
+                    publisher.tick();
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+            });
     }
     if let Some(theme) = theme {
         let stream = theme.stream();
-        let _ = std::thread::Builder::new().name("acequia-theme-feed".into()).spawn(move || {
-            while let Ok(pref) = stream.recv() {
-                if theme_tx.unbounded_send(pref.color_scheme == istmo::plugins::ColorScheme::Dark).is_err() {
-                    return;
+        let _ = std::thread::Builder::new()
+            .name("acequia-theme-feed".into())
+            .spawn(move || {
+                while let Ok(pref) = stream.recv() {
+                    if theme_tx
+                        .unbounded_send(pref.color_scheme == istmo::plugins::ColorScheme::Dark)
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
-            }
-        });
+            });
     }
     // Notification taps and OS links arrive as istmo deep links.
     if let Ok(deep_links) = istmo::plugins::DeepLinks::from_runtime(&runtime) {
         let stream = deep_links.stream();
         let links = link_tx.clone();
         let show = popover_tx.clone();
-        let _ = std::thread::Builder::new().name("acequia-links".into()).spawn(move || {
-            while let Ok(link) = stream.recv() {
-                let _ = links.unbounded_send(link.uri);
-                let _ = show.unbounded_send(PopoverCommand::Show);
-            }
-        });
+        let _ = std::thread::Builder::new()
+            .name("acequia-links".into())
+            .spawn(move || {
+                while let Ok(link) = stream.recv() {
+                    let _ = links.unbounded_send(link.uri);
+                    let _ = show.unbounded_send(PopoverCommand::Show);
+                }
+            });
     }
 
     let hide = popover_tx.clone();
     platform.on_dismiss(move || {
         let _ = hide.unbounded_send(PopoverCommand::Hide);
     });
-    let tray = tray(popover_tx.clone(), link_tx);
+    let tray = tray(popover_tx, link_tx);
     // Without a tray host the popover is the only way in: show it. Debug
     // builds also open it with `ACEQUIA_POPOVER=open`.
-    let open = cfg!(debug_assertions) && std::env::var("ACEQUIA_POPOVER").is_ok_and(|v| v == "open");
+    let open =
+        cfg!(debug_assertions) && std::env::var("ACEQUIA_POPOVER").is_ok_and(|v| v == "open");
     let start_visible = tray.is_none() || open;
 
-    let config = app.config(platform, FormFactor::Tray, Insets::default(), dark_now, Feed::new(theme_rx), Feed::new(link_rx));
+    let config = app.config(
+        platform,
+        FormFactor::Tray,
+        Insets::default(),
+        dark_now,
+        Feed::new(theme_rx),
+        Feed::new(link_rx),
+    );
     let mut window = WindowConfig::new(root(config))
         .with_title("acequia")
         .with_size(POPOVER.0, POPOVER.1)
         .with_decorations(false)
         .with_resizable(false)
         .with_app_id(env!("ISTMO_APP_BUNDLE_ID"))
-        .with_window_attributes(move |attributes, _| attributes.with_visible(start_visible).with_window_level(winit::window::WindowLevel::AlwaysOnTop))
+        .with_window_attributes(move |attributes, _| {
+            attributes
+                .with_visible(start_visible)
+                .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+        })
         .with_window_handle(|window| POPOVER_ID.with(|id| id.set(Some(window.id()))));
     if let Some(icon) = istmo::app_icon!() {
         window = window.with_icon(LaunchConfig::window_icon(icon));
     }
-    let mut launch_config = LaunchConfig::new().with_exit_on_close(false).with_window(window);
+    let mut launch_config = LaunchConfig::new()
+        .with_exit_on_close(false)
+        .with_window(window);
     for (name, bytes) in FONTS {
         launch_config = launch_config.with_font(name, bytes);
     }
-    let launch_config = launch_config.with_default_font(crate::ui::theme::FONT_FAMILY).with_task(move |proxy| async move {
-        let visible = Rc::new(Cell::new(start_visible));
-        while let Some(command) = popover_rx.next().await {
-            let visible = Rc::clone(&visible);
-            let _ = proxy
-                .post_callback(move |ctx| match command {
-                    PopoverCommand::Quit => ctx.exit(),
-                    PopoverCommand::Hide => {
-                        with_popover(ctx, |w| w.set_visible(false));
-                        visible.set(false);
-                    }
-                    PopoverCommand::Toggle(_) if visible.get() => {
-                        with_popover(ctx, |w| w.set_visible(false));
-                        visible.set(false);
-                    }
-                    PopoverCommand::Toggle(anchor) => {
-                        with_popover(ctx, |w| {
-                            if let Some(position) = popover_position(anchor, w) {
-                                w.set_outer_position(position);
-                            }
-                            w.set_visible(true);
-                            w.focus_window();
-                        });
-                        visible.set(true);
-                    }
-                    PopoverCommand::Show => {
-                        with_popover(ctx, |w| {
-                            w.set_visible(true);
-                            w.focus_window();
-                        });
-                        visible.set(true);
-                    }
-                })
-                .await;
-        }
-    });
+    let launch_config = launch_config
+        .with_default_font(crate::ui::theme::FONT_FAMILY)
+        .with_task(move |proxy| async move {
+            let visible = Rc::new(Cell::new(start_visible));
+            while let Some(command) = popover_rx.next().await {
+                let visible = Rc::clone(&visible);
+                let _ = proxy
+                    .post_callback(move |ctx| match command {
+                        PopoverCommand::Quit => ctx.exit(),
+                        PopoverCommand::Hide => {
+                            with_popover(ctx, |w| w.set_visible(false));
+                            visible.set(false);
+                        }
+                        PopoverCommand::Toggle(_) if visible.get() => {
+                            with_popover(ctx, |w| w.set_visible(false));
+                            visible.set(false);
+                        }
+                        PopoverCommand::Toggle(anchor) => {
+                            with_popover(ctx, |w| {
+                                if let Some(position) = popover_position(anchor, w) {
+                                    w.set_outer_position(position);
+                                }
+                                w.set_visible(true);
+                                w.focus_window();
+                            });
+                            visible.set(true);
+                        }
+                        PopoverCommand::Show => {
+                            with_popover(ctx, |w| {
+                                w.set_visible(true);
+                                w.focus_window();
+                            });
+                            visible.set(true);
+                        }
+                    })
+                    .await;
+            }
+        });
     launch(launch_config);
     drop(tray);
 }
