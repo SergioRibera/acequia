@@ -3578,7 +3578,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 [[package]]
 name = "istmo"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "istmo-android",
  "istmo-core",
@@ -3590,7 +3590,7 @@ dependencies = [
 [[package]]
 name = "istmo-android"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "android-activity",
  "flume 0.11.1",
@@ -3604,7 +3604,7 @@ dependencies = [
 [[package]]
 name = "istmo-autostart"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "ashpd",
  "flume 0.11.1",
@@ -3623,7 +3623,7 @@ dependencies = [
 [[package]]
 name = "istmo-build"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "embed-resource",
  "globset",
@@ -3641,7 +3641,7 @@ dependencies = [
 [[package]]
 name = "istmo-core"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "flume 0.11.1",
  "futures-core",
@@ -3656,7 +3656,7 @@ dependencies = [
 [[package]]
 name = "istmo-ios"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "flume 0.11.1",
  "istmo-core",
@@ -3668,7 +3668,7 @@ dependencies = [
 [[package]]
 name = "istmo-macros"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3678,12 +3678,12 @@ dependencies = [
 [[package]]
 name = "istmo-menu"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 
 [[package]]
 name = "istmo-notifications"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "block2 0.6.2",
  "flume 0.11.1",
@@ -3715,7 +3715,7 @@ dependencies = [
 [[package]]
 name = "istmo-opener"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "flume 0.11.1",
  "istmo-build",
@@ -3726,7 +3726,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "block2 0.6.2",
  "flume 0.11.1",
@@ -3748,7 +3748,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins-schema"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "istmo-build",
 ]
@@ -3756,7 +3756,7 @@ dependencies = [
 [[package]]
 name = "istmo-share"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "dispatch2",
  "flume 0.11.1",
@@ -3776,7 +3776,7 @@ dependencies = [
 [[package]]
 name = "istmo-tray"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3800,7 +3800,7 @@ dependencies = [
 [[package]]
 name = "istmo-vpn"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "async-io",
  "core-foundation 0.10.1",
@@ -3822,7 +3822,7 @@ dependencies = [
 [[package]]
 name = "istmo-window"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
+source = "git+https://github.com/SergioRibera/istmo?rev=def61394466d1a7adca5fe444c2a0e0fc15e7dd1#def61394466d1a7adca5fe444c2a0e0fc15e7dd1"
 dependencies = [
  "raw-window-handle",
 ]
@@ -9060,7 +9060,7 @@ dependencies = [
 [[package]]
 name = "zudp"
 version = "0.5.0"
-source = "git+https://github.com/OxidShell/zudp?rev=74965872ba2cd1804563cfb0af93d489a4445518#74965872ba2cd1804563cfb0af93d489a4445518"
+source = "git+https://github.com/OxidShell/zudp?rev=02f5f9d2f1e64a3ac0caa9a42b3bce133a73f726#02f5f9d2f1e64a3ac0caa9a42b3bce133a73f726"
 dependencies = [
  "bytes",
  "dashmap",
