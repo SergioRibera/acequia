@@ -42,6 +42,13 @@ monochrome = "assets/icon-monochrome.xml"
 # extensions = ["pdf"]
 # mime_types = ["application/pdf"]
 
+# The packet tunnel extension on iOS: istmo-vpn's NEPacketTunnelProvider
+# linking the tunnel core without the interface. Android runs the tunnel
+# in the app's process (istmo-vpn's VpnService), so it needs nothing here.
+[[app.ios_extension]]
+point = "packet-tunnel"
+crate = "crates/acequia-ios-tunnel"
+
 [min_versions]
 android = 26                      # minSdk
 ios     = "14.0"                  # IPHONEOS_DEPLOYMENT_TARGET

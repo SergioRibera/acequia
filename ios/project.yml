@@ -42,3 +42,6 @@ targets:
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
+        # Network Extension (packet tunnel) for the VPN profile; the keys
+        # between the istmo markers come from the plugins' fragments.
+        CODE_SIGN_ENTITLEMENTS: AcequiaApp/AcequiaApp.entitlements

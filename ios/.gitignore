@@ -7,3 +7,6 @@ DerivedData/
 */Plugins/IstmoMain.swift
 */Plugins/IstmoPluginRegistry.swift
 */Info.plist.background.xml
+# Sidecars istmo-build writes for apps without managed blocks (absolute
+# paths inside); the entitlements and Info.plist carry the markers instead.
+*/*.plugins.xml
