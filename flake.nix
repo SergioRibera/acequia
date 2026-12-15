@@ -404,6 +404,9 @@
             # Network debugging and tunnel benchmarks.
             iperf3
             iproute2
+            # Exit-node forwarding (istmo's Forwarding) in the namespace tests.
+            nftables
+            iptables
             wireguard-tools
             wireguard-go
             boringtun
