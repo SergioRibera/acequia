@@ -19,9 +19,12 @@ options:
   defaultConfig: Debug
 
 packages:
+  # The same istmo revision as `[patch.crates-io]` in Cargo.toml: the
+  # Swift runtime and the Rust crates are one version (the app entry
+  # installs the deep-link callbacks invite links arrive through).
   IstmoRuntime:
     url: https://github.com/SergioRibera/istmo
-    exactVersion: "0.1.1-alpha.11"
+    revision: cf19e073ceb411b15f08c3082564abae39b89659
 
 settings:
   base:

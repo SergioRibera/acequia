@@ -237,24 +237,25 @@ tempfile.workspace = true
 
 # istmo from git until its next release: the desktop module of `istmo-vpn`
 # (tunnel device, link setup, socket bypass, system DNS, network monitor)
-# and the mobile tunnel's packet I/O are only on `main`. Every istmo crate
+# and the mobile tunnel's packet I/O are only on `main`, like the host
+# activities and iOS app entry publishing opened links. Every istmo crate
 # comes from the same revision so the workspace builds one copy of each, the
 # plugins included (the published istmo-notifications ships no Android sources).
 [patch.crates-io]
-istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-autostart      = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-notifications  = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-share          = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-tray           = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
-istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "6a71e4100ec9d411956386789094939ee73735c7" }
+istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-autostart      = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-notifications  = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-share          = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-tray           = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
 # zudp from git until 0.5 is published: wire version 6 (flow-controlled
 # reliable streams, authenticated Close), IK-only sockets, the runtime key
 # allowlist, relay path validation and the hook that sets options on every
