@@ -220,7 +220,11 @@ impl Daemon {
             .map_err(DaemonError::Endpoint)?;
         shared.set_publisher(server.publisher());
 
-        let fetcher = Fetcher::new(FetchConfig::new(settings.cache_dir.join("blocklists")))
+        let fetch = FetchConfig {
+            public_only: !settings.dns.blocklists_from_private,
+            ..FetchConfig::node(settings.cache_dir.join("blocklists"))
+        };
+        let fetcher = Fetcher::new(fetch)
             .inspect_err(|error| tracing::warn!(%error, "blocklists will not be downloaded"))
             .ok();
         let blocklists = Blocklists::start(fetcher, Arc::clone(&resolver), Arc::clone(&shared));

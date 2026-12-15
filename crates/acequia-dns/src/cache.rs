@@ -1,20 +1,30 @@
 //! Response cache for forwarded queries. TTLs are honored and clamped,
 //! negative answers are cached per RFC 2308 (only with an SOA, for
 //! `min(SOA TTL, SOA minimum)`), and the cache holds at most a configured
-//! number of entries, evicting the oldest insertion first.
+//! number of bytes, evicting the oldest insertion first. Large answers
+//! (many records or a large wire size) are served but never cached, so
+//! clients asking for names with huge record sets cannot fill memory.
 
 use std::collections::{HashMap, VecDeque};
+use std::mem::size_of;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hickory_proto::op::{Message, ResponseCode};
 use hickory_proto::rr::{DNSClass, LowerName, RData, Record, RecordType};
+use hickory_proto::serialize::binary::BinEncodable;
 
 /// Cache limits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CacheConfig {
-    /// Most entries kept; 0 disables caching.
-    pub max_entries: usize,
+    /// Most bytes the entries may hold, estimated from the records they
+    /// keep (in-memory structs plus their wire size); 0 disables caching.
+    pub max_bytes: usize,
+    /// Answers whose records take more wire bytes than this are not
+    /// cached.
+    pub max_entry_bytes: usize,
+    /// Answers with more records than this (all sections) are not cached.
+    pub max_entry_records: usize,
     /// Positive TTLs below this are raised to it, seconds.
     pub min_ttl: u32,
     /// Positive TTLs above this are lowered to it, seconds.
@@ -26,10 +36,24 @@ pub struct CacheConfig {
 impl Default for CacheConfig {
     fn default() -> Self {
         Self {
-            max_entries: 10_000,
+            max_bytes: 32 << 20,
+            max_entry_bytes: 4_096,
+            max_entry_records: 64,
             min_ttl: 0,
             max_ttl: 86_400,
             max_negative_ttl: 3_600,
+        }
+    }
+}
+
+impl CacheConfig {
+    /// Limits for memory-constrained resolvers: phones (the iOS packet
+    /// tunnel extension) and the forwarder an exit node runs for its users.
+    #[must_use]
+    pub fn compact() -> Self {
+        Self {
+            max_bytes: 2 << 20,
+            ..Self::default()
         }
     }
 }
@@ -61,11 +85,15 @@ struct Entry {
     stored: Instant,
     expires: Instant,
     generation: u64,
+    /// What the entry counts against [`CacheConfig::max_bytes`].
+    cost: usize,
 }
 
 #[derive(Debug, Default)]
 struct Inner {
     map: HashMap<CacheKey, Entry>,
+    /// Sum of the entries' costs.
+    bytes: usize,
     /// Insertion order; stale entries (replaced or removed keys) are skipped
     /// by comparing generations.
     order: VecDeque<(CacheKey, u64)>,
@@ -96,7 +124,7 @@ impl Cache {
         let mut inner = self.lock();
         let entry = inner.map.get(key)?;
         if entry.expires <= now {
-            inner.map.remove(key);
+            inner.remove(key);
             return None;
         }
         let elapsed = u32::try_from(now.saturating_duration_since(entry.stored).as_secs())
@@ -118,8 +146,8 @@ impl Cache {
     /// TTL-clamped copy for cacheable answers, the answer as is otherwise.
     pub(crate) fn store(&self, key: CacheKey, response: &Message, now: Instant) -> Cached {
         match self.prepare(response) {
-            Some((cached, ttl)) => {
-                self.put(key, cached.clone(), ttl, now);
+            Some((cached, ttl, wire)) => {
+                self.put(key, cached.clone(), ttl, wire, now);
                 cached
             }
             None => Cached {
@@ -136,21 +164,24 @@ impl Cache {
     #[cfg(test)]
     fn insert(&self, key: CacheKey, response: &Message, now: Instant) -> bool {
         self.prepare(response)
-            .is_some_and(|(cached, ttl)| self.put(key, cached, ttl, now))
+            .is_some_and(|(cached, ttl, wire)| self.put(key, cached, ttl, wire, now))
     }
 
-    fn put(&self, key: CacheKey, cached: Cached, ttl: u32, now: Instant) -> bool {
-        if self.config.max_entries == 0 || ttl == 0 {
+    fn put(&self, key: CacheKey, cached: Cached, ttl: u32, wire: usize, now: Instant) -> bool {
+        if ttl == 0 {
             return false;
         }
         let Some(expires) = now.checked_add(Duration::from_secs(u64::from(ttl))) else {
             return false;
         };
+        let cost = Entry::cost(&key, &cached, wire);
+        if cost > self.config.max_bytes {
+            return false;
+        }
 
         let mut inner = self.lock();
-        let generation = inner.next_generation;
-        inner.next_generation += 1;
-        while inner.map.len() >= self.config.max_entries && !inner.map.contains_key(&key) {
+        inner.remove(&key);
+        while inner.bytes.saturating_add(cost) > self.config.max_bytes {
             let Some((old, old_generation)) = inner.order.pop_front() else {
                 break;
             };
@@ -159,10 +190,13 @@ impl Cache {
                 .get(&old)
                 .is_some_and(|entry| entry.generation == old_generation)
             {
-                inner.map.remove(&old);
+                inner.remove(&old);
             }
         }
+        let generation = inner.next_generation;
+        inner.next_generation += 1;
         inner.order.push_back((key.clone(), generation));
+        inner.bytes = inner.bytes.saturating_add(cost);
         inner.map.insert(
             key,
             Entry {
@@ -170,20 +204,17 @@ impl Cache {
                 stored: now,
                 expires,
                 generation,
+                cost,
             },
         );
-        // Bound the order queue too: drop leading stale entries.
-        while inner.order.len() > self.config.max_entries.saturating_mul(2) {
-            let Some((old, old_generation)) = inner.order.pop_front() else {
-                break;
-            };
-            if inner
-                .map
-                .get(&old)
-                .is_some_and(|entry| entry.generation == old_generation)
-            {
-                inner.map.remove(&old);
-            }
+        // Replaced and expired keys leave stale positions behind; drop them
+        // once they outnumber the live ones.
+        if inner.order.len() > inner.map.len().saturating_mul(2).saturating_add(64) {
+            let Inner { map, order, .. } = &mut *inner;
+            order.retain(|(key, generation)| {
+                map.get(key)
+                    .is_some_and(|entry| entry.generation == *generation)
+            });
         }
         true
     }
@@ -192,6 +223,7 @@ impl Cache {
         let mut inner = self.lock();
         inner.map.clear();
         inner.order.clear();
+        inner.bytes = 0;
     }
 
     #[cfg(test)]
@@ -199,11 +231,34 @@ impl Cache {
         self.lock().map.len()
     }
 
-    /// Clamped copy of a response and how long it may be cached, or `None`
-    /// when it must not be cached.
-    fn prepare(&self, response: &Message) -> Option<(Cached, u32)> {
-        if response.metadata.truncation {
+    /// Bytes the entries count against the budget.
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
+        self.lock().bytes
+    }
+
+    /// Clamped copy of a response, how long it may be cached and the wire
+    /// size of its records, or `None` when it must not be cached.
+    fn prepare(&self, response: &Message) -> Option<(Cached, u32, usize)> {
+        if response.metadata.truncation || self.config.max_bytes == 0 {
             return None;
+        }
+        let records =
+            response.answers.len() + response.authorities.len() + response.additionals.len();
+        if records > self.config.max_entry_records {
+            return None;
+        }
+        let mut wire = 0usize;
+        for record in response
+            .answers
+            .iter()
+            .chain(&response.authorities)
+            .chain(&response.additionals)
+        {
+            wire = wire.saturating_add(record.to_bytes().ok()?.len());
+            if wire > self.config.max_entry_bytes {
+                return None;
+            }
         }
         let rcode = response.metadata.response_code;
         let negative = match rcode {
@@ -243,7 +298,32 @@ impl Cache {
         for record in &mut cached.additionals {
             record.ttl = record.ttl.min(self.config.max_ttl);
         }
-        Some((cached, ttl))
+        Some((cached, ttl, wire))
+    }
+}
+
+impl Inner {
+    fn remove(&mut self, key: &CacheKey) {
+        if let Some(entry) = self.map.remove(key) {
+            self.bytes = self.bytes.saturating_sub(entry.cost);
+        }
+    }
+}
+
+impl Entry {
+    /// Estimated bytes of an entry: the key twice (map and order queue)
+    /// with its name, the entry, table overhead, and per record its struct
+    /// plus twice its wire size (owned names and record data on the heap,
+    /// with allocator slack).
+    fn cost(key: &CacheKey, cached: &Cached, wire: usize) -> usize {
+        /// Hash table control bytes and spare capacity per entry.
+        const TABLE_OVERHEAD: usize = 32;
+        let records = cached.answers.len() + cached.authorities.len() + cached.additionals.len();
+        2 * (size_of::<CacheKey>() + key.name.len())
+            + size_of::<Entry>()
+            + TABLE_OVERHEAD
+            + records * size_of::<Record>()
+            + 2 * wire
     }
 }
 
@@ -403,14 +483,16 @@ mod tests {
 
     #[test]
     fn size_is_bounded_oldest_first() {
+        let mut message = response(ResponseCode::NoError);
+        message.add_answer(a(100));
+        let one = Cache::new(CacheConfig::default());
+        let now = Instant::now();
+        assert!(one.insert(key("three.example."), &message, now));
         let config = CacheConfig {
-            max_entries: 2,
+            max_bytes: one.bytes() * 2,
             ..CacheConfig::default()
         };
         let cache = Cache::new(config);
-        let now = Instant::now();
-        let mut message = response(ResponseCode::NoError);
-        message.add_answer(a(100));
         for name in ["one.example.", "two.example.", "three.example."] {
             cache.insert(key(name), &message, now);
         }
@@ -434,9 +516,57 @@ mod tests {
         let mut message = response(ResponseCode::NoError);
         message.add_answer(a(10));
         let disabled = Cache::new(CacheConfig {
-            max_entries: 0,
+            max_bytes: 0,
             ..CacheConfig::default()
         });
         assert!(!disabled.insert(key("z.example."), &message, now));
+    }
+
+    fn many(count: u32) -> Message {
+        let mut message = response(ResponseCode::NoError);
+        for i in 0..count {
+            message.add_answer(Record::from_rdata(
+                Name::from_ascii("big.example.").unwrap(),
+                300,
+                RData::A(A(Ipv4Addr::from(0xC000_0200 + i))),
+            ));
+        }
+        message
+    }
+
+    #[test]
+    fn large_answers_are_not_cached() {
+        let cache = Cache::new(CacheConfig::default());
+        let now = Instant::now();
+        assert!(cache.insert(key("small.example."), &many(64), now));
+        assert!(!cache.insert(key("many.example."), &many(65), now));
+        assert!(!cache.insert(key("huge.example."), &many(2_000), now));
+        let wide = Cache::new(CacheConfig {
+            max_entry_records: usize::MAX,
+            max_entry_bytes: 1_000,
+            ..CacheConfig::default()
+        });
+        assert!(!wide.insert(key("wide.example."), &many(64), now));
+        assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn bytes_stay_within_the_budget() {
+        let config = CacheConfig {
+            max_bytes: 256 << 10,
+            ..CacheConfig::default()
+        };
+        let cache = Cache::new(config);
+        let now = Instant::now();
+        let message = many(64);
+        for i in 0..2_000 {
+            assert!(cache.insert(key(&format!("n{i}.example.")), &message, now));
+            assert!(cache.bytes() <= config.max_bytes);
+        }
+        assert!(cache.len() > 10, "{} entries", cache.len());
+        let live = cache.len();
+        assert!(cache.lock().order.len() <= live * 2 + 64);
+        cache.clear();
+        assert_eq!(cache.bytes(), 0);
     }
 }

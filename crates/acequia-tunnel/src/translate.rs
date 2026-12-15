@@ -22,10 +22,10 @@
 //!   users send ([`Delivery::Forward`]), IPv4 with the source rewritten to
 //!   its alias of the user so its kernel's NAT and replies work per user.
 
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgPrefix};
+use foldhash::{HashMap, HashMapExt};
 
 use crate::packet::checksum::{Adjustment, Checksum};
 use crate::packet::ip::{Fragment, IPV4_HEADER, IpHeader, proto};
@@ -263,8 +263,11 @@ impl Addressing {
         dst: Ipv6Addr,
         role: ExitRole,
     ) -> Result<Delivery, Rejected> {
-        if self.by_v6.contains_key(&src) {
-            if src != OrgPrefix::device_address(peer) {
+        if let Some(&owner) = self.by_v6.get(&src) {
+            // The table maps each peer's derived address to the peer, so
+            // comparing owners avoids hashing the session's device id per
+            // packet.
+            if owner != peer {
                 return Err(Rejected::Spoofed);
             }
             if dst == self.own_v6 {

@@ -49,6 +49,9 @@ enum Behavior {
     TruncateUdp,
     /// `n` A records (too large for a plain 512-byte UDP response).
     Many(u8),
+    /// `n` A records over UDP and TCP alike, ignoring the advertised
+    /// payload size.
+    Large(u16),
     /// Before the real answer: one packet with a wrong id, one with a wrong
     /// question, and a perfect copy with a bogus address from another port.
     Spoof,
@@ -103,6 +106,15 @@ fn answer(query: &Message, behavior: Behavior, over_tcp: bool) -> Message {
                     name.clone(),
                     300,
                     RData::A(A(Ipv4Addr::new(192, 0, 2, i))),
+                ));
+            }
+        }
+        Behavior::Large(n) => {
+            for i in 0..u32::from(n) {
+                response.add_answer(Record::from_rdata(
+                    name.clone(),
+                    300,
+                    RData::A(A(Ipv4Addr::from(0x0a00_0000 + i))),
                 ));
             }
         }
@@ -204,6 +216,7 @@ fn config() -> ResolverConfig {
             timeout: Duration::from_millis(300),
             attempts: NonZeroU8::MIN,
             udp_payload: 1232,
+            ..ForwardConfig::default()
         },
         ..ResolverConfig::default()
     }
@@ -436,6 +449,51 @@ async fn large_answers_are_truncated_for_udp_clients() {
     assert!(!tcp.metadata.truncation);
     assert_eq!(tcp.answers.len(), 60);
     server.shutdown().await;
+}
+
+#[tokio::test]
+async fn oversized_udp_answers_retry_over_tcp_and_are_not_cached() {
+    let upstream = FakeUpstream::start(Behavior::Large(100)).await;
+    let (resolver, server) = stub(&[&upstream], ServerConfig::default()).await;
+    let request = query("wide.example.", RecordType::A, false);
+    for round in 1..=2 {
+        let tcp = ask_tcp(server.local_addr(), &request).await;
+        assert_eq!(tcp.answers.len(), 100);
+        assert_eq!(upstream.tcp_queries.load(Ordering::SeqCst), round);
+    }
+    assert_eq!(resolver.stats().cache_hits, 0);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn answers_beyond_the_limits_fail() {
+    let upstream = FakeUpstream::start(Behavior::Large(2_000)).await;
+    let (resolver, server) = stub(&[&upstream], ServerConfig::default()).await;
+    let response = ask_tcp(
+        server.local_addr(),
+        &query("huge.example.", RecordType::A, false),
+    )
+    .await;
+    assert_eq!(response.metadata.response_code, ResponseCode::ServFail);
+    assert_eq!(response.answers, Vec::<Record>::new());
+    assert_eq!(
+        upstream.tcp_queries.load(Ordering::SeqCst),
+        1,
+        "not retried"
+    );
+    assert_eq!(resolver.stats().upstream_failures, 1);
+
+    // Within the TCP size cap but with more records than allowed.
+    let upstream = FakeUpstream::start(Behavior::Large(300)).await;
+    let (_resolver, server2) = stub(&[&upstream], ServerConfig::default()).await;
+    let response = ask_tcp(
+        server2.local_addr(),
+        &query("many.example.", RecordType::A, false),
+    )
+    .await;
+    assert_eq!(response.metadata.response_code, ResponseCode::ServFail);
+    server.shutdown().await;
+    server2.shutdown().await;
 }
 
 struct Mesh {
@@ -794,7 +852,7 @@ async fn cache_can_be_disabled() {
     let resolver = Arc::new(Resolver::new(
         ResolverConfig {
             cache: CacheConfig {
-                max_entries: 0,
+                max_bytes: 0,
                 ..CacheConfig::default()
             },
             ..config()

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::BlocklistRef;
-use acequia_dns::{Fetcher, Filter, Resolver};
+use acequia_dns::{Fetcher, Filter, Resolver, UrlOrigin};
 use acequia_ipc::BlocklistStatus;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -121,7 +121,7 @@ async fn load(
                 lists.push(list);
             }
             Err(error) => {
-                tracing::warn!(url = %reference.url, %error, "blocklist not loaded");
+                tracing::warn!(url = %UrlOrigin(&reference.url), %error, "blocklist not loaded");
                 failures.push((reference.url.clone(), error_chain(&error)));
             }
         }

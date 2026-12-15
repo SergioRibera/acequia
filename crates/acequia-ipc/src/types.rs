@@ -17,6 +17,9 @@ pub enum Access {
     Read,
     /// Changes state: administrators and the operator.
     Change,
+    /// Decides who else may change state (the operator account):
+    /// administrators only, so the operator cannot hand its rights on.
+    Admin,
     /// Acts as the device's owner towards the coordinator (admin calls) or
     /// reads what the coordinator tells that person (notices, posture):
     /// administrators and the operator. The coordinator then authorizes
@@ -77,12 +80,10 @@ impl Request {
             Self::Status | Self::Peers { .. } | Self::Dns | Self::Logs { .. } | Self::ExitNodes => {
                 Access::Read
             }
-            Self::Up
-            | Self::Down
-            | Self::Login(_)
-            | Self::Logout
-            | Self::SetOperator { .. }
-            | Self::SetPreferences(_) => Access::Change,
+            Self::Up | Self::Down | Self::Login(_) | Self::Logout | Self::SetPreferences(_) => {
+                Access::Change
+            }
+            Self::SetOperator { .. } => Access::Admin,
             Self::Admin(_) | Self::Posture => Access::Account,
         }
     }
@@ -703,7 +704,7 @@ mod tests {
         assert_eq!(Request::Status.access(), Access::Read);
         assert_eq!(Request::Logs { lines: 1 }.access(), Access::Read);
         assert_eq!(Request::Up.access(), Access::Change);
-        assert_eq!(Request::SetOperator { user: None }.access(), Access::Change);
+        assert_eq!(Request::SetOperator { user: None }.access(), Access::Admin);
         assert_eq!(
             Request::SetPreferences(PreferencesUpdate::default()).access(),
             Access::Change

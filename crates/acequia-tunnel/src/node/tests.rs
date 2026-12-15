@@ -43,5 +43,6 @@ fn phones_get_the_mobile_budget_and_small_tables() {
     let config = NodeConfig::mobile("state".into());
     assert_eq!(config.outbound_budget, 2_900);
     assert!(config.conntrack.max_flows <= 8_192);
-    assert!(config.resolver.cache.max_entries <= 1_000);
+    assert!(config.resolver.cache.max_bytes <= 4 << 20);
+    assert!(config.resolver.forward.max_answer_records <= 128);
 }

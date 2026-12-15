@@ -98,6 +98,9 @@ pub(crate) struct State {
     /// The organization whose ids travel relative; known once the device
     /// is registered or the coordinator said hello.
     home: Option<OrgId>,
+    /// The organization key of the last hello: a registration must be in
+    /// that organization.
+    hello_org: Option<OrgPublicKey>,
     netmap: Option<Arc<Netmap>>,
     device_key: DevicePublicKey,
     outbound_budget: u32,
@@ -139,6 +142,7 @@ impl State {
         Self {
             credentials,
             home,
+            hello_org: None,
             netmap,
             device_key,
             outbound_budget: config.outbound_budget,
@@ -218,6 +222,7 @@ impl State {
             }),
         };
         self.home = Some(hello.org_key.org_id());
+        self.hello_org = Some(hello.org_key);
         Ok((hello.version, request))
     }
 
@@ -251,10 +256,11 @@ impl State {
     }
 
     fn registered(&mut self, registration: &Registration) -> Result<(), End> {
-        let ours = registration
-            .record
-            .verify(&trust(registration.org_key))
-            .is_ok_and(|record| record.public_key == self.device_key);
+        let ours = self.hello_org == Some(registration.org_key)
+            && registration
+                .record
+                .verify(&trust(registration.org_key))
+                .is_ok_and(|record| record.public_key == self.device_key);
         if !ours {
             return Err(Disconnect::Protocol("invalid registration").into());
         }
@@ -1207,6 +1213,7 @@ mod tests {
     fn registering_switches_the_credentials_to_the_device() {
         let world = World::new();
         let mut state = World::state(World::invite(), None);
+        state.hello(world.hello()).unwrap();
         let events = state
             .identified(ServerMessage::Registered(world.registration(ME)))
             .unwrap();
@@ -1228,6 +1235,26 @@ mod tests {
                 version: NetmapVersion(1)
             })]
         );
+    }
+
+    #[test]
+    fn a_registration_in_another_organization_than_the_hello_is_refused() {
+        let world = World::new();
+        let other = World::new_other();
+        let mut state = World::state(World::invite(), None);
+        state.hello(world.hello()).unwrap();
+        // Signed by its own organization, but not the one that said hello.
+        assert!(matches!(
+            state.identified(ServerMessage::Registered(other.registration(ME))),
+            Err(End::Retry(Disconnect::Protocol(_)))
+        ));
+        assert!(matches!(state.credentials(), Credentials::Invite { .. }));
+        // Without a hello no registration is taken either.
+        let mut state = World::state(World::invite(), None);
+        assert!(matches!(
+            state.identified(ServerMessage::Registered(world.registration(ME))),
+            Err(End::Retry(Disconnect::Protocol(_)))
+        ));
     }
 
     #[test]
