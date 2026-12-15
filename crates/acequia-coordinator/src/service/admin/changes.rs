@@ -29,6 +29,7 @@ use super::{Audience, Caller, Dispatch, MAX_PENDING_PER_AUTHOR, Permission, boun
 use crate::Coordinator;
 use crate::error::Error;
 use crate::model::{Clock, Timestamp};
+use crate::service::Reach;
 use crate::store::{RequestRow, ShareRow, Tx, VersionMeta};
 
 /// Peer budget impact warnings are measured against: the coordinator's
@@ -976,6 +977,7 @@ impl<C: Clock> Coordinator<C> {
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> Result<AdminReply, AdminError> {
         let role = acting_role(caller, &change).ok_or(AdminError::Forbidden)?;
+        self.check_member_reach(caller, &change).await?;
         let prepared = self.prepare(change).await?;
         self.check_base(&prepared, base_version).await?;
         let impact = self.measure(&prepared, online).await?;
@@ -1011,6 +1013,7 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<AdminReply, AdminError> {
         bounded(note, NOTE_MAX, Field::Note, true)?;
         let role = acting_role(caller, &change).ok_or(AdminError::Forbidden)?;
+        self.check_member_reach(caller, &change).await?;
         let prepared = self.prepare(change.clone()).await?;
         self.check_base(&prepared, base_version).await?;
         if self.role_size(role).await? <= 1 {
@@ -1170,6 +1173,58 @@ impl<C: Clock> Coordinator<C> {
 
     pub(super) fn acting_role_for(caller: &Caller, change: &Change) -> Option<Role> {
         acting_role(caller, change)
+    }
+
+    /// Checks a membership change stays within the caller's reach: a
+    /// people admin changes the groups of people without roles only (their
+    /// own included), and nests or unnests only groups whose devices belong
+    /// to such people, so they cannot grant themselves or another
+    /// administrator access, nor cut an owner off.
+    pub(super) async fn check_member_reach(
+        &self,
+        caller: &Caller,
+        change: &Change,
+    ) -> Result<(), AdminError> {
+        let Change::Membership { member, .. } = change else {
+            return Ok(());
+        };
+        if caller.reach() == Reach::Anyone {
+            return Ok(());
+        }
+        let mut tx = self.store.read().await?;
+        let holders: BTreeSet<UserId> = tx
+            .role_members(self.org)
+            .await?
+            .into_iter()
+            .map(|(_, user, _)| user)
+            .collect();
+        let device_owner = match *member {
+            Member::Device(device) if device.org() == self.org => {
+                tx.device(device).await?.map(|found| found.owner)
+            }
+            Member::Device(_) | Member::User(_) | Member::Group(_) => None,
+        };
+        tx.commit().await?;
+        let reaches = match *member {
+            Member::User(user) => !holders.contains(&user),
+            Member::Device(_) => device_owner.is_none_or(|owner| !holders.contains(&owner)),
+            Member::Group(child) => {
+                self.on_snapshot(|snapshot| {
+                    snapshot
+                        .compiler
+                        .devices_in(child)
+                        .into_iter()
+                        .filter_map(|device| snapshot.directory.owner(device))
+                        .all(|owner| !holders.contains(&owner))
+                })
+                .await?
+            }
+        };
+        if reaches {
+            Ok(())
+        } else {
+            Err(AdminError::Forbidden)
+        }
     }
 }
 

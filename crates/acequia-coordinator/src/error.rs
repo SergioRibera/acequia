@@ -90,6 +90,17 @@ pub enum Error {
     /// A placeholder cannot absorb another placeholder.
     #[error("user {0} is a placeholder; merge into a member")]
     PlaceholderTarget(UserId),
+    /// The person holds roles; only an owner may act on their account and
+    /// devices.
+    #[error("user {0} holds roles; only an owner may change them")]
+    RoleHolder(UserId),
+    /// The person holds roles; they are taken away (a role change, approved
+    /// like any other) before the account is deleted.
+    #[error("user {0} holds roles; take them away first")]
+    HoldsRoles(UserId),
+    /// The change would leave the organization without an owner.
+    #[error("the organization needs at least one owner")]
+    LastOwner,
     /// The user still owns live devices.
     #[error("user {user} owns {count} live device(s); revoke or move them first")]
     UserOwnsDevices {
@@ -159,6 +170,9 @@ impl Error {
             | Self::NotPlaceholder(_)
             | Self::PlaceholderTarget(_)
             | Self::UserOwnsDevices { .. }
+            | Self::RoleHolder(_)
+            | Self::HoldsRoles(_)
+            | Self::LastOwner
             | Self::GroupCycle { .. }
             | Self::InvalidPolicy(_)
             | Self::Compile(_)

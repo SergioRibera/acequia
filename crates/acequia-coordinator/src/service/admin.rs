@@ -20,11 +20,11 @@ mod views;
 use std::collections::BTreeSet;
 
 use acequia_core::control::admin::{
-    AdminCall, AdminError, AdminReply, Field, Notice, Problem, Role, WhoAmI,
+    AdminCall, AdminError, AdminReply, Field, InviteTargetSpec, Notice, Problem, Role, WhoAmI,
 };
 use acequia_core::{DeviceId, UserId};
 
-use super::Coordinator;
+use super::{Coordinator, Reach};
 use crate::error::Error;
 use crate::model::Clock;
 
@@ -70,6 +70,17 @@ impl Caller {
             Permission::Network => owner || self.holds(Role::NetworkAdmin),
             Permission::People => owner || self.holds(Role::PeopleAdmin),
             Permission::Owner => owner,
+        }
+    }
+
+    /// Whose accounts and devices people-admin actions of this caller
+    /// reach: owners reach everyone, people admins only people without
+    /// roles.
+    fn reach(&self) -> Reach {
+        if self.holds(Role::Owner) {
+            Reach::Anyone
+        } else {
+            Reach::Unprivileged
         }
     }
 
@@ -145,7 +156,14 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::GroupDelete { group } => ("group.delete", group.to_string()),
         AdminCall::DeviceRename { device, name } => ("device.rename", format!("{device} {name}")),
         AdminCall::DeviceRevoke { device } => ("device.revoke", device.to_string()),
-        AdminCall::InviteCreate { .. } => ("invite.create", String::new()),
+        AdminCall::InviteCreate { target, .. } => (
+            "invite.create",
+            match target {
+                InviteTargetSpec::User(user) => user.to_string(),
+                InviteTargetSpec::Placeholder(name) => format!("placeholder {name}"),
+                InviteTargetSpec::Guest => "guest".to_owned(),
+            },
+        ),
         AdminCall::InviteRevoke { invite } => ("invite.revoke", invite.to_string()),
         AdminCall::Submit { .. } => ("change.submit", String::new()),
         AdminCall::Approve { id } => ("request.approve", id.to_string()),
@@ -200,6 +218,9 @@ fn refused(error: Error) -> AdminError {
             AdminError::NameTaken
         }
         Error::UserOwnsDevices { .. } => invalid(Field::Request, "the person still owns devices"),
+        Error::RoleHolder(_) => AdminError::Forbidden,
+        Error::HoldsRoles(_) => invalid(Field::Request, "take the person's roles away first"),
+        Error::LastOwner => AdminError::LastOwner,
         Error::GroupCycle { .. } => invalid(Field::Request, "a group cannot be nested in itself"),
         Error::InviteAlreadyRevoked(_) => invalid(Field::Request, "already revoked"),
         Error::PlaceholderTarget(_) | Error::NotPlaceholder(_) => {
@@ -378,11 +399,12 @@ impl<C: Clock> Coordinator<C> {
             }
             AdminCall::UserRename { user, name } => {
                 caller.require(Permission::People)?;
-                self.admin_rename_user(user, &name).await
+                self.admin_rename_user(user, &name, caller.reach()).await
             }
             AdminCall::UserDelete { user } => {
                 caller.require(Permission::People)?;
-                self.admin_delete_user(user).await
+                self.delete_member(user).await?;
+                Ok(AdminReply::Done)
             }
             AdminCall::Groups { query, cursor } => {
                 caller.require(Permission::Read)?;
@@ -407,12 +429,18 @@ impl<C: Clock> Coordinator<C> {
             }
             AdminCall::DeviceRename { device, name } => {
                 caller.require(Permission::People)?;
-                let renamed = self.rename_device(device, name).await.map_err(refused)?;
+                let renamed = self
+                    .rename_device_within(device, name, caller.reach())
+                    .await
+                    .map_err(refused)?;
                 self.device_view(renamed).await
             }
             AdminCall::DeviceRevoke { device } => {
                 caller.require(Permission::People)?;
-                let revoked = self.revoke_device(device).await.map_err(refused)?;
+                let revoked = self
+                    .revoke_device_within(device, caller.reach())
+                    .await
+                    .map_err(refused)?;
                 self.device_view(revoked).await
             }
             AdminCall::Posture { device } => {
@@ -439,7 +467,8 @@ impl<C: Clock> Coordinator<C> {
                 ttl_secs,
             } => {
                 caller.require(Permission::People)?;
-                self.admin_create_invite(target, max_uses, ttl_secs).await
+                self.admin_create_invite(caller, target, max_uses, ttl_secs)
+                    .await
             }
             AdminCall::InviteRevoke { invite } => {
                 caller.require(Permission::People)?;

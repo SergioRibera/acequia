@@ -18,6 +18,7 @@ use acequia_core::{
 use acequia_policy::rules::{Catalog, RuleEntry, RuleSet, Selector, Target};
 use acequia_policy::{Directory, Requirements};
 
+use super::super::Reach;
 use super::super::convert;
 use super::super::netmap::Snapshot;
 use super::{Audience, Caller, Dispatch, bounded, invalid};
@@ -244,28 +245,12 @@ impl<C: Clock> Coordinator<C> {
         &self,
         user: UserId,
         name: &str,
+        reach: Reach,
     ) -> Result<AdminReply, AdminError> {
         let name =
             UserName::try_from(name).map_err(|error| invalid(Field::Name, &error.to_string()))?;
-        self.rename_user(user, name).await?;
+        self.rename_user_within(user, name, reach).await?;
         self.one_user(user).await
-    }
-
-    pub(super) async fn admin_delete_user(&self, user: UserId) -> Result<AdminReply, AdminError> {
-        let mut tx = self.store.read().await?;
-        let roles = tx.roles_of(user).await?;
-        let owners = tx
-            .role_members(self.org)
-            .await?
-            .into_iter()
-            .filter(|(role, _, _)| *role == wire::Role::Owner)
-            .count();
-        tx.commit().await?;
-        if roles.contains(&wire::Role::Owner) && owners <= 1 {
-            return Err(AdminError::LastOwner);
-        }
-        self.delete_user(user).await?;
-        Ok(AdminReply::Done)
     }
 
     pub(super) async fn group_views(
@@ -586,6 +571,7 @@ impl<C: Clock> Coordinator<C> {
 
     pub(super) async fn admin_create_invite(
         &self,
+        caller: &Caller,
         target: InviteTargetSpec,
         max_uses: Option<u32>,
         ttl_secs: u32,
@@ -616,11 +602,15 @@ impl<C: Clock> Coordinator<C> {
             InviteTargetSpec::Guest => NewInviteTarget::RandomPlaceholder,
         };
         let (invite, code) = self
-            .create_invite(NewInvite {
-                target,
-                max_uses,
-                ttl: Duration::from_secs(u64::from(ttl_secs)),
-            })
+            .create_invite_as(
+                NewInvite {
+                    target,
+                    max_uses,
+                    ttl: Duration::from_secs(u64::from(ttl_secs)),
+                },
+                Some(caller.user),
+                caller.reach(),
+            )
             .await?;
         Ok(AdminReply::Invite {
             invite: invite_view(&invite, self.now()),

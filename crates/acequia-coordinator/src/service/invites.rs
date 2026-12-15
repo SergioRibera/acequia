@@ -6,7 +6,9 @@ use std::time::Duration;
 use acequia_core::control::{InviteRejection, RedeemInvite, Registration};
 use acequia_core::{DeviceId, InviteCode, InviteId, UserId};
 
-use super::Coordinator;
+use acequia_core::control::admin::Role;
+
+use super::{Coordinator, Reach};
 use crate::error::Error;
 use crate::model::{Clock, Device, Invite, InviteStatus, InviteTarget, UserName};
 use crate::store::NewDevice;
@@ -42,12 +44,25 @@ impl<C: Clock> Coordinator<C> {
     /// [`Error::UnknownUser`], [`Error::UserNameTaken`] when a named
     /// placeholder's name belongs to a member, [`Error::Store`].
     pub async fn create_invite(&self, new: NewInvite) -> Result<(Invite, InviteCode), Error> {
+        self.create_invite_as(new, None, Reach::Anyone).await
+    }
+
+    /// Creates an invite for `creator` (`None`: the server operator), for
+    /// a person within `reach`.
+    pub(crate) async fn create_invite_as(
+        &self,
+        new: NewInvite,
+        creator: Option<UserId>,
+        reach: Reach,
+    ) -> Result<(Invite, InviteCode), Error> {
         // A named placeholder changes the directory; plain invites do not,
         // but taking the revision lock keeps invite writes ordered too.
         let mut tx = self.directory_write().await?;
         let target = match new.target {
             NewInviteTarget::User(user) => {
-                InviteTarget::User(self.load_user(&mut tx, user).await?.id)
+                let user = self.load_user(&mut tx, user).await?.id;
+                self.check_reach(&mut tx, user, reach).await?;
+                InviteTarget::User(user)
             }
             NewInviteTarget::NamedPlaceholder(name) => {
                 InviteTarget::User(self.named_placeholder(&mut tx, name).await?.id)
@@ -66,7 +81,8 @@ impl<C: Clock> Coordinator<C> {
             revoked_at: None,
             created_at: now,
         };
-        tx.insert_invite(&invite, &code.secret().verifier()).await?;
+        tx.insert_invite(&invite, &code.secret().verifier(), creator)
+            .await?;
         tx.commit().await?;
         tracing::info!(invite = %invite.id, expires_at = %invite.expires_at, "invite created");
         Ok((invite, code))
@@ -154,6 +170,12 @@ impl<C: Clock> Coordinator<C> {
             tracing::info!(invite = %id, ?reason, "invite redemption rejected");
             return Err(Error::InviteRejected(reason));
         }
+        if let InviteTarget::User(user) = invite.target
+            && !self.may_register_for(&mut tx, id, user).await?
+        {
+            tracing::warn!(invite = %id, "invite for a person holding roles not issued by an owner");
+            return Err(invalid);
+        }
         if !tx.take_invite_use(id, now).await? {
             return Err(Error::InviteRejected(InviteRejection::Exhausted));
         }
@@ -188,6 +210,25 @@ impl<C: Clock> Coordinator<C> {
         tx.commit().await?;
         tracing::info!(invite = %id, device = %device.id, %owner, name = %device.name, "device registered");
         Ok(self.registration(&device))
+    }
+
+    /// Whether invite `id` may register a device for `user`: always when
+    /// `user` holds no role, otherwise only when the server operator or a
+    /// current owner issued it (people admins reach only people without
+    /// roles, and someone may gain a role after an invite was issued).
+    async fn may_register_for(
+        &self,
+        tx: &mut crate::store::Tx,
+        id: InviteId,
+        user: UserId,
+    ) -> Result<bool, Error> {
+        if tx.roles_of(user).await?.is_empty() {
+            return Ok(true);
+        }
+        Ok(match tx.invite_creator(id).await? {
+            None => true,
+            Some(creator) => tx.roles_of(creator).await?.contains(&Role::Owner),
+        })
     }
 
     /// Answers a redemption whose key already belongs to the live `device`:

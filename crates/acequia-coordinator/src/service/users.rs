@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use acequia_core::{GroupId, LocalId, UserId};
 
-use super::{Coordinator, is_id};
+use acequia_core::control::admin::Role;
+
+use super::{Coordinator, Reach, is_id};
 use crate::error::Error;
 use crate::model::{Clock, ExternalIdentity, User, UserKind, UserName};
 use crate::store::Tx;
@@ -82,8 +84,19 @@ impl<C: Clock> Coordinator<C> {
     ///
     /// [`Error::UnknownUser`], [`Error::UserNameTaken`], [`Error::Store`].
     pub async fn rename_user(&self, user: UserId, name: UserName) -> Result<User, Error> {
+        self.rename_user_within(user, name, Reach::Anyone).await
+    }
+
+    /// Renames a user within `reach`.
+    pub(crate) async fn rename_user_within(
+        &self,
+        user: UserId,
+        name: UserName,
+        reach: Reach,
+    ) -> Result<User, Error> {
         let mut tx = self.directory_write().await?;
         let mut current = self.load_user(&mut tx, user).await?;
+        self.check_reach(&mut tx, user, reach).await?;
         if current.name != name {
             self.check_name_free(&mut tx, &name).await?;
             current.name = name;
@@ -116,6 +129,44 @@ impl<C: Clock> Coordinator<C> {
     pub async fn delete_user(&self, user: UserId) -> Result<(), Error> {
         let mut tx = self.directory_write().await?;
         self.load_user(&mut tx, user).await?;
+        let count = tx.live_device_count(user).await?;
+        if count > 0 {
+            return Err(Error::UserOwnsDevices { user, count });
+        }
+        tx.delete_user(user).await?;
+        tx.commit().await?;
+        tracing::info!(%user, "user deleted");
+        Ok(())
+    }
+
+    /// Deletes a user without live devices and without roles, as the admin
+    /// API does: roles are taken away first by a role change (approved like
+    /// any other), so deleting an account never removes rights unseen, and
+    /// the organization always keeps an owner. Decided in the deleting
+    /// transaction, so concurrent deletions cannot race past it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownUser`], [`Error::LastOwner`], [`Error::HoldsRoles`],
+    /// [`Error::UserOwnsDevices`], [`Error::Store`].
+    pub(crate) async fn delete_member(&self, user: UserId) -> Result<(), Error> {
+        let mut tx = self.directory_write().await?;
+        self.load_user(&mut tx, user).await?;
+        let roles = tx.roles_of(user).await?;
+        if roles.contains(&Role::Owner) {
+            let owners = tx
+                .role_members(self.org)
+                .await?
+                .iter()
+                .filter(|(role, _, _)| *role == Role::Owner)
+                .count();
+            if owners <= 1 {
+                return Err(Error::LastOwner);
+            }
+        }
+        if !roles.is_empty() {
+            return Err(Error::HoldsRoles(user));
+        }
         let count = tx.live_device_count(user).await?;
         if count > 0 {
             return Err(Error::UserOwnsDevices { user, count });

@@ -166,6 +166,7 @@ impl<C: Clock> Coordinator<C> {
         {
             return Err(AdminError::Forbidden);
         }
+        self.check_member_reach(caller, &request.change).await?;
         let status = self.current_status(&request).await?;
         if status != RequestStatus::Pending {
             return match status {
@@ -282,6 +283,7 @@ impl<C: Clock> Coordinator<C> {
             return Err(AdminError::NotPending(request.status));
         }
         let role = Self::acting_role_for(caller, &change).ok_or(AdminError::Forbidden)?;
+        self.check_member_reach(caller, &change).await?;
         if role != request.role {
             return Err(invalid(
                 Field::Request,

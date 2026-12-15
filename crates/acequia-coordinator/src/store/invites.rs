@@ -1,6 +1,6 @@
 //! Invites. Only the verifier of each code's secret is stored.
 
-use acequia_core::{InviteId, InviteVerifier, OrgId};
+use acequia_core::{InviteId, InviteVerifier, OrgId, UserId};
 use sqlx::any::AnyRow;
 
 use super::{RowExt as _, StoreError, Tx, count, local_blob, org_blob};
@@ -11,6 +11,7 @@ impl Tx {
         &mut self,
         invite: &Invite,
         verifier: &InviteVerifier,
+        created_by: Option<UserId>,
     ) -> Result<(), StoreError> {
         let user = match invite.target {
             InviteTarget::User(user) => Some(local_blob(user)),
@@ -18,8 +19,8 @@ impl Tx {
         };
         sqlx::query(
             "INSERT INTO invites \
-             (org, id, verifier, user_id, max_uses, uses, expires_at, revoked_at, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             (org, id, verifier, user_id, max_uses, uses, expires_at, revoked_at, created_at, \
+             created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(org_blob(invite.id.org()))
         .bind(local_blob(invite.id))
@@ -30,10 +31,34 @@ impl Tx {
         .bind(invite.expires_at.0)
         .bind(invite.revoked_at.map(|time| time.0))
         .bind(invite.created_at.0)
+        .bind(created_by.map(local_blob))
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("create an invite"))?;
         Ok(())
+    }
+
+    /// Who created the invite; `None` for the server operator.
+    pub(crate) async fn invite_creator(
+        &mut self,
+        id: InviteId,
+    ) -> Result<Option<UserId>, StoreError> {
+        let row = sqlx::query("SELECT created_by FROM invites WHERE org = $1 AND id = $2")
+            .bind(org_blob(id.org()))
+            .bind(local_blob(id))
+            .fetch_optional(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("read who created an invite"))?;
+        let Some(blob) = row
+            .map(|row| row.get_opt_blob("created_by"))
+            .transpose()?
+            .flatten()
+        else {
+            return Ok(None);
+        };
+        let local = <[u8; 16]>::try_from(blob.as_slice())
+            .map_err(|_| StoreError::corrupt("invite creator", "not a 16-byte id"))?;
+        Ok(Some(UserId::new(id.org(), local.into())))
     }
 
     /// The invite and its stored verifier.

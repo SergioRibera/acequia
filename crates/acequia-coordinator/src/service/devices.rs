@@ -3,7 +3,7 @@
 use acequia_core::control::{AuthRejection, AuthResult};
 use acequia_core::{DeviceId, DeviceName, DevicePublicKey, SignedDeviceRecord};
 
-use super::{Coordinator, is_id};
+use super::{Coordinator, Reach, is_id};
 use crate::error::Error;
 use crate::model::{Clock, Device};
 use crate::store::Tx;
@@ -52,8 +52,19 @@ impl<C: Clock> Coordinator<C> {
     /// [`Error::UnknownDevice`], [`Error::DeviceRevoked`],
     /// [`Error::DeviceNameTaken`], [`Error::Store`].
     pub async fn rename_device(&self, device: DeviceId, name: DeviceName) -> Result<Device, Error> {
+        self.rename_device_within(device, name, Reach::Anyone).await
+    }
+
+    /// Renames a device whose owner is within `reach`.
+    pub(crate) async fn rename_device_within(
+        &self,
+        device: DeviceId,
+        name: DeviceName,
+        reach: Reach,
+    ) -> Result<Device, Error> {
         let mut tx = self.directory_write().await?;
         let mut current = self.load_live_device(&mut tx, device).await?;
+        self.check_reach(&mut tx, current.owner, reach).await?;
         if current.name != name {
             if tx.live_device_by_name(self.org, &name).await?.is_some() {
                 return Err(Error::DeviceNameTaken(name));
@@ -74,8 +85,18 @@ impl<C: Clock> Coordinator<C> {
     /// [`Error::UnknownDevice`], [`Error::DeviceRevoked`] when already
     /// revoked, [`Error::Store`].
     pub async fn revoke_device(&self, device: DeviceId) -> Result<Device, Error> {
+        self.revoke_device_within(device, Reach::Anyone).await
+    }
+
+    /// Revokes a device whose owner is within `reach`.
+    pub(crate) async fn revoke_device_within(
+        &self,
+        device: DeviceId,
+        reach: Reach,
+    ) -> Result<Device, Error> {
         let mut tx = self.directory_write().await?;
         let mut current = self.load_live_device(&mut tx, device).await?;
+        self.check_reach(&mut tx, current.owner, reach).await?;
         let now = self.now();
         tx.revoke_device(device, now).await?;
         current.revoked_at = Some(now);

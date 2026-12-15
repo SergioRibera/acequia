@@ -16,7 +16,7 @@ mod replicas;
 mod users;
 
 use acequia_core::{
-    DeviceRecord, OrgDomain, OrgId, OrgPublicKey, OrgSigningKey, SignedDeviceRecord,
+    DeviceRecord, OrgDomain, OrgId, OrgPublicKey, OrgSigningKey, SignedDeviceRecord, UserId,
 };
 
 pub use admin::{
@@ -201,12 +201,37 @@ impl<C: Clock> Coordinator<C> {
         Ok(())
     }
 
+    /// Checks, inside `tx`, that an action reaching `user`'s account or
+    /// devices is within `reach`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::RoleHolder`] when `user` holds a role and `reach` is
+    /// [`Reach::Unprivileged`], [`Error::Store`].
+    async fn check_reach(&self, tx: &mut Tx, user: UserId, reach: Reach) -> Result<(), Error> {
+        match reach {
+            Reach::Anyone => Ok(()),
+            Reach::Unprivileged if tx.roles_of(user).await?.is_empty() => Ok(()),
+            Reach::Unprivileged => Err(Error::RoleHolder(user)),
+        }
+    }
+
     /// Signs a record read from this organization's database.
     fn sign(&self, record: DeviceRecord) -> SignedDeviceRecord {
         record
             .sign(&self.key)
             .expect("invariant: stored devices belong to the organization whose key we hold")
     }
+}
+
+/// Whose accounts and devices an action may reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Anyone's: owners and the server operator.
+    Anyone,
+    /// Only those of people holding no role: what people admins reach, so
+    /// they cannot take over or disable an account with more rights.
+    Unprivileged,
 }
 
 /// Revisions of change log kept by the pruning that directory writes do.
