@@ -165,6 +165,39 @@ pub enum DirectoryError {
 }
 
 impl Directory {
+    /// Whether the directory holds `group`.
+    #[must_use]
+    pub fn contains_group(&self, group: GroupId) -> bool {
+        self.groups.contains_key(&group)
+    }
+
+    /// Whether the directory holds `user`.
+    #[must_use]
+    pub fn contains_user(&self, user: UserId) -> bool {
+        self.users.contains_key(&user)
+    }
+
+    /// The groups `device` belongs to directly; none for unknown devices.
+    #[must_use]
+    pub fn device_groups(&self, device: DeviceId) -> BTreeSet<GroupId> {
+        self.devices
+            .get(&device)
+            .map(|entry| entry.groups.clone())
+            .unwrap_or_default()
+    }
+
+    /// The groups `user` belongs to directly; none for unknown users.
+    #[must_use]
+    pub fn user_groups(&self, user: UserId) -> BTreeSet<GroupId> {
+        self.users.get(&user).cloned().unwrap_or_default()
+    }
+
+    /// The groups `group` is nested in directly; none for unknown groups.
+    #[must_use]
+    pub fn group_parents(&self, group: GroupId) -> BTreeSet<GroupId> {
+        self.groups.get(&group).cloned().unwrap_or_default()
+    }
+
     /// Adds a group nested in `parents`, or replaces its parents.
     pub fn add_group(&mut self, id: GroupId, parents: impl IntoIterator<Item = GroupId>) {
         self.groups.insert(id, parents.into_iter().collect());
