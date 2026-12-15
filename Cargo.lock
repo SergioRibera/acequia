@@ -14,6 +14,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "acequia-cli"
+version = "0.1.0"
+dependencies = [
+ "acequia-core",
+ "acequia-ipc",
+ "clap",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "acequia-coordinator"
 version = "0.1.0"
 dependencies = [
@@ -72,6 +82,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "acequia-ipc"
+version = "0.1.0"
+dependencies = [
+ "acequia-core",
+ "istmo-plugins",
+ "postcard",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "acequia-policy"
 version = "0.1.0"
 dependencies = [
@@ -88,16 +109,31 @@ dependencies = [
 name = "acequia-service"
 version = "0.1.0"
 dependencies = [
+ "acequia-cli",
+ "acequia-coordinator",
  "acequia-core",
  "acequia-dns",
+ "acequia-ipc",
+ "acequia-session",
+ "clap",
+ "confex",
  "divan",
  "futures-util",
+ "getrandom 0.4.4",
+ "hickory-proto",
+ "istmo-core",
+ "istmo-macros",
+ "istmo-plugins",
  "libc",
+ "postcard",
  "proptest",
  "rtnetlink",
+ "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "zbus 6.6.0",
 ]
 

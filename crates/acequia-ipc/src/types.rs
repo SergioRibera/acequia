@@ -1,0 +1,533 @@
+//! Requests, replies and events.
+
+use std::fmt;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use acequia_core::{CoordinatorKey, DeviceId, DeviceName, InviteCode, OrgDomain};
+use serde::{Deserialize, Serialize};
+
+/// What a request does, which decides who may send it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Reads state: every local user.
+    Read,
+    /// Changes state: administrators and the operator.
+    Change,
+}
+
+/// A request to the service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Request {
+    /// The node's state ([`Reply::Status`]).
+    Status,
+    /// A page of the netmap's peers, sorted by name ([`Reply::Peers`]).
+    Peers {
+        /// Peers to skip.
+        offset: u32,
+        /// Peers to return, at most [`crate::MAX_PEERS_PAGE`].
+        limit: u32,
+    },
+    /// The DNS stub and system integration ([`Reply::Dns`]).
+    Dns,
+    /// The latest service log lines ([`Reply::Logs`]).
+    Logs {
+        /// Lines to return, at most [`crate::MAX_LOG_LINES`].
+        lines: u16,
+    },
+    /// Connect: start the control session and bring the tunnel up.
+    Up,
+    /// Disconnect: stop the session and remove the tunnel, routes and DNS.
+    Down,
+    /// Register this device with an invite code.
+    Login(Box<Login>),
+    /// Forget the device's identity, key and netmap.
+    Logout,
+    /// Set or clear the operator account, the non-administrator user
+    /// allowed to change state.
+    SetOperator {
+        /// The account; `None` clears it.
+        user: Option<OperatorName>,
+    },
+    /// Change preferences; fields left `None` keep their value.
+    SetPreferences(PreferencesUpdate),
+}
+
+impl Request {
+    /// Who may send this request.
+    #[must_use]
+    pub const fn access(&self) -> Access {
+        match self {
+            Self::Status | Self::Peers { .. } | Self::Dns | Self::Logs { .. } => Access::Read,
+            Self::Up
+            | Self::Down
+            | Self::Login(_)
+            | Self::Logout
+            | Self::SetOperator { .. }
+            | Self::SetPreferences(_) => Access::Change,
+        }
+    }
+
+    /// Short name for logs (never the request's content).
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Peers { .. } => "peers",
+            Self::Dns => "dns",
+            Self::Logs { .. } => "logs",
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Login(_) => "login",
+            Self::Logout => "logout",
+            Self::SetOperator { .. } => "set-operator",
+            Self::SetPreferences(_) => "set-preferences",
+        }
+    }
+}
+
+/// Registration with an invite code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Login {
+    /// The code an admin issued.
+    pub code: InviteCode,
+    /// Device name to ask for; default: the service's `device_name`.
+    pub name: Option<DeviceName>,
+    /// Coordinator to register with; default: the service's configuration.
+    pub coordinator: Option<CoordinatorTarget>,
+}
+
+/// Where the coordinator listens and the transport key to pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoordinatorTarget {
+    /// UDP address.
+    pub address: SocketAddr,
+    /// The coordinator's transport key.
+    pub key: CoordinatorKey,
+}
+
+/// A local account name: 1 to 64 ASCII letters, digits, `.`, `_`, `-`,
+/// `@`, `$` or `\` (Windows `DOMAIN\user`), not starting with `-`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct OperatorName(String);
+
+/// The account name is not acceptable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("account names are 1-64 ASCII letters, digits, `.`, `_`, `-`, `@`, `$` or `\\`")]
+pub struct OperatorNameError;
+
+impl OperatorName {
+    /// Longest accepted name.
+    pub const MAX_LEN: usize = 64;
+
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for OperatorName {
+    type Error = OperatorNameError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let valid = (1..=Self::MAX_LEN).contains(&name.len())
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-@$\\".contains(&b));
+        if valid {
+            Ok(Self(name))
+        } else {
+            Err(OperatorNameError)
+        }
+    }
+}
+
+impl TryFrom<&str> for OperatorName {
+    type Error = OperatorNameError;
+
+    fn try_from(name: &str) -> Result<Self, Self::Error> {
+        Self::try_from(name.to_owned())
+    }
+}
+
+impl From<OperatorName> for String {
+    fn from(name: OperatorName) -> Self {
+        name.0
+    }
+}
+
+impl fmt::Display for OperatorName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Preferences to change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreferencesUpdate {
+    /// Point the system resolver at the stub.
+    pub accept_dns: Option<bool>,
+    /// Exit node to route the Internet through.
+    pub exit_node: Option<ExitNode>,
+}
+
+/// Exit node selection. Stored only: exit nodes are not routed yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExitNode {
+    /// No exit node.
+    None,
+    /// Route through this device.
+    Device(DeviceId),
+}
+
+/// Current preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preferences {
+    /// Whether the system resolver is pointed at the stub.
+    pub accept_dns: bool,
+    /// Selected exit node, if any.
+    pub exit_node: Option<DeviceId>,
+}
+
+/// The service's answer.
+pub type Response = Result<Reply, IpcError>;
+
+/// A successful answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reply {
+    /// For [`Request::Status`].
+    Status(Box<Status>),
+    /// For [`Request::Peers`].
+    Peers(PeerPage),
+    /// For [`Request::Dns`].
+    Dns(Box<DnsStatus>),
+    /// For [`Request::Logs`], oldest first.
+    Logs(Vec<String>),
+    /// A change was accepted.
+    Done,
+}
+
+/// Why the service refused a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum IpcError {
+    /// Changes need an administrator or the operator.
+    #[error("permission denied: changing the service needs an administrator or the operator")]
+    Denied,
+    /// The request did not decode or a field was invalid.
+    #[error("malformed request")]
+    Malformed,
+    /// The request was larger than [`crate::MAX_REQUEST_BYTES`].
+    #[error("request too large")]
+    TooLarge,
+    /// The request speaks another protocol version.
+    #[error("protocol version not supported; the service speaks version {supported}")]
+    UnsupportedVersion {
+        /// The version the service speaks.
+        supported: u32,
+    },
+    /// An argument is out of range or missing.
+    #[error("invalid request: {0}")]
+    Invalid(String),
+    /// The device has no identity yet.
+    #[error("not logged in")]
+    NotLoggedIn,
+    /// The device is already registered; log out first.
+    #[error("already logged in; log out first")]
+    AlreadyLoggedIn,
+    /// The service did not take the request in time.
+    #[error("the service is busy")]
+    Busy,
+    /// The change failed.
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// The node's state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    /// Service version.
+    pub version: String,
+    /// Registration.
+    pub login: LoginState,
+    /// Whether the node should be connected (`up`).
+    pub want_up: bool,
+    /// The control session.
+    pub session: SessionState,
+    /// The tunnel interface.
+    pub tunnel: TunnelState,
+    /// The netmap held, if any.
+    pub netmap: Option<NetmapInfo>,
+    /// Packet counters of the tunnel since it came up.
+    pub traffic: Traffic,
+    /// Preferences.
+    pub preferences: Preferences,
+    /// The operator account, if one is set.
+    pub operator: Option<String>,
+    /// The last error worth showing, if any.
+    pub last_error: Option<String>,
+}
+
+/// Registration state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoginState {
+    /// No identity: `login` with an invite code.
+    LoggedOut,
+    /// Redeeming an invite code.
+    Registering,
+    /// Registered.
+    LoggedIn(Box<SelfDevice>),
+}
+
+/// This device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfDevice {
+    /// Its id.
+    pub id: DeviceId,
+    /// Its name.
+    pub name: DeviceName,
+    /// The organization domain.
+    pub domain: OrgDomain,
+    /// Its overlay IPv6 address.
+    pub ipv6: Ipv6Addr,
+    /// Its IPv4 alias, once a netmap assigned one.
+    pub ipv4: Option<Ipv4Addr>,
+    /// The coordinator it registered with.
+    pub coordinator: SocketAddr,
+}
+
+/// Control session state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionState {
+    /// No session (down or logged out).
+    Idle,
+    /// Connecting or reconnecting.
+    Connecting,
+    /// Authenticated; netmap updates arrive.
+    Connected,
+    /// The connection ended; reconnecting after a backoff.
+    Disconnected {
+        /// Why.
+        reason: String,
+    },
+    /// The session ended for good.
+    Stopped {
+        /// Why.
+        reason: String,
+    },
+}
+
+/// Tunnel interface state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TunnelState {
+    /// No interface.
+    Down,
+    /// The interface is up with its addresses and routes.
+    Up {
+        /// Interface name.
+        interface: String,
+    },
+    /// Bringing the interface up failed.
+    Failed {
+        /// Why.
+        reason: String,
+    },
+}
+
+/// The netmap held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetmapInfo {
+    /// Version.
+    pub version: u64,
+    /// Peers in it.
+    pub peers: u32,
+    /// Peers online now.
+    pub online: u32,
+    /// Inbound rules.
+    pub rules: u32,
+}
+
+/// Packet counters of the tunnel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Traffic {
+    /// Packets sent to peers.
+    pub sent: u64,
+    /// Packets received from peers and delivered.
+    pub received: u64,
+    /// Outbound packets to no peer.
+    pub unroutable: u64,
+    /// Inbound packets the filter dropped.
+    pub filtered: u64,
+    /// Inbound packets with wrong addresses for their sender.
+    pub rejected: u64,
+    /// Malformed packets.
+    pub malformed: u64,
+}
+
+/// One page of peers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerPage {
+    /// Netmap version the page comes from.
+    pub netmap_version: u64,
+    /// Peers in the netmap.
+    pub total: u32,
+    /// Index of the first peer of the page.
+    pub offset: u32,
+    /// The peers.
+    pub peers: Vec<PeerInfo>,
+}
+
+/// A peer as the node sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerInfo {
+    /// Its id.
+    pub id: DeviceId,
+    /// Its name.
+    pub name: DeviceName,
+    /// Its fully qualified mesh name, when its organization's domain is
+    /// known.
+    pub fqdn: Option<String>,
+    /// Its overlay IPv6 address.
+    pub ipv6: Ipv6Addr,
+    /// Its IPv4 alias on this node.
+    pub ipv4: Option<Ipv4Addr>,
+    /// Whether it has a session with the coordinator.
+    pub online: bool,
+}
+
+/// DNS state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsStatus {
+    /// Where the stub listens, while the tunnel is up.
+    pub stub: Option<SocketAddr>,
+    /// The system resolver integration.
+    pub system: SystemDns,
+    /// The organization domain.
+    pub domain: Option<OrgDomain>,
+    /// Mesh names served.
+    pub names: u32,
+    /// Where names outside the mesh go.
+    pub upstreams: Vec<SocketAddr>,
+    /// Pinned blocklists.
+    pub blocklists: Vec<BlocklistStatus>,
+    /// Counters since the service started.
+    pub stats: DnsStats,
+}
+
+/// The system resolver integration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SystemDns {
+    /// Not configured: tunnel down, or the `accept_dns` preference or the
+    /// service configuration turns it off.
+    Off,
+    /// The system resolver sends mesh names to the stub.
+    Configured {
+        /// The resolver backend.
+        backend: String,
+    },
+    /// The system resolver could not be configured.
+    Unavailable {
+        /// Why.
+        reason: String,
+    },
+}
+
+/// One pinned blocklist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlocklistStatus {
+    /// Its URL.
+    pub url: String,
+    /// Whether the pinned content is loaded.
+    pub loaded: bool,
+    /// Blocking rules, when loaded.
+    pub rules: u64,
+    /// Why it is not loaded, if it failed.
+    pub error: Option<String>,
+}
+
+/// DNS stub counters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsStats {
+    /// Queries handled.
+    pub queries: u64,
+    /// Answered from the mesh zones.
+    pub mesh: u64,
+    /// Blocked.
+    pub blocked: u64,
+    /// Answered from the cache.
+    pub cache_hits: u64,
+    /// Forwarded upstream.
+    pub forwarded: u64,
+    /// Forwarded queries no upstream answered.
+    pub upstream_failures: u64,
+}
+
+/// Event topics a subscriber asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Topics {
+    /// [`Event::State`] on every state change.
+    pub state: bool,
+    /// [`Event::Peers`] when the peers or their online state change.
+    pub peers: bool,
+}
+
+/// What subscribers receive. The subscription's snapshot is the first event
+/// of each topic asked for, in the order state, peers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    /// The node's state changed.
+    State(Box<Status>),
+    /// The peers changed; fetch them with [`Request::Peers`].
+    Peers {
+        /// Netmap version.
+        netmap_version: u64,
+        /// Peers in the netmap.
+        total: u32,
+        /// Peers online.
+        online: u32,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operator_names_are_validated() {
+        for good in ["alice", "a", "svc$", "CORP\\bob", "bob@example", "x.y_z-1"] {
+            assert!(OperatorName::try_from(good).is_ok(), "{good}");
+        }
+        let long = "a".repeat(OperatorName::MAX_LEN + 1);
+        for bad in ["", "-rf", "a b", "a/b", "a\nb", "ñ", long.as_str()] {
+            assert_eq!(OperatorName::try_from(bad), Err(OperatorNameError), "{bad}");
+        }
+    }
+
+    #[test]
+    fn operator_names_are_validated_on_decode() {
+        let bytes = crate::codec::encode(&Request::SetOperator {
+            user: Some(OperatorName("x".to_owned())),
+        })
+        .unwrap();
+        // Same message with the name replaced by "a b".
+        let mut bad = bytes[..bytes.len() - 2].to_vec();
+        bad.extend_from_slice(&[3, b'a', b' ', b'b']);
+        assert_eq!(
+            crate::codec::decode::<Request>(&bad, crate::MAX_REQUEST_BYTES),
+            Err(crate::CodecError::Malformed)
+        );
+    }
+
+    #[test]
+    fn reads_and_changes_are_classified() {
+        assert_eq!(Request::Status.access(), Access::Read);
+        assert_eq!(Request::Logs { lines: 1 }.access(), Access::Read);
+        assert_eq!(Request::Up.access(), Access::Change);
+        assert_eq!(Request::SetOperator { user: None }.access(), Access::Change);
+        assert_eq!(
+            Request::SetPreferences(PreferencesUpdate::default()).access(),
+            Access::Change
+        );
+    }
+}

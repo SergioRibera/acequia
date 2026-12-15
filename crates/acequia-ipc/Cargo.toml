@@ -1,0 +1,21 @@
+[package]
+name = "acequia-ipc"
+description = "acequia service IPC: the messages the app and the CLI exchange with the client service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+acequia-core.workspace  = true
+# `SystemEndpoint`: the machine-wide socket / named pipe of the service.
+istmo-plugins.workspace = true
+postcard.workspace      = true
+serde.workspace         = true
+thiserror.workspace     = true

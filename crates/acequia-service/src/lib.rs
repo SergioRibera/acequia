@@ -15,14 +15,26 @@
 //! - [`tun`]: the TUN device (Linux: `IFF_VNET_HDR` with TSO/USO offloads).
 //! - [`netconf`]: link, addresses and routes of the TUN device.
 //! - [`dns`]: pointing the system resolver at the `acequia-dns` stub.
+//!
+//! Around them, the daemon ([`Daemon`]): configuration ([`config`]),
+//! persistent state ([`state`]), the control session (`acequia-session`),
+//! the IPC endpoint the app and the CLI use ([`ipc`], `acequia-ipc`) and
+//! the recent log lines it serves ([`logs`]).
 
+pub mod config;
+mod daemon;
 pub mod dataplane;
 pub mod dns;
 pub mod engine;
 pub mod filter;
+pub mod ipc;
+pub mod logs;
 pub mod netconf;
 pub mod packet;
+pub mod state;
 #[cfg(test)]
 mod test_support;
 pub mod translate;
 pub mod tun;
+
+pub use daemon::{Daemon, DaemonError};

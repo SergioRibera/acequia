@@ -14,8 +14,12 @@ authors      = ["Sergio Ribera <contact@sergioribera.rs>"]
 repository   = "https://github.com/SergioRibera/acequia"
 
 [workspace.dependencies]
+acequia-cli  = { path = "crates/acequia-cli" }
+# Service tests run a coordinator in process.
+acequia-coordinator = { path = "crates/acequia-coordinator" }
 acequia-core = { path = "crates/acequia-core" }
 acequia-dns  = { path = "crates/acequia-dns" }
+acequia-ipc  = { path = "crates/acequia-ipc" }
 acequia-policy = { path = "crates/acequia-policy" }
 acequia-session = { path = "crates/acequia-session" }
 

@@ -1,6 +1,7 @@
 # Desktop builds for the host system. Two products, bundled apart:
 #
-# - client: the `acequia` app (UI/tray) and the privileged `acequia-service`.
+# - client: the `acequia` app (UI/tray), the privileged `acequia-service`
+#   and `acequia-cli`.
 # - server: `acequia-coordinator`.
 #
 # Needs a committed Cargo.lock (`cargo generate-lockfile` once).
@@ -99,6 +100,7 @@ let
   clientBins = [
     "acequia"
     "acequia-service"
+    "acequia-cli"
   ];
   clientUnwrapped = build {
     pname = "acequia";
@@ -134,6 +136,7 @@ in
             makeWrapper ${clientUnwrapped}/bin/acequia $out/bin/acequia \
               --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath dlopenLibs}
             ln -s ${clientUnwrapped}/bin/acequia-service $out/bin/acequia-service
+            ln -s ${clientUnwrapped}/bin/acequia-cli $out/bin/acequia-cli
           ''
       else
         clientUnwrapped;

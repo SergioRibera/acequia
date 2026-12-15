@@ -1,0 +1,203 @@
+//! Plain-text output of the commands.
+
+use std::fmt::Write as _;
+
+use acequia_ipc::{DnsStatus, LoginState, PeerInfo, SessionState, Status, SystemDns, TunnelState};
+
+/// `status` output.
+#[must_use]
+pub fn status_report(status: &Status) -> String {
+    let mut out = String::new();
+    match &status.login {
+        LoginState::LoggedOut => out.push_str("device:      not logged in\n"),
+        LoginState::Registering => out.push_str("device:      registering\n"),
+        LoginState::LoggedIn(device) => {
+            let _ = writeln!(out, "device:      {}.{}", device.name, device.domain);
+            let _ = writeln!(out, "id:          {}", device.id);
+            let ipv4 = device
+                .ipv4
+                .map_or_else(|| "-".to_owned(), |v4| v4.to_string());
+            let _ = writeln!(out, "addresses:   {} {ipv4}", device.ipv6);
+            let _ = writeln!(out, "coordinator: {}", device.coordinator);
+        }
+    }
+    let state = if status.want_up { "up" } else { "down" };
+    let _ = writeln!(out, "state:       {state}");
+    let session = match &status.session {
+        SessionState::Idle => "idle".to_owned(),
+        SessionState::Connecting => "connecting".to_owned(),
+        SessionState::Connected => "connected".to_owned(),
+        SessionState::Disconnected { reason } => format!("reconnecting ({reason})"),
+        SessionState::Stopped { reason } => format!("stopped ({reason})"),
+    };
+    let _ = writeln!(out, "session:     {session}");
+    let tunnel = match &status.tunnel {
+        TunnelState::Down => "down".to_owned(),
+        TunnelState::Up { interface } => format!("up on {interface}"),
+        TunnelState::Failed { reason } => format!("failed ({reason})"),
+    };
+    let _ = writeln!(out, "tunnel:      {tunnel}");
+    if let Some(netmap) = &status.netmap {
+        let _ = writeln!(
+            out,
+            "netmap:      version {}, {} peers ({} online), {} rules",
+            netmap.version, netmap.peers, netmap.online, netmap.rules
+        );
+    }
+    let t = &status.traffic;
+    let _ = writeln!(
+        out,
+        "traffic:     {} sent, {} received, {} filtered, {} unroutable",
+        t.sent, t.received, t.filtered, t.unroutable
+    );
+    let accept = if status.preferences.accept_dns {
+        "yes"
+    } else {
+        "no"
+    };
+    let _ = writeln!(out, "accept dns:  {accept}");
+    if let Some(exit) = status.preferences.exit_node {
+        let _ = writeln!(out, "exit node:   {exit} (not routed yet)");
+    }
+    let operator = status.operator.as_deref().unwrap_or("-");
+    let _ = writeln!(out, "operator:    {operator}");
+    if let Some(error) = &status.last_error {
+        let _ = writeln!(out, "last error:  {error}");
+    }
+    out
+}
+
+/// `peers` output: one line per peer.
+#[must_use]
+pub fn peers_table(peers: &[PeerInfo]) -> String {
+    if peers.is_empty() {
+        return "no peers\n".to_owned();
+    }
+    let name_width = peers
+        .iter()
+        .map(|peer| peer.fqdn.as_deref().unwrap_or(peer.name.as_str()).len())
+        .max()
+        .unwrap_or(0)
+        .max(4);
+    let mut out = format!(
+        "{:<name_width$}  {:<15}  {:<39}  STATE\n",
+        "NAME", "IPV4", "IPV6"
+    );
+    for peer in peers {
+        let name = peer.fqdn.as_deref().unwrap_or(peer.name.as_str());
+        let ipv4 = peer
+            .ipv4
+            .map_or_else(|| "-".to_owned(), |v4| v4.to_string());
+        let state = if peer.online { "online" } else { "offline" };
+        let _ = writeln!(
+            out,
+            "{name:<name_width$}  {ipv4:<15}  {:<39}  {state}",
+            peer.ipv6.to_string()
+        );
+    }
+    out
+}
+
+/// `dns status` output.
+#[must_use]
+pub fn dns_status(dns: &DnsStatus) -> String {
+    let mut out = String::new();
+    let stub = dns
+        .stub
+        .map_or_else(|| "not running (tunnel down)".to_owned(), |s| s.to_string());
+    let _ = writeln!(out, "stub:        {stub}");
+    let system = match &dns.system {
+        SystemDns::Off => "not configured".to_owned(),
+        SystemDns::Configured { backend } => format!("configured ({backend})"),
+        SystemDns::Unavailable { reason } => format!("unavailable ({reason})"),
+    };
+    let _ = writeln!(out, "system:      {system}");
+    if let Some(domain) = &dns.domain {
+        let _ = writeln!(out, "domain:      {domain}");
+    }
+    let _ = writeln!(out, "mesh names:  {}", dns.names);
+    let upstreams = if dns.upstreams.is_empty() {
+        "-".to_owned()
+    } else {
+        dns.upstreams
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let _ = writeln!(out, "upstreams:   {upstreams}");
+    for list in &dns.blocklists {
+        let state = match (&list.error, list.loaded) {
+            (_, true) => format!("{} rules", list.rules),
+            (Some(error), false) => format!("not loaded ({error})"),
+            (None, false) => "loading".to_owned(),
+        };
+        let _ = writeln!(out, "blocklist:   {} {state}", list.url);
+    }
+    let s = &dns.stats;
+    let _ = writeln!(
+        out,
+        "queries:     {} ({} mesh, {} blocked, {} cached, {} forwarded, {} failed upstream)",
+        s.queries, s.mesh, s.blocked, s.cache_hits, s.forwarded, s.upstream_failures
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use acequia_core::{DeviceId, DeviceName, LocalId, OrgId};
+    use acequia_ipc::{NetmapInfo, Preferences, Traffic};
+
+    use super::*;
+
+    fn peer(name: &str, online: bool) -> PeerInfo {
+        PeerInfo {
+            id: DeviceId::new(OrgId::from([1; 32]), LocalId::from([2; 16])),
+            name: DeviceName::try_from(name).unwrap(),
+            fqdn: Some(format!("{name}.acme.example")),
+            ipv6: "fd00::1".parse().unwrap(),
+            ipv4: Some("100.64.0.7".parse().unwrap()),
+            online,
+        }
+    }
+
+    #[test]
+    fn peers_are_one_line_each() {
+        let table = peers_table(&[peer("db", true), peer("laptop", false)]);
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].starts_with("db.acme.example "));
+        assert!(lines[1].contains("100.64.0.7") && lines[1].ends_with("online"));
+        assert!(lines[2].ends_with("offline"));
+        assert_eq!(peers_table(&[]), "no peers\n");
+    }
+
+    #[test]
+    fn status_shows_the_essentials() {
+        let status = Status {
+            version: "0.1.0".to_owned(),
+            login: LoginState::LoggedOut,
+            want_up: false,
+            session: SessionState::Idle,
+            tunnel: TunnelState::Down,
+            netmap: Some(NetmapInfo {
+                version: 4,
+                peers: 2,
+                online: 1,
+                rules: 3,
+            }),
+            traffic: Traffic::default(),
+            preferences: Preferences {
+                accept_dns: true,
+                exit_node: None,
+            },
+            operator: Some("alice".to_owned()),
+            last_error: Some("boom".to_owned()),
+        };
+        let report = status_report(&status);
+        assert!(report.contains("not logged in"));
+        assert!(report.contains("version 4, 2 peers (1 online), 3 rules"));
+        assert!(report.contains("operator:    alice"));
+        assert!(report.contains("last error:  boom"));
+    }
+}
