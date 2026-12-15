@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminReply};
 use acequia_core::control::{Incoming, LookupKey, OnDemandPeer, PeerEndpoints};
-use acequia_core::{DeviceId, DeviceName, Netmap, Peer, StaticKeypair};
+use acequia_core::{DeviceId, DeviceName, Peer, StaticKeypair};
 use acequia_dns::{MeshDomains, MeshLookup, Resolver, Upstreams};
 use acequia_ipc::tunnel::StartOptions;
 use acequia_ipc::{
@@ -471,7 +471,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             org_key: identity.org_key,
         };
         let held = Held {
-            netmap: self.mesh.peers().held().map(|netmap| Netmap::clone(netmap)),
+            netmap: self.mesh.peers().held().cloned(),
             on_demand: self.mesh.peers().pairs().cloned().collect(),
         };
         self.start_session(coordinator, keypair, credentials, held);
@@ -486,6 +486,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
     ) {
         let config = SessionConfig {
             outbound_budget: self.config.outbound_budget,
+            compact: true,
             ..SessionConfig::new(coordinator.address, coordinator.key, keypair)
         };
         let (session, events) = Session::resume(config, credentials, held);
@@ -798,7 +799,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 reader.frame_format(),
                 self.config.conntrack,
             )
-            .with_gate(self.config.gate, self.peer_requests_tx.clone()),
+            .with_gate(self.config.gate, self.peer_requests_tx.clone())
+            .with_batch(self.config.batch),
         );
         let pumps = spawn_pumps(
             reader,

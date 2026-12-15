@@ -1664,7 +1664,7 @@ async fn resumed_sessions_redeclare_their_pairs(h: Harness) {
         config,
         credentials,
         Held {
-            netmap: Some(netmap),
+            netmap: Some(std::sync::Arc::new(netmap)),
             on_demand: held,
         },
     );

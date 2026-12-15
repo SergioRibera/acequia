@@ -145,6 +145,10 @@ pub struct SessionConfig {
     pub on_demand_idle: Duration,
     /// How long a lookup that found nothing is answered from memory.
     pub negative_lookup_ttl: Duration,
+    /// Small receive buffers and one decryption thread for the control
+    /// socket (zudp's `RecvBufferSizes::compact`), for memory-limited
+    /// processes such as the iOS packet tunnel extension.
+    pub compact: bool,
 }
 
 /// Default for [`SessionConfig::max_netmap_bytes`]: room for a netmap of
@@ -175,6 +179,7 @@ impl SessionConfig {
             max_on_demand: 4_096,
             on_demand_idle: Duration::from_secs(30 * 60),
             negative_lookup_ttl: Duration::from_secs(30),
+            compact: cfg!(any(target_os = "android", target_os = "ios")),
         }
     }
 }
@@ -202,8 +207,10 @@ pub enum Credentials {
 /// What a device held when it last stopped, to resume from.
 #[derive(Clone, Debug, Default)]
 pub struct Held {
-    /// The last netmap: the coordinator then answers with a delta.
-    pub netmap: Option<Netmap>,
+    /// The last netmap: the coordinator then answers with a delta. Shared
+    /// with the caller, which usually keeps it too: a delta copies it only
+    /// while both still hold it.
+    pub netmap: Option<Arc<Netmap>>,
     /// The on-demand pairs: re-declared and revalidated at once.
     pub on_demand: Vec<OnDemandPeer>,
 }
@@ -432,7 +439,7 @@ impl Session {
             config,
             credentials,
             Held {
-                netmap,
+                netmap: netmap.map(Arc::new),
                 on_demand: Vec::new(),
             },
         )

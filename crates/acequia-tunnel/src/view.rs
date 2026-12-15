@@ -8,6 +8,10 @@
 //! not hold, plus the per-device inbound rules of the pairs whose peer
 //! connected in. Each change reports which peers it touched
 //! ([`ViewChanges`]), so consumers move in time proportional to it.
+//!
+//! Without pairs the view is the held netmap itself (one shared copy);
+//! the first pair copies it, and the view is shared again once the last
+//! pair ends.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -46,7 +50,7 @@ impl ViewChanges {
 pub struct EffectiveView {
     held: Option<Arc<Netmap>>,
     pairs: BTreeMap<DeviceId, OnDemandPeer>,
-    view: Option<Netmap>,
+    view: Option<Arc<Netmap>>,
 }
 
 impl EffectiveView {
@@ -60,7 +64,7 @@ impl EffectiveView {
     /// netmap.
     #[must_use]
     pub fn view(&self) -> Option<&Netmap> {
-        self.view.as_ref()
+        self.view.as_deref()
     }
 
     /// The on-demand pairs, by peer.
@@ -106,6 +110,33 @@ impl EffectiveView {
         let Some(netmap) = self.held.clone() else {
             return ViewChanges::default();
         };
+        if self.pairs.is_empty()
+            && let (Some(changes), Some(previous), Some(view)) = (changes, &previous, &self.view)
+            && view.node == netmap.node
+        {
+            // The view is the netmap: share it and report the delta.
+            let out = ViewChanges {
+                netmap: true,
+                rules: previous.rules != netmap.rules,
+                peers: PeerChanges {
+                    upserted: changes
+                        .upserted
+                        .iter()
+                        .copied()
+                        .filter(|id| netmap.peers.contains_key(id))
+                        .collect(),
+                    removed: changes
+                        .removed
+                        .iter()
+                        .copied()
+                        .filter(|id| !netmap.peers.contains_key(id) && view.peers.contains_key(id))
+                        .collect(),
+                },
+                ..ViewChanges::default()
+            };
+            self.view = Some(netmap);
+            return out;
+        }
         let (Some(changes), Some(previous), Some(view)) = (changes, previous, self.view.as_mut())
         else {
             self.rebuild();
@@ -121,6 +152,7 @@ impl EffectiveView {
                 ..ViewChanges::default()
             };
         }
+        let view = Arc::make_mut(view);
         view.version = netmap.version;
         view.dns.clone_from(&netmap.dns);
         view.outbound = netmap.outbound;
@@ -205,7 +237,7 @@ impl EffectiveView {
                     .get(&id)
                     .is_none_or(|held| !same_entry(held, &entry));
                 if changed {
-                    view.peers.insert(id, entry.peer.clone());
+                    Arc::make_mut(view).peers.insert(id, entry.peer.clone());
                     out.peers.upserted.push(id);
                 }
             }
@@ -223,7 +255,10 @@ impl EffectiveView {
         for &id in peers {
             out.rules |= self.drop_pair(id, &mut out.peers);
         }
-        if out.rules {
+        if self.pairs.is_empty() {
+            // Without pairs the view equals the netmap: share it again.
+            self.view.clone_from(&self.held);
+        } else if out.rules {
             self.merge_rules();
         }
         out
@@ -236,8 +271,9 @@ impl EffectiveView {
         };
         if !self.in_netmap(id)
             && let Some(view) = self.view.as_mut()
-            && view.peers.remove(&id).is_some()
+            && view.peers.contains_key(&id)
         {
+            Arc::make_mut(view).peers.remove(&id);
             changes.removed.push(id);
         }
         pair.inbound.is_some()
@@ -254,13 +290,17 @@ impl EffectiveView {
             self.view = None;
             return;
         };
+        if self.pairs.is_empty() {
+            self.view = Some(Arc::clone(held));
+            return;
+        }
         let mut view = Netmap::clone(held);
         for (&id, pair) in &self.pairs {
             if id != view.node {
                 view.peers.entry(id).or_insert_with(|| pair.peer.clone());
             }
         }
-        self.view = Some(view);
+        self.view = Some(Arc::new(view));
         self.merge_rules();
     }
 
@@ -273,7 +313,9 @@ impl EffectiveView {
         for rule in self.pairs.values().filter_map(|pair| pair.inbound.as_ref()) {
             rules.extend(rule.iter().copied());
         }
-        view.rules = rules;
+        if view.rules != rules {
+            Arc::make_mut(view).rules = rules;
+        }
     }
 }
 
@@ -317,7 +359,7 @@ mod tests {
             view: None,
         };
         fresh.rebuild();
-        fresh.view.unwrap()
+        Netmap::clone(&fresh.view.unwrap())
     }
 
     #[test]

@@ -233,13 +233,19 @@ impl Driver {
         // Noise XX with the coordinator's key pinned: a coordinator that
         // answers with another key is told apart from one that does not
         // answer (IK would only time out).
-        let socket = Zudp::default()
+        let mut builder = Zudp::default()
             .bind_ip(bind)
             .port(0)
             .security(keypair)
             .pin_remote_key(coordinator_key)
             .handshake_timeout(self.config.handshake_timeout)
-            .peer_timeout(self.config.timeout)
+            .peer_timeout(self.config.timeout);
+        if self.config.compact {
+            builder = builder
+                .recv_buffers(zudp::RecvBufferSizes::compact())
+                .decrypt_threads(std::num::NonZeroUsize::MIN);
+        }
+        let socket = builder
             .listen::<RawBytes>()
             .await
             .map_err(|error| End::Retry(Disconnect::Transport(Arc::new(error))))?;

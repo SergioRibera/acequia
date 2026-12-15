@@ -126,10 +126,7 @@ impl State {
             Credentials::Invite { .. } => None,
         };
         // A netmap of another device is no base for deltas.
-        let netmap = held
-            .netmap
-            .filter(|netmap| Some(netmap.node) == device)
-            .map(Arc::new);
+        let netmap = held.netmap.filter(|netmap| Some(netmap.node) == device);
         let mut pairs = Pairs::new(config.max_on_demand, config.on_demand_idle);
         if device.is_some() {
             let now = Instant::now();
@@ -805,7 +802,7 @@ mod tests {
 
         fn state(credentials: Credentials, netmap: Option<Netmap>) -> State {
             let held = Held {
-                netmap,
+                netmap: netmap.map(Arc::new),
                 on_demand: Vec::new(),
             };
             State::new(credentials, held, Self::key(ME), &Self::config(1 << 20))

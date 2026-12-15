@@ -729,7 +729,7 @@ impl<D: DataPlane> Node<D> {
             org_key: identity.org_key,
         };
         let held = Held {
-            netmap: self.mesh.peers().held().map(|netmap| Netmap::clone(netmap)),
+            netmap: self.mesh.peers().held().cloned(),
             on_demand: self.mesh.peers().pairs().cloned().collect(),
         };
         self.start_session(coordinator, keypair, credentials, held);

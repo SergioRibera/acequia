@@ -10,6 +10,7 @@
     reason = "test fixtures"
 )]
 
+pub mod company;
 pub mod flow;
 pub mod packets;
 

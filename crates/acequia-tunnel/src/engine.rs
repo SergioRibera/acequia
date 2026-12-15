@@ -170,7 +170,44 @@ pub struct Engine {
     exit: RwLock<Arc<ExitMode>>,
     exit_flows: Mutex<ExitFlows>,
     local_dns: RwLock<Option<mpsc::Sender<LocalQuery>>>,
+    batch: BatchSize,
     counters: Counters,
+}
+
+/// How large the packet batches between the engine and the data plane
+/// are: each pump holds one, and released packets get one of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchSize {
+    /// Bytes of packets.
+    pub bytes: usize,
+    /// Packets.
+    pub packets: usize,
+}
+
+impl Default for BatchSize {
+    /// Room for GSO super-packets split into many segments.
+    fn default() -> Self {
+        Self {
+            bytes: PeerBatch::DEFAULT_BYTES,
+            packets: PeerBatch::DEFAULT_PACKETS,
+        }
+    }
+}
+
+impl BatchSize {
+    /// Batches for a device that hands out one MTU-sized packet per read
+    /// (no offloads), as on Android and iOS: 64 packets.
+    #[must_use]
+    pub const fn small() -> Self {
+        Self {
+            bytes: 64 * 2048,
+            packets: 64,
+        }
+    }
+
+    fn batch(self) -> PeerBatch {
+        PeerBatch::new(self.bytes, self.packets)
+    }
 }
 
 /// Flows every exit user together may hold: sixteen users at the default
@@ -195,6 +232,7 @@ impl Engine {
             exit: RwLock::default(),
             exit_flows: Mutex::new(ExitFlows::new(EXIT_FLOWS_TOTAL, FlowTimeouts::default())),
             local_dns: RwLock::new(None),
+            batch: BatchSize::default(),
             counters: Counters::default(),
         }
     }
@@ -207,6 +245,14 @@ impl Engine {
     #[must_use]
     pub fn with_gate(mut self, config: GateConfig, requests: mpsc::Sender<PeerRequest>) -> Self {
         self.gate = Some(Mutex::new(Gate::new(config, requests)));
+        self
+    }
+
+    /// Uses batches of `batch` instead of the default (1 MiB, 256 packets
+    /// per pump).
+    #[must_use]
+    pub const fn with_batch(mut self, batch: BatchSize) -> Self {
+        self.batch = batch;
         self
     }
 
@@ -589,8 +635,8 @@ impl Engine {
     ) -> Result<(), EngineError> {
         self.check_format(tun.frame_format())?;
         let mut frame = vec![0u8; MAX_FRAME];
-        let mut batch = PeerBatch::default();
-        let mut ranges: Vec<Range<usize>> = Vec::with_capacity(PeerBatch::DEFAULT_PACKETS);
+        let mut batch = self.batch.batch();
+        let mut ranges: Vec<Range<usize>> = Vec::with_capacity(self.batch.packets);
         loop {
             let mut len = tun.recv(&mut frame).await.map_err(EngineError::Tun)?;
             loop {
@@ -619,7 +665,7 @@ impl Engine {
         io: &P,
     ) -> Result<(), EngineError> {
         self.check_format(tun.frame_format())?;
-        let mut batch = PeerBatch::default();
+        let mut batch = self.batch.batch();
         let mut coalescer = Coalescer::new(tun.coalesce());
         loop {
             batch.clear();
@@ -674,8 +720,8 @@ impl Engine {
         if released.frames.is_empty() {
             return Ok(());
         }
-        let mut batch = PeerBatch::default();
-        let mut ranges = Vec::with_capacity(PeerBatch::DEFAULT_PACKETS);
+        let mut batch = self.batch.batch();
+        let mut ranges = Vec::with_capacity(self.batch.packets);
         for mut frame in released.frames {
             self.push_frame(io, &mut batch, &mut ranges, &mut frame)
                 .await?;

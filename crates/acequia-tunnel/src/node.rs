@@ -43,7 +43,7 @@ use tokio::task::JoinHandle;
 use self::driver::{Command, Driver};
 use crate::dataplane::DataPlane;
 use crate::dns::STUB_ADDR;
-use crate::engine::{GateConfig, QueueReader, QueueWriter};
+use crate::engine::{BatchSize, GateConfig, QueueReader, QueueWriter};
 use crate::filter::ConntrackConfig;
 use crate::logs::LogRing;
 use crate::state::{StateDir, StateError};
@@ -76,6 +76,8 @@ pub struct NodeConfig {
     pub conntrack: ConntrackConfig,
     /// The DNS stub.
     pub resolver: ResolverConfig,
+    /// Packet batches of the pumps.
+    pub batch: BatchSize,
 }
 
 impl NodeConfig {
@@ -103,6 +105,7 @@ impl NodeConfig {
                 },
                 ..ResolverConfig::default()
             },
+            batch: BatchSize::small(),
         }
     }
 }
