@@ -24,6 +24,7 @@ use acequia_policy::{Change as Edit, Compiler, ImpactOptions, Policy};
 
 use super::super::convert;
 use super::super::netmap::{Snapshot, instant};
+use super::previews::PreviewKey;
 use super::views::SnapshotCatalog;
 use super::{Audience, Caller, Dispatch, MAX_PENDING_PER_AUTHOR, Permission, bounded, invalid};
 use crate::Coordinator;
@@ -700,64 +701,84 @@ impl<C: Clock> Coordinator<C> {
         })
     }
 
+    /// Impact measurements this replica compiled (not served from kept
+    /// ones).
+    #[must_use]
+    pub fn impact_measurements(&self) -> u64 {
+        self.previews.computed()
+    }
+
     /// What `prepared` does to access, measured on the current snapshot.
     async fn measure(
         &self,
         prepared: &Prepared,
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> Result<Impact, AdminError> {
-        let options = ImpactOptions {
-            online: Some(online),
-            peer_cap: Some(PEER_CAP),
-            examples: EXAMPLES,
-        };
-        let mut impact = self
-            .on_snapshot(|snapshot| -> Result<Impact, AdminError> {
-                let measured = match &prepared.effect {
-                    Effect::Policy(_) => {
-                        let Some(candidate) = &prepared.candidate else {
-                            return Ok(Impact::default());
-                        };
-                        let after = snapshot.compiler.with_policy(candidate);
-                        Compiler::impact(&snapshot.compiler, &after, &[Edit::Policy], options)
-                    }
-                    Effect::Exit { device, approve } => {
-                        let mut directory = snapshot.directory.clone();
-                        directory.set_exit_node(*device, *approve);
-                        let after = fresh(snapshot, &directory)?;
-                        Compiler::impact(
-                            &snapshot.compiler,
-                            &after,
-                            &[Edit::Device(*device)],
-                            options,
-                        )
-                    }
-                    Effect::Membership {
-                        group,
-                        member,
-                        join,
-                    } => {
-                        let (directory, edit) = membership(snapshot, *group, *member, *join);
-                        let after = fresh(snapshot, &directory)?;
-                        Compiler::impact(&snapshot.compiler, &after, &[edit], options)
-                    }
-                    Effect::DnsProfile { group, .. } | Effect::DnsDomains { group, .. } => {
-                        let mut impact = acequia_policy::Impact::default();
-                        for device in snapshot.compiler.devices_in(*group) {
-                            impact
-                                .updated
-                                .insert(device, acequia_policy::Affected::Inbound);
-                        }
-                        impact
-                    }
-                    Effect::Share(_) | Effect::ShareDelete(_) | Effect::Role { .. } => {
-                        acequia_policy::Impact::default()
-                    }
-                };
-                Ok(convert::impact(&measured))
-            })
+        self.measure_for(prepared, online, None).await
+    }
+
+    /// [`Coordinator::measure`], spending `limited`'s budget of
+    /// measurements when the result is not kept yet (previews, request
+    /// views and edits, which an administrator can ask for again and
+    /// again; submitting or applying a change is never refused for it).
+    pub(super) async fn measure_for(
+        &self,
+        prepared: &Prepared,
+        online: &(dyn Fn(DeviceId) -> bool + Sync),
+        limited: Option<UserId>,
+    ) -> Result<Impact, AdminError> {
+        let measurement = self
+            .on_snapshot(|snapshot| Measurement::of(snapshot, prepared))
             .await??;
+        let mut measured = match measurement {
+            Measurement::Nothing => {
+                let mut impact = Impact::default();
+                impact.warnings.extend(prepared.warnings.iter().cloned());
+                return Ok(impact);
+            }
+            Measurement::Done(impact) => *impact,
+            Measurement::Compile(job) => self.compile(*job, limited).await?,
+        };
+        measured.connected_losing = measured
+            .losses
+            .keys()
+            .copied()
+            .filter(|&device| online(device))
+            .collect();
+        let mut impact = convert::impact(&measured);
         impact.warnings.extend(prepared.warnings.iter().cloned());
+        Ok(impact)
+    }
+
+    /// Runs `job` on the blocking pool, in this replica's turn, unless its
+    /// result is kept.
+    async fn compile(
+        &self,
+        job: CompileJob,
+        limited: Option<UserId>,
+    ) -> Result<acequia_policy::Impact, AdminError> {
+        if let Some(kept) = self.previews.cached(&job.key) {
+            return Ok(kept);
+        }
+        if let Some(user) = limited
+            && !self.previews.allow(user)
+        {
+            return Err(AdminError::Limited);
+        }
+        let _turn = self.previews.turn().await;
+        // Another call may have measured the same change while this one
+        // waited for its turn.
+        if let Some(kept) = self.previews.cached(&job.key) {
+            return Ok(kept);
+        }
+        let key = job.key.clone();
+        let impact = tokio::task::spawn_blocking(move || job.run())
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "measuring a change failed");
+                AdminError::Internal
+            })??;
+        self.previews.keep(key, impact.clone());
         Ok(impact)
     }
 
@@ -997,7 +1018,9 @@ impl<C: Clock> Coordinator<C> {
         self.check_member_reach(caller, &change).await?;
         let prepared = self.prepare(change).await?;
         self.check_base(&prepared, base_version).await?;
-        let impact = self.measure(&prepared, online).await?;
+        let impact = self
+            .measure_for(&prepared, online, Some(caller.user))
+            .await?;
         let needs_approval = self.role_size(role).await? > 1;
         let pending_conflict = self
             .pending_on(&prepared.subject, None)
@@ -1049,6 +1072,8 @@ impl<C: Clock> Coordinator<C> {
         let mut tx = self.store.read().await?;
         let settings = tx.settings(self.org).await?;
         tx.commit().await?;
+        // Not on the caller's budget: the cap of pending requests bounds
+        // submissions, and one following its preview finds it kept.
         let impact = self.measure(&prepared, online).await?;
         let pending_conflict = self
             .pending_on(&prepared.subject, None)
@@ -1172,14 +1197,18 @@ impl<C: Clock> Coordinator<C> {
         .await
     }
 
-    /// Prepares a change for a request: what a request stores.
+    /// Prepares a change for a request: what a request stores, measured
+    /// on `caller`'s budget.
     pub(super) async fn prepare_request(
         &self,
+        caller: &Caller,
         change: Change,
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> Result<(Prepared, Impact), AdminError> {
         let prepared = self.prepare(change).await?;
-        let impact = self.measure(&prepared, online).await?;
+        let impact = self
+            .measure_for(&prepared, online, Some(caller.user))
+            .await?;
         Ok((prepared, impact))
     }
 
@@ -1284,19 +1313,128 @@ async fn changed_since(
         .map(|(version, _)| version))
 }
 
-/// A fresh compiler of the snapshot's policy over `directory`.
+/// A fresh compiler of `policy` over `directory` at the schedule `epoch`.
 fn fresh(
-    snapshot: &Snapshot,
+    policy: &Policy,
     directory: &acequia_policy::Directory,
+    epoch: i64,
 ) -> Result<Compiler, AdminError> {
-    snapshot
-        .compiler
-        .policy()
-        .compiler_at(directory, instant(snapshot.epoch))
+    policy
+        .compiler_at(directory, instant(epoch))
         .map_err(|error| {
             tracing::error!(%error, "cannot compile a candidate directory");
             AdminError::Internal
         })
+}
+
+/// How a change is measured, decided on the snapshot.
+enum Measurement {
+    /// Nothing to measure.
+    Nothing,
+    /// Measured already: cheap enough to do under the snapshot.
+    Done(Box<acequia_policy::Impact>),
+    /// A compilation, run off the snapshot.
+    Compile(Box<CompileJob>),
+}
+
+impl Measurement {
+    fn of(snapshot: &Snapshot, prepared: &Prepared) -> Result<Self, AdminError> {
+        // A compiler equal to the snapshot's, sharing its index: the
+        // snapshot can move on while the job runs (its next update copies
+        // the index instead of changing it under the job).
+        let before = || snapshot.compiler.with_policy(snapshot.compiler.policy());
+        let job = |after, edits| {
+            Ok(Self::Compile(Box::new(CompileJob {
+                key: PreviewKey {
+                    change: measured_change(prepared),
+                    version: prepared.version,
+                    revision: snapshot.revision(),
+                    epoch: snapshot.epoch,
+                },
+                before: before(),
+                after,
+                edits,
+                epoch: snapshot.epoch,
+            })))
+        };
+        match &prepared.effect {
+            Effect::Policy(_) => match &prepared.candidate {
+                Some(candidate) => job(After::Policy(candidate.clone()), vec![Edit::Policy]),
+                None => Ok(Self::Nothing),
+            },
+            Effect::Exit { device, approve } => {
+                let mut directory = snapshot.directory.clone();
+                directory.set_exit_node(*device, *approve);
+                job(After::Directory(directory), vec![Edit::Device(*device)])
+            }
+            Effect::Membership {
+                group,
+                member,
+                join,
+            } => {
+                let (directory, edit) = membership(snapshot, *group, *member, *join);
+                job(After::Directory(directory), vec![edit])
+            }
+            Effect::DnsProfile { group, .. } | Effect::DnsDomains { group, .. } => {
+                let mut impact = acequia_policy::Impact::default();
+                for device in snapshot.compiler.devices_in(*group) {
+                    impact
+                        .updated
+                        .insert(device, acequia_policy::Affected::Inbound);
+                }
+                Ok(Self::Done(Box::new(impact)))
+            }
+            Effect::Share(_) | Effect::ShareDelete(_) | Effect::Role { .. } => {
+                Ok(Self::Done(Box::default()))
+            }
+        }
+    }
+}
+
+/// The change a measurement is kept under. A rule creation is prepared
+/// with a fresh rule id, which changes nothing about access: it is kept as
+/// the creation it was asked as, so previewing it again finds it.
+fn measured_change(prepared: &Prepared) -> Change {
+    match (&prepared.change, &prepared.inverse) {
+        (Change::RuleUpdate { id, rule }, Some(Change::RuleDelete { id: undo })) if id == undo => {
+            Change::RuleCreate(rule.clone())
+        }
+        (change, _) => change.clone(),
+    }
+}
+
+/// The state a change leads to.
+enum After {
+    /// A candidate policy over the same directory.
+    Policy(Policy),
+    /// The same policy over a changed directory.
+    Directory(acequia_policy::Directory),
+}
+
+/// A measurement that compiles, with everything it needs owned.
+struct CompileJob {
+    key: PreviewKey,
+    before: Compiler,
+    after: After,
+    edits: Vec<Edit>,
+    epoch: i64,
+}
+
+impl CompileJob {
+    /// Compiles the state after the change and compares. Who is connected
+    /// is left out: the caller fills it in, so the result can be kept.
+    fn run(self) -> Result<acequia_policy::Impact, AdminError> {
+        let after = match &self.after {
+            After::Policy(candidate) => self.before.with_policy(candidate),
+            After::Directory(directory) => fresh(self.before.policy(), directory, self.epoch)?,
+        };
+        let options = ImpactOptions {
+            online: None,
+            peer_cap: Some(PEER_CAP),
+            examples: EXAMPLES,
+        };
+        Ok(Compiler::impact(&self.before, &after, &self.edits, options))
+    }
 }
 
 /// The snapshot's directory with one membership changed, and the compiler

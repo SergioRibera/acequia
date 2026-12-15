@@ -23,7 +23,8 @@ use acequia_coordinator::model::{GroupName, UserName};
 use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
 use acequia_core::control::RedeemInvite;
 use acequia_core::control::admin::{
-    AdminCall, AdminReply, Change, Effect, PortRule, Role, RuleSpec, ScheduleSpec, Selector, Target,
+    AdminCall, AdminReply, Change, Effect, Member, PortRule, Role, RuleSpec, ScheduleSpec,
+    Selector, Target,
 };
 use acequia_core::{DeviceId, DeviceName, DevicePublicKey, GroupId, PortRange, Protocol};
 use support::{Db, Harness, ManualClock};
@@ -296,6 +297,44 @@ async fn admin_latency_at_ten_thousand_devices() {
         "submit applied directly {applied:?}; next netmap after it {:?}",
         start.elapsed()
     );
+
+    // A membership preview compiles the directory again; a directory write
+    // and a node's netmap meanwhile.
+    let current = version().await;
+    let membership = |user| AdminCall::Preview {
+        change: Change::Membership {
+            group: groups[7],
+            member: Member::User(user),
+            join: true,
+        },
+        base_version: current,
+    };
+    let (h, devices) = (&h, &devices);
+    let owner_of = |n: usize| async move {
+        h.admin
+            .device(&devices[n * DEVICES_PER_USER].to_string())
+            .await
+            .unwrap()
+            .owner
+    };
+    let start = Instant::now();
+    admin_call(&h.admin, admin, membership(owner_of(40).await)).await;
+    let preview = start.elapsed();
+    let mover = owner_of(41).await;
+    let (_, during) = tokio::join!(admin_call(&h.admin, admin, membership(mover)), async {
+        tokio::time::sleep(preview / 4).await;
+        let start = Instant::now();
+        h.admin
+            .add_user_to_group(owner_of(42).await, groups[9])
+            .await
+            .unwrap();
+        h.admin
+            .netmap(devices[50 * DEVICES_PER_USER])
+            .await
+            .unwrap();
+        start.elapsed()
+    });
+    eprintln!("membership preview {preview:?}; a write and a netmap during one {during:?}");
 
     // A scheduled rule: the boundary's bump and the replica catching up.
     let mut scheduled = rule(

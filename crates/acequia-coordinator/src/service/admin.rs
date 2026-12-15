@@ -14,8 +14,11 @@
 
 mod changes;
 mod posture;
+mod previews;
 mod requests;
 mod views;
+
+pub(super) use previews::Previews;
 
 use std::collections::BTreeSet;
 

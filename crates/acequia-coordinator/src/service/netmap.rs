@@ -459,6 +459,11 @@ pub(super) struct Built {
 }
 
 impl Snapshot {
+    /// The revision the snapshot is at.
+    pub(super) const fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Reads everything netmaps depend on. Must run in a snapshot
     /// transaction; the revision is read first.
     async fn load(

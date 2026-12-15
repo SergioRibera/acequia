@@ -16,13 +16,13 @@
 mod support;
 
 use acequia_coordinator::Error;
-use acequia_coordinator::model::{Device, UserName};
+use acequia_coordinator::model::{Device, GroupName, UserName};
 use acequia_core::control::admin::{
     AdminCall, AdminError, AdminEvent, AdminReply, Change, Effect, ExitState, InviteTargetSpec,
     Member, Notice, RequestStatus, Role, RuleSpec, Selector, Submitted, Target,
 };
 use acequia_core::control::{InviteRejection, RedeemInvite};
-use acequia_core::{ChangeRequestId, DeviceName, InviteCode, UserId};
+use acequia_core::{ChangeRequestId, DeviceName, GroupId, InviteCode, UserId};
 use support::{Db, Harness};
 
 macro_rules! on_every_backend {
@@ -58,6 +58,8 @@ on_every_backend!(
     approval_needs_the_author_to_keep_the_role,
     exit_notices_follow_transitions,
     wrong_codes_never_wait_for_the_directory_lock,
+    previews_never_stall_netmaps,
+    previews_are_kept_and_budgeted,
 );
 
 /// A member named `user` with one device.
@@ -742,4 +744,119 @@ async fn repeated_acks_never_wait_for_writers() {
         .execute(&mut writer)
         .await
         .unwrap();
+}
+
+/// Departments of `per_group` people with one device each, every
+/// department reaching the next; the owner previewing is `admin`.
+async fn departments(h: &Harness, groups: usize, per_group: usize) -> (Device, Vec<GroupId>) {
+    let admin = member(h, "olga", "olga-laptop").await;
+    grant(h, admin.owner, Role::Owner).await;
+    let mut ids = Vec::new();
+    for g in 0..groups {
+        let group = h
+            .admin
+            .create_group(
+                GroupName::try_from(format!("dept-{g}")).unwrap(),
+                std::collections::BTreeSet::new(),
+            )
+            .await
+            .unwrap();
+        ids.push(group.id);
+        for p in 0..per_group {
+            let device = h.device(&format!("d{g}-{p}"), &format!("u{g}-{p}")).await;
+            h.admin
+                .add_user_to_group(device.owner, group.id)
+                .await
+                .unwrap();
+        }
+    }
+    for (n, pair) in ids.windows(2).enumerate() {
+        let mut spec = rule(h, &format!("dept {n} to next"));
+        spec.who.any_of = vec![Target::Group(pair[0])];
+        spec.reaches.any_of = vec![Target::Group(pair[1])];
+        h.admin
+            .apply_as_operator(Change::RuleCreate(spec))
+            .await
+            .unwrap();
+    }
+    (admin, ids)
+}
+
+/// A preview of `user` joining `group`, against the current policy.
+async fn join(h: &Harness, group: GroupId, user: UserId) -> AdminCall {
+    AdminCall::Preview {
+        change: Change::Membership {
+            group,
+            member: Member::User(user),
+            join: true,
+        },
+        base_version: h.admin.policy().await.unwrap().map_or(0, |p| p.version),
+    }
+}
+
+/// A preview compiles the directory again; a directory write meanwhile
+/// does not wait for it, so nodes keep getting netmaps.
+async fn previews_never_stall_netmaps(h: Harness) {
+    let (admin, groups) = departments(&h, 40, 150).await;
+    let node = h.admin.device("d3-3").await.unwrap();
+    let mover = h.admin.device("d5-5").await.unwrap().owner;
+    let other = h.admin.device("d6-6").await.unwrap().owner;
+    h.admin.netmap(node.id).await.unwrap();
+
+    let started = std::time::Instant::now();
+    call(&h, &admin, join(&h, groups[0], mover).await)
+        .await
+        .unwrap();
+    let preview = started.elapsed();
+
+    let h = std::sync::Arc::new(h);
+    let previewing = {
+        let h = std::sync::Arc::clone(&h);
+        let admin = admin.clone();
+        let group = groups[1];
+        tokio::spawn(async move { call(&h, &admin, join(&h, group, other).await).await })
+    };
+    tokio::time::sleep(preview / 4).await;
+    let started = std::time::Instant::now();
+    h.admin.add_user_to_group(mover, groups[2]).await.unwrap();
+    h.admin.netmap(node.id).await.unwrap();
+    let netmap = started.elapsed();
+    previewing.await.unwrap().unwrap();
+    eprintln!("preview {preview:?}; write and netmap during a preview {netmap:?}");
+    assert!(
+        netmap < preview / 3,
+        "a netmap waited {netmap:?} for a preview of {preview:?}"
+    );
+}
+
+/// The same preview twice compiles once; distinct ones past the budget
+/// are refused until it refills.
+async fn previews_are_kept_and_budgeted(h: Harness) {
+    let (admin, groups) = departments(&h, 4, 3).await;
+    let user = h.admin.device("d1-1").await.unwrap().owner;
+    let before = h.admin.impact_measurements();
+    call(&h, &admin, join(&h, groups[0], user).await)
+        .await
+        .unwrap();
+    call(&h, &admin, join(&h, groups[0], user).await)
+        .await
+        .unwrap();
+    assert_eq!(h.admin.impact_measurements() - before, 1);
+    let mut limited = false;
+    for (n, &group) in groups.iter().enumerate().skip(2) {
+        for member in ["d0-0", "d0-1", "d0-2", "d3-0", "d3-1"] {
+            let user = h.admin.device(member).await.unwrap().owner;
+            if n == 2 || member.starts_with("d0") {
+                match call(&h, &admin, join(&h, group, user).await).await {
+                    Err(AdminError::Limited) => limited = true,
+                    Ok(AdminReply::Preview(_)) => {}
+                    other => panic!("unexpected: {other:?}"),
+                }
+            }
+        }
+    }
+    assert!(
+        limited,
+        "eight distinct previews in a row were all computed"
+    );
 }

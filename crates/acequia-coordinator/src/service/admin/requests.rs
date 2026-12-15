@@ -131,7 +131,7 @@ impl<C: Clock> Coordinator<C> {
                     Rebase::Current
                 };
                 let impact = self
-                    .prepare_request(request.change.clone(), online)
+                    .prepare_request(caller, request.change.clone(), online)
                     .await
                     .ok()
                     .map(|(_, impact)| impact);
@@ -306,7 +306,7 @@ impl<C: Clock> Coordinator<C> {
                 "a request keeps the kind of change it was made for",
             ));
         }
-        let (prepared, impact) = self.prepare_request(change, online).await?;
+        let (prepared, impact) = self.prepare_request(caller, change, online).await?;
         let mut tx = self.store.read().await?;
         let settings = tx.settings(self.org).await?;
         tx.commit().await?;

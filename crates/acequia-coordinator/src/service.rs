@@ -47,6 +47,8 @@ pub struct Coordinator<C = SystemClock> {
     key: OrgSigningKey,
     clock: C,
     netmaps: netmap::Cache,
+    /// Impact measurements: one at a time, kept, budgeted per admin.
+    previews: admin::Previews,
     /// When network admins last heard each kind of notice about each exit
     /// node, for [`EXIT_NOTICE_COOLDOWN_SECS`].
     exit_notices: std::sync::Mutex<
@@ -124,6 +126,7 @@ impl<C: Clock> Coordinator<C> {
             key,
             clock,
             netmaps: netmap::Cache::default(),
+            previews: admin::Previews::default(),
             exit_notices: std::sync::Mutex::default(),
         }
     }

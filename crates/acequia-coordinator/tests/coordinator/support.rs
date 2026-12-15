@@ -1,7 +1,7 @@
 //! Test harness: a coordinator over a fresh SQLite or Postgres database, a
 //! manual clock and helpers to register devices.
 
-use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use acequia_coordinator::keys::OrgKeyFile;
@@ -51,7 +51,7 @@ pub(crate) struct Harness {
         reason = "read by some of the test binaries sharing this module"
     )]
     pub(crate) postgres: Option<String>,
-    next_key: AtomicU8,
+    next_key: AtomicU32,
 }
 
 impl Harness {
@@ -88,7 +88,7 @@ impl Harness {
             key_file,
             dir,
             postgres,
-            next_key: AtomicU8::new(1),
+            next_key: AtomicU32::new(1),
         })
     }
 
@@ -104,7 +104,14 @@ impl Harness {
     }
 
     pub(crate) fn fresh_key(&self) -> DevicePublicKey {
-        DevicePublicKey::from([self.next_key.fetch_add(1, Ordering::SeqCst); 32])
+        let n = self.next_key.fetch_add(1, Ordering::SeqCst);
+        // The first 255 keys repeat one byte; later ones carry the counter.
+        let mut bytes = [0xee; 32];
+        match u8::try_from(n) {
+            Ok(byte) => bytes = [byte; 32],
+            Err(_) => bytes[..4].copy_from_slice(&n.to_le_bytes()),
+        }
+        DevicePublicKey::from(bytes)
     }
 
     /// Registers a device named `name` owned by the user named `owner`
