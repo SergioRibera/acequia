@@ -10,12 +10,21 @@
 //! - [`TransportKeyFile`]: the coordinator's X25519 static key for the zudp
 //!   control transport, which nodes pin, one line
 //!   `acequia-coordinator-key v1 <64 hex digits>`.
+//!
+//! Every copy of a secret this module makes (the file's text, the decoded
+//! bytes) is wiped with `zeroize` before it is freed, errors included; the
+//! keys themselves wipe on drop (`ed25519-dalek`, `StaticKeypair`, zudp's
+//! `Keypair`). On Windows the file inherits the state directory's ACL:
+//! istmo has no helper to set an owner-only ACL yet, so the service
+//! installer must create the state directory for `LocalSystem` and
+//! administrators only.
 
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use acequia_core::{OrgSigningKey, StaticKeypair};
+use zeroize::Zeroizing;
 
 /// Why a key file could not be written or read.
 #[derive(Debug, thiserror::Error)]
@@ -87,10 +96,8 @@ impl OrgKeyFile {
     /// [`KeyError::Exists`] when the file exists, [`KeyError::Io`] when it
     /// cannot be written.
     pub fn create(&self, key: &OrgSigningKey) -> Result<(), KeyError> {
-        let mut secret = key.to_secret();
-        let written = self.0.create(&secret);
-        secret.fill(0);
-        written
+        let secret = Zeroizing::new(key.to_secret());
+        self.0.create(&secret)
     }
 
     /// Reads the key.
@@ -100,10 +107,8 @@ impl OrgKeyFile {
     /// [`KeyError`] when the file is missing, unreadable, accessible to
     /// other users (Unix) or malformed.
     pub fn load(&self) -> Result<OrgSigningKey, KeyError> {
-        let mut secret = self.0.load()?;
-        let key = OrgSigningKey::from_secret(&secret);
-        secret.fill(0);
-        Ok(key)
+        let secret = self.0.load()?;
+        Ok(OrgSigningKey::from_secret(&secret))
     }
 
     /// Deletes the file (used to undo a failed `init`).
@@ -150,10 +155,8 @@ impl TransportKeyFile {
     /// [`KeyError`] when the file is missing, unreadable, accessible to
     /// other users (Unix) or malformed.
     pub fn load(&self) -> Result<StaticKeypair, KeyError> {
-        let mut secret = self.0.load()?;
-        let key = StaticKeypair::from_secret(&secret);
-        secret.fill(0);
-        Ok(key)
+        let secret = self.0.load()?;
+        Ok(StaticKeypair::from_secret(&secret))
     }
 }
 
@@ -178,20 +181,19 @@ impl SecretFile {
                 self.io("create", source)
             }
         })?;
-        let mut line = Vec::with_capacity(self.header.len() + 65);
+        let mut line = Zeroizing::new(Vec::with_capacity(self.header.len() + 65));
         line.extend_from_slice(self.header.as_bytes());
         for &byte in secret {
             line.extend_from_slice(&hex_pair(byte));
         }
         line.push(b'\n');
-        let written = file.write_all(&line).and_then(|()| file.sync_all());
-        // Overwrite the secret's copy before freeing it.
-        line.fill(0);
-        written.map_err(|source| self.io("write", source))
+        file.write_all(&line)
+            .and_then(|()| file.sync_all())
+            .map_err(|source| self.io("write", source))
     }
 
-    fn load(&self) -> Result<[u8; 32], KeyError> {
-        let text = fs::read_to_string(&self.path).map_err(|source| {
+    fn load(&self) -> Result<Zeroizing<[u8; 32]>, KeyError> {
+        let text = fs::read(&self.path).map(Zeroizing::new).map_err(|source| {
             if source.kind() == io::ErrorKind::NotFound {
                 KeyError::Missing {
                     path: self.path.clone(),
@@ -205,14 +207,14 @@ impl SecretFile {
             path: self.path.clone(),
         };
         let hex = text
-            .trim_end()
-            .strip_prefix(self.header)
+            .trim_ascii_end()
+            .strip_prefix(self.header.as_bytes())
             .ok_or_else(malformed)?;
         if hex.len() != 64 {
             return Err(malformed());
         }
-        let mut secret = [0u8; 32];
-        for (byte, pair) in secret.iter_mut().zip(hex.as_bytes().chunks(2)) {
+        let mut secret = Zeroizing::new([0u8; 32]);
+        for (byte, pair) in secret.iter_mut().zip(hex.chunks(2)) {
             let pair = std::str::from_utf8(pair).map_err(|_| malformed())?;
             *byte = u8::from_str_radix(pair, 16).map_err(|_| malformed())?;
         }
@@ -247,6 +249,8 @@ impl SecretFile {
         Ok(())
     }
 
+    // istmo gap: no owner-only ACL helper for Windows yet (see the module
+    // documentation); the state directory's ACL protects the file.
     #[cfg(not(unix))]
     #[expect(
         clippy::unnecessary_wraps,

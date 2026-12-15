@@ -52,6 +52,9 @@ tracing       = "0.1"
 # static keys, which are the devices' and coordinator's identities; the
 # coordinator adds `relay`.
 zudp          = { version = "0.5", default-features = false, features = ["security"] }
+# Wipes key material the coordinator reads from disk (volatile writes the
+# optimizer cannot drop).
+zeroize       = "1.9"
 
 # Client service: tunnel device, addresses and routes, system DNS and
 # network change notifications on Linux, macOS and Windows (the desktop
