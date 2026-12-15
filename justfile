@@ -82,7 +82,9 @@ test-postgres:
 # aws-lc-rs's script asks for (never read when nothing is compiled).
 # blake3's script compiles its SIMD C and assembly with the target's C
 # compiler unless its `pure` feature is on, which it reads from
-# `CARGO_FEATURE_PURE` in its environment.
+# `CARGO_FEATURE_PURE` in its environment. ring (zudp's AEAD) compiles C
+# and assembly too and only emits link directives, so its script is
+# overridden with none.
 # `just clippy-cross acequia-service x86_64-pc-windows-msvc` picks.
 
 cross_targets := "aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc x86_64-pc-windows-gnu"
@@ -92,6 +94,7 @@ clippy-cross crates="acequia-service" targets=cross_targets:
     set -euo pipefail
     rev=$(sed -n 's/^istmo-vpn .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
     awslc=$(sed -n '/^name = "aws-lc-sys"$/{n;s/^version = "\(.*\)"$/aws_lc_\1/p;}' Cargo.lock | tr . _)
+    ring=$(sed -n '/^name = "ring"$/{n;s/^version = "\(.*\)"$/ring_core_\1_/p;}' Cargo.lock | tr . _)
     std=""
     for target in {{targets}}; do std="$std f.targets.$target.stable.rust-std"; done
     toolchain=$(nix build --no-link --print-out-paths --impure --expr "
@@ -105,6 +108,7 @@ clippy-cross crates="acequia-service" targets=cross_targets:
             PATH="$toolchain/bin:$PATH" CARGO_TARGET_DIR=target/cross CARGO_FEATURE_PURE=1 \
                 cargo clippy -p "$crate" --target "$target" --lib --bins --locked \
                 --config "target.$target.$awslc.rustc-cfg=[\"${target//-/_}\"]" \
-                --config "target.$target.$awslc.include=\"\"" -- -D warnings
+                --config "target.$target.$awslc.include=\"\"" \
+                --config "target.$target.$ring.rustc-link-search=[]" -- -D warnings
         done
     done
