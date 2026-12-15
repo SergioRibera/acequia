@@ -4,9 +4,9 @@
 //! "internet" namespace no other namespace has a route to:
 //!
 //! ```text
-//!   client ns 10.1.0.2 ─┐
-//!   exit ns   10.2.0.2 ─┼─ this ns (router, coordinator 10.255.0.1,
-//!   other ns  10.3.0.2 ─┘   a public echo server on 192.0.2.1)
+//!   client ns 10.4.0.2 ─┐
+//!   exit ns   10.5.0.2 ─┼─ this ns (router, coordinator 10.255.0.1,
+//!   other ns  10.6.0.2 ─┘   a public echo server on 192.0.2.1)
 //!   exit ns 198.51.100.1 ── internet ns 198.51.100.2 (echo, TCP sink, DNS)
 //!                           2001:db8:1::1 ── 2001:db8:1::2
 //! ```
@@ -318,19 +318,22 @@ async fn internet_traffic_goes_through_an_exit_node() {
     run("ip", &["link", "set", "lo", "up"]);
     run(
         "ip",
-        &["addr", "add", &format!("{COORDINATOR}/32"), "dev", "lo"],
+        &["addr", "replace", &format!("{COORDINATOR}/32"), "dev", "lo"],
     );
-    run("ip", &["addr", "add", &format!("{PUBLIC}/32"), "dev", "lo"]);
+    run(
+        "ip",
+        &["addr", "replace", &format!("{PUBLIC}/32"), "dev", "lo"],
+    );
     std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
     let control = Control::start(dir.path()).await;
-    let client = Node::start_with("client", 1, &control, "[exit]\nkill_switch = true\n");
+    let client = Node::start_with("client", 4, &control, "[exit]\nkill_switch = true\n");
     let exit = Node::start_with(
         "exit",
-        2,
+        5,
         &control,
         &format!("[exit]\nenabled = true\ndns_upstreams = [\"{INTERNET4}:53\"]\n"),
     );
-    let other = Node::start("other", 3, &control);
+    let other = Node::start("other", 6, &control);
     let internet = Internet::start(&exit);
     let me_client = client.login(&control).await;
     let me_exit = exit.login(&control).await;
@@ -414,7 +417,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
     seen_until(
         &client,
         public,
-        IpAddr::V4(Ipv4Addr::new(10, 1, 0, 2)),
+        IpAddr::V4(Ipv4Addr::new(10, 4, 0, 2)),
         "direct",
     )
     .await;
@@ -456,7 +459,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
     seen_until(
         &client,
         public,
-        IpAddr::V4(Ipv4Addr::new(10, 2, 0, 2)),
+        IpAddr::V4(Ipv4Addr::new(10, 5, 0, 2)),
         "public via exit",
     )
     .await;
@@ -467,7 +470,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
     );
     let bypass = routes(client.pid, &COORDINATOR.to_string());
     assert!(
-        bypass.contains("via 10.1.0.1"),
+        bypass.contains("via 10.4.0.1"),
         "coordinator bypass: {bypass}"
     );
 
@@ -556,7 +559,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
     seen_until(
         &other,
         public,
-        IpAddr::V4(Ipv4Addr::new(10, 2, 0, 2)),
+        IpAddr::V4(Ipv4Addr::new(10, 5, 0, 2)),
         "other via exit",
     )
     .await;
@@ -584,7 +587,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
     seen_until(
         &other,
         public,
-        IpAddr::V4(Ipv4Addr::new(10, 3, 0, 2)),
+        IpAddr::V4(Ipv4Addr::new(10, 6, 0, 2)),
         "fallback direct",
     )
     .await;
@@ -609,7 +612,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
     seen_until(
         &client,
         public,
-        IpAddr::V4(Ipv4Addr::new(10, 1, 0, 2)),
+        IpAddr::V4(Ipv4Addr::new(10, 4, 0, 2)),
         "direct again",
     )
     .await;
@@ -620,11 +623,11 @@ async fn internet_traffic_goes_through_an_exit_node() {
 
     // No daemon logs the others' underlay networks.
     assert!(
-        !client.logs().contains("10.2.0"),
+        !client.logs().contains("10.5.0"),
         "client logged an underlay address"
     );
     assert!(
-        !exit.logs().contains("10.1.0"),
+        !exit.logs().contains("10.4.0"),
         "exit logged an underlay address"
     );
 

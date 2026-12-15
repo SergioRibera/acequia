@@ -46,7 +46,7 @@ async fn two_daemons_over_the_zudp_data_plane() {
     run("ip", &["link", "set", "lo", "up"]);
     run(
         "ip",
-        &["addr", "add", &format!("{COORDINATOR}/32"), "dev", "lo"],
+        &["addr", "replace", &format!("{COORDINATOR}/32"), "dev", "lo"],
     );
     std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
     let control = Control::start(dir.path()).await;
