@@ -176,6 +176,9 @@ pub enum ServerMessage {
     /// The posture checks to report, and how often; sent after
     /// authentication and whenever they change.
     PostureRequired(PostureRequired),
+    /// The replica holding the session relays data-plane sessions; sent
+    /// after registration or authentication.
+    Relay(RelayOffer),
 }
 
 /// First message of a session.
@@ -351,6 +354,16 @@ pub struct ChunkAck {
     pub transfer: TransferId,
     /// The chunk received.
     pub index: u32,
+}
+
+/// Where the node's data plane reaches the zudp relay of the replica
+/// holding its control session, the fallback path to peers it cannot reach
+/// directly. The relay authenticates with the coordinator key the node
+/// pinned, and admits only devices with a session on that replica.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RelayOffer {
+    /// UDP port on the host the control session reached.
+    pub port: u16,
 }
 
 /// Liveness probe; the receiver echoes `seq` back.

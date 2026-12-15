@@ -72,7 +72,7 @@ use self::tunnel::{Journals, SystemDnsWanted, Tunnel, TunnelEvent, TunnelParams}
 pub(crate) use self::view::Shared;
 use self::view::{Core, DnsCore, self_device};
 use crate::config::Settings;
-use crate::dataplane::DataPlane;
+use crate::dataplane::{Attach, DataPlane, RelayTarget};
 use crate::dns::STUB_ADDR;
 use crate::engine::PeerRequest;
 use crate::ipc::{IpcHandler, IpcService, access_policy};
@@ -227,6 +227,7 @@ impl Daemon {
             peers: EffectiveView::default(),
             aliases: fresh_aliases(),
             allowed: HashSet::new(),
+            relay: None,
             tunnel: None,
             dirty: false,
             failures_tx,
@@ -417,6 +418,8 @@ struct Node<D: DataPlane> {
     aliases: AliasTable,
     /// Peers the current tunnel's data plane allows.
     allowed: HashSet<DeviceId>,
+    /// The data-plane relay the coordinator offered last.
+    relay: Option<std::net::SocketAddr>,
     tunnel: Option<Tunnel<D::Io>>,
     /// The netmap or the pairs changed since they were saved.
     dirty: bool,
@@ -840,6 +843,11 @@ impl<D: DataPlane> Node<D> {
                 self.peer_endpoints(&update);
                 return;
             }
+            Event::Relay(address) => {
+                self.relay = Some(address);
+                self.offer_relay();
+                return;
+            }
             Event::Disconnected(reason) => {
                 let reason = error_chain(&reason);
                 tracing::info!(%reason, "control session disconnected; reconnecting");
@@ -906,6 +914,18 @@ impl<D: DataPlane> Node<D> {
         if !endpoints.is_empty() && session.report_endpoints(endpoints).await.is_err() {
             tracing::debug!("endpoints not reported: the session ended");
         }
+    }
+
+    /// Hands the data plane the relay the coordinator offered.
+    fn offer_relay(&self) {
+        let (Some(tunnel), Some(identity)) = (&self.tunnel, &self.identity) else {
+            return;
+        };
+        let relay = self.relay.map(|address| RelayTarget {
+            address,
+            key: identity.coordinator_key,
+        });
+        self.data_plane.set_relay(tunnel.io(), relay);
     }
 
     /// A peer's endpoints: to the data plane, and its online flag.
@@ -1117,6 +1137,9 @@ impl<D: DataPlane> Node<D> {
         });
         if event == TunnelEvent::Network {
             // The underlay addresses may have changed with the network.
+            if let Some(tunnel) = &self.tunnel {
+                self.data_plane.network_changed(tunnel.io());
+            }
             self.report_endpoints().await;
             self.posture_wake.notify_one();
         }
@@ -1132,7 +1155,15 @@ impl<D: DataPlane> Node<D> {
         let device = identity.device;
         let result = match self.keypair() {
             Err(error) => Err(error.to_string()),
-            Ok(keypair) => match self.data_plane.attach(device, &keypair) {
+            Ok(keypair) => match self
+                .data_plane
+                .attach(Attach {
+                    node: device,
+                    keypair: &keypair,
+                    coordinator: identity.coordinator,
+                })
+                .await
+            {
                 Err(error) => Err(error_chain(&error)),
                 Ok(io) => {
                     let params = TunnelParams {
@@ -1162,6 +1193,7 @@ impl<D: DataPlane> Node<D> {
                 self.tunnel = Some(tunnel);
                 self.allowed.clear();
                 self.sync_allowed();
+                self.offer_relay();
                 let inbound: Vec<DeviceId> = self
                     .peers
                     .pairs()

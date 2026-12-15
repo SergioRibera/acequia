@@ -434,6 +434,10 @@ impl Driver {
                 Action::PostureRequired(required) => {
                     self.required.send_replace(required);
                 }
+                Action::Relay(port) => {
+                    let relay = SocketAddr::new(self.config.coordinator.ip(), port);
+                    self.emit(Event::Relay(relay)).await?;
+                }
             }
         }
         Ok(())

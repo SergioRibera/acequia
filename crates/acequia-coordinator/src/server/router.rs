@@ -277,6 +277,21 @@ impl Router {
         told
     }
 
+    /// Whether `a`'s or `b`'s session here watches the other (a netmap
+    /// peer or an on-demand pair): what lets the relay carry their frames.
+    pub(super) fn related(&self, a: DeviceId, b: DeviceId) -> bool {
+        let state = self.lock();
+        let watches = |from: DeviceId, to: DeviceId| {
+            state.sessions.get(&from).is_some_and(|attached| {
+                state
+                    .watchers
+                    .get(&to)
+                    .is_some_and(|watchers| watchers.contains(&attached.slot))
+            })
+        };
+        watches(a, b) || watches(b, a)
+    }
+
     /// Whether this replica holds a session of `device`.
     #[must_use]
     pub fn is_online(&self, device: DeviceId) -> bool {

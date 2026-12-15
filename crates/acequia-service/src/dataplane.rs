@@ -14,7 +14,7 @@ use std::io;
 use std::net::SocketAddr;
 
 use acequia_core::control::PeerEndpoints;
-use acequia_core::{DeviceId, DevicePublicKey, StaticKeypair};
+use acequia_core::{CoordinatorKey, DeviceId, DevicePublicKey, StaticKeypair};
 
 use crate::packet::PeerBatch;
 
@@ -60,25 +60,59 @@ pub trait PacketIo: Send + Sync {
     ) -> impl Future<Output = Result<(), PacketIoError>> + Send;
 }
 
+/// What a node's data plane starts from.
+#[derive(Debug, Clone, Copy)]
+pub struct Attach<'a> {
+    /// The node.
+    pub node: DeviceId,
+    /// Its static key: the identity its peers' allowlists hold.
+    pub keypair: &'a StaticKeypair,
+    /// The coordinator's address, through which the underlay route (and
+    /// so the local address peers can reach) is found.
+    pub coordinator: SocketAddr,
+}
+
+/// The coordinator's data-plane relay, the fallback path to peers that
+/// cannot be reached directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayTarget {
+    /// Its UDP address.
+    pub address: SocketAddr,
+    /// The key it authenticates with: the coordinator key the node pinned.
+    pub key: CoordinatorKey,
+}
+
 /// Builds the node's [`PacketIo`] when the tunnel comes up: the seam the
-/// daemon picks the data plane through. zudp implements it once its data
-/// plane lands; [`LoopbackHub`] connects in-process nodes meanwhile.
+/// daemon picks the data plane through. zudp implements it
+/// ([`ZudpDataPlane`]); [`LoopbackHub`] connects in-process nodes for
+/// tests.
 pub trait DataPlane: Send + Sync + 'static {
     /// The per-node transport.
     type Io: PacketIo + 'static;
 
-    /// Starts the transport of `node`, authenticated with its static key.
+    /// Starts the transport of `attach.node`, authenticated with its
+    /// static key.
     ///
     /// # Errors
     ///
     /// [`PacketIoError`] when the transport cannot start (socket bind).
-    fn attach(&self, node: DeviceId, keypair: &StaticKeypair) -> Result<Self::Io, PacketIoError>;
+    fn attach(
+        &self,
+        attach: Attach<'_>,
+    ) -> impl Future<Output = Result<Self::Io, PacketIoError>> + Send;
 
     /// Underlay addresses peers may reach `io` at, to report to the
     /// coordinator. Empty for transports without sockets.
     fn local_endpoints(&self, _io: &Self::Io) -> Vec<SocketAddr> {
         Vec::new()
     }
+
+    /// The relay to fall back on (`None`: none offered).
+    fn set_relay(&self, _io: &Self::Io, _relay: Option<RelayTarget>) {}
+
+    /// The host's network changed (addresses, routes, interfaces): paths
+    /// may have moved.
+    fn network_changed(&self, _io: &Self::Io) {}
 
     /// A peer's underlay endpoints changed (empty: it went offline).
     fn peer_endpoints(&self, _io: &Self::Io, _update: &PeerEndpoints) {}
@@ -97,14 +131,13 @@ pub trait DataPlane: Send + Sync + 'static {
 impl DataPlane for LoopbackHub {
     type Io = LoopbackIo;
 
-    /// Attaches `node` with an allowlist: only peers allowed through
+    /// Attaches the node with an allowlist: only peers allowed through
     /// [`DataPlane::allow_peer`] reach it.
     fn attach(
         &self,
-        node: DeviceId,
-        _keypair: &StaticKeypair,
-    ) -> Result<LoopbackIo, PacketIoError> {
-        Ok(self.attach_restricted(node))
+        attach: Attach<'_>,
+    ) -> impl Future<Output = Result<LoopbackIo, PacketIoError>> + Send {
+        std::future::ready(Ok(self.attach_restricted(attach.node)))
     }
 
     fn allow_peer(&self, io: &LoopbackIo, peer: DeviceId, _key: DevicePublicKey) {

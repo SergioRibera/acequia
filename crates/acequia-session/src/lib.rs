@@ -239,6 +239,10 @@ pub enum Event {
     OnDemand(OnDemand),
     /// A peer's current underlay endpoints; empty when it went offline.
     PeerEndpoints(PeerEndpoints),
+    /// The coordinator relays data-plane sessions at this address (its
+    /// host, with the coordinator key): the fallback path to peers the
+    /// node cannot reach directly. Sent after every identification.
+    Relay(SocketAddr),
     /// The connection ended; the session reconnects after a backoff.
     Disconnected(Disconnect),
     /// The session ended for good; no more events follow.

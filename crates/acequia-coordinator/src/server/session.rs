@@ -22,8 +22,8 @@ use acequia_core::control::{
     AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage, Connect,
     ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Forget, HeldPair,
     Incoming, Lookup, LookupAnswer, LookupResult, NetmapAck, NetmapChunk, NetmapPayload, OnDemand,
-    OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite, ServerHello, ServerMessage,
-    TransferId, encode_value, split,
+    OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite, RelayOffer, ServerHello,
+    ServerMessage, TransferId, encode_value, split,
 };
 use acequia_core::{
     DeviceId, DevicePublicKey, NetmapVersion, OrgId, PostureReport, PostureRequired,
@@ -322,6 +322,9 @@ impl<C: Clock + 'static> Session<C> {
             let device = streaming.device;
             self.shared.router.detach(device, self.id);
             if !self.shared.router.is_online(device) {
+                if let Some(relay) = &self.shared.relay {
+                    relay.detach(self.key);
+                }
                 self.exit_presence(device, false).await;
             }
         }
@@ -573,6 +576,13 @@ impl<C: Clock + 'static> Session<C> {
             posture_limiter: Limiter::new(POSTURE_PER_SEC, POSTURE_BURST),
         }));
         tracing::info!(session = %self.id, %device, "device online");
+        if let Some(relay) = &self.shared.relay {
+            relay.attach(device, self.key);
+            let offer = RelayOffer { port: relay.port() };
+            if self.send(ServerMessage::Relay(offer)).await != Flow::Continue {
+                return Flow::Close;
+            }
+        }
         let flow = self.sync_from(have).await;
         if flow != Flow::Continue {
             return flow;

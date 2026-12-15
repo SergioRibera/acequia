@@ -36,7 +36,7 @@ use acequia_session::{Credentials, Event, Held, Session, SessionConfig, Stop};
 use bytes::Bytes;
 use support::{Db, Harness};
 use tokio::sync::{mpsc, oneshot};
-use zudp::{Keypair, RawBytes, Zudp, ZudpConn};
+use zudp::{HandshakeMode, KeyPolicy, Keypair, RawBytes, Zudp, ZudpConn, ZudpSocket};
 
 macro_rules! on_every_backend {
     ($($name:ident),* $(,)?) => {
@@ -64,6 +64,7 @@ macro_rules! on_every_backend {
 
 on_every_backend!(
     redeem_gives_a_snapshot,
+    the_relay_carries_only_related_devices_with_sessions,
     a_node_that_leaves_ends_its_session_at_once,
     registrations_and_policy_changes_arrive_as_acked_deltas,
     reconnecting_resumes_from_the_held_netmap,
@@ -95,6 +96,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// A running control server.
 struct Control {
     addr: SocketAddr,
+    /// The data-plane relay, when configured.
+    relay: Option<SocketAddr>,
     /// Silence after which nodes reconnect.
     node_timeout: Duration,
     key: CoordinatorKey,
@@ -127,6 +130,7 @@ impl Control {
             .await
             .unwrap();
         let addr = server.local_addr().unwrap();
+        let relay = server.relay_addr().unwrap();
         let stats = server.stats();
         let router = server.router();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -140,6 +144,7 @@ impl Control {
         });
         Self {
             addr,
+            relay,
             node_timeout: config.session_timeout.max(Duration::from_secs(5)),
             key: key.coordinator_key(),
             home,
@@ -332,6 +337,165 @@ async fn redeem_gives_a_snapshot(h: Harness) {
     acked(&h, node.device, node.netmap.version).await;
     assert_eq!(control.stats.sessions(), 1);
     node.session.shutdown().await;
+    control.stop().await;
+}
+
+/// A node's data-plane socket as the client service builds it: IK only,
+/// accepting only allowed keys, relayed sessions only from `relay`.
+async fn data_plane(
+    node: &Node,
+    relay: SocketAddr,
+    coordinator: CoordinatorKey,
+) -> ZudpSocket<RawBytes> {
+    let keypair = Keypair {
+        public: *node.keypair.public(),
+        private: *node.keypair.secret(),
+    };
+    let socket = Zudp::default()
+        .bind_ip("127.0.0.1".parse().unwrap())
+        .security(keypair)
+        .handshake_mode(HandshakeMode::IkOnly)
+        .key_policy(KeyPolicy::AllowList)
+        .accept_relayed_from(relay)
+        .handshake_timeout(Duration::from_millis(500))
+        .listen::<RawBytes>()
+        .await
+        .unwrap();
+    socket.allow_key(*coordinator.as_bytes()).unwrap();
+    socket
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: each step starts from the previous one's sessions"
+)]
+async fn the_relay_carries_only_related_devices_with_sessions(h: Harness) {
+    let control = Control::start_with(
+        &h,
+        ServerConfig {
+            relay: Some(0),
+            ..test_config()
+        },
+    )
+    .await;
+    let relay = control.relay.expect("a relay");
+    let mut laptop = Node::register(&h, &control, "laptop").await;
+    let mut server = Node::register(&h, &control, "server").await;
+    let outsider = Node::register(&h, &control, "outsider").await;
+    // Sessions are told where the relay is, on the control session's host.
+    let (resumed, mut events) = Session::start(
+        control.config(outsider.keypair.clone()),
+        outsider.credentials(),
+        None,
+    );
+    let offered = until(&mut events, |event| match event {
+        Event::Relay(address) => Some(address),
+        _ => None,
+    })
+    .await;
+    assert_eq!(offered, relay);
+    resumed.shutdown().await;
+
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
+        .await
+        .unwrap();
+    laptop
+        .netmap_until(|netmap| netmap.peers.contains_key(&server.device))
+        .await;
+
+    let coordinator = control.key;
+    let mut a = data_plane(&laptop, relay, coordinator).await;
+    let mut b = data_plane(&server, relay, coordinator).await;
+    let o = data_plane(&outsider, relay, coordinator).await;
+    for (socket, peer) in [(&a, &server), (&b, &laptop), (&o, &laptop)] {
+        socket.allow_key(*peer.keypair.public()).unwrap();
+        socket
+            .connect_with_key(relay, *coordinator.as_bytes())
+            .await
+            .unwrap();
+    }
+    // Related devices with sessions reach each other through the relay.
+    let to_server = a
+        .connect_via(relay, *server.keypair.public())
+        .await
+        .unwrap();
+    a.send_unreliable(RawBytes(Bytes::from_static(b"over the relay")), to_server)
+        .await
+        .unwrap();
+    let packet = tokio::time::timeout(PATIENCE, b.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&packet.msg.0[..], b"over the relay");
+    assert_eq!(
+        packet.from,
+        zudp::PeerAddr::Relayed {
+            relay,
+            key: *laptop.keypair.public()
+        }
+    );
+    b.send_unreliable(RawBytes(Bytes::from_static(b"and back")), packet.from)
+        .await
+        .unwrap();
+    let packet = tokio::time::timeout(PATIENCE, a.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&packet.msg.0[..], b"and back");
+
+    // A device the policy keeps apart is told the target is unreachable.
+    assert!(matches!(
+        o.connect_via(relay, *laptop.keypair.public()).await,
+        Err(zudp::Error::Unreachable { .. })
+    ));
+    // A key without a control session here gets no answer from the relay.
+    let stranger = StaticKeypair::generate().unwrap();
+    let stranger = Zudp::default()
+        .bind_ip("127.0.0.1".parse().unwrap())
+        .security(Keypair {
+            public: *stranger.public(),
+            private: *stranger.secret(),
+        })
+        .handshake_timeout(Duration::from_millis(500))
+        .listen::<RawBytes>()
+        .await
+        .unwrap();
+    assert!(
+        stranger
+            .connect_with_key(relay, *coordinator.as_bytes())
+            .await
+            .is_err()
+    );
+
+    // Revoking the server ends its control session, and with it its relay
+    // session at once (authenticated `Close`): nobody reaches it through
+    // the relay any more. (A path the two punched stays up until the
+    // laptop's own allowlist drops the server, which its netmap tells it.)
+    let mut events = b.events();
+    h.admin.revoke_device(server.device).await.unwrap();
+    assert!(matches!(
+        stopped(&mut server.events).await,
+        Stop::Rejected(AuthRejection::Revoked)
+    ));
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let zudp::PeerEvent::Disconnected { addr, reason } = events.recv().await.unwrap()
+                && addr == relay
+            {
+                return reason;
+            }
+        }
+    })
+    .await
+    .expect("the relay session ended");
+    let _known = a.remove_peer(to_server);
+    assert!(matches!(
+        a.connect_via(relay, *server.keypair.public()).await,
+        Err(zudp::Error::Unreachable { .. })
+    ));
+    laptop.session.shutdown().await;
+    outsider.session.shutdown().await;
     control.stop().await;
 }
 

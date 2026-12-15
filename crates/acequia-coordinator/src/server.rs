@@ -38,6 +38,7 @@
 //! holds (memory only), so [`Router::deliver`] reaches a session on any
 //! replica and endpoints reach peers wherever their session is.
 
+mod relay;
 mod router;
 mod session;
 
@@ -59,6 +60,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use zudp::{Keypair, PeerAddr, PeerEvent, RawBytes, Zudp, ZudpSocket};
 
+pub use relay::DEFAULT_RELAY_PORT;
 #[doc(hidden)]
 pub use router::measure_router;
 pub use router::{DeliverError, Router};
@@ -136,6 +138,10 @@ pub struct ServerConfig {
     /// Interval between sweeps of expired requests and stale posture
     /// reports. Schedule boundaries are checked every `revision_poll`.
     pub sweep_interval: Duration,
+    /// UDP port of the data-plane relay on the listening address (0: any
+    /// free port); `None` runs no relay. Nodes with a session here may
+    /// reach each other through it when no direct path works.
+    pub relay: Option<u16>,
 }
 
 impl Default for ServerConfig {
@@ -158,6 +164,7 @@ impl Default for ServerConfig {
             requests_per_sec: 20,
             request_burst: 100,
             sweep_interval: Duration::from_secs(60),
+            relay: None,
         }
     }
 }
@@ -183,6 +190,15 @@ pub enum ServeError {
     /// No randomness for the replica id.
     #[error("cannot draw a replica id")]
     Randomness(#[source] getrandom::Error),
+    /// The relay's UDP socket could not be bound.
+    #[error("cannot run the relay on {addr}")]
+    Relay {
+        /// The address.
+        addr: SocketAddr,
+        /// What zudp reported.
+        #[source]
+        source: zudp::Error,
+    },
 }
 
 /// Counters of a running server.
@@ -221,6 +237,8 @@ struct Shared<C> {
     config: ServerConfig,
     sender: zudp::ZudpSender,
     stats: Arc<ServerStats>,
+    /// Who may use the relay, when this replica runs one.
+    relay: Option<Arc<relay::RelayClients>>,
 }
 
 /// A bound control server.
@@ -233,6 +251,7 @@ pub struct Server<C> {
     router: Arc<Router>,
     /// The coordinator key's public half: the key replica links prove.
     replica_key: [u8; 32],
+    relay: Option<relay::Relay>,
 }
 
 impl<C> std::fmt::Debug for Server<C> {
@@ -278,14 +297,35 @@ impl<C: Clock + 'static> Server<C> {
                 source,
             })?;
         let replica = ReplicaId::random().map_err(ServeError::Randomness)?;
+        let router = Arc::new(Router::new(replica));
+        let relay = match config.relay {
+            None => None,
+            Some(port) => {
+                let addr = SocketAddr::new(config.listen.ip(), port);
+                let settings = relay::RelaySettings {
+                    addr,
+                    max_clients: config.max_sessions.saturating_add(16),
+                    peer_timeout: config.peer_timeout,
+                };
+                let keypair = Keypair {
+                    public: *key.public(),
+                    private: *key.secret(),
+                };
+                let relay = relay::Relay::bind(keypair, settings, Arc::clone(&router))
+                    .await
+                    .map_err(|source| ServeError::Relay { addr, source })?;
+                Some(relay)
+            }
+        };
         Ok(Self {
             coordinator,
             socket,
             config,
             fetcher: None,
             stats: Arc::default(),
-            router: Arc::new(Router::new(replica)),
+            router,
             replica_key: *key.public(),
+            relay,
         })
     }
 
@@ -317,6 +357,19 @@ impl<C: Clock + 'static> Server<C> {
         Arc::clone(&self.router)
     }
 
+    /// The address the relay is bound to, when this replica runs one.
+    ///
+    /// # Errors
+    ///
+    /// [`ServeError::LocalAddr`].
+    pub fn relay_addr(&self) -> Result<Option<SocketAddr>, ServeError> {
+        self.relay
+            .as_ref()
+            .map(relay::Relay::local_addr)
+            .transpose()
+            .map_err(ServeError::LocalAddr)
+    }
+
     /// The address other replicas reach this one at, if any.
     fn advertised(&self) -> Option<SocketAddr> {
         self.config.advertise.or_else(|| {
@@ -342,8 +395,16 @@ impl<C: Clock + 'static> Server<C> {
             stats,
             router,
             replica_key,
+            relay,
         } = self;
         let mut background = JoinSet::new();
+        let relay_clients = relay.as_ref().map(relay::Relay::clients);
+        let (relay_stop, relay_stopped) = tokio::sync::oneshot::channel::<()>();
+        let relay_task = relay.map(|relay| {
+            tokio::spawn(relay.run(async {
+                let _ = relay_stopped.await;
+            }))
+        });
         if let Some(fetcher) = fetcher {
             background.spawn(refresh_blocklists(Arc::clone(&coordinator), fetcher));
         }
@@ -356,6 +417,7 @@ impl<C: Clock + 'static> Server<C> {
             config,
             sender: socket.sender(),
             stats: Arc::clone(&stats),
+            relay: relay_clients,
         });
         background.spawn(watch_revision(Arc::clone(&shared)));
         background.spawn(maintain(Arc::clone(&shared)));
@@ -397,6 +459,12 @@ impl<C: Clock + 'static> Server<C> {
             }
         };
         dispatcher.close_all().await;
+        let _ = relay_stop.send(());
+        if let Some(task) = relay_task
+            && let Err(error) = task.await
+        {
+            tracing::error!(%error, "the relay task failed");
+        }
         // Every node and replica hears at once that this one is gone
         // (authenticated `Close`), instead of waiting for its timeout.
         let _late = tokio::time::timeout(CLOSE_WAIT, socket.close()).await;

@@ -36,6 +36,7 @@
 //! replica_expiry_secs = 30
 //! peer_timeout_secs = 30
 //! send_timeout_secs = 10
+//! relay_port = 7448
 //!
 //! [netmap]
 //! max_outbound = 20000
@@ -192,6 +193,11 @@ pub struct ServeConfig {
     /// (zudp flow control) before its session or link is closed.
     /// Default: 10.
     pub send_timeout_secs: Option<u32>,
+    /// UDP port of the data-plane relay, on the listening address; nodes
+    /// with a session here fall back on it to reach peers they cannot
+    /// reach directly. 0 runs no relay. Default:
+    /// [`crate::server::DEFAULT_RELAY_PORT`] (7448).
+    pub relay_port: Option<u16>,
 }
 
 /// Overrides from the command line; `None` leaves the lower layers alone.
@@ -490,6 +496,11 @@ impl ServeConfig {
                 "send_timeout_secs",
                 defaults.send_timeout,
             )?,
+            relay: match self.relay_port {
+                None => Some(crate::server::DEFAULT_RELAY_PORT),
+                Some(0) => None,
+                Some(port) => Some(port),
+            },
             ..defaults
         })
     }
@@ -522,7 +533,13 @@ mod tests {
             settings.transport_key_file.path(),
             root.join("lib").join(TRANSPORT_KEY_FILE)
         );
-        assert_eq!(settings.serve, ServerConfig::default());
+        assert_eq!(
+            settings.serve,
+            ServerConfig {
+                relay: Some(crate::server::DEFAULT_RELAY_PORT),
+                ..ServerConfig::default()
+            }
+        );
         assert_eq!(settings.serve.listen.port(), crate::server::DEFAULT_PORT);
     }
 

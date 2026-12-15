@@ -61,6 +61,8 @@ pub(crate) enum Action {
     Notice(Notice),
     /// The coordinator changed which posture checks it wants.
     PostureRequired(acequia_core::PostureRequired),
+    /// The coordinator's relay serves on this port of its host.
+    Relay(u16),
 }
 
 /// The answer to a request.
@@ -300,6 +302,7 @@ impl State {
             ServerMessage::Admin(response) => Ok(self.admin_result(*response)),
             ServerMessage::Notice(notice) => Ok(vec![Action::Notice(*notice)]),
             ServerMessage::PostureRequired(required) => Ok(vec![Action::PostureRequired(required)]),
+            ServerMessage::Relay(offer) => Ok(vec![Action::Relay(offer.port)]),
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
             ServerMessage::Auth(AuthResult::Rejected(reason)) => Err(Stop::Rejected(reason).into()),
@@ -877,7 +880,8 @@ mod tests {
                 Action::Emit(_)
                 | Action::Reply(..)
                 | Action::Notice(_)
-                | Action::PostureRequired(_) => None,
+                | Action::PostureRequired(_)
+                | Action::Relay(_) => None,
             })
             .collect()
     }
@@ -891,7 +895,8 @@ mod tests {
                 | Action::Send(_)
                 | Action::Reply(..)
                 | Action::Notice(_)
-                | Action::PostureRequired(_) => None,
+                | Action::PostureRequired(_)
+                | Action::Relay(_) => None,
             })
             .collect()
     }
@@ -1085,7 +1090,8 @@ mod tests {
             | Action::Send(_)
             | Action::Reply(..)
             | Action::Notice(_)
-            | Action::PostureRequired(_) => None,
+            | Action::PostureRequired(_)
+            | Action::Relay(_) => None,
         })
     }
 
