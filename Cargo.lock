@@ -35,6 +35,7 @@ dependencies = [
  "bytes",
  "clap",
  "confex",
+ "divan",
  "getrandom 0.4.4",
  "istmo-core",
  "istmo-macros",
