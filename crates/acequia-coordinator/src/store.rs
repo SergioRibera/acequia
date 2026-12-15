@@ -27,6 +27,7 @@ use sqlx::{Any, AnyPool, Row as _, Transaction};
 use crate::model::Timestamp;
 
 pub(crate) use changes::{Changed, Span};
+pub(crate) use devices::NewDevice;
 
 static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
 static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
@@ -261,6 +262,19 @@ impl Tx {
             bumped: None,
             changes: BTreeSet::new(),
         }
+    }
+
+    /// Runs a statement without parameters or results (savepoints).
+    async fn execute_raw(
+        &mut self,
+        sql: &'static str,
+        what: &'static str,
+    ) -> Result<(), StoreError> {
+        sqlx::raw_sql(sql)
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query(what))?;
+        Ok(())
     }
 
     /// Writes the recorded changes under the bumped revision, then commits.
