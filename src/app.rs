@@ -1,17 +1,47 @@
-//! Shared UI shell — the same code drives desktop and mobile.
-//!
-//! [`App`] owns the runtime handle, and later your plugin clients
-//! (`DataStoreClient::from_runtime_with(&runtime, config)`, …); the UI only
-//! reads from it.
+//! Shared shell: picks the backend and starts the interface. Desktop shows
+//! it as the tray popover (`crate::desktop`), phones full screen.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use istmo::Runtime;
+
+use crate::backend::BackendHandle;
+use crate::backend::mock::{MockBackend, MockConfig, Scenario};
+use crate::platform::IstmoPlatform;
+use crate::ui::shell::{Feed, PlatformHandle, Root, UiConfig};
+use crate::ui::theme::{FormFactor, Insets, ThemeMode};
 
 /// Application state shared by every shell.
 #[derive(Debug)]
 pub struct App {
     runtime: Arc<Runtime>,
+}
+
+/// Mock scenario named by `ACEQUIA_SCENARIO` (debug builds).
+fn scenario(name: &str) -> Scenario {
+    match name {
+        "admin" => Scenario::Admin,
+        "sole-admin" => Scenario::SoleAdmin,
+        "auditor" => Scenario::Auditor,
+        "onboarding" => Scenario::Onboarding,
+        "pending" => Scenario::PendingApproval,
+        "service-missing" => Scenario::ServiceMissing,
+        "guest" => Scenario::Guest,
+        _ => Scenario::Member,
+    }
+}
+
+/// The mock, configured from the environment (debug builds only).
+fn mock_from_env() -> MockBackend {
+    let scale = std::env::var("ACEQUIA_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let latency = std::env::var("ACEQUIA_LATENCY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(250);
+    MockBackend::new(
+        MockConfig::default()
+            .scenario(scenario(&std::env::var("ACEQUIA_SCENARIO").unwrap_or_default()))
+            .scale(scale)
+            .latency(std::time::Duration::from_millis(latency)),
+    )
 }
 
 impl App {
@@ -26,15 +56,57 @@ impl App {
         &self.runtime
     }
 
-    /// Desktop entry point of the `freya` shell.
-    pub fn run_desktop(self) {
-        // TODO: launch the freya UI here.
-        log::info!("acequia desktop shell started: {self:?}");
+    /// The data layer: the acequia service on desktop, or the mock when a
+    /// debug build sets `ACEQUIA_BACKEND=mock`.
+    #[must_use]
+    pub fn backend() -> BackendHandle {
+        #[cfg(debug_assertions)]
+        if std::env::var("ACEQUIA_BACKEND").is_ok_and(|v| v == "mock") {
+            return BackendHandle(Rc::new(mock_from_env()));
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            BackendHandle(Rc::new(crate::backend::ipc::IpcBackend::default()))
+        }
+        // The tunnel inside the mobile app is not built yet: phones run the
+        // interface on the mock until it is.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            BackendHandle(Rc::new(mock_from_env()))
+        }
     }
 
-    /// Mobile entry point of the `freya` shell.
-    pub fn run_mobile(self) {
-        // TODO: launch the freya UI here.
-        log::info!("acequia mobile shell started: {self:?}");
+    /// Configuration of one window of the interface.
+    #[must_use]
+    pub fn config(&self, platform: Rc<IstmoPlatform>, form: FormFactor, insets: Insets, system_dark: bool, theme_feed: Feed<bool>, links: Feed<String>) -> UiConfig {
+        UiConfig {
+            backend: Self::backend(),
+            platform: PlatformHandle(platform),
+            form,
+            insets,
+            theme: ThemeMode::System,
+            system_dark,
+            theme_feed,
+            links,
+            start: None,
+        }
     }
+
+    /// Desktop entry point: the tray icon and its popover.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn run_desktop(self) {
+        crate::desktop::run(&self);
+    }
+
+    /// Mobile entry point: the same interface, full screen.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn run_mobile(self) {
+        crate::mobile::run(&self);
+    }
+}
+
+/// The root element for a config.
+#[must_use]
+pub fn root(config: UiConfig) -> impl Fn() -> Root {
+    move || Root { config: config.clone() }
 }

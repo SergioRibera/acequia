@@ -88,6 +88,9 @@ pub fn open_link(store: Store, link: &str) {
         (Some("exit-nodes"), _) => store.open(Tab::Admin, Route::ExitNodes),
         (Some("approvals"), _) => store.open(Tab::Admin, Route::Approvals),
         (Some("rules"), _) => store.open(Tab::Admin, Route::Rules),
+        (Some("exit-node"), _) => store.open(Tab::Network, Route::ExitNode),
+        (Some("settings"), _) => store.open(Tab::Settings, Route::Settings),
+        (Some("dns"), _) => store.open(Tab::Dns, Route::Dns),
         (Some("peer"), Some(id)) => {
             if let Ok(id) = id.parse() {
                 store.open(Tab::Network, Route::Peer(DeviceId(id)));

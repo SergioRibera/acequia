@@ -29,6 +29,8 @@ pub trait Platform {
     fn set_autostart(&self, on: bool);
     /// Whether the app is in front, which decides snackbar or OS notification.
     fn foreground(&self) -> bool;
+    /// Hides the tray popover (Escape at a root screen, focus lost).
+    fn dismiss(&self);
 }
 
 /// Shared handle to the [`Platform`].
@@ -65,23 +67,47 @@ pub struct UiConfig {
     /// Whether the OS theme is dark when the window opens.
     pub system_dark: bool,
     /// Later changes of the OS theme (istmo theme preference).
-    pub theme_feed: ThemeFeed,
+    pub theme_feed: Feed<bool>,
+    /// `acequia://` links to open (notification taps, tray menu, OS).
+    pub links: Feed<String>,
     /// Starting route on the network tab (screenshots and deep links).
     pub start: Option<(Tab, Route)>,
 }
 
-/// Receiver of OS theme changes, taken once by the root.
-#[derive(Clone, Default)]
-pub struct ThemeFeed(pub Rc<std::cell::RefCell<Option<futures_channel::mpsc::UnboundedReceiver<bool>>>>);
+/// Values pushed into the interface from outside (OS theme changes, deep
+/// links from notifications and the tray). The root takes the receiver once.
+pub struct Feed<T>(pub Rc<std::cell::RefCell<Option<futures_channel::mpsc::UnboundedReceiver<T>>>>);
 
-impl ThemeFeed {
+impl<T> Feed<T> {
     #[must_use]
-    pub fn new(rx: futures_channel::mpsc::UnboundedReceiver<bool>) -> Self {
+    pub fn new(rx: futures_channel::mpsc::UnboundedReceiver<T>) -> Self {
         Self(Rc::new(std::cell::RefCell::new(Some(rx))))
+    }
+
+    /// A feed nothing writes to.
+    #[must_use]
+    pub fn none() -> Self {
+        Self(Rc::new(std::cell::RefCell::new(None)))
+    }
+
+    fn take(&self) -> Option<futures_channel::mpsc::UnboundedReceiver<T>> {
+        self.0.borrow_mut().take()
     }
 }
 
-impl PartialEq for ThemeFeed {
+impl<T> Clone for Feed<T> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T> Default for Feed<T> {
+    fn default() -> Self {
+        Self::none()
+    }
+}
+
+impl<T> PartialEq for Feed<T> {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
@@ -89,6 +115,11 @@ impl PartialEq for ThemeFeed {
 
 pub fn use_platform() -> PlatformHandle {
     use_consume::<PlatformHandle>()
+}
+
+/// The platform from context outside of a hook position (inside builders).
+fn use_platform_peek() -> PlatformHandle {
+    consume_context::<PlatformHandle>()
 }
 
 /// The root component.
@@ -122,7 +153,7 @@ impl Component for Root {
         let system_dark = use_state(|| initial_dark);
         let feed = config.theme_feed.clone();
         use_hook(move || {
-            if let Some(mut rx) = feed.0.borrow_mut().take() {
+            if let Some(mut rx) = feed.take() {
                 let mut system_dark = system_dark;
                 spawn(async move {
                     while let Some(dark) = rx.next().await {
@@ -145,6 +176,24 @@ impl Component for Root {
             look.set_if_modified(Look { palette, form, insets });
         });
 
+        let links = config.links.clone();
+        use_hook(move || {
+            if let Some(mut rx) = links.take() {
+                spawn(async move {
+                    while let Some(link) = rx.next().await {
+                        screens::open_link(store, &link);
+                    }
+                });
+            }
+        });
+        let dismiss_platform = config.platform.clone();
+        let tray = config.form == FormFactor::Tray;
+        let focused = freya::prelude::Platform::get().current_window().is_app_focused;
+        use_side_effect(move || {
+            if tray && !*focused.read() {
+                dismiss_platform.dismiss();
+            }
+        });
         let backend = config.backend.clone();
         let platform = config.platform.clone();
         use_hook(move || {
@@ -244,9 +293,12 @@ impl Component for Tabs {
         rect()
             .expanded()
             .content(Content::flex())
-            .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                if e.key == Key::Named(NamedKey::Escape) {
-                    nav_state.write().back();
+            .on_global_key_down({
+                let platform = crate::ui::shell::use_platform_peek();
+                move |e: Event<KeyboardEventData>| {
+                    if e.key == Key::Named(NamedKey::Escape) && !nav_state.write().back() {
+                        platform.dismiss();
+                    }
                 }
             })
             .child(rect().width(Size::fill()).height(Size::flex(1.)).child(rect().expanded().key(format!("{:?}{}", route, nav.depth())).child(screens::screen(&route))))

@@ -12,7 +12,7 @@ use std::time::Duration;
 use acequia::backend::mock::{MockBackend, MockConfig};
 use acequia::backend::{BackendHandle, Notice};
 use acequia::ui::nav::{Route, Tab};
-use acequia::ui::shell::{Platform, PlatformHandle, Root, ThemeFeed, UiConfig};
+use acequia::ui::shell::{Feed, Platform, PlatformHandle, Root, UiConfig};
 use acequia::ui::theme::{FONTS, FormFactor, Insets, ThemeMode};
 use freya::prelude::*;
 use freya_testing::TestingRunner;
@@ -34,6 +34,7 @@ pub struct Recorder {
     pub shared: RefCell<Vec<String>>,
     pub autostart: Cell<Option<bool>>,
     pub background: Cell<bool>,
+    pub dismissed: Cell<u32>,
 }
 
 impl Platform for Recorder {
@@ -54,6 +55,9 @@ impl Platform for Recorder {
     }
     fn foreground(&self) -> bool {
         !self.background.get()
+    }
+    fn dismiss(&self) {
+        self.dismissed.set(self.dismissed.get() + 1);
     }
 }
 
@@ -108,7 +112,8 @@ impl Harness {
             insets,
             theme: if opts.dark { ThemeMode::Dark } else { ThemeMode::Light },
             system_dark: opts.dark,
-            theme_feed: ThemeFeed::default(),
+            theme_feed: Feed::none(),
+            links: Feed::none(),
             start: opts.start.clone(),
         };
         let scale = opts.scale;

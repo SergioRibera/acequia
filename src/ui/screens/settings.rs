@@ -108,10 +108,12 @@ impl Component for SettingsScreen {
             let backend = backend.clone();
             Action::new(move || {
                 let future = backend.logout();
+                let mut nav = store.nav;
                 run(busy, future, move |r| {
                     confirm_logout.set(false);
-                    if let Err(e) = r {
-                        store.snack(Snack::error("logout", format!("No se pudo cerrar sesión: {e}")));
+                    match r {
+                        Ok(()) => nav.write().reset_onboarding(),
+                        Err(e) => store.snack(Snack::error("logout", format!("No se pudo cerrar sesión: {e}"))),
                     }
                 });
             })

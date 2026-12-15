@@ -331,7 +331,12 @@ impl Component for Waiting {
                     .loading(*busy.read())
                     .on_press(move || {
                         let future = backend.cancel_enrollment();
-                        run(busy, future, |_| {});
+                        let mut nav = store.nav;
+                        run(busy, future, move |r| {
+                            if r.is_ok() {
+                                nav.write().reset_onboarding();
+                            }
+                        });
                     })
                     .into_element(),
             ],
