@@ -8,82 +8,17 @@
 //! packets the engine held for them.
 
 use std::collections::HashSet;
-use std::future::Future;
 use std::net::Ipv6Addr;
-use std::pin::Pin;
-use std::time::Duration;
 
-use acequia_core::control::{ConnectOutcome, Incoming, LookupKey, OnDemandPeer, PeerEndpoints};
-use acequia_core::{DeviceId, DeviceName, OrgId, Peer};
-use acequia_dns::MeshLookup;
-use acequia_session::{ConnectReply, RequestError};
-use tokio::sync::{mpsc, oneshot};
+use acequia_core::control::{Incoming, LookupKey, OnDemandPeer, PeerEndpoints};
+use acequia_core::{DeviceId, Peer};
+use acequia_tunnel::requests::{Answer, Connected, NameQuery};
+use tokio::sync::oneshot;
 
 use super::Node;
 use super::blocklists::error_chain;
 use crate::dataplane::DataPlane;
 use crate::engine::PeerRequest;
-
-/// How long the DNS stub waits for a name lookup before answering
-/// NXDOMAIN: well within the usual 5 s client timeout.
-const NAME_LOOKUP_WAIT: Duration = Duration::from_secs(3);
-
-/// A name the DNS stub asks the daemon to look up.
-#[derive(Debug)]
-pub(super) struct NameQuery {
-    org: OrgId,
-    name: DeviceName,
-    reply: oneshot::Sender<bool>,
-}
-
-/// The stub's [`MeshLookup`]: forwards unknown names to the daemon task.
-#[derive(Debug)]
-pub(super) struct LazyNames {
-    queries: mpsc::Sender<NameQuery>,
-}
-
-impl From<mpsc::Sender<NameQuery>> for LazyNames {
-    fn from(queries: mpsc::Sender<NameQuery>) -> Self {
-        Self { queries }
-    }
-}
-
-impl MeshLookup for LazyNames {
-    fn lookup(
-        &self,
-        org: OrgId,
-        name: DeviceName,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
-        Box::pin(async move {
-            let (reply, answer) = oneshot::channel();
-            if self
-                .queries
-                .try_send(NameQuery { org, name, reply })
-                .is_err()
-            {
-                return false;
-            }
-            tokio::time::timeout(NAME_LOOKUP_WAIT, answer)
-                .await
-                .is_ok_and(|found| found.unwrap_or(false))
-        })
-    }
-}
-
-/// What a request to the coordinator came back with.
-#[derive(Debug)]
-pub(super) enum Answer {
-    Connect {
-        peer: DeviceId,
-        result: Result<ConnectReply, RequestError>,
-    },
-    Lookup {
-        key: LookupKey,
-        result: Result<Option<Box<Peer>>, RequestError>,
-        /// The DNS stub waiting for a name.
-        reply: Option<oneshot::Sender<bool>>,
-    },
-}
 
 impl<D: DataPlane> Node<D> {
     /// The engine asks for a pair.
@@ -94,10 +29,7 @@ impl<D: DataPlane> Node<D> {
                     self.connect_answered(peer, false).await;
                     return;
                 };
-                self.requests.spawn(async move {
-                    let result = session.connect(peer).await;
-                    Answer::Connect { peer, result }
-                });
+                self.requests.connect(session, peer);
             }
             PeerRequest::Lookup(addr) => {
                 if !self.lookup(LookupKey::Address(addr), None) {
@@ -126,21 +58,15 @@ impl<D: DataPlane> Node<D> {
     /// is identified. A node that holds every peer it may reach ahead of
     /// time knows there is nothing more to find.
     fn may_look_up(&self) -> bool {
-        self.identified && self.session.is_some() && self.peers.is_lazy()
+        self.identified && self.session.is_some() && self.mesh.peers().is_lazy()
     }
 
     /// Starts a lookup if [`Node::may_look_up`]; whether it started.
     fn lookup(&mut self, key: LookupKey, reply: Option<oneshot::Sender<bool>>) -> bool {
-        let Some(session) = self.live_session().filter(|_| self.peers.is_lazy()) else {
+        let Some(session) = self.live_session().filter(|_| self.mesh.peers().is_lazy()) else {
             return false;
         };
-        self.requests.spawn(async move {
-            let result = session
-                .lookup(key.clone())
-                .await
-                .map(|found| found.map(Box::new));
-            Answer::Lookup { key, result, reply }
-        });
+        self.requests.lookup(session, key, reply);
         true
     }
 
@@ -148,23 +74,14 @@ impl<D: DataPlane> Node<D> {
     pub(super) async fn on_answer(&mut self, answer: Answer) {
         match answer {
             Answer::Connect { peer, result } => {
-                let introduced = match result {
-                    Ok(reply) => {
-                        tracing::debug!(%peer, outcome = ?reply.outcome, "connect answered");
-                        if !reply.endpoints.is_empty() {
-                            self.peer_endpoints(&PeerEndpoints {
-                                peer,
-                                endpoints: reply.endpoints,
-                            });
-                        }
-                        reply.outcome == ConnectOutcome::Delivered
-                    }
-                    Err(error) => {
-                        tracing::debug!(%peer, %error, "connect not answered");
-                        false
-                    }
-                };
-                self.connect_answered(peer, introduced).await;
+                let connected = Connected::from_result(peer, result);
+                if !connected.endpoints.is_empty() {
+                    self.peer_endpoints(&PeerEndpoints {
+                        peer,
+                        endpoints: connected.endpoints,
+                    });
+                }
+                self.connect_answered(peer, connected.introduced).await;
             }
             Answer::Lookup { key, result, reply } => {
                 let found = match result {
@@ -191,24 +108,27 @@ impl<D: DataPlane> Node<D> {
     async fn found(&mut self, peer: Peer) -> bool {
         let id = peer.record.id();
         if self
-            .peers
+            .mesh
+            .peers()
             .view()
             .is_some_and(|view| view.peers.contains_key(&id))
         {
             return true;
         }
         let inbound = self
-            .peers
+            .mesh
+            .peers()
             .pairs()
             .find(|pair| pair.peer.record.id() == id)
             .and_then(|pair| pair.inbound.clone());
-        let changes = self.peers.upsert_pairs([OnDemandPeer {
+        let changes = self.mesh.peers_mut().upsert_pairs([OnDemandPeer {
             peer,
             outbound: true,
             inbound,
         }]);
         self.apply_view(changes).await;
-        self.peers
+        self.mesh
+            .peers()
             .view()
             .is_some_and(|view| view.peers.contains_key(&id))
     }
@@ -237,7 +157,7 @@ impl<D: DataPlane> Node<D> {
     pub(super) async fn on_incoming(&mut self, incoming: Incoming) {
         let peer = incoming.peer.record.id();
         tracing::debug!(%peer, rules = incoming.rules.len(), "device connected in");
-        let changes = self.peers.incoming(&incoming);
+        let changes = self.mesh.peers_mut().incoming(&incoming);
         self.apply_view(changes).await;
         if !incoming.peer.endpoints.is_empty() {
             self.peer_endpoints(&PeerEndpoints {
@@ -255,7 +175,8 @@ impl<D: DataPlane> Node<D> {
             return;
         };
         let pairs: HashSet<DeviceId> = self
-            .peers
+            .mesh
+            .peers()
             .pairs()
             .map(|pair| pair.peer.record.id())
             .collect();

@@ -299,6 +299,8 @@ name = "acequia-tunnel"
 version = "0.1.0"
 dependencies = [
  "acequia-core",
+ "acequia-dns",
+ "acequia-session",
  "bytes",
  "divan",
  "getrandom 0.4.4",

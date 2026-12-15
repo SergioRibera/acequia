@@ -16,9 +16,16 @@ workspace = true
 # Netmap fixtures and packet builders for the tests of crates built on this
 # one (the desktop service's).
 test-support = []
+# Download the blocklists the netmap pins (desktop service).
+fetch = ["acequia-dns/fetch"]
 
 [dependencies]
 acequia-core.workspace = true
+# The stub's resolver: mesh records, split DNS, cache. Blocklist downloads
+# (`fetch`) only where the host enables them.
+acequia-dns            = { workspace = true, default-features = false }
+# The node's control session with the coordinator.
+acequia-session.workspace = true
 bytes.workspace        = true
 # IP header views, checksums, GSO/GRO and prefixes on every target; the
 # desktop TUN queue types on Linux, macOS and Windows.

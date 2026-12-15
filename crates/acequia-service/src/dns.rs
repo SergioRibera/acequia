@@ -16,23 +16,13 @@
 //! default resolver and forwards every other name to the servers that were
 //! in effect before.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 
 use acequia_dns::MeshDomains;
 pub use istmo_vpn::desktop::{DnsBackend, DnsRouting, SplitFallback};
 use serde::{Deserialize, Serialize};
 
-/// Address of the DNS stub on the tunnel interface: inside the alias range
-/// (reserved in the alias table) so it needs no route of its own, and the
-/// same on every node.
-pub const STUB_ADDR: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 100);
-
-/// The stub on [`STUB_ADDR`], port 53 (Windows' NRPT and resolv.conf take
-/// no other port).
-#[must_use]
-pub const fn stub_socket() -> SocketAddr {
-    SocketAddr::new(IpAddr::V4(STUB_ADDR), 53)
-}
+pub use acequia_tunnel::dns::{STUB_ADDR, stub_socket};
 
 /// The routing that sends the mesh zones to the stub.
 pub trait MeshRouting: Sized {
