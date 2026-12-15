@@ -1,12 +1,14 @@
 //! The session task: connect, identify, stream, reconnect.
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
-use acequia_core::Netmap;
+use acequia_core::OrgId;
 use acequia_core::control::{
-    ClientHello, ClientMessage, EndpointReport, Envelope, Keepalive, ProtocolVersion, ResyncReason,
-    ServerMessage,
+    ClientHello, ClientMessage, EndpointReport, Envelope, Keepalive, ProtocolVersion, RequestId,
+    ResyncReason, ServerMessage,
 };
 use bytes::Bytes;
 use tokio::sync::mpsc;
@@ -14,8 +16,14 @@ use tokio::time::Instant;
 use zudp::{Keypair, RawBytes, Zudp, ZudpConn};
 
 use crate::backoff::Backoff;
-use crate::state::{Action, End, State};
-use crate::{Command, Credentials, Disconnect, Event, SessionConfig, Stop};
+use crate::state::{Action, End, LookupStart, Reply, State};
+use crate::{
+    Command, ConnectWaiter, Credentials, Disconnect, Event, Held, LookupWaiter, RequestError,
+    SessionConfig, Stop,
+};
+
+/// Longest interval between sweeps of idle on-demand pairs.
+const MAX_SWEEP: Duration = Duration::from_secs(60);
 
 pub(crate) struct Driver {
     config: SessionConfig,
@@ -23,12 +31,22 @@ pub(crate) struct Driver {
     endpoints: Option<Vec<SocketAddr>>,
     events: mpsc::Sender<Event>,
     commands: mpsc::Receiver<Command>,
+    /// Callers waiting for answers of the current connection.
+    waiting: HashMap<RequestId, Waiter>,
+}
+
+/// A caller waiting for an answer.
+enum Waiter {
+    Connect(ConnectWaiter),
+    Lookup(LookupWaiter),
 }
 
 /// One connection to the coordinator.
 struct Connection {
     conn: ZudpConn<RawBytes>,
     version: ProtocolVersion,
+    /// The organization ids travel relative to; set once known.
+    home: Option<OrgId>,
     last_heard: Instant,
     keepalive_seq: u64,
 }
@@ -37,22 +55,18 @@ impl Driver {
     pub(crate) fn new(
         config: SessionConfig,
         credentials: Credentials,
-        netmap: Option<Netmap>,
+        held: Held,
         events: mpsc::Sender<Event>,
         commands: mpsc::Receiver<Command>,
     ) -> Self {
-        let state = State::new(
-            credentials,
-            netmap,
-            config.keypair.device_key(),
-            config.max_netmap_bytes,
-        );
+        let state = State::new(credentials, held, config.keypair.device_key(), &config);
         Self {
             config,
             state,
             endpoints: None,
             events,
             commands,
+            waiting: HashMap::new(),
         }
     }
 
@@ -61,6 +75,7 @@ impl Driver {
         loop {
             let (end, identified) = self.connect().await;
             self.state.connection_lost();
+            self.fail_waiting(RequestError::Disconnected);
             let reason = match end {
                 End::Stop(reason) => {
                     let _gone = self.events.send(Event::Stopped(reason)).await;
@@ -82,14 +97,69 @@ impl Driver {
             loop {
                 tokio::select! {
                     () = &mut wait => break,
-                    command = self.commands.recv() => match command {
-                        None | Some(Command::Shutdown) => {
-                            let _gone = self.events.send(Event::Stopped(Stop::Shutdown)).await;
+                    command = self.commands.recv() => {
+                        if !self.offline_command(command).await {
                             return;
                         }
-                        Some(Command::Endpoints(endpoints)) => self.endpoints = Some(endpoints),
-                        Some(Command::Resync) => self.state.forget_netmap(),
-                    },
+                    }
+                }
+            }
+        }
+    }
+
+    /// Handles a command while not connected; false when the session ends.
+    async fn offline_command(&mut self, command: Option<Command>) -> bool {
+        match command {
+            None | Some(Command::Shutdown) => {
+                let _gone = self.events.send(Event::Stopped(Stop::Shutdown)).await;
+                false
+            }
+            Some(Command::Endpoints(endpoints)) => {
+                self.endpoints = Some(endpoints);
+                true
+            }
+            Some(Command::Resync) => {
+                self.state.forget_netmap();
+                true
+            }
+            Some(Command::Connect(_, reply)) => {
+                let _gone = reply.send(Err(RequestError::Disconnected));
+                true
+            }
+            Some(Command::Lookup(key, reply)) => {
+                // Held peers and negative answers need no coordinator.
+                let answer = match self.state.lookup(key, std::time::Instant::now()) {
+                    Ok(LookupStart::Answered(found)) => Ok(found),
+                    Ok(LookupStart::Ask(id, _)) => {
+                        self.state.cancel(id);
+                        Err(RequestError::Disconnected)
+                    }
+                    Err(error) => Err(error),
+                };
+                let _gone = reply.send(answer);
+                true
+            }
+            Some(Command::Forget(peers)) => {
+                // The coordinator learns it when the pairs are not
+                // re-declared.
+                let _unsent = self.state.forget(&peers);
+                true
+            }
+            Some(Command::Touch(peers)) => {
+                self.state.touch(&peers, std::time::Instant::now());
+                true
+            }
+        }
+    }
+
+    fn fail_waiting(&mut self, error: RequestError) {
+        for (_, waiter) in self.waiting.drain() {
+            match waiter {
+                Waiter::Connect(reply) => {
+                    let _gone = reply.send(Err(error));
+                }
+                Waiter::Lookup(reply) => {
+                    let _gone = reply.send(Err(error));
                 }
             }
         }
@@ -133,6 +203,7 @@ impl Driver {
         Ok(Connection {
             conn,
             version: ProtocolVersion::HELLO,
+            home: self.state.home(),
             last_heard: Instant::now(),
             keepalive_seq: 0,
         })
@@ -147,6 +218,7 @@ impl Driver {
         let answer = self.receive(connection).await?;
         let (version, request) = self.state.hello(answer)?;
         connection.version = version;
+        connection.home = self.state.home();
         connection.send(request).await?;
         let answer = self.receive(connection).await?;
         for event in self.state.identified(answer)? {
@@ -167,6 +239,10 @@ impl Driver {
         }
         let mut keepalive = tokio::time::interval(self.config.keepalive);
         keepalive.reset();
+        let mut sweep = tokio::time::interval(
+            (self.config.on_demand_idle / 4).clamp(Duration::from_millis(10), MAX_SWEEP),
+        );
+        sweep.reset();
         loop {
             let step = tokio::select! {
                 frame = connection.conn.recv() => match frame {
@@ -179,18 +255,7 @@ impl Driver {
                     }
                     Err(error) => Err(Disconnect::Transport(Arc::new(error)).into()),
                 },
-                command = self.commands.recv() => match command {
-                    None | Some(Command::Shutdown) => Err(Stop::Shutdown.into()),
-                    Some(Command::Endpoints(endpoints)) => {
-                        self.endpoints = Some(endpoints.clone());
-                        connection
-                            .send(ClientMessage::Endpoints(EndpointReport { endpoints }))
-                            .await
-                    }
-                    Some(Command::Resync) => {
-                        connection.send(self.state.resync(ResyncReason::Requested)).await
-                    }
-                },
+                command = self.commands.recv() => self.command(connection, command).await,
                 _ = keepalive.tick() => {
                     if connection.last_heard.elapsed() > self.config.timeout {
                         Err(Disconnect::Timeout.into())
@@ -200,9 +265,70 @@ impl Driver {
                         connection.send(ClientMessage::Keepalive(probe)).await
                     }
                 }
+                _ = sweep.tick() => {
+                    let actions = self.state.sweep(std::time::Instant::now());
+                    self.perform(connection, actions).await
+                }
             };
             if let Err(end) = step {
                 return end;
+            }
+        }
+    }
+
+    async fn command(
+        &mut self,
+        connection: &mut Connection,
+        command: Option<Command>,
+    ) -> Result<(), End> {
+        let now = std::time::Instant::now();
+        match command {
+            None | Some(Command::Shutdown) => Err(Stop::Shutdown.into()),
+            Some(Command::Endpoints(endpoints)) => {
+                self.endpoints = Some(endpoints.clone());
+                connection
+                    .send(ClientMessage::Endpoints(EndpointReport { endpoints }))
+                    .await
+            }
+            Some(Command::Resync) => {
+                connection
+                    .send(self.state.resync(ResyncReason::Requested))
+                    .await
+            }
+            Some(Command::Connect(peer, reply)) => {
+                let endpoints = self.endpoints.clone().unwrap_or_default();
+                match self.state.connect(peer, endpoints, now) {
+                    Ok((id, message)) => {
+                        self.waiting.insert(id, Waiter::Connect(reply));
+                        connection.send(message).await
+                    }
+                    Err(error) => {
+                        let _gone = reply.send(Err(error));
+                        Ok(())
+                    }
+                }
+            }
+            Some(Command::Lookup(key, reply)) => match self.state.lookup(key, now) {
+                Ok(LookupStart::Answered(found)) => {
+                    let _gone = reply.send(Ok(found));
+                    Ok(())
+                }
+                Ok(LookupStart::Ask(id, message)) => {
+                    self.waiting.insert(id, Waiter::Lookup(reply));
+                    connection.send(message).await
+                }
+                Err(error) => {
+                    let _gone = reply.send(Err(error));
+                    Ok(())
+                }
+            },
+            Some(Command::Forget(peers)) => match self.state.forget(&peers) {
+                Some(message) => connection.send(message).await,
+                None => Ok(()),
+            },
+            Some(Command::Touch(peers)) => {
+                self.state.touch(&peers, now);
+                Ok(())
             }
         }
     }
@@ -212,13 +338,39 @@ impl Driver {
         connection: &mut Connection,
         message: ServerMessage,
     ) -> Result<(), End> {
-        for action in self.state.handle(message)? {
+        let actions = self.state.handle(message)?;
+        self.perform(connection, actions).await
+    }
+
+    async fn perform(
+        &mut self,
+        connection: &mut Connection,
+        actions: Vec<Action>,
+    ) -> Result<(), End> {
+        for action in actions {
             match action {
                 Action::Send(message) => connection.send(message).await?,
                 Action::Emit(event) => self.emit(event).await?,
+                Action::Reply(id, reply) => self.reply(id, reply),
             }
         }
         Ok(())
+    }
+
+    fn reply(&mut self, id: RequestId, reply: Reply) {
+        match (self.waiting.remove(&id), reply) {
+            (Some(Waiter::Connect(waiter)), Reply::Connect(answer)) => {
+                let _gone = waiter.send(Ok(answer));
+            }
+            (Some(Waiter::Lookup(waiter)), Reply::Lookup(answer)) => {
+                let _gone = waiter.send(answer);
+            }
+            (Some(waiter), _) => {
+                // The state matches kinds; keep the caller waiting.
+                self.waiting.insert(id, waiter);
+            }
+            (None, _) => {}
+        }
     }
 
     /// The next message, within the timeout.
@@ -243,7 +395,7 @@ impl Driver {
 impl Connection {
     async fn send(&self, message: ClientMessage) -> Result<(), End> {
         let frame = Envelope::new(self.version, message)
-            .encode()
+            .encode(self.home)
             .map_err(Stop::Encode)?;
         self.conn
             .send(RawBytes(Bytes::from(frame)))
@@ -252,7 +404,7 @@ impl Connection {
     }
 
     fn decode(&self, frame: &[u8]) -> Result<ServerMessage, End> {
-        let envelope = Envelope::<ServerMessage>::decode(frame)
+        let envelope = Envelope::<ServerMessage>::decode(frame, self.home)
             .map_err(|error| Disconnect::Decode(Arc::new(error)))?;
         // Refusals of the hello come at the hello version.
         if envelope.version != self.version && !matches!(envelope.message, ServerMessage::Error(_))

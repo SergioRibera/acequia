@@ -1,18 +1,30 @@
 //! What the session knows and how it answers each coordinator message,
-//! without any I/O: the driver sends the messages and emits the events this
-//! module asks for.
+//! without any I/O: the driver sends the messages, emits the events and
+//! answers the requests this module asks for.
 
+use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use acequia_core::control::{
-    AuthResult, Authenticate, ChunkAck, ClientMessage, ControlError, NetmapAck, NetmapChunk,
-    NetmapPayload, ProtocolVersion, RedeemInvite, Registration, ResyncReason, ResyncRequest,
-    ServerHello, ServerMessage,
+    AuthResult, Authenticate, ChunkAck, ClientMessage, Connect, ConnectResult, ControlError,
+    Forget, Incoming, Lookup, LookupAnswer, LookupKey, LookupResult, NetmapAck, NetmapChunk,
+    NetmapPayload, OnDemand, OnDemandPeer, ProtocolVersion, RedeemInvite, Registration, RequestId,
+    ResyncReason, ResyncRequest, ServerHello, ServerMessage,
 };
-use acequia_core::{DevicePublicKey, Netmap, NetmapDelta, OrgPublicKey, TrustedOrgs};
+use acequia_core::{
+    DeviceId, DevicePublicKey, Netmap, NetmapDelta, OrgId, OrgPublicKey, Peer, TrustedOrgs,
+};
 
+use crate::on_demand::{NegativeCache, Pairs, matches};
 use crate::reassembly::{ChunkError, Reassembly, Step};
-use crate::{Credentials, Disconnect, Event, Stop};
+use crate::{
+    ConnectReply, Credentials, Disconnect, Event, Held, RequestError, SessionConfig, Stop,
+};
+
+/// Requests awaiting an answer, at most.
+const MAX_PENDING: usize = 256;
 
 /// How one connection ended.
 #[derive(Debug)]
@@ -42,38 +54,93 @@ pub(crate) enum Action {
     Send(ClientMessage),
     /// Report this to the consumer.
     Emit(Event),
+    /// Answer the caller waiting on this request.
+    Reply(RequestId, Reply),
 }
 
-/// Credentials, the netmap held and the transfer in progress.
+/// The answer to a request.
+#[derive(Debug)]
+pub(crate) enum Reply {
+    Connect(ConnectReply),
+    Lookup(Result<Option<Box<Peer>>, RequestError>),
+}
+
+/// How a lookup starts.
+#[derive(Debug)]
+pub(crate) enum LookupStart {
+    /// Answered locally (held peer or cached negative answer).
+    Answered(Option<Box<Peer>>),
+    /// Send this and wait for the answer to the request.
+    Ask(RequestId, ClientMessage),
+}
+
+/// A request in flight.
+#[derive(Debug)]
+enum Pending {
+    Connect,
+    Lookup(LookupKey),
+}
+
+/// Credentials, the netmap and on-demand pairs held, the transfer in
+/// progress and the requests in flight.
 #[derive(Debug)]
 pub(crate) struct State {
     credentials: Credentials,
+    /// The organization whose ids travel relative; known once the device
+    /// is registered or the coordinator said hello.
+    home: Option<OrgId>,
     netmap: Option<Arc<Netmap>>,
     device_key: DevicePublicKey,
+    outbound_budget: u32,
     reassembly: Reassembly,
+    pairs: Pairs,
+    negative: NegativeCache,
+    pending: HashMap<RequestId, Pending>,
+    next_request: u32,
 }
 
 impl State {
-    /// The state of a device holding `device_key`, with the `netmap` it
-    /// held when it last stopped, accepting transfers up to `max_transfer`
-    /// bytes.
+    /// The state of a device holding `device_key`, resuming from what it
+    /// held when it last stopped.
     pub(crate) fn new(
         credentials: Credentials,
-        netmap: Option<Netmap>,
+        held: Held,
         device_key: DevicePublicKey,
-        max_transfer: usize,
+        config: &SessionConfig,
     ) -> Self {
+        let device = match &credentials {
+            Credentials::Device { device, .. } => Some(*device),
+            Credentials::Invite { .. } => None,
+        };
+        let home = match &credentials {
+            Credentials::Device { org_key, .. } => Some(org_key.org_id()),
+            Credentials::Invite { .. } => None,
+        };
         // A netmap of another device is no base for deltas.
-        let netmap = netmap
-            .filter(|netmap| {
-                matches!(&credentials, Credentials::Device { device, .. } if *device == netmap.node)
-            })
+        let netmap = held
+            .netmap
+            .filter(|netmap| Some(netmap.node) == device)
             .map(Arc::new);
+        let mut pairs = Pairs::new(config.max_on_demand, config.on_demand_idle);
+        if device.is_some() {
+            let now = Instant::now();
+            for entry in held.on_demand {
+                if Some(entry.peer.record.id()) != device {
+                    pairs.upsert(entry, now);
+                }
+            }
+        }
         Self {
             credentials,
+            home,
             netmap,
             device_key,
-            reassembly: Reassembly::new(max_transfer),
+            outbound_budget: config.outbound_budget,
+            reassembly: Reassembly::new(config.max_netmap_bytes),
+            pairs,
+            negative: NegativeCache::new(config.negative_lookup_ttl),
+            pending: HashMap::new(),
+            next_request: 0,
         }
     }
 
@@ -87,21 +154,34 @@ impl State {
         self.netmap.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) const fn pairs(&self) -> &Pairs {
+        &self.pairs
+    }
+
+    /// The organization whose ids travel relative, once known.
+    pub(crate) const fn home(&self) -> Option<OrgId> {
+        self.home
+    }
+
     /// Forgets the netmap held, so the next connection starts from a
     /// snapshot.
     pub(crate) fn forget_netmap(&mut self) {
         self.netmap = None;
     }
 
-    /// A connection ended: a transfer in progress cannot complete.
+    /// A connection ended: a transfer in progress cannot complete and no
+    /// request in flight will be answered (the driver fails their callers).
     pub(crate) fn connection_lost(&mut self) {
         self.reassembly.discard();
+        self.pending.clear();
     }
 
     /// Answers the coordinator's hello: the version to speak and the
-    /// request that identifies the device.
+    /// request that identifies the device, re-declaring its on-demand
+    /// pairs.
     pub(crate) fn hello(
-        &self,
+        &mut self,
         message: ServerMessage,
     ) -> Result<(ProtocolVersion, ClientMessage), End> {
         let hello: Box<ServerHello> = match message {
@@ -120,14 +200,18 @@ impl State {
                 ClientMessage::Authenticate(Authenticate {
                     device: *device,
                     netmap: self.netmap.as_ref().map(|netmap| netmap.version),
+                    outbound_budget: self.outbound_budget,
+                    on_demand: self.pairs.held(),
                 })
             }
             Credentials::Invite { code, name } => ClientMessage::Redeem(RedeemInvite {
                 code: code.clone(),
                 name: name.clone(),
                 public_key: self.device_key,
+                outbound_budget: self.outbound_budget,
             }),
         };
+        self.home = Some(hello.org_key.org_id());
         Ok((hello.version, request))
     }
 
@@ -172,6 +256,7 @@ impl State {
             device: registration.record.id(),
             org_key: registration.org_key,
         };
+        self.home = Some(registration.org_key.org_id());
         self.netmap = None;
         Ok(())
     }
@@ -190,16 +275,21 @@ impl State {
             }
             ServerMessage::Chunk(chunk) => self.chunk(&chunk),
             ServerMessage::PeerEndpoints(endpoints) => {
-                let known = self
-                    .netmap
-                    .as_ref()
-                    .is_some_and(|netmap| netmap.peers.contains_key(&endpoints.peer));
+                let known = self.pairs.get(endpoints.peer).is_some()
+                    || self
+                        .netmap
+                        .as_ref()
+                        .is_some_and(|netmap| netmap.peers.contains_key(&endpoints.peer));
                 Ok(if known {
                     vec![Action::Emit(Event::PeerEndpoints(endpoints))]
                 } else {
                     Vec::new()
                 })
             }
+            ServerMessage::ConnectResult(result) => Ok(self.connect_result(result)),
+            ServerMessage::LookupResult(result) => self.lookup_result(result, Instant::now()),
+            ServerMessage::Incoming(incoming) => self.incoming(*incoming, Instant::now()),
+            ServerMessage::OnDemand(changes) => self.on_demand(changes, Instant::now()),
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
             ServerMessage::Auth(AuthResult::Rejected(reason)) => Err(Stop::Rejected(reason).into()),
@@ -219,12 +309,281 @@ impl State {
         })
     }
 
+    /// Starts a [`Connect`] to `peer`, announcing `endpoints`.
+    pub(crate) fn connect(
+        &mut self,
+        peer: DeviceId,
+        endpoints: Vec<SocketAddr>,
+        now: Instant,
+    ) -> Result<(RequestId, ClientMessage), RequestError> {
+        let id = self.request(Pending::Connect)?;
+        self.pairs.touch(&[peer], now);
+        Ok((
+            id,
+            ClientMessage::Connect(Connect {
+                id,
+                peer,
+                endpoints,
+            }),
+        ))
+    }
+
+    /// Starts a lookup: answered from the netmap, the pairs or the cache of
+    /// negative answers when they know, asked of the coordinator otherwise.
+    pub(crate) fn lookup(
+        &mut self,
+        key: LookupKey,
+        now: Instant,
+    ) -> Result<LookupStart, RequestError> {
+        if let Some(home) = self.home {
+            let held = self
+                .netmap
+                .as_ref()
+                .and_then(|netmap| netmap.peers.values().find(|peer| matches(peer, &key, home)))
+                .or_else(|| self.pairs.find(&key, home));
+            if let Some(peer) = held {
+                let mut peer = peer.clone();
+                peer.endpoints.clear();
+                return Ok(LookupStart::Answered(Some(Box::new(peer))));
+            }
+        }
+        if self.negative.contains(&key, now) {
+            return Ok(LookupStart::Answered(None));
+        }
+        let id = self.request(Pending::Lookup(key.clone()))?;
+        Ok(LookupStart::Ask(
+            id,
+            ClientMessage::Lookup(Lookup { id, by: key }),
+        ))
+    }
+
+    /// Gives up a request that will never be sent.
+    pub(crate) fn cancel(&mut self, id: RequestId) {
+        self.pending.remove(&id);
+    }
+
+    /// Ends the on-demand pairs with `peers`; the message to send, if any
+    /// existed.
+    pub(crate) fn forget(&mut self, peers: &[DeviceId]) -> Option<ClientMessage> {
+        let gone: Vec<DeviceId> = peers
+            .iter()
+            .copied()
+            .filter(|&peer| self.pairs.remove(peer))
+            .collect();
+        (!gone.is_empty()).then_some(ClientMessage::Forget(Forget { peers: gone }))
+    }
+
+    /// Records traffic with `peers`, keeping their pairs alive.
+    pub(crate) fn touch(&mut self, peers: &[DeviceId], now: Instant) {
+        self.pairs.touch(peers, now);
+    }
+
+    /// Drops the pairs idle too long: tells the coordinator and the
+    /// consumer.
+    pub(crate) fn sweep(&mut self, now: Instant) -> Vec<Action> {
+        let idle = self.pairs.sweep(now);
+        if idle.is_empty() {
+            return Vec::new();
+        }
+        vec![
+            Action::Send(ClientMessage::Forget(Forget {
+                peers: idle.clone(),
+            })),
+            Action::Emit(Event::OnDemand(OnDemand {
+                upserts: Vec::new(),
+                removed: idle,
+            })),
+        ]
+    }
+
+    fn request(&mut self, pending: Pending) -> Result<RequestId, RequestError> {
+        if self.pending.len() >= MAX_PENDING {
+            return Err(RequestError::Busy);
+        }
+        loop {
+            self.next_request = self.next_request.wrapping_add(1);
+            let id = RequestId(self.next_request);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.pending.entry(id) {
+                slot.insert(pending);
+                return Ok(id);
+            }
+        }
+    }
+
+    fn connect_result(&mut self, result: ConnectResult) -> Vec<Action> {
+        match self.pending.remove(&result.id) {
+            Some(Pending::Connect) => vec![Action::Reply(
+                result.id,
+                Reply::Connect(ConnectReply {
+                    outcome: result.outcome,
+                    endpoints: result.endpoints,
+                }),
+            )],
+            Some(pending @ Pending::Lookup(_)) => {
+                // Not ours to answer: keep waiting for the right kind.
+                self.pending.insert(result.id, pending);
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    fn lookup_result(&mut self, result: LookupResult, now: Instant) -> Result<Vec<Action>, End> {
+        let key = match self.pending.remove(&result.id) {
+            Some(Pending::Lookup(key)) => key,
+            Some(pending @ Pending::Connect) => {
+                self.pending.insert(result.id, pending);
+                return Ok(Vec::new());
+            }
+            None => return Ok(Vec::new()),
+        };
+        let answer = match result.answer {
+            LookupAnswer::Found(peer) => {
+                let home = self.home_or_violation()?;
+                self.check_peer(&peer)?;
+                if !matches(&peer, &key, home) {
+                    return Err(Disconnect::Protocol("lookup answered with another device").into());
+                }
+                let inbound = self
+                    .pairs
+                    .get(peer.record.id())
+                    .and_then(|pair| pair.inbound.clone());
+                let mut entry_peer = (*peer).clone();
+                entry_peer.endpoints.clear();
+                let entry = OnDemandPeer {
+                    peer: entry_peer,
+                    outbound: true,
+                    inbound,
+                };
+                let mut actions = self.upsert(entry, now);
+                actions.push(Action::Reply(result.id, Reply::Lookup(Ok(Some(peer)))));
+                return Ok(actions);
+            }
+            LookupAnswer::NotFound => {
+                self.negative.insert(key, now);
+                Ok(None)
+            }
+            LookupAnswer::Limited => Err(RequestError::Limited),
+        };
+        Ok(vec![Action::Reply(result.id, Reply::Lookup(answer))])
+    }
+
+    fn incoming(&mut self, incoming: Incoming, now: Instant) -> Result<Vec<Action>, End> {
+        self.check_peer(&incoming.peer)?;
+        let id = incoming.peer.record.id();
+        let outbound = self.pairs.get(id).is_some_and(|pair| pair.outbound);
+        let mut stored = incoming.peer.clone();
+        stored.endpoints.clear();
+        let entry = OnDemandPeer {
+            peer: stored,
+            outbound,
+            inbound: Some(incoming.rules.clone()),
+        };
+        // Report the connection (it is the pair's announcement), then any
+        // pair evicted for it.
+        let mut actions = vec![Action::Emit(Event::Incoming(Box::new(incoming)))];
+        if let Some(evicted) = self.pairs.upsert(entry, now) {
+            actions.push(Action::Send(ClientMessage::Forget(Forget {
+                peers: vec![evicted],
+            })));
+            actions.push(Action::Emit(Event::OnDemand(OnDemand {
+                upserts: Vec::new(),
+                removed: vec![evicted],
+            })));
+        }
+        Ok(actions)
+    }
+
+    fn on_demand(&mut self, changes: OnDemand, now: Instant) -> Result<Vec<Action>, End> {
+        for entry in &changes.upserts {
+            self.check_peer(&entry.peer)?;
+        }
+        let mut out = OnDemand::default();
+        for id in changes.removed {
+            if self.pairs.remove(id) {
+                out.removed.push(id);
+            }
+        }
+        let mut actions = Vec::new();
+        for entry in changes.upserts {
+            if !entry.outbound && entry.inbound.is_none() {
+                let id = entry.peer.record.id();
+                if self.pairs.remove(id) {
+                    out.removed.push(id);
+                }
+                continue;
+            }
+            if let Some(evicted) = self.pairs.upsert(entry.clone(), now) {
+                actions.push(Action::Send(ClientMessage::Forget(Forget {
+                    peers: vec![evicted],
+                })));
+                out.removed.push(evicted);
+            }
+            out.upserts.push(entry);
+        }
+        if !out.is_empty() {
+            actions.push(Action::Emit(Event::OnDemand(out)));
+        }
+        Ok(actions)
+    }
+
+    /// Stores a pair and reports it, with any pair evicted for it.
+    fn upsert(&mut self, entry: OnDemandPeer, now: Instant) -> Vec<Action> {
+        let mut changes = OnDemand {
+            upserts: vec![entry.clone()],
+            removed: Vec::new(),
+        };
+        let mut actions = Vec::new();
+        if let Some(evicted) = self.pairs.upsert(entry, now) {
+            actions.push(Action::Send(ClientMessage::Forget(Forget {
+                peers: vec![evicted],
+            })));
+            changes.removed.push(evicted);
+        }
+        actions.push(Action::Emit(Event::OnDemand(changes)));
+        actions
+    }
+
+    fn home_or_violation(&self) -> Result<OrgId, End> {
+        self.home
+            .ok_or_else(|| Disconnect::Protocol("on-demand peer before identification").into())
+    }
+
+    /// Checks an on-demand peer: signed by the pinned organization and not
+    /// the node itself. A record identical to one already held needs no new
+    /// signature check.
+    fn check_peer(&self, peer: &Peer) -> Result<(), End> {
+        let Credentials::Device { device, org_key } = &self.credentials else {
+            return Err(Disconnect::Protocol("on-demand peer before identification").into());
+        };
+        let id = peer.record.id();
+        if id == *device {
+            return Err(Disconnect::Protocol("on-demand peer is the node itself").into());
+        }
+        let known = self
+            .pairs
+            .get(id)
+            .map(|pair| &pair.peer.record)
+            .into_iter()
+            .chain(
+                self.netmap
+                    .as_ref()
+                    .and_then(|netmap| netmap.peers.get(&id))
+                    .map(|peer| &peer.record),
+            )
+            .any(|record| *record == peer.record);
+        if !known && peer.record.verify(&trust(*org_key)).is_err() {
+            return Err(Disconnect::Protocol("on-demand peer with an invalid record").into());
+        }
+        Ok(())
+    }
+
     fn chunk(&mut self, chunk: &NetmapChunk) -> Result<Vec<Action>, End> {
         let ack = ChunkAck {
             transfer: chunk.transfer,
             index: chunk.index,
         };
-        match self.reassembly.push(chunk) {
+        match self.reassembly.push(chunk, self.home) {
             Ok(Step::Pending) => Ok(vec![Action::Send(ClientMessage::ChunkAck(ack))]),
             Ok(Step::Ignored) => Ok(Vec::new()),
             Ok(Step::Complete(payload)) => {
@@ -253,15 +612,20 @@ impl State {
         if netmap.node != *device {
             return Err(Disconnect::Protocol("netmap of another device").into());
         }
+        // Records unchanged since the netmap held were verified already.
         netmap
-            .verify(&trust(*org_key))
+            .verify_reusing(&trust(*org_key), self.netmap.as_deref())
             .map_err(Disconnect::InvalidNetmap)?;
         let version = netmap.version;
         let netmap = Arc::new(netmap);
         self.netmap = Some(Arc::clone(&netmap));
+        self.negative.clear();
         Ok(vec![
             Action::Send(ClientMessage::Ack(NetmapAck { version })),
-            Action::Emit(Event::Netmap(netmap)),
+            Action::Emit(Event::Netmap {
+                netmap,
+                changes: None,
+            }),
         ])
     }
 
@@ -273,17 +637,22 @@ impl State {
         let Some(netmap) = self.netmap.as_mut() else {
             return Ok(vec![Action::Send(self.resync(ResyncReason::StateLost))]);
         };
+        let changes = delta.peer_changes();
         // Clones only while the consumer still holds the previous version.
         if let Err(error) = Arc::make_mut(netmap).apply(delta, &trusted) {
             tracing::warn!(%error, "netmap delta does not apply; asking for a snapshot");
             return Ok(vec![Action::Send(self.resync(ResyncReason::ApplyFailed))]);
         }
         let netmap = Arc::clone(netmap);
+        self.negative.clear();
         Ok(vec![
             Action::Send(ClientMessage::Ack(NetmapAck {
                 version: netmap.version,
             })),
-            Action::Emit(Event::Netmap(netmap)),
+            Action::Emit(Event::Netmap {
+                netmap,
+                changes: Some(changes),
+            }),
         ])
     }
 }
@@ -321,6 +690,8 @@ mod tests {
         OrgSigningKey, Peer, SignedDeviceRecord, UserId,
     };
 
+    use std::time::Duration;
+
     use super::*;
 
     const ME: u8 = 1;
@@ -334,6 +705,13 @@ mod tests {
         fn new() -> Self {
             Self {
                 org: OrgSigningKey::from_secret(&[7; 32]),
+            }
+        }
+
+        /// Another organization: its records do not verify here.
+        fn new_other() -> Self {
+            Self {
+                org: OrgSigningKey::from_secret(&[8; 32]),
             }
         }
 
@@ -373,8 +751,34 @@ mod tests {
             }
         }
 
+        fn config(max_netmap_bytes: usize) -> SessionConfig {
+            let keys = acequia_core::StaticKeypair::from_secret(&[3; 32]);
+            let mut config = SessionConfig::new(
+                "127.0.0.1:7447".parse().unwrap(),
+                keys.coordinator_key(),
+                keys,
+            );
+            config.max_netmap_bytes = max_netmap_bytes;
+            config.outbound_budget = 100;
+            config.max_on_demand = 3;
+            config
+        }
+
         fn state(credentials: Credentials, netmap: Option<Netmap>) -> State {
-            State::new(credentials, netmap, Self::key(ME), 1 << 20)
+            let held = Held {
+                netmap,
+                on_demand: Vec::new(),
+            };
+            State::new(credentials, held, Self::key(ME), &Self::config(1 << 20))
+        }
+
+        fn peer(&self, n: u8) -> Peer {
+            Peer {
+                record: self.record(n),
+                owner: Some(self.owner()),
+                groups: BTreeSet::new(),
+                endpoints: Vec::new(),
+            }
         }
 
         fn netmap(&self, version: u64, peers: &[u8]) -> Netmap {
@@ -398,6 +802,7 @@ mod tests {
                     blocklists: BTreeSet::new(),
                     upstream: Vec::new(),
                 },
+                outbound: acequia_core::OutboundMode::Ahead,
             }
         }
 
@@ -431,15 +836,207 @@ mod tests {
             .iter()
             .filter_map(|action| match action {
                 Action::Send(message) => Some(message),
-                Action::Emit(_) => None,
+                Action::Emit(_) | Action::Reply(..) => None,
             })
             .collect()
     }
 
+    fn on_demand_events(actions: &[Action]) -> Vec<&OnDemand> {
+        actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Emit(Event::OnDemand(changes)) => Some(changes),
+                Action::Emit(_) | Action::Send(_) | Action::Reply(..) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lookups_answer_locally_then_ask_and_cache_misses() {
+        let world = World::new();
+        let mut state = World::state(world.registered(), Some(world.netmap(1, &[2])));
+        let now = Instant::now();
+        let name = |n: &str| LookupKey::Name(DeviceName::try_from(n).unwrap());
+        // A netmap peer answers without the coordinator.
+        assert!(matches!(
+            state.lookup(name("dev2"), now).unwrap(),
+            LookupStart::Answered(Some(peer)) if peer.record.id() == world.device(2)
+        ));
+        // An unknown one is asked; not found is remembered for a while.
+        let LookupStart::Ask(id, _) = state.lookup(name("ghost"), now).unwrap() else {
+            panic!("expected a request");
+        };
+        let actions = state
+            .handle(ServerMessage::LookupResult(LookupResult {
+                id,
+                answer: LookupAnswer::NotFound,
+            }))
+            .unwrap();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Reply(answered, Reply::Lookup(Ok(None)))] if *answered == id
+        ));
+        assert!(matches!(
+            state
+                .lookup(name("ghost"), now + Duration::from_secs(29))
+                .unwrap(),
+            LookupStart::Answered(None)
+        ));
+        assert!(matches!(
+            state
+                .lookup(name("ghost"), now + Duration::from_secs(31))
+                .unwrap(),
+            LookupStart::Ask(..)
+        ));
+
+        // A found peer becomes an outbound on-demand pair.
+        let LookupStart::Ask(id, _) = state.lookup(name("dev5"), now).unwrap() else {
+            panic!("expected a request");
+        };
+        let actions = state
+            .handle(ServerMessage::LookupResult(LookupResult {
+                id,
+                answer: LookupAnswer::Found(Box::new(world.peer(5))),
+            }))
+            .unwrap();
+        assert_eq!(on_demand_events(&actions).len(), 1);
+        assert!(state.pairs().get(world.device(5)).unwrap().outbound);
+        assert!(matches!(
+            state.lookup(name("dev5"), now).unwrap(),
+            LookupStart::Answered(Some(_))
+        ));
+
+        // An answer naming another device is a protocol violation.
+        let LookupStart::Ask(id, _) = state.lookup(name("dev6"), now).unwrap() else {
+            panic!("expected a request");
+        };
+        assert!(matches!(
+            state.handle(ServerMessage::LookupResult(LookupResult {
+                id,
+                answer: LookupAnswer::Found(Box::new(world.peer(7))),
+            })),
+            Err(End::Retry(Disconnect::Protocol(_)))
+        ));
+    }
+
+    #[test]
+    fn incoming_and_on_demand_changes_update_the_pairs() {
+        let world = World::new();
+        let mut state = World::state(world.registered(), Some(world.netmap(1, &[])));
+        let rules = BTreeSet::from([acequia_core::InboundRule {
+            from: acequia_core::Subject::Device(world.device(4)),
+            protocol: acequia_core::Protocol::Tcp,
+            ports: acequia_core::PortRange::single(22),
+        }]);
+        let actions = state
+            .handle(ServerMessage::Incoming(Box::new(Incoming {
+                peer: world.peer(4),
+                rules: rules.clone(),
+            })))
+            .unwrap();
+        assert!(matches!(
+            actions.first(),
+            Some(Action::Emit(Event::Incoming(_)))
+        ));
+        let pair = state.pairs().get(world.device(4)).unwrap();
+        assert_eq!(pair.inbound.as_ref(), Some(&rules));
+        assert!(!pair.outbound);
+        // Endpoints of an on-demand peer are passed on.
+        let push = ServerMessage::PeerEndpoints(PeerEndpoints {
+            peer: world.device(4),
+            endpoints: Vec::new(),
+        });
+        assert_eq!(state.handle(push).unwrap().len(), 1);
+
+        // The coordinator ends the pair: reported as removed.
+        let actions = state
+            .handle(ServerMessage::OnDemand(OnDemand {
+                upserts: Vec::new(),
+                removed: vec![world.device(4), world.device(9)],
+            }))
+            .unwrap();
+        assert_eq!(
+            on_demand_events(&actions),
+            [&OnDemand {
+                upserts: Vec::new(),
+                removed: vec![world.device(4)],
+            }]
+        );
+        assert!(state.pairs().get(world.device(4)).is_none());
+
+        // An incoming record that fails verification disconnects.
+        let mut forged = world.peer(5);
+        forged.record = World::new_other().record(5);
+        assert!(matches!(
+            state.handle(ServerMessage::Incoming(Box::new(Incoming {
+                peer: forged,
+                rules: BTreeSet::new(),
+            }))),
+            Err(End::Retry(Disconnect::Protocol(_)))
+        ));
+        // So does an incoming "peer" that is the node itself.
+        assert!(matches!(
+            state.handle(ServerMessage::Incoming(Box::new(Incoming {
+                peer: world.peer(ME),
+                rules: BTreeSet::new(),
+            }))),
+            Err(End::Retry(Disconnect::Protocol(_)))
+        ));
+    }
+
+    #[test]
+    fn pairs_are_bounded_redeclared_and_swept() {
+        let world = World::new();
+        let mut state = World::state(world.registered(), None);
+        let start = Instant::now();
+        for n in 2..=4 {
+            state
+                .handle(ServerMessage::Incoming(Box::new(Incoming {
+                    peer: world.peer(n),
+                    rules: BTreeSet::new(),
+                })))
+                .unwrap();
+        }
+        // A fourth pair evicts the least recently used one and tells the
+        // coordinator.
+        state.touch(
+            &[world.device(2), world.device(3)],
+            start + Duration::from_secs(5),
+        );
+        let actions = state
+            .handle(ServerMessage::Incoming(Box::new(Incoming {
+                peer: world.peer(5),
+                rules: BTreeSet::new(),
+            })))
+            .unwrap();
+        assert!(sent(&actions).contains(&&ClientMessage::Forget(Forget {
+            peers: vec![world.device(4)],
+        })));
+
+        // Reconnecting re-declares what is held.
+        let (_, request) = state.hello(world.hello()).unwrap();
+        let ClientMessage::Authenticate(auth) = request else {
+            panic!("expected an authentication");
+        };
+        assert_eq!(auth.outbound_budget, 100);
+        let held: Vec<DeviceId> = auth.on_demand.iter().map(|pair| pair.peer).collect();
+        assert_eq!(held, [world.device(2), world.device(3), world.device(5)]);
+        assert!(
+            auth.on_demand
+                .iter()
+                .all(|pair| pair.inbound && !pair.outbound)
+        );
+
+        // Idle pairs are forgotten on both ends.
+        let actions = state.sweep(start + Duration::from_secs(31 * 60));
+        assert_eq!(sent(&actions).len(), 1);
+        assert_eq!(on_demand_events(&actions)[0].removed.len(), 3);
+    }
+
     fn emitted_netmap(actions: &[Action]) -> Option<&Arc<Netmap>> {
         actions.iter().find_map(|action| match action {
-            Action::Emit(Event::Netmap(netmap)) => Some(netmap),
-            Action::Emit(_) | Action::Send(_) => None,
+            Action::Emit(Event::Netmap { netmap, .. }) => Some(netmap),
+            Action::Emit(_) | Action::Send(_) | Action::Reply(..) => None,
         })
     }
 
@@ -504,7 +1101,7 @@ mod tests {
     fn the_hello_picks_the_request_and_checks_the_organization() {
         let world = World::new();
         let held = world.netmap(4, &[2]);
-        let state = World::state(world.registered(), Some(held));
+        let mut state = World::state(world.registered(), Some(held));
         let (version, request) = state.hello(world.hello()).unwrap();
         assert_eq!(version, ProtocolVersion::V1);
         assert_eq!(
@@ -512,11 +1109,13 @@ mod tests {
             ClientMessage::Authenticate(Authenticate {
                 device: world.device(ME),
                 netmap: Some(NetmapVersion(4)),
+                outbound_budget: 100,
+                on_demand: Vec::new(),
             })
         );
 
         let other = OrgSigningKey::from_secret(&[8; 32]);
-        let foreign = World::state(
+        let mut foreign = World::state(
             Credentials::Device {
                 device: world.device(ME),
                 org_key: other.public_key(),
@@ -528,7 +1127,7 @@ mod tests {
             Err(End::Stop(Stop::OrgKeyMismatch))
         ));
 
-        let invited = World::state(World::invite(), None);
+        let mut invited = World::state(World::invite(), None);
         let (_, request) = invited.hello(world.hello()).unwrap();
         assert!(
             matches!(request, ClientMessage::Redeem(ref redeem) if redeem.public_key == World::key(ME))
@@ -671,7 +1270,7 @@ mod tests {
 
     /// A snapshot as the coordinator would chunk it.
     fn chunked(netmap: Netmap, transfer: u64, size: usize) -> Vec<NetmapChunk> {
-        let bytes = NetmapPayload::Snapshot(netmap).encode().unwrap();
+        let bytes = NetmapPayload::Snapshot(netmap).encode(None).unwrap();
         split(TransferId(transfer), &bytes, size)
     }
 
@@ -770,7 +1369,13 @@ mod tests {
     #[test]
     fn transfers_over_the_limit_disconnect_before_buffering() {
         let world = World::new();
-        let mut state = State::new(world.registered(), None, World::key(ME), 1_000);
+        let mut state = State::new(
+            world.registered(),
+            Held::default(),
+            World::key(ME),
+            &World::config(1_000),
+        );
+
         let chunk = NetmapChunk {
             transfer: TransferId(1),
             index: 0,

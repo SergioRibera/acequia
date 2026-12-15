@@ -35,6 +35,12 @@
 //! replica_heartbeat_secs = 10
 //! replica_expiry_secs = 30
 //! peer_timeout_secs = 30
+//!
+//! [netmap]
+//! max_outbound = 20000
+//! max_on_demand = 4096
+//! requests_per_sec = 20
+//! request_burst = 100
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -92,6 +98,27 @@ pub struct Config {
     /// The control server (`serve`).
     #[config(merge = "deep")]
     pub serve: ServeConfig,
+    /// What nodes receive ahead of time and on demand.
+    #[config(merge = "deep")]
+    pub netmap: NetmapConfig,
+}
+
+/// `[netmap]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetmapConfig {
+    /// Most outbound peers a netmap carries ahead of time, whatever budget
+    /// the node declares; a node that may connect to more devices gets a
+    /// lazy netmap and looks peers up. Default: 20 000.
+    pub max_outbound: Option<u32>,
+    /// On-demand pairs kept per session; the oldest is ended to make room.
+    /// Default: 4 096.
+    pub max_on_demand: Option<u32>,
+    /// Lookups and connects a session may make per second, sustained.
+    /// Default: 20.
+    pub requests_per_sec: Option<u32>,
+    /// Lookups and connects a session may make in a burst. Default: 100.
+    pub request_burst: Option<u32>,
 }
 
 /// `[database]` section.
@@ -232,6 +259,9 @@ pub enum ConfigError {
     /// A `serve` limit or timeout is zero.
     #[error("serve.{0} must be at least 1")]
     ServeZero(&'static str),
+    /// A `netmap` limit is zero.
+    #[error("netmap.{0} must be at least 1")]
+    NetmapZero(&'static str),
 }
 
 /// Platform directories, from istmo.
@@ -366,7 +396,8 @@ impl Config {
             .key_file
             .clone()
             .unwrap_or_else(|| state_dir.join(TRANSPORT_KEY_FILE));
-        let serve = self.serve.resolve()?;
+        let mut serve = self.serve.resolve()?;
+        self.netmap.apply(&mut serve)?;
         Ok(Settings {
             log: self.log.unwrap_or_else(|| "info".to_owned()),
             state_dir,
@@ -378,6 +409,28 @@ impl Config {
             transport_key_file: TransportKeyFile::from(transport_key_file),
             serve,
         })
+    }
+}
+
+impl NetmapConfig {
+    fn apply(&self, serve: &mut ServerConfig) -> Result<(), ConfigError> {
+        let positive = |value: Option<u32>, name| match value {
+            Some(0) => Err(ConfigError::NetmapZero(name)),
+            other => Ok(other),
+        };
+        if let Some(cap) = self.max_outbound {
+            serve.max_outbound = cap;
+        }
+        if let Some(pairs) = positive(self.max_on_demand, "max_on_demand")? {
+            serve.max_on_demand = pairs as usize;
+        }
+        if let Some(rate) = positive(self.requests_per_sec, "requests_per_sec")? {
+            serve.requests_per_sec = rate;
+        }
+        if let Some(burst) = positive(self.request_burst, "request_burst")? {
+            serve.request_burst = burst;
+        }
+        Ok(())
     }
 }
 

@@ -136,6 +136,7 @@ impl Control {
                 code,
                 name: DeviceName::try_from(name).unwrap(),
                 public_key: DevicePublicKey::from([9; 32]),
+                outbound_budget: u32::MAX,
             })
             .await
             .unwrap()

@@ -62,8 +62,9 @@ document describes the architecture and lists what is still open.
 
 ### Peers on demand
 
-Status: direction approved, not implemented. Protocol v1 has not shipped, so its
-messages change in place.
+Status: implemented in the control plane (coordinator, `acequia-session`,
+protocol v1 changed in place); the client service does not consume incoming
+connections and on-demand pairs yet. See the 2026-12-15 entries in `AGENTS.md`.
 
 **Problem.** Today a node's netmap holds every device it may reach *or that
 may reach it*. A service every device may reach (a git server, the

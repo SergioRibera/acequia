@@ -264,6 +264,7 @@ mod tests {
             code,
             name: DeviceName::try_from("laptop").unwrap(),
             public_key: DevicePublicKey::from([1; 32]),
+            outbound_budget: u32::MAX,
         };
         let first = coordinator.redeem(&request).await.unwrap();
         let owner = first.owner;

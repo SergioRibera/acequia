@@ -1,26 +1,57 @@
 //! Per-device netmap state: the last netmap sent and the last one the
-//! device acknowledged, so any replica can compute the next delta.
+//! device acknowledged, so any replica can compute the next delta. Each is
+//! stored with its version and content digest
+//! ([`Netmap::content_digest`]), so a sync can tell an unchanged netmap
+//! without decoding the stored one.
+//!
+//! Ids of the organization are stored relative to it, like on the wire.
 
 use acequia_core::{DeviceId, Netmap, NetmapVersion};
 
 use super::{RowExt as _, StoreError, Tx, local_blob, org_blob};
 
+/// Version and content digest of a stored netmap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Head {
+    pub(crate) version: NetmapVersion,
+    pub(crate) digest: [u8; 32],
+}
+
+/// Which stored netmap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Slot {
+    /// The last one the device confirmed it applied.
+    Acked,
+    /// The last one sent, which may not have arrived.
+    Sent,
+}
+
 /// What a device was last sent and last acknowledged.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct NetmapState {
-    /// Last netmap the device confirmed it applied.
-    pub(crate) acked: Option<Netmap>,
-    /// Last netmap sent, which may not have arrived.
-    pub(crate) sent: Option<Netmap>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NetmapHeads {
+    pub(crate) acked: Option<Head>,
+    pub(crate) sent: Option<Head>,
+}
+
+impl NetmapHeads {
+    /// The stored netmap at `version`, preferring the acknowledged one.
+    pub(crate) fn find(&self, version: NetmapVersion) -> Option<(Slot, Head)> {
+        [(Slot::Acked, self.acked), (Slot::Sent, self.sent)]
+            .into_iter()
+            .find_map(|(slot, head)| {
+                head.filter(|head| head.version == version)
+                    .map(|h| (slot, h))
+            })
+    }
 }
 
 impl Tx {
-    pub(crate) async fn netmap_state(
+    pub(crate) async fn netmap_heads(
         &mut self,
         device: DeviceId,
-    ) -> Result<NetmapState, StoreError> {
+    ) -> Result<NetmapHeads, StoreError> {
         let row = sqlx::query(
-            "SELECT acked_version, acked, sent_version, sent FROM netmap_state \
+            "SELECT acked_version, acked_digest, sent_version, sent_digest FROM netmap_state \
              WHERE org = $1 AND device_id = $2",
         )
         .bind(org_blob(device.org()))
@@ -29,73 +60,126 @@ impl Tx {
         .await
         .map_err(StoreError::query("read netmap state"))?;
         let Some(row) = row else {
-            return Ok(NetmapState::default());
+            return Ok(NetmapHeads::default());
         };
-        Ok(NetmapState {
-            acked: decode(
+        Ok(NetmapHeads {
+            acked: head(
                 row.get_opt_int("acked_version")?,
-                row.get_opt_blob("acked")?,
+                row.get_opt_blob("acked_digest")?,
             )?,
-            sent: decode(row.get_opt_int("sent_version")?, row.get_opt_blob("sent")?)?,
+            sent: head(
+                row.get_opt_int("sent_version")?,
+                row.get_opt_blob("sent_digest")?,
+            )?,
         })
     }
 
-    pub(crate) async fn store_netmap_state(
+    /// Decodes the stored netmap in `slot`.
+    pub(crate) async fn netmap_body(
         &mut self,
         device: DeviceId,
-        state: &NetmapState,
+        slot: Slot,
+    ) -> Result<Option<Netmap>, StoreError> {
+        let query = match slot {
+            Slot::Acked => {
+                "SELECT acked_version AS version, acked AS body FROM netmap_state \
+                 WHERE org = $1 AND device_id = $2"
+            }
+            Slot::Sent => {
+                "SELECT sent_version AS version, sent AS body FROM netmap_state \
+                 WHERE org = $1 AND device_id = $2"
+            }
+        };
+        let row = sqlx::query(query)
+            .bind(org_blob(device.org()))
+            .bind(local_blob(device))
+            .fetch_optional(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("read a stored netmap"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let (Some(version), Some(body)) = (row.get_opt_int("version")?, row.get_opt_blob("body")?)
+        else {
+            return Ok(None);
+        };
+        let netmap = Netmap::decode(&body, Some(device.org()))
+            .map_err(|error| StoreError::corrupt("netmap", error))?;
+        let column =
+            u64::try_from(version).map_err(|_| StoreError::corrupt("netmap version", version))?;
+        if netmap.version != NetmapVersion(column) {
+            return Err(StoreError::corrupt(
+                "netmap",
+                "stored version does not match its body",
+            ));
+        }
+        Ok(Some(netmap))
+    }
+
+    /// Records `netmap` as the last one sent. Underlay endpoints are never
+    /// persisted.
+    pub(crate) async fn store_sent(
+        &mut self,
+        device: DeviceId,
+        netmap: &Netmap,
+        digest: [u8; 32],
     ) -> Result<(), StoreError> {
-        let (acked_version, acked) = encode(state.acked.as_ref())?;
-        let (sent_version, sent) = encode(state.sent.as_ref())?;
+        let version = i64::try_from(netmap.version.0)
+            .map_err(|_| StoreError::corrupt("netmap version", netmap.version.0))?;
+        let body = if netmap.peers.values().any(|peer| !peer.endpoints.is_empty()) {
+            let mut stripped = netmap.clone();
+            for peer in stripped.peers.values_mut() {
+                peer.endpoints.clear();
+            }
+            stripped.encode(Some(device.org()))
+        } else {
+            netmap.encode(Some(device.org()))
+        }
+        .map_err(|error| StoreError::corrupt("netmap", error))?;
         sqlx::query(
-            "INSERT INTO netmap_state (org, device_id, acked_version, acked, sent_version, sent) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+            "INSERT INTO netmap_state (org, device_id, sent_version, sent, sent_digest) \
+             VALUES ($1, $2, $3, $4, $5) \
              ON CONFLICT (org, device_id) DO UPDATE SET \
-             acked_version = excluded.acked_version, acked = excluded.acked, \
-             sent_version = excluded.sent_version, sent = excluded.sent",
+             sent_version = excluded.sent_version, sent = excluded.sent, \
+             sent_digest = excluded.sent_digest",
         )
         .bind(org_blob(device.org()))
         .bind(local_blob(device))
-        .bind(acked_version)
-        .bind(acked)
-        .bind(sent_version)
-        .bind(sent)
+        .bind(version)
+        .bind(body)
+        .bind(digest.to_vec())
         .execute(&mut *self.inner)
         .await
-        .map_err(StoreError::query("save netmap state"))?;
+        .map_err(StoreError::query("save the sent netmap"))?;
+        Ok(())
+    }
+
+    /// Records that the device holds the netmap last sent: copied in place,
+    /// never decoded or encoded again.
+    pub(crate) async fn ack_sent(&mut self, device: DeviceId) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE netmap_state SET acked_version = sent_version, acked = sent, \
+             acked_digest = sent_digest WHERE org = $1 AND device_id = $2",
+        )
+        .bind(org_blob(device.org()))
+        .bind(local_blob(device))
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("save the acknowledged netmap"))?;
         Ok(())
     }
 }
 
-/// Encodes a netmap without underlay endpoints, which are never persisted.
-fn encode(netmap: Option<&Netmap>) -> Result<(Option<i64>, Option<Vec<u8>>), StoreError> {
-    let Some(netmap) = netmap else {
-        return Ok((None, None));
-    };
-    let mut netmap = netmap.clone();
-    for peer in netmap.peers.values_mut() {
-        peer.endpoints.clear();
-    }
-    let version = i64::try_from(netmap.version.0)
-        .map_err(|_| StoreError::corrupt("netmap version", netmap.version.0))?;
-    let body =
-        postcard::to_stdvec(&netmap).map_err(|error| StoreError::corrupt("netmap", error))?;
-    Ok((Some(version), Some(body)))
-}
-
-fn decode(version: Option<i64>, body: Option<Vec<u8>>) -> Result<Option<Netmap>, StoreError> {
-    let (Some(version), Some(body)) = (version, body) else {
+fn head(version: Option<i64>, digest: Option<Vec<u8>>) -> Result<Option<Head>, StoreError> {
+    let (Some(version), Some(digest)) = (version, digest) else {
         return Ok(None);
     };
-    let netmap: Netmap =
-        postcard::from_bytes(&body).map_err(|error| StoreError::corrupt("netmap", error))?;
-    let column =
+    let version =
         u64::try_from(version).map_err(|_| StoreError::corrupt("netmap version", version))?;
-    if netmap.version != NetmapVersion(column) {
-        return Err(StoreError::corrupt(
-            "netmap",
-            "stored version does not match its body",
-        ));
-    }
-    Ok(Some(netmap))
+    let digest = <[u8; 32]>::try_from(digest.as_slice())
+        .map_err(|_| StoreError::corrupt("netmap digest", format!("{} bytes", digest.len())))?;
+    Ok(Some(Head {
+        version: NetmapVersion(version),
+        digest,
+    }))
 }

@@ -24,6 +24,7 @@
 
 mod chunk;
 mod codec;
+mod on_demand;
 mod replica;
 
 use std::fmt;
@@ -32,7 +33,12 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 pub use chunk::{CHUNK_SIZE, NetmapChunk, NetmapPayload, PayloadError, TransferId, split};
-pub use codec::{DecodeError, EncodeError, Envelope, Message};
+pub use codec::{DecodeError, EncodeError, Envelope, Message, encode_value};
+
+pub use on_demand::{
+    Connect, ConnectOutcome, ConnectResult, Forget, HeldPair, Incoming, Lookup, LookupAnswer,
+    LookupKey, LookupResult, OnDemand, OnDemandPeer, RequestId,
+};
 pub use replica::{ReplicaId, ReplicaMessage};
 
 use crate::{
@@ -114,6 +120,12 @@ pub enum ClientMessage {
     Keepalive(Keepalive),
     /// Confirms one chunk of a transfer arrived.
     ChunkAck(ChunkAck),
+    /// Asks to be introduced to a peer.
+    Connect(Connect),
+    /// Resolves a peer the node does not hold.
+    Lookup(Lookup),
+    /// Ends on-demand pairs.
+    Forget(Forget),
 }
 
 /// Messages the coordinator sends to a node.
@@ -144,6 +156,14 @@ pub enum ServerMessage {
     Keepalive(Keepalive),
     /// Part of a snapshot or delta too large for one frame.
     Chunk(NetmapChunk),
+    /// Answers [`Connect`].
+    ConnectResult(ConnectResult),
+    /// Answers [`Lookup`].
+    LookupResult(LookupResult),
+    /// A device connects to the node.
+    Incoming(Box<Incoming>),
+    /// On-demand pairs changed or ended.
+    OnDemand(OnDemand),
 }
 
 /// First message of a session.
@@ -174,6 +194,9 @@ pub struct RedeemInvite {
     pub name: DeviceName,
     /// The device's data-plane public key.
     pub public_key: DevicePublicKey,
+    /// Outbound peers the node accepts ahead of time (see
+    /// [`Authenticate::outbound_budget`]).
+    pub outbound_budget: u32,
 }
 
 /// The device's identity after redeeming an invite.
@@ -192,13 +215,21 @@ pub struct Registration {
 
 /// Resumes a session as a registered device. The transport authenticates the
 /// device's static key; the coordinator checks it matches this device.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Authenticate {
     /// The device.
     pub device: DeviceId,
     /// Netmap version the node holds, if any, so the coordinator can answer
     /// with a delta instead of a snapshot.
     pub netmap: Option<NetmapVersion>,
+    /// Outbound peers the node accepts ahead of time, from its own
+    /// configuration; the coordinator caps it with its own. A node that
+    /// may connect to more devices gets a lazy netmap
+    /// ([`crate::OutboundMode::Lazy`]).
+    pub outbound_budget: u32,
+    /// The on-demand pairs the node held when its last session ended; the
+    /// coordinator revalidates them before anything else.
+    pub on_demand: Vec<HeldPair>,
 }
 
 /// Outcome of [`Authenticate`].

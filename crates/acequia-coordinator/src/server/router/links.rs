@@ -3,18 +3,19 @@
 //! Each link opens with both sides sending [`ReplicaMessage::Hello`] with
 //! the devices whose sessions they hold, then [`ReplicaMessage::Sessions`]
 //! as sessions come and go. From that, every replica keeps a directory of
-//! the devices held elsewhere: [`Router::deliver`] forwards to them, and a
-//! device's endpoints go to the replicas holding sessions of its peers
-//! (a peer relation is symmetric: a device holding `x` in its netmap is in
-//! `x`'s). The receiving replica keeps the latest endpoints of each remote
-//! device in memory and pushes them to its sessions whose netmap holds it,
-//! exactly as for its own devices.
+//! the devices held elsewhere: [`Router::deliver`] forwards to them. A
+//! replica whose sessions watch a device held elsewhere (a netmap peer or
+//! an on-demand pair) sends [`ReplicaMessage::Watch`] to the replica holding
+//! it, which then sends that device's endpoints whenever they change, until
+//! [`ReplicaMessage::Unwatch`]. Watching is directional, so endpoints flow
+//! exactly to the replicas that asked. The receiving replica keeps the
+//! latest endpoints of each watched remote device in memory and pushes them
+//! to its sessions exactly as for its own devices.
 //!
 //! A full queue drops the link (it reconnects and starts over with a
 //! hello); a link that goes down forgets everything its replica said, and
 //! the sessions watching those devices are told they have no endpoints.
 
-use std::collections::{BTreeSet, HashSet};
 use std::net::SocketAddr;
 
 use acequia_core::DeviceId;
@@ -26,6 +27,9 @@ use super::{Link, Router, State};
 
 /// Messages queued per link before it counts as stuck and is dropped.
 pub(in crate::server) const LINK_QUEUE: usize = 1_024;
+
+/// Devices per [`ReplicaMessage::Watch`], so one stays far below a frame.
+const WATCH_BATCH: usize = 4_096;
 
 impl Router {
     /// A link's transport is up: queue this replica's hello on `out`.
@@ -77,22 +81,45 @@ impl Router {
                     state.drop_link(old);
                 }
                 tracing::info!(%replica, sessions = sessions.len(), "replica linked");
-                for &device in &sessions {
-                    state.remote_attached(replica, device);
-                }
-                state.push_endpoints_for(replica, &sessions);
+                state.remote_attached_all(replica, &sessions);
             }
             (Some(replica), ReplicaMessage::Sessions { attached, detached }) => {
                 for &device in &detached {
                     state.remote_detached(replica, device);
                 }
-                for &device in &attached {
-                    state.remote_attached(replica, device);
-                }
-                state.push_endpoints_for(replica, &attached);
+                state.remote_attached_all(replica, &attached);
             }
             (Some(replica), ReplicaMessage::Endpoints(PeerEndpoints { peer, endpoints })) => {
                 state.remote_endpoints(replica, peer, endpoints);
+            }
+            (Some(replica), ReplicaMessage::Watch { devices }) => {
+                let mut due = Vec::new();
+                for device in devices {
+                    let Some(attached) = state.sessions.get(&device) else {
+                        continue;
+                    };
+                    if !attached.endpoints.is_empty() {
+                        due.push((device, attached.endpoints.clone()));
+                    }
+                    state
+                        .remote_watchers
+                        .entry(device)
+                        .or_default()
+                        .insert(replica);
+                }
+                for (device, endpoints) in due {
+                    state.send_endpoints(replica, device, &endpoints);
+                }
+            }
+            (Some(replica), ReplicaMessage::Unwatch { devices }) => {
+                for device in devices {
+                    if let Some(watchers) = state.remote_watchers.get_mut(&device) {
+                        watchers.remove(&replica);
+                        if watchers.is_empty() {
+                            state.remote_watchers.remove(&device);
+                        }
+                    }
+                }
             }
             (Some(_), ReplicaMessage::Deliver { device, message }) => {
                 if let Err(error) = state.deliver_local(device, *message) {
@@ -150,44 +177,31 @@ impl State {
         self.send(replica, message);
     }
 
-    /// Replicas holding a session of any of `peers`.
-    pub(super) fn replicas_holding(&self, peers: &BTreeSet<DeviceId>) -> BTreeSet<ReplicaId> {
-        peers
-            .iter()
-            .filter_map(|peer| self.directory.get(peer).copied())
-            .collect()
-    }
-
-    /// Sends `replica` the endpoints of every local device that has one of
-    /// `devices` (now held there) as a peer.
-    fn push_endpoints_for(&mut self, replica: ReplicaId, devices: &[DeviceId]) {
-        if devices.is_empty() {
-            return;
+    /// `replica` holds sessions of `devices` now; the ones sessions here
+    /// watch are asked for, in batches.
+    fn remote_attached_all(&mut self, replica: ReplicaId, devices: &[DeviceId]) {
+        let mut watched = Vec::new();
+        for &device in devices {
+            self.remote_attached(replica, device);
+            if self.watchers.contains_key(&device) {
+                watched.push(device);
+            }
         }
-        let devices: HashSet<DeviceId> = devices.iter().copied().collect();
-        let due: Vec<(DeviceId, Vec<SocketAddr>)> = self
-            .sessions
-            .iter()
-            .filter(|(_, attached)| {
-                !attached.endpoints.is_empty()
-                    && attached.peers.iter().any(|peer| devices.contains(peer))
-            })
-            .map(|(&device, attached)| (device, attached.endpoints.clone()))
-            .collect();
-        for (device, endpoints) in due {
-            self.send_endpoints(replica, device, &endpoints);
+        for batch in watched.chunks(WATCH_BATCH) {
+            self.send(
+                replica,
+                ReplicaMessage::Watch {
+                    devices: batch.to_vec(),
+                },
+            );
         }
     }
 
     /// `replica` holds a session of `device` now.
     fn remote_attached(&mut self, replica: ReplicaId, device: DeviceId) {
         // The node moved: a session of it here is stale.
-        if let Some(local) = self.sessions.remove(&device) {
-            self.unwatch(device, &local.peers);
+        if let Some(local) = self.take_session(device) {
             local.mailbox.replace();
-            if !local.endpoints.is_empty() {
-                self.post_to_watchers(device, &[]);
-            }
         }
         let previous = self.directory.insert(device, replica);
         if previous != Some(replica)
@@ -223,6 +237,7 @@ impl State {
         endpoints: Vec<SocketAddr>,
     ) {
         if self.directory.get(&device) != Some(&replica)
+            || !self.watchers.contains_key(&device)
             || self.remote_endpoints.get(&device) == Some(&endpoints)
         {
             return;
@@ -254,5 +269,9 @@ impl State {
         for device in held {
             self.remote_detached(replica, device);
         }
+        self.remote_watchers.retain(|_, watchers| {
+            watchers.remove(&replica);
+            !watchers.is_empty()
+        });
     }
 }

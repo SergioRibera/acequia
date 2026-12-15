@@ -1,15 +1,19 @@
 //! Which device's session this replica holds, and the paths messages take
 //! to it: [`Router::deliver`] for any message, and the endpoint registry,
-//! which pushes a device's underlay endpoints to the sessions whose netmap
-//! holds it.
+//! which pushes a device's underlay endpoints to the sessions watching it.
+//!
+//! A session watches the peers of its netmap (devices its node may connect
+//! to) and its on-demand pairs (devices it connected to or that connected
+//! to it). Watching is directional: a node holding `x` is not necessarily
+//! held by `x`.
 //!
 //! Sessions on other replicas are reached over replica links (see
 //! [`links`]): every replica tells the others which devices it holds, so
-//! `deliver` forwards to the replica holding a device, and a device's
-//! endpoints go to the replicas holding its peers.
+//! `deliver` forwards to the replica holding a device, and asks the
+//! replica holding a watched device for its endpoints.
 //!
-//! Endpoints live here and nowhere else: in memory, for as long as the
-//! reporting session lasts. They are never written to the database or
+//! Endpoints and on-demand pairs live here and nowhere else: in memory, for
+//! as long as the session lasts. They are never written to the database or
 //! logged.
 
 mod links;
@@ -52,15 +56,21 @@ pub struct Router {
 #[derive(Debug, Default)]
 struct State {
     sessions: HashMap<DeviceId, Attached>,
-    /// For each device, the attached devices whose netmap holds it.
-    watchers: HashMap<DeviceId, HashSet<DeviceId>>,
+    /// Dense slots of the attached devices: watcher sets hold 4-byte slots
+    /// instead of 48-byte device ids.
+    slots: Vec<Option<DeviceId>>,
+    free_slots: Vec<u32>,
+    /// For each device, the slots of the attached devices watching it.
+    watchers: HashMap<DeviceId, HashSet<u32>>,
+    /// For each attached device, the other replicas watching it.
+    remote_watchers: HashMap<DeviceId, HashSet<ReplicaId>>,
     /// Links to other replicas, by transport peer.
     links: HashMap<PeerAddr, Link>,
     /// Identified links, by replica.
     replicas: HashMap<ReplicaId, PeerAddr>,
     /// Devices whose session another replica holds.
     directory: HashMap<DeviceId, ReplicaId>,
-    /// Endpoints of devices whose session another replica holds.
+    /// Endpoints of watched devices whose session another replica holds.
     remote_endpoints: HashMap<DeviceId, Vec<SocketAddr>>,
 }
 
@@ -75,15 +85,30 @@ struct Link {
 #[derive(Debug)]
 struct Attached {
     session: SessionId,
+    slot: u32,
     mailbox: Arc<Mailbox>,
     endpoints: Vec<SocketAddr>,
-    peers: BTreeSet<DeviceId>,
+    /// Peers of the netmap the node holds, shared with the netmap cache.
+    netmap_peers: Arc<[DeviceId]>,
+    /// The node's on-demand pairs.
+    pairs: BTreeSet<DeviceId>,
+}
+
+impl Attached {
+    /// Every device the session watches.
+    fn watched(&self) -> BTreeSet<DeviceId> {
+        self.netmap_peers
+            .iter()
+            .chain(&self.pairs)
+            .copied()
+            .collect()
+    }
 }
 
 /// What the router leaves for one session: queued messages, the latest
 /// endpoints of its peers (coalesced, so a busy peer never fills the
-/// queue), whether its netmap may have changed and whether a newer session
-/// of the device replaced it.
+/// queue), whether its netmap or pairs may have changed and whether a newer
+/// session of the device replaced it.
 #[derive(Debug)]
 pub(super) struct Mailbox {
     inbox: mpsc::WeakSender<Input>,
@@ -114,7 +139,7 @@ impl Mailbox {
         self.replaced.load(Ordering::Acquire)
     }
 
-    /// Whether the netmap may have changed since the last call.
+    /// Whether the netmap or pairs may have changed since the last call.
     pub(super) fn take_stale(&self) -> bool {
         self.stale.swap(false, Ordering::AcqRel)
     }
@@ -205,9 +230,18 @@ impl Router {
         self.lock().directory.contains_key(&device)
     }
 
-    /// Tells the sessions of the `affected` devices that their netmap may
-    /// have changed; each syncs once it gets to it. Returns how many were
-    /// told.
+    /// The endpoints known for `device`: reported to this replica, or sent
+    /// by the replica holding it because a session here watches it.
+    pub(super) fn endpoints_of(&self, device: DeviceId) -> Vec<SocketAddr> {
+        self.lock()
+            .endpoints_of(device)
+            .map(<[SocketAddr]>::to_vec)
+            .unwrap_or_default()
+    }
+
+    /// Tells the sessions of the `affected` devices that their netmap or
+    /// on-demand pairs may have changed; each looks once it gets to it.
+    /// Returns how many were told.
     pub(super) fn netmap_changed(&self, affected: &Affected) -> usize {
         let state = self.lock();
         let mut told = 0;
@@ -254,19 +288,21 @@ impl Router {
         // A session here supersedes what another replica said about it.
         state.directory.remove(&device);
         state.remote_endpoints.remove(&device);
-        let previous = state.sessions.insert(
+        if let Some(previous) = state.take_session(device) {
+            previous.mailbox.replace();
+        }
+        let slot = state.allocate_slot(device);
+        state.sessions.insert(
             device,
             Attached {
                 session,
+                slot,
                 mailbox,
                 endpoints: Vec::new(),
-                peers: BTreeSet::new(),
+                netmap_peers: Arc::from(Vec::new()),
+                pairs: BTreeSet::new(),
             },
         );
-        if let Some(previous) = previous {
-            state.unwatch(device, &previous.peers);
-            previous.mailbox.replace();
-        }
         state.broadcast(&ReplicaMessage::Sessions {
             attached: vec![device],
             detached: Vec::new(),
@@ -284,26 +320,36 @@ impl Router {
         {
             return;
         }
-        let Some(attached) = state.sessions.remove(&device) else {
-            return;
-        };
-        state.unwatch(device, &attached.peers);
-        if !attached.endpoints.is_empty() {
-            state.post_to_watchers(device, &[]);
-        }
+        state.take_session(device);
         state.broadcast(&ReplicaMessage::Sessions {
             attached: Vec::new(),
             detached: vec![device],
         });
     }
 
-    /// Records the peers in the netmap `session` last sent and queues the
-    /// known endpoints of the peers it did not have before.
-    pub(super) fn set_peers(
+    /// Records the peers of the netmap `session`'s node holds now.
+    pub(super) fn set_peers(&self, device: DeviceId, session: SessionId, peers: Arc<[DeviceId]>) {
+        self.update_watched(device, session, |attached| attached.netmap_peers = peers);
+    }
+
+    /// Records the on-demand pairs of `session`'s node.
+    pub(super) fn set_pairs(
         &self,
         device: DeviceId,
         session: SessionId,
-        peers: &BTreeSet<DeviceId>,
+        pairs: BTreeSet<DeviceId>,
+    ) {
+        self.update_watched(device, session, |attached| attached.pairs = pairs);
+    }
+
+    /// Changes what a session watches: queues the known endpoints of the
+    /// devices it watches now and did not before, and asks the replicas
+    /// holding newly watched remote devices for theirs.
+    fn update_watched(
+        &self,
+        device: DeviceId,
+        session: SessionId,
+        change: impl FnOnce(&mut Attached),
     ) {
         let mut state = self.lock();
         let Some(attached) = state
@@ -313,35 +359,29 @@ impl Router {
         else {
             return;
         };
-        let old = mem::replace(&mut attached.peers, peers.clone());
+        let old = attached.watched();
+        change(attached);
+        let new = attached.watched();
+        let slot = attached.slot;
         let mailbox = Arc::clone(&attached.mailbox);
-        let own = attached.endpoints.clone();
-        let removed: BTreeSet<DeviceId> = old.difference(peers).copied().collect();
-        mailbox.forget_endpoints(&removed);
-        state.unwatch(device, &removed);
-        let mut remote = BTreeSet::new();
-        for &peer in peers.difference(&old) {
-            state.watchers.entry(peer).or_default().insert(device);
+        let gone: BTreeSet<DeviceId> = old.difference(&new).copied().collect();
+        mailbox.forget_endpoints(&gone);
+        for &peer in &gone {
+            state.unwatch(slot, peer);
+        }
+        for &peer in new.difference(&old) {
+            state.watch(slot, peer);
             if let Some(endpoints) = state
                 .endpoints_of(peer)
                 .filter(|endpoints| !endpoints.is_empty())
             {
                 mailbox.post_endpoints(peer, endpoints.to_vec());
             }
-            if let Some(&replica) = state.directory.get(&peer) {
-                remote.insert(replica);
-            }
-        }
-        // The replicas of new remote peers learn this device's endpoints.
-        if !own.is_empty() {
-            for replica in remote {
-                state.send_endpoints(replica, device, &own);
-            }
         }
     }
 
-    /// Stores what `device` reported and queues it for every session whose
-    /// netmap holds the device.
+    /// Stores what `device` reported and queues it for every session
+    /// watching the device, here and on other replicas.
     pub(super) fn report(&self, device: DeviceId, session: SessionId, endpoints: &[SocketAddr]) {
         let mut state = self.lock();
         let Some(attached) = state
@@ -355,9 +395,13 @@ impl Router {
             return;
         }
         attached.endpoints = endpoints.to_vec();
-        let peers = attached.peers.clone();
         state.post_to_watchers(device, endpoints);
-        for replica in state.replicas_holding(&peers) {
+        let replicas: Vec<ReplicaId> = state
+            .remote_watchers
+            .get(&device)
+            .map(|replicas| replicas.iter().copied().collect())
+            .unwrap_or_default();
+        for replica in replicas {
             state.send_endpoints(replica, device, endpoints);
         }
     }
@@ -388,15 +432,71 @@ impl State {
         }
     }
 
-    /// Stops counting `device` as a watcher of `peers`.
-    fn unwatch(&mut self, device: DeviceId, peers: &BTreeSet<DeviceId>) {
-        for peer in peers {
-            if let Some(watchers) = self.watchers.get_mut(peer) {
-                watchers.remove(&device);
-                if watchers.is_empty() {
-                    self.watchers.remove(peer);
-                }
-            }
+    fn allocate_slot(&mut self, device: DeviceId) -> u32 {
+        if let Some(slot) = self.free_slots.pop()
+            && let Some(free) = self.slots.get_mut(slot as usize)
+        {
+            *free = Some(device);
+            return slot;
+        }
+        let slot = u32::try_from(self.slots.len()).expect("invariant: fewer than 2^32 sessions");
+        self.slots.push(Some(device));
+        slot
+    }
+
+    /// Removes the session of `device`: it stops watching anything, other
+    /// replicas stop watching it here, and its watchers learn it has no
+    /// endpoints.
+    fn take_session(&mut self, device: DeviceId) -> Option<Attached> {
+        let attached = self.sessions.remove(&device)?;
+        for peer in attached.watched() {
+            self.unwatch(attached.slot, peer);
+        }
+        if let Some(free) = self.slots.get_mut(attached.slot as usize) {
+            *free = None;
+            self.free_slots.push(attached.slot);
+        }
+        self.remote_watchers.remove(&device);
+        if !attached.endpoints.is_empty() {
+            self.post_to_watchers(device, &[]);
+        }
+        Some(attached)
+    }
+
+    /// The session in `slot` watches `peer`; the replica holding a remote
+    /// `peer` is asked for its endpoints when it is the first watcher here.
+    fn watch(&mut self, slot: u32, peer: DeviceId) {
+        let watchers = self.watchers.entry(peer).or_default();
+        let first = watchers.is_empty();
+        watchers.insert(slot);
+        if first && let Some(&replica) = self.directory.get(&peer) {
+            self.send(
+                replica,
+                ReplicaMessage::Watch {
+                    devices: vec![peer],
+                },
+            );
+        }
+    }
+
+    /// The session in `slot` stops watching `peer`.
+    fn unwatch(&mut self, slot: u32, peer: DeviceId) {
+        let Some(watchers) = self.watchers.get_mut(&peer) else {
+            return;
+        };
+        watchers.remove(&slot);
+        if !watchers.is_empty() {
+            return;
+        }
+        self.watchers.remove(&peer);
+        self.remote_endpoints.remove(&peer);
+        if let Some(&replica) = self.directory.get(&peer) {
+            self.send(
+                replica,
+                ReplicaMessage::Unwatch {
+                    devices: vec![peer],
+                },
+            );
         }
     }
 
@@ -404,10 +504,31 @@ impl State {
         let Some(watchers) = self.watchers.get(&device) else {
             return;
         };
-        for watcher in watchers {
-            if let Some(attached) = self.sessions.get(watcher) {
+        for &slot in watchers {
+            if let Some(attached) = self
+                .slots
+                .get(slot as usize)
+                .copied()
+                .flatten()
+                .and_then(|watcher| self.sessions.get(&watcher))
+            {
                 attached.mailbox.post_endpoints(device, endpoints.to_vec());
             }
         }
     }
+}
+
+/// Builds router state for memory measurements: `sessions` attached
+/// sessions, each holding the same `peers` netmap peers.
+#[doc(hidden)]
+#[must_use]
+pub fn measure_router(sessions: &[DeviceId], peers: &Arc<[DeviceId]>) -> Router {
+    let router = Router::new(ReplicaId([0; 16]));
+    let (inbox, _input) = mpsc::channel(1);
+    for (n, &device) in (0u64..).zip(sessions) {
+        let mailbox = Arc::new(Mailbox::new(inbox.downgrade()));
+        router.attach(device, SessionId(n), mailbox);
+        router.set_peers(device, SessionId(n), Arc::clone(peers));
+    }
+    router
 }

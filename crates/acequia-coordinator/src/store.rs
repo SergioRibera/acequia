@@ -17,7 +17,7 @@ mod policies;
 mod replicas;
 mod users;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use acequia_core::{Id, IdKind, LocalId, OrgId};
@@ -29,6 +29,7 @@ use crate::model::Timestamp;
 
 pub(crate) use changes::{Changed, Span};
 pub(crate) use devices::NewDevice;
+pub(crate) use netmaps::Slot;
 
 static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
 static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
@@ -216,6 +217,44 @@ impl Store {
     /// Closes every connection.
     pub async fn close(&self) {
         self.pool.close().await;
+    }
+
+    /// Rows per table of the schema: for operators and for checking what a
+    /// code path writes.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Query`] when the catalog or a table cannot be read.
+    pub async fn table_rows(&self) -> Result<BTreeMap<String, i64>, StoreError> {
+        let catalog = match self.backend {
+            Backend::Sqlite => {
+                "SELECT name FROM sqlite_master WHERE type = 'table' \
+                 AND name NOT LIKE 'sqlite_%'"
+            }
+            Backend::Postgres => {
+                "SELECT CAST(table_name AS TEXT) AS name FROM information_schema.tables \
+                 WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'"
+            }
+        };
+        let names: Vec<String> = sqlx::query(catalog)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(StoreError::query("list tables"))?
+            .iter()
+            .map(|row| row.get_text("name"))
+            .collect::<Result<_, _>>()?;
+        let mut rows = BTreeMap::new();
+        for name in names {
+            // Names come from the catalog, never from input.
+            let sql = sqlx::AssertSqlSafe(format!("SELECT COUNT(*) AS n FROM \"{name}\""));
+            let count = sqlx::query(sql)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(StoreError::query("count rows"))?
+                .get_int("n")?;
+            rows.insert(name, count);
+        }
+        Ok(rows)
     }
 
     /// Starts a transaction that writes.

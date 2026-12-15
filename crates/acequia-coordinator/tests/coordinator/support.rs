@@ -123,6 +123,7 @@ impl Harness {
                 code,
                 name: DeviceName::try_from(name).unwrap(),
                 public_key: self.fresh_key(),
+                outbound_budget: u32::MAX,
             })
             .await
             .unwrap();

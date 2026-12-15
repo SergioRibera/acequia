@@ -5,35 +5,86 @@
 //! exchange, registers with an invite code or authenticates as a known
 //! device, holds the device's [`Netmap`] (applying snapshots and deltas,
 //! acknowledging each version, asking for a snapshot when a delta does not
-//! apply, reassembling updates that arrive in chunks), reports the device's underlay endpoints and surfaces everything
-//! as [`Event`]s. It reconnects with exponential backoff until it is
-//! stopped or the coordinator refuses the device.
+//! apply, reassembling updates that arrive in chunks), reports the device's
+//! underlay endpoints and surfaces everything as [`Event`]s. It reconnects
+//! with exponential backoff until it is stopped or the coordinator refuses
+//! the device.
+//!
+//! # Peers on demand
+//!
+//! The netmap carries only the devices this node may connect to, and only
+//! while they fit the node's budget ([`SessionConfig::outbound_budget`]);
+//! above it the netmap is lazy ([`acequia_core::OutboundMode::Lazy`]) and
+//! the node resolves peers with [`Session::lookup`]. Devices that connect
+//! to this node arrive as [`Event::Incoming`]. [`Session::connect`] asks the
+//! coordinator to introduce the node to a peer (it hands the peer an
+//! [`Incoming`] and answers with the peer's endpoints).
+//!
+//! Peers made this way are on-demand pairs: session state, never written
+//! anywhere by the coordinator. The session keeps them (bounded by
+//! [`SessionConfig::max_on_demand`]), drops pairs idle for
+//! [`SessionConfig::on_demand_idle`] (traffic reported with
+//! [`Session::touch`] keeps them alive), re-declares them after every
+//! reconnection, and reports every change as [`Event::OnDemand`]. A pair the
+//! coordinator ends (the policy changed, the device was revoked) must be
+//! torn down at once, like a peer a netmap delta removes.
 //!
 //! The device's X25519 static key is its identity: the transport proves it
 //! to the coordinator, which checks it is the key the device registered.
 //!
 //! Callers persist what they need across restarts: the
 //! [`Credentials::Device`] built from [`Event::Registered`] and, optionally,
-//! the last [`Event::Netmap`] so the next start resumes with a delta.
+//! the last netmap and on-demand pairs ([`Held`]) so the next start resumes
+//! with a delta.
 
 mod backoff;
 mod driver;
+mod on_demand;
 mod reassembly;
 mod state;
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::control::{
-    AuthRejection, ControlError, DecodeError, EncodeError, PeerEndpoints, Registration,
+    AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, Incoming, LookupKey,
+    OnDemand, OnDemandPeer, PeerEndpoints, Registration,
 };
 use acequia_core::{
-    ApplyError, CoordinatorKey, DeviceId, DeviceName, InviteCode, Netmap, OrgPublicKey,
-    SignedDeviceRecord, StaticKeypair, UserId,
+    ApplyError, CoordinatorKey, DeviceId, DeviceName, InviteCode, Netmap, OrgPublicKey, Peer,
+    PeerChanges, SignedDeviceRecord, StaticKeypair, UserId,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+
+/// Default [`SessionConfig::outbound_budget`] on desktop and server
+/// operating systems.
+///
+/// Sized from the measured per-peer cost (see the decision log): about
+/// 1.7 kB of node memory steady and 6.6 µs of batched signature checking
+/// per peer, so 20 000 peers cost about 33 MB and 0.13 s per full snapshot
+/// (on the reference machine); snapshots that large travel in chunks.
+pub const DESKTOP_OUTBOUND_BUDGET: u32 = 20_000;
+
+/// Default [`SessionConfig::outbound_budget`] on Android and iOS.
+///
+/// The iOS packet tunnel extension reserves 10 MB for netmap-derived
+/// state, sized against the snapshot replacement peak (the frame, the old
+/// and the new netmap and DNS records at once, plus aliases), measured at
+/// about 3.4 kB per peer.
+pub const MOBILE_OUTBOUND_BUDGET: u32 = 2_900;
+
+/// The default outbound budget of the platform this is built for.
+#[must_use]
+pub const fn default_outbound_budget() -> u32 {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        MOBILE_OUTBOUND_BUDGET
+    } else {
+        DESKTOP_OUTBOUND_BUDGET
+    }
+}
 
 /// Where and how to reach the coordinator.
 #[derive(Clone, Debug)]
@@ -61,6 +112,17 @@ pub struct SessionConfig {
     /// buffered, so a coordinator cannot make the node allocate without
     /// limit.
     pub max_netmap_bytes: usize,
+    /// Outbound peers this node accepts ahead of time. The coordinator caps
+    /// it with its own limit; a node that may connect to more devices gets
+    /// a lazy netmap and looks peers up.
+    pub outbound_budget: u32,
+    /// On-demand pairs held at most; the least recently used one is
+    /// forgotten to make room.
+    pub max_on_demand: usize,
+    /// An on-demand pair without traffic for this long is forgotten.
+    pub on_demand_idle: Duration,
+    /// How long a lookup that found nothing is answered from memory.
+    pub negative_lookup_ttl: Duration,
 }
 
 /// Default for [`SessionConfig::max_netmap_bytes`]: room for a netmap of
@@ -87,6 +149,10 @@ impl SessionConfig {
             backoff_max: Duration::from_secs(60),
             events: 64,
             max_netmap_bytes: DEFAULT_MAX_NETMAP_BYTES,
+            outbound_budget: default_outbound_budget(),
+            max_on_demand: 4_096,
+            on_demand_idle: Duration::from_secs(30 * 60),
+            negative_lookup_ttl: Duration::from_secs(30),
         }
     }
 }
@@ -111,6 +177,15 @@ pub enum Credentials {
     },
 }
 
+/// What a device held when it last stopped, to resume from.
+#[derive(Clone, Debug, Default)]
+pub struct Held {
+    /// The last netmap: the coordinator then answers with a delta.
+    pub netmap: Option<Netmap>,
+    /// The on-demand pairs: re-declared and revalidated at once.
+    pub on_demand: Vec<OnDemandPeer>,
+}
+
 /// What the session reports.
 #[derive(Debug)]
 pub enum Event {
@@ -124,8 +199,22 @@ pub enum Event {
         /// Its current owner.
         owner: UserId,
     },
-    /// The netmap changed (snapshot or delta applied).
-    Netmap(Arc<Netmap>),
+    /// The netmap changed.
+    Netmap {
+        /// The netmap now held.
+        netmap: Arc<Netmap>,
+        /// The peers a delta touched; `None` for a snapshot, after which
+        /// everything derived from the netmap must be rebuilt.
+        changes: Option<PeerChanges>,
+    },
+    /// A device connects to this node: admit its key with the rules given
+    /// (plus the netmap's), punch towards its endpoints. It is now an
+    /// inbound on-demand pair.
+    Incoming(Box<Incoming>),
+    /// On-demand pairs changed: added by a lookup, updated or ended by the
+    /// coordinator, forgotten when idle or to make room. Removed pairs are
+    /// torn down at once.
+    OnDemand(OnDemand),
     /// A peer's current underlay endpoints; empty when it went offline.
     PeerEndpoints(PeerEndpoints),
     /// The connection ended; the session reconnects after a backoff.
@@ -195,11 +284,62 @@ pub enum Stop {
 #[error("the control session has ended")]
 pub struct SessionEnded;
 
+/// Why a [`Session::connect`] or [`Session::lookup`] got no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RequestError {
+    /// The session ended.
+    #[error("the control session has ended")]
+    Ended,
+    /// Not connected to the coordinator right now, or the connection ended
+    /// before the answer came; retry once reconnected.
+    #[error("not connected to the coordinator")]
+    Disconnected,
+    /// The coordinator limits this node's requests or on-demand pairs;
+    /// retry later.
+    #[error("the coordinator is limiting requests")]
+    Limited,
+    /// Too many requests are waiting for an answer.
+    #[error("too many requests in flight")]
+    Busy,
+}
+
+impl From<SessionEnded> for RequestError {
+    fn from(_: SessionEnded) -> Self {
+        Self::Ended
+    }
+}
+
+/// The answer to [`Session::connect`]. `Debug` hides the endpoints.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConnectReply {
+    /// What happened.
+    pub outcome: ConnectOutcome,
+    /// The peer's endpoints, when delivered and known; more arrive as
+    /// [`Event::PeerEndpoints`].
+    pub endpoints: Vec<SocketAddr>,
+}
+
+impl fmt::Debug for ConnectReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectReply")
+            .field("outcome", &self.outcome)
+            .field("endpoints", &self.endpoints.len())
+            .finish()
+    }
+}
+
+type ConnectWaiter = oneshot::Sender<Result<ConnectReply, RequestError>>;
+type LookupWaiter = oneshot::Sender<Result<Option<Box<Peer>>, RequestError>>;
+
 /// What the handle asks of the session task.
 #[derive(Debug)]
 enum Command {
     Endpoints(Vec<SocketAddr>),
     Resync,
+    Connect(DeviceId, ConnectWaiter),
+    Lookup(LookupKey, LookupWaiter),
+    Forget(Vec<DeviceId>),
+    Touch(Vec<DeviceId>),
     Shutdown,
 }
 
@@ -224,9 +364,31 @@ impl Session {
         credentials: Credentials,
         netmap: Option<Netmap>,
     ) -> (Self, mpsc::Receiver<Event>) {
+        Self::resume(
+            config,
+            credentials,
+            Held {
+                netmap,
+                on_demand: Vec::new(),
+            },
+        )
+    }
+
+    /// [`Session::start`], resuming from everything the device held: its
+    /// netmap and its on-demand pairs.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime.
+    #[must_use]
+    pub fn resume(
+        config: SessionConfig,
+        credentials: Credentials,
+        held: Held,
+    ) -> (Self, mpsc::Receiver<Event>) {
         let (events, receiver) = mpsc::channel(config.events.max(1));
-        let (commands, inbox) = mpsc::channel(16);
-        let driver = driver::Driver::new(config, credentials, netmap, events, inbox);
+        let (commands, inbox) = mpsc::channel(64);
+        let driver = driver::Driver::new(config, credentials, held, events, inbox);
         let task = tokio::spawn(driver.run());
         (Self { commands, task }, receiver)
     }
@@ -248,6 +410,59 @@ impl Session {
     /// [`SessionEnded`] when the session stopped.
     pub async fn resync(&self) -> Result<(), SessionEnded> {
         self.command(Command::Resync).await
+    }
+
+    /// Asks the coordinator to introduce this node to `peer`: the peer's
+    /// session gets an [`Incoming`] with this node's entry and the last
+    /// endpoints reported, and the answer carries the peer's endpoints.
+    /// Call it on the first packet of a new pair, whether the peer is in
+    /// the netmap or was looked up.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`] when no answer can come.
+    pub async fn connect(&self, peer: DeviceId) -> Result<ConnectReply, RequestError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(Command::Connect(peer, reply)).await?;
+        answer.await.map_err(|_| RequestError::Disconnected)?
+    }
+
+    /// Resolves a device this node may connect to by name (in its own
+    /// organization), overlay address or id: from the netmap or the
+    /// on-demand pairs when held, otherwise from the coordinator, which
+    /// answers only for devices this node may connect to. A peer found this
+    /// way becomes an on-demand pair (reported as [`Event::OnDemand`]).
+    /// `Ok(None)` when no such device exists or it may not be reached (the
+    /// two are indistinguishable); negative answers are kept for
+    /// [`SessionConfig::negative_lookup_ttl`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`] when no answer can come.
+    pub async fn lookup(&self, key: LookupKey) -> Result<Option<Peer>, RequestError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(Command::Lookup(key, reply)).await?;
+        let found = answer.await.map_err(|_| RequestError::Disconnected)??;
+        Ok(found.map(|peer| *peer))
+    }
+
+    /// Ends the on-demand pairs with `peers` here and on the coordinator.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionEnded`] when the session stopped.
+    pub async fn forget(&self, peers: Vec<DeviceId>) -> Result<(), SessionEnded> {
+        self.command(Command::Forget(peers)).await
+    }
+
+    /// Reports traffic with `peers`, so their on-demand pairs are not
+    /// forgotten as idle.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionEnded`] when the session stopped.
+    pub async fn touch(&self, peers: Vec<DeviceId>) -> Result<(), SessionEnded> {
+        self.command(Command::Touch(peers)).await
     }
 
     /// Stops the session and waits for its task.

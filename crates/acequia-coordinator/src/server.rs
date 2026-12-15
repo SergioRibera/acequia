@@ -51,13 +51,16 @@ use std::time::Duration;
 use acequia_core::control::{
     ClientMessage, Envelope, ProtocolVersion, ReplicaId, ReplicaMessage, ServerMessage,
 };
-use acequia_core::{DevicePublicKey, StaticKeypair};
+use acequia_core::{DevicePublicKey, OrgId, StaticKeypair};
+
 use acequia_dns::Fetcher;
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use zudp::{Keypair, PeerAddr, PeerEvent, RawBytes, Zudp, ZudpSocket};
 
+#[doc(hidden)]
+pub use router::measure_router;
 pub use router::{DeliverError, Router};
 
 use crate::model::Clock;
@@ -112,6 +115,15 @@ pub struct ServerConfig {
     /// Transport silence after which zudp drops a peer (a node or a
     /// replica link); zudp probes every third of it.
     pub peer_timeout: Duration,
+    /// Most outbound peers a netmap carries ahead of time; caps the budget
+    /// each node declares.
+    pub max_outbound: u32,
+    /// On-demand pairs kept per session.
+    pub max_on_demand: usize,
+    /// Lookups and connects per second a session may make, sustained.
+    pub requests_per_sec: u32,
+    /// Lookups and connects a session may make in a burst.
+    pub request_burst: u32,
 }
 
 impl Default for ServerConfig {
@@ -128,6 +140,10 @@ impl Default for ServerConfig {
             replica_heartbeat: Duration::from_secs(10),
             replica_expiry: Duration::from_secs(30),
             peer_timeout: Duration::from_secs(30),
+            max_outbound: 20_000,
+            max_on_demand: 4_096,
+            requests_per_sec: 20,
+            request_burst: 100,
         }
     }
 }
@@ -409,7 +425,8 @@ impl<C: Clock + 'static> Dispatcher<C> {
             self.open(peer, key);
         }
         if self.links.contains_key(&peer) {
-            match Envelope::<ReplicaMessage>::decode(&frame) {
+            let home = Some(self.shared.coordinator.org_id());
+            match Envelope::<ReplicaMessage>::decode(&frame, home) {
                 Ok(envelope) => self.shared.router.link_message(peer, envelope.message),
                 Err(error) => {
                     tracing::warn!(%error, "malformed frame on a replica link; dropping it");
@@ -560,9 +577,10 @@ impl<C: Clock + 'static> Dispatcher<C> {
         }
         let (out, mut queue) = mpsc::channel::<ReplicaMessage>(router::LINK_QUEUE);
         let sender = self.shared.sender.clone();
+        let home = Some(self.shared.coordinator.org_id());
         let writer = self.link_writers.spawn(async move {
             while let Some(message) = queue.recv().await {
-                let frame = match Envelope::new(ProtocolVersion::V1, message).encode() {
+                let frame = match Envelope::new(ProtocolVersion::V1, message).encode(home) {
                     Ok(frame) if frame.len() <= MAX_FRAME => frame,
                     Ok(frame) => {
                         tracing::error!(bytes = frame.len(), "replica message too large; not sent");
@@ -729,12 +747,14 @@ async fn prune_changes<C: Clock>(coordinator: Arc<Coordinator<C>>) {
     }
 }
 
-/// Encodes `message` at `version`, refusing frames too large to arrive.
+/// Encodes `message` at `version` with the ids of `home` relative to it,
+/// refusing frames too large to arrive.
 fn encode(
     version: acequia_core::control::ProtocolVersion,
     message: ServerMessage,
+    home: OrgId,
 ) -> Option<Bytes> {
-    match Envelope::new(version, message).encode() {
+    match Envelope::new(version, message).encode(Some(home)) {
         Ok(frame) if frame.len() <= MAX_FRAME => Some(Bytes::from(frame)),
         Ok(frame) => {
             tracing::error!(
@@ -750,7 +770,10 @@ fn encode(
     }
 }
 
-/// Decodes one client frame.
-fn decode(frame: &[u8]) -> Result<Envelope<ClientMessage>, acequia_core::control::DecodeError> {
-    Envelope::decode(frame)
+/// Decodes one client frame, ids of `home` relative to it.
+fn decode(
+    frame: &[u8],
+    home: OrgId,
+) -> Result<Envelope<ClientMessage>, acequia_core::control::DecodeError> {
+    Envelope::decode(frame, Some(home))
 }

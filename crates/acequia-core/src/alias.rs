@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-use crate::{DeviceId, Netmap};
+use crate::{DeviceId, Netmap, PeerChanges};
 
 const SLOT_CONTEXT: &str = "acequia 2026-12-14 ipv4 alias slot";
 
@@ -166,31 +166,88 @@ impl AliasTable {
         let wanted: HashSet<DeviceId> = devices.into_iter().collect();
         let mut changes = AliasChanges::default();
 
-        let gone: Vec<(DeviceId, Ipv4Addr)> = self
+        let gone: Vec<DeviceId> = self
             .by_device
-            .iter()
-            .filter(|(device, _)| !wanted.contains(device))
-            .map(|(&device, &alias)| (device, alias))
+            .keys()
+            .filter(|device| !wanted.contains(device))
+            .copied()
             .collect();
-        for (device, alias) in gone {
-            self.release(device, alias, now);
-            changes.released.push((device, alias));
-        }
+        self.release_all(gone, now, &mut changes);
+        self.assign_all(wanted, &mut changes);
+        changes
+    }
 
-        let mut new: Vec<DeviceId> = wanted
+    /// Moves the table by a change of its device set: `added` devices get
+    /// an alias (those that have one keep it), `removed` ones release
+    /// theirs. Costs O(changes), and leaves the table exactly as
+    /// [`AliasTable::sync`] with the resulting set would.
+    pub fn update(
+        &mut self,
+        added: impl IntoIterator<Item = DeviceId>,
+        removed: impl IntoIterator<Item = DeviceId>,
+        now: Instant,
+    ) -> AliasChanges {
+        self.expire(now);
+        let mut changes = AliasChanges::default();
+        let gone: Vec<DeviceId> = removed
+            .into_iter()
+            .filter(|device| self.by_device.contains_key(device))
+            .collect();
+        self.release_all(gone, now, &mut changes);
+        self.assign_all(added, &mut changes);
+        changes
+    }
+
+    /// [`AliasTable::update`] for a netmap update
+    /// ([`crate::NetmapDelta::peer_changes`]): upserted peers are added,
+    /// removed peers released.
+    pub fn apply_changes(&mut self, changes: &PeerChanges, now: Instant) -> AliasChanges {
+        self.update(
+            changes.upserted.iter().copied(),
+            changes.removed.iter().copied(),
+            now,
+        )
+    }
+
+    /// Releases the aliases of `devices`, all of which have one, in id
+    /// order so held aliases are stolen in the same order whatever the
+    /// caller's order.
+    fn release_all(
+        &mut self,
+        mut devices: Vec<DeviceId>,
+        now: Instant,
+        changes: &mut AliasChanges,
+    ) {
+        devices.sort_unstable();
+        devices.dedup();
+        for device in devices {
+            if let Some(alias) = self.by_device.get(&device).copied() {
+                self.release(device, alias, now);
+                changes.released.push((device, alias));
+            }
+        }
+    }
+
+    /// Gives every device of `devices` without an alias one.
+    fn assign_all(
+        &mut self,
+        devices: impl IntoIterator<Item = DeviceId>,
+        changes: &mut AliasChanges,
+    ) {
+        let mut new: Vec<DeviceId> = devices
             .into_iter()
             .filter(|device| !self.by_device.contains_key(device))
             .collect();
         // Deterministic assignment order, so the same netmap gives the same
         // aliases whatever order the caller iterates in.
         new.sort_unstable();
+        new.dedup();
         for device in new {
             match self.assign(device) {
                 Some(alias) => changes.assigned.push((device, alias)),
                 None => changes.exhausted.push(device),
             }
         }
-        changes
     }
 
     /// Alias of `device`.
@@ -463,6 +520,57 @@ mod tests {
         let mut table = AliasTable::default();
         table.sync_netmap(&netmap, Instant::now());
         assert!(table.get(device(9)).is_some());
+    }
+
+    /// Everything the table holds, in a comparable form.
+    fn contents(table: &AliasTable) -> impl PartialEq + std::fmt::Debug {
+        let mut assigned: Vec<_> = table.iter().collect();
+        assigned.sort_unstable();
+        let mut held: Vec<_> = table
+            .held
+            .iter()
+            .map(|(&alias, held)| (alias, held.device, held.until))
+            .collect();
+        held.sort_unstable();
+        let mut releases: Vec<_> = table.releases.iter().copied().collect();
+        // Entries of ended holds are skipped when popped: compare live ones.
+        releases.retain(|&(until, alias)| {
+            table
+                .held
+                .get(&alias)
+                .is_some_and(|held| held.until == until)
+        });
+        (assigned, held, releases)
+    }
+
+    proptest::proptest! {
+        /// Moving a table by deltas leaves it exactly where syncing each
+        /// resulting set does, holds and their order included.
+        #[test]
+        fn updates_match_syncs(
+            steps in proptest::collection::vec(
+                (proptest::collection::btree_set(0u8..24, 0..12), 0u64..120),
+                1..12,
+            ),
+        ) {
+            let start = Instant::now();
+            let mut synced = AliasTable::new(Duration::from_secs(60));
+            let mut updated = AliasTable::new(Duration::from_secs(60));
+            let mut current = std::collections::BTreeSet::new();
+            let mut elapsed = 0;
+            for (set, step) in steps {
+                elapsed += step;
+                let now = start + Duration::from_secs(elapsed);
+                let added: Vec<DeviceId> = set.difference(&current).map(|&n| device(n)).collect();
+                let removed: Vec<DeviceId> =
+                    current.difference(&set).map(|&n| device(n)).collect();
+                let by_sync = synced.sync(set.iter().map(|&n| device(n)), now);
+                let by_update = updated.update(added, removed, now);
+                proptest::prop_assert_eq!(by_sync, by_update);
+                proptest::prop_assert_eq!(contents(&synced), contents(&updated));
+                current = set;
+            }
+        }
     }
 
     #[test]

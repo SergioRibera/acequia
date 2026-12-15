@@ -1,12 +1,17 @@
 //! Authoritative records for the mesh: `<device>.<org domain>` names of the
-//! node and its netmap peers (AAAA = derived IPv6, A = per-node alias) and
-//! the matching reverse zones. Built from scratch on every netmap change and
-//! swapped atomically into the resolver.
+//! node, its netmap peers and its on-demand peers (AAAA = derived IPv6, A =
+//! per-node alias) and the matching reverse zones. Built from a snapshot
+//! ([`MeshZones::build`]), then moved by each delta in time proportional to
+//! the change ([`MeshZones::apply`], [`MeshZones::upsert`],
+//! [`MeshZones::remove`]), and swapped atomically into the resolver.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use acequia_core::{AliasTable, DeviceName, Netmap, OrgDomain, OrgId, OrgPrefix};
+use acequia_core::{
+    AliasChanges, AliasTable, DeviceId, DeviceName, Netmap, NetmapVersion, OrgDomain, OrgId,
+    OrgPrefix, PeerChanges,
+};
 use hickory_proto::op::ResponseCode;
 use hickory_proto::rr::rdata::{A, AAAA, PTR, SOA};
 use hickory_proto::rr::{LowerName, Name, RData, Record, RecordType};
@@ -108,11 +113,20 @@ fn overlaps(a: &OrgDomain, b: &OrgDomain) -> bool {
 }
 
 /// One named device.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Host {
+    device: DeviceId,
     name: Name,
     v6: Ipv6Addr,
     v4: Option<Ipv4Addr>,
+}
+
+/// The hosts holding one name. A name resolves only while one host holds
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Holders {
+    One(u32),
+    Shared(Vec<u32>),
 }
 
 /// Forward zone of one organization.
@@ -130,15 +144,23 @@ struct ReverseV6 {
 }
 
 /// The mesh records the stub answers authoritatively.
+///
+/// Hosts live in a slab (slots of removed hosts are reused), indexed by
+/// device, name and, for uniquely named hosts, address.
 #[derive(Clone, Debug, Default)]
 pub struct MeshZones {
     serial: u32,
     zones: Vec<Zone>,
-    hosts: Vec<Host>,
-    by_name: HashMap<LowerName, usize>,
-    by_v6: BTreeMap<u128, usize>,
-    by_v4: BTreeMap<u32, usize>,
     reverse_v6: Vec<ReverseV6>,
+    domains: BTreeMap<OrgId, OrgDomain>,
+    hosts: Vec<Option<Host>>,
+    free: Vec<u32>,
+    by_device: HashMap<DeviceId, u32>,
+    by_name: HashMap<LowerName, Holders>,
+    by_v6: BTreeMap<u128, u32>,
+    by_v4: BTreeMap<u32, u32>,
+    /// Names held by several hosts, which therefore do not resolve.
+    shared: usize,
 }
 
 /// An authoritative answer.
@@ -165,18 +187,11 @@ impl MeshZones {
         domains: &MeshDomains,
         aliases: &AliasTable,
     ) -> Self {
-        // The SOA serial is 32 bits; netmap versions only need to differ
-        // between consecutive builds, which truncation keeps.
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "serial arithmetic only compares nearby versions"
-        )]
-        let serial = netmap.version.0 as u32;
-
         let mut zones = MeshZones {
-            serial,
+            domains: domains.domains.clone(),
             ..Self::default()
         };
+        zones.set_version(netmap.version);
         for (&org, domain) in &domains.domains {
             let Ok(apex) = Name::from_ascii(format!("{domain}.")) else {
                 tracing::warn!(%org, "organization domain is not a DNS name; skipped");
@@ -198,58 +213,234 @@ impl MeshZones {
                 .iter()
                 .map(|(&id, peer)| (id, &peer.record.unverified().name)),
         );
-        let mut duplicates = Vec::new();
+        zones.hosts.reserve(netmap.peers.len() + 1);
         for (device, name) in devices {
-            let Some(domain) = domains.get(device.org()) else {
-                continue;
-            };
-            let Ok(fqdn) = Name::from_ascii(format!("{name}.{domain}.")) else {
-                tracing::debug!(%device, "device name too long under its domain; skipped");
-                continue;
-            };
-            let key = LowerName::from(&fqdn);
-            if zones.by_name.contains_key(&key) {
-                duplicates.push(key);
-                continue;
-            }
-            zones.by_name.insert(key, zones.hosts.len());
-            zones.hosts.push(Host {
-                name: fqdn,
-                v6: OrgPrefix::device_address(device),
-                v4: aliases.get(device),
-            });
+            zones.upsert(device, name, aliases.get(device));
         }
-        for key in &duplicates {
-            zones.by_name.remove(key);
-        }
-        if !duplicates.is_empty() {
+        if zones.shared > 0 {
             tracing::warn!(
-                count = duplicates.len(),
+                count = zones.shared,
                 "device names shared by several devices are not resolved"
             );
         }
-        for &index in zones.by_name.values() {
-            let Some(host) = zones.hosts.get(index) else {
-                continue;
-            };
-            zones.by_v6.insert(u128::from(host.v6), index);
-            if let Some(v4) = host.v4 {
-                zones.by_v4.insert(u32::from(v4), index);
+        zones
+    }
+
+    /// Moves the records by one netmap delta: hosts of removed peers go,
+    /// upserted peers are (re)named from `netmap` (the netmap after the
+    /// delta), and devices whose alias changed get their A record updated.
+    /// Costs O(changes); leaves the records exactly as [`MeshZones::build`]
+    /// on the new netmap would, as long as `aliases` is the table moved by
+    /// the same delta and `alias_changes` what moving it reported.
+    pub fn apply(
+        &mut self,
+        netmap: &Netmap,
+        changes: &PeerChanges,
+        aliases: &AliasTable,
+        alias_changes: &AliasChanges,
+    ) {
+        self.set_version(netmap.version);
+        for &device in &changes.removed {
+            self.remove(device);
+        }
+        for device in &changes.upserted {
+            if let Some(peer) = netmap.peers.get(device) {
+                self.upsert(
+                    *device,
+                    &peer.record.unverified().name,
+                    aliases.get(*device),
+                );
             }
         }
-        zones
+        let realiased = alias_changes
+            .assigned
+            .iter()
+            .chain(&alias_changes.released)
+            .map(|(device, _)| *device);
+        for device in realiased {
+            self.set_alias(device, aliases.get(device));
+        }
+    }
+
+    /// Sets the SOA serial from the netmap version.
+    pub fn set_version(&mut self, version: NetmapVersion) {
+        // The SOA serial is 32 bits; netmap versions only need to differ
+        // between consecutive builds, which truncation keeps.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "serial arithmetic only compares nearby versions"
+        )]
+        let serial = version.0 as u32;
+        self.serial = serial;
+    }
+
+    /// Names `device` (a peer, an on-demand peer or the node) `name` under
+    /// its organization's domain, with `alias` as its A record. Replaces
+    /// what the device had. Devices of organizations without a domain get
+    /// no name. The record must have been verified.
+    pub fn upsert(&mut self, device: DeviceId, name: &DeviceName, alias: Option<Ipv4Addr>) {
+        let Some(domain) = self.domains.get(&device.org()) else {
+            return;
+        };
+        let Ok(fqdn) = Name::from_ascii(format!("{name}.{domain}.")) else {
+            tracing::debug!(%device, "device name too long under its domain; skipped");
+            self.remove(device);
+            return;
+        };
+        if let Some(&slot) = self.by_device.get(&device)
+            && let Some(Some(host)) = self.hosts.get(slot as usize)
+            && host.name == fqdn
+        {
+            self.set_alias(device, alias);
+            return;
+        }
+        self.remove(device);
+        let host = Host {
+            device,
+            name: fqdn,
+            v6: OrgPrefix::device_address(device),
+            v4: alias,
+        };
+        let key = LowerName::from(&host.name);
+        let slot = self.store(host);
+        self.by_device.insert(device, slot);
+        match self.by_name.get_mut(&key) {
+            None => {
+                self.by_name.insert(key, Holders::One(slot));
+                self.index(slot);
+            }
+            Some(Holders::One(other)) => {
+                let other = *other;
+                self.unindex(other);
+                self.by_name.insert(key, Holders::Shared(vec![other, slot]));
+                self.shared += 1;
+            }
+            Some(Holders::Shared(slots)) => slots.push(slot),
+        }
+    }
+
+    /// Removes the name of `device`, if it has one. A name that two devices
+    /// shared resolves again once one of them is gone.
+    pub fn remove(&mut self, device: DeviceId) {
+        let Some(slot) = self.by_device.remove(&device) else {
+            return;
+        };
+        let Some(host) = self.hosts.get_mut(slot as usize).and_then(Option::take) else {
+            return;
+        };
+        self.free.push(slot);
+        let key = LowerName::from(&host.name);
+        match self.by_name.get_mut(&key) {
+            Some(Holders::One(_)) => {
+                self.by_name.remove(&key);
+                self.unindex_host(&host, slot);
+            }
+            Some(Holders::Shared(slots)) => {
+                slots.retain(|&other| other != slot);
+                if let [last] = slots.as_slice() {
+                    let last = *last;
+                    self.by_name.insert(key, Holders::One(last));
+                    self.shared -= 1;
+                    self.index(last);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Replaces the A record of `device`.
+    pub fn set_alias(&mut self, device: DeviceId, alias: Option<Ipv4Addr>) {
+        let Some(&slot) = self.by_device.get(&device) else {
+            return;
+        };
+        let unique = self.is_unique(slot);
+        let Some(Some(host)) = self.hosts.get_mut(slot as usize) else {
+            return;
+        };
+        if host.v4 == alias {
+            return;
+        }
+        let old = std::mem::replace(&mut host.v4, alias);
+        if unique {
+            if let Some(old) = old
+                && self.by_v4.get(&u32::from(old)) == Some(&slot)
+            {
+                self.by_v4.remove(&u32::from(old));
+            }
+            if let Some(new) = alias {
+                self.by_v4.insert(u32::from(new), slot);
+            }
+        }
     }
 
     /// Number of names served.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.by_name.len()
+        self.by_name.len() - self.shared
     }
 
     /// Whether no name is served.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.by_name.is_empty()
+        self.len() == 0
+    }
+
+    fn store(&mut self, host: Host) -> u32 {
+        if let Some(slot) = self.free.pop()
+            && let Some(free) = self.hosts.get_mut(slot as usize)
+        {
+            *free = Some(host);
+            return slot;
+        }
+        let slot =
+            u32::try_from(self.hosts.len()).expect("invariant: fewer than 2^32 named devices");
+        self.hosts.push(Some(host));
+        slot
+    }
+
+    fn host(&self, slot: u32) -> Option<&Host> {
+        self.hosts.get(slot as usize).and_then(Option::as_ref)
+    }
+
+    fn is_unique(&self, slot: u32) -> bool {
+        self.host(slot).is_some_and(|host| {
+            matches!(
+                self.by_name.get(&LowerName::from(&host.name)),
+                Some(Holders::One(one)) if *one == slot
+            )
+        })
+    }
+
+    /// Adds the reverse entries of a host whose name became unique.
+    fn index(&mut self, slot: u32) {
+        let Some(host) = self.host(slot) else {
+            return;
+        };
+        let (v6, v4) = (u128::from(host.v6), host.v4);
+        self.by_v6.insert(v6, slot);
+        if let Some(v4) = v4 {
+            self.by_v4.insert(u32::from(v4), slot);
+        }
+    }
+
+    /// Removes the reverse entries of a host whose name is no longer
+    /// unique.
+    fn unindex(&mut self, slot: u32) {
+        if let Some(host) = self.host(slot).cloned() {
+            self.unindex_host(&host, slot);
+        }
+    }
+
+    fn unindex_host(&mut self, host: &Host, slot: u32) {
+        let v6 = u128::from(host.v6);
+        if self.by_v6.get(&v6) == Some(&slot) {
+            self.by_v6.remove(&v6);
+        }
+        if let Some(v4) = host.v4.map(u32::from)
+            && self.by_v4.get(&v4) == Some(&slot)
+        {
+            self.by_v4.remove(&v4);
+        }
     }
 
     /// Answer for `name`/`qtype`, or `None` when the name is outside every
@@ -286,7 +477,11 @@ impl MeshZones {
             };
             return Authoritative::exists(answers, soa_record);
         }
-        let Some(host) = self.by_name.get(lower).and_then(|&i| self.hosts.get(i)) else {
+        let unique = match self.by_name.get(lower) {
+            Some(Holders::One(slot)) => self.host(*slot),
+            Some(Holders::Shared(_)) | None => None,
+        };
+        let Some(host) = unique else {
             return Authoritative::nx(soa_record);
         };
         let mut answers = Vec::new();
@@ -416,13 +611,13 @@ impl MeshZones {
 
     fn ptr(
         &self,
-        host: Option<&usize>,
+        host: Option<&u32>,
         name: &Name,
         qtype: RecordType,
         ttl: u32,
         soa_record: Record,
     ) -> Authoritative {
-        let Some(host) = host.and_then(|&i| self.hosts.get(i)) else {
+        let Some(host) = host.and_then(|&slot| self.host(slot)) else {
             return Authoritative::nx(soa_record);
         };
         let answers = if matches!(qtype, RecordType::PTR | RecordType::ANY) {
@@ -552,6 +747,7 @@ mod tests {
                 .collect::<BTreeMap<_, _>>(),
             rules: BTreeSet::new(),
             dns: NodeDns::default(),
+            outbound: acequia_core::OutboundMode::Ahead,
         };
         let mut aliases = AliasTable::default();
         aliases.sync_netmap(&netmap, Instant::now());
@@ -649,6 +845,83 @@ mod tests {
             .lookup(&name("server.acme.example."), RecordType::AAAA, 60)
             .unwrap();
         assert_eq!(gone.rcode, ResponseCode::NXDomain);
+    }
+
+    /// Everything the records answer, in a comparable form.
+    #[expect(
+        clippy::type_complexity,
+        reason = "a throwaway canonical form for comparisons"
+    )]
+    fn canonical(
+        zones: &MeshZones,
+    ) -> (
+        u32,
+        BTreeMap<String, (Ipv6Addr, Option<Ipv4Addr>)>,
+        BTreeMap<u128, String>,
+        BTreeMap<u32, String>,
+        usize,
+    ) {
+        let name_of = |slot: &u32| zones.host(*slot).unwrap().name.to_ascii();
+        let names = zones
+            .by_name
+            .iter()
+            .filter_map(|(key, holders)| match holders {
+                Holders::One(slot) => {
+                    let host = zones.host(*slot).unwrap();
+                    Some((key.to_string(), (host.v6, host.v4)))
+                }
+                Holders::Shared(_) => None,
+            })
+            .collect();
+        (
+            zones.serial,
+            names,
+            zones.by_v6.iter().map(|(&k, v)| (k, name_of(v))).collect(),
+            zones.by_v4.iter().map(|(&k, v)| (k, name_of(v))).collect(),
+            zones.len(),
+        )
+    }
+
+    proptest::proptest! {
+        /// Moving the records by deltas (peers coming, going, renamed,
+        /// names shared and unshared, aliases moving) answers exactly what
+        /// rebuilding them from each netmap answers.
+        #[test]
+        fn applied_deltas_match_rebuilds(
+            steps in proptest::collection::vec(
+                proptest::collection::btree_map(2u8..30, 0u8..6, 0..16),
+                1..10,
+            ),
+        ) {
+            let key = OrgSigningKey::from_secret(&[1; 32]);
+            let org = key.public_key().org_id();
+            let domains = MeshDomains::new(org, OrgDomain::try_from("acme.example").unwrap());
+            let own = DeviceName::try_from("me").unwrap();
+            let start = Instant::now();
+            let mut netmap = Netmap::empty(DeviceId::new(org, LocalId::from([1; 16])));
+            let mut aliases = AliasTable::new(std::time::Duration::from_secs(1));
+            aliases.sync_netmap(&netmap, start);
+            let mut zones = MeshZones::build(&netmap, Some(&own), &domains, &aliases);
+            for (step, peers) in (1u64..).zip(steps) {
+                let mut next = netmap.clone();
+                next.version = NetmapVersion(step);
+                next.peers = peers
+                    .iter()
+                    .map(|(&n, &label)| {
+                        let peer = peer(&key, n, &format!("host{label}"));
+                        (peer.record.id(), peer)
+                    })
+                    .collect();
+                let delta = netmap.diff(&next);
+                let changes = delta.peer_changes();
+                let now = start + std::time::Duration::from_secs(step * 2);
+                let alias_changes = aliases.apply_changes(&changes, now);
+                netmap = next;
+                zones.apply(&netmap, &changes, &aliases, &alias_changes);
+                let rebuilt = MeshZones::build(&netmap, Some(&own), &domains, &aliases);
+                proptest::prop_assert_eq!(canonical(&zones), canonical(&rebuilt));
+            }
+        }
     }
 
     #[test]

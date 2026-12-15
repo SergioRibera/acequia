@@ -1,15 +1,23 @@
 //! The per-node netmap: the peers a node may reach and the inbound rules it
 //! enforces. The coordinator sends a full snapshot on first connect or resync
 //! and [`NetmapDelta`]s afterwards; a node never receives peers it cannot reach.
+//!
+//! A netmap carries ahead of time only the devices the node may connect to
+//! (up to the node's budget, see [`OutboundMode`]) and the inbound rules
+//! naming whole groups or organizations. Devices that connect to the node
+//! arrive with their connection ([`crate::control::Incoming`]), as session
+//! state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
 use crate::filter::{Source, Transport};
 use crate::{
-    DeviceId, GroupId, InboundRule, NodeDns, SignedDeviceRecord, TrustedOrgs, UserId, VerifyError,
+    DeviceId, GroupId, InboundRule, NodeDns, OrgId, SignedDeviceRecord, TrustedOrgs, UserId,
+    VerifyError, wire,
 };
 
 /// Monotonic netmap version, per node.
@@ -18,8 +26,8 @@ use crate::{
 )]
 pub struct NetmapVersion(pub u64);
 
-/// A peer as one node sees it.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+/// A peer as one node sees it. `Debug` hides the endpoints.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Peer {
     /// Signed identity of the device.
     pub record: SignedDeviceRecord,
@@ -33,6 +41,30 @@ pub struct Peer {
     pub endpoints: Vec<SocketAddr>,
 }
 
+impl fmt::Debug for Peer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Peer")
+            .field("record", &self.record)
+            .field("owner", &self.owner)
+            .field("groups", &self.groups)
+            .field("endpoints", &self.endpoints.len())
+            .finish()
+    }
+}
+
+/// Whether a netmap carries the node's outbound peers.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+pub enum OutboundMode {
+    /// Every device the node may connect to is in the netmap.
+    #[default]
+    Ahead,
+    /// The node may connect to more devices than its budget: the netmap
+    /// carries none of them and the node looks each one up when it needs
+    /// it ([`crate::control::Lookup`]). All or nothing, so what a node
+    /// holds never depends on its history.
+    Lazy,
+}
+
 /// One node's view of the network.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Netmap {
@@ -40,12 +72,17 @@ pub struct Netmap {
     pub node: DeviceId,
     /// Version, bumped on every change.
     pub version: NetmapVersion,
-    /// Reachable peers.
+    /// Peers the node may connect to. Encoded as a list: each key is its
+    /// record's id.
+    #[serde(with = "peer_list")]
     pub peers: BTreeMap<DeviceId, Peer>,
-    /// Inbound rules; whatever no rule admits is dropped.
+    /// Inbound rules naming groups or organizations; whatever no rule (or
+    /// rule served with an incoming connection) admits is dropped.
     pub rules: BTreeSet<InboundRule>,
     /// DNS settings for the node's stub resolver.
     pub dns: NodeDns,
+    /// Whether `peers` holds every outbound peer or none of them.
+    pub outbound: OutboundMode,
 }
 
 /// Changes between two netmap versions of the same node.
@@ -63,6 +100,8 @@ pub struct NetmapDelta {
     pub rules: Option<BTreeSet<InboundRule>>,
     /// New DNS settings, when they changed.
     pub dns: Option<NodeDns>,
+    /// New outbound mode, when it changed.
+    pub outbound: Option<OutboundMode>,
 }
 
 /// Why a netmap or delta was rejected. Any error means the node must ask the
@@ -117,28 +156,54 @@ impl Netmap {
                 blocklists: BTreeSet::new(),
                 upstream: Vec::new(),
             },
+            outbound: OutboundMode::Ahead,
         }
     }
 
     /// Checks a snapshot received from the coordinator: every record is
     /// signed by a pinned organization, keyed by its own id, and the node is
-    /// not its own peer.
+    /// not its own peer. Signatures are checked in batches.
     ///
     /// # Errors
     ///
     /// The first [`ApplyError`] found.
     pub fn verify(&self, trusted: &TrustedOrgs) -> Result<(), ApplyError> {
-        self.peers.iter().try_for_each(|(&key, peer)| {
+        self.verify_reusing(trusted, None)
+    }
+
+    /// [`Netmap::verify`], skipping the signature of every record identical
+    /// to the one `known` (a netmap verified earlier, e.g. the one a resync
+    /// replaces) holds for the same device: equal bytes need no second
+    /// check.
+    ///
+    /// # Errors
+    ///
+    /// The first [`ApplyError`] found.
+    pub fn verify_reusing(
+        &self,
+        trusted: &TrustedOrgs,
+        known: Option<&Self>,
+    ) -> Result<(), ApplyError> {
+        for (&key, peer) in &self.peers {
             let record = peer.record.id();
             if key != record {
                 return Err(ApplyError::KeyMismatch { key, record });
             }
-            self.check_peer(peer, trusted)
-        })
+            if record == self.node {
+                return Err(ApplyError::SelfPeer { node: self.node });
+            }
+        }
+        let fresh = self.peers.iter().filter(|(id, peer)| {
+            known
+                .and_then(|known| known.peers.get(id))
+                .is_none_or(|old| old.record != peer.record)
+        });
+        trusted.verify_all(fresh.map(|(_, peer)| &peer.record))?;
+        Ok(())
     }
 
-    /// Applies `delta`, verifying every upserted record first. On error the
-    /// netmap is left unchanged.
+    /// Applies `delta`, verifying every upserted record that differs from
+    /// the one held for its device. On error the netmap is left unchanged.
     ///
     /// # Errors
     ///
@@ -157,10 +222,21 @@ impl Netmap {
                 version: delta.version,
             });
         }
-        delta
+        if delta
             .upserts
             .iter()
-            .try_for_each(|peer| self.check_peer(peer, trusted))?;
+            .any(|peer| peer.record.id() == self.node)
+        {
+            return Err(ApplyError::SelfPeer { node: self.node });
+        }
+        // A regrouped peer keeps its record: only changed records are
+        // checked again.
+        let changed = delta.upserts.iter().filter(|peer| {
+            self.peers
+                .get(&peer.record.id())
+                .is_none_or(|old| old.record != peer.record)
+        });
+        trusted.verify_all(changed.map(|peer| &peer.record))?;
 
         for id in &delta.removed {
             self.peers.remove(id);
@@ -176,6 +252,9 @@ impl Netmap {
         }
         if let Some(dns) = delta.dns {
             self.dns = dns;
+        }
+        if let Some(outbound) = delta.outbound {
+            self.outbound = outbound;
         }
         self.version = delta.version;
         Ok(())
@@ -199,6 +278,7 @@ impl Netmap {
             .collect();
         let rules = (self.rules != next.rules).then(|| next.rules.clone());
         let dns = (self.dns != next.dns).then(|| next.dns.clone());
+        let outbound = (self.outbound != next.outbound).then_some(next.outbound);
         NetmapDelta {
             base: self.version,
             version: next.version,
@@ -206,7 +286,59 @@ impl Netmap {
             removed,
             rules,
             dns,
+            outbound,
         }
+    }
+
+    /// The netmap's bytes, with the ids of `home` relative to it (how the
+    /// coordinator stores what it sent).
+    ///
+    /// # Errors
+    ///
+    /// Fails only if serialization fails.
+    pub fn encode(&self, home: Option<OrgId>) -> Result<Vec<u8>, postcard::Error> {
+        wire::scoped(home, || postcard::to_stdvec(self))
+    }
+
+    /// Reads a netmap [`Netmap::encode`] wrote with the same `home`.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are not exactly one netmap.
+    pub fn decode(bytes: &[u8], home: Option<OrgId>) -> Result<Self, postcard::Error> {
+        wire::scoped(home, || postcard::from_bytes(bytes))
+    }
+
+    /// BLAKE3 of everything but the version, so two netmaps of a node have
+    /// the same digest exactly when [`Netmap::same_content`] holds. Hashes
+    /// the encoding as it is produced, without buffering it.
+    ///
+    /// # Panics
+    ///
+    /// Never: netmap types serialize infallibly into a hasher.
+    #[must_use]
+    pub fn content_digest(&self) -> [u8; 32] {
+        let content = (
+            &self.node,
+            PeerValues(&self.peers),
+            &self.rules,
+            &self.dns,
+            &self.outbound,
+        );
+        wire::scoped(Some(self.node.org()), || {
+            postcard::serialize_with_flavor(&content, Digest(blake3::Hasher::new()))
+        })
+        .expect("invariant: netmap types serialize infallibly and the hasher never fails")
+    }
+
+    /// Whether two netmaps of a node differ in anything but their version.
+    #[must_use]
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.node == other.node
+            && self.peers == other.peers
+            && self.rules == other.rules
+            && self.dns == other.dns
+            && self.outbound == other.outbound
     }
 
     /// Whether an inbound packet from peer `from` may reach this node.
@@ -223,13 +355,110 @@ impl Netmap {
         };
         self.rules.iter().any(|rule| rule.admits(source, transport))
     }
+}
 
-    fn check_peer(&self, peer: &Peer, trusted: &TrustedOrgs) -> Result<(), ApplyError> {
-        let record = peer.record.verify(trusted)?;
-        if record.id == self.node {
-            return Err(ApplyError::SelfPeer { node: self.node });
-        }
+/// The peer map as [`Netmap`] encodes it.
+struct PeerValues<'a>(&'a BTreeMap<DeviceId, Peer>);
+
+impl Serialize for PeerValues<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.values())
+    }
+}
+
+/// postcard output feeding a hasher.
+struct Digest(blake3::Hasher);
+
+impl postcard::ser_flavors::Flavor for Digest {
+    type Output = [u8; 32];
+
+    fn try_push(&mut self, data: u8) -> postcard::Result<()> {
+        self.0.update(&[data]);
         Ok(())
+    }
+
+    fn try_extend(&mut self, data: &[u8]) -> postcard::Result<()> {
+        self.0.update(data);
+        Ok(())
+    }
+
+    fn finalize(self) -> postcard::Result<Self::Output> {
+        Ok(*self.0.finalize().as_bytes())
+    }
+}
+
+impl NetmapDelta {
+    /// Which peers the delta adds, changes or removes: what incremental
+    /// consumers (alias table, DNS records) need.
+    #[must_use]
+    pub fn peer_changes(&self) -> PeerChanges {
+        PeerChanges {
+            upserted: self.upserts.iter().map(|peer| peer.record.id()).collect(),
+            removed: self.removed.clone(),
+        }
+    }
+}
+
+/// The peers one netmap update added or changed and those it removed.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct PeerChanges {
+    /// Peers added or whose entry changed.
+    pub upserted: Vec<DeviceId>,
+    /// Peers removed.
+    pub removed: Vec<DeviceId>,
+}
+
+impl PeerChanges {
+    /// Every device the update touched.
+    pub fn touched(&self) -> impl Iterator<Item = DeviceId> + '_ {
+        self.upserted.iter().chain(&self.removed).copied()
+    }
+}
+
+/// Serde for the peer map as a list of peers: the key repeats the record's
+/// id, so it is not sent.
+mod peer_list {
+    use std::collections::BTreeMap;
+    use std::fmt;
+
+    use serde::de::{Error, SeqAccess, Visitor};
+    use serde::{Deserializer, Serializer};
+
+    use super::Peer;
+    use crate::DeviceId;
+
+    pub(super) fn serialize<S: Serializer>(
+        peers: &BTreeMap<DeviceId, Peer>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(peers.values())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<DeviceId, Peer>, D::Error> {
+        deserializer.deserialize_seq(PeersVisitor)
+    }
+
+    struct PeersVisitor;
+
+    impl<'de> Visitor<'de> for PeersVisitor {
+        type Value = BTreeMap<DeviceId, Peer>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a list of peers")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut peers = BTreeMap::new();
+            while let Some(peer) = seq.next_element::<Peer>()? {
+                let id = peer.record.id();
+                if peers.insert(id, peer).is_some() {
+                    return Err(A::Error::custom(format_args!("peer {id} listed twice")));
+                }
+            }
+            Ok(peers)
+        }
     }
 }
 
@@ -299,6 +528,138 @@ mod tests {
         assert!(!current.admits(fx.device(2), Transport::Udp(53)));
     }
 
+    /// A peer of organization `org` (0: the node's, 1: a foreign one).
+    fn mixed_peer(keys: &[OrgSigningKey; 2], org: usize, n: u8, groups: &[(usize, u8)]) -> Peer {
+        let key = &keys[org];
+        let org_id = key.public_key().org_id();
+        let record = DeviceRecord {
+            id: DeviceId::new(org_id, LocalId::from([n; 16])),
+            name: DeviceName::try_from(format!("dev{n}")).unwrap(),
+            public_key: DevicePublicKey::from([n; 32]),
+        };
+        Peer {
+            record: record.sign(key).unwrap(),
+            owner: (org == 0).then(|| UserId::new(org_id, LocalId::from([n / 3; 16]))),
+            groups: groups
+                .iter()
+                .map(|&(g_org, g)| {
+                    GroupId::new(keys[g_org].public_key().org_id(), LocalId::from([g; 16]))
+                })
+                .collect(),
+            endpoints: Vec::new(),
+        }
+    }
+
+    proptest::proptest! {
+        /// Organization-relative encoding round-trips any mix of home and
+        /// foreign ids, never grows a netmap, and a home tag never decodes
+        /// without the scope.
+        #[test]
+        fn relative_encoding_round_trips(
+            peers in proptest::collection::btree_map(
+                1u8..60,
+                (0usize..2, proptest::collection::vec((0usize..2, 0u8..20), 0..6)),
+                0..20,
+            ),
+            rule_orgs in proptest::collection::vec((0usize..2, 0u8..20), 0..6),
+        ) {
+            let keys = [OrgSigningKey::from_secret(&[1; 32]), OrgSigningKey::from_secret(&[2; 32])];
+            let home = keys[0].public_key().org_id();
+            let mut netmap = Netmap::empty(DeviceId::new(home, LocalId::from([0; 16])));
+            for (n, (org, groups)) in &peers {
+                let peer = mixed_peer(&keys, *org, *n, groups);
+                netmap.peers.insert(peer.record.id(), peer);
+            }
+            for (org, g) in rule_orgs {
+                let org_id = keys[org].public_key().org_id();
+                netmap.rules.insert(InboundRule {
+                    from: Subject::Group(GroupId::new(org_id, LocalId::from([g; 16]))),
+                    protocol: Protocol::Tcp,
+                    ports: PortRange::single(22),
+                });
+                netmap.rules.insert(InboundRule {
+                    from: Subject::Org(org_id),
+                    protocol: Protocol::Icmp,
+                    ports: PortRange::ALL,
+                });
+            }
+            let full = netmap.encode(None).unwrap();
+            let relative = netmap.encode(Some(home)).unwrap();
+            proptest::prop_assert!(relative.len() <= full.len());
+            proptest::prop_assert_eq!(&Netmap::decode(&full, None).unwrap(), &netmap);
+            proptest::prop_assert_eq!(&Netmap::decode(&full, Some(home)).unwrap(), &netmap);
+            proptest::prop_assert_eq!(&Netmap::decode(&relative, Some(home)).unwrap(), &netmap);
+            // The node's own id is always relative: no scope, no decode.
+            proptest::prop_assert!(Netmap::decode(&relative, None).is_err());
+            let foreign = keys[1].public_key().org_id();
+            if let Ok(wrong) = Netmap::decode(&relative, Some(foreign)) {
+                proptest::prop_assert_ne!(wrong, netmap.clone());
+            }
+
+            // The content digest ignores the version and nothing else.
+            let mut later = netmap.clone();
+            later.version = NetmapVersion(9);
+            proptest::prop_assert_eq!(later.content_digest(), netmap.content_digest());
+            later.outbound = OutboundMode::Lazy;
+            proptest::prop_assert_ne!(later.content_digest(), netmap.content_digest());
+        }
+    }
+
+    #[test]
+    fn verification_skips_only_identical_records() {
+        let fx = Fixture::new();
+        let mut held = Netmap::empty(fx.device(0));
+        for n in 1..=3 {
+            held.peers.insert(fx.device(n), fx.peer(n));
+        }
+        held.verify(&fx.trusted).unwrap();
+
+        // Same id, tampered name: refused even next to records identical
+        // to verified ones.
+        let mut tampered = fx.peer(2);
+        tampered.record = {
+            let mut bytes = postcard::to_stdvec(&fx.peer(2).record).unwrap();
+            let at = bytes.windows(4).position(|w| w == b"dev2").unwrap();
+            bytes[at] = b'x';
+            postcard::from_bytes(&bytes).unwrap()
+        };
+        let mut next = held.clone();
+        next.peers.insert(fx.device(2), tampered.clone());
+        assert!(next.verify_reusing(&fx.trusted, Some(&held)).is_err());
+        assert!(next.verify(&fx.trusted).is_err());
+
+        let mut delta_target = held.clone();
+        let delta = NetmapDelta {
+            base: NetmapVersion(0),
+            version: NetmapVersion(1),
+            upserts: vec![tampered],
+            removed: Vec::new(),
+            rules: None,
+            dns: None,
+            outbound: None,
+        };
+        assert!(delta_target.apply(delta, &fx.trusted).is_err());
+        assert_eq!(delta_target, held);
+
+        // Regrouping keeps the record: applies without a new signature.
+        let mut regrouped = fx.peer(3);
+        regrouped.groups.insert(GroupId::new(
+            fx.key.public_key().org_id(),
+            LocalId::from([7; 16]),
+        ));
+        let delta = NetmapDelta {
+            base: NetmapVersion(0),
+            version: NetmapVersion(1),
+            upserts: vec![regrouped.clone()],
+            removed: Vec::new(),
+            rules: None,
+            dns: None,
+            outbound: None,
+        };
+        held.apply(delta, &fx.trusted).unwrap();
+        assert_eq!(held.peers[&fx.device(3)], regrouped);
+    }
+
     #[test]
     fn stale_delta_is_rejected_without_changes() {
         let fx = Fixture::new();
@@ -310,6 +671,7 @@ mod tests {
             removed: Vec::new(),
             rules: None,
             dns: None,
+            outbound: None,
         };
         assert!(matches!(
             netmap.apply(delta, &fx.trusted),
@@ -329,6 +691,7 @@ mod tests {
             removed: Vec::new(),
             rules: None,
             dns: None,
+            outbound: None,
         };
         assert!(matches!(
             netmap.apply(delta(fx.peer(0)), &fx.trusted),

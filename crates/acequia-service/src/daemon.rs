@@ -612,7 +612,15 @@ impl<D: DataPlane> Node<D> {
                     .update(|core| core.session = SessionState::Connected);
                 self.report_endpoints().await;
             }
-            Event::Netmap(netmap) => self.apply_netmap(netmap).await,
+            Event::Netmap { netmap, .. } => self.apply_netmap(netmap).await,
+            // Peers on demand are not wired into the tunnel yet: the netmap
+            // carries every outbound peer within the default budget, and
+            // devices connecting in are not admitted until they are.
+            Event::Incoming(_) => {
+                tracing::debug!("incoming connection not handled yet");
+                return;
+            }
+            Event::OnDemand(_) => return,
             Event::PeerEndpoints(update) => {
                 if let Some(tunnel) = &self.tunnel {
                     self.data_plane.peer_endpoints(tunnel.io(), &update);

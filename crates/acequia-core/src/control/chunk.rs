@@ -12,7 +12,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::{EncodeError, ServerMessage};
-use crate::{Netmap, NetmapDelta};
+use crate::{Netmap, NetmapDelta, OrgId, wire};
 
 /// Payload bytes per chunk. With the frame header a chunk stays far below
 /// what zudp reassembles (1 024 fragments of about one MTU).
@@ -81,23 +81,25 @@ pub enum PayloadError {
 }
 
 impl NetmapPayload {
-    /// The payload's bytes.
+    /// The payload's bytes, with the ids of `home` relative to it (as in
+    /// [`super::Envelope::encode`]).
     ///
     /// # Errors
     ///
     /// [`EncodeError::Body`] if serialization fails.
-    pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
-        postcard::to_stdvec(self).map_err(EncodeError::Body)
+    pub fn encode(&self, home: Option<OrgId>) -> Result<Vec<u8>, EncodeError> {
+        wire::scoped(home, || postcard::to_stdvec(self)).map_err(EncodeError::Body)
     }
 
-    /// Reads a reassembled payload.
+    /// Reads a reassembled payload encoded with the same `home`.
     ///
     /// # Errors
     ///
     /// [`PayloadError`] when the bytes are not exactly one payload.
-    pub fn decode(bytes: &[u8]) -> Result<Self, PayloadError> {
-        let (payload, rest) =
-            postcard::take_from_bytes::<Self>(bytes).map_err(PayloadError::Malformed)?;
+    pub fn decode(bytes: &[u8], home: Option<OrgId>) -> Result<Self, PayloadError> {
+        let (payload, rest) = wire::scoped(home, || postcard::take_from_bytes::<Self>(bytes))
+            .map_err(PayloadError::Malformed)?;
+
         if !rest.is_empty() {
             return Err(PayloadError::TrailingBytes { count: rest.len() });
         }

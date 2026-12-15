@@ -176,6 +176,7 @@ async fn invite_lifecycle(h: Harness) {
         code: code.clone(),
         name: DeviceName::try_from(name).unwrap(),
         public_key: key,
+        outbound_budget: u32::MAX,
     };
     let laptop_key = h.fresh_key();
     let registration = h
@@ -224,6 +225,7 @@ async fn invite_lifecycle(h: Harness) {
                 code,
                 name: DeviceName::try_from("evil").unwrap(),
                 public_key: h.fresh_key(),
+                outbound_budget: u32::MAX,
             })
             .await;
         assert!(matches!(
@@ -250,6 +252,7 @@ async fn invite_expiry_and_revocation(h: Harness) {
                 code,
                 name: DeviceName::try_from("late").unwrap(),
                 public_key: h.fresh_key(),
+                outbound_budget: u32::MAX,
             })
             .await,
         Err(Error::InviteRejected(InviteRejection::Expired))
@@ -274,6 +277,7 @@ async fn invite_expiry_and_revocation(h: Harness) {
                 code,
                 name: DeviceName::try_from("nope").unwrap(),
                 public_key: h.fresh_key(),
+                outbound_budget: u32::MAX,
             })
             .await,
         Err(Error::InviteRejected(InviteRejection::Revoked))
@@ -307,6 +311,7 @@ async fn redemption_conflicts(h: Harness) {
             code: code.clone(),
             name: DeviceName::try_from("laptop").unwrap(),
             public_key: h.fresh_key(),
+            outbound_budget: u32::MAX,
         })
         .await;
     assert!(matches!(taken_name, Err(Error::DeviceNameTaken(_))));
@@ -316,6 +321,7 @@ async fn redemption_conflicts(h: Harness) {
             code: code.clone(),
             name: DeviceName::try_from("other").unwrap(),
             public_key: laptop.public_key,
+            outbound_budget: u32::MAX,
         })
         .await;
     assert!(matches!(taken_key, Err(Error::DeviceKeyTaken)));
@@ -330,6 +336,7 @@ async fn redemption_conflicts(h: Harness) {
             code,
             name: DeviceName::try_from("laptop").unwrap(),
             public_key: laptop.public_key,
+            outbound_budget: u32::MAX,
         })
         .await
         .unwrap();
@@ -353,6 +360,7 @@ async fn random_placeholders_per_use(h: Harness) {
                 code: code.clone(),
                 name: DeviceName::try_from(name).unwrap(),
                 public_key: h.fresh_key(),
+                outbound_budget: u32::MAX,
             })
             .await
             .unwrap();
@@ -658,17 +666,30 @@ async fn netmap_from_group_policy(h: Harness) {
         group_permit(devs, servers)
     );
     h.admin.set_policy(&policy).await.unwrap();
+    // The server may be reached but reaches no one: its netmap holds no
+    // peer; the laptop arrives with its connection, with the rules that
+    // admit it.
     let server_map = h.admin.netmap(server.id).await.unwrap();
-    assert_eq!(peers(&server_map), BTreeSet::from([laptop.id]));
-    assert!(server_map.admits(laptop.id, Transport::Tcp(22)));
-    assert!(!server_map.admits(laptop.id, Transport::Tcp(23)));
-    assert!(!server_map.admits(laptop.id, Transport::Udp(22)));
-    assert!(!server_map.admits(other.id, Transport::Tcp(22)));
-    let peer = &server_map.peers[&laptop.id];
+    assert!(server_map.peers.is_empty());
+    let (peer, rules) = h
+        .admin
+        .connect(laptop.id, server.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut admitted = server_map.clone();
+    admitted.peers.insert(laptop.id, peer.clone());
+    admitted.rules.extend(rules);
+    assert!(admitted.admits(laptop.id, Transport::Tcp(22)));
+    assert!(!admitted.admits(laptop.id, Transport::Tcp(23)));
+    assert!(!admitted.admits(laptop.id, Transport::Udp(22)));
+    assert!(!admitted.admits(other.id, Transport::Tcp(22)));
+    assert_eq!(h.admin.connect(other.id, server.id).await.unwrap(), None);
+    assert_eq!(h.admin.connect(server.id, laptop.id).await.unwrap(), None);
     assert_eq!(peer.owner, Some(laptop.owner));
     assert_eq!(peer.groups, BTreeSet::from([devs]));
     assert_eq!(peer.endpoints, Vec::<std::net::SocketAddr>::new());
-    server_map.verify(&h.trusted()).unwrap();
+    admitted.verify(&h.trusted()).unwrap();
 
     let laptop_map = h.admin.netmap(laptop.id).await.unwrap();
     assert_eq!(peers(&laptop_map), BTreeSet::from([server.id]));
@@ -710,14 +731,14 @@ async fn nested_groups_and_forbid(h: Harness) {
     let c_map = h.admin.netmap(c.id).await.unwrap();
     // Nested membership grants alice access; bob may still be reached.
     assert_eq!(peers(&c_map), BTreeSet::from([a.id, b.id]));
-    assert!(c_map.admits(a.id, Transport::Tcp(22)));
-    assert!(!c_map.admits(b.id, Transport::Tcp(22)));
+    assert!(h.admin.connect(a.id, c.id).await.unwrap().is_some());
+    assert_eq!(h.admin.connect(b.id, c.id).await.unwrap(), None);
     assert_eq!(c_map.peers[&a.id].groups, BTreeSet::from([devs, everyone]));
     // The contractor reaches no one but is still reachable.
     let b_map = h.admin.netmap(b.id).await.unwrap();
-    assert_eq!(peers(&b_map), BTreeSet::from([a.id, c.id]));
-    assert!(b_map.admits(a.id, Transport::Icmp));
-    assert!(b_map.admits(c.id, Transport::Icmp));
+    assert!(b_map.peers.is_empty());
+    assert!(h.admin.connect(a.id, b.id).await.unwrap().is_some());
+    assert!(h.admin.connect(c.id, b.id).await.unwrap().is_some());
 }
 
 async fn revoke_removes_peer_by_delta(h: Harness) {
@@ -1157,6 +1178,7 @@ async fn concurrent_replicas(h: Harness) {
                 code: code.clone(),
                 name: DeviceName::try_from(format!("racer{n}")).unwrap(),
                 public_key: h.fresh_key(),
+                outbound_budget: u32::MAX,
             };
             tokio::spawn(async move { replica.redeem(&request).await })
         })
