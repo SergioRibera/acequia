@@ -184,7 +184,8 @@ impl Control {
     }
 }
 
-/// One daemon process in its own network namespace.
+/// One daemon process in its own network namespace (`pid` names a process
+/// in it: the daemon, or after [`Node::crash`] a holder).
 pub(crate) struct Node {
     pub(crate) name: &'static str,
     pub(crate) pid: u32,
@@ -192,7 +193,9 @@ pub(crate) struct Node {
     pub(crate) run_dir: PathBuf,
     pub(crate) log: PathBuf,
     pub(crate) client: Client,
-    pub(crate) _dir: tempfile::TempDir,
+    /// Keeps the namespace alive across [`Node::restart_after_crash`].
+    pub(crate) holder: Option<Child>,
+    pub(crate) dir: tempfile::TempDir,
 }
 
 impl Node {
@@ -295,8 +298,50 @@ impl Node {
             run_dir,
             log,
             client,
-            _dir: dir,
+            holder: None,
+            dir,
         }
+    }
+
+    /// Kills the daemon the way a crash does (`SIGKILL`: nothing is
+    /// cleaned up), keeping its namespace for [`Node::restart`].
+    pub(crate) fn crash(&mut self) {
+        let pid = self.pid.to_string();
+        let holder = Command::new("nsenter")
+            .args(["-t", &pid, "-n", "--", "sleep", "3600"])
+            .spawn()
+            .unwrap();
+        let ours = net_ns(&pid);
+        let deadline = Instant::now() + PATIENCE;
+        while net_ns(&holder.id().to_string()) != ours {
+            assert!(Instant::now() < deadline, "the holder never entered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.pid = holder.id();
+        if let Some(mut previous) = self.holder.replace(holder) {
+            let _ = previous.kill();
+            let _ = previous.wait();
+        }
+    }
+
+    /// Starts the daemon again after [`Node::crash`], in the same
+    /// namespace with the same configuration and state directory.
+    pub(crate) fn restart(&mut self) {
+        let log = File::options().append(true).open(&self.log).unwrap();
+        let holder_pid = self.pid.to_string();
+        self.child = Command::new("nsenter")
+            .args(["-t", &holder_pid, "-n", "--"])
+            .arg(env!("CARGO_BIN_EXE_acequia-service"))
+            .arg("--config")
+            .arg(self.dir.path().join("config.toml"))
+            .arg("--state-dir")
+            .arg(self.dir.path().join("state"))
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap();
     }
 
     pub(crate) async fn cli(&self, args: &[&str]) -> String {
@@ -313,7 +358,7 @@ impl Node {
         })
         .await
         .unwrap()
-        .unwrap()
+        .unwrap_or_else(|error| panic!("{}: {error:?}\n{}", self.name, self.logs()))
     }
 
     pub(crate) async fn request(&self, request: Request) -> Reply {
@@ -465,6 +510,10 @@ impl Node {
     pub(crate) fn kill(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(mut holder) = self.holder.take() {
+            let _ = holder.kill();
+            let _ = holder.wait();
+        }
     }
 }
 

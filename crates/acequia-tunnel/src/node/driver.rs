@@ -772,6 +772,12 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 node: identity.device,
                 keypair: &keypair,
                 coordinator: identity.coordinator,
+                // The tunnel takes only mesh prefixes, so the underlay
+                // sockets never enter it. Routing more (an exit node) needs
+                // Android's `protect` on every socket, which istmo offers
+                // only as an async call (`TunnelClient::protect_socket`)
+                // while zudp's socket hook is synchronous.
+                socket_hook: None,
             })
             .await
         {

@@ -4,10 +4,13 @@
 #![expect(clippy::unwrap_used, reason = "setup failures should fail the test")]
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use acequia_core::control::PeerEndpoints;
 use acequia_core::{DeviceId, LocalId, OrgId, StaticKeypair};
+use acequia_session::SocketHook;
 use acequia_tunnel::dataplane::{Attach, DataPlane, PacketIo, ZudpDataPlane, ZudpIo, ZudpSettings};
 use acequia_tunnel::packet::PeerBatch;
 
@@ -31,6 +34,10 @@ fn plane() -> ZudpDataPlane {
 }
 
 async fn node(plane: &ZudpDataPlane, n: u8) -> Node {
+    hooked_node(plane, n, None).await
+}
+
+async fn hooked_node(plane: &ZudpDataPlane, n: u8, socket_hook: Option<&SocketHook>) -> Node {
     let keypair = StaticKeypair::generate().unwrap();
     let id = device(n);
     let io = plane
@@ -39,6 +46,7 @@ async fn node(plane: &ZudpDataPlane, n: u8) -> Node {
             keypair: &keypair,
             // Only the route towards it matters: loopback.
             coordinator: "127.0.0.1:9".parse().unwrap(),
+            socket_hook,
         })
         .await
         .unwrap();
@@ -149,6 +157,35 @@ async fn allowed_peers_exchange_attributed_packets_until_revoked() {
             .load(std::sync::atomic::Ordering::Relaxed)
             > 0
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_host_hook_runs_on_the_data_socket_and_again_on_request() {
+    let plane = plane();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&runs);
+    let hook = SocketHook::new(move |_socket| {
+        counted.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    });
+    let a = hooked_node(&plane, 1, Some(&hook)).await;
+    let b = node(&plane, 2).await;
+    assert_eq!(runs.load(Ordering::Relaxed), 1, "once when bound");
+
+    // The receive pump holds the socket: it runs the hook while waiting.
+    let ((), idle) = tokio::join!(
+        plane.reapply_socket_hook(&a.io),
+        receive(&a, Duration::from_millis(300))
+    );
+    assert_eq!(idle, None);
+    assert_eq!(runs.load(Ordering::Relaxed), 2, "again on request");
+
+    // The pump goes on receiving afterwards.
+    allow(&plane, &a, &b);
+    allow(&plane, &b, &a);
+    endpoints(&plane, &b, &a);
+    let got = deliver(&b, &a, b"after the hook").await;
+    assert_eq!(got, vec![(b.id, b"after the hook".to_vec())]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

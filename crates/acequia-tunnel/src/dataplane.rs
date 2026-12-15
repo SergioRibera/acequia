@@ -16,6 +16,7 @@ use std::net::SocketAddr;
 
 use acequia_core::control::PeerEndpoints;
 use acequia_core::{CoordinatorKey, DeviceId, DevicePublicKey, StaticKeypair};
+use acequia_session::SocketHook;
 
 use crate::packet::PeerBatch;
 
@@ -72,6 +73,10 @@ pub struct Attach<'a> {
     /// The coordinator's address, through which the underlay route (and
     /// so the local address peers can reach) is found.
     pub coordinator: SocketAddr,
+    /// Runs on every underlay socket the transport opens (rebinds
+    /// included): how the host keeps them out of a tunnel that holds the
+    /// default route.
+    pub socket_hook: Option<&'a SocketHook>,
 }
 
 /// The coordinator's data-plane relay, the fallback path to peers that
@@ -115,6 +120,13 @@ pub trait DataPlane: Send + Sync + 'static {
     /// The host's network changed (addresses, routes, interfaces): paths
     /// may have moved.
     fn network_changed(&self, _io: &Self::Io) {}
+
+    /// Runs [`Attach::socket_hook`] again on the live underlay sockets of
+    /// `io`, for instance once the host started keeping them out of the
+    /// tunnel; returns when it ran.
+    fn reapply_socket_hook(&self, _io: &Self::Io) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
 
     /// A peer's underlay endpoints changed (empty: it went offline).
     fn peer_endpoints(&self, _io: &Self::Io, _update: &PeerEndpoints) {}
