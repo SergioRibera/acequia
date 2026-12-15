@@ -12,11 +12,11 @@
 //! table is capped, sweeping expired entries at most once per
 //! `sweep_interval` and evicting an arbitrary flow when it is still full.
 
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use acequia_core::DeviceId;
+use foldhash::{HashMap, HashMapExt};
 
 use crate::packet::gso::{TCP_ACK, TCP_FIN, TCP_RST, TCP_SYN};
 use crate::packet::ip::{IPV4_HEADER, IPV6_HEADER, IpHeader, Ports, proto};

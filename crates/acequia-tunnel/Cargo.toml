@@ -32,6 +32,8 @@ acequia-session.workspace = true
 # The read model answers the service API's messages (`Status`, `Peers`, …).
 acequia-ipc.workspace  = true
 bytes.workspace        = true
+# Hasher of the per-packet tables.
+foldhash.workspace     = true
 # IP header views, checksums, GSO/GRO and prefixes on every target; the
 # desktop TUN queue types on Linux, macOS and Windows.
 istmo-vpn.workspace    = true

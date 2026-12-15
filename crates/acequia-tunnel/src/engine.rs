@@ -551,6 +551,8 @@ impl Engine {
         let mut conntrack = self.conntrack();
         let mut gate = self.gate();
         let mut flows = exit.serve.as_ref().map(|_| self.exit_flows());
+        // Packets of one peer arrive together: record it once per run.
+        let mut last_touched = None;
         batch.retain_mut(|peer, packet, len| {
             let role = ExitRole {
                 is_exit: exit.via == Some(peer),
@@ -604,8 +606,11 @@ impl Engine {
             };
             if !admitted {
                 bump(&self.counters.filtered);
-            } else if let Some(gate) = gate.as_mut() {
+            } else if last_touched != Some(peer)
+                && let Some(gate) = gate.as_mut()
+            {
                 gate.touch(peer);
+                last_touched = Some(peer);
             }
             admitted
         });

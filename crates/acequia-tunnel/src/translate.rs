@@ -22,10 +22,10 @@
 //!   users send ([`Delivery::Forward`]), IPv4 with the source rewritten to
 //!   its alias of the user so its kernel's NAT and replies work per user.
 
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgPrefix};
+use foldhash::{HashMap, HashMapExt};
 
 use crate::packet::checksum::{Adjustment, Checksum};
 use crate::packet::ip::{Fragment, IPV4_HEADER, IpHeader, proto};

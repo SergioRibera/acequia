@@ -16,12 +16,13 @@
 //! The gate also records which peers carried traffic, so their on-demand
 //! pairs are not forgotten as idle.
 
+use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::Ipv6Addr;
 use std::time::{Duration, Instant};
 
 use acequia_core::DeviceId;
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use tokio::sync::mpsc;
 
 /// What the gate asks the daemon for.
