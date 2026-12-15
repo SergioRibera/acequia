@@ -19,6 +19,7 @@
 pub mod dataplane;
 pub mod engine;
 pub mod filter;
+pub mod netconf;
 pub mod packet;
 #[cfg(test)]
 mod test_support;
