@@ -26,8 +26,9 @@
 //!
 //! Peers are reached by static key. The first packet to a peer without a
 //! session starts a dial (packets wait in a small bounded queue meanwhile):
-//! every endpoint the coordinator reported for it is tried directly at once
-//! (`connect_with_key`); when none answers, the coordinator's relay carries
+//! the endpoints the coordinator reported for it are tried directly
+//! (`connect_with_key`), the next one when the earlier ones failed or did
+//! not answer within `DIAL_STAGGER`; when none answers, the coordinator's relay carries
 //! the session (`connect_via`), and both ends approve hole punching so zudp
 //! moves it to a direct path when the NATs allow. Sessions a peer opens
 //! towards the node are used for replies as they are. Failed dials back
@@ -73,8 +74,14 @@ const PENDING_PER_PEER: usize = 32;
 /// Dial requests queued; a full queue drops the request (the next packet
 /// asks again).
 const DIAL_QUEUE: usize = 256;
-/// Endpoints of one peer tried directly at once.
+/// Endpoints of one peer tried directly.
 const MAX_DIRECT: usize = 8;
+/// Wait before trying a peer's next endpoint while earlier attempts are
+/// still unanswered. Handshakes with one key to several addresses at once
+/// leave the two ends holding different sessions (each new one replaces
+/// the last), so the next endpoint is tried only when the earlier ones are
+/// slow or failed.
+const DIAL_STAGGER: Duration = Duration::from_millis(250);
 /// Local endpoints reported, the most the coordinator keeps per device
 /// (interfaces are listed only on desktop).
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -324,8 +331,8 @@ impl Shared {
         }
     }
 
-    /// Opens a session with `peer`: directly at every endpoint at once,
-    /// then through the relay.
+    /// Opens a session with `peer`: directly at its endpoints, staggered
+    /// (`DIAL_STAGGER`), then through the relay.
     async fn dial(self: Arc<Self>, peer: DeviceId) {
         let Some((key, endpoints)) = self.read().peers.get(&peer).map(|slot| {
             let endpoints: Vec<SocketAddr> = slot
@@ -340,20 +347,37 @@ impl Shared {
             return;
         };
         let mut direct = JoinSet::new();
-        for endpoint in endpoints {
+        let mut queue = endpoints.into_iter();
+        let launch = |direct: &mut JoinSet<_>, endpoint: SocketAddr| {
             let sender = self.sender.clone();
             let wait = self.handshake_timeout;
             direct.spawn(async move {
                 tokio::time::timeout(wait, sender.connect_with_key(endpoint, key)).await
             });
+        };
+        if let Some(endpoint) = queue.next() {
+            launch(&mut direct, endpoint);
         }
-        while let Some(attempt) = direct.join_next().await {
-            if let Ok(Ok(Ok(route))) = attempt {
-                direct.abort_all();
-                self.stats.direct_dials.fetch_add(1, Ordering::Relaxed);
-                tracing::debug!(%peer, "direct data-plane session");
-                self.routed(peer, route).await;
-                return;
+        while !direct.is_empty() {
+            let more = queue.len() > 0;
+            tokio::select! {
+                Some(attempt) = direct.join_next() => {
+                    if let Ok(Ok(Ok(route))) = attempt {
+                        direct.abort_all();
+                        self.stats.direct_dials.fetch_add(1, Ordering::Relaxed);
+                        tracing::debug!(%peer, "direct data-plane session");
+                        self.routed(peer, route).await;
+                        return;
+                    }
+                    if let Some(endpoint) = queue.next() {
+                        launch(&mut direct, endpoint);
+                    }
+                }
+                () = tokio::time::sleep(DIAL_STAGGER), if more => {
+                    if let Some(endpoint) = queue.next() {
+                        launch(&mut direct, endpoint);
+                    }
+                }
             }
         }
         if let Some(relay) = self.relay_at() {
