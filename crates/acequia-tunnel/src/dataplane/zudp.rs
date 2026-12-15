@@ -28,8 +28,10 @@
 //! session starts a dial (packets wait in a small bounded queue meanwhile):
 //! the endpoints the coordinator reported for it are tried directly
 //! (`connect_with_key`), the next one when the earlier ones failed or did
-//! not answer within `DIAL_STAGGER`; when none answers, the coordinator's relay carries
-//! the session (`connect_via`), and both ends approve hole punching so zudp
+//! not answer within `DIAL_STAGGER`; zudp keeps one session per remote key,
+//! so every dial returns that session's handle, which carries the packets.
+//! When none answers, the coordinator's relay carries the session
+//! (`connect_via`), and both ends approve hole punching so zudp
 //! moves it to a direct path when the NATs allow. Sessions a peer opens
 //! towards the node are used for replies as they are. Failed dials back
 //! off per peer.
@@ -55,7 +57,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use std::time::Duration;
 
 use ::zudp::{
-    HandshakeMode, KeyPolicy, Keypair, Packet, PeerAddr, PeerEvent, RawBytes, RecvBufferSizes,
+    DisconnectReason, HandshakeMode, KeyPolicy, Keypair, Packet, PeerAddr, PeerEvent, RawBytes, RecvBufferSizes,
     Zudp, ZudpSender, ZudpSocket,
 };
 use acequia_core::control::PeerEndpoints;
@@ -77,10 +79,13 @@ const DIAL_QUEUE: usize = 256;
 /// Endpoints of one peer tried directly.
 const MAX_DIRECT: usize = 8;
 /// Wait before trying a peer's next endpoint while earlier attempts are
-/// still unanswered. Handshakes with one key to several addresses at once
-/// leave the two ends holding different sessions (each new one replaces
-/// the last), so the next endpoint is tried only when the earlier ones are
-/// slow or failed.
+/// still unanswered. A peer whose socket is bound to the wildcard address
+/// answers an initiation from the source address its routing picks, not
+/// necessarily the one dialed, and zudp matches an IK reply to the dial of
+/// the address it came from: when the peer answers a dial of another
+/// address first, the reply fails to decrypt against that dial and the
+/// peer ignores the other dials as stale, so no dial completes. The next
+/// endpoint is tried only when the earlier ones are slow or failed.
 const DIAL_STAGGER: Duration = Duration::from_millis(250);
 /// Local endpoints reported, the most the coordinator keeps per device
 /// (interfaces are listed only on desktop).
@@ -359,6 +364,8 @@ impl Shared {
         }) else {
             return;
         };
+        // Every dial returns the handle of the one session zudp keeps with
+        // `key`, which may name another address than the one dialed.
         let mut direct = JoinSet::new();
         let mut queue = endpoints.into_iter();
         let launch = |direct: &mut JoinSet<_>, endpoint: SocketAddr| {
@@ -377,8 +384,15 @@ impl Shared {
                 Some(attempt) = direct.join_next() => {
                     if let Ok(Ok(Ok(route))) = attempt {
                         direct.abort_all();
-                        self.stats.direct_dials.fetch_add(1, Ordering::Relaxed);
-                        tracing::debug!(%peer, "direct data-plane session");
+                        // A session the peer opened through the relay
+                        // meanwhile is the one every dial of its key returns.
+                        let counter = if route.is_relayed() {
+                            &self.stats.relayed_dials
+                        } else {
+                            &self.stats.direct_dials
+                        };
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        tracing::debug!(%peer, relayed = route.is_relayed(), "data-plane session");
                         self.routed(peer, route).await;
                         return;
                     }
@@ -475,7 +489,14 @@ impl Shared {
         }
     }
 
-    fn disconnected(&self, addr: PeerAddr) {
+    /// The session at `addr` ended. One replaced by a newer session with
+    /// the same key ([`DisconnectReason::Replaced`]) is announced before
+    /// the newer one's `Connected`, which then takes its place as the
+    /// route.
+    fn disconnected(&self, addr: PeerAddr, reason: DisconnectReason) {
+        if reason == DisconnectReason::Replaced {
+            tracing::debug!(%addr, "data-plane session replaced by a newer one with its key");
+        }
         if let PeerAddr::Direct(at) = addr
             && self.relay_at() == Some(at)
         {
@@ -1009,7 +1030,7 @@ async fn watch_events(shared: Arc<Shared>, mut events: ::zudp::PeerEvents) {
                 key: Some(key),
             } => shared.connected(addr, key).await,
             PeerEvent::Migrated { from, to } => shared.migrated(from, to),
-            PeerEvent::Disconnected { addr, .. } => shared.disconnected(addr),
+            PeerEvent::Disconnected { addr, reason } => shared.disconnected(addr, reason),
             // Paths of a relayed session change under a stable handle;
             // sessions without a key do not exist on a secure socket.
             _ => {}

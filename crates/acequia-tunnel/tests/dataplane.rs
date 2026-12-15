@@ -266,9 +266,12 @@ async fn a_key_belongs_to_one_device() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_peer_reachable_at_many_addresses_gets_one_session() {
     // Every 127/8 address reaches a socket bound to 0.0.0.0: eight
-    // endpoints of one peer, all answering. Dials used to handshake with
-    // all of them at once, leaving the two ends with different sessions:
-    // the packet held for the session, or later ones, went missing.
+    // endpoints of one peer, all answering, each reply from 127.0.0.1
+    // whatever address was dialed. Dials of all of them at once never
+    // complete when the peer answers a dial of another address first (the
+    // reply is matched to the dial of 127.0.0.1); before zudp kept one
+    // session per key, they also left the two ends with different
+    // sessions. Either way the held packet, or later ones, went missing.
     let plane = plane();
     for round in 0..10u8 {
         let a = node(&plane, 1).await;
