@@ -16,8 +16,9 @@ workspace = true
 acequia-core.workspace = true
 bytes.workspace        = true
 thiserror.workspace    = true
-# zudp runs on tokio; the session task needs timers and a spawned task.
-tokio                  = { workspace = true, features = ["rt", "macros", "sync", "time"] }
+# zudp runs on tokio; the session task needs timers and a spawned task,
+# and invite links name coordinators the system resolver looks up (`net`).
+tokio                  = { workspace = true, features = ["rt", "macros", "sync", "time", "net"] }
 tracing.workspace      = true
 zudp.workspace         = true
 

@@ -11,7 +11,8 @@ use acequia_core::control::admin::{
     VersionView, WhoAmI,
 };
 use acequia_core::{
-    ChangeRequestId, DeviceId, DeviceName, GroupId, InviteCode, InviteId, Protocol, RuleId, UserId,
+    ChangeRequestId, DeviceId, DeviceName, GroupId, InviteCode, InviteId, InviteLink, Protocol,
+    RuleId, UserId,
 };
 
 use crate::{AdminCallError, Session};
@@ -112,10 +113,11 @@ calls! {
 
     /// Invitations.
     fn invites() -> Vec<InviteView> { AdminCall::Invites, AdminReply::Invites(invites) => invites }
-    /// Issues an invitation; the code is shown once.
-    fn create_invite(target: InviteTargetSpec, max_uses: Option<u32>, ttl_secs: u32) -> (InviteView, InviteCode) {
+    /// Issues an invitation; the code (and link, when the coordinator
+    /// has public endpoints) is shown once.
+    fn create_invite(target: InviteTargetSpec, max_uses: Option<u32>, ttl_secs: u32) -> (InviteView, InviteCode, Option<InviteLink>) {
         AdminCall::InviteCreate { target, max_uses, ttl_secs },
-        AdminReply::Invite { invite, code } => (invite, code)
+        AdminReply::Invite { invite, code, link, .. } => (invite, code, link.map(|link| *link))
     }
     /// Revokes an invitation.
     fn revoke_invite(invite: InviteId) -> () {

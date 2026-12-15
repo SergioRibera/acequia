@@ -178,6 +178,7 @@ async fn a_lost_registration_is_redeemed_again_then_the_device_authenticates() {
     let credentials = Credentials::Invite {
         code,
         name: DeviceName::try_from("laptop").unwrap(),
+        org_key: None,
     };
     let (session, mut events) = Session::start(config, credentials, None);
 

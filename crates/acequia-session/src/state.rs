@@ -214,12 +214,21 @@ impl State {
                     on_demand: self.pairs.held(),
                 })
             }
-            Credentials::Invite { code, name } => ClientMessage::Redeem(RedeemInvite {
-                code: code.clone(),
-                name: name.clone(),
-                public_key: self.device_key,
-                outbound_budget: self.outbound_budget,
-            }),
+            Credentials::Invite {
+                code,
+                name,
+                org_key,
+            } => {
+                if org_key.is_some_and(|pin| pin != hello.org_key) {
+                    return Err(Stop::OrgKeyMismatch.into());
+                }
+                ClientMessage::Redeem(RedeemInvite {
+                    code: code.clone(),
+                    name: name.clone(),
+                    public_key: self.device_key,
+                    outbound_budget: self.outbound_budget,
+                })
+            }
         };
         self.home = Some(hello.org_key.org_id());
         self.hello_org = Some(hello.org_key);
@@ -790,6 +799,7 @@ mod tests {
             Credentials::Invite {
                 code: InviteCode::generate(LocalId::from([5; 16])).unwrap(),
                 name: DeviceName::try_from("dev1").unwrap(),
+                org_key: None,
             }
         }
 
@@ -1255,6 +1265,30 @@ mod tests {
             state.identified(ServerMessage::Registered(world.registration(ME))),
             Err(End::Retry(Disconnect::Protocol(_)))
         ));
+    }
+
+    #[test]
+    fn an_invite_pinning_another_organization_never_sends_its_code() {
+        let world = World::new();
+        let other = World::new_other();
+        let pinned = |org_key| {
+            let Credentials::Invite { code, name, .. } = World::invite() else {
+                unreachable!()
+            };
+            Credentials::Invite {
+                code,
+                name,
+                org_key: Some(org_key),
+            }
+        };
+        let mut state = World::state(pinned(other.org.public_key()), None);
+        assert!(matches!(
+            state.hello(world.hello()),
+            Err(End::Stop(Stop::OrgKeyMismatch))
+        ));
+        let mut state = World::state(pinned(world.org.public_key()), None);
+        let (_, request) = state.hello(world.hello()).unwrap();
+        assert!(matches!(request, ClientMessage::Redeem(_)));
     }
 
     #[test]

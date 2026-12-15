@@ -61,6 +61,7 @@ mod backoff;
 mod driver;
 mod on_demand;
 mod reassembly;
+mod resolve;
 mod socket;
 mod state;
 
@@ -82,6 +83,7 @@ use acequia_core::{PostureReport, PostureRequired};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+pub use self::resolve::{CoordinatorResolver, DEFAULT_RESOLVE_TIMEOUT, ResolveError};
 pub use self::socket::{SocketHook, UnderlaySocket};
 
 /// Default [`SessionConfig::outbound_budget`] on desktop and server
@@ -200,6 +202,10 @@ pub enum Credentials {
         code: InviteCode,
         /// The host name the device asks for.
         name: DeviceName,
+        /// The organization key to expect (from an invite link): a
+        /// coordinator presenting another one is refused before the code
+        /// is sent.
+        org_key: Option<OrgPublicKey>,
     },
     /// A registered device.
     Device {
