@@ -128,11 +128,7 @@ impl Harness {
             platform: PlatformHandle(platform.clone()),
             form: opts.form,
             insets,
-            theme: if opts.dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
+            theme: ThemeMode::System,
             system_dark: opts.dark,
             theme_feed: Feed::none(),
             links: Feed::none(),

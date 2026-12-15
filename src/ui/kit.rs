@@ -134,6 +134,8 @@ pub fn card(palette: Palette) -> Rect {
                 .fill(palette.border),
         )
         .corner_radius(12.)
+        // Rows fill their own background; the 1 px keeps the border visible.
+        .padding(1.)
         .overflow(Overflow::Clip)
 }
 
