@@ -18,6 +18,7 @@ use acequia_core::control::ServerMessage;
 use tokio::sync::{Notify, mpsc};
 
 use super::session::{Input, SessionId};
+use crate::Affected;
 
 /// Why [`Router::deliver`] could not hand a message over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -53,11 +54,13 @@ struct Attached {
 
 /// What the router leaves for one session: queued messages, the latest
 /// endpoints of its peers (coalesced, so a busy peer never fills the
-/// queue) and whether a newer session of the device replaced it.
+/// queue), whether its netmap may have changed and whether a newer session
+/// of the device replaced it.
 #[derive(Debug)]
 pub(super) struct Mailbox {
     inbox: mpsc::WeakSender<Input>,
     endpoints: Mutex<BTreeMap<DeviceId, Vec<SocketAddr>>>,
+    stale: AtomicBool,
     replaced: AtomicBool,
     ready: Notify,
 }
@@ -67,6 +70,7 @@ impl Mailbox {
         Self {
             inbox,
             endpoints: Mutex::default(),
+            stale: AtomicBool::new(false),
             replaced: AtomicBool::new(false),
             ready: Notify::new(),
         }
@@ -80,6 +84,11 @@ impl Mailbox {
     /// Whether a newer session of the same device took over.
     pub(super) fn replaced(&self) -> bool {
         self.replaced.load(Ordering::Acquire)
+    }
+
+    /// Whether the netmap may have changed since the last call.
+    pub(super) fn take_stale(&self) -> bool {
+        self.stale.swap(false, Ordering::AcqRel)
     }
 
     /// The peer endpoints left since the last call.
@@ -107,6 +116,11 @@ impl Mailbox {
             .retain(|peer, _| !peers.contains(peer));
     }
 
+    fn mark_stale(&self) {
+        self.stale.store(true, Ordering::Release);
+        self.ready.notify_one();
+    }
+
     fn replace(&self) {
         self.replaced.store(true, Ordering::Release);
         self.ready.notify_one();
@@ -132,6 +146,42 @@ impl Router {
         inbox
             .try_send(Input::Push(Box::new(message)))
             .map_err(|_| DeliverError::Overloaded)
+    }
+
+    /// Tells the sessions of the `affected` devices that their netmap may
+    /// have changed; each syncs once it gets to it. Returns how many were
+    /// told.
+    pub(super) fn netmap_changed(&self, affected: &Affected) -> usize {
+        let state = self.lock();
+        let mut told = 0;
+        match affected {
+            Affected::All => {
+                for attached in state.sessions.values() {
+                    attached.mailbox.mark_stale();
+                    told += 1;
+                }
+            }
+            Affected::Devices(devices) => {
+                // Walk the smaller side: few changes, or few sessions here.
+                if devices.len() <= state.sessions.len() {
+                    for attached in devices
+                        .iter()
+                        .filter_map(|device| state.sessions.get(device))
+                    {
+                        attached.mailbox.mark_stale();
+                        told += 1;
+                    }
+                } else {
+                    for (device, attached) in &state.sessions {
+                        if devices.contains(device) {
+                            attached.mailbox.mark_stale();
+                            told += 1;
+                        }
+                    }
+                }
+            }
+        }
+        told
     }
 
     /// Whether this replica holds a session of `device`.

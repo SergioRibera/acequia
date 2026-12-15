@@ -8,6 +8,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use acequia_core::control::{
     AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage, ControlError,
@@ -148,7 +149,6 @@ impl<C: Clock + 'static> Session<C> {
         let config = &self.shared.config;
         let auth_deadline = Instant::now() + config.auth_timeout;
         let mut last_heard = Instant::now();
-        let mut revision = self.shared.revision.clone();
         let mut idle = tokio::time::interval(config.session_timeout / 4);
         let session_timeout = config.session_timeout;
         let flow = loop {
@@ -174,10 +174,6 @@ impl<C: Clock + 'static> Session<C> {
                     tracing::debug!(session = %self.id, "no device identified in time");
                     self.refuse(ControlError::NotAuthenticated).await
                 }
-                changed = revision.changed(), if streaming => match changed {
-                    Ok(()) => self.follow_revision().await,
-                    Err(_) => Flow::Close,
-                },
                 () = wait_mailbox(mailbox.as_deref()), if streaming => self.drain_mailbox().await,
                 _ = idle.tick() => {
                     // Frames still queued were heard, however long this
@@ -335,6 +331,10 @@ impl<C: Clock + 'static> Session<C> {
             Phase::Streaming(streaming) => streaming.sent,
             Phase::Hello | Phase::Identify => return Flow::Continue,
         };
+        self.shared
+            .stats
+            .revision_syncs
+            .fetch_add(1, Ordering::Relaxed);
         self.sync_from(have).await
     }
 
@@ -520,6 +520,15 @@ impl<C: Clock + 'static> Session<C> {
             tracing::debug!(session = %self.id, "a newer session of the device took over");
             return Flow::Close;
         }
+        if streaming.mailbox.take_stale() {
+            let flow = self.follow_revision().await;
+            if flow != Flow::Continue {
+                return flow;
+            }
+        }
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
         for (peer, endpoints) in streaming.mailbox.take_endpoints() {
             let message = ServerMessage::PeerEndpoints(PeerEndpoints { peer, endpoints });
             if self.send(message).await != Flow::Continue {

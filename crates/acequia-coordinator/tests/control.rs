@@ -72,6 +72,7 @@ on_every_backend!(
     unidentified_sessions_time_out,
     large_netmaps_arrive_in_chunks,
     interrupted_transfers_recover,
+    revisions_sync_only_affected_sessions,
 );
 
 /// How long a test waits for something that should happen.
@@ -771,5 +772,67 @@ async fn interrupted_transfers_recover(h: Harness) {
     };
     assert_eq!(netmap, expected);
     drop(conn);
+    control.stop().await;
+}
+
+/// Waits until the server ran no revision sync for a while, then returns
+/// how many it ran.
+async fn revision_syncs_settle(control: &Control) -> u64 {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let before = control.stats.revision_syncs();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if control.stats.revision_syncs() == before {
+                return before;
+            }
+        }
+    })
+    .await
+    .expect("revision syncs never settled")
+}
+
+async fn revisions_sync_only_affected_sessions(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut laptop = Node::register(&h, &control, "laptop").await;
+    let mut server = Node::register(&h, &control, "server").await;
+    let mut outsider = Node::register(&h, &control, "outsider").await;
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
+        .await
+        .unwrap();
+    laptop
+        .netmap_until(|netmap| netmap.peers.contains_key(&server.device))
+        .await;
+    server
+        .netmap_until(|netmap| netmap.peers.contains_key(&laptop.device))
+        .await;
+    let before = revision_syncs_settle(&control).await;
+
+    // Renaming the server changes its own record and the laptop's peer
+    // entry; the outsider's session is not even asked to look.
+    h.admin
+        .rename_device(server.device, DeviceName::try_from("server2").unwrap())
+        .await
+        .unwrap();
+    let renamed = laptop
+        .netmap_until(|netmap| {
+            netmap.peers.get(&server.device).is_some_and(|peer| {
+                peer.record
+                    .verify(&h.trusted())
+                    .is_ok_and(|record| record.name.as_str() == "server2")
+            })
+        })
+        .await;
+    acked(&h, laptop.device, renamed.version).await;
+    assert_eq!(revision_syncs_settle(&control).await - before, 2);
+    while let Ok(event) = outsider.events.try_recv() {
+        assert!(
+            !matches!(event, Event::Netmap(_)),
+            "the outsider got a netmap: {event:?}"
+        );
+    }
+    for node in [laptop, server, outsider] {
+        node.session.shutdown().await;
+    }
     control.stop().await;
 }

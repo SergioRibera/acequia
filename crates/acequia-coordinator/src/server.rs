@@ -20,13 +20,16 @@
 //! session task of its peer (one per handshake, bounded queue). Sessions
 //! end on a protocol error, a rejection, revocation, silence past the
 //! session timeout, a transport disconnect or shutdown. Background tasks
-//! poll the directory revision (sessions push netmap updates when it
-//! moves), refresh blocklist sources when due and prune the change log.
+//! poll the directory revision, refresh blocklist sources when due and prune
+//! the change log. When the revision moves, only the sessions of the nodes
+//! the changes may affect (as the netmap cache reports them) sync; when that
+//! is not known, every session does.
 //!
 //! # Replicas
 //!
 //! Replicas share only the database. Netmap updates work across replicas
-//! because every replica polls the shared revision. Endpoints and other
+//! because every replica polls the shared revision and applies the change
+//! log to its own cache. Endpoints and other
 //! session messages go through [`Router::deliver`], which reaches only the
 //! sessions this replica holds; nodes whose sessions sit on different
 //! replicas do not exchange endpoints yet.
@@ -45,14 +48,14 @@ use acequia_core::control::{ClientMessage, Envelope, ServerMessage};
 use acequia_core::{DevicePublicKey, StaticKeypair};
 use acequia_dns::Fetcher;
 use bytes::Bytes;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use zudp::{Keypair, PeerAddr, PeerEvent, RawBytes, Zudp, ZudpSocket};
 
 pub use router::{DeliverError, Router};
 
 use crate::model::Clock;
-use crate::{BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, Coordinator, RefreshScope};
+use crate::{Affected, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, Coordinator, RefreshScope};
 use session::{Input, Session, SessionId};
 
 /// UDP port `serve` listens on by default.
@@ -132,6 +135,7 @@ pub enum ServeError {
 pub struct ServerStats {
     sessions: AtomicUsize,
     rejected_sessions: AtomicU64,
+    revision_syncs: AtomicU64,
 }
 
 impl ServerStats {
@@ -146,6 +150,13 @@ impl ServerStats {
     pub fn rejected_sessions(&self) -> u64 {
         self.rejected_sessions.load(Ordering::Relaxed)
     }
+
+    /// Syncs sessions ran because the directory revision moved (not the
+    /// first sync of a session, nor resyncs the node asked for).
+    #[must_use]
+    pub fn revision_syncs(&self) -> u64 {
+        self.revision_syncs.load(Ordering::Relaxed)
+    }
 }
 
 /// What every session shares.
@@ -154,7 +165,7 @@ struct Shared<C> {
     router: Router,
     config: ServerConfig,
     sender: zudp::ZudpSender,
-    revision: watch::Receiver<u64>,
+    stats: Arc<ServerStats>,
 }
 
 /// A bound control server.
@@ -251,7 +262,6 @@ impl<C: Clock + 'static> Server<C> {
             stats,
         } = self;
         let mut background = JoinSet::new();
-        let revision = spawn_revision_watch(&mut background, &coordinator, config.revision_poll);
         if let Some(fetcher) = fetcher {
             background.spawn(refresh_blocklists(Arc::clone(&coordinator), fetcher));
         }
@@ -263,8 +273,9 @@ impl<C: Clock + 'static> Server<C> {
             router: Router::default(),
             config,
             sender: socket.sender(),
-            revision,
+            stats: Arc::clone(&stats),
         });
+        background.spawn(watch_revision(Arc::clone(&shared)));
         let mut dispatcher = Dispatcher {
             shared,
             stats,
@@ -436,34 +447,42 @@ impl<C: Clock + 'static> Dispatcher<C> {
     }
 }
 
-/// Polls the organization's revision and publishes it. Every replica polls
-/// the shared database, so a write on any replica reaches the sessions of
-/// all of them within one interval.
-fn spawn_revision_watch<C: Clock + 'static>(
-    background: &mut JoinSet<()>,
-    coordinator: &Arc<Coordinator<C>>,
-    interval: Duration,
-) -> watch::Receiver<u64> {
-    let (publish, revision) = watch::channel(0);
-    let coordinator = Arc::clone(coordinator);
-    background.spawn(async move {
-        let mut ticks = tokio::time::interval(interval);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            ticks.tick().await;
-            match coordinator.org().await {
-                Ok(org) => {
-                    publish.send_if_modified(|current| {
-                        let moved = *current != org.revision;
-                        *current = org.revision;
-                        moved
-                    });
-                }
-                Err(error) => tracing::warn!(%error, "cannot read the directory revision"),
+/// Polls the organization's revision. Every replica polls the shared
+/// database, so a write on any replica reaches the sessions of all of them
+/// within one interval. When it moved, the sessions of the nodes the
+/// changes may affect are told to sync; every session is when the affected
+/// nodes cannot be told (the netmap cache failed), since syncing a node
+/// whose netmap did not change only costs a transaction.
+async fn watch_revision<C: Clock + 'static>(shared: Arc<Shared<C>>) {
+    let coordinator = &shared.coordinator;
+    let mut ticks = tokio::time::interval(shared.config.revision_poll);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Sessions sync when they start; only later moves matter.
+    let mut seen: Option<u64> = None;
+    loop {
+        ticks.tick().await;
+        let revision = match coordinator.org().await {
+            Ok(org) => org.revision,
+            Err(error) => {
+                tracing::warn!(%error, "cannot read the directory revision");
+                continue;
             }
-        }
-    });
-    revision
+        };
+        let Some(after) = seen.filter(|&after| after < revision) else {
+            seen = Some(seen.map_or(revision, |seen| seen.max(revision)));
+            continue;
+        };
+        let (through, affected) = match coordinator.affected_since(after).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::warn!(%error, "cannot tell which netmaps changed; syncing every session");
+                (revision, Affected::All)
+            }
+        };
+        let told = shared.router.netmap_changed(&affected);
+        tracing::debug!(after, through, told, "directory revision moved");
+        seen = Some(through.max(revision));
+    }
 }
 
 async fn refresh_blocklists<C: Clock>(coordinator: Arc<Coordinator<C>>, fetcher: Fetcher) {

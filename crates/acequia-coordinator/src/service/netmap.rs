@@ -24,7 +24,7 @@
 //! no change touched keeps its version and gets [`NetmapUpdate::Current`],
 //! on every replica alike, whatever revision each replica's cache reached.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -44,6 +44,52 @@ use crate::store::{Changed, Span, Tx};
 /// instead of applying the change log: past this, re-reading every row costs
 /// about as much as reading the changed ones.
 pub const DEFAULT_INCREMENTAL_LIMIT: usize = 10_000;
+
+/// Cache updates remembered for [`Coordinator::affected_since`]; older
+/// spans answer [`Affected::All`].
+const HISTORY: usize = 1_024;
+
+/// The nodes whose netmap may have changed over a span of revisions.
+///
+/// Only ever decides whether a node's netmap is worth looking at: what
+/// the node is sent is still decided by comparing netmaps. A superset is
+/// always correct, so anything uncertain is [`Affected::All`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Affected {
+    /// Every node: the span is not fully known (a full reload, a span
+    /// older than the remembered history, an error).
+    All,
+    /// Only these nodes.
+    Devices(BTreeSet<DeviceId>),
+}
+
+impl Affected {
+    /// Whether `device`'s netmap may have changed.
+    #[must_use]
+    pub fn contains(&self, device: DeviceId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Devices(devices) => devices.contains(&device),
+        }
+    }
+
+    fn extend(&mut self, other: &Self) {
+        match (&mut *self, other) {
+            (Self::All, _) => {}
+            (Self::Devices(_), Self::All) => *self = Self::All,
+            (Self::Devices(devices), Self::Devices(more)) => devices.extend(more),
+        }
+    }
+}
+
+/// One move of the cache: from `after` (`None` for a full load) to
+/// `through`, and the nodes it may have affected.
+#[derive(Debug)]
+struct Step {
+    after: Option<u64>,
+    through: u64,
+    affected: Affected,
+}
 
 /// What a node needs to catch up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +160,8 @@ pub(super) struct Cache {
     limit: usize,
     full_loads: AtomicU64,
     incremental_updates: AtomicU64,
+    /// The latest moves of the snapshot, oldest first, contiguous.
+    history: Mutex<VecDeque<Step>>,
 }
 
 impl Default for Cache {
@@ -130,6 +178,7 @@ impl Cache {
             limit,
             full_loads: AtomicU64::new(0),
             incremental_updates: AtomicU64::new(0),
+            history: Mutex::default(),
         }
     }
 
@@ -148,27 +197,69 @@ impl Cache {
             .snapshot
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        match update {
+        let step = match update {
             Update::Full(snapshot) => {
+                let through = snapshot.revision;
                 *guard = Some(*snapshot);
                 self.full_loads.fetch_add(1, Ordering::Relaxed);
+                Step {
+                    after: None,
+                    through,
+                    affected: Affected::All,
+                }
             }
             Update::Delta(delta) => {
                 let Some(cached) = guard.as_mut() else {
                     return;
                 };
+                let after = cached.revision;
                 match cached.apply(*delta) {
-                    Ok(()) => {
+                    Ok(affected) => {
                         self.incremental_updates.fetch_add(1, Ordering::Relaxed);
+                        Step {
+                            after: Some(after),
+                            through: cached.revision,
+                            affected: Affected::Devices(affected),
+                        }
                     }
                     Err(error) => {
-                        // Half applied: drop it, the next read reloads.
+                        // Half applied: drop it, the next read reloads (and
+                        // records a full load, which affects everyone).
                         tracing::warn!(%error, "cannot apply the change log; reloading netmaps");
                         *guard = None;
+                        return;
                     }
                 }
             }
+        };
+        let mut history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        if history.len() == HISTORY {
+            history.pop_front();
         }
+        history.push_back(step);
+    }
+
+    /// The nodes the cache's moves past revision `after` may have affected,
+    /// and the revision they reach.
+    fn affected_since(&self, after: u64) -> (u64, Affected) {
+        let history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut steps = history.iter().skip_while(|step| step.through <= after);
+        let Some(first) = steps.next() else {
+            let through = history.back().map_or(after, |step| step.through);
+            return (through.max(after), Affected::Devices(BTreeSet::new()));
+        };
+        // The span must start inside the history: a gap or a full load
+        // leaves moves unaccounted for.
+        let mut affected = match first.after {
+            Some(start) if start <= after => first.affected.clone(),
+            Some(_) | None => Affected::All,
+        };
+        let mut through = first.through;
+        for step in steps {
+            affected.extend(&step.affected);
+            through = step.through;
+        }
+        (through, affected)
     }
 
     fn stats(&self) -> NetmapCacheStats {
@@ -319,9 +410,11 @@ impl Snapshot {
     }
 
     /// Moves the snapshot forward by `delta`, keeping the views of the nodes
-    /// the changes cannot affect. On error the snapshot is half updated and
-    /// must be dropped.
-    fn apply(&mut self, delta: Delta) -> Result<(), Error> {
+    /// the changes cannot affect, and returns the nodes whose netmap may
+    /// have changed: those the compiler reports, the changed devices and
+    /// the members of groups whose blocklists changed. On error the
+    /// snapshot is half updated and must be dropped.
+    fn apply(&mut self, delta: Delta) -> Result<BTreeSet<DeviceId>, Error> {
         let Delta {
             span,
             changes,
@@ -338,6 +431,7 @@ impl Snapshot {
             .collect();
         let mut compiled = Vec::with_capacity(changes.len());
         let mut dropped = Vec::new();
+        let mut regrouped = Vec::new();
         for &change in &changes {
             match change {
                 Changed::Device(id) => {
@@ -380,6 +474,7 @@ impl Snapshot {
                     } else {
                         self.blocklists.insert(group, pinned);
                     }
+                    regrouped.push(group);
                 }
                 Changed::Policy => compiled.push(Change::Policy),
             }
@@ -393,6 +488,11 @@ impl Snapshot {
         for device in affected.iter().chain(&dropped) {
             views.remove(device);
         }
+        let mut affected = affected;
+        affected.extend(dropped);
+        for group in regrouped {
+            affected.extend(self.compiler.devices_in(group));
+        }
         self.revision = span.through;
         tracing::debug!(
             after = span.after,
@@ -401,7 +501,7 @@ impl Snapshot {
             affected = affected.len(),
             "netmap cache updated in place"
         );
-        Ok(())
+        Ok(affected)
     }
 
     fn version(&self) -> NetmapVersion {
@@ -647,6 +747,23 @@ impl<C: Clock> Coordinator<C> {
         let state = tx.netmap_state(device).await?;
         tx.commit().await?;
         Ok(state.acked.map(|netmap| netmap.version))
+    }
+
+    /// The nodes whose netmap may have changed since revision `after`, and
+    /// the revision that answer reaches. Brings this replica's cache to the
+    /// current revision first.
+    ///
+    /// Only decides which nodes are worth a [`Coordinator::sync`]; what a
+    /// node is sent never depends on it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Compile`], [`Error::Store`].
+    pub async fn affected_since(&self, after: u64) -> Result<(u64, Affected), Error> {
+        let mut tx = self.store.read().await?;
+        self.with_snapshot(&mut tx, |_| ()).await?;
+        tx.commit().await?;
+        Ok(self.netmaps.affected_since(after))
     }
 
     /// How this replica's netmap cache has been kept current.
