@@ -452,10 +452,22 @@ fn replica_messages_round_trip() {
     let messages = [
         ReplicaMessage::Hello {
             replica: ReplicaId([1; 16]),
-            sessions: vec![fixture.device(1), fixture.device(2)],
+            sessions: vec![
+                SessionClaim {
+                    device: fixture.device(1),
+                    since: 1,
+                },
+                SessionClaim {
+                    device: fixture.device(2),
+                    since: 2,
+                },
+            ],
         },
         ReplicaMessage::Sessions {
-            attached: vec![fixture.device(3)],
+            attached: vec![SessionClaim {
+                device: fixture.device(3),
+                since: 3,
+            }],
             detached: vec![fixture.device(1)],
         },
         ReplicaMessage::Endpoints(PeerEndpoints {

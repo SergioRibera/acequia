@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use acequia_core::DeviceId;
-use acequia_core::control::{ReplicaId, ReplicaMessage, ServerMessage};
+use acequia_core::control::{ReplicaId, ReplicaMessage, ServerMessage, SessionClaim};
 use tokio::sync::{Notify, mpsc};
 use zudp::PeerAddr;
 
@@ -85,6 +85,8 @@ struct Link {
 #[derive(Debug)]
 struct Attached {
     session: SessionId,
+    /// When it attached here, as announced to the other replicas.
+    since: u64,
     slot: u32,
     mailbox: Arc<Mailbox>,
     endpoints: Vec<SocketAddr>,
@@ -292,10 +294,12 @@ impl Router {
             previous.mailbox.replace();
         }
         let slot = state.allocate_slot(device);
+        let since = now_millis();
         state.sessions.insert(
             device,
             Attached {
                 session,
+                since,
                 slot,
                 mailbox,
                 endpoints: Vec::new(),
@@ -304,7 +308,7 @@ impl Router {
             },
         );
         state.broadcast(&ReplicaMessage::Sessions {
-            attached: vec![device],
+            attached: vec![SessionClaim { device, since }],
             detached: Vec::new(),
         });
     }
@@ -531,4 +535,13 @@ pub fn measure_router(sessions: &[DeviceId], peers: &Arc<[DeviceId]>) -> Router 
         router.set_peers(device, SessionId(n), Arc::clone(peers));
     }
     router
+}
+
+/// Milliseconds since the Unix epoch; 0 when the clock reads earlier.
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }

@@ -19,7 +19,7 @@
 use std::net::SocketAddr;
 
 use acequia_core::DeviceId;
-use acequia_core::control::{PeerEndpoints, ReplicaId, ReplicaMessage};
+use acequia_core::control::{PeerEndpoints, ReplicaId, ReplicaMessage, SessionClaim};
 use tokio::sync::mpsc;
 use zudp::PeerAddr;
 
@@ -37,7 +37,14 @@ impl Router {
         let mut state = self.lock();
         let hello = ReplicaMessage::Hello {
             replica: self.me,
-            sessions: state.sessions.keys().copied().collect(),
+            sessions: state
+                .sessions
+                .iter()
+                .map(|(&device, attached)| SessionClaim {
+                    device,
+                    since: attached.since,
+                })
+                .collect(),
         };
         if out.try_send(hello).is_ok() {
             state.links.insert(peer, Link { replica: None, out });
@@ -179,10 +186,12 @@ impl State {
 
     /// `replica` holds sessions of `devices` now; the ones sessions here
     /// watch are asked for, in batches.
-    fn remote_attached_all(&mut self, replica: ReplicaId, devices: &[DeviceId]) {
+    fn remote_attached_all(&mut self, replica: ReplicaId, claims: &[SessionClaim]) {
         let mut watched = Vec::new();
-        for &device in devices {
-            self.remote_attached(replica, device);
+        for &SessionClaim { device, since } in claims {
+            if !self.remote_attached(replica, device, since) {
+                continue;
+            }
             if self.watchers.contains_key(&device) {
                 watched.push(device);
             }
@@ -197,8 +206,19 @@ impl State {
         }
     }
 
-    /// `replica` holds a session of `device` now.
-    fn remote_attached(&mut self, replica: ReplicaId, device: DeviceId) {
+    /// `replica` holds a session of `device` that attached at `since`.
+    /// Returns whether the claim was taken: a session here that attached
+    /// later is the live one, and the claim is a stale session the other
+    /// replica has not noticed ended yet (it drops it when this replica's
+    /// own claim reaches it).
+    fn remote_attached(&mut self, replica: ReplicaId, device: DeviceId, since: u64) -> bool {
+        if self
+            .sessions
+            .get(&device)
+            .is_some_and(|local| local.since >= since)
+        {
+            return false;
+        }
         // The node moved: a session of it here is stale.
         if let Some(local) = self.take_session(device) {
             local.mailbox.replace();
@@ -212,6 +232,7 @@ impl State {
         {
             self.post_to_watchers(device, &[]);
         }
+        true
     }
 
     /// `replica` no longer holds a session of `device`. Ignored when the

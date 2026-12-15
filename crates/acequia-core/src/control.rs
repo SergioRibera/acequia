@@ -40,7 +40,7 @@ pub use on_demand::{
     Connect, ConnectOutcome, ConnectResult, Forget, HeldPair, Incoming, Lookup, LookupAnswer,
     LookupKey, LookupResult, OnDemand, OnDemandPeer, RequestId,
 };
-pub use replica::{ReplicaId, ReplicaMessage};
+pub use replica::{ReplicaId, ReplicaMessage, SessionClaim};
 
 use crate::{
     DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapDelta, NetmapVersion,

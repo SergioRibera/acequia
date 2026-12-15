@@ -46,6 +46,20 @@ impl fmt::Debug for ReplicaId {
     }
 }
 
+/// A session a replica holds, and when it attached there.
+///
+/// When two replicas both claim a device (a node moved while the links
+/// were catching up), the later attachment is the live session and the
+/// earlier one is stale.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct SessionClaim {
+    /// The device.
+    pub device: DeviceId,
+    /// When its session attached on the sender, in milliseconds since the
+    /// Unix epoch of the sender's clock.
+    pub since: u64,
+}
+
 /// One message on a replica link. `Debug` hides endpoints.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ReplicaMessage {
@@ -53,13 +67,13 @@ pub enum ReplicaMessage {
     Hello {
         /// The sender.
         replica: ReplicaId,
-        /// Devices with a session on the sender.
-        sessions: Vec<DeviceId>,
+        /// Sessions on the sender.
+        sessions: Vec<SessionClaim>,
     },
     /// Sessions the sender gained or lost since its last message.
     Sessions {
-        /// Devices now with a session on the sender.
-        attached: Vec<DeviceId>,
+        /// Sessions now on the sender.
+        attached: Vec<SessionClaim>,
         /// Devices whose session on the sender ended.
         detached: Vec<DeviceId>,
     },
