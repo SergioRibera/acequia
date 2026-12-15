@@ -1106,10 +1106,33 @@ impl<D: DataPlane> Node<D> {
     }
 
     /// The underlay addresses that must stay outside the tunnel when it
-    /// takes the default routes: the coordinator, the relay and the public
-    /// endpoints of every peer (private ones sit behind more specific
-    /// routes of the host already).
+    /// takes the default routes: the coordinator, the relay and every
+    /// peer's endpoints, private ones included (a routed private network
+    /// is reached through the default gateway too), except those on a link
+    /// of the host itself, whose connected route is already more specific.
     fn bypass_targets(&self) -> Vec<IpAddr> {
+        let on_link: Vec<crate::exit::IpPrefix> = istmo_vpn::desktop::NetworkInterfaces::snapshot()
+            .map(|interfaces| {
+                interfaces
+                    .iter()
+                    .filter(|interface| !interface.is_istmo_tunnel() && !interface.is_loopback())
+                    .flat_map(|interface| {
+                        interface
+                            .addresses()
+                            .iter()
+                            .map(istmo_vpn::desktop::InterfaceAddress::prefix)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let needs_bypass = |ip: &IpAddr| {
+            !ip.is_loopback()
+                && !ip.is_unspecified()
+                && crate::translate::outside_mesh(*ip)
+                && !on_link
+                    .iter()
+                    .any(|prefix| crate::exit::contains(*prefix, *ip))
+        };
         let coordinator = self
             .identity
             .as_ref()
@@ -1128,7 +1151,7 @@ impl<D: DataPlane> Node<D> {
                 view_endpoints
                     .chain(self.endpoints.values().flatten())
                     .map(SocketAddr::ip)
-                    .filter(|ip| crate::exit::is_public(*ip)),
+                    .filter(needs_bypass),
             )
             .collect();
         targets.sort_unstable();

@@ -80,7 +80,7 @@ impl DestinationPolicy {
 }
 
 /// Whether `prefix` covers `addr`.
-fn contains(prefix: IpPrefix, addr: IpAddr) -> bool {
+pub(crate) fn contains(prefix: IpPrefix, addr: IpAddr) -> bool {
     let len = u32::from(prefix.prefix_len());
     match (prefix.network(), addr) {
         (IpAddr::V4(net), IpAddr::V4(addr)) => {
@@ -314,6 +314,7 @@ mod tests {
         let policy = DestinationPolicy::default();
         for public in [
             "1.1.1.1",
+            "192.0.2.1",
             "198.51.100.2",
             "2606:4700::1111",
             "2001:db8::1",
