@@ -36,7 +36,7 @@ mod directory;
 mod policy;
 mod reference;
 
-pub use compiler::{Change, Compiler};
+pub use compiler::{Affected, Change, Compiler, DirectedView, NetmapView};
 pub use directory::{Directory, DirectoryError};
 pub use policy::{CompileError, NodeView, Policy, PolicyError};
 pub use reference::Reference;

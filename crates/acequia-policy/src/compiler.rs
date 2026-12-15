@@ -24,9 +24,12 @@
 //! in-place updates.
 
 mod affected;
+mod directed;
 mod scope;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{PoisonError, RwLock};
 
 use acequia_core::{DeviceId, InboundRule, Subject};
 use cedar_policy::{
@@ -34,8 +37,9 @@ use cedar_policy::{
 };
 use rayon::prelude::*;
 
-pub use affected::Change;
 use affected::changed_policies;
+pub use affected::{Affected, Change};
+pub use directed::{DirectedView, NetmapView};
 use scope::Scope;
 
 use crate::directory::{Directory, EntityRef, Index};
@@ -106,6 +110,10 @@ pub struct Compiler {
     /// Entities the conditional policies name, sorted: every Cedar request
     /// carries them.
     literals: Vec<u32>,
+    /// Cedar's answers on the conditional policies by pair of signatures,
+    /// shared by the single-pair queries ([`Compiler::allows`]); cleared on
+    /// every update, since literal memberships may have moved.
+    answers: RwLock<HashMap<(u128, u128), Answer>>,
 }
 
 impl std::fmt::Debug for Compiler {
@@ -129,6 +137,7 @@ impl Compiler {
             forbids: Vec::new(),
             permit_by_id: HashMap::new(),
             literals: Vec::new(),
+            answers: RwLock::default(),
         };
         compiler.resolve_policies();
         Ok(compiler)
@@ -157,6 +166,26 @@ impl Compiler {
         directory: &Directory,
         changes: &[Change],
     ) -> Result<BTreeSet<DeviceId>, CompileError> {
+        Ok(self
+            .update_by_direction(policy, directory, changes)?
+            .into_keys()
+            .collect())
+    }
+
+    /// [`Compiler::update`], telling for each affected device which side of
+    /// its view may have changed: exactly what
+    /// [`Compiler::affected_by_direction_since`] reports between a compiler
+    /// of the previous state and a fresh compiler of the new one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Compiler::update`].
+    pub fn update_by_direction(
+        &mut self,
+        policy: &Policy,
+        directory: &Directory,
+        changes: &[Change],
+    ) -> Result<BTreeMap<DeviceId, Affected>, CompileError> {
         let edited = if changes.contains(&Change::Policy) {
             changed_policies(self.rules(), policy.rules())
         } else {
@@ -171,14 +200,18 @@ impl Compiler {
                 Change::Policy => None,
             })
             .collect();
-        let mut affected = BTreeSet::new();
+        let mut affected = BTreeMap::new();
         self.collect_affected(changes, &edited, &mut affected);
         self.index
             .update(directory, &policy.rules().types, entities)?;
         self.policy = policy.clone();
         self.resolve_policies();
+        self.answers
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.collect_affected(changes, &edited, &mut affected);
-        affected.retain(|&device| self.index.device_position(device).is_some());
+        affected.retain(|&device, _| self.index.device_position(device).is_some());
         Ok(affected)
     }
 
@@ -274,15 +307,25 @@ impl Compiler {
     }
 
     fn views_at(&self, positions: Vec<u32>) -> BTreeMap<DeviceId, NodeView> {
+        self.par_map(positions, |node, scratch| {
+            self.view_at(node, RuleForm::Grouped, scratch)
+        })
+    }
+
+    /// `compute` for every node of `positions`, in parallel.
+    fn par_map<T: Send>(
+        &self,
+        positions: Vec<u32>,
+        compute: impl Fn(u32, &mut Scratch) -> T + Sync,
+    ) -> BTreeMap<DeviceId, T> {
         // Each split of the work allocates per-device marks; bound the
         // number of splits so that cost stays below the views themselves.
         let min_len = positions.len() / (rayon::current_num_threads() * 64);
-        let views: Vec<(DeviceId, NodeView)> = positions
+        let views: Vec<(DeviceId, T)> = positions
             .into_par_iter()
             .with_min_len(min_len.max(1))
             .map_init(Scratch::default, |scratch, node| {
-                let view = self.view_at(node, RuleForm::Grouped, scratch);
-                (self.index.device(node), view)
+                (self.index.device(node), compute(node, scratch))
             })
             .collect();
         views.into_iter().collect()
@@ -409,7 +452,7 @@ impl Compiler {
             }
         }
         for &permit in grouped.iter() {
-            self.group_rules(permit, node, &mut rules_out);
+            self.add_group_rules(permit, node, &mut rules_out);
         }
 
         peers.sort_unstable();
@@ -453,6 +496,24 @@ impl Compiler {
         decision: &mut Decision,
     ) {
         let Decision { matched, cache } = decision;
+        self.decide_with(from, to, direction, permits, forbids, matched, cache);
+    }
+
+    /// [`Compiler::decide`] with any store of Cedar's answers.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the pair, its side, its policies and the answer store are all inputs of one decision"
+    )]
+    fn decide_with(
+        &self,
+        from: u32,
+        to: u32,
+        direction: Direction,
+        permits: &[usize],
+        forbids: &[usize],
+        matched: &mut Vec<usize>,
+        answers: &mut impl Answers,
+    ) {
         matched.clear();
         let other = match direction {
             Direction::Inbound => from,
@@ -481,7 +542,7 @@ impl Compiler {
             }
         }
         if (conditional_permit || (conditional_forbid && !matched.is_empty()))
-            && !self.conditional(from, to, cache, matched)
+            && !self.conditional(from, to, answers, matched)
         {
             matched.clear();
         }
@@ -500,21 +561,19 @@ impl Compiler {
         &self,
         from: u32,
         to: u32,
-        cache: &mut HashMap<(u128, u128), Option<Vec<usize>>>,
+        answers: &mut impl Answers,
         matched: &mut Vec<usize>,
     ) -> bool {
-        let uncached;
         let answer = if let (Some(from_signature), Some(to_signature)) =
             (self.signature(from), self.signature(to))
         {
-            cache
-                .entry((from_signature, to_signature))
-                .or_insert_with(|| self.authorize_conditional(from, to))
+            answers.answer((from_signature, to_signature), || {
+                self.authorize_conditional(from, to)
+            })
         } else {
-            uncached = self.authorize_conditional(from, to);
-            &uncached
+            Cow::Owned(self.authorize_conditional(from, to))
         };
-        match answer {
+        match answer.as_ref() {
             Some(permits) => {
                 matched.extend_from_slice(permits);
                 true
@@ -544,7 +603,7 @@ impl Compiler {
     /// is satisfied. Each policy is evaluated on its own, so combining this
     /// with the scope-decided policies gives Cedar's answer for the whole
     /// set.
-    fn authorize_conditional(&self, from: u32, to: u32) -> Option<Vec<usize>> {
+    fn authorize_conditional(&self, from: u32, to: u32) -> Answer {
         let response = self.ask(from, to, &self.rules().conditional)?;
         response
             .diagnostics()
@@ -630,7 +689,7 @@ impl Compiler {
                 .any(|&sender| is_peer(sender) && principal.contains(&self.index, sender))
     }
 
-    fn group_rules(&self, permit: usize, node: u32, out: &mut BTreeSet<InboundRule>) {
+    fn add_group_rules(&self, permit: usize, node: u32, out: &mut BTreeSet<InboundRule>) {
         let grant = self.grant(permit);
         match self.permits[permit].subject {
             Some(GroupSubject::Whole(subject)) => out.extend(rules(subject, grant)),
@@ -676,13 +735,63 @@ fn rules(from: Subject, grant: &Grant) -> impl Iterator<Item = InboundRule> + '_
     })
 }
 
+/// Cedar's answer on the conditional policies for one pair: the satisfied
+/// conditional permits (positions), or `None` when a conditional forbid is
+/// satisfied.
+type Answer = Option<Vec<usize>>;
+
+/// Where answers on the conditional policies are kept, by pair of
+/// signatures.
+trait Answers {
+    /// The answer for `key`, asking Cedar through `ask` when it is unknown.
+    fn answer(&mut self, key: (u128, u128), ask: impl FnOnce() -> Answer) -> Cow<'_, Answer>;
+}
+
+impl Answers for HashMap<(u128, u128), Answer> {
+    fn answer(&mut self, key: (u128, u128), ask: impl FnOnce() -> Answer) -> Cow<'_, Answer> {
+        Cow::Borrowed(self.entry(key).or_insert_with(ask))
+    }
+}
+
+/// The compiler's shared answers, locked only to read or insert one entry,
+/// never while Cedar evaluates.
+struct SharedAnswers<'a>(&'a RwLock<HashMap<(u128, u128), Answer>>);
+
+impl SharedAnswers<'_> {
+    /// Signature pairs kept at most; the map starts over past it. Pairs are
+    /// few in practice (one per combination of named entities), so this
+    /// only bounds a pathological policy.
+    const LIMIT: usize = 1 << 16;
+}
+
+impl Answers for SharedAnswers<'_> {
+    fn answer(&mut self, key: (u128, u128), ask: impl FnOnce() -> Answer) -> Cow<'_, Answer> {
+        let known = self
+            .0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        if let Some(answer) = known {
+            return Cow::Owned(answer);
+        }
+        let answer = ask();
+        let mut answers = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if answers.len() >= Self::LIMIT {
+            answers.clear();
+        }
+        answers.insert(key, answer.clone());
+        Cow::Owned(answer)
+    }
+}
+
 /// The permits that matched a pair, and Cedar's answers on the conditional
 /// policies by pair of signatures. The cache lives as long as the
 /// [`Scratch`], within one computation over one compiler state.
 #[derive(Debug, Default)]
 struct Decision {
     matched: Vec<usize>,
-    cache: HashMap<(u128, u128), Option<Vec<usize>>>,
+    cache: HashMap<(u128, u128), Answer>,
 }
 
 /// Per-thread buffers reused across nodes. Per-device marks compare against
@@ -700,6 +809,10 @@ struct Scratch {
     admitted: Vec<(u32, usize)>,
     /// Inbound candidates a forbid (or Cedar) denied.
     denied: Vec<u32>,
+    /// Denied inbound candidates the node may connect to.
+    known_denied: Vec<u32>,
+    /// Principal scopes holding every sender a decision could deny.
+    suspects: Vec<Scope>,
     inbound_permits: Vec<usize>,
     outbound_permits: Vec<usize>,
     inbound_forbids: Vec<usize>,
@@ -710,6 +823,12 @@ struct Scratch {
 impl Scratch {
     /// Starts a node: clears the lists and returns a fresh epoch.
     fn begin(&mut self, devices: u32) -> u32 {
+        self.clear_lists();
+        self.next_epoch(devices)
+    }
+
+    /// A fresh epoch for the per-device marks, sized for `devices` slots.
+    fn next_epoch(&mut self, devices: u32) -> u32 {
         let devices = devices as usize;
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 || self.peer.len() != devices {
@@ -723,6 +842,10 @@ impl Scratch {
             }
             self.epoch = 1;
         }
+        self.epoch
+    }
+
+    fn clear_lists(&mut self) {
         for list in [
             &mut self.inbound_permits,
             &mut self.outbound_permits,
@@ -732,10 +855,15 @@ impl Scratch {
         ] {
             list.clear();
         }
-        self.candidates.clear();
-        self.peers.clear();
+        for list in [
+            &mut self.candidates,
+            &mut self.peers,
+            &mut self.denied,
+            &mut self.known_denied,
+        ] {
+            list.clear();
+        }
         self.admitted.clear();
-        self.denied.clear();
-        self.epoch
+        self.suspects.clear();
     }
 }

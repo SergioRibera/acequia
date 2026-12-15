@@ -14,9 +14,9 @@ use std::fmt::Write as _;
 
 use acequia_core::{
     DeviceId, DeviceName, DevicePublicKey, DeviceRecord, GroupId, Id, IdKind, LocalId, Netmap,
-    OrgId, OrgSigningKey, Peer, Transport, UserId,
+    OrgId, OrgSigningKey, Peer, Subject, Transport, UserId,
 };
-use acequia_policy::{Change, Directory, NodeView, Policy};
+use acequia_policy::{Change, Compiler, Directory, NodeView, Policy};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree as _;
 
@@ -439,6 +439,101 @@ proptest! {
         }
     }
 
+    /// Views split by direction equal the exhaustive evaluation split by
+    /// direction: outbound peers are the devices Cedar lets the node reach,
+    /// inbound devices and their rules are what Cedar lets reach it, single
+    /// pairs agree, group rules are the undirected view's, and the netmap
+    /// plus the rules of the devices that connected admit exactly what the
+    /// undirected view admits from them (and never more from the others).
+    #[test]
+    fn directed_views_match_exhaustive_evaluation(spec in spec()) {
+        let src = spec.policy_source();
+        let policy = Policy::parse(&src);
+        prop_assume!(policy.is_ok(), "rejected: {}", src);
+        let policy = policy.unwrap();
+        let directory = spec.directory();
+        let compiler = policy.compiler(&directory).unwrap();
+        let oracle = policy.reference(&directory).unwrap();
+        let views = compiler.views();
+        let netmap_views = compiler.netmap_views();
+        let devices: Vec<DeviceId> = directory.devices().collect();
+        let peers: BTreeMap<DeviceId, Peer> = devices
+            .iter()
+            .map(|&device| (device, peer(&directory, device, spec.orgs)))
+            .collect();
+        let transports = transports();
+
+        for &node in &devices {
+            let directed = compiler.directed_view(node).unwrap();
+            let outbound: BTreeSet<DeviceId> = devices
+                .iter()
+                .copied()
+                .filter(|&to| oracle.allows(node, to).unwrap().is_some())
+                .collect();
+            prop_assert_eq!(&directed.netmap.outbound, &outbound, "outbound of {:?}\n{}", node, src);
+            let inbound: BTreeMap<_, _> = devices
+                .iter()
+                .filter_map(|&from| oracle.allows(from, node).unwrap().map(|rules| (from, rules)))
+                .collect();
+            prop_assert_eq!(&directed.inbound, &inbound, "inbound of {:?}\n{}", node, src);
+            for &from in &devices {
+                prop_assert_eq!(
+                    compiler.allows(from, node).unwrap(),
+                    oracle.allows(from, node).unwrap(),
+                    "{:?} -> {:?}\n{}", from, node, src
+                );
+            }
+
+            let group_rules: BTreeSet<_> = views[&node]
+                .rules
+                .iter()
+                .filter(|rule| !matches!(rule.from, Subject::Device(_)))
+                .copied()
+                .collect();
+            prop_assert_eq!(&directed.netmap.group_rules, &group_rules, "group rules of {:?}\n{}", node, src);
+            prop_assert_eq!(&netmap_views[&node], &directed.netmap);
+            prop_assert_eq!(&compiler.netmap_view(node).unwrap(), &directed.netmap);
+            prop_assert_eq!(&compiler.group_rules(node).unwrap(), &group_rules);
+            let len = outbound.len();
+            for cap in [0, 1, len / 2, len, len + 1, usize::MAX] {
+                prop_assert_eq!(compiler.outbound_len(node, cap).unwrap(), len.min(cap));
+            }
+
+            // Every second inbound device has connected: those, and devices
+            // that cannot connect, get exactly the undirected admission; the
+            // others at most that.
+            let expected = netmap(node, &oracle.view(node).unwrap(), &peers);
+            let connected: BTreeSet<DeviceId> = inbound.keys().copied().step_by(2).collect();
+            let known = NodeView {
+                peers: outbound.union(&connected).copied().collect(),
+                rules: group_rules
+                    .iter()
+                    .chain(connected.iter().flat_map(|from| &inbound[from]))
+                    .copied()
+                    .collect(),
+            };
+            let actual = netmap(node, &known, &peers);
+            let all = NodeView {
+                peers: outbound.iter().chain(inbound.keys()).copied().collect(),
+                rules: group_rules.iter().chain(inbound.values().flatten()).copied().collect(),
+            };
+            let everything = netmap(node, &all, &peers);
+            for &source in &devices {
+                let exact = connected.contains(&source) || !inbound.contains_key(&source);
+                for &transport in &transports {
+                    let want = expected.admits(source, transport);
+                    prop_assert_eq!(everything.admits(source, transport), want);
+                    let got = actual.admits(source, transport);
+                    if exact {
+                        prop_assert_eq!(got, want, "{:?} -> {:?} over {:?}\n{}", source, node, transport, src);
+                    } else {
+                        prop_assert!(!got || want, "{:?} -> {:?} over {:?}\n{}", source, node, transport, src);
+                    }
+                }
+            }
+        }
+    }
+
     /// Recomputing only the affected nodes gives the full recomputation.
     #[test]
     fn affected_nodes_cover_every_changed_view(spec in spec(), mutation in mutation()) {
@@ -477,6 +572,35 @@ proptest! {
             }
         }
         prop_assert!(affected.iter().all(|node| new.contains_key(node)));
+
+        // A side reported unaffected keeps its devices and their entries.
+        let directions = after.affected_by_direction_since(&before, &changes);
+        prop_assert_eq!(&directions.keys().copied().collect::<BTreeSet<_>>(), &affected);
+        let moved = |device: &DeviceId| {
+            before_directory.groups_of(*device) != after_directory.groups_of(*device)
+                || before_directory.owner(*device) != after_directory.owner(*device)
+        };
+        for node in new.keys().filter(|node| old.contains_key(node)) {
+            let side = directions.get(node);
+            let (was, is) = (before.directed_view(*node).unwrap(), after.directed_view(*node).unwrap());
+            if !side.is_some_and(|side| side.outbound()) {
+                prop_assert_eq!(
+                    &was.netmap.outbound, &is.netmap.outbound,
+                    "outbound of {:?} changed under {:?}\n{}\n=>\n{}", node, side, before_src, after_src
+                );
+                prop_assert!(!is.netmap.outbound.iter().any(moved), "{:?} reaches a moved peer", node);
+            }
+            if !side.is_some_and(|side| side.inbound()) {
+                prop_assert_eq!(
+                    &was.inbound, &is.inbound,
+                    "inbound of {:?} changed under {:?}\n{}\n=>\n{}", node, side, before_src, after_src
+                );
+                prop_assert!(!is.inbound.keys().any(moved), "{:?} is reached by a moved peer", node);
+            }
+            if side.is_none() {
+                prop_assert_eq!(&was, &is);
+            }
+        }
 
         // Incremental recomputation: keep the old views of unaffected nodes
         // still present, recompute the affected ones.
@@ -519,13 +643,22 @@ proptest! {
                 continue;
             }
             let fresh = policy.compiler(&directory).unwrap();
-            let affected = updated.update(&policy, &directory, &pending).unwrap();
+            let directions = updated.update_by_direction(&policy, &directory, &pending).unwrap();
             prop_assert_eq!(
-                &affected,
+                &directions.keys().copied().collect::<BTreeSet<_>>(),
                 &fresh.affected_since(&before, &pending),
                 "affected by {:?}\n{}", pending, src
             );
+            prop_assert_eq!(
+                &directions,
+                &fresh.affected_by_direction_since(&before, &pending),
+                "sides affected by {:?}\n{}", pending, src
+            );
             prop_assert_eq!(updated.views(), fresh.views(), "after {:?}\n{}", pending, src);
+            prop_assert_eq!(updated.netmap_views(), fresh.netmap_views(), "after {:?}\n{}", pending, src);
+            // Also fills the updated compiler's shared answers, which the
+            // next update must drop.
+            same_pairs(&updated, &fresh, &directory)?;
             for node in directory.devices() {
                 prop_assert_eq!(
                     updated.view_per_device(node).unwrap(),
@@ -540,6 +673,31 @@ proptest! {
             before = fresh;
         }
     }
+}
+
+/// Both compilers give the same directed view of every device and the same
+/// answer for every pair.
+fn same_pairs(
+    updated: &Compiler,
+    fresh: &Compiler,
+    directory: &Directory,
+) -> Result<(), TestCaseError> {
+    for node in directory.devices() {
+        prop_assert_eq!(
+            updated.directed_view(node).unwrap(),
+            fresh.directed_view(node).unwrap()
+        );
+        for from in directory.devices() {
+            prop_assert_eq!(
+                updated.allows(from, node).unwrap(),
+                fresh.allows(from, node).unwrap(),
+                "{:?} -> {:?}",
+                from,
+                node
+            );
+        }
+    }
+    Ok(())
 }
 
 /// One change to a generated world.
