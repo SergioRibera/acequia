@@ -17,6 +17,7 @@
 //! - [`dns`]: pointing the system resolver at the `acequia-dns` stub.
 
 pub mod dataplane;
+pub mod dns;
 pub mod engine;
 pub mod filter;
 pub mod netconf;
