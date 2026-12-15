@@ -208,7 +208,7 @@ pub fn dns_status(dns: &DnsStatus) -> String {
             (Some(error), false) => format!("not loaded ({error})"),
             (None, false) => "loading".to_owned(),
         };
-        let _ = writeln!(out, "blocklist:   {} {state}", list.url);
+        let _ = writeln!(out, "blocklist:   {} {state}", list.origin);
     }
     let s = &dns.stats;
     let _ = writeln!(

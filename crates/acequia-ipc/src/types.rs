@@ -581,11 +581,12 @@ pub enum SystemDns {
     },
 }
 
-/// One pinned blocklist.
+/// One pinned blocklist, as every local user may read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlocklistStatus {
-    /// Its URL.
-    pub url: String,
+    /// Where it is served from, `scheme://host[:port]`: never its path,
+    /// query or user info, which may hold access tokens.
+    pub origin: String,
     /// Whether the pinned content is loaded.
     pub loaded: bool,
     /// Blocking rules, when loaded.

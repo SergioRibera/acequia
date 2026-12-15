@@ -149,7 +149,19 @@ fn report(
     loaded: &[(String, u64)],
     error: impl Fn(&str) -> Option<String>,
 ) {
-    let statuses = wanted
+    let statuses = statuses(wanted, loaded, error);
+    shared.update(|core| core.dns.blocklists = statuses);
+    shared.publish_state();
+}
+
+/// What the status tells every local user about the pinned lists: each by
+/// its origin only, since list URLs may carry access tokens.
+fn statuses(
+    wanted: &BTreeSet<BlocklistRef>,
+    loaded: &[(String, u64)],
+    error: impl Fn(&str) -> Option<String>,
+) -> Vec<BlocklistStatus> {
+    wanted
         .iter()
         .map(|reference| {
             let rules = loaded
@@ -157,15 +169,37 @@ fn report(
                 .find(|(url, _)| *url == reference.url)
                 .map(|(_, rules)| *rules);
             BlocklistStatus {
-                url: reference.url.clone(),
+                origin: UrlOrigin(&reference.url).to_string(),
                 loaded: rules.is_some(),
                 rules: rules.unwrap_or(0),
                 error: error(&reference.url),
             }
         })
-        .collect();
-    shared.update(|core| core.dns.blocklists = statuses);
-    shared.publish_state();
+        .collect()
 }
 
 pub(crate) use acequia_tunnel::error_chain;
+
+#[cfg(test)]
+mod tests {
+    use acequia_core::BlocklistFormat;
+
+    use super::*;
+
+    #[test]
+    fn statuses_name_lists_by_origin_only() {
+        let url = "https://reader:hunter2@lists.example:8443/feeds/ads.txt?token=s3cret";
+        let wanted = BTreeSet::from([BlocklistRef {
+            url: url.to_owned(),
+            blake3: [1; 32],
+            format: BlocklistFormat::Hosts,
+        }]);
+        let statuses = statuses(&wanted, &[(url.to_owned(), 7)], |_| None);
+        let shown = format!("{statuses:?}");
+        for secret in ["hunter2", "reader", "s3cret", "feeds"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        assert!(shown.contains("https://lists.example:8443"), "{shown}");
+        assert_eq!(statuses.first().map(|status| status.rules), Some(7));
+    }
+}
