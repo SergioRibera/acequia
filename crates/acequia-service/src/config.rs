@@ -37,6 +37,9 @@
 //! # "systemd-resolved", "network-manager", "openresolv",
 //! # "debian-resolvconf", "resolv-conf" (Linux), "macos", "nrpt" (Windows).
 //! backend = "auto"
+//! # Download pinned blocklists from non-public addresses too (loopback,
+//! # LAN, link-local, the mesh); by default only public ones are contacted.
+//! blocklists_from_private = false
 //!
 //! [peers]
 //! # Peers this node accepts in its netmap ahead of time; a node that may
@@ -264,6 +267,8 @@ pub struct DnsConfig {
     pub default_route: Option<bool>,
     /// System resolver backend. Default: detected.
     pub backend: Option<DnsBackendChoice>,
+    /// Download blocklists from non-public addresses too. Default off.
+    pub blocklists_from_private: Option<bool>,
 }
 
 /// `[ipc]` section.
@@ -402,6 +407,8 @@ pub struct DnsSettings {
     pub default_route: bool,
     /// System resolver backend.
     pub backend: DnsBackendChoice,
+    /// Download blocklists from non-public addresses too.
+    pub blocklists_from_private: bool,
 }
 
 /// Exit nodes.
@@ -562,6 +569,7 @@ impl Config {
                 system: self.dns.system.unwrap_or(true),
                 default_route: self.dns.default_route.unwrap_or(false),
                 backend: self.dns.backend.unwrap_or_default(),
+                blocklists_from_private: self.dns.blocklists_from_private.unwrap_or(false),
             },
             ipc_directory: self.ipc.directory,
             session: SessionTuning::default(),
@@ -674,6 +682,7 @@ mod tests {
         assert!(settings.dns.system);
         assert!(!settings.dns.default_route);
         assert_eq!(settings.dns.backend, DnsBackendChoice::Auto);
+        assert!(!settings.dns.blocklists_from_private);
         assert_eq!(settings.ipc_directory, None);
         assert_eq!(
             settings.outbound_budget,

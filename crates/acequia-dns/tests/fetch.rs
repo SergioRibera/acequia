@@ -190,3 +190,55 @@ async fn load_all_reports_failures_and_prune_keeps_pinned_lists() {
     let missing_dir = Fetcher::new(FetchConfig::new(empty.path().join("absent"))).unwrap();
     assert_eq!(missing_dir.prune(&BTreeSet::new()).await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn errors_name_the_host_only() {
+    let server = HttpServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let fetcher = Fetcher::new(FetchConfig::new(cache.path())).unwrap();
+    let secret = reference(server.url("/missing.txt?token=s3cret"), b"x");
+    let error = fetcher.load(&secret).await.unwrap_err().to_string();
+    assert!(!error.contains("s3cret"), "{error}");
+    assert!(!error.contains("missing.txt"), "{error}");
+    assert!(error.contains(&server.addr.to_string()), "{error}");
+}
+
+#[tokio::test]
+async fn nodes_refuse_non_public_destinations() {
+    let server = HttpServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let fetcher = Fetcher::new(FetchConfig::node(cache.path())).unwrap();
+    let literal = reference(server.url("/list.txt"), LIST);
+    assert!(matches!(
+        fetcher.load(&literal).await.unwrap_err(),
+        FetchError::PrivateDestination { .. }
+    ));
+    for url in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/list.txt",
+        "http://[fd00::1]/list.txt",
+    ] {
+        assert!(
+            matches!(
+                fetcher.download(url).await.unwrap_err(),
+                FetchError::PrivateDestination { .. }
+            ),
+            "{url}"
+        );
+    }
+    // A name resolving to loopback only is refused when it resolves.
+    let named = format!("http://localhost:{}/list.txt", server.addr.port());
+    assert!(matches!(
+        fetcher.download(&named).await.unwrap_err(),
+        FetchError::Request { .. }
+    ));
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+
+    // Opting out downloads from the same server.
+    let open = Fetcher::new(FetchConfig {
+        public_only: false,
+        ..FetchConfig::node(cache.path())
+    })
+    .unwrap();
+    assert!(open.load(&literal).await.is_ok());
+}
