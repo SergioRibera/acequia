@@ -72,7 +72,21 @@ pub(super) enum Input {
     Migrated(PeerAddr),
     /// A message for the node from elsewhere in the coordinator.
     Push(Box<ServerMessage>),
+    /// A resync the node asked for over its rate, due now.
+    Resync,
 }
+
+/// Snapshots a node may ask for (`Resync`) per second, sustained: each one
+/// is a whole netmap computed and sent. Requests past it are coalesced into
+/// one, sent when the bucket allows.
+const RESYNC_PER_SEC: f64 = 0.2;
+/// Snapshots a node may ask for in a burst.
+const RESYNC_BURST: u32 = 3;
+/// Acknowledgements a node may send per second, sustained; more are
+/// dropped (a later one supersedes them).
+const ACK_PER_SEC: u32 = 10;
+/// Acknowledgements a node may send in a burst.
+const ACK_BURST: u32 = 50;
 
 /// Whether the session goes on after a step.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,6 +135,14 @@ struct Streaming {
     required: Option<PostureRequired>,
     /// Posture reports: periodic, so a tight bucket of their own.
     posture_limiter: Limiter,
+    /// Snapshots asked for with `Resync`.
+    resync_limiter: Limiter,
+    /// A resync over the rate is waiting for its turn.
+    resync_deferred: bool,
+    /// Acknowledgements.
+    ack_limiter: Limiter,
+    /// The version the node last acknowledged and the coordinator stored.
+    acked: Option<NetmapVersion>,
 }
 
 /// One on-demand pair as the node holds it.
@@ -198,12 +220,22 @@ impl Limiter {
         }
     }
 
-    /// Takes one token; false when none is left.
-    fn take(&mut self) -> bool {
+    fn refill(&mut self) {
         let now = Instant::now();
         let refill = now.duration_since(self.at).as_secs_f64() * self.rate;
         self.tokens = (self.tokens + refill).min(self.burst);
         self.at = now;
+    }
+
+    /// How long until a token is available.
+    fn wait(&mut self) -> std::time::Duration {
+        self.refill();
+        std::time::Duration::from_secs_f64((1.0 - self.tokens).max(0.0) / self.rate)
+    }
+
+    /// Takes one token; false when none is left.
+    fn take(&mut self) -> bool {
+        self.refill();
         if self.tokens >= 1.0 {
             self.tokens -= 1.0;
             true
@@ -292,6 +324,7 @@ impl<C: Clock + 'static> Session<C> {
                         Flow::Continue
                     }
                     Some(Input::Push(message)) => self.push(*message).await,
+                    Some(Input::Resync) => self.deferred_resync().await,
                 },
                 () = tokio::time::sleep_until(auth_deadline), if !streaming => {
                     tracing::debug!(session = %self.id, "no device identified in time");
@@ -508,7 +541,7 @@ impl<C: Clock + 'static> Session<C> {
             }
             (_, ClientMessage::Hello(_)) => self.error(ControlError::UnexpectedMessage).await,
             (Phase::Streaming(_), ClientMessage::Ack(ack)) => self.ack(ack).await,
-            (Phase::Streaming(_), ClientMessage::Resync(_)) => self.sync_from(None).await,
+            (Phase::Streaming(_), ClientMessage::Resync(_)) => self.resync(),
             (Phase::Streaming(_), ClientMessage::Endpoints(report)) => self.endpoints(report).await,
             (Phase::Streaming(_), ClientMessage::ChunkAck(ack)) => self.chunk_ack(ack).await,
             (Phase::Streaming(_), ClientMessage::Connect(request)) => self.connect(request).await,
@@ -606,6 +639,10 @@ impl<C: Clock + 'static> Session<C> {
             limiter: Limiter::new(config.requests_per_sec, config.request_burst),
             required: None,
             posture_limiter: Limiter::new(POSTURE_PER_SEC, POSTURE_BURST),
+            resync_limiter: Limiter::new(RESYNC_PER_SEC, RESYNC_BURST),
+            resync_deferred: false,
+            ack_limiter: Limiter::new(ACK_PER_SEC, ACK_BURST),
+            acked: None,
         }));
         tracing::info!(session = %self.id, %device, "device online");
         if let Some(relay) = &self.shared.relay {
@@ -1080,17 +1117,59 @@ impl<C: Clock + 'static> Session<C> {
         Flow::Continue
     }
 
-    async fn ack(&mut self, ack: NetmapAck) -> Flow {
-        let Phase::Streaming(streaming) = &self.phase else {
+    /// A snapshot the node asked for: now while its bucket allows, else
+    /// once, when it does (further requests meanwhile are the same one).
+    fn resync(&mut self) -> Flow {
+        let Phase::Streaming(streaming) = &mut self.phase else {
             return Flow::Continue;
         };
-        match self
-            .shared
-            .coordinator
-            .ack(streaming.device, ack.version)
-            .await
-        {
-            Ok(()) => Flow::Continue,
+        if streaming.resync_deferred {
+            return Flow::Continue;
+        }
+        streaming.resync_deferred = true;
+        let wait = streaming.resync_limiter.wait();
+        let inbox = self.inbox.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            if let Some(inbox) = inbox.upgrade() {
+                // A full queue means the session is overloaded and closing.
+                let _ = inbox.try_send(Input::Resync);
+            }
+        });
+        Flow::Continue
+    }
+
+    async fn deferred_resync(&mut self) -> Flow {
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        streaming.resync_deferred = false;
+        if !streaming.resync_limiter.take() {
+            // Woken early (a wait rounds down): wait again.
+            return self.resync();
+        }
+        self.sync_from(None).await
+    }
+
+    async fn ack(&mut self, ack: NetmapAck) -> Flow {
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        if streaming.acked == Some(ack.version) {
+            return Flow::Continue;
+        }
+        if !streaming.ack_limiter.take() {
+            tracing::debug!(session = %self.id, "acknowledgement over the rate dropped");
+            return Flow::Continue;
+        }
+        let device = streaming.device;
+        match self.shared.coordinator.ack(device, ack.version).await {
+            Ok(()) => {
+                if let Phase::Streaming(streaming) = &mut self.phase {
+                    streaming.acked = Some(ack.version);
+                }
+                Flow::Continue
+            }
             Err(Error::UnknownNetmapVersion { .. }) => {
                 self.error(ControlError::UnexpectedMessage).await
             }
@@ -1227,7 +1306,7 @@ impl<C: Clock + 'static> Session<C> {
                 input = self.input.recv() => match input {
                     None => return,
                     Some(Input::Migrated(peer)) => self.peer = peer,
-                    Some(Input::Frame(_) | Input::Push(_)) => {}
+                    Some(Input::Frame(_) | Input::Push(_) | Input::Resync) => {}
                 },
             }
         }

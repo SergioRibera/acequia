@@ -682,3 +682,66 @@ async fn wrong_codes_never_wait_for_the_directory_lock(h: Harness) {
         .await
         .unwrap();
 }
+
+/// An acknowledgement of the version a node already acknowledged writes
+/// nothing: it is answered while another writer holds the database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_acks_never_wait_for_writers() {
+    use sqlx::Connection as _;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("c.db").display());
+    let store = acequia_coordinator::store::Store::connect(&url, 4)
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let key_file =
+        acequia_coordinator::keys::OrgKeyFile::from(dir.path().join("state").join("org.key"));
+    let coordinator = acequia_coordinator::Coordinator::init(
+        store,
+        acequia_core::OrgDomain::try_from("acme.example").unwrap(),
+        &key_file,
+        acequia_coordinator::model::SystemClock,
+    )
+    .await
+    .unwrap();
+    let (_, code) = coordinator
+        .create_invite(acequia_coordinator::NewInvite {
+            target: acequia_coordinator::NewInviteTarget::RandomPlaceholder,
+            max_uses: Some(1),
+            ttl: std::time::Duration::from_hours(1),
+        })
+        .await
+        .unwrap();
+    let device = coordinator
+        .redeem(&RedeemInvite {
+            code,
+            name: DeviceName::try_from("laptop").unwrap(),
+            public_key: acequia_core::DevicePublicKey::from([7; 32]),
+            outbound_budget: u32::MAX,
+        })
+        .await
+        .unwrap()
+        .record
+        .id();
+    let version = match coordinator.sync(device, None).await.unwrap() {
+        acequia_coordinator::NetmapUpdate::Snapshot(netmap) => netmap.version,
+        other => panic!("not a snapshot: {other:?}"),
+    };
+    coordinator.ack(device, version).await.unwrap();
+    let mut writer = sqlx::AnyConnection::connect(&url).await.unwrap();
+    sqlx::raw_sql("BEGIN IMMEDIATE; UPDATE orgs SET revision = revision;")
+        .execute(&mut writer)
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        coordinator.ack(device, version),
+    )
+    .await
+    .expect("a repeated acknowledgement waited for the writer")
+    .unwrap();
+    sqlx::raw_sql("ROLLBACK;")
+        .execute(&mut writer)
+        .await
+        .unwrap();
+}

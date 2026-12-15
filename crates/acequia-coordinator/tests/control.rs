@@ -89,6 +89,7 @@ on_every_backend!(
     resumed_sessions_redeclare_their_pairs,
     pairs_reach_neither_database_nor_logs,
     failed_redemptions_are_limited_per_source,
+    resync_floods_are_coalesced,
 );
 
 /// How long a test waits for something that should happen.
@@ -1850,5 +1851,51 @@ async fn failed_redemptions_are_limited_per_source(h: Harness) {
         raw_redeem(&control, good, "honest").await,
         ServerMessage::Error(ControlError::Internal)
     );
+    control.stop().await;
+}
+
+/// Snapshots a raw session receives within `window`.
+async fn snapshots_within(conn: &mut Raw, window: Duration) -> usize {
+    let deadline = tokio::time::Instant::now() + window;
+    let mut snapshots = 0;
+    while let Ok(Ok(packet)) = tokio::time::timeout_at(deadline, conn.conn.recv()).await {
+        let message = Envelope::<ServerMessage>::decode(&packet.msg.0, Some(conn.home))
+            .unwrap()
+            .message;
+        if matches!(message, ServerMessage::Snapshot(_)) {
+            snapshots += 1;
+        }
+    }
+    snapshots
+}
+
+/// Each `Resync` costs a whole netmap: a flood of them is answered by a
+/// few snapshots at once and one more later, not one each.
+async fn resync_floods_are_coalesced(h: Harness) {
+    let control = Control::start(&h).await;
+    let node = Node::register(&h, &control, "laptop").await;
+    let keypair = node.keypair.clone();
+    let device = node.device;
+    node.session.shutdown().await;
+    let mut conn = raw_device(&control, &keypair, device).await;
+    // The first snapshot of the session.
+    assert_eq!(
+        snapshots_within(&mut conn, Duration::from_millis(500)).await,
+        1
+    );
+    for _ in 0..20 {
+        raw_send(
+            &conn,
+            ClientMessage::Resync(ResyncRequest {
+                have: None,
+                reason: ResyncReason::Requested,
+            }),
+        )
+        .await;
+    }
+    let burst = snapshots_within(&mut conn, Duration::from_secs(1)).await;
+    assert!((1..=3).contains(&burst), "{burst} snapshots for 20 resyncs");
+    let later = snapshots_within(&mut conn, Duration::from_secs(6)).await;
+    assert!(later <= 1, "{later} more snapshots");
     control.stop().await;
 }

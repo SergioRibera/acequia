@@ -1056,6 +1056,18 @@ impl<C: Clock> Coordinator<C> {
     }
 
     async fn ack_once(&self, device: DeviceId, version: NetmapVersion) -> Result<(), Error> {
+        // Most acks repeat or name nothing new: those are answered from a
+        // read, without a write transaction.
+        let mut tx = self.store.read().await?;
+        self.load_device(&mut tx, device).await?;
+        let heads = tx.netmap_heads(device).await?;
+        tx.commit().await?;
+        if heads.acked.is_some_and(|acked| acked.version == version) {
+            return Ok(());
+        }
+        if heads.sent.is_none_or(|sent| sent.version != version) {
+            return Err(Error::UnknownNetmapVersion { device, version });
+        }
         let mut tx = self.store.snapshot_write().await?;
         self.load_device(&mut tx, device).await?;
         let heads = tx.netmap_heads(device).await?;
