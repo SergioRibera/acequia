@@ -3,7 +3,7 @@
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use acequia_core::{CoordinatorKey, DeviceId, DeviceName, InviteCode, OrgDomain};
+use acequia_core::{CoordinatorKey, DeviceId, DeviceName, InviteCode, OrgDomain, OutboundMode};
 use serde::{Deserialize, Serialize};
 
 /// What a request does, which decides who may send it.
@@ -335,17 +335,22 @@ pub enum TunnelState {
     },
 }
 
-/// The netmap held.
+/// The node's view: the netmap held plus its on-demand peers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetmapInfo {
     /// Version.
     pub version: u64,
-    /// Peers in it.
+    /// Peers in the view: the netmap's and the on-demand ones.
     pub peers: u32,
+    /// Peers in the view only through an on-demand pair.
+    pub on_demand: u32,
     /// Peers online now.
     pub online: u32,
-    /// Inbound rules.
+    /// Inbound rules, including those of devices that connected in.
     pub rules: u32,
+    /// Whether the netmap carries the peers this node may connect to or
+    /// the node looks them up when it needs them.
+    pub outbound: OutboundMode,
 }
 
 /// Packet counters of the tunnel.
@@ -363,6 +368,9 @@ pub struct Traffic {
     pub rejected: u64,
     /// Malformed packets.
     pub malformed: u64,
+    /// Outbound packets dropped while waiting for a peer to be looked up
+    /// or connected.
+    pub held_dropped: u64,
 }
 
 /// One page of peers.
@@ -394,6 +402,9 @@ pub struct PeerInfo {
     pub ipv4: Option<Ipv4Addr>,
     /// Whether it has a session with the coordinator.
     pub online: bool,
+    /// Whether it is known through an on-demand pair (looked up, or it
+    /// connected to the node) rather than the netmap.
+    pub on_demand: bool,
 }
 
 /// DNS state.

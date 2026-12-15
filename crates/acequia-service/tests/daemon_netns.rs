@@ -367,6 +367,14 @@ async fn echo(own: IpAddr, peer: IpAddr) {
     assert_eq!(from, SocketAddr::new(peer, 9999));
 }
 
+/// Logs to the test output, filtered by `RUST_LOG` (nothing by default).
+fn logs() {
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
+}
+
 async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
     tokio::time::timeout(PATIENCE, future)
         .await
@@ -380,6 +388,7 @@ async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
     reason = "one end-to-end scenario: each step starts from the previous one's state"
 )]
 async fn login_tunnel_dns_down_and_resume() {
+    logs();
     loopback_up().await;
     let dir = tempfile::tempdir().unwrap();
     let control = Control::start(dir.path()).await;

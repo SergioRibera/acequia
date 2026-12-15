@@ -11,9 +11,12 @@
 //! - `netmap`: the last netmap, without peer endpoints (session state that
 //!   is never persisted), so a restart brings the tunnel up at once and the
 //!   coordinator answers with a delta.
+//! - `on-demand`: the on-demand pairs held with that netmap, also without
+//!   endpoints, so a restart re-declares them and the coordinator
+//!   revalidates them.
 //!
-//! `identity`, `prefs` and `netmap` are a magic line followed by postcard,
-//! written to a temporary file and renamed into place.
+//! `identity`, `prefs`, `netmap` and `on-demand` are a magic line followed
+//! by postcard, written to a temporary file and renamed into place.
 
 mod keyfile;
 
@@ -22,6 +25,7 @@ use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use acequia_core::control::OnDemandPeer;
 use acequia_core::{CoordinatorKey, DeviceId, DeviceName, Netmap, OrgDomain, OrgPublicKey};
 use acequia_ipc::OperatorName;
 use serde::de::DeserializeOwned;
@@ -232,8 +236,42 @@ impl StateDir {
         write_file(&self.file(NETMAP), &stored)
     }
 
-    /// Forgets the identity, the device key and the netmap (logout).
-    /// Preferences stay.
+    /// The on-demand pairs `device` held, if any were saved for it.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the file exists but cannot be used.
+    pub fn on_demand(&self, device: DeviceId) -> Result<Vec<OnDemandPeer>, StateError> {
+        let held: Option<HeldPairs> = optional(read_file(&self.file(ON_DEMAND), MAX_NETMAP_FILE))?;
+        Ok(held
+            .filter(|held| held.node == device)
+            .map(|held| held.pairs)
+            .unwrap_or_default())
+    }
+
+    /// Saves the on-demand pairs of `node` without their peers' endpoints.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`].
+    pub fn save_on_demand<'a>(
+        &self,
+        node: DeviceId,
+        pairs: impl IntoIterator<Item = &'a OnDemandPeer>,
+    ) -> Result<(), StateError> {
+        let pairs = pairs
+            .into_iter()
+            .map(|pair| {
+                let mut pair = pair.clone();
+                pair.peer.endpoints.clear();
+                pair
+            })
+            .collect();
+        write_file(&self.file(ON_DEMAND), &HeldPairs { node, pairs })
+    }
+
+    /// Forgets the identity, the device key, the netmap and the on-demand
+    /// pairs (logout). Preferences stay.
     ///
     /// # Errors
     ///
@@ -241,6 +279,7 @@ impl StateDir {
     pub fn forget(&self) -> Result<(), StateError> {
         remove_if_present(&self.file(IDENTITY).path)?;
         remove_if_present(&self.file(NETMAP).path)?;
+        remove_if_present(&self.file(ON_DEMAND).path)?;
         self.device_key().remove()
     }
 
@@ -271,6 +310,17 @@ const NETMAP: Kind = Kind {
     name: "netmap",
     magic: b"acequia-netmap v1\n",
 };
+const ON_DEMAND: Kind = Kind {
+    name: "on-demand",
+    magic: b"acequia-on-demand v1\n",
+};
+
+/// The `on-demand` file: the pairs and the node that held them.
+#[derive(Serialize, Deserialize)]
+struct HeldPairs {
+    node: DeviceId,
+    pairs: Vec<OnDemandPeer>,
+}
 
 struct StateFile {
     path: PathBuf,
@@ -445,9 +495,26 @@ mod tests {
         // Another device's snapshot is not held.
         assert_eq!(state.netmap(fx.device(1)).unwrap(), None);
 
+        let mut pair = OnDemandPeer {
+            peer: fx.peer(5, None, std::collections::BTreeSet::new()),
+            outbound: true,
+            inbound: None,
+        };
+        pair.peer.endpoints = vec!["198.51.100.8:41641".parse().unwrap()];
+        state.save_on_demand(node, [&pair]).unwrap();
+        let held = state.on_demand(node).unwrap();
+        assert_eq!(held.len(), 1);
+        assert!(
+            held[0].peer.endpoints.is_empty(),
+            "endpoints are never persisted"
+        );
+        assert_eq!(held[0].peer.record, pair.peer.record);
+        assert_eq!(state.on_demand(fx.device(1)).unwrap().len(), 0);
+
         state.forget().unwrap();
         assert_eq!(state.identity().unwrap(), None);
         assert_eq!(state.netmap(node).unwrap(), None);
+        assert_eq!(state.on_demand(node).unwrap().len(), 0);
         assert_eq!(state.prefs().unwrap(), prefs, "preferences survive logout");
     }
 

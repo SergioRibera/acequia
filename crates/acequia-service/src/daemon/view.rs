@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgPrefix};
+use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
 use acequia_ipc::{
     BlocklistStatus, DnsStats, DnsStatus, Event, LoginState, NetmapInfo, PeerInfo, PeerPage,
@@ -45,11 +45,14 @@ pub(crate) struct DnsCore {
     pub(crate) blocklists: Vec<BlocklistStatus>,
 }
 
-/// Peers of the held netmap, sorted by name.
+/// Peers of the effective view (netmap and on-demand pairs), sorted by
+/// name.
 #[derive(Debug, Default)]
 struct PeerList {
     version: u64,
     rules: u32,
+    on_demand: u32,
+    outbound: OutboundMode,
     peers: Vec<PeerInfo>,
 }
 
@@ -128,8 +131,16 @@ impl Shared {
         self.status_line.subscribe()
     }
 
-    /// Rebuilds the peer list from `netmap` (and the self device's alias).
-    pub(crate) fn set_netmap(&self, netmap: &Netmap, aliases: &AliasTable, domain: &OrgDomain) {
+    /// Rebuilds the peer list from the effective view `netmap` (and the
+    /// self device's alias); `on_demand` tells which peers come from an
+    /// on-demand pair.
+    pub(crate) fn set_netmap(
+        &self,
+        netmap: &Netmap,
+        aliases: &AliasTable,
+        domain: &OrgDomain,
+        on_demand: impl Fn(DeviceId) -> bool,
+    ) {
         let mut peers: Vec<PeerInfo> = netmap
             .peers
             .iter()
@@ -143,6 +154,7 @@ impl Shared {
                     ipv6: OrgPrefix::device_address(id),
                     ipv4: aliases.get(id),
                     online: false,
+                    on_demand: on_demand(id),
                 }
             })
             .collect();
@@ -159,9 +171,12 @@ impl Shared {
             known.retain(|id| netmap.peers.contains_key(id));
             known.extend(online);
         }
+        let on_demand = peers.iter().filter(|peer| peer.on_demand).count();
         *write(&self.peers) = Arc::new(PeerList {
             version: netmap.version.0,
             rules: u32::try_from(netmap.rules.len()).unwrap_or(u32::MAX),
+            on_demand: u32::try_from(on_demand).unwrap_or(u32::MAX),
+            outbound: netmap.outbound,
             peers,
         });
         let own = aliases.get(netmap.node);
@@ -196,8 +211,10 @@ impl Shared {
         Some(NetmapInfo {
             version: list.version,
             peers: u32::try_from(list.peers.len()).unwrap_or(u32::MAX),
+            on_demand: list.on_demand,
             online: u32::try_from(read(&self.online).len()).unwrap_or(u32::MAX),
             rules: list.rules,
+            outbound: list.outbound,
         })
     }
 
@@ -215,6 +232,7 @@ impl Shared {
                     filtered: stats.filtered,
                     rejected: stats.rejected,
                     malformed: stats.malformed,
+                    held_dropped: stats.held_dropped,
                 }
             })
             .unwrap_or_default();

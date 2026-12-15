@@ -54,6 +54,7 @@ pub(crate) struct SystemDnsWanted {
 /// What the tunnel is built from.
 pub(crate) struct TunnelParams<'a> {
     pub(crate) settings: &'a TunnelSettings,
+    /// The effective view: netmap plus on-demand pairs.
     pub(crate) netmap: &'a Netmap,
     pub(crate) aliases: &'a AliasTable,
     pub(crate) domains: &'a MeshDomains,
@@ -61,6 +62,8 @@ pub(crate) struct TunnelParams<'a> {
     pub(crate) system_dns: SystemDnsWanted,
     /// Where pumps report that they stopped.
     pub(crate) failures: mpsc::Sender<String>,
+    /// Where the engine asks for connects and lookups.
+    pub(crate) requests: mpsc::Sender<crate::engine::PeerRequest>,
 }
 
 #[cfg(not(target_os = "linux"))]

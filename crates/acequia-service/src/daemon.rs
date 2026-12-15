@@ -1,58 +1,81 @@
 //! The daemon: one task owning the node's state (identity, preferences,
-//! control session, netmap, tunnel), driven by IPC changes and session
-//! events, plus the IPC endpoint serving every local user.
+//! control session, netmap and on-demand pairs, tunnel), driven by IPC
+//! changes and session events, plus the IPC endpoint serving every local
+//! user.
 //!
 //! - **Start** ([`Daemon::start`]): loads the state directory, serves the
 //!   IPC endpoint, and when the node is registered and up, brings the
-//!   tunnel up from the held netmap (if any) and starts the control session
-//!   with it, so the coordinator answers with a delta. The service manager
-//!   is told the daemon is ready when this returns.
-//! - **Session events** feed the netmap into the alias table, the packet
-//!   engine, the inbound filter, the interface routes, the DNS stub's mesh
-//!   zones and the blocklist loader ([`Node::apply_netmap`]); peers' online
-//!   state comes from their endpoints. Adding calls of the control session
-//!   (peers on demand: `connect`, `lookup`) means a new [`Change`] or a new
-//!   event arm here, nothing else.
-//! - **Shutdown** ([`Daemon::shutdown`]): saves the netmap, stops the
-//!   session, reverts system DNS and removes the routes, addresses and
-//!   interface.
+//!   tunnel up from the held netmap and on-demand pairs (if any) and
+//!   resumes the control session with them, so the coordinator answers
+//!   with a delta and revalidates the pairs. The service manager is told
+//!   the daemon is ready when this returns.
+//! - **Session events** move the effective view ([`peers::EffectiveView`]:
+//!   the held netmap plus the on-demand pairs) and every consumer of it
+//!   ([`Node::apply_view`]): the alias table, the packet engine and its
+//!   inbound filter, the interface routes, the DNS stub's mesh records, the
+//!   data plane's allowlist, the blocklist loader and the peer list; peers'
+//!   online state comes from their endpoints.
+//! - **Peers on demand** ([`on_demand`]): the engine asks for a connect on
+//!   the first packet of each pair and, on a lazy node, for a lookup of
+//!   unknown addresses in the organization; the DNS stub asks for unknown
+//!   names. Answers come back to this task, which applies them and
+//!   releases the held packets. Devices that connect in arrive as
+//!   `Incoming` and are admitted with their rules.
+//! - **Shutdown** ([`Daemon::shutdown`]): saves the netmap and the pairs,
+//!   stops the session, reverts system DNS and removes the routes,
+//!   addresses and interface.
 
 mod blocklists;
+mod on_demand;
+mod peers;
 mod tunnel;
 mod view;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use acequia_core::{AliasTable, DeviceName, Netmap, StaticKeypair};
+use acequia_core::control::PeerEndpoints;
+use acequia_core::{AliasTable, DeviceId, DeviceName, Netmap, StaticKeypair};
 use acequia_dns::{
-    FetchConfig, Fetcher, MeshDomains, MeshZones, Resolver, ResolverConfig, Upstreams,
+    FetchConfig, Fetcher, MeshDomains, MeshLookup, MeshZones, Resolver, ResolverConfig, Upstreams,
 };
 use acequia_ipc::{
     CoordinatorTarget, ExitNode, IpcError, Login, LoginState, OperatorName, Preferences,
     PreferencesUpdate, SessionState, SystemDns, TunnelState,
 };
-use acequia_session::{Credentials, Event, Session, SessionConfig, Stop};
+use acequia_session::{Credentials, Event, Held, Session, SessionConfig, Stop};
 use istmo_plugins::{EndpointError, SystemServer, UserId};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use self::blocklists::{Blocklists, error_chain};
+use self::on_demand::{Answer, LazyNames, NameQuery};
+use self::peers::{EffectiveView, ViewChanges};
 use self::tunnel::{SystemDnsWanted, Tunnel, TunnelParams};
 pub(crate) use self::view::Shared;
 use self::view::{Core, DnsCore, self_device};
 use crate::config::Settings;
 use crate::dataplane::DataPlane;
 use crate::dns::STUB_ADDR;
+use crate::engine::PeerRequest;
 use crate::ipc::{IpcHandler, IpcService, access_policy};
 use crate::logs::LogRing;
 use crate::state::{Identity, Prefs, StateDir, StateError};
 
-/// Interval at which a changed netmap is written to the state directory.
+/// Interval at which a changed netmap and pairs are written to the state
+/// directory, and traffic is reported to keep on-demand pairs alive.
 const SAVE_INTERVAL: Duration = Duration::from_secs(10);
+/// Interval at which packets waiting too long for a peer are released.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 /// Changes queued for the daemon task.
 const COMMAND_QUEUE: usize = 16;
+/// Connects and lookups the engine may queue for the daemon task; the
+/// gate lets packets through (or drops them) rather than wait beyond it.
+const PEER_REQUEST_QUEUE: usize = 256;
+/// Name lookups the DNS stub may queue for the daemon task.
+const NAME_QUEUE: usize = 64;
 
 /// Why the daemon could not start.
 #[derive(Debug, thiserror::Error)]
@@ -111,18 +134,28 @@ impl Daemon {
         state.create()?;
         let identity = state.identity()?;
         let prefs = state.prefs()?;
-        let held = match &identity {
-            Some(identity) => state.netmap(identity.device).unwrap_or_else(|error| {
-                tracing::warn!(error = %error_chain(&error), "held netmap ignored");
-                None
-            }),
-            None => None,
+        let (held, held_pairs) = match &identity {
+            Some(identity) => (
+                state.netmap(identity.device).unwrap_or_else(|error| {
+                    tracing::warn!(error = %error_chain(&error), "held netmap ignored");
+                    None
+                }),
+                state.on_demand(identity.device).unwrap_or_else(|error| {
+                    tracing::warn!(error = %error_chain(&error), "held on-demand pairs ignored");
+                    Vec::new()
+                }),
+            ),
+            None => (None, Vec::new()),
         };
         let operator = resolve_operator(&prefs);
 
         let resolver = Arc::new(Resolver::new(
             ResolverConfig::default(),
             Upstreams::from(Vec::new()),
+        ));
+        let (names_tx, names) = mpsc::channel(NAME_QUEUE);
+        resolver.set_mesh_lookup(Some(
+            Arc::new(LazyNames::from(names_tx)) as Arc<dyn MeshLookup>
         ));
         let core = initial_core(identity.as_ref(), &prefs);
         let shared = Arc::new(Shared::new(core, operator, Arc::clone(&resolver), logs));
@@ -145,6 +178,7 @@ impl Daemon {
             .ok();
         let blocklists = Blocklists::start(fetcher, Arc::clone(&resolver), Arc::clone(&shared));
         let (failures_tx, failures) = mpsc::channel(8);
+        let (peer_requests_tx, peer_requests) = mpsc::channel(PEER_REQUEST_QUEUE);
         let mut node = Node {
             settings,
             state,
@@ -156,27 +190,35 @@ impl Daemon {
             prefs,
             pending: None,
             session: None,
+            identified: false,
             events: None,
-            netmap: None,
+            peers: EffectiveView::default(),
             aliases: fresh_aliases(),
+            allowed: HashSet::new(),
             tunnel: None,
-            netmap_dirty: false,
+            dirty: false,
             failures_tx,
             failures,
+            peer_requests_tx,
+            peer_requests,
+            names,
+            requests: JoinSet::new(),
         };
+        if !held_pairs.is_empty() {
+            node.peers.upsert_pairs(held_pairs);
+        }
+        if let Some(held) = held {
+            tracing::info!(
+                version = held.version.0,
+                peers = held.peers.len(),
+                on_demand = node.peers.pairs().len(),
+                "resuming from the held netmap"
+            );
+            // Down: kept for the next `up`, without a tunnel.
+            node.apply_netmap(Arc::new(held), None).await;
+        }
         if node.prefs.want_up && node.identity.is_some() {
-            if let Some(held) = held {
-                tracing::info!(
-                    version = held.version.0,
-                    peers = held.peers.len(),
-                    "resuming from the held netmap"
-                );
-                node.apply_netmap(Arc::new(held)).await;
-            }
             node.connect();
-        } else if let Some(held) = held {
-            // Down: keep the netmap for the next `up`, without a tunnel.
-            node.apply_netmap(Arc::new(held)).await;
         }
         node.shared.publish_state();
         let task = tokio::spawn(node.run(inbox));
@@ -286,7 +328,11 @@ enum Wake {
     Command(Option<Command>),
     Session(Option<Event>),
     TunnelFailed(Option<String>),
+    PeerRequest(Option<PeerRequest>),
+    Name(Option<NameQuery>),
+    Answer(Option<Answer>),
     Save,
+    Sweep,
 }
 
 /// The daemon task's state.
@@ -300,26 +346,47 @@ struct Node<D: DataPlane> {
     identity: Option<Identity>,
     prefs: Prefs,
     pending: Option<PendingLogin>,
-    session: Option<Session>,
+    /// Shared with the tasks waiting for connects and lookups.
+    session: Option<Arc<Session>>,
+    /// The session is identified with the coordinator: requests get an
+    /// answer now. Otherwise they are answered as failed at once, so held
+    /// packets do not wait for a coordinator that is not there.
+    identified: bool,
     events: Option<mpsc::Receiver<Event>>,
-    netmap: Option<Arc<Netmap>>,
+    peers: EffectiveView,
     aliases: AliasTable,
+    /// Peers the current tunnel's data plane allows.
+    allowed: HashSet<DeviceId>,
     tunnel: Option<Tunnel<D::Io>>,
-    netmap_dirty: bool,
+    /// The netmap or the pairs changed since they were saved.
+    dirty: bool,
     failures_tx: mpsc::Sender<String>,
     failures: mpsc::Receiver<String>,
+    peer_requests_tx: mpsc::Sender<PeerRequest>,
+    peer_requests: mpsc::Receiver<PeerRequest>,
+    names: mpsc::Receiver<NameQuery>,
+    /// Connects and lookups waiting for the coordinator.
+    requests: JoinSet<Answer>,
 }
 
 impl<D: DataPlane> Node<D> {
     async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
         let mut save = tokio::time::interval(SAVE_INTERVAL);
         save.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let wake = tokio::select! {
                 command = commands.recv() => Wake::Command(command),
                 event = next_event(&mut self.events) => Wake::Session(event),
                 failure = self.failures.recv() => Wake::TunnelFailed(failure),
+                request = self.peer_requests.recv() => Wake::PeerRequest(request),
+                query = self.names.recv() => Wake::Name(query),
+                answer = self.requests.join_next(), if !self.requests.is_empty() => {
+                    Wake::Answer(answer.and_then(Result::ok))
+                }
                 _ = save.tick() => Wake::Save,
+                _ = sweep.tick() => Wake::Sweep,
             };
             match wake {
                 Wake::Command(None) => {
@@ -349,7 +416,16 @@ impl<D: DataPlane> Node<D> {
                     });
                     self.shared.publish_state();
                 }
-                Wake::Save => self.save_netmap(),
+                Wake::PeerRequest(Some(request)) => self.on_peer_request(request).await,
+                Wake::Name(Some(query)) => self.on_name(query),
+                // Both senders live as long as the task: never closed.
+                Wake::PeerRequest(None) | Wake::Name(None) | Wake::Answer(None) => {}
+                Wake::Answer(Some(answer)) => self.on_answer(answer).await,
+                Wake::Save => {
+                    self.save();
+                    self.touch().await;
+                }
+                Wake::Sweep => self.sweep().await,
             }
         }
     }
@@ -362,10 +438,8 @@ impl<D: DataPlane> Node<D> {
                 }
                 self.set_want_up(true)?;
                 self.connect();
-                if self.tunnel.is_none()
-                    && let Some(netmap) = self.netmap.clone()
-                {
-                    self.open_tunnel(&netmap).await;
+                if self.tunnel.is_none() && self.peers.view().is_some() {
+                    self.open_tunnel().await;
                 }
                 Ok(())
             }
@@ -452,7 +526,7 @@ impl<D: DataPlane> Node<D> {
                 code: login.code,
                 name: name.clone(),
             },
-            None,
+            Held::default(),
         );
         self.pending = Some(PendingLogin { coordinator });
         self.set_want_up(true)?;
@@ -469,8 +543,8 @@ impl<D: DataPlane> Node<D> {
         self.pending = None;
         self.state.forget().map_err(|error| failed(&error))?;
         self.identity = None;
-        self.netmap = None;
-        self.netmap_dirty = false;
+        self.peers.clear();
+        self.dirty = false;
         self.aliases = fresh_aliases();
         self.resolver.set_zones(MeshZones::default());
         self.blocklists.pin(&std::collections::BTreeSet::new());
@@ -534,7 +608,10 @@ impl<D: DataPlane> Node<D> {
             device: identity.device,
             org_key: identity.org_key,
         };
-        let held = self.netmap.as_deref().cloned();
+        let held = Held {
+            netmap: self.peers.held().map(|netmap| Netmap::clone(netmap)),
+            on_demand: self.peers.pairs().cloned().collect(),
+        };
         self.start_session(coordinator, keypair, credentials, held);
     }
 
@@ -543,7 +620,7 @@ impl<D: DataPlane> Node<D> {
         coordinator: CoordinatorTarget,
         keypair: StaticKeypair,
         credentials: Credentials,
-        held: Option<Netmap>,
+        held: Held,
     ) {
         let tuning = self.settings.session;
         let config = SessionConfig {
@@ -551,10 +628,12 @@ impl<D: DataPlane> Node<D> {
             timeout: tuning.timeout,
             backoff_initial: tuning.backoff_initial,
             backoff_max: tuning.backoff_max,
+            outbound_budget: self.settings.outbound_budget,
             ..SessionConfig::new(coordinator.address, coordinator.key, keypair)
         };
-        let (session, events) = Session::start(config, credentials, held);
-        self.session = Some(session);
+        let (session, events) = Session::resume(config, credentials, held);
+        self.session = Some(Arc::new(session));
+        self.identified = false;
         self.events = Some(events);
         self.shared
             .update(|core| core.session = SessionState::Connecting);
@@ -562,18 +641,29 @@ impl<D: DataPlane> Node<D> {
 
     /// Stops the session and takes the tunnel down.
     async fn disconnect(&mut self) {
-        self.events = None;
-        if let Some(session) = self.session.take() {
-            session.shutdown().await;
-        }
+        self.stop_session().await;
         self.close_tunnel().await;
         self.shared.update(|core| core.session = SessionState::Idle);
+    }
+
+    /// Stops the session, abandoning the requests waiting for it.
+    async fn stop_session(&mut self) {
+        self.events = None;
+        self.identified = false;
+        self.requests.abort_all();
+        while self.requests.join_next().await.is_some() {}
+        // Every request task is gone, so the handle is no longer shared;
+        // were it still, dropping it would end the session anyway.
+        if let Some(session) = self.session.take().and_then(|s| Arc::try_unwrap(s).ok()) {
+            session.shutdown().await;
+        }
     }
 
     async fn on_event(&mut self, event: Option<Event>) {
         let Some(event) = event else {
             // The session task ended without a stop event.
             self.session = None;
+            self.identified = false;
             self.events = None;
             self.shared.update(|core| core.session = SessionState::Idle);
             self.shared.publish_state();
@@ -608,34 +698,34 @@ impl<D: DataPlane> Node<D> {
             Event::Connected { record, .. } => {
                 let name = record.unverified().name.clone();
                 self.rename(name);
+                self.identified = true;
                 self.shared
                     .update(|core| core.session = SessionState::Connected);
                 self.report_endpoints().await;
             }
-            Event::Netmap { netmap, .. } => self.apply_netmap(netmap).await,
-            // Peers on demand are not wired into the tunnel yet: the netmap
-            // carries every outbound peer within the default budget, and
-            // devices connecting in are not admitted until they are.
-            Event::Incoming(_) => {
-                tracing::debug!("incoming connection not handled yet");
+            Event::Netmap { netmap, changes } => self.apply_netmap(netmap, changes).await,
+            Event::Incoming(incoming) => {
+                self.on_incoming(*incoming).await;
                 return;
             }
-            Event::OnDemand(_) => return,
+            Event::OnDemand(changes) => {
+                tracing::debug!(
+                    upserts = changes.upserts.len(),
+                    removed = changes.removed.len(),
+                    "on-demand pairs changed"
+                );
+                let changes = self.peers.on_demand(changes);
+                self.apply_view(changes).await;
+                return;
+            }
             Event::PeerEndpoints(update) => {
-                if let Some(tunnel) = &self.tunnel {
-                    self.data_plane.peer_endpoints(tunnel.io(), &update);
-                }
-                if self
-                    .shared
-                    .set_online(update.peer, !update.endpoints.is_empty())
-                {
-                    self.shared.publish_peers();
-                }
+                self.peer_endpoints(&update);
                 return;
             }
             Event::Disconnected(reason) => {
                 let reason = error_chain(&reason);
                 tracing::info!(%reason, "control session disconnected; reconnecting");
+                self.identified = false;
                 self.shared
                     .update(|core| core.session = SessionState::Disconnected { reason });
             }
@@ -645,8 +735,7 @@ impl<D: DataPlane> Node<D> {
     }
 
     async fn on_stop(&mut self, stop: &Stop) {
-        self.session = None;
-        self.events = None;
+        self.stop_session().await;
         if matches!(stop, Stop::Shutdown) {
             self.shared.update(|core| core.session = SessionState::Idle);
             return;
@@ -701,14 +790,31 @@ impl<D: DataPlane> Node<D> {
         }
     }
 
+    /// A peer's endpoints: to the data plane, and its online flag.
+    fn peer_endpoints(&self, update: &PeerEndpoints) {
+        if let Some(tunnel) = &self.tunnel {
+            self.data_plane.peer_endpoints(tunnel.io(), update);
+        }
+        if self
+            .shared
+            .set_online(update.peer, !update.endpoints.is_empty())
+        {
+            self.shared.publish_peers();
+        }
+    }
+
     fn domains(&self) -> Option<MeshDomains> {
         self.identity
             .as_ref()
             .map(|identity| MeshDomains::new(identity.device.org(), identity.domain.clone()))
     }
 
-    /// Applies a netmap to every consumer.
-    async fn apply_netmap(&mut self, netmap: Arc<Netmap>) {
+    /// Applies a netmap from the session (or the held one at start).
+    async fn apply_netmap(
+        &mut self,
+        netmap: Arc<Netmap>,
+        changes: Option<acequia_core::PeerChanges>,
+    ) {
         let Some(identity) = &self.identity else {
             tracing::warn!("netmap before registration ignored");
             return;
@@ -717,53 +823,158 @@ impl<D: DataPlane> Node<D> {
             tracing::warn!("netmap of another device ignored");
             return;
         }
-        let name = identity.name.clone();
-        let domain = identity.domain.clone();
-        let Some(domains) = self.domains() else {
-            return;
-        };
-        self.aliases.sync_netmap(&netmap, Instant::now());
-        let zones = MeshZones::build(&netmap, Some(&name), &domains, &self.aliases);
-        let names = u32::try_from(zones.len()).unwrap_or(u32::MAX);
-        self.resolver.set_zones(zones);
-        self.blocklists.pin(&netmap.dns.blocklists);
-        self.shared.set_netmap(&netmap, &self.aliases, &domain);
-        self.shared.update(|core| core.dns.names = names);
-        self.netmap = Some(Arc::clone(&netmap));
-        self.netmap_dirty = true;
         tracing::info!(
             version = netmap.version.0,
             peers = netmap.peers.len(),
             rules = netmap.rules.len(),
+            outbound = ?netmap.outbound,
             "netmap applied"
         );
+        let changes = self.peers.set_netmap(netmap, changes.as_ref());
+        self.apply_view(changes).await;
+    }
 
-        if !self.prefs.want_up {
+    /// Moves every consumer of the effective view by `changes`.
+    async fn apply_view(&mut self, changes: ViewChanges) {
+        if changes.is_empty() {
             return;
         }
-        let wanted = self.system_dns_wanted();
-        if let Some(tunnel) = &mut self.tunnel {
-            let updated = tunnel
-                .update(&netmap, &self.aliases, &domains, &self.resolver, wanted)
-                .await;
-            if let Err(error) = updated {
-                let reason = error_chain(&error);
-                tracing::error!(%reason, "cannot reconfigure the tunnel; taking it down");
-                self.close_tunnel().await;
-                self.shared.update(|core| {
-                    core.tunnel = TunnelState::Failed {
-                        reason: reason.clone(),
-                    };
-                    core.last_error = Some(reason);
-                });
-            } else {
-                let upstreams = tunnel.upstreams();
-                self.shared.update(|core| core.dns.upstreams = upstreams);
-            }
+        let (Some(identity), Some(domains)) = (&self.identity, self.domains()) else {
+            return;
+        };
+        let Some(view) = self.peers.view() else {
+            return;
+        };
+        let now = Instant::now();
+        let names = if changes.rebuilt {
+            self.aliases.sync_netmap(view, now);
+            let zones = MeshZones::build(view, Some(&identity.name), &domains, &self.aliases);
+            let names = zones.len();
+            self.resolver.set_zones(zones);
+            names
         } else {
-            self.open_tunnel(&netmap).await;
+            let alias_changes = self.aliases.apply_changes(&changes.peers, now);
+            let mut names = 0;
+            self.resolver.update_zones(|zones| {
+                zones.apply(view, &changes.peers, &self.aliases, &alias_changes);
+                names = zones.len();
+            });
+            names
+        };
+        if changes.rebuilt || changes.netmap {
+            self.blocklists.pin(&view.dns.blocklists);
+        }
+        let peers = &self.peers;
+        self.shared
+            .set_netmap(view, &self.aliases, &identity.domain, |id| {
+                peers.is_on_demand(id)
+            });
+        let names = u32::try_from(names).unwrap_or(u32::MAX);
+        self.shared.update(|core| core.dns.names = names);
+        self.dirty = true;
+
+        if self.prefs.want_up {
+            if self.tunnel.is_some() {
+                self.update_tunnel(&changes, &domains).await;
+            } else {
+                self.open_tunnel().await;
+            }
         }
         self.shared.publish_peers();
+    }
+
+    /// Hands the view to the running tunnel: engine, routes, allowlist.
+    async fn update_tunnel(&mut self, changes: &ViewChanges, domains: &MeshDomains) {
+        let wanted = self.system_dns_wanted();
+        let (Some(tunnel), Some(view)) = (&mut self.tunnel, self.peers.view()) else {
+            return;
+        };
+        let updated = tunnel
+            .update(view, &self.aliases, domains, &self.resolver, wanted)
+            .await;
+        if let Err(error) = updated {
+            let reason = error_chain(&error);
+            tracing::error!(%reason, "cannot reconfigure the tunnel; taking it down");
+            self.close_tunnel().await;
+            self.shared.update(|core| {
+                core.tunnel = TunnelState::Failed {
+                    reason: reason.clone(),
+                };
+                core.last_error = Some(reason);
+            });
+            return;
+        }
+        let upstreams = tunnel.upstreams();
+        self.shared.update(|core| core.dns.upstreams = upstreams);
+        if changes.rebuilt {
+            self.sync_allowed();
+        } else {
+            self.move_allowed(&changes.peers);
+        }
+        let admitted: Vec<DeviceId> = if changes.rebuilt {
+            self.peers
+                .pairs()
+                .map(|pair| pair.peer.record.id())
+                .collect()
+        } else {
+            changes.peers.upserted.clone()
+        };
+        self.admit_connected_in(admitted).await;
+    }
+
+    /// Makes the data plane allow exactly the peers of the view.
+    fn sync_allowed(&mut self) {
+        let (Some(tunnel), Some(view)) = (&self.tunnel, self.peers.view()) else {
+            return;
+        };
+        let stale: Vec<DeviceId> = self
+            .allowed
+            .iter()
+            .filter(|id| !view.peers.contains_key(id))
+            .copied()
+            .collect();
+        for id in stale {
+            self.data_plane.revoke_peer(tunnel.io(), id);
+            self.allowed.remove(&id);
+        }
+        for (&id, peer) in &view.peers {
+            self.data_plane
+                .allow_peer(tunnel.io(), id, peer.record.unverified().public_key);
+            self.allowed.insert(id);
+        }
+    }
+
+    /// Moves the data plane's allowlist by one change of the view.
+    fn move_allowed(&mut self, changes: &acequia_core::PeerChanges) {
+        let (Some(tunnel), Some(view)) = (&self.tunnel, self.peers.view()) else {
+            return;
+        };
+        for &id in &changes.removed {
+            if self.allowed.remove(&id) {
+                self.data_plane.revoke_peer(tunnel.io(), id);
+            }
+        }
+        for id in &changes.upserted {
+            if let Some(peer) = view.peers.get(id) {
+                self.data_plane
+                    .allow_peer(tunnel.io(), *id, peer.record.unverified().public_key);
+                self.allowed.insert(*id);
+            }
+        }
+    }
+
+    /// Lets replies to devices that connected in go without a connect.
+    async fn admit_connected_in(&self, peers: Vec<DeviceId>) {
+        let Some(tunnel) = &self.tunnel else {
+            return;
+        };
+        for peer in peers {
+            if self.peers.connected_in(peer)
+                && let Err(error) = tunnel.engine().admitted(&**tunnel.io(), peer).await
+            {
+                tracing::debug!(error = %error_chain(&error), "held packets not sent");
+            }
+        }
     }
 
     fn system_dns_wanted(&self) -> SystemDnsWanted {
@@ -773,8 +984,11 @@ impl<D: DataPlane> Node<D> {
         }
     }
 
-    async fn open_tunnel(&mut self, netmap: &Arc<Netmap>) {
+    async fn open_tunnel(&mut self) {
         let (Some(identity), Some(domains)) = (&self.identity, self.domains()) else {
+            return;
+        };
+        let Some(view) = self.peers.view() else {
             return;
         };
         let device = identity.device;
@@ -785,12 +999,13 @@ impl<D: DataPlane> Node<D> {
                 Ok(io) => {
                     let params = TunnelParams {
                         settings: &self.settings.tunnel,
-                        netmap,
+                        netmap: view,
                         aliases: &self.aliases,
                         domains: &domains,
                         resolver: &self.resolver,
                         system_dns: self.system_dns_wanted(),
                         failures: self.failures_tx.clone(),
+                        requests: self.peer_requests_tx.clone(),
                     };
                     Tunnel::open(params, io)
                         .await
@@ -805,6 +1020,14 @@ impl<D: DataPlane> Node<D> {
                     (tunnel.stub(), tunnel.system_dns(), tunnel.upstreams());
                 self.shared.set_engine(Some(Arc::clone(tunnel.engine())));
                 self.tunnel = Some(tunnel);
+                self.allowed.clear();
+                self.sync_allowed();
+                let inbound: Vec<DeviceId> = self
+                    .peers
+                    .pairs()
+                    .map(|pair| pair.peer.record.id())
+                    .collect();
+                self.admit_connected_in(inbound).await;
                 self.shared.update(|core| {
                     core.tunnel = TunnelState::Up { interface };
                     core.dns.stub = stub;
@@ -828,12 +1051,13 @@ impl<D: DataPlane> Node<D> {
     async fn refresh_system_dns(&mut self) {
         let wanted = self.system_dns_wanted();
         let domains = self.domains();
-        let (Some(tunnel), Some(netmap), Some(domains)) = (&mut self.tunnel, &self.netmap, domains)
+        let (Some(tunnel), Some(view), Some(domains)) =
+            (&mut self.tunnel, self.peers.view(), domains)
         else {
             return;
         };
         tunnel
-            .set_system_dns(wanted, &domains, netmap, &self.resolver)
+            .set_system_dns(wanted, &domains, view, &self.resolver)
             .await;
         let (system, upstreams) = (tunnel.system_dns(), tunnel.upstreams());
         self.shared.update(|core| {
@@ -847,8 +1071,11 @@ impl<D: DataPlane> Node<D> {
             self.shared.set_engine(None);
             tunnel.close().await;
         }
+        self.allowed.clear();
         // Reports of pumps that stopped meanwhile are stale now.
         while self.failures.try_recv().is_ok() {}
+        // So are the requests of its engine.
+        while self.peer_requests.try_recv().is_ok() {}
         self.shared.update(|core| {
             if matches!(core.tunnel, TunnelState::Up { .. }) {
                 core.tunnel = TunnelState::Down;
@@ -858,25 +1085,28 @@ impl<D: DataPlane> Node<D> {
         });
     }
 
-    fn save_netmap(&mut self) {
-        if !self.netmap_dirty {
+    /// Writes the held netmap and the pairs when they changed.
+    fn save(&mut self) {
+        if !self.dirty {
             return;
         }
-        if let Some(netmap) = &self.netmap
-            && let Err(error) = self.state.save_netmap(netmap)
-        {
+        let (Some(identity), Some(netmap)) = (&self.identity, self.peers.held()) else {
+            return;
+        };
+        let saved = self.state.save_netmap(netmap).and_then(|()| {
+            self.state
+                .save_on_demand(identity.device, self.peers.pairs())
+        });
+        if let Err(error) = saved {
             tracing::warn!(error = %error_chain(&error), "cannot save the netmap");
             return;
         }
-        self.netmap_dirty = false;
+        self.dirty = false;
     }
 
     async fn stop(&mut self) {
-        self.save_netmap();
-        self.events = None;
-        if let Some(session) = self.session.take() {
-            session.shutdown().await;
-        }
+        self.save();
+        self.stop_session().await;
         self.close_tunnel().await;
         tracing::info!("daemon stopped");
     }

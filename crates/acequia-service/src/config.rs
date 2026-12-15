@@ -30,6 +30,12 @@
 //! system = true
 //! # Send every lookup to the stub so blocklists apply to all names.
 //! default_route = false
+//!
+//! [peers]
+//! # Peers this node accepts in its netmap ahead of time; a node that may
+//! # reach more looks each one up when it needs it. Default 20000 on desktop
+//! # and servers, 2900 on Android and iOS.
+//! outbound_budget = 20000
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -93,6 +99,19 @@ pub struct Config {
     /// The IPC endpoint.
     #[config(merge = "deep")]
     pub ipc: IpcConfig,
+    /// Peers ahead of time and on demand.
+    #[config(merge = "deep")]
+    pub peers: PeersConfig,
+}
+
+/// `[peers]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PeersConfig {
+    /// Outbound peers accepted in the netmap; above it the node looks peers
+    /// up on demand. Default: the platform's
+    /// ([`acequia_session::default_outbound_budget`]).
+    pub outbound_budget: Option<u32>,
 }
 
 /// `[coordinator]` section.
@@ -308,6 +327,8 @@ pub struct Settings {
     pub ipc_directory: Option<PathBuf>,
     /// Control session timings (not configurable from the file).
     pub session: SessionTuning,
+    /// Outbound peers accepted in the netmap ahead of time.
+    pub outbound_budget: u32,
 }
 
 impl Config {
@@ -401,6 +422,10 @@ impl Config {
             },
             ipc_directory: self.ipc.directory,
             session: SessionTuning::default(),
+            outbound_budget: self
+                .peers
+                .outbound_budget
+                .unwrap_or_else(acequia_session::default_outbound_budget),
         })
     }
 }
@@ -433,6 +458,10 @@ mod tests {
         assert!(settings.dns.system);
         assert!(!settings.dns.default_route);
         assert_eq!(settings.ipc_directory, None);
+        assert_eq!(
+            settings.outbound_budget,
+            acequia_session::default_outbound_budget()
+        );
     }
 
     #[test]
@@ -446,7 +475,7 @@ mod tests {
                 "log = \"debug\"\ndevice_name = \"Laptop\"\n\
                  [coordinator]\naddress = \"192.0.2.1:7447\"\nkey = \"{key}\"\n\
                  [tunnel]\nname = \"aq0\"\nmtu = 1400\nqueues = 2\n\
-                 [dns]\ndefault_route = true\n"
+                 [dns]\ndefault_route = true\n[peers]\noutbound_budget = 0\n"
             ),
         )
         .unwrap();
@@ -473,6 +502,7 @@ mod tests {
         assert_eq!(settings.tunnel.queues.get(), 2);
         assert!(settings.dns.default_route);
         assert!(settings.dns.system);
+        assert_eq!(settings.outbound_budget, 0);
     }
 
     #[test]

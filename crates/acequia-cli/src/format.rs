@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use acequia_core::OutboundMode;
 use acequia_ipc::{DnsStatus, LoginState, PeerInfo, SessionState, Status, SystemDns, TunnelState};
 
 /// `status` output.
@@ -40,9 +41,14 @@ pub fn status_report(status: &Status) -> String {
     if let Some(netmap) = &status.netmap {
         let _ = writeln!(
             out,
-            "netmap:      version {}, {} peers ({} online), {} rules",
-            netmap.version, netmap.peers, netmap.online, netmap.rules
+            "netmap:      version {}, {} peers ({} online, {} on demand), {} rules",
+            netmap.version, netmap.peers, netmap.online, netmap.on_demand, netmap.rules
         );
+        let outbound = match netmap.outbound {
+            OutboundMode::Ahead => "ahead (the netmap holds every peer)",
+            OutboundMode::Lazy => "lazy (peers looked up on demand)",
+        };
+        let _ = writeln!(out, "outbound:    {outbound}");
     }
     let t = &status.traffic;
     let _ = writeln!(
@@ -88,7 +94,12 @@ pub fn peers_table(peers: &[PeerInfo]) -> String {
         let ipv4 = peer
             .ipv4
             .map_or_else(|| "-".to_owned(), |v4| v4.to_string());
-        let state = if peer.online { "online" } else { "offline" };
+        let state = match (peer.online, peer.on_demand) {
+            (true, false) => "online",
+            (false, false) => "offline",
+            (true, true) => "online, on demand",
+            (false, true) => "offline, on demand",
+        };
         let _ = writeln!(
             out,
             "{name:<name_width$}  {ipv4:<15}  {:<39}  {state}",
@@ -158,6 +169,7 @@ mod tests {
             ipv6: "fd00::1".parse().unwrap(),
             ipv4: Some("100.64.0.7".parse().unwrap()),
             online,
+            on_demand: false,
         }
     }
 
@@ -170,6 +182,11 @@ mod tests {
         assert!(lines[1].contains("100.64.0.7") && lines[1].ends_with("online"));
         assert!(lines[2].ends_with("offline"));
         assert_eq!(peers_table(&[]), "no peers\n");
+        let looked_up = PeerInfo {
+            on_demand: true,
+            ..peer("web", true)
+        };
+        assert!(peers_table(&[looked_up]).contains("online, on demand"));
     }
 
     #[test]
@@ -183,8 +200,10 @@ mod tests {
             netmap: Some(NetmapInfo {
                 version: 4,
                 peers: 2,
+                on_demand: 1,
                 online: 1,
                 rules: 3,
+                outbound: OutboundMode::Lazy,
             }),
             traffic: Traffic::default(),
             preferences: Preferences {
@@ -196,7 +215,8 @@ mod tests {
         };
         let report = status_report(&status);
         assert!(report.contains("not logged in"));
-        assert!(report.contains("version 4, 2 peers (1 online), 3 rules"));
+        assert!(report.contains("version 4, 2 peers (1 online, 1 on demand), 3 rules"));
+        assert!(report.contains("outbound:    lazy"));
         assert!(report.contains("operator:    alice"));
         assert!(report.contains("last error:  boom"));
     }

@@ -15,7 +15,7 @@ use crate::daemon::blocklists::error_chain;
 use crate::dataplane::PacketIo;
 use crate::dns::linux::ResolvedLink;
 use crate::dns::{DnsRouting, STUB_ADDR};
-use crate::engine::Engine;
+use crate::engine::{Engine, GateConfig};
 use crate::filter::ConntrackConfig;
 use crate::netconf::LinkConfig;
 use crate::netconf::linux::LinkSetup;
@@ -61,11 +61,10 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         let link = LinkSetup::apply(&interface, &link_config)
             .await
             .map_err(TunnelError::Link)?;
-        let engine = Arc::new(Engine::new(
-            params.netmap,
-            params.aliases,
-            ConntrackConfig::default(),
-        ));
+        let engine = Arc::new(
+            Engine::new(params.netmap, params.aliases, ConntrackConfig::default())
+                .with_gate(GateConfig::default(), params.requests.clone()),
+        );
         let io = Arc::new(io);
         let mut pumps = JoinSet::new();
         for queue in tun.into_queues() {
