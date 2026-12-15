@@ -255,3 +255,59 @@ async fn unroutable_frames_are_counted_not_sent() {
         task.abort();
     }
 }
+
+#[tokio::test]
+async fn the_gate_holds_packets_until_the_pair_is_connected_or_found() {
+    let fx = NetmapFixture::default();
+    let (a_id, b_id, c_id) = (fx.device(0), fx.device(1), fx.device(2));
+    let mut a_map = fx.netmap(a_id, &[1]);
+    a_map.outbound = acequia_core::OutboundMode::Lazy;
+    let mut aliases = AliasTable::default();
+    aliases.sync_netmap(&a_map, Instant::now());
+    let (requests, mut asked) = mpsc::channel(8);
+    let engine = Engine::new(&a_map, &aliases, ConntrackConfig::default())
+        .with_gate(GateConfig::default(), requests);
+    let hub = LoopbackHub::default();
+    let io = hub.attach(a_id);
+    let at_b = hub.attach(b_id);
+    let at_c = hub.attach(c_id);
+    let (a6, b6, c6) = (
+        OrgPrefix::device_address(a_id),
+        OrgPrefix::device_address(b_id),
+        OrgPrefix::device_address(c_id),
+    );
+    let now = Instant::now();
+
+    // The first packet to a held peer waits for the connect.
+    let mut frame = plain(&ipv6(a6, b6, proto::UDP, &udp(1, 2, b"to b")));
+    assert_eq!(engine.route_frame(&mut frame, now), Route::Held);
+    assert_eq!(asked.try_recv(), Ok(PeerRequest::Connect(b_id)));
+    engine.connected(&io, b_id, true).await.unwrap();
+    let mut got = PeerBatch::default();
+    at_b.recv_many(&mut got).await.unwrap();
+    assert_eq!(got.len(), 1);
+
+    // A lazy node holds packets to an unknown address of its organization
+    // while it looks it up, then connects.
+    let mut frame = plain(&ipv6(a6, c6, proto::UDP, &udp(1, 2, b"to c")));
+    assert_eq!(engine.route_frame(&mut frame, now), Route::Held);
+    assert_eq!(asked.try_recv(), Ok(PeerRequest::Lookup(c6)));
+    let mut found = a_map.clone();
+    found.peers.insert(c_id, fx.peer(2, None, BTreeSet::new()));
+    aliases.sync_netmap(&found, Instant::now());
+    engine.update(&found, &aliases);
+    engine.looked_up(&io, c6, true).await.unwrap();
+    assert_eq!(asked.try_recv(), Ok(PeerRequest::Connect(c_id)));
+    engine.connected(&io, c_id, false).await.unwrap();
+    let mut got = PeerBatch::default();
+    at_c.recv_many(&mut got).await.unwrap();
+    assert_eq!(got.len(), 1);
+
+    // Outside the organization nothing is looked up.
+    let elsewhere = "fd00::1".parse().unwrap();
+    let mut frame = plain(&ipv6(a6, elsewhere, proto::UDP, &udp(1, 2, b"x")));
+    assert_eq!(engine.route_frame(&mut frame, now), Route::Dropped);
+    assert_eq!(engine.stats().unroutable, 1);
+    let touched = engine.take_touched();
+    assert!(touched.contains(&b_id) && touched.contains(&c_id));
+}
