@@ -58,6 +58,7 @@ use tokio::time::Instant;
 
 use super::{Attach, DataPlane, PacketIo, PacketIoError, RelayTarget};
 use crate::packet::PeerBatch;
+use istmo_vpn::desktop::{CandidateFilter, NetworkInterfaces};
 
 /// Packets held per peer while its session is being set up.
 const PENDING_PER_PEER: usize = 32;
@@ -66,6 +67,8 @@ const PENDING_PER_PEER: usize = 32;
 const DIAL_QUEUE: usize = 256;
 /// Endpoints of one peer tried directly at once.
 const MAX_DIRECT: usize = 8;
+/// Local endpoints reported, the most the coordinator keeps per device.
+const MAX_LOCAL_ENDPOINTS: usize = 16;
 /// Endpoints kept for peers the daemon has not allowed yet.
 const MAX_UNALLOWED_ENDPOINTS: usize = 4096;
 /// First wait before dialing a peer again after a failed dial.
@@ -668,17 +671,40 @@ impl DataPlane for ZudpDataPlane {
         async move { bind(settings, keypair, coordinator).await }
     }
 
+    /// Every usable address of the host's interfaces in the socket's
+    /// family (istmo's endpoint candidates: up, not loopback, not this
+    /// process's tunnel, global before private), read anew on each call:
+    /// the daemon asks after every network change. The source address the
+    /// routing table picks towards the coordinator stands in when the
+    /// interfaces cannot be listed.
     fn local_endpoints(&self, io: &ZudpIo) -> Vec<SocketAddr> {
         let shared = &io.shared;
-        let ip = if shared.bind.is_unspecified() {
-            match route_source(shared.coordinator) {
-                Some(ip) => ip,
-                None => return Vec::new(),
+        if !shared.bind.is_unspecified() {
+            return vec![SocketAddr::new(shared.bind, shared.port)];
+        }
+        let filter = CandidateFilter::default()
+            .ipv4(shared.bind.is_ipv4())
+            .ipv6(shared.bind.is_ipv6());
+        match NetworkInterfaces::snapshot() {
+            Ok(interfaces) => {
+                let mut endpoints: Vec<SocketAddr> = interfaces
+                    .endpoint_candidates(filter)
+                    .iter()
+                    .map(|candidate| candidate.socket_addr(shared.port))
+                    .collect();
+                endpoints.dedup();
+                endpoints.truncate(MAX_LOCAL_ENDPOINTS);
+                if !endpoints.is_empty() {
+                    return endpoints;
+                }
             }
-        } else {
-            shared.bind
-        };
-        vec![SocketAddr::new(ip, shared.port)]
+            Err(error) => {
+                tracing::debug!(%error, "cannot list interfaces; reporting the route's source");
+            }
+        }
+        route_source(shared.coordinator)
+            .map(|ip| vec![SocketAddr::new(ip, shared.port)])
+            .unwrap_or_default()
     }
 
     fn peer_endpoints(&self, io: &ZudpIo, update: &PeerEndpoints) {
