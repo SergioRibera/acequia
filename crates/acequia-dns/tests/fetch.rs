@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use acequia_core::{BlocklistFormat, BlocklistRef};
-use acequia_dns::{BlocklistError, FetchConfig, FetchError, Fetcher};
+use acequia_dns::{BlocklistError, Destinations, FetchConfig, FetchError, Fetcher};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -189,4 +189,35 @@ async fn load_all_reports_failures_and_prune_keeps_pinned_lists() {
     let empty = tempfile::tempdir().unwrap();
     let missing_dir = Fetcher::new(FetchConfig::new(empty.path().join("absent"))).unwrap();
     assert_eq!(missing_dir.prune(&BTreeSet::new()).await.unwrap(), 0);
+}
+
+/// A fetcher for public destinations never connects to loopback, whether
+/// the URL names the address or a name that resolves to it, and errors
+/// carry only the origin of the URL.
+#[tokio::test]
+async fn public_destinations_refuse_internal_addresses() {
+    let server = HttpServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let fetcher = Fetcher::new(FetchConfig {
+        destinations: Destinations::Public,
+        ..FetchConfig::new(cache.path())
+    })
+    .unwrap();
+
+    let literal = fetcher
+        .download(&server.url("/list.txt?token=secret"))
+        .await
+        .unwrap_err();
+    assert!(matches!(literal, FetchError::RefusedDestination { .. }));
+    assert!(!literal.to_string().contains("secret"));
+
+    let named = format!(
+        "http://localhost:{}/list.txt?token=secret",
+        server.addr.port()
+    );
+    let error = fetcher.download(&named).await.unwrap_err();
+    assert!(matches!(error, FetchError::Request { .. }), "{error:?}");
+    let chain = format!("{error:?}");
+    assert!(!chain.contains("secret"), "{chain}");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
 }

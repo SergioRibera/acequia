@@ -3,15 +3,20 @@
 //! new content, the next load fetches it; otherwise the cached copy is
 //! verified and reused, also across restarts and when the list host is down.
 
+mod destinations;
+
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::BlocklistRef;
 use reqwest::{Client, Url, redirect};
 
 use crate::blocklist::{self, Blocklist, BlocklistError};
+use destinations::GuardedResolver;
+pub use destinations::{Destinations, origin};
 
 /// Download limits and cache location.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -24,11 +29,13 @@ pub struct FetchConfig {
     pub connect_timeout: Duration,
     /// Timeout of a whole download.
     pub timeout: Duration,
+    /// Addresses downloads may connect to.
+    pub destinations: Destinations,
 }
 
 impl FetchConfig {
-    /// Defaults (64 MiB, 10 s to connect, 120 s per download) caching in
-    /// `cache_dir`.
+    /// Defaults (64 MiB, 10 s to connect, 120 s per download, any
+    /// destination) caching in `cache_dir`.
     #[must_use]
     pub fn new(cache_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -36,6 +43,7 @@ impl FetchConfig {
             max_bytes: 64 * 1024 * 1024,
             connect_timeout: Duration::from_secs(10),
             timeout: Duration::from_secs(120),
+            destinations: Destinations::Any,
         }
     }
 }
@@ -49,13 +57,19 @@ pub enum FetchError {
     /// The URL is not an `http` or `https` URL.
     #[error("blocklist URL {url} is not http(s)")]
     UnsupportedUrl {
-        /// The rejected URL.
+        /// Origin of the rejected URL ([`origin`]).
+        url: String,
+    },
+    /// The URL names an address [`FetchConfig::destinations`] refuses.
+    #[error("blocklist URL {url} names an address downloads may not use")]
+    RefusedDestination {
+        /// Origin of the URL ([`origin`]).
         url: String,
     },
     /// The request failed (connection, TLS, timeout, body).
     #[error("downloading blocklist {url} failed")]
     Request {
-        /// List URL.
+        /// Origin of the list URL ([`origin`]).
         url: String,
         /// Cause.
         #[source]
@@ -64,7 +78,7 @@ pub enum FetchError {
     /// The server answered with a non-success status.
     #[error("blocklist {url} answered HTTP {status}")]
     Status {
-        /// List URL.
+        /// Origin of the list URL ([`origin`]).
         url: String,
         /// HTTP status code.
         status: u16,
@@ -72,7 +86,7 @@ pub enum FetchError {
     /// The list is larger than [`FetchConfig::max_bytes`].
     #[error("blocklist {url} exceeds {limit} bytes")]
     TooLarge {
-        /// List URL.
+        /// Origin of the list URL ([`origin`]).
         url: String,
         /// Configured limit.
         limit: u64,
@@ -92,7 +106,7 @@ pub enum FetchError {
     /// The parsing thread panicked.
     #[error("parsing blocklist {url} failed")]
     Parse {
-        /// List URL.
+        /// Origin of the list URL ([`origin`]).
         url: String,
         /// Cause.
         #[source]
@@ -127,13 +141,27 @@ impl Fetcher {
     ///
     /// [`FetchError::Client`] when the HTTP client cannot be built.
     pub fn new(config: FetchConfig) -> Result<Self, FetchError> {
-        let client = Client::builder()
+        let destinations = config.destinations;
+        let redirects = redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if destinations.admits_url(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("redirected to an address downloads may not use")
+            }
+        });
+        let mut builder = Client::builder()
             .connect_timeout(config.connect_timeout)
             .timeout(config.timeout)
-            .redirect(redirect::Policy::limited(MAX_REDIRECTS))
-            .user_agent(concat!("acequia-dns/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(FetchError::Client)?;
+            .redirect(redirects)
+            .user_agent(concat!("acequia-dns/", env!("CARGO_PKG_VERSION")));
+        if destinations == Destinations::Public {
+            builder = builder
+                .no_proxy()
+                .dns_resolver(Arc::new(GuardedResolver { destinations }));
+        }
+        let client = builder.build().map_err(FetchError::Client)?;
         Ok(Self { client, config })
     }
 
@@ -157,7 +185,7 @@ impl Fetcher {
         tokio::task::spawn_blocking(move || Blocklist::load(&owned, &content))
             .await
             .map_err(|source| FetchError::Parse {
-                url: reference.url.clone(),
+                url: origin(&reference.url),
                 source,
             })?
             .map_err(FetchError::from)
@@ -174,7 +202,7 @@ impl Fetcher {
             match self.load(reference).await {
                 Ok(list) => loaded.lists.push(list),
                 Err(error) => {
-                    tracing::warn!(url = %reference.url, %error, "blocklist not loaded");
+                    tracing::warn!(url = %origin(&reference.url), %error, "blocklist not loaded");
                     loaded.failures.push((reference.clone(), error));
                 }
             }
@@ -258,24 +286,28 @@ impl Fetcher {
     ///
     /// # Errors
     ///
-    /// [`FetchError::UnsupportedUrl`], [`FetchError::Request`],
-    /// [`FetchError::Status`] or [`FetchError::TooLarge`].
+    /// [`FetchError::UnsupportedUrl`], [`FetchError::RefusedDestination`],
+    /// [`FetchError::Request`], [`FetchError::Status`] or
+    /// [`FetchError::TooLarge`].
     pub async fn download(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+        let shown = origin(url);
         let parsed = Url::parse(url)
             .ok()
             .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
-            .ok_or_else(|| FetchError::UnsupportedUrl {
-                url: url.to_owned(),
-            })?;
-        let request_error = |source| FetchError::Request {
-            url: url.to_owned(),
-            source,
+            .ok_or_else(|| FetchError::UnsupportedUrl { url: shown.clone() })?;
+        if !self.config.destinations.admits_url(&parsed) {
+            return Err(FetchError::RefusedDestination { url: shown });
+        }
+        // reqwest errors carry the whole URL; only its origin is kept.
+        let request_error = |source: reqwest::Error| FetchError::Request {
+            url: shown.clone(),
+            source: source.without_url(),
         };
         let too_large = || FetchError::TooLarge {
-            url: url.to_owned(),
+            url: shown.clone(),
             limit: self.config.max_bytes,
         };
-        tracing::info!(%url, "downloading blocklist");
+        tracing::info!(url = %shown, "downloading blocklist");
         let mut response = self
             .client
             .get(parsed)
@@ -285,7 +317,7 @@ impl Fetcher {
         let status = response.status();
         if !status.is_success() {
             return Err(FetchError::Status {
-                url: url.to_owned(),
+                url: shown.clone(),
                 status: status.as_u16(),
             });
         }

@@ -956,7 +956,11 @@ impl BlocklistCommand {
 /// Downloader with acequia-dns's limits. Its cache directory is never
 /// written: the coordinator only downloads sources to hash them.
 fn fetcher(settings: &Settings) -> Result<Fetcher, CliError> {
-    Fetcher::new(FetchConfig::new(settings.state_dir.join("blocklists"))).map_err(CliError::Fetch)
+    Fetcher::new(FetchConfig {
+        destinations: settings.blocklist_destinations,
+        ..FetchConfig::new(settings.state_dir.join("blocklists"))
+    })
+    .map_err(CliError::Fetch)
 }
 
 fn user_name(value: &str) -> Result<UserName, CliError> {

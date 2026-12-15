@@ -46,6 +46,9 @@
 //! max_on_demand = 4096
 //! requests_per_sec = 20
 //! request_burst = 100
+//!
+//! [blocklists]
+//! allow_private_destinations = false
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -57,6 +60,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use acequia_core::{DnsNameError, OrgDomain};
+use acequia_dns::Destinations;
 use confex::{
     CliSource, ConfigLoader, ConfigSchema, ConfigValue, EnvSource, FileSource, LoadError,
     TomlFormat,
@@ -106,6 +110,21 @@ pub struct Config {
     /// What nodes receive ahead of time and on demand.
     #[config(merge = "deep")]
     pub netmap: NetmapConfig,
+    /// Downloads of blocklist sources.
+    #[config(merge = "deep")]
+    pub blocklists: BlocklistsConfig,
+}
+
+/// `[blocklists]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BlocklistsConfig {
+    /// Lets sources resolve to loopback, private, link-local (cloud
+    /// metadata), shared or unique local addresses, for lists served
+    /// inside the network. Off, an administrator cannot make the
+    /// coordinator reach internal services through a source URL.
+    /// Default: false.
+    pub allow_private_destinations: Option<bool>,
 }
 
 /// `[netmap]` section.
@@ -356,6 +375,8 @@ pub struct Settings {
     pub transport_key_file: TransportKeyFile,
     /// The control server.
     pub serve: ServerConfig,
+    /// Addresses blocklist sources may be downloaded from.
+    pub blocklist_destinations: Destinations,
 }
 
 impl Config {
@@ -432,6 +453,11 @@ impl Config {
             invite: InviteDefaults { ttl, max_uses },
             transport_key_file: TransportKeyFile::from(transport_key_file),
             serve,
+            blocklist_destinations: if self.blocklists.allow_private_destinations == Some(true) {
+                Destinations::Any
+            } else {
+                Destinations::Public
+            },
         })
     }
 }
@@ -619,6 +645,21 @@ mod tests {
             Config::load(&file, true, Overrides::default()),
             Err(ConfigError::Load { .. })
         ));
+    }
+
+    #[test]
+    fn blocklist_sources_stay_public_unless_allowed() {
+        let root = Path::new("/srv");
+        let settings = Config::default().resolve(&paths(root)).unwrap();
+        assert_eq!(settings.blocklist_destinations, Destinations::Public);
+        let config = Config {
+            blocklists: BlocklistsConfig {
+                allow_private_destinations: Some(true),
+            },
+            ..Config::default()
+        };
+        let settings = config.resolve(&paths(root)).unwrap();
+        assert_eq!(settings.blocklist_destinations, Destinations::Any);
     }
 
     #[test]

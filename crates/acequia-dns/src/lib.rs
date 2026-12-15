@@ -80,7 +80,7 @@ mod zone;
 pub use blocklist::{Blocklist, BlocklistError};
 pub use cache::CacheConfig;
 #[cfg(feature = "fetch")]
-pub use fetch::{FetchConfig, FetchError, Fetcher, Loaded};
+pub use fetch::{Destinations, FetchConfig, FetchError, Fetcher, Loaded, origin};
 pub use filter::{
     BlockResponse, DEFAULT_BLOCKED_TTL, DOH_ENDPOINTS, FIREFOX_CANARY, Filter, FilterBuilder,
     InvalidRuleName,
