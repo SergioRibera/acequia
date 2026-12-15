@@ -9,10 +9,11 @@ repository.workspace = true
 authors.workspace = true
 publish = false
 
-# The workspace lints, except `unsafe_code`: the netns tests hold a TUN
-# descriptor open with `dup` across a simulated crash, so it is `deny` here
-# (overridable per item with a reason) instead of the workspace's `forbid`.
-# Keep the rest in sync with `[workspace.lints]`.
+# The workspace lints, except `unsafe_code`: registering a TUN descriptor
+# with tokio's reactor is `unsafe`, and the netns tests hold one open with
+# `dup` across a simulated crash, so it is `deny` here (overridable per item
+# with a reason) instead of the workspace's `forbid`. Keep the rest in sync
+# with `[workspace.lints]`.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
