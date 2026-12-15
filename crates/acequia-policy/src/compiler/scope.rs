@@ -110,6 +110,30 @@ impl Scoped {
         self.exceptions.is_empty() && !self.same_owner && self.requires.is_empty()
     }
 
+    /// Every device of the principal scope is admitted as principal of every
+    /// pair the scopes form: no owner relation or posture, and no exception
+    /// holding a device of the principal scope.
+    ///
+    /// Unlike [`Scoped::is_plain`], an exception that excepts no device does
+    /// not count, so the answer depends only on device memberships, never on
+    /// whether an empty group, user or organization exists: changes
+    /// [`Compiler::collect_affected`] tracks through the changed devices.
+    ///
+    /// [`Compiler::collect_affected`]: super::Compiler::collect_affected
+    pub(super) fn admits_whole_principal(&self, index: &Index) -> bool {
+        !self.same_owner && self.requires.is_empty() && !self.excepts_any(index)
+    }
+
+    /// Some device of the principal scope lies in an exception.
+    fn excepts_any(&self, index: &Index) -> bool {
+        self.exceptions.iter().any(|&exception| {
+            index
+                .members(exception)
+                .iter()
+                .any(|&device| self.principal.contains(index, device))
+        })
+    }
+
     /// Whether `device` may be the principal: in the scope, not excepted
     /// and meeting the posture requirements.
     pub(super) fn admits_principal(&self, index: &Index, device: u32) -> bool {

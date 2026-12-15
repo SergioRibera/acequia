@@ -535,7 +535,11 @@ fn transports() -> Vec<Transport> {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: 384,
+        // `PROPTEST_CASES` raises the count for long runs.
+        cases: std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|cases| cases.parse().ok())
+            .unwrap_or(384),
         max_global_rejects: 4096,
         ..ProptestConfig::default()
     })]
@@ -937,6 +941,7 @@ proptest! {
                     fresh.view_per_device(node).unwrap()
                 );
             }
+            admits_as_per_device(&updated, &fresh, &directory, spec.orgs, &src)?;
             for at in 0..spec.groups.len() {
                 let group = spec.group(at);
                 prop_assert_eq!(updated.devices_in(group), fresh.devices_in(group));
@@ -946,6 +951,44 @@ proptest! {
             (applied_policy, applied_directory) = (policy.clone(), directory.clone());
         }
     }
+}
+
+/// The grouped views of `updated` admit exactly the packets the per-device
+/// views of `fresh` admit: an update in place never leaves a group or
+/// organization rule broader than the policy allows, whatever else the views
+/// compare.
+fn admits_as_per_device(
+    updated: &Compiler,
+    fresh: &Compiler,
+    directory: &Directory,
+    orgs: u8,
+    src: &str,
+) -> Result<(), TestCaseError> {
+    let peers: BTreeMap<DeviceId, Peer> = directory
+        .devices()
+        .map(|device| (device, peer(directory, device, orgs)))
+        .collect();
+    let transports = transports();
+    for node in directory.devices() {
+        let grouped = updated.view(node).unwrap();
+        let actual = netmap(node, &grouped, &peers);
+        let expected = netmap(node, &fresh.view_per_device(node).unwrap(), &peers);
+        for source in directory.devices() {
+            for &transport in &transports {
+                prop_assert_eq!(
+                    actual.admits(source, transport),
+                    expected.admits(source, transport),
+                    "{:?} -> {:?} over {:?}\nrules {:?}\n{}",
+                    source,
+                    node,
+                    transport,
+                    grouped.rules,
+                    src
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Both compilers give the same directed view of every device and the same
@@ -1277,4 +1320,75 @@ fn literal_membership_change_affects_the_policy_scope() {
     assert_eq!(after.view(server).unwrap().peers, BTreeSet::from([laptop]));
     let affected = after.affected_since(&before, &[Change::Device(flag)]);
     assert_eq!(affected, BTreeSet::from([laptop, server, flag]));
+}
+
+#[test]
+fn empty_exception_entities_leave_views_and_index_alone() {
+    let org = OrgId::from([1; 32]);
+    let other = OrgId::from([2; 32]);
+    let (staff, excluded) = (
+        GroupId::new(org, LocalId::from([1; 16])),
+        GroupId::new(org, LocalId::from([2; 16])),
+    );
+    let guest = UserId::new(other, LocalId::from([3; 16]));
+    let (laptop, desktop, kiosk) = (
+        DeviceId::new(org, LocalId::from([10; 16])),
+        DeviceId::new(org, LocalId::from([11; 16])),
+        DeviceId::new(org, LocalId::from([12; 16])),
+    );
+    // Exceptions name an organization and a group that may hold no device,
+    // or exist only through an entity without devices.
+    let policy = Policy::parse(&format!(
+        "permit (principal, action, resource) \
+         unless {{ principal in Acequia::Org::\"{other}\" \
+         || principal in Acequia::Group::\"{excluded}\" }};\n\
+         permit (principal in Acequia::Group::\"{staff}\", action, resource) \
+         unless {{ principal in Acequia::Group::\"{excluded}\" }};"
+    ))
+    .unwrap();
+    let build = |with_guest: bool, with_excluded: bool, kiosk_excluded: bool| {
+        let mut directory = Directory::default();
+        directory.add_group(staff, []);
+        if with_excluded {
+            directory.add_group(excluded, []);
+        }
+        if with_guest {
+            directory.add_user(guest, []);
+        }
+        directory.add_device(laptop, None, [staff]);
+        directory.add_device(desktop, None, [staff]);
+        directory.add_device(kiosk, None, kiosk_excluded.then_some(excluded));
+        directory
+    };
+    let steps = [
+        (build(false, false, false), vec![]),
+        (build(true, false, false), vec![Change::User(guest)]),
+        (build(true, true, false), vec![Change::Group(excluded)]),
+        (build(false, true, false), vec![Change::User(guest)]),
+        // The kiosk is outside `staff`: excepting it narrows only the first
+        // permit, whose grouped rules then become per-device.
+        (build(false, true, true), vec![Change::Device(kiosk)]),
+        (build(false, true, false), vec![Change::Device(kiosk)]),
+        (build(false, false, false), vec![Change::Group(excluded)]),
+    ];
+    let mut updated = policy.compiler(&steps[0].0).unwrap();
+    let mut before = policy.compiler(&steps[0].0).unwrap();
+    for (directory, changes) in &steps[1..] {
+        let fresh = policy.compiler(directory).unwrap();
+        let affected = updated.update(&policy, directory, changes).unwrap();
+        assert_eq!(
+            affected,
+            fresh.affected_since(&before, changes),
+            "{changes:?}"
+        );
+        assert_eq!(updated.views(), fresh.views(), "{changes:?}");
+        let old = before.views();
+        let new = fresh.views();
+        for (node, view) in &new {
+            if !affected.contains(node) {
+                assert_eq!(Some(view), old.get(node), "{node:?} after {changes:?}");
+            }
+        }
+        before = fresh;
+    }
 }

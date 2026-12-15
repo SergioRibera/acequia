@@ -19,11 +19,12 @@
 //!
 //! Inbound rules name a group or organization instead of each device when a
 //! permit's principal is a whole group or organization (with no members from
-//! other organizations), it has no conditions, exceptions, owner relation or
-//! posture requirements, and every member it would admit wrongly is absent
-//! from the node's peers. A node only admits packets from its peers, so a
-//! member denied by a `forbid` only breaks the group rule when the node may
-//! still reach it.
+//! other organizations), it has no conditions, owner relation, posture
+//! requirements or exception holding one of its members (an exception
+//! without such members excepts nothing), and every member it would admit
+//! wrongly is absent from the node's peers. A node only admits packets from
+//! its peers, so a member denied by a `forbid` only breaks the group rule
+//! when the node may still reach it.
 //!
 //! Cedar is given, per request, only the entities a conditional policy can
 //! look at: the two devices and the entities the policies name, each with
@@ -942,7 +943,7 @@ impl Compiler {
 
 /// The group subject a permit's principal scope allows, if any.
 fn group_subject(scoped: &Scoped, index: &Index) -> Option<GroupSubject> {
-    if scoped.conditional || !scoped.is_plain() {
+    if scoped.conditional || !scoped.admits_whole_principal(index) {
         return None;
     }
     match scoped.principal {

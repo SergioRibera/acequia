@@ -68,6 +68,11 @@ struct Slot {
     foreign: u32,
     /// For an organization: live devices whose own organization it is.
     own_devices: u32,
+    /// For an organization: live devices, users and groups whose own
+    /// organization it is. The slot is released with the last of them, so
+    /// an index kept up to date holds exactly the organizations a fresh
+    /// one would.
+    own_entities: u32,
     /// Cedar uid, for the requests that ask Cedar.
     uid: Option<EntityUid>,
 }
@@ -410,6 +415,7 @@ impl Index {
             }
             EntityRef::Org(_) => {}
         }
+        self.slot_mut(org).own_entities += 1;
         at
     }
 
@@ -446,8 +452,9 @@ impl Index {
         }
     }
 
-    /// Frees a removed entity's slot. Its members and children are gone by
-    /// now: they were all changed and recomputed without it.
+    /// Frees a removed entity's slot, and its organization's with the last
+    /// entity of it. Its members and children are gone by now: they were all
+    /// changed and recomputed without it.
     fn release(&mut self, at: u32) {
         let entity = self.entities[at as usize].take();
         let slot = std::mem::take(self.slot_mut(at));
@@ -470,9 +477,19 @@ impl Index {
             Some(EntityRef::Group(id)) => {
                 self.group_at.remove(&id);
             }
-            Some(EntityRef::Org(_)) | None => {}
+            Some(EntityRef::Org(id)) => {
+                self.org_at.remove(&id);
+            }
+            None => {}
         }
         self.free.push(at);
+        if let Some(EntityRef::Device(_) | EntityRef::User(_) | EntityRef::Group(_)) = entity {
+            let org = self.slot_mut(slot.org);
+            org.own_entities -= 1;
+            if org.own_entities == 0 {
+                self.release(slot.org);
+            }
+        }
     }
 
     /// Direct parents of the entity at `at` as `directory` lists them.
@@ -848,6 +865,36 @@ mod tests {
             .unwrap();
         assert_eq!(index.group_position(team), Some(team_at));
         assert_eq!(index.members(team_at), &[] as &[u32]);
+    }
+
+    #[test]
+    fn organizations_leave_with_their_last_entity() {
+        let org = OrgId::from([1; 32]);
+        let other = OrgId::from([2; 32]);
+        let laptop = DeviceId::new(org, LocalId::from([1; 16]));
+        let guest = UserId::new(other, LocalId::from([2; 16]));
+        let mut directory = Directory::default();
+        directory.add_device(laptop, None, []);
+        directory.add_user(guest, []);
+        let types = Types::default();
+        let mut index = Index::new(&directory, &types).unwrap();
+        assert!(index.resolve(&types, &types.org(other)).is_some());
+
+        directory.remove_user(guest);
+        index
+            .update(&directory, &types, vec![EntityRef::User(guest)])
+            .unwrap();
+        // Exactly what a fresh index of the same directory holds.
+        assert_eq!(index.resolve(&types, &types.org(other)), None);
+        assert!(index.resolve(&types, &types.org(org)).is_some());
+        assert_eq!(index.slots.len() - index.free.len(), 2);
+
+        directory.add_user(guest, []);
+        index
+            .update(&directory, &types, vec![EntityRef::User(guest)])
+            .unwrap();
+        let other_at = index.resolve(&types, &types.org(other)).unwrap();
+        assert!(index.is_in(index.user_position(guest).unwrap(), other_at));
     }
 
     #[test]
