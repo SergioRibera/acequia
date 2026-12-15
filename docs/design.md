@@ -274,6 +274,11 @@ checks its own grant before forwarding.
   BitLocker, LUKS), the firewall, screen lock or update history on any
   desktop OS; `acequia-service` probes Linux itself and reports only the
   client version on macOS and Windows. To be added to istmo.
+- **Owner-only files on Windows.** The coordinator's key files are created
+  `0600` in `0700` directories on Unix; istmo has no helper to give a file an
+  owner-only ACL on Windows, so there they inherit the state directory's ACL
+  and the service installer must restrict that directory. To be added to
+  istmo.
 - **Sleep and wake for system services.** The service re-reports posture
   after a reconnection or a network change instead of on resume; istmo has
   no suspend/resume notification for a system daemon (logind
