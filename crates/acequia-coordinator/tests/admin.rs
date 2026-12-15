@@ -70,6 +70,7 @@ on_every_backend!(
     requests_need_another_member_of_the_role,
     stale_requests_cannot_be_approved_and_others_rebase,
     rejection_withdrawal_and_expiry,
+    a_request_whose_author_lost_the_role_is_not_approved,
     roles_keep_an_owner_and_need_approval_between_owners,
     membership_changes_follow_the_people_admins,
     scheduled_boundaries_bump_once_across_replicas,
@@ -771,6 +772,36 @@ async fn stale_requests_cannot_be_approved_and_others_rebase(h: Harness) {
             _ => None,
         })
         .await;
+    control.stop().await;
+}
+
+async fn a_request_whose_author_lost_the_role_is_not_approved(h: Harness) {
+    let control = Control::start(&h).await;
+    let author = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let other = Person::join(&h, &control, "nora", &[Role::NetworkAdmin]).await;
+    let target = Person::join(&h, &control, "server", &[]).await;
+    let id = requested(
+        &author
+            .submit(Change::RuleCreate(allow(
+                "a",
+                Target::Device(author.device),
+                Target::Device(target.device),
+            )))
+            .await
+            .unwrap(),
+    );
+    h.admin
+        .apply_as_operator(Change::RoleSet {
+            user: author.user,
+            role: Role::NetworkAdmin,
+            member: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        approve(&other, id).await.unwrap_err(),
+        AdminError::Forbidden
+    );
     control.stop().await;
 }
 
