@@ -42,6 +42,17 @@ monochrome = "assets/icon-monochrome.xml"
 # extensions = ["pdf"]
 # mime_types = ["application/pdf"]
 
+# Invite links (`acequia://join?v=1&p=…`, see acequia-core `InviteLink`):
+# Android `VIEW` intent filters, iOS `CFBundleURLTypes`; the desktop
+# bundles register the same scheme from this table (flake.nix). An https
+# form (`https://<host>/join#…`) exists for places where custom schemes
+# are not clickable; it is not registered as an app link, because each
+# self-hosted organization serves it from its own host, which a single
+# app build cannot verify (Android `autoVerify`, iOS associated domains).
+[[app.url_scheme]]
+scheme = "acequia"
+name   = "Acequia invite link"
+
 # The packet tunnel extension on iOS: istmo-vpn's NEPacketTunnelProvider
 # linking the tunnel core without the interface. Android runs the tunnel
 # in the app's process (istmo-vpn's VpnService), so it needs nothing here.

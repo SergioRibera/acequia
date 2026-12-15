@@ -98,13 +98,20 @@
             # One line: deb Description, rpm Summary, AppStream summary.
             summary = "Self-hosted, open source mesh VPN with policy-driven access and DNS filtering";
             bundleId = manifest.id;
+            # `[[app.url_scheme]]` of istmo.toml: x-scheme-handler in the
+            # desktop entry, CFBundleURLTypes, the Windows URL protocol key.
+            urlSchemes = map (s: {
+              inherit (s) scheme;
+              name = s.name or manifest.name;
+            }) (manifest.url_scheme or [ ]);
             desktopEntries = [
               {
                 name = manifest.name;
                 # Named after the bundle id: Wayland matches the window's app
                 # id against it.
                 fileName = manifest.id;
-                exec = "${installedBin id "acequia"} %F";
+                # `%U`: invite links (`acequia://…`) arrive as arguments.
+                exec = "${installedBin id "acequia"} %U";
                 categories = [
                   "Network"
                   "Utility"
