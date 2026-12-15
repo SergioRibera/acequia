@@ -55,8 +55,8 @@ matrix:
 # of an unprivileged user + network namespace (no sudo). Built outside the
 # namespace, which has no network.
 test-netns:
-    cargo test -p acequia-service --test netns --test daemon_netns --no-run
-    unshare -rn cargo test --offline -p acequia-service --test netns --test daemon_netns -- --ignored --test-threads=1 --nocapture
+    cargo test -p acequia-service --test netns --test daemon_netns --test mesh_netns --no-run
+    unshare -rn cargo test --offline -p acequia-service --test netns --test daemon_netns --test mesh_netns -- --ignored --test-threads=1 --nocapture
 
 # Coordinator tests against a throwaway Postgres (initdb in a temp dir,
 # Unix socket only, removed afterwards). Needs `initdb`/`pg_ctl` (dev shell).

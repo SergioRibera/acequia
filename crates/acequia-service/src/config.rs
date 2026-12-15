@@ -53,6 +53,9 @@
 //! # Threads decrypting large receive batches (default: one per core, up
 //! # to 4).
 //! decrypt_threads = 4
+//! # Seconds between keepalives of idle sessions (they keep NAT mappings
+//! # open); a peer silent for three of them is dropped and dialed again.
+//! keepalive_secs = 10
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -138,6 +141,9 @@ pub struct DataPlaneConfig {
     /// Threads decrypting large receive batches, 1 to 64. Default: one per
     /// core, up to 4.
     pub decrypt_threads: Option<u32>,
+    /// Seconds between keepalives of idle sessions, 1 to 600; a peer
+    /// silent for three of them is dropped. Default: 10.
+    pub keepalive_secs: Option<u32>,
 }
 
 /// `[peers]` section.
@@ -499,11 +505,23 @@ impl Config {
                     })
             })
             .transpose()?;
+        let defaults = ZudpSettings::default();
+        let keepalive = match self.dataplane.keepalive_secs {
+            None => defaults.keepalive,
+            Some(secs @ 1..=600) => Duration::from_secs(u64::from(secs)),
+            Some(_) => {
+                return Err(ConfigError::OutOfRange {
+                    key: "dataplane.keepalive_secs",
+                    expected: "between 1 and 600",
+                });
+            }
+        };
         let dataplane = ZudpSettings {
             port: self.dataplane.port.unwrap_or(0),
             compact: self.dataplane.compact_buffers.unwrap_or(false),
             decrypt_threads,
-            ..ZudpSettings::default()
+            keepalive,
+            ..defaults
         };
         Ok(Settings {
             log: self.log.unwrap_or_else(|| "info".to_owned()),

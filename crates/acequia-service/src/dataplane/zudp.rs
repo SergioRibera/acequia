@@ -41,8 +41,8 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use ::zudp::{
@@ -188,7 +188,9 @@ struct Shared {
     coordinator: SocketAddr,
     table: RwLock<Table>,
     relay: watch::Sender<Option<RelayTarget>>,
-    relay_up: AtomicBool,
+    /// Where the session with the relay currently is (it follows the relay
+    /// when its address as seen from here changes); `None` while down.
+    relay_at: Mutex<Option<SocketAddr>>,
     /// Wakes the relay task (network change, relay session lost).
     relay_check: Notify,
     dials: mpsc::Sender<DeviceId>,
@@ -314,15 +316,10 @@ impl Shared {
                 return;
             }
         }
-        let relay = *self.relay.borrow();
-        if let Some(relay) = relay
-            && self.relay_up.load(Ordering::Acquire)
-        {
-            let attempt = tokio::time::timeout(
-                self.handshake_timeout,
-                self.sender.connect_via(relay.address, key),
-            )
-            .await;
+        if let Some(relay) = self.relay_at() {
+            let attempt =
+                tokio::time::timeout(self.handshake_timeout, self.sender.connect_via(relay, key))
+                    .await;
             if let Ok(Ok(route)) = attempt {
                 // Both ends approve punching; zudp moves the session to a
                 // direct path when the NATs let it.
@@ -345,7 +342,7 @@ impl Shared {
             if let PeerAddr::Direct(at) = addr
                 && self.relay.borrow().is_some_and(|relay| relay.address == at)
             {
-                self.relay_up.store(true, Ordering::Release);
+                self.relay_moved(Some(at));
             }
             return;
         }
@@ -373,7 +370,26 @@ impl Shared {
         self.routed(peer, addr).await;
     }
 
+    fn relay_at(&self) -> Option<SocketAddr> {
+        *self.relay_at.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The relay session is at `at` now (`None`: down).
+    fn relay_moved(&self, at: Option<SocketAddr>) {
+        *self.relay_at.lock().unwrap_or_else(PoisonError::into_inner) = at;
+        if let Some(at) = at {
+            // Sessions peers open through the relay arrive from where the
+            // relay is now.
+            self.sender.accept_relayed_from(at);
+        }
+    }
+
     fn migrated(&self, from: PeerAddr, to: PeerAddr) {
+        if let (PeerAddr::Direct(from), PeerAddr::Direct(to)) = (from, to)
+            && self.relay_at() == Some(from)
+        {
+            self.relay_moved(Some(to));
+        }
         let mut table = self.write();
         for slot in table.peers.values_mut() {
             if slot.route == Some(from) {
@@ -384,9 +400,9 @@ impl Shared {
 
     fn disconnected(&self, addr: PeerAddr) {
         if let PeerAddr::Direct(at) = addr
-            && self.relay.borrow().is_some_and(|relay| relay.address == at)
+            && self.relay_at() == Some(at)
         {
-            self.relay_up.store(false, Ordering::Release);
+            self.relay_moved(None);
             self.relay_check.notify_one();
         }
         self.forget_route(addr);
@@ -451,7 +467,7 @@ impl ZudpIo {
     /// Whether the session with the relay is up.
     #[must_use]
     pub fn relay_up(&self) -> bool {
-        self.shared.relay_up.load(Ordering::Acquire)
+        self.shared.relay_at().is_some()
     }
 
     /// Whether packets to `peer` currently go through the relay (`None`:
@@ -807,7 +823,7 @@ async fn bind(
         coordinator,
         table: RwLock::default(),
         relay,
-        relay_up: AtomicBool::new(false),
+        relay_at: Mutex::new(None),
         relay_check: Notify::new(),
         dials,
         handshake_timeout: settings.handshake_timeout,
@@ -878,7 +894,7 @@ async fn keep_relay(shared: Arc<Shared>, mut target: watch::Receiver<Option<Rela
     loop {
         let relay = *target.borrow_and_update();
         if let Some(relay) = relay
-            && !shared.relay_up.load(Ordering::Acquire)
+            && shared.relay_at().is_none()
         {
             let attempt = tokio::time::timeout(
                 shared.handshake_timeout,
@@ -887,8 +903,10 @@ async fn keep_relay(shared: Arc<Shared>, mut target: watch::Receiver<Option<Rela
                     .connect_with_key(relay.address, *relay.key.as_bytes()),
             )
             .await;
-            if let Ok(Ok(_)) = attempt {
-                shared.relay_up.store(true, Ordering::Release);
+            if let Ok(Ok(at)) = attempt {
+                if let PeerAddr::Direct(at) = at {
+                    shared.relay_moved(Some(at));
+                }
                 wait = Duration::from_secs(1);
                 tracing::debug!("relay session up");
             } else {
