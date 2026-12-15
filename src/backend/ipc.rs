@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use acequia_core::control::admin::{AdminCall, AdminReply, Notice as CoreNotice, RequestBox};
 use acequia_ipc::{
-    Client, ClientError, Event, IpcError, Login, LoginState, PeerInfo, PreferencesUpdate, Reply,
-    Request, SessionState, Topics, TunnelState,
+    Client, ClientError, Event, IpcError, Join, Login, LoginState, PeerInfo, PreferencesUpdate,
+    Reply, Request, SessionState, Topics, TunnelState,
 };
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 
@@ -33,10 +33,10 @@ use crate::backend::types::{
     DeviceApproval, DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsAdmin, DnsGroup, DnsInfo,
     Enrollment, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, GroupDetail,
     GroupId, GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure, Invite,
-    Mailbox, Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Peer, PeerDetail, PeerPath,
-    PickScope, PolicyVersion, Preview, RequestDetail, RequestId, Role, RoleDetail, RoleSummary,
-    Rule, RuleFilter, RuleId, RuleList, SearchResults, SelfExplanation, Share, Status, Submitted,
-    TargetKind, UserDetail, UserId, UserSummary,
+    InviteInfo, Mailbox, Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Peer, PeerDetail,
+    PeerPath, PickScope, PolicyVersion, Preview, RequestDetail, RequestId, Role, RoleDetail,
+    RoleSummary, Rule, RuleFilter, RuleId, RuleList, SearchResults, SelfExplanation, Share, Status,
+    Submitted, TargetKind, UserDetail, UserId, UserSummary,
 };
 
 /// How long the notice relay waits before subscribing again after the
@@ -102,6 +102,11 @@ impl IpcBackend {
             Ok(())
         })
     }
+}
+
+fn parse_link(text: &str) -> Result<acequia_core::InviteLink, BackendError> {
+    text.parse()
+        .map_err(|_| BackendError::Refused("El enlace de invitación no es válido.".into()))
 }
 
 fn map_error(err: ClientError) -> BackendError {
@@ -692,7 +697,49 @@ impl Backend for IpcBackend {
             code,
             name: None,
             coordinator: None,
+            org_key: None,
         })));
+        Box::pin(async move {
+            call.await?;
+            Ok(Enrollment::Enrolled)
+        })
+    }
+
+    fn inspect_invite(&self, link: String) -> Pending<InviteInfo> {
+        let link = match parse_link(&link) {
+            Ok(link) => link,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let call = self.call(Request::InspectInvite(Box::new(link)));
+        Box::pin(async move {
+            match call.await? {
+                Reply::Invite(preview) => Ok(InviteInfo::from(&*preview)),
+                _ => Err(unexpected()),
+            }
+        })
+    }
+
+    fn join(&self, link: String, device_name: String) -> Pending<Enrollment> {
+        let link = match parse_link(&link) {
+            Ok(link) => link,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let name = device_name.trim();
+        let name = if name.is_empty() {
+            None
+        } else {
+            match acequia_core::DeviceName::try_from(name) {
+                Ok(name) => Some(name),
+                Err(_) => {
+                    return Box::pin(async {
+                        Err(BackendError::Refused(
+                            "El nombre del dispositivo no es válido.".into(),
+                        ))
+                    });
+                }
+            }
+        };
+        let call = self.call(Request::Join(Box::new(Join { link, name })));
         Box::pin(async move {
             call.await?;
             Ok(Enrollment::Enrolled)

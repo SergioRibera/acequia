@@ -250,6 +250,48 @@ pub struct CoordinatorInfo {
     pub invites_allowed: bool,
 }
 
+/// What an invite link joins, read without contacting anyone.
+///
+/// The person must recognise the network before joining: a link can point
+/// at any coordinator, and only the keys are checked, so the domain is the
+/// link's claim and the fingerprint is what an admin can confirm.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct InviteInfo {
+    /// The organization domain the link names.
+    pub domain: String,
+    /// Short fingerprint of the organization key joining pins, in groups
+    /// of four hex digits (`3f9a 0c12 77de 41b0`).
+    pub fingerprint: String,
+    /// Coordinator endpoints (`host:port`), in the order tried.
+    pub coordinators: Vec<String>,
+    /// How the link relates to this device's registration.
+    pub membership: InviteMembership,
+}
+
+/// How an invite link relates to this device's registration.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum InviteMembership {
+    /// Not registered: the link can be joined.
+    None,
+    /// A registration is in progress.
+    Registering,
+    /// Already in the link's network, as this device name.
+    Member { device: String },
+    /// In another network (this domain): leaving it comes first.
+    Other { domain: String },
+}
+
+/// An invite link the operating system handed to the app (see
+/// [`super::links`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct IncomingInvite {
+    /// The link as received; pass it to `inspect_invite` and `join`. It
+    /// carries the invite secret: never log or display it whole.
+    pub link: String,
+    /// Where it came from, when the platform says.
+    pub source: Option<String>,
+}
+
 /// One device posture check (design/policy-editor.md 2.7).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub enum PostureCheck {
@@ -374,6 +416,10 @@ pub enum InviteState {
 pub struct Invite {
     pub id: InviteId,
     pub code: String,
+    /// The invite link (code, coordinator and keys in one URL, for a QR
+    /// code or a tap), only right after creation and only when the
+    /// coordinator has public endpoints configured. A secret, like `code`.
+    pub link: Option<String>,
     pub target: String,
     pub groups: Vec<String>,
     pub used: u32,

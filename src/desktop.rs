@@ -10,6 +10,7 @@ use acequia_ipc::{Client, Event, LoginState, Reply, Request, SessionState, Topic
 use freya::prelude::*;
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_util::StreamExt;
+use istmo::plugins::{DocumentsPublisher, Startup};
 use istmo::{Envelope, Frame, IstmoError, Runtime, RuntimeConfig, RuntimeInit};
 use istmo_opener::{DesktopOpener, OpenerHost};
 use istmo_tray::{Icon, Menu, Tray};
@@ -22,14 +23,45 @@ use crate::ui::theme::{FONTS, FormFactor, Insets};
 /// Popover size: the tray boards are 360 by 600.
 const POPOVER: (f64, f64) = (360., 600.);
 
+/// The running desktop shell's runtime, and what brings later launches to
+/// it.
+#[derive(Debug)]
+pub struct Desktop {
+    /// The process-wide runtime.
+    pub runtime: Arc<Runtime>,
+    /// Serves later launches of the app (an `acequia://` link opened
+    /// while it runs); dropping it stops forwarding.
+    _launches: Option<DocumentsPublisher>,
+}
+
 /// Start the desktop runtime: register the Rust hosts and answer every
 /// other outbound call on a background thread.
+///
+/// `None` when another instance already runs: the links on this command
+/// line went to it, and this process exits.
 ///
 /// The runtime is installed process-wide, as on mobile, so
 /// `Runtime::global()` and the clients' `acquire()` constructors work the
 /// same in every shell.
-pub fn start() -> Result<Arc<Runtime>, IstmoError> {
+pub fn start() -> Result<Option<Desktop>, IstmoError> {
     let RuntimeInit { runtime, outbound } = Runtime::init(RuntimeConfig::inline())?;
+
+    // Invite links arrive as arguments (`acequia://join?…` from the
+    // desktop entry, the URL protocol key or `CFBundleURLTypes`); istmo
+    // publishes them on its deep-link queue (`backend::links`) and
+    // forwards those of a second launch to this instance.
+    let launches = match DocumentsPublisher::start(
+        &runtime,
+        std::env::args_os().skip(1),
+        istmo::single_instance!().as_ref(),
+    ) {
+        Ok(Startup::Forwarded) => return Ok(None),
+        Ok(Startup::Primary(publisher)) => Some(publisher),
+        Err(err) => {
+            log::warn!("launch arguments and later launches are not handled: {err}");
+            None
+        }
+    };
 
     // Local hosts answer in-process; their calls never reach `outbound`.
     runtime.register_host(OpenerHost::new(DesktopOpener::default()));
@@ -55,7 +87,10 @@ pub fn start() -> Result<Arc<Runtime>, IstmoError> {
     if let Err(err) = spawned {
         log::error!("cannot start the desktop emulator: {err}");
     }
-    Ok(runtime)
+    Ok(Some(Desktop {
+        runtime,
+        _launches: launches,
+    }))
 }
 
 /// Answer a frame meant for a native backend that does not exist on

@@ -15,10 +15,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         env_logger::Env::default().default_filter_or("info,freya_core=warn,zbus=warn,tracing=warn"),
     )
     .init();
-    let runtime = desktop::start()?;
+    // `None`: a running instance took this launch's links.
+    let Some(desktop) = desktop::start()? else {
+        return Ok(());
+    };
 
     // `istmo::app_icon!()` holds the `[app.icon]` PNG for the window icon.
-    App::new(runtime).run_desktop();
+    App::new(std::sync::Arc::clone(&desktop.runtime)).run_desktop();
+    drop(desktop);
     Ok(())
 }
 

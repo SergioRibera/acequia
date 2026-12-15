@@ -17,13 +17,14 @@ use crate::backend::types::{
     Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsInfo, DnsProfile, Effect, Enrollment,
     ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, Field,
     FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
-    InfraNode, Infrastructure, Invite, InviteId, InviteState, InviteUses, ListTone, Mailbox,
-    Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Notice, Peer, PeerAccess, PeerDetail,
-    PeerPath, PendingAction, PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem,
-    Preview, Protocol, Provider, RequestDetail, RequestId, RequestStatus, Role, RoleDetail,
-    RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit,
-    SearchResults, Selector, SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, Target,
-    TargetKind, UserDetail, UserId, UserState, UserSummary, Verdict, Warning,
+    InfraNode, Infrastructure, Invite, InviteId, InviteInfo, InviteMembership, InviteState,
+    InviteUses, ListTone, Mailbox, Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Notice,
+    Peer, PeerAccess, PeerDetail, PeerPath, PendingAction, PickScope, PolicyVersion, PortRange,
+    PostureCheck, PostureItem, Preview, Protocol, Provider, RequestDetail, RequestId,
+    RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind,
+    RuleList, Schedule, SearchHit, SearchResults, Selector, SelfExplanation, Share, ShareId,
+    StaleInfo, Status, Submitted, Target, TargetKind, UserDetail, UserId, UserState, UserSummary,
+    Verdict, Warning,
 };
 
 /// Starting state of the mock, one per family of boards.
@@ -1104,6 +1105,7 @@ impl World {
                 Invite {
                     id: InviteId(1),
                     code: "ACQ-7F3K-92LD".into(),
+                    link: None,
                     target: "ci-runners".into(),
                     groups: vec!["build-servers".into()],
                     used: 2,
@@ -1115,6 +1117,7 @@ impl World {
                 Invite {
                     id: InviteId(2),
                     code: "ACQ-PL4Q-11ZX".into(),
+                    link: None,
                     target: "invitado-ámbar-42".into(),
                     groups: vec!["hogar".into()],
                     used: 1,
@@ -1126,6 +1129,7 @@ impl World {
                 Invite {
                     id: InviteId(3),
                     code: "ACQ-9KD2-AA03".into(),
+                    link: None,
                     target: "equipo QA".into(),
                     groups: vec!["qa".into()],
                     used: 0,
@@ -1841,6 +1845,40 @@ impl Backend for MockBackend {
         })
     }
 
+    fn inspect_invite(&self, link: String) -> Pending<InviteInfo> {
+        self.reply(move |w| {
+            let link = link
+                .trim()
+                .parse::<acequia_core::InviteLink>()
+                .map_err(|_| {
+                    BackendError::Refused("El enlace de invitación no es válido.".into())
+                })?;
+            let mut info = InviteInfo::from(&acequia_ipc::InvitePreview::new(
+                &link,
+                &acequia_ipc::LoginState::LoggedOut,
+            ));
+            if w.status.enrollment == Enrollment::Enrolled {
+                info.membership = InviteMembership::Other {
+                    domain: w.status.org.clone(),
+                };
+            }
+            Ok(info)
+        })
+    }
+
+    fn join(&self, link: String, _device_name: String) -> Pending<Enrollment> {
+        self.change(move |w| {
+            link.trim()
+                .parse::<acequia_core::InviteLink>()
+                .map_err(|_| {
+                    BackendError::Refused("El enlace de invitación no es válido.".into())
+                })?;
+            w.status.enrollment = Enrollment::Enrolled;
+            w.status.connection = Connection::Connected;
+            Ok(Enrollment::Enrolled)
+        })
+    }
+
     fn cancel_enrollment(&self) -> Pending<()> {
         self.change(|w| {
             w.status.enrollment = Enrollment::None;
@@ -1934,6 +1972,7 @@ impl Backend for MockBackend {
             let created = Invite {
                 id: InviteId(id),
                 code: format!("ACQ-{:04X}-{:04X}", id % 0xFFFF, (id * 7919) % 0xFFFF),
+                link: None,
                 target: invite.name,
                 groups: invite.groups,
                 used: 0,

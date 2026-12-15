@@ -5,6 +5,7 @@
 //! `design/policy-editor.md` (section 9) and is served by [`mock`] until
 //! the coordinator admin API exists. Screens never know which one runs.
 
+pub mod links;
 pub mod mock;
 pub mod types;
 
@@ -99,6 +100,13 @@ pub trait Backend {
     fn probe_coordinator(&self, address: String) -> Pending<CoordinatorInfo>;
     fn sign_in(&self, provider: String) -> Pending<Enrollment>;
     fn redeem_invite(&self, code: String) -> Pending<Enrollment>;
+    /// What an invite link joins, without contacting anyone: shown for the
+    /// person to confirm before [`Backend::join`].
+    fn inspect_invite(&self, link: String) -> Pending<InviteInfo>;
+    /// Registers this device with an invite link (coordinator and keys
+    /// from the link), asking for `device_name` (empty: the service's
+    /// default name).
+    fn join(&self, link: String, device_name: String) -> Pending<Enrollment>;
     fn cancel_enrollment(&self) -> Pending<()>;
     fn install_service(&self) -> Pending<()>;
     fn link_account(&self, provider: String) -> Pending<()>;

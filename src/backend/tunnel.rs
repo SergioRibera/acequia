@@ -8,8 +8,9 @@
 //! [`TunnelTransport`] sends `acequia_ipc::tunnel::AppMessage`s with
 //! `VpnClient::send_message` and turns `VpnClient::tunnel_messages` into the
 //! subscription's events. It also drives the OS tunnel, which only runs
-//! while the device is connected: `Up` and `Login` start it (asking for the
-//! VPN consent first) when it does not run, `Down` stops it once the node
+//! while the device is connected: `Up`, `Login` and `Join` start it (asking
+//! for the VPN consent first) when it does not run, `Down` stops it once the
+//! node
 //! saved its choice, and reads while it is down are answered from the last
 //! state the tunnel reported, kept in the app's data directory.
 
@@ -20,8 +21,8 @@ use std::time::Duration;
 use acequia_ipc::transport::{BoxFuture, Subscription, Transport, TransportError};
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
 use acequia_ipc::{
-    IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_MESSAGE_BYTES, Reply, Request, Response, SessionState,
-    Status, Topics, TunnelState, codec,
+    InvitePreview, IpcError, LoginState, MAX_ADMIN_REQUEST_BYTES, MAX_MESSAGE_BYTES, Reply,
+    Request, Response, SessionState, Status, Topics, TunnelState, codec,
 };
 use istmo_vpn::{Consent, VpnClient, VpnProfile};
 
@@ -97,6 +98,17 @@ impl TunnelTransport {
                 Ok(Reply::Status(Box::new(status)))
             }
             Request::Down | Request::Logout => Ok(Reply::Done),
+            // A link is read without the tunnel; the registration is the
+            // last one the tunnel reported.
+            Request::InspectInvite(link) => {
+                let login = self
+                    .last
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .map_or(LoginState::LoggedOut, |status| status.login.clone());
+                Ok(Reply::Invite(Box::new(InvitePreview::new(link, &login))))
+            }
             _ => Err(IpcError::Offline),
         }
     }
@@ -160,6 +172,15 @@ impl TunnelTransport {
                 Request::Login(login) => {
                     let options = StartOptions {
                         login: Some((**login).clone()),
+                        join: None,
+                    };
+                    let started = self.start(&options).await;
+                    encode(&started.map(|()| Reply::Done).map_err(start_error))?
+                }
+                Request::Join(join) => {
+                    let options = StartOptions {
+                        login: None,
+                        join: Some((**join).clone()),
                     };
                     let started = self.start(&options).await;
                     encode(&started.map(|()| Reply::Done).map_err(start_error))?

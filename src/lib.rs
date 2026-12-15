@@ -25,17 +25,22 @@ pub mod desktop;
 
 use istmo::plugins::AppLifecycle;
 use istmo::plugins::DeepLinks;
+#[cfg(not(target_os = "android"))]
+use istmo::plugins::Documents;
 
 // Plugin crates (`istmo-data-store`, `istmo-vpn`, …) are wired
 // automatically from their manifests; built-in `istmo::plugins` clients
 // are listed here. On Android the tunnel runs in this process, so the app
 // also hosts istmo-vpn's tunnel handler; on iOS the packet tunnel
 // extension (`crates/acequia-ios-tunnel`) hosts it.
+// `Documents`: the desktop shell's launch arguments and single-instance
+// forwarding, through which `acequia://` invite links arrive.
 #[cfg(not(target_os = "android"))]
 istmo::runtime!(
     plugins: [
         AppLifecycle,
         DeepLinks,
+        Documents,
     ],
 );
 

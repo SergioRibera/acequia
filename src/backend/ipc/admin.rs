@@ -467,6 +467,7 @@ fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> In
     Invite {
         id: n.ids.invite(invite.id),
         code,
+        link: None,
         target: invite
             .user
             .map_or_else(|| "Invitado".to_owned(), |u| n.dir.user_name(u)),
@@ -501,7 +502,12 @@ pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite>
             InviteUses::Many(n) => Some(n),
             InviteUses::Unlimited => None,
         };
-        let AdminReply::Invite { invite: view, code } = a
+        let AdminReply::Invite {
+            invite: view,
+            code,
+            link,
+            ..
+        } = a
             .call(AdminCall::InviteCreate {
                 target,
                 max_uses,
@@ -513,7 +519,9 @@ pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite>
         };
         a.ctx.invalidate();
         a.directory().await?;
-        Ok(a.names(None, |n| invite_view(n, &view, code.to_string())))
+        let mut created = a.names(None, |n| invite_view(n, &view, code.to_string()));
+        created.link = link.map(|link| link.to_string());
+        Ok(created)
     })
 }
 
