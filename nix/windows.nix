@@ -60,6 +60,40 @@ let
       "$@"
   '';
 
+  # Wintun's signed driver DLL, which istmo-vpn loads at run time from the
+  # executable's directory (then System32). Its prebuilt-binaries license
+  # allows shipping the unmodified `wintun.dll` alongside software that uses
+  # it only through `wintun.h`, with that license. Bump version and hash
+  # together (https://www.wintun.net/builds/).
+  wintun = pkgs.fetchzip {
+    url = "https://www.wintun.net/builds/wintun-0.14.1.zip";
+    hash = "sha256-O+of1t8HQEY/JZ4sUeX81ekpZIFYL3uxxqbiId5K+hY=";
+  };
+  # The zip's directory for the target's architecture.
+  wintunArch =
+    {
+      "x86_64-pc-windows-msvc" = "amd64";
+      "aarch64-pc-windows-msvc" = "arm64";
+    }
+    .${target};
+
+  # Freya's prebuilt Skia for the target. Its build script downloads it,
+  # which the sandbox forbids, so it is fetched here and handed over as a
+  # file URL. The key (Skia revision, target, features) is printed by a
+  # failing build after a freya-skia-bindings bump; update it with the hash.
+  skiaBinaries = pkgs.fetchurl {
+    url = "https://github.com/marc2332/rust-skia/releases/download/0.104.0/skia-binaries-746613b43b596b9d2114-${target}-ganesh-gl-jpegd-jpege-svg-textlayout-vulkan-webpd-webpe-static.tar.gz";
+    hash = "sha256-FDNepZ/1GyQ62bYJp/p/+yLC/nKYQYwav1ULoEJIvMY=";
+  };
+  # Only the app links Freya.
+  gui = lib.elem "acequia" bins;
+
+  # MASM for build scripts that assemble for the target (blake3's SIMD
+  # kernels): cc-rs looks for `ml64.exe` on PATH.
+  ml64 = pkgs.writeShellScriptBin "ml64.exe" ''
+    exec ${llvm.llvm}/bin/llvm-ml -m64 "$@"
+  '';
+
   libDirs = [
     "${xwinSdk}/crt/lib/x86_64"
     "${xwinSdk}/sdk/lib/um/x86_64"
@@ -70,11 +104,21 @@ pkgs.stdenv.mkDerivation {
   pname = "${pname}-windows";
   inherit version src;
 
-  cargoDeps = rustPlatform.importCargoLock { inherit lockFile; };
+  # Git dependencies are fetched by their locked revision, as in
+  # nix/package.nix.
+  cargoDeps = rustPlatform.importCargoLock {
+    inherit lockFile;
+    allowBuiltinFetchGit = true;
+  };
   nativeBuildInputs = [
     toolchain
     rustPlatform.cargoSetupHook
+    ml64
   ];
+  # The setup hook points -sys crates (aws-lc, SQLite, zstd, ...) at
+  # system libraries, which have no Windows build here: they compile their
+  # vendored sources for the target instead.
+  dontCargoUseSystemLibs = true;
 
   env = {
     "CARGO_TARGET_${targetEnv}_LINKER" = "${llvm.lld}/bin/lld-link";
@@ -86,7 +130,11 @@ pkgs.stdenv.mkDerivation {
     "CXX_${target}" = "${clangCl}/bin/clang-cl";
     "AR_${target}" = "${llvm.llvm}/bin/llvm-lib";
     "RC_${target}" = "${llvm.llvm}/bin/llvm-rc";
-  };
+    # aws-lc-sys assembles its x86_64 code with NASM; use the objects it
+    # ships instead.
+    AWS_LC_SYS_PREBUILT_NASM = "1";
+  }
+  // lib.optionalAttrs gui { SKIA_BINARIES_URL = "file://${skiaBinaries}"; };
 
   buildPhase = ''
     runHook preBuild
@@ -101,8 +149,18 @@ pkgs.stdenv.mkDerivation {
     ${lib.concatMapStringsSep "\n" (
       bin: "install -Dm755 target/${target}/release/${bin}.exe $out/bin/${bin}.exe"
     ) bins}
+    # Every bundle format copies `bin/` beside the executables and `share/`.
+    install -Dm644 ${wintun}/bin/${wintunArch}/wintun.dll $out/bin/wintun.dll
+    install -Dm644 ${wintun}/LICENSE.txt $out/share/licenses/wintun/LICENSE.txt
     runHook postInstall
   '';
 
-  passthru = { inherit xwinSdk; };
+  # Stripping would rewrite the DLL and break its Authenticode signature,
+  # which Windows checks before loading the driver.
+  stripExclude = [ "bin/wintun.dll" ];
+  postFixup = ''
+    cmp ${wintun}/bin/${wintunArch}/wintun.dll $out/bin/wintun.dll
+  '';
+
+  passthru = { inherit xwinSdk wintun; };
 }
