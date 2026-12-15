@@ -3604,8 +3604,7 @@ dependencies = [
 [[package]]
 name = "istmo-autostart"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28df1a48aaa7841d702e9a6c824489bdf9c59174bad49d160bc4023302be04fe"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "ashpd",
  "flume 0.11.1",
@@ -3679,14 +3678,12 @@ dependencies = [
 [[package]]
 name = "istmo-menu"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1ababa42711ec22ecf376eb66365862c1ebcb033d4a48982821b2c5f4134616"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 
 [[package]]
 name = "istmo-notifications"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "191f648e1429a260f99c133fbda541ec551a0aa5b857357fcdd59e6865e626bc"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "block2 0.6.2",
  "flume 0.11.1",
@@ -3759,8 +3756,7 @@ dependencies = [
 [[package]]
 name = "istmo-share"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af155c76728910b0f8a84ea05e167d6ddd37d5b0774e74ea4e0cb25d281b24a9"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "dispatch2",
  "flume 0.11.1",
@@ -3780,8 +3776,7 @@ dependencies = [
 [[package]]
 name = "istmo-tray"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "530518a31d262d39cb2fd1f1a8d346a22c332754b44e4e3f757277783619a113"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3827,8 +3822,7 @@ dependencies = [
 [[package]]
 name = "istmo-window"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8d261d91f33daa7d431726d20f26672fead73478153259d8a97aa792f2cb8df"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "raw-window-handle",
 ]
