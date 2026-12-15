@@ -772,6 +772,7 @@ impl<C: Clock> Coordinator<C> {
         prepared: &Prepared,
         meta: VersionMeta,
         base: Option<u64>,
+        seen: Option<u64>,
     ) -> Result<Option<u64>, AdminError> {
         let mut tx = self.directory_write().await?;
         let current = tx.policy(self.org).await?;
@@ -870,7 +871,9 @@ impl<C: Clock> Coordinator<C> {
         tx.insert_version_meta(self.org, saved.version, &meta)
             .await?;
         // The request is approved in the same transaction: of two approvers
-        // racing, one applies and the other finds it decided.
+        // racing, one applies and the other finds it decided; an update by
+        // its author since the approver looked, or either of them losing
+        // the role meanwhile, refuses it.
         if let Some(request) = meta.request {
             let pending = tx
                 .request(request)
@@ -879,6 +882,19 @@ impl<C: Clock> Coordinator<C> {
             let Some(row) = pending else {
                 return Err(AdminError::NotPending(wire::RequestStatus::Approved));
             };
+            if seen.is_some_and(|seen| seen != row.revision) {
+                return Err(AdminError::StaleBase {
+                    current: row.revision,
+                });
+            }
+            let mut deciders = vec![row.author];
+            deciders.extend(meta.approver);
+            for user in deciders {
+                let roles = tx.roles_of(user).await?;
+                if !roles.contains(&row.role) && !roles.contains(&Role::Owner) {
+                    return Err(AdminError::Forbidden);
+                }
+            }
             tx.decide_request(
                 row.id,
                 wire::RequestStatus::Approved,
@@ -920,6 +936,7 @@ impl<C: Clock> Coordinator<C> {
         change: &Change,
         mut meta: VersionMeta,
         base: Option<u64>,
+        seen: Option<u64>,
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> Result<(u64, Prepared), AdminError> {
         for _ in 0..APPLY_ATTEMPTS {
@@ -931,7 +948,7 @@ impl<C: Clock> Coordinator<C> {
             meta.change = Some(prepared.change.clone());
             meta.inverse.clone_from(&prepared.inverse);
             meta.impact = Some(impact);
-            if let Some(version) = self.write(&prepared, meta.clone(), base).await? {
+            if let Some(version) = self.write(&prepared, meta.clone(), base, seen).await? {
                 tracing::info!(version, subject = %prepared.subject, "change applied");
                 return Ok((version, prepared));
             }
@@ -1023,18 +1040,13 @@ impl<C: Clock> Coordinator<C> {
                 ..VersionMeta::default()
             };
             let (version, applied) = self
-                .apply(&change, meta, Some(base_version), online)
+                .apply(&change, meta, Some(base_version), None, online)
                 .await?;
             self.applied_notices(&applied, version, None, notices)
                 .await?;
             return Ok(AdminReply::Submitted(Submitted::Applied { version }));
         }
-        let mut tx = self.store.write().await?;
-        if tx.pending_by(caller.user).await? >= MAX_PENDING_PER_AUTHOR {
-            return Err(AdminError::TooManyPending {
-                max: MAX_PENDING_PER_AUTHOR,
-            });
-        }
+        let mut tx = self.store.read().await?;
         let settings = tx.settings(self.org).await?;
         tx.commit().await?;
         let impact = self.measure(&prepared, online).await?;
@@ -1061,8 +1073,17 @@ impl<C: Clock> Coordinator<C> {
             decided_at: None,
             reason: String::new(),
             applied_version: None,
+            revision: 0,
         };
+        // Counted and inserted under one lock, so concurrent submissions
+        // cannot pass the cap together.
         let mut tx = self.store.write().await?;
+        tx.lock_requests(self.org).await?;
+        if tx.pending_by(caller.user).await? >= MAX_PENDING_PER_AUTHOR {
+            return Err(AdminError::TooManyPending {
+                max: MAX_PENDING_PER_AUTHOR,
+            });
+        }
         tx.insert_request(&row).await?;
         tx.commit().await?;
         tracing::info!(request = %row.id, subject = %row.subject, "change request created");
@@ -1125,7 +1146,8 @@ impl<C: Clock> Coordinator<C> {
         Ok(changed)
     }
 
-    /// Applies a request's change as a version approved by `approver`.
+    /// Applies a request's change, at the revision `request` holds, as a
+    /// version approved by `approver`.
     pub(super) async fn apply_request(
         &self,
         request: &RequestRow,
@@ -1140,8 +1162,14 @@ impl<C: Clock> Coordinator<C> {
             note: request.note.clone(),
             ..VersionMeta::default()
         };
-        self.apply(&request.change, meta, Some(request.base_version), online)
-            .await
+        self.apply(
+            &request.change,
+            meta,
+            Some(request.base_version),
+            Some(request.revision),
+            online,
+        )
+        .await
     }
 
     /// Prepares a change for a request: what a request stores.
@@ -1167,7 +1195,7 @@ impl<C: Clock> Coordinator<C> {
             note: "applied with the coordinator CLI".to_owned(),
             ..VersionMeta::default()
         };
-        let (version, _) = self.apply(&change, meta, None, &|_| false).await?;
+        let (version, _) = self.apply(&change, meta, None, None, &|_| false).await?;
         Ok(version)
     }
 

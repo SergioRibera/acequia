@@ -279,12 +279,15 @@ pub enum AdminCall {
         /// The request.
         id: ChangeRequestId,
     },
-    /// Approves and applies a request.
+    /// Approves and applies a request as submitted: refused with
+    /// [`AdminError::StaleBase`] once its author updated it
+    /// ([`AdminCall::ApproveRevision`] names the revision seen).
     Approve {
         /// The request.
         id: ChangeRequestId,
     },
-    /// Rejects a request.
+    /// Rejects a request as submitted, like [`AdminCall::Approve`]
+    /// ([`AdminCall::RejectRevision`] names the revision seen).
     Reject {
         /// The request.
         id: ChangeRequestId,
@@ -296,8 +299,9 @@ pub enum AdminCall {
         /// The request.
         id: ChangeRequestId,
     },
-    /// The author replaces the change of a request (pending, stale or
-    /// rejected); expiry restarts.
+    /// The author replaces the change of a pending request (stale ones
+    /// included; rejected ones are sent again as new requests); expiry
+    /// restarts, its revision moves and approvers are told again.
     RequestUpdate {
         /// The request.
         id: ChangeRequestId,
@@ -378,6 +382,27 @@ pub enum AdminCall {
     SettingsSet {
         /// The settings.
         settings: OrgSettings,
+    },
+
+    // --- Requests, naming what was seen ---
+    /// Approves and applies a request at the revision the approver saw
+    /// ([`ChangeRequestView::revision`]); [`AdminError::StaleBase`] with
+    /// the current revision when the author updated it since.
+    ApproveRevision {
+        /// The request.
+        id: ChangeRequestId,
+        /// The revision seen.
+        revision: u64,
+    },
+    /// Rejects a request at the revision the approver saw, like
+    /// [`AdminCall::ApproveRevision`].
+    RejectRevision {
+        /// The request.
+        id: ChangeRequestId,
+        /// Why, up to [`NOTE_MAX`] characters.
+        reason: String,
+        /// The revision seen.
+        revision: u64,
     },
 }
 
@@ -889,6 +914,9 @@ pub struct ChangeRequestView {
     pub reason: String,
     /// The version it was applied as.
     pub applied_version: Option<u64>,
+    /// Moves with every update of its change by the author; approvals and
+    /// rejections name the one they saw.
+    pub revision: u64,
 }
 
 /// How a request stands against the current version.

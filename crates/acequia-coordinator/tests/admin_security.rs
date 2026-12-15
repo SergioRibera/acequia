@@ -18,10 +18,11 @@ mod support;
 use acequia_coordinator::Error;
 use acequia_coordinator::model::{Device, UserName};
 use acequia_core::control::admin::{
-    AdminCall, AdminError, AdminReply, Change, InviteTargetSpec, Member, Role,
+    AdminCall, AdminError, AdminReply, Change, Effect, InviteTargetSpec, Member, RequestStatus,
+    Role, RuleSpec, Selector, Submitted, Target,
 };
 use acequia_core::control::{InviteRejection, RedeemInvite};
-use acequia_core::{DeviceName, UserId};
+use acequia_core::{ChangeRequestId, DeviceName, UserId};
 use support::{Db, Harness};
 
 macro_rules! on_every_backend {
@@ -51,6 +52,10 @@ macro_rules! on_every_backend {
 on_every_backend!(
     people_admins_reach_only_people_without_roles,
     people_admins_change_memberships_of_people_without_roles,
+    approvals_name_the_revision_they_saw,
+    decided_requests_stay_decided,
+    pending_requests_are_capped_under_concurrency,
+    approval_needs_the_author_to_keep_the_role,
 );
 
 /// A member named `user` with one device.
@@ -316,4 +321,184 @@ async fn people_admins_change_memberships_of_people_without_roles(h: Harness) {
     call(&h, &olga, submit(join(Member::User(pablo.owner))))
         .await
         .unwrap();
+}
+
+fn rule(h: &Harness, name: &str) -> RuleSpec {
+    RuleSpec {
+        name: name.to_owned(),
+        description: String::new(),
+        effect: Effect::Allow,
+        enabled: true,
+        who: Selector {
+            any_of: vec![Target::Org(h.admin.org_id())],
+            except: Vec::new(),
+        },
+        reaches: Selector {
+            any_of: vec![Target::Org(h.admin.org_id())],
+            except: Vec::new(),
+        },
+        ports: Vec::new(),
+        schedule: None,
+        requires: Vec::new(),
+    }
+}
+
+/// Two network admins (so their changes need approval) and an owner.
+async fn network_admins(h: &Harness) -> (Device, Device, Device) {
+    let olga = member(h, "olga", "olga-laptop").await;
+    grant(h, olga.owner, Role::Owner).await;
+    let nina = member(h, "nina", "nina-laptop").await;
+    grant(h, nina.owner, Role::NetworkAdmin).await;
+    let nico = member(h, "nico", "nico-laptop").await;
+    grant(h, nico.owner, Role::NetworkAdmin).await;
+    (olga, nina, nico)
+}
+
+async fn request(h: &Harness, author: &Device, change: Change) -> ChangeRequestId {
+    match call(h, author, submit(change)).await.unwrap() {
+        AdminReply::Submitted(Submitted::Requested { id, .. }) => id,
+        other => panic!("not a request: {other:?}"),
+    }
+}
+
+async fn revision(h: &Harness, viewer: &Device, id: ChangeRequestId) -> u64 {
+    match call(h, viewer, AdminCall::Request { id }).await.unwrap() {
+        AdminReply::Request(detail) => detail.request.revision,
+        other => panic!("not a request: {other:?}"),
+    }
+}
+
+/// An approver approves what they looked at: an update by the author in
+/// between refuses the approval instead of applying the new content.
+async fn approvals_name_the_revision_they_saw(h: Harness) {
+    let (_, nina, nico) = network_admins(&h).await;
+    let id = request(&h, &nina, Change::RuleCreate(rule(&h, "harmless"))).await;
+    assert_eq!(revision(&h, &nico, id).await, 0);
+    call(
+        &h,
+        &nina,
+        AdminCall::RequestUpdate {
+            id,
+            change: Change::RuleCreate(rule(&h, "swapped")),
+            base_version: 0,
+        },
+    )
+    .await
+    .unwrap();
+    for stale in [
+        AdminCall::Approve { id },
+        AdminCall::ApproveRevision { id, revision: 0 },
+        AdminCall::Reject {
+            id,
+            reason: String::new(),
+        },
+        AdminCall::RejectRevision {
+            id,
+            reason: String::new(),
+            revision: 0,
+        },
+    ] {
+        assert_eq!(
+            call(&h, &nico, stale.clone()).await,
+            Err(AdminError::StaleBase { current: 1 }),
+            "{stale:?}"
+        );
+    }
+    let seen = revision(&h, &nico, id).await;
+    assert_eq!(seen, 1);
+    assert!(matches!(
+        call(&h, &nico, AdminCall::ApproveRevision { id, revision: seen }).await,
+        Ok(AdminReply::Approved { .. })
+    ));
+}
+
+/// Rejected and withdrawn requests are not brought back by an update.
+async fn decided_requests_stay_decided(h: Harness) {
+    let (_, nina, nico) = network_admins(&h).await;
+    let rejected = request(&h, &nina, Change::RuleCreate(rule(&h, "first"))).await;
+    call(
+        &h,
+        &nico,
+        AdminCall::RejectRevision {
+            id: rejected,
+            reason: "no".to_owned(),
+            revision: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let withdrawn = request(&h, &nina, Change::RuleCreate(rule(&h, "second"))).await;
+    call(&h, &nina, AdminCall::Withdraw { id: withdrawn })
+        .await
+        .unwrap();
+    for (id, status) in [
+        (rejected, RequestStatus::Rejected),
+        (withdrawn, RequestStatus::Withdrawn),
+    ] {
+        assert_eq!(
+            call(
+                &h,
+                &nina,
+                AdminCall::RequestUpdate {
+                    id,
+                    change: Change::RuleCreate(rule(&h, "again")),
+                    base_version: 0,
+                },
+            )
+            .await,
+            Err(AdminError::NotPending(status))
+        );
+        assert_eq!(
+            call(&h, &nico, AdminCall::ApproveRevision { id, revision: 0 }).await,
+            Err(AdminError::NotPending(status))
+        );
+    }
+}
+
+/// Concurrent submissions cannot pass the cap of pending requests
+/// together.
+async fn pending_requests_are_capped_under_concurrency(h: Harness) {
+    let (_, nina, _) = network_admins(&h).await;
+    let h = std::sync::Arc::new(h);
+    let mut tasks = tokio::task::JoinSet::new();
+    for n in 0..40 {
+        let h = std::sync::Arc::clone(&h);
+        let nina = nina.clone();
+        tasks.spawn(async move {
+            call(
+                &h,
+                &nina,
+                submit(Change::RuleCreate(rule(&h, &format!("rule-{n}")))),
+            )
+            .await
+        });
+    }
+    let mut requested = 0;
+    while let Some(result) = tasks.join_next().await {
+        match result.unwrap() {
+            Ok(AdminReply::Submitted(Submitted::Requested { .. })) => requested += 1,
+            Err(AdminError::TooManyPending { .. }) => {}
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+    assert_eq!(requested, acequia_coordinator::MAX_PENDING_PER_AUTHOR);
+}
+
+/// A request is approved only while its author still holds the role it
+/// was made as.
+async fn approval_needs_the_author_to_keep_the_role(h: Harness) {
+    let (_, nina, nico) = network_admins(&h).await;
+    let id = request(&h, &nina, Change::RuleCreate(rule(&h, "by-nina"))).await;
+    h.admin
+        .apply_as_operator(Change::RoleSet {
+            user: nina.owner,
+            role: Role::NetworkAdmin,
+            member: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&h, &nico, AdminCall::ApproveRevision { id, revision: 0 }).await,
+        Err(AdminError::Forbidden)
+    );
 }

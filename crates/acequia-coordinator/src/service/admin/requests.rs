@@ -53,6 +53,7 @@ impl<C: Clock> Coordinator<C> {
             decided_at: request.decided_at.map(|at| at.0),
             reason: request.reason,
             applied_version: request.applied_version,
+            revision: request.revision,
         })
     }
 
@@ -150,10 +151,13 @@ impl<C: Clock> Coordinator<C> {
         })))
     }
 
+    /// Approves request `id` at revision `seen`, the one the approver
+    /// looked at.
     pub(super) async fn approve(
         &self,
         caller: &Caller,
         id: ChangeRequestId,
+        seen: u64,
         online: &(dyn Fn(DeviceId) -> bool + Sync),
         notices: &mut Vec<Dispatch>,
     ) -> Result<AdminReply, AdminError> {
@@ -167,6 +171,11 @@ impl<C: Clock> Coordinator<C> {
             return Err(AdminError::Forbidden);
         }
         self.check_member_reach(caller, &request.change).await?;
+        if request.revision != seen {
+            return Err(AdminError::StaleBase {
+                current: request.revision,
+            });
+        }
         let status = self.current_status(&request).await?;
         if status != RequestStatus::Pending {
             return match status {
@@ -193,11 +202,14 @@ impl<C: Clock> Coordinator<C> {
         Ok(AdminReply::Approved { version })
     }
 
+    /// Rejects request `id` at revision `seen`, the one the approver
+    /// looked at.
     pub(super) async fn reject(
         &self,
         caller: &Caller,
         id: ChangeRequestId,
         reason: &str,
+        seen: u64,
         notices: &mut Vec<Dispatch>,
     ) -> Result<AdminReply, AdminError> {
         bounded(reason, NOTE_MAX, Field::Note, true)?;
@@ -210,18 +222,18 @@ impl<C: Clock> Coordinator<C> {
         }
         let mut tx = self.store.write().await?;
         let decided = tx
-            .decide_request(
-                id,
-                RequestStatus::Rejected,
-                Some(caller.user),
-                self.now(),
-                reason,
-                None,
-            )
+            .reject_request(id, caller.user, self.now(), reason, seen)
             .await?;
         tx.commit().await?;
         if !decided {
-            return Err(AdminError::NotPending(request.status));
+            let now = self.load_request(id).await?;
+            return Err(if now.status == RequestStatus::Pending {
+                AdminError::StaleBase {
+                    current: now.revision,
+                }
+            } else {
+                AdminError::NotPending(now.status)
+            });
         }
         notices.push(Dispatch {
             audience: Audience::Users(BTreeSet::from([request.author])),
@@ -271,16 +283,20 @@ impl<C: Clock> Coordinator<C> {
         change: Change,
         base_version: u64,
         online: &(dyn Fn(DeviceId) -> bool + Sync),
+        notices: &mut Vec<Dispatch>,
     ) -> Result<AdminReply, AdminError> {
         let mut request = self.load_request(id).await?;
         if request.author != caller.user {
             return Err(AdminError::Forbidden);
         }
-        if matches!(
-            request.status,
-            RequestStatus::Approved | RequestStatus::Withdrawn | RequestStatus::Expired
-        ) {
+        // Only pending requests are edited (stale ones included, which is
+        // how their authors bring them up to date); a rejected request is
+        // sent again as a new one, so a decision is never undone.
+        if request.status != RequestStatus::Pending {
             return Err(AdminError::NotPending(request.status));
+        }
+        if self.now() >= request.expires_at {
+            return Err(AdminError::NotPending(RequestStatus::Expired));
         }
         let role = Self::acting_role_for(caller, &change).ok_or(AdminError::Forbidden)?;
         self.check_member_reach(caller, &change).await?;
@@ -305,8 +321,27 @@ impl<C: Clock> Coordinator<C> {
         request.impact = impact;
         request.expires_at = Timestamp(now.0.saturating_add(settings.request_expiry_secs));
         let mut tx = self.store.write().await?;
-        tx.replace_request(&request).await?;
+        tx.lock_requests(self.org).await?;
+        if !tx.replace_request(&request).await? {
+            return Err(AdminError::NotPending(
+                tx.request(id)
+                    .await?
+                    .map_or(RequestStatus::Withdrawn, |row| row.status),
+            ));
+        }
         tx.commit().await?;
+        // Approvers hear of it again: what they may have looked at is gone.
+        notices.push(Dispatch {
+            audience: Audience::Approvers {
+                role: request.role,
+                except: Some(request.author),
+            },
+            notice: Notice::Admin(AdminEvent::RequestCreated {
+                id,
+                author: request.author,
+                summary: request.summary,
+            }),
+        });
         Ok(AdminReply::Done)
     }
 

@@ -145,13 +145,23 @@ calls! {
     fn request(id: ChangeRequestId) -> RequestDetail {
         AdminCall::Request { id }, AdminReply::Request(detail) => *detail
     }
-    /// Approves and applies a request; the version it applied as.
+    /// Approves and applies a request as submitted (never updated); the
+    /// version it applied as.
     fn approve(id: ChangeRequestId) -> u64 {
         AdminCall::Approve { id }, AdminReply::Approved { version } => version
     }
-    /// Rejects a request.
+    /// Approves and applies a request at the revision seen; the version it
+    /// applied as.
+    fn approve_revision(id: ChangeRequestId, revision: u64) -> u64 {
+        AdminCall::ApproveRevision { id, revision }, AdminReply::Approved { version } => version
+    }
+    /// Rejects a request as submitted (never updated).
     fn reject(id: ChangeRequestId, reason: String) -> () {
         AdminCall::Reject { id, reason }, AdminReply::Done => ()
+    }
+    /// Rejects a request at the revision seen.
+    fn reject_revision(id: ChangeRequestId, reason: String, revision: u64) -> () {
+        AdminCall::RejectRevision { id, reason, revision }, AdminReply::Done => ()
     }
     /// Withdraws one's own pending request.
     fn withdraw(id: ChangeRequestId) -> () { AdminCall::Withdraw { id }, AdminReply::Done => () }

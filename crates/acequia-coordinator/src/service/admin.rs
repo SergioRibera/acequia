@@ -166,8 +166,14 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         ),
         AdminCall::InviteRevoke { invite } => ("invite.revoke", invite.to_string()),
         AdminCall::Submit { .. } => ("change.submit", String::new()),
-        AdminCall::Approve { id } => ("request.approve", id.to_string()),
-        AdminCall::Reject { id, .. } => ("request.reject", id.to_string()),
+        AdminCall::Approve { id } => ("request.approve", format!("{id} r0")),
+        AdminCall::ApproveRevision { id, revision } => {
+            ("request.approve", format!("{id} r{revision}"))
+        }
+        AdminCall::Reject { id, .. } => ("request.reject", format!("{id} r0")),
+        AdminCall::RejectRevision { id, revision, .. } => {
+            ("request.reject", format!("{id} r{revision}"))
+        }
         AdminCall::Withdraw { id } => ("request.withdraw", id.to_string()),
         AdminCall::RequestUpdate { id, .. } => ("request.update", id.to_string()),
         AdminCall::DnsProfileCreate { profile } => ("dns.profile.create", profile.name.clone()),
@@ -319,7 +325,9 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::Requests { .. }
             | AdminCall::Request { .. }
             | AdminCall::Approve { .. }
+            | AdminCall::ApproveRevision { .. }
             | AdminCall::Reject { .. }
+            | AdminCall::RejectRevision { .. }
             | AdminCall::Withdraw { .. }
             | AdminCall::RequestUpdate { .. } => Err(AdminError::Forbidden),
         }
@@ -504,15 +512,24 @@ impl<C: Clock> Coordinator<C> {
             }
             AdminCall::Requests { mailbox } => self.request_views(caller, mailbox).await,
             AdminCall::Request { id } => self.request_detail(caller, id, online).await,
-            AdminCall::Approve { id } => self.approve(caller, id, online, notices).await,
-            AdminCall::Reject { id, reason } => self.reject(caller, id, &reason, notices).await,
+            // A request never updated is at revision 0.
+            AdminCall::Approve { id } => self.approve(caller, id, 0, online, notices).await,
+            AdminCall::ApproveRevision { id, revision } => {
+                self.approve(caller, id, revision, online, notices).await
+            }
+            AdminCall::Reject { id, reason } => self.reject(caller, id, &reason, 0, notices).await,
+            AdminCall::RejectRevision {
+                id,
+                reason,
+                revision,
+            } => self.reject(caller, id, &reason, revision, notices).await,
             AdminCall::Withdraw { id } => self.withdraw(caller, id).await,
             AdminCall::RequestUpdate {
                 id,
                 change,
                 base_version,
             } => {
-                self.update_request(caller, id, change, base_version, online)
+                self.update_request(caller, id, change, base_version, online, notices)
                     .await
             }
             AdminCall::Explain { from, to, port, at } => {

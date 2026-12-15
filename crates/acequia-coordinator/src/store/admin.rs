@@ -70,6 +70,8 @@ pub(crate) struct RequestRow {
     pub(crate) decided_at: Option<Timestamp>,
     pub(crate) reason: String,
     pub(crate) applied_version: Option<u64>,
+    /// Moves with every update of the change by its author.
+    pub(crate) revision: u64,
 }
 
 /// The last posture report of a device.
@@ -597,12 +599,13 @@ impl Tx {
                 .get_opt_int("applied_version")?
                 .map(version)
                 .transpose()?,
+            revision: version(row.get_int("revision")?)?,
         })
     }
 
     const REQUEST_COLUMNS: &'static str = "id, author, role, base_version, subject, change, \
         summary, note, status, impact, created_at, expires_at, decided_by, decided_at, reason, \
-        applied_version";
+        applied_version, revision";
 
     pub(crate) async fn request(
         &mut self,
@@ -685,14 +688,15 @@ impl Tx {
         Ok(result.rows_affected() == 1)
     }
 
-    /// Replaces a request's change and base; it is pending again with a
-    /// fresh expiry.
-    pub(crate) async fn replace_request(&mut self, row: &RequestRow) -> Result<(), StoreError> {
+    /// Replaces the change and base of a pending request, restarting its
+    /// expiry and moving its revision; `false` when it is no longer
+    /// pending (decided, withdrawn or expired meanwhile).
+    pub(crate) async fn replace_request(&mut self, row: &RequestRow) -> Result<bool, StoreError> {
         let org = row.id.org();
-        sqlx::query(
+        let result = sqlx::query(
             "UPDATE change_requests SET base_version = $3, subject = $4, change = $5, \
-             summary = $6, status = 'pending', impact = $7, expires_at = $8, decided_by = NULL, \
-             decided_at = NULL, reason = '' WHERE org = $1 AND id = $2",
+             summary = $6, impact = $7, expires_at = $8, revision = revision + 1 \
+             WHERE org = $1 AND id = $2 AND status = 'pending'",
         )
         .bind(org_blob(org))
         .bind(local_blob(row.id))
@@ -705,6 +709,44 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("update a change request"))?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Rejects a pending request at `revision`; `false` when it is no
+    /// longer pending or was updated since.
+    pub(crate) async fn reject_request(
+        &mut self,
+        id: ChangeRequestId,
+        by: UserId,
+        at: Timestamp,
+        reason: &str,
+        revision: u64,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE change_requests SET status = 'rejected', decided_by = $3, decided_at = $4, \
+             reason = $5 WHERE org = $1 AND id = $2 AND status = 'pending' AND revision = $6",
+        )
+        .bind(org_blob(id.org()))
+        .bind(local_blob(id))
+        .bind(local_blob(by))
+        .bind(at.0)
+        .bind(reason)
+        .bind(signed(revision, "request revision")?)
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("reject a change request"))?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Serializes writers of the organization's change requests until the
+    /// transaction ends (the organization row lock on Postgres; SQLite
+    /// writers are serialized already), without moving the revision.
+    pub(crate) async fn lock_requests(&mut self, org: OrgId) -> Result<(), StoreError> {
+        sqlx::query("UPDATE orgs SET request_expiry_secs = request_expiry_secs WHERE id = $1")
+            .bind(org_blob(org))
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("lock change requests"))?;
         Ok(())
     }
 
