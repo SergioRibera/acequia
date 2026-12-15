@@ -23,6 +23,11 @@ bytes.workspace        = true
 # IP header views, checksums, GSO/GRO and prefixes on every target; the
 # desktop TUN queue types on Linux, macOS and Windows.
 istmo-vpn.workspace    = true
+# Device key generation.
+getrandom.workspace    = true
+# State files: a magic line followed by postcard.
+postcard.workspace     = true
+serde.workspace        = true
 thiserror.workspace    = true
 tokio                  = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace      = true
@@ -37,6 +42,7 @@ istmo-vpn = { workspace = true, features = ["tokio"] }
 [dev-dependencies]
 divan.workspace    = true
 proptest.workspace = true
+tempfile.workspace = true
 tokio              = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [[bench]]

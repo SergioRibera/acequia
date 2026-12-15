@@ -1,10 +1,9 @@
 //! The packet engine: moves packets between one TUN queue and the data
 //! plane.
 //!
-//! One outbound pump per queue reads its [`QueueReader`] (istmo's
-//! [`TokioTunReader`](istmo_vpn::desktop::TokioTunReader)), one inbound
-//! pump writes through its [`QueueWriter`]
-//! ([`TokioTunWriter`](istmo_vpn::desktop::TokioTunWriter)).
+//! One outbound pump per queue reads its [`QueueReader`] (istmo's desktop
+//! TUN queue, or the mobile tunnel device), one inbound pump writes through
+//! its [`QueueWriter`].
 //! Frames are bare IP packets or, with Linux offloads, a virtio-net header
 //! plus a packet that may be a GSO super-packet ([`FrameFormat`]).
 //!
@@ -44,12 +43,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Instant;
 
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgPrefix, OutboundMode};
-pub use istmo_vpn::desktop::FrameFormat;
 use tokio::sync::mpsc;
 
 use self::gate::{Decision, Gate, Released};
 pub use self::gate::{GateConfig, PeerRequest};
-pub use self::queue::{QueueReader, QueueWriter};
+pub use self::queue::{FrameFormat, QueueReader, QueueWriter};
 use crate::dataplane::{PacketIo, PacketIoError};
 use crate::exit::{ExitFlows, ExitMode, FlowTimeouts};
 use crate::filter::{Conntrack, ConntrackConfig, InboundFilter, Verdict};

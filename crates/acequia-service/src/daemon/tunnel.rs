@@ -228,7 +228,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             qdisc_replaced = tun.qdisc_replaced(),
             "TUN device created"
         );
-        let frames = tun.frame_format();
+        let frames = tun.frame_format().into();
         let (interface, queues) = tun.into_parts();
         // Dropping the queues on failure removes the interface.
         let queues = queues

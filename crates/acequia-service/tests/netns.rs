@@ -150,7 +150,7 @@ async fn start(w: &World, queues: usize) -> Running {
     let engine = Arc::new(Engine::new(
         &w.netmap,
         &w.aliases,
-        tun.frame_format(),
+        tun.frame_format().into(),
         ConntrackConfig::default(),
     ));
     let hub = LoopbackHub::default();

@@ -39,23 +39,18 @@ acequia-session.workspace    = true
 # Engine, filter, effective view and data plane, shared with the mobile
 # tunnel.
 acequia-tunnel.workspace     = true
-bytes.workspace              = true
 clap.workspace               = true
 confex.workspace             = true
-getrandom.workspace          = true
 istmo-core.workspace         = true
 istmo-macros.workspace       = true
 istmo-plugins.workspace      = true
 # `tokio`: TUN queues wait on the runtime that polls the pumps.
 istmo-vpn                    = { workspace = true, features = ["tokio"] }
-postcard.workspace           = true
 serde.workspace              = true
 thiserror.workspace          = true
 tokio                        = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace            = true
 tracing-subscriber.workspace = true
-# The data plane: tunneled packets as unreliable encrypted datagrams.
-zudp.workspace               = true
 
 [dev-dependencies]
 acequia-cli.workspace         = true

@@ -58,7 +58,6 @@ use tokio::time::Instant;
 
 use super::{Attach, DataPlane, PacketIo, PacketIoError, RelayTarget};
 use crate::packet::PeerBatch;
-use istmo_vpn::desktop::{CandidateFilter, NetworkInterfaces};
 
 /// Packets held per peer while its session is being set up.
 const PENDING_PER_PEER: usize = 32;
@@ -682,25 +681,9 @@ impl DataPlane for ZudpDataPlane {
         if !shared.bind.is_unspecified() {
             return vec![SocketAddr::new(shared.bind, shared.port)];
         }
-        let filter = CandidateFilter::default()
-            .ipv4(shared.bind.is_ipv4())
-            .ipv6(shared.bind.is_ipv6());
-        match NetworkInterfaces::snapshot() {
-            Ok(interfaces) => {
-                let mut endpoints: Vec<SocketAddr> = interfaces
-                    .endpoint_candidates(filter)
-                    .iter()
-                    .map(|candidate| candidate.socket_addr(shared.port))
-                    .collect();
-                endpoints.dedup();
-                endpoints.truncate(MAX_LOCAL_ENDPOINTS);
-                if !endpoints.is_empty() {
-                    return endpoints;
-                }
-            }
-            Err(error) => {
-                tracing::debug!(%error, "cannot list interfaces; reporting the route's source");
-            }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if let Some(endpoints) = interface_endpoints(shared.bind, shared.port) {
+            return endpoints;
         }
         route_source(shared.coordinator)
             .map(|ip| vec![SocketAddr::new(ip, shared.port)])
@@ -948,6 +931,36 @@ async fn keep_relay(shared: Arc<Shared>, mut target: watch::Receiver<Option<Rela
         tokio::select! {
             changed = target.changed() => if changed.is_err() { return },
             () = shared.relay_check.notified() => {}
+        }
+    }
+}
+
+/// The data-plane port on every usable interface address of the socket's
+/// family (istmo's endpoint candidates: global before private, no
+/// link-local, not the tunnel); `None` when the interfaces cannot be
+/// listed or none qualifies. Android and iOS have no interface listing;
+/// the route's source stands in there.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn interface_endpoints(bind: IpAddr, port: u16) -> Option<Vec<SocketAddr>> {
+    use istmo_vpn::desktop::{CandidateFilter, NetworkInterfaces};
+
+    let filter = CandidateFilter::default()
+        .ipv4(bind.is_ipv4())
+        .ipv6(bind.is_ipv6());
+    match NetworkInterfaces::snapshot() {
+        Ok(interfaces) => {
+            let mut endpoints: Vec<SocketAddr> = interfaces
+                .endpoint_candidates(filter)
+                .iter()
+                .map(|candidate| candidate.socket_addr(port))
+                .collect();
+            endpoints.dedup();
+            endpoints.truncate(MAX_LOCAL_ENDPOINTS);
+            (!endpoints.is_empty()).then_some(endpoints)
+        }
+        Err(error) => {
+            tracing::debug!(%error, "cannot list interfaces; reporting the route's source");
+            None
         }
     }
 }

@@ -17,6 +17,8 @@
 //!   introduced it.
 //! - [`view::EffectiveView`]: the held netmap plus the on-demand pairs,
 //!   which every consumer works from.
+//! - [`state::StateDir`]: the device key, identity, held netmap and pairs
+//!   across restarts.
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +27,7 @@ pub mod engine;
 pub mod exit;
 pub mod filter;
 pub mod packet;
+pub mod state;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod translate;
