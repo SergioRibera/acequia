@@ -3,7 +3,7 @@
 //! netmaps; it is the oracle the [`Compiler`](crate::Compiler) is tested
 //! against, and shares none of its index.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use acequia_core::{DeviceId, InboundRule, Subject};
 use cedar_policy::{Authorizer, Context, Decision, Effect, Entities, PolicyId, Request};
@@ -77,6 +77,44 @@ impl Reference {
             }
         }
         Ok(view)
+    }
+
+    /// Whether Cedar lets `from` connect to `to`, and if so one rule naming
+    /// `from` per grant of every satisfied permit; `None` for a denied pair
+    /// or the same device twice.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError::UnknownNode`] when the directory lacks either device.
+    pub fn allows(
+        &self,
+        from: DeviceId,
+        to: DeviceId,
+    ) -> Result<Option<BTreeSet<InboundRule>>, CompileError> {
+        for device in [from, to] {
+            if self.devices.binary_search(&device).is_err() {
+                return Err(CompileError::UnknownNode(device));
+            }
+        }
+        if from == to {
+            return Ok(None);
+        }
+        let permits = self.authorize(from, to);
+        if permits.is_empty() {
+            return Ok(None);
+        }
+        let rules = self.policy.rules();
+        Ok(Some(
+            permits
+                .into_iter()
+                .flat_map(|shape| &rules.shapes[shape].grant)
+                .map(|&(protocol, ports)| InboundRule {
+                    from: Subject::Device(from),
+                    protocol,
+                    ports,
+                })
+                .collect(),
+        ))
     }
 
     /// Shapes of the permits Cedar finds satisfied for `from` connecting to

@@ -1,7 +1,7 @@
 //! Which nodes a change between two snapshots may affect, so the coordinator
 //! recomputes only those views.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use acequia_core::{DeviceId, GroupId, UserId};
 use cedar_policy::PolicyId;
@@ -22,6 +22,65 @@ pub enum Change {
     Policy,
 }
 
+/// Which side of a node's view a change may affect.
+///
+/// The outbound side is the set of devices the node may connect to and
+/// their peer entries; the inbound side is the set of devices that may
+/// connect to the node, their peer entries and the rules each one gets.
+/// Group and organization rules ([`NetmapView::group_rules`]) are computed
+/// from both, so they may change with either.
+///
+/// [`NetmapView::group_rules`]: crate::NetmapView::group_rules
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Affected {
+    /// Only the outbound side.
+    Outbound,
+    /// Only the inbound side.
+    Inbound,
+    /// Both sides.
+    Both,
+}
+
+impl Affected {
+    /// The outbound side may have changed.
+    #[must_use]
+    pub const fn outbound(self) -> bool {
+        matches!(self, Self::Outbound | Self::Both)
+    }
+
+    /// The inbound side may have changed.
+    #[must_use]
+    pub const fn inbound(self) -> bool {
+        matches!(self, Self::Inbound | Self::Both)
+    }
+
+    /// Both sides of `self` and `other`.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Outbound, Self::Outbound) => Self::Outbound,
+            (Self::Inbound, Self::Inbound) => Self::Inbound,
+            (Self::Both, _)
+            | (_, Self::Both)
+            | (Self::Outbound, Self::Inbound)
+            | (Self::Inbound, Self::Outbound) => Self::Both,
+        }
+    }
+
+    const fn from_bits(bits: u8) -> Option<Self> {
+        match bits {
+            OUTBOUND => Some(Self::Outbound),
+            INBOUND => Some(Self::Inbound),
+            BOTH => Some(Self::Both),
+            _ => None,
+        }
+    }
+}
+
+const OUTBOUND: u8 = 0b01;
+const INBOUND: u8 = 0b10;
+const BOTH: u8 = OUTBOUND | INBOUND;
+
 impl Compiler {
     /// Devices of this snapshot whose [`NodeView`](crate::NodeView) may
     /// differ from the view `before` computes, given every change between the
@@ -40,24 +99,47 @@ impl Compiler {
     /// entity whose memberships changed.
     #[must_use]
     pub fn affected_since(&self, before: &Self, changes: &[Change]) -> BTreeSet<DeviceId> {
+        self.affected_by_direction_since(before, changes)
+            .into_keys()
+            .collect()
+    }
+
+    /// [`Compiler::affected_since`], telling for each device which side of
+    /// its view may differ.
+    ///
+    /// A device is affected on the outbound side when it lies in the
+    /// principal scope of a policy whose resource scope a changed device lies
+    /// in, and on the inbound side when it lies in the resource scope of a
+    /// policy whose principal scope a changed device lies in. A changed
+    /// policy, or a conditional policy naming a changed entity, affects its
+    /// principal scope on the outbound side and its resource scope on the
+    /// inbound side. A device whose own memberships changed is affected on
+    /// both.
+    #[must_use]
+    pub fn affected_by_direction_since(
+        &self,
+        before: &Self,
+        changes: &[Change],
+    ) -> BTreeMap<DeviceId, Affected> {
         let edited = if changes.contains(&Change::Policy) {
             changed_policies(before.rules(), self.rules())
         } else {
             HashSet::new()
         };
-        let mut affected = BTreeSet::new();
+        let mut affected = BTreeMap::new();
         before.collect_affected(changes, &edited, &mut affected);
         self.collect_affected(changes, &edited, &mut affected);
-        affected.retain(|&device| self.index.device_position(device).is_some());
+        affected.retain(|&device, _| self.index.device_position(device).is_some());
         affected
     }
 
-    /// Adds the devices of this snapshot that `changes` may affect.
+    /// Adds the devices of this snapshot that `changes` may affect, merging
+    /// the sides with those already in `out`.
     pub(super) fn collect_affected(
         &self,
         changes: &[Change],
         changed_policies: &HashSet<PolicyId>,
-        out: &mut BTreeSet<DeviceId>,
+        out: &mut BTreeMap<DeviceId, Affected>,
     ) {
         let index = &self.index;
         let mut touched_entities: Vec<u32> = changes
@@ -78,18 +160,18 @@ impl Compiler {
         touched.sort_unstable();
         touched.dedup();
 
-        let mut hit = vec![false; index.slot_count() as usize];
-        let mut all = false;
-        let mut mark = |scope: Scope| match scope {
-            Scope::All => all = true,
+        let mut hit = vec![0_u8; index.slot_count() as usize];
+        let mut all = 0_u8;
+        let mut mark = |scope: Scope, side: u8| match scope {
+            Scope::All => all |= side,
             Scope::Members(_) | Scope::Empty => {
                 for &device in scope.members(index) {
-                    hit[device as usize] = true;
+                    hit[device as usize] |= side;
                 }
             }
         };
         for &device in &touched {
-            mark(Scope::Members(device));
+            mark(Scope::Members(device), BOTH);
         }
 
         let rules = self.rules();
@@ -115,18 +197,21 @@ impl Compiler {
             let reaches =
                 |scope: Scope| touched.iter().any(|&device| scope.contains(index, device));
             if whole || reaches(scoped.principal) {
-                mark(scoped.resource);
+                mark(scoped.resource, INBOUND);
             }
             if whole || reaches(scoped.resource) {
-                mark(scoped.principal);
+                mark(scoped.principal, OUTBOUND);
             }
         }
 
-        let devices = index
-            .devices()
-            .iter()
-            .filter(|&&device| all || hit[device as usize]);
-        out.extend(devices.map(|&device| index.device(device)));
+        for &device in index.devices() {
+            let Some(side) = Affected::from_bits(all | hit[device as usize]) else {
+                continue;
+            };
+            out.entry(index.device(device))
+                .and_modify(|known| *known = known.union(side))
+                .or_insert(side);
+        }
     }
 }
 

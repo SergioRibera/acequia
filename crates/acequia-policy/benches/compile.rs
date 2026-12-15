@@ -42,6 +42,16 @@ struct Fixture {
     /// A user laptop and a server: the two kinds of node views.
     laptop: DeviceId,
     server: DeviceId,
+    /// A server of the laptop's department, which the laptop may reach.
+    laptop_server: DeviceId,
+    /// Another server of `server`'s department.
+    server_peer: DeviceId,
+    /// A contractor's laptop and a staging server: a pair only the
+    /// conditional policy decides.
+    contractor: DeviceId,
+    staging: DeviceId,
+    /// A monitoring server, which may reach every device.
+    monitor: DeviceId,
 }
 
 fn org() -> OrgId {
@@ -104,12 +114,23 @@ impl Fixture {
             directory.add_device(id(4, device), None, groups);
         }
 
+        // Not an admin, contractor or quarantined; a plain department server.
+        let laptop = user_devices / 2;
+        let team = (laptop / 2) % (DEPARTMENTS * TEAMS_PER_DEPARTMENT);
+        let server = servers - 1;
+        // Small organizations lack some of these; any server then does.
+        let server_at = |serial: u32| id(4, serial.min(servers - 1));
         Self {
             directory,
             policy: Policy::parse(&policy_source()).unwrap(),
-            // Not an admin, contractor or quarantined; a plain department server.
-            laptop: id(3, user_devices / 2),
-            server: id(4, servers - 1),
+            laptop: id(3, laptop),
+            server: id(4, server),
+            laptop_server: server_at(team / TEAMS_PER_DEPARTMENT),
+            server_peer: server_at(server % DEPARTMENTS),
+            // User 7 is a contractor (`user_groups`); devices 14 and 15 are theirs.
+            contractor: id(3, 14),
+            staging: server_at(30),
+            monitor: server_at(20),
         }
     }
 }
@@ -351,5 +372,128 @@ mod node {
         let fixture = fixture(devices);
         let reference = fixture.policy.reference(&fixture.directory).unwrap();
         bencher.bench(|| reference.view(fixture.server).unwrap());
+    }
+}
+
+/// The netmap part of every node's view (outbound peers and group rules),
+/// indexed, parallel: what peers on demand computes instead of
+/// `compile_all`.
+#[divan::bench(args = sizes(&[1_000, 10_000, 100_000]), sample_count = 5)]
+fn compile_netmap_all(bencher: Bencher<'_, '_>, devices: u32) {
+    let fixture = fixture(devices);
+    let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
+    bencher.bench(|| compiler.netmap_views());
+}
+
+/// Single nodes' netmap views and the queries peers on demand adds, from a
+/// prepared compiler.
+#[divan::bench_group(sample_count = 20)]
+mod on_demand {
+    use std::sync::Arc;
+
+    use acequia_core::DeviceId;
+    use acequia_policy::Compiler;
+
+    use super::{Bencher, Fixture, fixture, sizes};
+
+    fn prepared(devices: u32) -> (Arc<Fixture>, Compiler) {
+        let fixture = fixture(devices);
+        let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
+        (fixture, compiler)
+    }
+
+    /// A laptop's netmap view.
+    #[divan::bench(args = sizes(&[1_000, 10_000, 100_000]))]
+    fn laptop_netmap(bencher: Bencher<'_, '_>, devices: u32) {
+        let (fixture, compiler) = prepared(devices);
+        bencher.bench(|| compiler.netmap_view(fixture.laptop).unwrap());
+    }
+
+    /// A server's netmap view: its department's servers, without the
+    /// department's people that may reach it.
+    #[divan::bench(args = sizes(&[1_000, 10_000, 100_000]))]
+    fn server_netmap(bencher: Bencher<'_, '_>, devices: u32) {
+        let (fixture, compiler) = prepared(devices);
+        bencher.bench(|| compiler.netmap_view(fixture.server).unwrap());
+    }
+
+    /// A server's group rules alone.
+    #[divan::bench(args = sizes(&[1_000, 10_000, 100_000]))]
+    fn server_group_rules(bencher: Bencher<'_, '_>, devices: u32) {
+        let (fixture, compiler) = prepared(devices);
+        bencher.bench(|| compiler.group_rules(fixture.server).unwrap());
+    }
+
+    fn allows(bencher: Bencher<'_, '_>, devices: u32, pair: fn(&Fixture) -> (DeviceId, DeviceId)) {
+        let (fixture, compiler) = prepared(devices);
+        let (from, to) = pair(&fixture);
+        // The small organization of test runs lacks some of the pairs.
+        assert!(
+            devices < 10_000 || compiler.allows(from, to).unwrap().is_some(),
+            "the benchmarked pair is allowed"
+        );
+        bencher.bench(|| compiler.allows(from, to).unwrap());
+    }
+
+    /// A laptop connecting to a server of its department.
+    #[divan::bench(args = sizes(&[10_000, 100_000]))]
+    fn allows_laptop_server(bencher: Bencher<'_, '_>, devices: u32) {
+        allows(bencher, devices, |fixture| {
+            (fixture.laptop, fixture.laptop_server)
+        });
+    }
+
+    /// A server connecting to another server of its department.
+    #[divan::bench(args = sizes(&[10_000, 100_000]))]
+    fn allows_server_server(bencher: Bencher<'_, '_>, devices: u32) {
+        allows(bencher, devices, |fixture| {
+            (fixture.server, fixture.server_peer)
+        });
+    }
+
+    /// A contractor connecting to a staging server: the conditional policy
+    /// decides, from the compiler's shared answers after the first call.
+    #[divan::bench(args = sizes(&[10_000, 100_000]))]
+    fn allows_conditional(bencher: Bencher<'_, '_>, devices: u32) {
+        allows(bencher, devices, |fixture| {
+            (fixture.contractor, fixture.staging)
+        });
+    }
+
+    /// The same pair on a fresh compiler each time, so Cedar is asked.
+    #[divan::bench(args = sizes(&[10_000]), sample_count = 5, sample_size = 1)]
+    fn allows_conditional_uncached(bencher: Bencher<'_, '_>, devices: u32) {
+        let fixture = fixture(devices);
+        bencher
+            .with_inputs(|| fixture.policy.compiler(&fixture.directory).unwrap())
+            .bench_local_refs(|compiler| {
+                compiler
+                    .allows(fixture.contractor, fixture.staging)
+                    .unwrap()
+            });
+    }
+
+    fn outbound_len(bencher: Bencher<'_, '_>, devices: u32, node: fn(&Fixture) -> DeviceId) {
+        let (fixture, compiler) = prepared(devices);
+        let node = node(&fixture);
+        bencher.bench(|| compiler.outbound_len(node, usize::MAX).unwrap());
+    }
+
+    /// How many devices a laptop may reach.
+    #[divan::bench(args = sizes(&[10_000, 100_000]))]
+    fn outbound_len_laptop(bencher: Bencher<'_, '_>, devices: u32) {
+        outbound_len(bencher, devices, |fixture| fixture.laptop);
+    }
+
+    /// How many devices a server may reach.
+    #[divan::bench(args = sizes(&[10_000, 100_000]))]
+    fn outbound_len_server(bencher: Bencher<'_, '_>, devices: u32) {
+        outbound_len(bencher, devices, |fixture| fixture.server);
+    }
+
+    /// How many devices a monitoring server may reach: all of them.
+    #[divan::bench(args = sizes(&[10_000, 100_000]))]
+    fn outbound_len_monitor(bencher: Bencher<'_, '_>, devices: u32) {
+        outbound_len(bencher, devices, |fixture| fixture.monitor);
     }
 }
