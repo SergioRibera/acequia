@@ -345,8 +345,8 @@ impl<C: Clock + 'static> Session<C> {
             return Flow::Continue;
         };
         let device = streaming.device;
-        let update = match self.shared.coordinator.sync(device, have).await {
-            Ok(update) => update,
+        let (update, peers) = match self.shared.coordinator.sync_peers(device, have).await {
+            Ok(synced) => synced,
             Err(error) => return self.failed(&error).await,
         };
         let Phase::Streaming(streaming) = &mut self.phase else {
@@ -354,25 +354,15 @@ impl<C: Clock + 'static> Session<C> {
         };
         streaming.outgoing = None;
         streaming.behind = false;
-        match &update {
-            NetmapUpdate::Snapshot(netmap) => {
-                streaming.peers = netmap.peers.keys().copied().collect();
-                streaming.sent = Some(netmap.version);
-            }
-            NetmapUpdate::Delta(delta) => {
-                for removed in &delta.removed {
-                    streaming.peers.remove(removed);
-                }
-                streaming
-                    .peers
-                    .extend(delta.upserts.iter().map(|peer| peer.record.id()));
-                streaming.sent = Some(delta.version);
-            }
-            NetmapUpdate::Current(version) => {
-                streaming.sent = Some(*version);
-            }
-        }
-        let peers = streaming.peers.clone();
+        // Peers of the netmap the node holds once this arrives, whatever
+        // kind of update it is: a resumed node holds one this session never
+        // sent.
+        streaming.sent = Some(match &update {
+            NetmapUpdate::Snapshot(netmap) => netmap.version,
+            NetmapUpdate::Delta(delta) => delta.version,
+            NetmapUpdate::Current(version) => *version,
+        });
+        streaming.peers.clone_from(&peers);
         if let Some(payload) = update.into_payload() {
             return self.send_update(device, payload, peers).await;
         }

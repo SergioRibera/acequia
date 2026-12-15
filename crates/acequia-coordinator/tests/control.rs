@@ -73,6 +73,7 @@ on_every_backend!(
     large_netmaps_arrive_in_chunks,
     interrupted_transfers_recover,
     revisions_sync_only_affected_sessions,
+    resumed_sessions_exchange_endpoints,
 );
 
 /// How long a test waits for something that should happen.
@@ -834,5 +835,44 @@ async fn revisions_sync_only_affected_sessions(h: Harness) {
     for node in [laptop, server, outsider] {
         node.session.shutdown().await;
     }
+    control.stop().await;
+}
+
+async fn resumed_sessions_exchange_endpoints(h: Harness) {
+    let control = Control::start(&h).await;
+    h.admin.set_policy(ALLOW_ALL).await.unwrap();
+    let laptop = Node::register(&h, &control, "laptop").await;
+    let mut server = Node::register(&h, &control, "server").await;
+    let laptop_id = laptop.device;
+    server
+        .netmap_until(|netmap| netmap.peers.contains_key(&laptop_id))
+        .await;
+
+    // The laptop comes back with the netmap it held: nothing new to send
+    // it, yet its session must still know its peers to route endpoints.
+    let held = Netmap::clone(&laptop.netmap);
+    let credentials = laptop.credentials();
+    let keypair = laptop.keypair.clone();
+    laptop.session.shutdown().await;
+    let (session, mut events) = Session::start(control.config(keypair), credentials, Some(held));
+    until(&mut events, |event| match event {
+        Event::Connected { .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    let reported: Vec<SocketAddr> = vec!["198.51.100.7:4100".parse().unwrap()];
+    server
+        .session
+        .report_endpoints(reported.clone())
+        .await
+        .unwrap();
+    let pushed = until(&mut events, |event| match event {
+        Event::PeerEndpoints(endpoints) => Some(endpoints),
+        _ => None,
+    })
+    .await;
+    assert_eq!((pushed.peer, pushed.endpoints), (server.device, reported));
+    session.shutdown().await;
+    server.session.shutdown().await;
     control.stop().await;
 }

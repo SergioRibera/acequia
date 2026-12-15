@@ -671,6 +671,21 @@ impl<C: Clock> Coordinator<C> {
         device: DeviceId,
         have: Option<NetmapVersion>,
     ) -> Result<NetmapUpdate, Error> {
+        Ok(self.sync_peers(device, have).await?.0)
+    }
+
+    /// [`Coordinator::sync`], also returning the peers of the netmap the
+    /// node holds once it has the update (what a session needs to route
+    /// endpoints, whether it sent a snapshot, a delta or nothing).
+    ///
+    /// # Errors
+    ///
+    /// As [`Coordinator::sync`].
+    pub async fn sync_peers(
+        &self,
+        device: DeviceId,
+        have: Option<NetmapVersion>,
+    ) -> Result<(NetmapUpdate, BTreeSet<DeviceId>), Error> {
         let mut tx = self.store.snapshot_write().await?;
         self.load_live_device(&mut tx, device).await?;
         let current = self
@@ -684,6 +699,7 @@ impl<C: Clock> Coordinator<C> {
                 .find(|netmap| netmap.version == version)
                 .cloned()
         });
+        let peers = current.peers.keys().copied().collect();
         let update = if let Some(base) = base {
             // Holding the sent version proves it arrived.
             state.acked = Some(base.clone());
@@ -706,7 +722,7 @@ impl<C: Clock> Coordinator<C> {
             NetmapUpdate::Current(_) => "current",
         };
         tracing::debug!(%device, ?have, kind, "netmap sync");
-        Ok(update)
+        Ok((update, peers))
     }
 
     /// Records that `device` applied netmap `version`.
