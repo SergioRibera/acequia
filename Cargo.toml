@@ -232,20 +232,20 @@ tempfile.workspace = true
 # comes from the same revision so the workspace builds one copy of each, the
 # plugins included (the published istmo-notifications ships no Android sources).
 [patch.crates-io]
-istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-autostart      = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-notifications  = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-share          = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-tray           = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
-istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "def61394466d1a7adca5fe444c2a0e0fc15e7dd1" }
+istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-autostart      = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-notifications  = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-share          = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-tray           = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
 # zudp from git until 0.5 is published: wire version 6 (flow-controlled
 # reliable streams, authenticated Close), IK-only sockets, the runtime key
 # allowlist, relay path validation and the hook that sets options on every

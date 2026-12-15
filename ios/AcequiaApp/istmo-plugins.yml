@@ -10,25 +10,25 @@ targets:
       - target: "AcequiaAppPacketTunnel"
         embed: true
     sources:
-      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/def6139/plugins/notifications/native/ios"
+      - path: "../.istmo/plugins/ISTMO_NOTIFICATIONS"
         name: ISTMO_NOTIFICATIONS
         type: group
         createIntermediateGroups: true
         excludes:
           - "*.fragment"
-      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/def6139/plugins/opener/native/ios"
+      - path: "../.istmo/plugins/ISTMO_OPENER"
         name: ISTMO_OPENER
         type: group
         createIntermediateGroups: true
         excludes:
           - "*.fragment"
-      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/def6139/plugins/share/native/ios"
+      - path: "../.istmo/plugins/ISTMO_SHARE"
         name: ISTMO_SHARE
         type: group
         createIntermediateGroups: true
         excludes:
           - "*.fragment"
-      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/def6139/plugins/vpn/native/features/tunnel/ios"
+      - path: "../.istmo/plugins/ISTMO_VPN-tunnel"
         name: ISTMO_VPN-tunnel
         type: group
         createIntermediateGroups: true
@@ -70,11 +70,11 @@ targets:
     platform: iOS
     deploymentTarget: "14.0"
     sources:
-      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/def6139/plugins/vpn/native/features/tunnel/ios/IstmoPacketTunnelProvider.swift"
-      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/def6139/plugins/vpn/native/features/tunnel/ios/TunnelBackendImpl.swift"
-      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/def6139/plugins/vpn/native/features/tunnel/ios/IstmoTunnelHandler.swift"
-      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/def6139/plugins/vpn/native/features/tunnel/ios/IstmoPacketFlowPump.swift"
-      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/def6139/plugins/vpn/native/features/tunnel/ios/IstmoProviderMessages.swift"
+      - path: "../.istmo/plugins/ISTMO_VPN-tunnel/IstmoPacketTunnelProvider.swift"
+      - path: "../.istmo/plugins/ISTMO_VPN-tunnel/TunnelBackendImpl.swift"
+      - path: "../.istmo/plugins/ISTMO_VPN-tunnel/IstmoTunnelHandler.swift"
+      - path: "../.istmo/plugins/ISTMO_VPN-tunnel/IstmoPacketFlowPump.swift"
+      - path: "../.istmo/plugins/ISTMO_VPN-tunnel/IstmoProviderMessages.swift"
       - path: "Plugins/Tunnel/Generated"
     dependencies:
       - package: "IstmoRuntime"
