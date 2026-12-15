@@ -17,6 +17,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+#[cfg(unix)]
+pub mod service;
+
 use acequia::backend::mock::{MockBackend, MockConfig};
 use acequia::backend::{BackendHandle, Notice};
 use acequia::ui::nav::{Route, Tab};
@@ -111,6 +114,18 @@ impl Harness {
     pub fn with(opts: Opts, setup: impl FnOnce(&MockBackend)) -> Self {
         let backend = MockBackend::new(opts.mock);
         setup(&backend);
+        let handle = BackendHandle(Rc::new(backend.clone()));
+        Self::build(opts, backend, handle)
+    }
+
+    /// Builds the window on another backend (the real IPC one); `backend`
+    /// stays an untouched mock.
+    pub fn with_backend(opts: Opts, handle: BackendHandle) -> Self {
+        let backend = MockBackend::new(opts.mock);
+        Self::build(opts, backend, handle)
+    }
+
+    fn build(opts: Opts, backend: MockBackend, handle: BackendHandle) -> Self {
         let platform = Rc::new(Recorder::default());
         let (width, height, insets) = match opts.form {
             FormFactor::Tray => (360., 600., Insets::default()),
@@ -124,7 +139,7 @@ impl Harness {
             ),
         };
         let config = UiConfig {
-            backend: BackendHandle(Rc::new(backend.clone())),
+            backend: handle,
             platform: PlatformHandle(platform.clone()),
             form: opts.form,
             insets,
@@ -158,6 +173,18 @@ impl Harness {
         };
         harness.settle();
         harness
+    }
+
+    /// Waits real time until `text` is on screen (up to 10 s), for
+    /// backends that answer from another process or thread.
+    pub fn wait_for(&mut self, text: &str) {
+        for _ in 0..500 {
+            if self.has(text) {
+                return;
+            }
+            self.wait(20);
+        }
+        panic!("«{text}» never appeared; texts: {:?}", self.texts());
     }
 
     /// Lets spawned tasks and layout run to completion.

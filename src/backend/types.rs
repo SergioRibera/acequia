@@ -311,6 +311,21 @@ pub struct Notice {
     pub body: String,
     pub action: Option<String>,
     pub link: String,
+    pub channel: NoticeChannel,
+}
+
+/// Where a [`Notice`] goes (design/policy-editor.md 3.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum NoticeChannel {
+    /// The person must act or loses something: an OS notification even
+    /// while the app is open.
+    Os,
+    /// An OS notification when the app is in the background, a snackbar
+    /// otherwise.
+    #[default]
+    Adaptive,
+    /// Feedback inside the app only.
+    Snackbar,
 }
 
 // ---------------------------------------------------------------- admin
