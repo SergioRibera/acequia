@@ -20,7 +20,7 @@ use acequia_core::{
     OrgSigningKey, Peer,
 };
 use acequia_service::dataplane::{LoopbackHub, LoopbackIo, PacketIo};
-use acequia_service::engine::Engine;
+use acequia_service::engine::{Engine, TokioReader};
 use acequia_service::filter::ConntrackConfig;
 use acequia_service::netconf::{DEFAULT_MTU, LinkConfig, NodeLink as _};
 use acequia_service::packet::PeerBatch;
@@ -153,7 +153,8 @@ async fn start(w: &World, queues: usize) -> Running {
     let mut tasks = vec![tokio::spawn(run_mirror(hub.attach(w.peer)))];
     let (_, queues) = tun.into_parts();
     for queue in queues {
-        let (mut reader, writer) = queue.split();
+        let (reader, writer) = queue.split();
+        let mut reader = TokioReader::try_from(reader).unwrap();
         let (e, i) = (Arc::clone(&engine), Arc::clone(&io));
         tasks.push(tokio::spawn(async move {
             e.run_outbound(&mut reader, &*i)

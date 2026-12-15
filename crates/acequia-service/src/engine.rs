@@ -43,6 +43,8 @@ use tokio::sync::mpsc;
 
 use self::gate::{Decision, Gate, Released};
 pub use self::gate::{GateConfig, PeerRequest};
+#[cfg(unix)]
+pub use self::queue::TokioReader;
 pub use self::queue::{QueueReader, QueueWriter};
 use crate::dataplane::{PacketIo, PacketIoError};
 use crate::filter::{Conntrack, ConntrackConfig, InboundFilter, Verdict};

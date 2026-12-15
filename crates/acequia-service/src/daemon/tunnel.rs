@@ -18,7 +18,7 @@ use acequia_dns::{MeshDomains, Resolver, Server, ServerConfig, Upstreams};
 use acequia_ipc::SystemDns as SystemDnsState;
 use istmo_vpn::desktop::{
     Enforcement, Interface, Journal, LinkError, LinkSetup, NetworkMonitor, Recovered, SystemDns,
-    Tun, TunConfig, TunError,
+    Tun, TunConfig, TunError, TunReader,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -27,6 +27,8 @@ use crate::config::TunnelSettings;
 use crate::daemon::blocklists::error_chain;
 use crate::dataplane::PacketIo;
 use crate::dns::{DnsBackendChoice, DnsRouting, MeshRouting as _, STUB_ADDR, stub_socket};
+#[cfg(unix)]
+use crate::engine::TokioReader;
 use crate::engine::{Engine, GateConfig, PeerRequest};
 use crate::filter::ConntrackConfig;
 use crate::netconf::{LinkConfig, NodeLink as _};
@@ -37,6 +39,9 @@ pub(crate) enum TunnelError {
     /// Creating the TUN device failed.
     #[error("cannot create the TUN device")]
     Tun(#[source] TunError),
+    /// A TUN queue could not be registered with the async runtime.
+    #[error("cannot register the TUN device with the runtime")]
+    Register(#[source] std::io::Error),
     /// Configuring the interface failed.
     #[error("cannot configure the tunnel interface")]
     Link(#[source] LinkError),
@@ -171,26 +176,34 @@ impl<I: PacketIo + 'static> Tunnel<I> {
                 .offload(params.settings.offload),
         )
         .map_err(TunnelError::Tun)?;
+        let frames = tun.frame_format();
+        let (interface, queues) = tun.into_parts();
+        // Dropping the queues on failure removes the interface.
+        let queues = queues
+            .into_iter()
+            .map(|queue| {
+                let (reader, writer) = queue.split();
+                pump_reader(reader).map(|reader| (reader, writer))
+            })
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(TunnelError::Register)?;
         let link_config =
             LinkConfig::for_node(params.netmap, params.aliases, Some(IpAddr::V4(STUB_ADDR)));
-        // Dropping `tun` on failure removes the interface.
-        let link = LinkSetup::apply(tun.interface(), &link_config, params.journals.link.clone())
+        let link = LinkSetup::apply(&interface, &link_config, params.journals.link.clone())
             .await
             .map_err(TunnelError::Link)?;
         let engine = Arc::new(
             Engine::new(
                 params.netmap,
                 params.aliases,
-                tun.frame_format(),
+                frames,
                 ConntrackConfig::default(),
             )
             .with_gate(GateConfig::default(), params.requests.clone()),
         );
         let io = Arc::new(io);
-        let (interface, queues) = tun.into_parts();
         let mut tasks = JoinSet::new();
-        for queue in queues {
-            let (mut reader, writer) = queue.split();
+        for (mut reader, writer) in queues {
             let (e, i, report) = (
                 Arc::clone(&engine),
                 Arc::clone(&io),
@@ -441,6 +454,24 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         while self.tasks.join_next().await.is_some() {}
         tracing::info!(interface = %self.interface, "tunnel down");
     }
+}
+
+/// The outbound pump's reader: on Unix it waits on tokio's reactor, which
+/// keeps wakeups on the runtime's threads (istmo's waits on `async-io`'s
+/// thread, which cost about three quarters of the bulk throughput here).
+#[cfg(unix)]
+fn pump_reader(reader: TunReader) -> std::io::Result<TokioReader> {
+    TokioReader::try_from(reader)
+}
+
+/// The outbound pump's reader: Wintun's read event, as istmo waits on it.
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the Unix reader's registration"
+)]
+fn pump_reader(reader: TunReader) -> std::io::Result<TunReader> {
+    Ok(reader)
 }
 
 /// The servers the system resolver used besides the stub.

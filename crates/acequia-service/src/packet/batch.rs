@@ -160,14 +160,19 @@ impl Default for PeerBatch {
     }
 }
 
-/// The packets without their peers, as the GRO coalescer reads them.
+/// The packets without their peers, as the GRO coalescer reads them. Inline
+/// across crates: the coalescer is generic and reads every packet several
+/// times per batch.
 impl Packets for PeerBatch {
+    #[inline]
     fn len(&self) -> usize {
         self.slots.len()
     }
 
+    #[inline]
     fn packet(&self, index: usize) -> Option<&[u8]> {
-        self.get(index).map(|(_, packet)| packet)
+        let slot = self.slots.get(index)?;
+        self.buf.get(slot.start..slot.start + slot.len)
     }
 }
 
