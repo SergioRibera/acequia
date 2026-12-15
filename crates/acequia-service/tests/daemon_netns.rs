@@ -439,9 +439,13 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
     // No coordinator in the configuration: everything comes from the link.
     let settings = settings_from(dir.path(), None, "");
     let run_dir: PathBuf = settings.ipc_directory.clone().unwrap();
-    let daemon = Daemon::start(settings, LoopbackHub::default(), Arc::new(LogRing::default()))
-        .await
-        .unwrap();
+    let daemon = Daemon::start(
+        settings,
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
     let client = Client::from(acequia_ipc::endpoint().with_directory(&run_dir));
     let link = control.link().await;
     let forge = |coordinator_key, org_key| {
