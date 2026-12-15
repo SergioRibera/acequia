@@ -14,8 +14,10 @@ const ORG_ID_CONTEXT: &str = "acequia 2026-12-13 organization id";
 
 /// Self-certifying organization identifier: a hash of the organization public
 /// key, so anyone holding the key can check the id without asking anyone.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct OrgId(#[serde(with = "bytes")] [u8; 32]);
+///
+/// Serialized organization-relative inside a wire scope (see `wire`).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OrgId([u8; 32]);
 
 impl OrgId {
     /// Raw id bytes.
@@ -83,6 +85,21 @@ impl OrgPublicKey {
     pub(crate) fn verify(&self, message: &[u8], signature: &OrgSignature) -> bool {
         let signature = ed25519_dalek::Signature::from_bytes(&signature.0);
         self.0.verify_strict(message, &signature).is_ok()
+    }
+
+    /// Checks every signature over its message at once (Ed25519 batch
+    /// verification, about twice as fast per signature as one by one).
+    /// Batch verification follows the cofactored equation and does not
+    /// apply the strict checks of [`OrgPublicKey::verify`]; that only
+    /// matters for signatures the key holder crafted on purpose, which it
+    /// could replace with valid ones anyway.
+    pub(crate) fn verify_batch(&self, messages: &[&[u8]], signatures: &[OrgSignature]) -> bool {
+        let signatures: Vec<ed25519_dalek::Signature> = signatures
+            .iter()
+            .map(|signature| ed25519_dalek::Signature::from_bytes(&signature.0))
+            .collect();
+        let keys = vec![self.0; messages.len()];
+        ed25519_dalek::verify_batch(messages, &signatures, &keys).is_ok()
     }
 }
 

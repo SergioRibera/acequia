@@ -1,9 +1,15 @@
 //! Frame encoding: a varint protocol version followed by the postcard body.
+//!
+//! Bodies are encoded relative to a home organization when the caller
+//! knows one (the coordinator's organization, which a node learns from the
+//! hello): ids of that organization travel without their 32-byte
+//! [`OrgId`], see `crate::wire`. Both ends of a session pass the same home.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{ClientMessage, ProtocolVersion, ReplicaMessage, ServerMessage, VersionRange};
+use crate::{OrgId, wire};
 
 mod sealed {
     pub trait Sealed {}
@@ -80,20 +86,32 @@ pub enum DecodeError {
     },
 }
 
+/// Encodes any value the way frame bodies are encoded, with the ids of
+/// `home` relative to it: for measuring what parts of a message cost on
+/// the wire.
+///
+/// # Errors
+///
+/// [`EncodeError::Body`] if serialization fails.
+pub fn encode_value<T: Serialize>(value: &T, home: Option<OrgId>) -> Result<Vec<u8>, EncodeError> {
+    wire::scoped(home, || postcard::to_stdvec(value)).map_err(EncodeError::Body)
+}
+
 impl<M: Message> Envelope<M> {
+
     /// `message` at the session's negotiated `version`.
     #[must_use]
     pub const fn new(version: ProtocolVersion, message: M) -> Self {
         Self { version, message }
     }
 
-    /// Encodes the frame.
+    /// Encodes the frame, with the ids of `home` relative to it.
     ///
     /// # Errors
     ///
     /// [`EncodeError::UnsupportedVersion`] when this build does not speak
     /// `version`, [`EncodeError::Body`] if serialization fails.
-    pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
+    pub fn encode(&self, home: Option<OrgId>) -> Result<Vec<u8>, EncodeError> {
         let supported = ProtocolVersion::SUPPORTED;
         if !supported.contains(self.version) {
             return Err(EncodeError::UnsupportedVersion {
@@ -102,18 +120,21 @@ impl<M: Message> Envelope<M> {
             });
         }
         let mut out = postcard::to_stdvec(&self.version.0).map_err(EncodeError::Body)?;
-        out.extend(postcard::to_stdvec(&self.message).map_err(EncodeError::Body)?);
+        out.extend(
+            wire::scoped(home, || postcard::to_stdvec(&self.message)).map_err(EncodeError::Body)?,
+        );
         Ok(out)
     }
 
-    /// Decodes one whole frame.
+    /// Decodes one whole frame encoded with the same `home`.
     ///
     /// # Errors
     ///
     /// [`DecodeError`] when the header is missing, the version is not
     /// supported (checked before the body is read), the body is malformed
-    /// or bytes trail it.
-    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+    /// (including ids relative to a home when `home` is `None`) or bytes
+    /// trail it.
+    pub fn decode(bytes: &[u8], home: Option<OrgId>) -> Result<Self, DecodeError> {
         let (version, body) =
             postcard::take_from_bytes::<u16>(bytes).map_err(DecodeError::Header)?;
         let version = ProtocolVersion(version);
@@ -124,7 +145,8 @@ impl<M: Message> Envelope<M> {
                 supported,
             });
         }
-        let (message, rest) = postcard::take_from_bytes::<M>(body)
+        let (message, rest) = wire::scoped(home, || postcard::take_from_bytes::<M>(body))
+
             .map_err(|source| DecodeError::Body { version, source })?;
         if !rest.is_empty() {
             return Err(DecodeError::TrailingBytes { count: rest.len() });

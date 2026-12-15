@@ -19,6 +19,7 @@ mod invite;
 mod netmap;
 mod org;
 mod static_key;
+mod wire;
 
 pub use addr::OrgPrefix;
 pub use alias::{AliasChanges, AliasError, AliasTable, DEFAULT_ALIAS_HOLD};
@@ -32,6 +33,8 @@ pub use id::{
     UserId,
 };
 pub use invite::{InviteCode, InviteSecret, InviteVerifier, ParseInviteError};
-pub use netmap::{ApplyError, Netmap, NetmapDelta, NetmapVersion, Peer};
+pub use netmap::{
+    ApplyError, Netmap, NetmapDelta, NetmapVersion, OutboundMode, Peer, PeerChanges,
+};
 pub use org::{DnsNameError, OrgDomain, OrgId, OrgPublicKey, OrgSignature, OrgSigningKey};
 pub use static_key::{CoordinatorKey, ParseKeyError, StaticKeypair};

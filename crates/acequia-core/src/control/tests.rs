@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use super::*;
 use crate::{
-    BlocklistFormat, BlocklistRef, DeviceRecord, GroupId, InboundRule, LocalId, NodeDns,
+    BlocklistFormat, BlocklistRef, DeviceRecord, GroupId, InboundRule, LocalId, NodeDns, OrgId,
     OrgSigningKey, Peer, PortRange, Protocol, Subject,
 };
 
@@ -64,7 +64,12 @@ impl Fixture {
                 }]),
                 upstream: vec![IpAddr::V6(Ipv6Addr::LOCALHOST)],
             },
+            outbound: crate::OutboundMode::Ahead,
         }
+    }
+
+    fn home(&self) -> OrgId {
+        self.key.public_key().org_id()
     }
 
     fn client_messages(&self) -> Vec<ClientMessage> {
@@ -76,14 +81,43 @@ impl Fixture {
                 code: InviteCode::generate(LocalId::from([3; 16])).unwrap(),
                 name: DeviceName::try_from("laptop").unwrap(),
                 public_key: DevicePublicKey::from([1; 32]),
+                outbound_budget: 1_900,
             }),
             ClientMessage::Authenticate(Authenticate {
                 device: self.device(1),
                 netmap: Some(NetmapVersion(6)),
+                outbound_budget: 20_000,
+                on_demand: vec![HeldPair {
+                    peer: self.device(3),
+                    outbound: true,
+                    inbound: false,
+                }],
             }),
             ClientMessage::Authenticate(Authenticate {
                 device: self.device(1),
                 netmap: None,
+                outbound_budget: 0,
+                on_demand: Vec::new(),
+            }),
+            ClientMessage::Connect(Connect {
+                id: RequestId(1),
+                peer: self.device(2),
+                endpoints: vec!["192.0.2.1:41641".parse().unwrap()],
+            }),
+            ClientMessage::Lookup(Lookup {
+                id: RequestId(2),
+                by: LookupKey::Name(DeviceName::try_from("git").unwrap()),
+            }),
+            ClientMessage::Lookup(Lookup {
+                id: RequestId(3),
+                by: LookupKey::Address("fd00::1".parse().unwrap()),
+            }),
+            ClientMessage::Lookup(Lookup {
+                id: RequestId(4),
+                by: LookupKey::Device(self.device(9)),
+            }),
+            ClientMessage::Forget(Forget {
+                peers: vec![self.device(2), self.device(3)],
             }),
             ClientMessage::Ack(NetmapAck {
                 version: NetmapVersion(7),
@@ -139,6 +173,31 @@ impl Fixture {
             }),
             ServerMessage::Auth(AuthResult::Rejected(AuthRejection::KeyMismatch)),
             ServerMessage::Delta(Box::new(netmap.diff(&next))),
+            ServerMessage::Incoming(Box::new(Incoming {
+                peer: netmap.peers[&self.device(2)].clone(),
+                rules: netmap.rules.clone(),
+            })),
+            ServerMessage::OnDemand(OnDemand {
+                upserts: vec![OnDemandPeer {
+                    peer: netmap.peers[&self.device(2)].clone(),
+                    outbound: true,
+                    inbound: Some(netmap.rules.clone()),
+                }],
+                removed: vec![self.device(4)],
+            }),
+            ServerMessage::LookupResult(LookupResult {
+                id: RequestId(2),
+                answer: LookupAnswer::Found(Box::new(netmap.peers[&self.device(2)].clone())),
+            }),
+            ServerMessage::LookupResult(LookupResult {
+                id: RequestId(3),
+                answer: LookupAnswer::NotFound,
+            }),
+            ServerMessage::ConnectResult(ConnectResult {
+                id: RequestId(1),
+                outcome: ConnectOutcome::Delivered,
+                endpoints: vec!["[2001:db8::2]:41641".parse().unwrap()],
+            }),
             ServerMessage::Snapshot(Box::new(netmap)),
             ServerMessage::PeerEndpoints(PeerEndpoints {
                 peer: self.device(2),
@@ -157,10 +216,15 @@ impl Fixture {
 }
 
 fn round_trip<M: Message + PartialEq + std::fmt::Debug + Clone>(message: M) {
+    let home = Fixture::new().home();
     let frame = Envelope::new(ProtocolVersion::V1, message);
-    let bytes = frame.encode().unwrap();
-    assert_eq!(Envelope::<M>::decode(&bytes).unwrap(), frame);
+    let bytes = frame.encode(None).unwrap();
+    assert_eq!(Envelope::<M>::decode(&bytes, None).unwrap(), frame);
+    let relative = frame.encode(Some(home)).unwrap();
+    assert!(relative.len() <= bytes.len());
+    assert_eq!(Envelope::<M>::decode(&relative, Some(home)).unwrap(), frame);
 }
+
 
 #[test]
 fn every_client_message_round_trips() {
@@ -190,7 +254,7 @@ fn hello_layout_is_frozen() {
         }),
     );
     // version, variant tag, min, max.
-    assert_eq!(hello.encode().unwrap(), [1, 0, 1, 1]);
+    assert_eq!(hello.encode(None).unwrap(), [1, 0, 1, 1]);
 
     let refusal = Envelope::new(
         ProtocolVersion::HELLO,
@@ -199,7 +263,7 @@ fn hello_layout_is_frozen() {
         }),
     );
     // version, `Error` tag, `UnsupportedVersion` tag, min, max.
-    assert_eq!(refusal.encode().unwrap(), [1, 1, 0, 1, 1]);
+    assert_eq!(refusal.encode(None).unwrap(), [1, 1, 0, 1, 1]);
 }
 
 #[test]
@@ -207,14 +271,14 @@ fn unknown_versions_are_rejected_before_the_body() {
     for version in [0u8, 2, 0x7f] {
         // A body that would not parse at all: the version check must win.
         let frame = [version, 0xff, 0xff, 0xff];
-        let err = Envelope::<ClientMessage>::decode(&frame).unwrap_err();
+        let err = Envelope::<ClientMessage>::decode(&frame, None).unwrap_err();
         assert!(
             matches!(err, DecodeError::UnsupportedVersion { found, .. } if found == ProtocolVersion(u16::from(version))),
             "{err}"
         );
     }
     // Multi-byte varint version.
-    let err = Envelope::<ServerMessage>::decode(&[0x80, 0x02, 0]).unwrap_err();
+    let err = Envelope::<ServerMessage>::decode(&[0x80, 0x02, 0], None).unwrap_err();
     assert!(matches!(
         err,
         DecodeError::UnsupportedVersion {
@@ -231,7 +295,7 @@ fn encoding_an_unsupported_version_fails() {
         ClientMessage::Keepalive(Keepalive { seq: 1 }),
     );
     assert!(matches!(
-        frame.encode(),
+        frame.encode(None),
         Err(EncodeError::UnsupportedVersion { .. })
     ));
 }
@@ -239,12 +303,12 @@ fn encoding_an_unsupported_version_fails() {
 #[test]
 fn malformed_frames_are_rejected() {
     assert!(matches!(
-        Envelope::<ClientMessage>::decode(&[]),
+        Envelope::<ClientMessage>::decode(&[], None),
         Err(DecodeError::Header(_))
     ));
     // Unknown variant tag.
     assert!(matches!(
-        Envelope::<ClientMessage>::decode(&[1, 100]),
+        Envelope::<ClientMessage>::decode(&[1, 100], None),
         Err(DecodeError::Body { .. })
     ));
     // Truncated snapshot.
@@ -253,10 +317,10 @@ fn malformed_frames_are_rejected() {
         ProtocolVersion::V1,
         ServerMessage::Snapshot(Box::new(fx.netmap())),
     )
-    .encode()
+    .encode(None)
     .unwrap();
     assert!(matches!(
-        Envelope::<ServerMessage>::decode(&bytes[..bytes.len() - 1]),
+        Envelope::<ServerMessage>::decode(&bytes[..bytes.len() - 1], None),
         Err(DecodeError::Body { .. })
     ));
     // Trailing garbage.
@@ -264,11 +328,11 @@ fn malformed_frames_are_rejected() {
         ProtocolVersion::V1,
         ClientMessage::Keepalive(Keepalive { seq: 5 }),
     )
-    .encode()
+    .encode(None)
     .unwrap();
     bytes.push(0);
     assert!(matches!(
-        Envelope::<ClientMessage>::decode(&bytes),
+        Envelope::<ClientMessage>::decode(&bytes, None),
         Err(DecodeError::TrailingBytes { count: 1 })
     ));
 }
@@ -280,14 +344,15 @@ fn invalid_field_values_are_rejected() {
         code: InviteCode::generate(LocalId::from([3; 16])).unwrap(),
         name: DeviceName::try_from("laptop").unwrap(),
         public_key: DevicePublicKey::from([1; 32]),
+        outbound_budget: 0,
     });
     let mut bytes = Envelope::new(ProtocolVersion::V1, message)
-        .encode()
+        .encode(None)
         .unwrap();
     let name = bytes.windows(6).position(|w| w == b"laptop").unwrap();
     bytes[name] = b'_';
     assert!(matches!(
-        Envelope::<ClientMessage>::decode(&bytes),
+        Envelope::<ClientMessage>::decode(&bytes, None),
         Err(DecodeError::Body { .. })
     ));
 }
@@ -327,7 +392,7 @@ fn payloads_split_and_reassemble() {
             ..fixture.netmap()
         })),
     ] {
-        let bytes = payload.encode().unwrap();
+        let bytes = payload.encode(None).unwrap();
         let chunks = split(TransferId(4), &bytes, 7);
         assert_eq!(chunks.len(), bytes.len().div_ceil(7));
         assert!(chunks.iter().all(|chunk| chunk.data.len() <= 7));
@@ -341,7 +406,7 @@ fn payloads_split_and_reassemble() {
                     && chunk.transfer == TransferId(4))
         );
         let joined: Vec<u8> = chunks.into_iter().flat_map(|chunk| chunk.data).collect();
-        assert_eq!(NetmapPayload::decode(&joined).unwrap(), payload);
+        assert_eq!(NetmapPayload::decode(&joined, None).unwrap(), payload);
     }
 }
 
@@ -355,15 +420,15 @@ fn an_empty_payload_is_one_chunk() {
 #[test]
 fn payloads_with_trailing_bytes_are_rejected() {
     let mut bytes = NetmapPayload::Snapshot(Fixture::new().netmap())
-        .encode()
+        .encode(None)
         .unwrap();
     bytes.push(0);
     assert!(matches!(
-        NetmapPayload::decode(&bytes),
+        NetmapPayload::decode(&bytes, None),
         Err(PayloadError::TrailingBytes { count: 1 })
     ));
     assert!(matches!(
-        NetmapPayload::decode(&bytes[..bytes.len() / 2]),
+        NetmapPayload::decode(&bytes[..bytes.len() / 2], None),
         Err(PayloadError::Malformed(_))
     ));
 }

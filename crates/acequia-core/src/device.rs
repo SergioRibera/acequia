@@ -230,6 +230,54 @@ impl TrustedOrgs {
     pub fn get(&self, org: OrgId) -> Option<&OrgPublicKey> {
         self.0.get(&org)
     }
+
+    /// Verifies every record, batching the signatures of each organization.
+    /// Equivalent to calling [`SignedDeviceRecord::verify`] on each record,
+    /// except that the batch skips the strict checks (see
+    /// `OrgPublicKey::verify_batch`); a batch that fails is checked one by
+    /// one to name the bad record.
+    ///
+    /// # Errors
+    ///
+    /// The first [`VerifyError`] found.
+    pub fn verify_all<'a>(
+        &self,
+        records: impl IntoIterator<Item = &'a SignedDeviceRecord>,
+    ) -> Result<(), VerifyError> {
+        let mut by_org: BTreeMap<OrgId, Vec<&SignedDeviceRecord>> = BTreeMap::new();
+        for record in records {
+            by_org.entry(record.record.id.org()).or_default().push(record);
+        }
+        for (org, records) in by_org {
+            let key = self.get(org).ok_or(VerifyError::UnknownOrg { org })?;
+            let Some(first) = records.first() else {
+                continue;
+            };
+            if records.len() > 1 {
+                let messages: Vec<Vec<u8>> = records
+                    .iter()
+                    .map(|record| record.record.signed_bytes())
+                    .collect();
+                let slices: Vec<&[u8]> = messages.iter().map(Vec::as_slice).collect();
+                let signatures: Vec<OrgSignature> =
+                    records.iter().map(|record| record.signature).collect();
+                if key.verify_batch(&slices, &signatures) {
+                    continue;
+                }
+            }
+            records
+                .iter()
+                .try_for_each(|record| record.verify(self).map(drop))?;
+            if records.len() > 1 {
+                // Strict checks accept nothing the batch equation rejects;
+                // refuse rather than trust a batch that failed.
+                return Err(VerifyError::BadSignature {
+                    device: first.record.id,
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 impl FromIterator<OrgPublicKey> for TrustedOrgs {
