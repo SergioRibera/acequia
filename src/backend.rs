@@ -39,6 +39,10 @@ pub enum BackendError {
     /// A newer version changed the same rule.
     #[error("la regla cambió en v{current}")]
     StaleBase { current: u64 },
+    /// The author updated the request after it was opened; nothing was
+    /// decided.
+    #[error("la solicitud cambió mientras la revisabas")]
+    RequestChanged { revision: u64 },
     /// The account cannot do this.
     #[error("tu rol no permite este cambio")]
     Denied,
@@ -135,8 +139,12 @@ pub trait Backend {
     fn changes_submit(&self, change: Change, note: String) -> Pending<Submitted>;
     fn requests_list(&self, mailbox: Mailbox) -> Pending<Vec<ChangeRequest>>;
     fn request(&self, id: RequestId) -> Pending<RequestDetail>;
-    fn approve_request(&self, id: RequestId) -> Pending<u64>;
-    fn reject_request(&self, id: RequestId, reason: String) -> Pending<()>;
+    /// Approves the request at `revision`, the one the approver reviewed
+    /// ([`RequestDetail::revision`]); [`BackendError::RequestChanged`] when
+    /// its author updated it since.
+    fn approve_request(&self, id: RequestId, revision: u64) -> Pending<u64>;
+    /// Rejects the request at `revision`, like [`Backend::approve_request`].
+    fn reject_request(&self, id: RequestId, revision: u64, reason: String) -> Pending<()>;
     fn withdraw_request(&self, id: RequestId) -> Pending<()>;
     fn ask_update(&self, id: RequestId) -> Pending<()>;
     fn explain(

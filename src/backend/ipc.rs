@@ -825,11 +825,11 @@ impl Backend for IpcBackend {
     fn request(&self, id: RequestId) -> Pending<RequestDetail> {
         admin::request(&self.admin(), id)
     }
-    fn approve_request(&self, id: RequestId) -> Pending<u64> {
-        admin::approve_request(&self.admin(), id)
+    fn approve_request(&self, id: RequestId, revision: u64) -> Pending<u64> {
+        admin::approve_request(&self.admin(), id, revision)
     }
-    fn reject_request(&self, id: RequestId, reason: String) -> Pending<()> {
-        admin::reject_request(&self.admin(), id, reason)
+    fn reject_request(&self, id: RequestId, revision: u64, reason: String) -> Pending<()> {
+        admin::reject_request(&self.admin(), id, revision, reason)
     }
     fn withdraw_request(&self, id: RequestId) -> Pending<()> {
         admin::withdraw_request(&self.admin(), id)

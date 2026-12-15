@@ -14,16 +14,16 @@ use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
     Account, AdminOverview, AdminRoles, Ago, BlockList, BlockedDomain, Change, ChangeRequest,
     Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceId, DeviceKind, DevicePosture,
-    Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsInfo, DnsProfile, Effect, Enrollment, ExitChoice,
-    ExitNodeAdmin, Explanation, Federation, FederationPreview, Field, FieldError, GroupDetail,
-    GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact, InfraNode, Infrastructure,
-    Invite, InviteId, InviteState, InviteUses, ListTone, Mailbox, Moment, MyDevice, NetworkEntry,
-    NewInvite, NewProvider, Notice, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction,
-    PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider,
-    RequestDetail, RequestId, RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule,
-    RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit, SearchResults, Selector,
-    SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, Target, TargetKind, UserDetail,
-    UserId, UserState, UserSummary, Verdict, Warning,
+    Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsInfo, DnsProfile, Effect, Enrollment,
+    ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, Field,
+    FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
+    InfraNode, Infrastructure, Invite, InviteId, InviteState, InviteUses, ListTone, Mailbox,
+    Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Notice, Peer, PeerAccess, PeerDetail,
+    PeerPath, PendingAction, PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem,
+    Preview, Protocol, Provider, RequestDetail, RequestId, RequestStatus, Role, RoleDetail,
+    RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit,
+    SearchResults, Selector, SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, Target,
+    TargetKind, UserDetail, UserId, UserState, UserSummary, Verdict, Warning,
 };
 
 /// Starting state of the mock, one per family of boards.
@@ -854,6 +854,7 @@ impl World {
                         ..Impact::default()
                     },
                     current_version: 15,
+                    revision: 0,
                     stale: None,
                     decided_by: None,
                     reason: None,
@@ -900,6 +901,7 @@ impl World {
                         ..Impact::default()
                     },
                     current_version: 16,
+                    revision: 0,
                     stale: Some(StaleInfo {
                         by: "Marta".into(),
                         version: 16,
@@ -946,6 +948,7 @@ impl World {
                     diff: vec![],
                     impact: Impact::default(),
                     current_version: 16,
+                    revision: 0,
                     stale: None,
                     decided_by: Some("Marta Gómez, hoy 11:42".into()),
                     reason: Some("Prefiero abrir solo 8080 en lugar del rango completo.".into()),
@@ -2376,6 +2379,7 @@ impl Backend for MockBackend {
                         diff: preview.diff,
                         impact: preview.impact,
                         current_version: w.version,
+                        revision: 0,
                         change,
                         stale: None,
                         decided_by: None,
@@ -2427,11 +2431,15 @@ impl Backend for MockBackend {
         })
     }
 
-    fn approve_request(&self, id: RequestId) -> Pending<u64> {
+    fn approve_request(&self, id: RequestId, revision: u64) -> Pending<u64> {
         self.change(move |w| {
             let Some(pos) = w.requests.iter().position(|(r, _)| r.id == id) else {
                 return Err(BackendError::Refused("esa solicitud ya no existe".into()));
             };
+            let current = w.requests[pos].1.revision;
+            if current != revision {
+                return Err(BackendError::RequestChanged { revision: current });
+            }
             if w.requests[pos].0.status == RequestStatus::Stale {
                 return Err(BackendError::StaleBase { current: w.version });
             }
@@ -2442,8 +2450,15 @@ impl Backend for MockBackend {
         })
     }
 
-    fn reject_request(&self, id: RequestId, reason: String) -> Pending<()> {
+    fn reject_request(&self, id: RequestId, revision: u64, reason: String) -> Pending<()> {
         self.change(move |w| {
+            if let Some((_, d)) = w.requests.iter().find(|(r, _)| r.id == id)
+                && d.revision != revision
+            {
+                return Err(BackendError::RequestChanged {
+                    revision: d.revision,
+                });
+            }
             if let Some((r, d)) = w.requests.iter_mut().find(|(r, _)| r.id == id) {
                 r.status = RequestStatus::Rejected;
                 d.reason = Some(reason);
@@ -2650,8 +2665,8 @@ impl Backend for MockBackend {
                 ExitNodeAdmin {
                     device: DeviceId(302),
                     name: "exit-mia".into(),
-                    detail: "Lo ofrece mia-gw-01 de Ops, hace 1 hora".into(),
-                    pending: true,
+                    detail: "Lo ofrece mia-gw-01 de Ops en Miami, hace 1 hora".into(),
+                    approval: ExitApproval::Pending,
                     online: true,
                     latency_ms: None,
                     users_now: 0,
@@ -2661,7 +2676,7 @@ impl Backend for MockBackend {
                     device: DeviceId(300),
                     name: "exit-fra".into(),
                     detail: "Frankfurt, fra-gw-01".into(),
-                    pending: false,
+                    approval: ExitApproval::Approved,
                     online: true,
                     latency_ms: Some(14),
                     users_now: 9,
@@ -2671,11 +2686,21 @@ impl Backend for MockBackend {
                     device: DeviceId(301),
                     name: "exit-sao".into(),
                     detail: "San Pablo, sin conexión hace 2 horas. 1 regla lo usa.".into(),
-                    pending: false,
+                    approval: ExitApproval::Approved,
                     online: false,
                     latency_ms: None,
                     users_now: 0,
                     rules: 1,
+                },
+                ExitNodeAdmin {
+                    device: DeviceId(303),
+                    name: "exit-casa".into(),
+                    detail: "Rechazado en Casa de Lucía".into(),
+                    approval: ExitApproval::Rejected,
+                    online: true,
+                    latency_ms: None,
+                    users_now: 0,
+                    rules: 0,
                 },
             ]
         })
@@ -2822,6 +2847,14 @@ impl MockWorld<'_> {
     pub fn clear_approvals(&mut self) {
         self.0.approvals.clear();
         self.0.status.pending_approvals = 0;
+    }
+    /// The author updates request `id` with `note`: its revision moves,
+    /// so a decision taken on the earlier one is refused.
+    pub fn update_request(&mut self, id: RequestId, note: &str) {
+        if let Some((_, detail)) = self.0.requests.iter_mut().find(|(r, _)| r.id == id) {
+            detail.revision += 1;
+            note.clone_into(&mut detail.note);
+        }
     }
     pub fn clear_rules(&mut self) {
         self.0.rules.clear();

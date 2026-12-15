@@ -350,6 +350,52 @@ fn approve_and_reject_requests() {
 }
 
 #[test]
+fn a_request_updated_while_reviewed_is_not_decided() {
+    let mut h = Harness::new(opts(Scenario::Admin, Some((Tab::Admin, Route::Requests))));
+    h.click("Activar la regla viajeros puede acceder a Internet por exit-fra.");
+    assert!(h.has("Aprobar y aplicar"), "{:?}", h.texts());
+    // The author edits it after the approver opened it: approving what was
+    // reviewed is refused, and the screen shows what it asks for now.
+    h.backend.with_world(|w| {
+        w.update_request(
+            acequia::backend::RequestId(1),
+            "Para el viaje a Berlín, ahora hasta el 22.",
+        );
+    });
+    h.click("Aprobar y aplicar");
+    assert!(
+        h.has("La solicitud cambió mientras la revisabas"),
+        "{:?}",
+        h.texts()
+    );
+    assert!(h.has("Para el viaje a Berlín, ahora hasta el 22."));
+    assert!(!h.has_part("Aprobada y aplicada"));
+    // Approving again decides on the revision now shown.
+    h.click("Aprobar y aplicar");
+    assert!(h.has("Aprobada y aplicada como v17"), "{:?}", h.texts());
+}
+
+#[test]
+fn a_rejection_of_an_updated_request_is_refused_too() {
+    let mut h = Harness::new(opts(Scenario::Admin, Some((Tab::Admin, Route::Requests))));
+    h.click("Activar la regla viajeros puede acceder a Internet por exit-fra.");
+    h.backend.with_world(|w| {
+        w.update_request(acequia::backend::RequestId(1), "Solo hasta el 18.");
+    });
+    h.click("Rechazar");
+    h.click_last("Rechazar");
+    assert!(
+        h.has("La solicitud cambió mientras la revisabas"),
+        "{:?}",
+        h.texts()
+    );
+    assert!(!h.has("Solicitud rechazada"));
+    h.click("Rechazar");
+    h.click_last("Rechazar");
+    assert!(h.has("Solicitud rechazada"), "{:?}", h.texts());
+}
+
+#[test]
 fn coordinator_offline_keeps_the_draft() {
     let mut h = Harness::new(opts(Scenario::SoleAdmin, Some((Tab::Admin, Route::Rules))));
     h.click("Lunes a viernes, 8:00 a 20:00");

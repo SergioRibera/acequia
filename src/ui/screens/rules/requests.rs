@@ -174,6 +174,9 @@ impl Component for RequestScreen {
         let id = self.id;
         let detail = use_load(move |b| b.request(id));
         let busy = use_state(|| false);
+        // The author updated the request after it was opened: the decision
+        // was refused and the screen shows the request as it is now.
+        let changed = use_state(|| false);
         let mut rejecting = use_state(|| false);
         let reason = use_state(String::new);
         let ready = detail.state.read().ready().cloned();
@@ -191,8 +194,9 @@ impl Component for RequestScreen {
             &detail.state.read(),
             p,
             move || detail.reload(),
-            |d| request_body(d, p, store),
+            |d| request_body(d, *changed.read(), p, store),
         );
+        let revision = ready.as_ref().map_or(0, |d| d.revision);
         let bar = ready.as_ref().and_then(|d| {
             let backend = backend.clone();
             match (d.request.mine, d.request.status) {
@@ -209,10 +213,11 @@ impl Component for RequestScreen {
                                 .fill()
                                 .loading(*busy.read())
                                 .on_press(move || {
-                                    let future = backend.approve_request(id);
+                                    let future = backend.approve_request(id, revision);
                                     run(busy, future, move |r| {
                                         decided(
                                             store,
+                                            changed,
                                             r.map(|v| format!("Aprobada y aplicada como v{v}")),
                                         );
                                     });
@@ -240,6 +245,7 @@ impl Component for RequestScreen {
                                     run(busy, future, move |r| {
                                         decided(
                                             store,
+                                            changed,
                                             r.map(|()| "Le pediste que la actualice".to_owned()),
                                         );
                                     });
@@ -283,11 +289,18 @@ impl Component for RequestScreen {
                             .danger()
                             .loading(*busy.read())
                             .on_press(move || {
-                                let future =
-                                    reject_backend.reject_request(id, reason.read().clone());
+                                let future = reject_backend.reject_request(
+                                    id,
+                                    revision,
+                                    reason.read().clone(),
+                                );
                                 run(busy, future, move |r| {
                                     rejecting.set(false);
-                                    decided(store, r.map(|()| "Solicitud rechazada".to_owned()));
+                                    decided(
+                                        store,
+                                        changed,
+                                        r.map(|()| "Solicitud rechazada".to_owned()),
+                                    );
                                 });
                             }),
                     ));
@@ -302,12 +315,16 @@ impl Component for RequestScreen {
     }
 }
 
-fn decided(store: Store, result: Result<String, BackendError>) {
+fn decided(store: Store, mut changed: State<bool>, result: Result<String, BackendError>) {
     match result {
         Ok(message) => {
             store.bump();
             store.back();
             store.snack(Snack::success("request", message));
+        }
+        Err(BackendError::RequestChanged { .. }) => {
+            changed.set(true);
+            store.bump();
         }
         Err(BackendError::StaleBase { current }) => {
             store.bump();
@@ -320,8 +337,24 @@ fn decided(store: Store, result: Result<String, BackendError>) {
     }
 }
 
-fn request_body(d: &RequestDetail, p: Palette, store: Store) -> Vec<Element> {
+fn request_body(d: &RequestDetail, changed: bool, p: Palette, store: Store) -> Vec<Element> {
     let mut out = Vec::new();
+    if changed
+        && matches!(
+            d.request.status,
+            RequestStatus::Pending | RequestStatus::Stale
+        )
+    {
+        let first = d.request.author.split_whitespace().next().unwrap_or("");
+        out.push(
+            Banner::new(
+                Tone::Warning,
+                "La solicitud cambió mientras la revisabas",
+                format!("{first} la actualizó y no se decidió nada. Esto es lo que pide ahora: revisalo antes de aprobar o rechazar."),
+            )
+            .into_element(),
+        );
+    }
     let rule = d.change.rule().cloned();
     if d.request.status == RequestStatus::Rejected {
         out.push(

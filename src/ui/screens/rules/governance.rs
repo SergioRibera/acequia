@@ -7,8 +7,8 @@ use freya::prelude::*;
 use super::super::{loaded, page, pair};
 use super::Draft;
 use crate::backend::{
-    Change, Condition, DeviceId, GroupId, HistoryFilter, ListTone, Moment, Peer, Role, RuleId,
-    Verdict,
+    Change, Condition, DeviceId, ExitApproval, GroupId, HistoryFilter, ListTone, Moment, Peer,
+    Role, RuleId, Verdict,
 };
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
@@ -701,8 +701,10 @@ impl Component for ExitNodesScreen {
             p,
             move || nodes.reload(),
             |list| {
-                let pending: Vec<_> = list.iter().filter(|n| n.pending).collect();
-                let active: Vec<_> = list.iter().filter(|n| !n.pending).collect();
+                let with = |approval| list.iter().filter(move |n| n.approval == approval);
+                let pending: Vec<_> = with(ExitApproval::Pending).collect();
+                let active: Vec<_> = with(ExitApproval::Approved).collect();
+                let rejected: Vec<_> = with(ExitApproval::Rejected).collect();
                 let mut out = vec![lead("Dispositivos que ofrecen salir a internet. Quién los usa se decide con reglas.", p).into_element()];
                 if !pending.is_empty() {
                     out.push(caps(&format!("Por aprobar ({})", pending.len()), p).into_element());
@@ -804,6 +806,24 @@ impl Component for ExitNodesScreen {
                             ));
                     }
                     out.push(c.into_element());
+                }
+                if !rejected.is_empty() {
+                    out.push(caps(&format!("Rechazados ({})", rejected.len()), p).into_element());
+                    for n in rejected {
+                        out.push(
+                            card(p)
+                                .child(
+                                    ResultRow::new(
+                                        IconName::Server,
+                                        n.name.clone(),
+                                        n.detail.clone(),
+                                    )
+                                    .end(ResultEnd::Pill("Rechazado".into(), PillTone::Neutral)),
+                                )
+                                .into_element(),
+                        );
+                    }
+                    out.push(hint("Siguen rechazados aunque se vuelvan a ofrecer; si lo ofrecen en otra región, vuelve a pedir aprobación.", p).into_element());
                 }
                 out
             },

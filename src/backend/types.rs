@@ -824,6 +824,9 @@ pub struct RequestDetail {
     pub diff: Vec<DiffRow>,
     pub impact: Impact,
     pub current_version: u64,
+    /// Moves with every update by the author; approving or rejecting
+    /// names the one reviewed.
+    pub revision: u64,
     /// For stale requests: what the newer version did to the same field.
     pub stale: Option<StaleInfo>,
     pub decided_by: Option<String>,
@@ -943,12 +946,23 @@ pub struct RoleDetail {
     pub can_assign: bool,
 }
 
+/// Where an exit node's advertisement stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExitApproval {
+    /// Waiting for a network admin (a new region asks again).
+    Pending,
+    /// Rules may name it.
+    Approved,
+    /// Turned down; it stays rejected until a new region is advertised.
+    Rejected,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ExitNodeAdmin {
     pub device: DeviceId,
     pub name: String,
     pub detail: String,
-    pub pending: bool,
+    pub approval: ExitApproval,
     pub online: bool,
     pub latency_ms: Option<u32>,
     pub users_now: u32,

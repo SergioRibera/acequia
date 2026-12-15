@@ -20,11 +20,12 @@ use super::state::{Context, Directory, RuleSlot};
 use crate::backend::mock::describe_ports;
 use crate::backend::types::{
     self as app, AdminOverview, BlockList, ChangeRequest, DevicePosture, DnsAdmin, DnsGroup,
-    DnsProfile, ExitNodeAdmin, Explanation, GroupDetail, GroupSummary, HistoryFilter, Invite,
-    InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, PickScope, PolicyVersion,
-    PostureCheck, PostureItem, Preview, RequestDetail, RequestStatus, Role, RoleDetail, RoleMember,
-    RoleSummary, Rule, RuleFilter, RuleList, SearchHit, SearchResults, SelfExplanation, Share,
-    StaleInfo, Submitted, Target, TargetKind, UserDetail, UserState, UserSummary,
+    DnsProfile, ExitApproval, ExitNodeAdmin, Explanation, GroupDetail, GroupSummary, HistoryFilter,
+    Invite, InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, PickScope,
+    PolicyVersion, PostureCheck, PostureItem, Preview, RequestDetail, RequestStatus, Role,
+    RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleList, SearchHit, SearchResults,
+    SelfExplanation, Share, StaleInfo, Submitted, Target, TargetKind, UserDetail, UserState,
+    UserSummary,
 };
 use crate::backend::{BackendError, Pending};
 
@@ -90,6 +91,34 @@ impl Admin {
 
     async fn call(&self, call: AdminCall) -> Result<AdminReply, BackendError> {
         self.client.admin_async(call).await.map_err(client_error)
+    }
+
+    /// A decision on a request at the revision seen: a refusal naming the
+    /// request's current revision means its author updated it since.
+    async fn decide(&self, call: AdminCall) -> Result<AdminReply, BackendError> {
+        let reply = self.client.admin_async(call).await;
+        self.ctx.invalidate();
+        reply.map_err(|error| match error {
+            ClientError::Service(IpcError::Admin(core::AdminError::StaleBase { current })) => {
+                BackendError::RequestChanged { revision: current }
+            }
+            other => client_error(other),
+        })
+    }
+
+    /// `error` for a change reaching `user`: people admins may not change
+    /// a role holder, and a role holder is deleted only without roles.
+    fn person_refusal(&self, user: acequia_core::UserId, error: BackendError) -> BackendError {
+        let holds_role = self.ctx.directory().roles.iter().any(|m| m.user == user);
+        match error {
+            BackendError::Denied if holds_role => BackendError::Refused(
+                "Tiene un rol de administración: solo un propietario puede cambiarlo.".into(),
+            ),
+            BackendError::Invalid(_) if holds_role => BackendError::Refused(
+                "Tiene un rol de administración: quitáselo antes de eliminarlo.".into(),
+            ),
+            other => other,
+        }
     }
 
     async fn done(&self, call: AdminCall) -> Result<(), BackendError> {
@@ -601,15 +630,23 @@ pub(super) fn set_user_admin(admin: &Admin, id: app::UserId, on: bool) -> Pendin
 
 pub(super) fn delete_user(admin: &Admin, id: app::UserId) -> Pending<()> {
     admin.run(async move |a| {
+        a.directory().await?;
         let user = a.remote_user(id)?;
-        a.done(AdminCall::UserDelete { user }).await
+        a.done(AdminCall::UserDelete { user })
+            .await
+            .map_err(|error| a.person_refusal(user, error))
     })
 }
 
 pub(super) fn rename_user(admin: &Admin, id: app::UserId, name: String) -> Pending<()> {
     admin.run(async move |a| {
+        a.directory().await?;
         let user = a.remote_user(id)?;
-        match a.call(AdminCall::UserRename { user, name }).await? {
+        let reply = a
+            .call(AdminCall::UserRename { user, name })
+            .await
+            .map_err(|error| a.person_refusal(user, error))?;
+        match reply {
             AdminReply::User(_) => {
                 a.ctx.invalidate();
                 Ok(())
@@ -1140,6 +1177,7 @@ pub(super) fn request(admin: &Admin, id: app::RequestId) -> Pending<RequestDetai
                 diff,
                 impact,
                 current_version,
+                revision: detail.request.revision,
                 stale,
                 decided_by: detail.request.decided_by.map(|u| n.dir.user_name(u)),
                 reason: (!detail.request.reason.is_empty()).then(|| detail.request.reason.clone()),
@@ -1148,22 +1186,38 @@ pub(super) fn request(admin: &Admin, id: app::RequestId) -> Pending<RequestDetai
     })
 }
 
-pub(super) fn approve_request(admin: &Admin, id: app::RequestId) -> Pending<u64> {
+pub(super) fn approve_request(admin: &Admin, id: app::RequestId, revision: u64) -> Pending<u64> {
     admin.run(async move |a| {
-        let remote = a.remote_request(id)?;
-        let reply = a.call(AdminCall::Approve { id: remote }).await;
-        a.ctx.invalidate();
-        match reply? {
+        let id = a.remote_request(id)?;
+        match a
+            .decide(AdminCall::ApproveRevision { id, revision })
+            .await?
+        {
             AdminReply::Approved { version } => Ok(version),
             _ => Err(unexpected()),
         }
     })
 }
 
-pub(super) fn reject_request(admin: &Admin, id: app::RequestId, reason: String) -> Pending<()> {
+pub(super) fn reject_request(
+    admin: &Admin,
+    id: app::RequestId,
+    revision: u64,
+    reason: String,
+) -> Pending<()> {
     admin.run(async move |a| {
         let id = a.remote_request(id)?;
-        a.done(AdminCall::Reject { id, reason }).await
+        match a
+            .decide(AdminCall::RejectRevision {
+                id,
+                reason,
+                revision,
+            })
+            .await?
+        {
+            AdminReply::Done => Ok(()),
+            _ => Err(unexpected()),
+        }
     })
 }
 
@@ -1405,16 +1459,25 @@ pub(super) fn exit_node_admin(admin: &Admin) -> Pending<Vec<ExitNodeAdmin>> {
             exits
                 .iter()
                 .map(|exit| {
-                    let pending = exit.state == core::ExitState::Pending;
+                    let approval = match exit.state {
+                        core::ExitState::Pending => ExitApproval::Pending,
+                        core::ExitState::Approved => ExitApproval::Approved,
+                        core::ExitState::Rejected => ExitApproval::Rejected,
+                    };
                     ExitNodeAdmin {
                         device: n.ids.device(exit.device),
                         name: exit.name.to_string(),
-                        detail: if pending {
-                            format!("Lo ofrece {}, {}", exit.name, ago(exit.advertised_at))
-                        } else {
-                            exit.region.clone()
+                        detail: match approval {
+                            ExitApproval::Pending => format!(
+                                "Lo ofrece {} en {}, {}",
+                                exit.name,
+                                exit.region,
+                                ago(exit.advertised_at)
+                            ),
+                            ExitApproval::Approved => exit.region.clone(),
+                            ExitApproval::Rejected => format!("Rechazado en {}", exit.region),
                         },
-                        pending,
+                        approval,
                         online: exit.online,
                         latency_ms: None,
                         users_now: 0,

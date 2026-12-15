@@ -595,6 +595,18 @@ fn rules_requests() {
             "Calculado sobre la versión actual, v15.",
         ],
     );
+    // The author updated it while it was reviewed: nothing was decided.
+    let mut h = Harness::with(admin(Route::Request(RequestId(1))), |_| {});
+    h.backend.with_world(|w| {
+        w.update_request(RequestId(1), "Para el viaje a Berlín, ahora hasta el 22.");
+    });
+    h.click("Aprobar y aplicar");
+    assert!(
+        h.has("La solicitud cambió mientras la revisabas"),
+        "{:?}",
+        h.texts()
+    );
+    h.shot("P14-solicitud-cambio-durante-revision");
     shoot(
         "P15-solicitud-desactualizada",
         admin(Route::Request(RequestId(2))),
@@ -671,7 +683,14 @@ fn rules_governance() {
         "P24-exit-nodes",
         admin(Route::ExitNodes),
         |_| {},
-        &["exit-mia", "Revisar", "En línea", "Sin conexión"],
+        &[
+            "exit-mia",
+            "Revisar",
+            "En línea",
+            "Sin conexión",
+            "Rechazados (1)",
+            "Rechazado en Casa de Lucía",
+        ],
     );
     shoot(
         "P25-compartidos",
