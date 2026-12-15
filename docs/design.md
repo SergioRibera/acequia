@@ -62,17 +62,19 @@ document describes the architecture and lists what is still open.
 
 ### Peers on demand
 
-Status: proposal, not implemented. Protocol v1 has not shipped, so its
+Status: direction approved, not implemented. Protocol v1 has not shipped, so its
 messages change in place.
 
 **Problem.** Today a node's netmap holds every device it may reach *or that
 may reach it*. A service every device may reach (a git server, the
 coordinators themselves) and an admin laptop that may reach everything each
-carry the whole organization. One peer entry is about 350 bytes (signed record
-~160, owner 48, groups ~150), so 100k devices is ~35 MB per such node, every
+carry the whole organization. One peer entry is roughly 350 bytes on the wire
+by a field count (to be replaced by measurements), so 100k devices is tens of
+megabytes per such node, every
 registration anywhere is a delta to all of them, and the coordinator caches
 those views (64.6 M peer entries for one department move at 100k, see
-`AGENTS.md`). The iOS packet tunnel extension has a ~50 MB memory limit.
+`AGENTS.md`). The iOS packet tunnel extension runs under a tight memory
+limit.
 
 **Split by direction.**
 
@@ -87,8 +89,9 @@ those views (64.6 M peer entries for one department move at 100k, see
    node runs in *lazy outbound* mode: the netmap carries no outbound peers and
    the node looks them up when it needs one. All or nothing, so which peers a
    node holds never depends on history. The node declares its budget at
-   authentication (mobile ~2 000, desktop and servers ~20 000); the
-   coordinator caps it from configuration.
+   authentication from its own configuration and the coordinator caps it
+   from its configuration. Defaults per platform come from measured costs
+   (wire size, memory and CPU per peer on the node), not estimates.
 
 **Connecting goes through the coordinator.** Hole punching already needs both
 sides to send at the same time, so the coordinator mediates every new pair:
