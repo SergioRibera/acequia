@@ -33,7 +33,7 @@ pub use blocklists::{
     BLOCKLIST_REFRESH_INTERVAL, RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh,
 };
 pub use groups::GroupMembers;
-pub use invites::{NewInvite, NewInviteTarget};
+pub use invites::{InviteLinks, NewInvite, NewInviteTarget};
 pub use netmap::{
     Affected, DEFAULT_INCREMENTAL_LIMIT, NetmapCacheStats, NetmapUpdate, PolicyReport,
 };
@@ -53,6 +53,8 @@ pub struct Coordinator<C = SystemClock> {
     key: OrgSigningKey,
     clock: C,
     netmaps: netmap::Cache,
+    /// What invite links carry besides the code; `None`: no links.
+    links: Option<InviteLinks>,
     /// Impact measurements: one at a time, kept, budgeted per admin.
     previews: admin::Previews,
     /// When network admins last heard each kind of notice about each exit
@@ -132,6 +134,7 @@ impl<C: Clock> Coordinator<C> {
             key,
             clock,
             netmaps: netmap::Cache::default(),
+            links: None,
             previews: admin::Previews::default(),
             exit_notices: std::sync::Mutex::default(),
         }

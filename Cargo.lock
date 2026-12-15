@@ -188,6 +188,7 @@ dependencies = [
  "istmo-macros",
  "istmo-plugins",
  "postcard",
+ "qrcode",
  "serde",
  "sqlx",
  "tempfile",

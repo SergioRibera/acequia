@@ -615,6 +615,8 @@ impl<C: Clock> Coordinator<C> {
             .await?;
         Ok(AdminReply::Invite {
             invite: invite_view(&invite, self.now()),
+            link: self.invite_link(&code).map(Box::new),
+            web_host: self.invite_web_host().cloned(),
             code,
         })
     }

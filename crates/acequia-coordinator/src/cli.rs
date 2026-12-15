@@ -15,8 +15,8 @@ use acequia_coordinator::model::{ExternalIdentity, GroupName, NameError, SystemC
 use acequia_coordinator::server::ServeError;
 use acequia_coordinator::store::{Store, StoreError};
 use acequia_coordinator::{
-    BLOCKLIST_REFRESH_INTERVAL, ClaimTarget, Coordinator, Error, NewInvite, NewInviteTarget,
-    RefreshScope,
+    BLOCKLIST_REFRESH_INTERVAL, ClaimTarget, Coordinator, Error, InviteLinks, NewInvite,
+    NewInviteTarget, RefreshScope,
 };
 use acequia_core::{
     BlocklistFormat, DeviceName, DnsNameError, InviteId, LocalId, OrgDomain, StaticKeypair,
@@ -155,6 +155,10 @@ struct InviteCreate {
     /// Hours until the code expires [default: from the configuration].
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     ttl_hours: Option<u32>,
+    /// Also draw the invite link as a QR code on standard error (needs
+    /// invite.endpoints).
+    #[arg(long)]
+    qr: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -551,6 +555,16 @@ impl Cli {
     }
 }
 
+/// What invite links carry, when `invite.endpoints` lists any.
+fn invite_links(settings: &Settings, key: &StaticKeypair) -> Option<InviteLinks> {
+    let links = &settings.invite_links;
+    (!links.endpoints.is_empty()).then(|| InviteLinks {
+        endpoints: links.endpoints.clone(),
+        coordinator_key: key.coordinator_key(),
+        web_host: links.web_host.clone(),
+    })
+}
+
 /// Opens the organization and checks the configured domain.
 async fn open(settings: &Settings) -> Result<Admin, CliError> {
     let store = connect(settings).await?;
@@ -667,7 +681,20 @@ impl InviteCommand {
                     })
                     .await?;
                 let names = output::Names::load(admin).await?;
-                output::invite_created(&invite, &code, &names);
+                // The link needs the transport key; without it the code alone
+                // still works with `--coordinator`.
+                let link = match settings.transport_key_file.load() {
+                    Ok(key) => invite_links(settings, &key).and_then(|links| {
+                        let web_host = links.web_host.clone();
+                        let link = admin.invite_link_with(&links, &code)?;
+                        Some((link, web_host))
+                    }),
+                    Err(error) => {
+                        tracing::warn!(%error, "no invite link without the coordinator key");
+                        None
+                    }
+                };
+                output::invite_created(&invite, &code, link.as_ref(), create.qr, &names);
             }
             Self::List => {
                 let names = output::Names::load(admin).await?;

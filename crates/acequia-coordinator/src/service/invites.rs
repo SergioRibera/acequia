@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use acequia_core::control::{InviteRejection, RedeemInvite, Registration};
-use acequia_core::{DeviceId, InviteCode, InviteId, UserId};
+use acequia_core::{
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, HostName, InviteCode, InviteId, InviteLink,
+    UserId,
+};
 
 use acequia_core::control::admin::Role;
 
@@ -32,6 +35,19 @@ enum Redemption {
     Admitted(Invite),
 }
 
+/// What invite links carry besides the code and the organization: where
+/// devices reach this organization's coordinators and the transport key
+/// they pin (every replica holds the same).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteLinks {
+    /// Public control endpoints, 1 to [`acequia_core::MAX_ENDPOINTS`].
+    pub endpoints: Vec<CoordinatorEndpoint>,
+    /// The coordinators' transport key.
+    pub coordinator_key: CoordinatorKey,
+    /// Host of the page that passes links on to the app, if any.
+    pub web_host: Option<HostName>,
+}
+
 /// Parameters of a new invite.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewInvite {
@@ -41,6 +57,42 @@ pub struct NewInvite {
     pub max_uses: Option<u32>,
     /// Time until expiry.
     pub ttl: Duration,
+}
+
+impl<C> Coordinator<C> {
+    /// Writes invite links for new invites (see [`Self::invite_link`]).
+    #[must_use]
+    pub fn with_invite_links(mut self, links: InviteLinks) -> Self {
+        self.links = Some(links);
+        self
+    }
+
+    /// `code` as an invite link, pinning this organization's key and the
+    /// configured coordinator key; `None` without public endpoints.
+    #[must_use]
+    pub fn invite_link(&self, code: &InviteCode) -> Option<InviteLink> {
+        self.invite_link_with(self.links.as_ref()?, code)
+    }
+
+    /// `code` as an invite link carrying `links`; `None` when they list no
+    /// endpoint or too many.
+    #[must_use]
+    pub fn invite_link_with(&self, links: &InviteLinks, code: &InviteCode) -> Option<InviteLink> {
+        InviteLink::new(
+            code.clone(),
+            links.endpoints.clone(),
+            links.coordinator_key,
+            self.key.public_key(),
+            self.domain.clone(),
+        )
+        .ok()
+    }
+
+    /// Host of the page that passes links on to the app, if configured.
+    #[must_use]
+    pub fn invite_web_host(&self) -> Option<&HostName> {
+        self.links.as_ref()?.web_host.as_ref()
+    }
 }
 
 impl<C: Clock> Coordinator<C> {

@@ -11,9 +11,11 @@ use acequia_coordinator::{
     Coordinator, Error, GroupMembers, PolicyReport, RefreshOutcome, RefreshReport,
 };
 use acequia_core::{
-    BlocklistFormat, CoordinatorKey, DeviceId, GroupId, Id, IdKind, InviteCode, Netmap, OrgPrefix,
-    PortRange, Protocol, Subject, UserId,
+    BlocklistFormat, CoordinatorKey, DeviceId, GroupId, HostName, Id, IdKind, InviteCode,
+    InviteLink, Netmap, OrgPrefix, PortRange, Protocol, Subject, UserId,
 };
+use qrcode::QrCode;
+use qrcode::render::unicode::Dense1x2;
 
 /// Names of every user, group and device, to print ids readably.
 pub(super) struct Names {
@@ -101,8 +103,40 @@ pub(super) fn changed(changed: bool, state: &str) {
     }
 }
 
-pub(super) fn invite_created(invite: &Invite, code: &InviteCode, names: &Names) {
+/// Prints the code, then the link and its https form when there are any
+/// (standard output, one per line, for scripts); the rest goes to
+/// standard error.
+pub(super) fn invite_created(
+    invite: &Invite,
+    code: &InviteCode,
+    link: Option<&(InviteLink, Option<HostName>)>,
+    qr: bool,
+    names: &Names,
+) {
     println!("{code}");
+    if let Some((link, web_host)) = link {
+        println!("{link}");
+        if let Some(host) = web_host {
+            println!("{}", link.web_uri(host));
+        }
+        if qr {
+            match QrCode::new(link.to_string().as_bytes()) {
+                // Light modules drawn dark: terminals are usually dark.
+                Ok(code) => eprintln!(
+                    "{}",
+                    code.render::<Dense1x2>()
+                        .dark_color(Dense1x2::Light)
+                        .light_color(Dense1x2::Dark)
+                        .build()
+                ),
+                Err(error) => eprintln!("cannot draw the link as a QR code: {error}"),
+            }
+        }
+    } else {
+        eprintln!(
+            "no invite link: list the coordinator's public endpoints in invite.endpoints to get one"
+        );
+    }
     eprintln!(
         "invite {} for {}, {} use(s), expires {}; the code is not stored and cannot be shown again",
         invite.id.local(),

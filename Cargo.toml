@@ -80,6 +80,9 @@ istmo-macros       = "0.1.1-alpha.11"
 istmo-plugins      = "0.1.1-alpha.11"
 # X25519 public key of the coordinator's transport key file.
 curve25519-dalek   = "5.1"
+# Terminal QR codes of invite links (`invite create --qr`); the unicode
+# renderer needs no feature.
+qrcode             = { version = "0.14", default-features = false }
 # Control protocol codec (see the decision log).
 postcard           = { version = "1.2", default-features = false, features = ["use-std"] }
 # One storage layer over SQLite and Postgres through the `Any` driver.

@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use acequia_coordinator::model::UserName;
 use acequia_coordinator::server::{Router, Server, ServerConfig};
-use acequia_coordinator::{NewInvite, NewInviteTarget};
+use acequia_coordinator::{InviteLinks, NewInvite, NewInviteTarget};
 use acequia_core::control::admin::{
     AccessEvent, AdminCall, AdminError, AdminEvent, AdminReply, Change, ChangeRequestView, Effect,
     ExitState, Field, Member, Notice, OrgSettings, Rebase, RequestBox, RequestStatus, Role,
@@ -33,8 +33,9 @@ use acequia_core::control::admin::{
     Submitted, Target, Verdict,
 };
 use acequia_core::{
-    CheckKind, CoordinatorKey, DeviceId, DeviceName, GroupId, LocalId, Netmap, OrgId, PostureCheck,
-    PostureReport, PostureValue, Protocol, RuleId, StaticKeypair, UserId,
+    CheckKind, CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, GroupId, HostName,
+    InviteLink, LocalId, Netmap, OrgId, PostureCheck, PostureReport, PostureValue, Protocol,
+    RuleId, StaticKeypair, UserId,
 };
 use acequia_session::{AdminCallError, Credentials, Event, Session, SessionConfig};
 use support::{Db, Harness};
@@ -80,6 +81,7 @@ on_every_backend!(
     notices_reach_sessions_on_other_replicas,
     foreign_ids_and_member_views_reveal_nothing,
     history_undo_and_restore,
+    invite_links_carry_what_a_device_needs_to_join,
 );
 
 /// How long a test waits for something that should happen.
@@ -98,10 +100,20 @@ struct Control {
 
 impl Control {
     async fn start(h: &Harness) -> Self {
-        let coordinator = Arc::new(h.replica().await);
-        let key = StaticKeypair::from_secret(&[0x42; 32]);
+        Self::start_with(h, "127.0.0.1:0".parse().unwrap(), None).await
+    }
+
+    /// A replica listening at `listen` that writes `links` into new
+    /// invitations.
+    async fn start_with(h: &Harness, listen: SocketAddr, links: Option<InviteLinks>) -> Self {
+        let replica = h.replica().await;
+        let coordinator = Arc::new(match links {
+            Some(links) => replica.with_invite_links(links),
+            None => replica,
+        });
+        let key = Self::transport_key();
         let config = ServerConfig {
-            listen: "127.0.0.1:0".parse().unwrap(),
+            listen,
             session_timeout: Duration::from_secs(2),
             revision_poll: Duration::from_millis(50),
             linger: Duration::from_millis(300),
@@ -130,6 +142,10 @@ impl Control {
             stop: Some(stop),
             task,
         }
+    }
+
+    fn transport_key() -> StaticKeypair {
+        StaticKeypair::from_secret(&[0x42; 32])
     }
 
     fn config(&self, keypair: StaticKeypair) -> SessionConfig {
@@ -208,6 +224,7 @@ impl Person {
         let credentials = Credentials::Invite {
             code,
             name: DeviceName::try_from(name).unwrap(),
+            org_key: None,
         };
         let (session, mut events) =
             Session::start(control.config(keypair.clone()), credentials, None);
@@ -505,6 +522,67 @@ async fn permissions_follow_the_contract(h: Harness) {
             .unwrap();
         assert!(matches!(access, SelfAccess::NoAccess | SelfAccess::Allowed));
     }
+    control.stop().await;
+}
+
+async fn invite_links_carry_what_a_device_needs_to_join(h: Harness) {
+    // A port picked before the server binds, so the links can name it.
+    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let links = InviteLinks {
+        endpoints: vec![CoordinatorEndpoint::try_from(listen).unwrap()],
+        coordinator_key: Control::transport_key().coordinator_key(),
+        web_host: Some(HostName::try_from("join.example").unwrap()),
+    };
+    let control = Control::start_with(&h, listen, Some(links)).await;
+    let admin = Person::join(&h, &control, "pia", &[Role::PeopleAdmin]).await;
+    let reply = admin
+        .call(AdminCall::InviteCreate {
+            target: acequia_core::control::admin::InviteTargetSpec::Guest,
+            max_uses: Some(1),
+            ttl_secs: 3_600,
+        })
+        .await
+        .unwrap();
+    let AdminReply::Invite {
+        code,
+        link: Some(link),
+        web_host: Some(host),
+        ..
+    } = reply
+    else {
+        panic!("expected an invitation with a link, got {reply:?}");
+    };
+    assert_eq!(link.code(), &code);
+    assert_eq!(link.org_key(), admin.org_key);
+    assert_eq!(link.coordinator_key(), control.key);
+    assert_eq!(link.domain(), h.admin.domain());
+    assert_eq!(link.web_uri(&host).parse::<InviteLink>().unwrap(), *link);
+
+    // The link's text alone registers a device: address and both pins
+    // come from it.
+    let link: InviteLink = link.to_string().parse().unwrap();
+    let address = link.endpoints()[0].socket_addr().unwrap();
+    assert_eq!(address, control.addr);
+    let config = SessionConfig {
+        coordinator_key: link.coordinator_key(),
+        ..control.config(StaticKeypair::generate().unwrap())
+    };
+    let credentials = Credentials::Invite {
+        code: link.code().clone(),
+        name: DeviceName::try_from("guest-phone").unwrap(),
+        org_key: Some(link.org_key()),
+    };
+    let (session, mut events) = Session::start(config, credentials, None);
+    let org_key = until(&mut events, |event| match event {
+        Event::Registered(registration) => Some(registration.org_key),
+        _ => None,
+    })
+    .await;
+    assert_eq!(org_key, link.org_key());
+    session.shutdown().await;
     control.stop().await;
 }
 

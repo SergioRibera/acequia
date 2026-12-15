@@ -27,6 +27,7 @@ istmo-core.workspace         = true
 istmo-macros.workspace       = true
 istmo-plugins.workspace      = true
 postcard.workspace           = true
+qrcode.workspace             = true
 serde.workspace              = true
 sqlx.workspace               = true
 thiserror.workspace          = true

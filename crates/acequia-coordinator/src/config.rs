@@ -23,6 +23,8 @@
 //! [invite]
 //! ttl_hours = 168
 //! max_uses = 1
+//! endpoints = ["vpn.acme.example:7447"]
+//! web_host = "join.acme.example"
 //!
 //! [serve]
 //! listen = "[::]:7447"
@@ -59,7 +61,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use acequia_core::{DnsNameError, OrgDomain};
+use acequia_core::{
+    CoordinatorEndpoint, DnsNameError, EndpointCountError, HostName, MAX_ENDPOINTS, OrgDomain,
+};
 use acequia_dns::Destinations;
 use confex::{
     CliSource, ConfigLoader, ConfigSchema, ConfigValue, EnvSource, FileSource, LoadError,
@@ -174,6 +178,15 @@ pub struct InviteConfig {
     pub ttl_hours: Option<u32>,
     /// Uses of a new invite; 0 for unlimited. Default: 1.
     pub max_uses: Option<u32>,
+    /// Public control endpoints (`host:port`, at most 4) written into
+    /// invite links, in the order devices try them: the addresses devices
+    /// reach, not `serve.advertise` (which replicas use and may be
+    /// private). Without any, invites have a code but no link.
+    pub endpoints: Option<Vec<CoordinatorEndpoint>>,
+    /// Host of a web page at `https://<web_host>/join` that hands the
+    /// link in its fragment to the app; invites then also get the https
+    /// form, for places where `acequia://` links are not clickable.
+    pub web_host: Option<HostName>,
 }
 
 /// `[serve]` section.
@@ -299,6 +312,9 @@ pub enum ConfigError {
     /// `invite.ttl_hours` is zero.
     #[error("invite.ttl_hours must be at least 1")]
     InviteTtl,
+    /// `invite.endpoints` lists more than a link carries.
+    #[error("invite.endpoints lists at most {MAX_ENDPOINTS} endpoints")]
+    InviteEndpoints(#[source] EndpointCountError),
     /// A `serve` limit or timeout is zero.
     #[error("serve.{0} must be at least 1")]
     ServeZero(&'static str),
@@ -354,6 +370,15 @@ impl Default for InviteDefaults {
     }
 }
 
+/// What invite links carry besides the code and the keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InviteLinkSettings {
+    /// Public control endpoints; empty: invites get no link.
+    pub endpoints: Vec<CoordinatorEndpoint>,
+    /// Host of the page that passes links on to the app.
+    pub web_host: Option<HostName>,
+}
+
 /// Configuration with every default applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -371,6 +396,8 @@ pub struct Settings {
     pub key_file: OrgKeyFile,
     /// Defaults for new invites.
     pub invite: InviteDefaults,
+    /// What invite links carry.
+    pub invite_links: InviteLinkSettings,
     /// The coordinator's transport key file.
     pub transport_key_file: TransportKeyFile,
     /// The control server.
@@ -436,6 +463,16 @@ impl Config {
             Some(uses) => Some(uses),
             None => defaults.max_uses,
         };
+        let endpoints = self.invite.endpoints.unwrap_or_default();
+        if endpoints.len() > MAX_ENDPOINTS {
+            return Err(ConfigError::InviteEndpoints(EndpointCountError {
+                count: endpoints.len(),
+            }));
+        }
+        let invite_links = InviteLinkSettings {
+            endpoints,
+            web_host: self.invite.web_host,
+        };
         let transport_key_file = self
             .serve
             .key_file
@@ -451,6 +488,7 @@ impl Config {
             domain,
             key_file: OrgKeyFile::from(key_file),
             invite: InviteDefaults { ttl, max_uses },
+            invite_links,
             transport_key_file: TransportKeyFile::from(transport_key_file),
             serve,
             blocklist_destinations: if self.blocklists.allow_private_destinations == Some(true) {
@@ -602,6 +640,8 @@ mod tests {
             &file,
             "log = \"debug\"\n[database]\nurl = \"sqlite::memory:\"\nmax_connections = 3\n\
              [org]\ndomain = \"Acme.Example\"\n[invite]\nttl_hours = 2\nmax_uses = 0\n\
+             endpoints = [\"VPN.acme.example:7447\", \"[2001:db8::1]:7447\"]\n\
+             web_host = \"join.acme.example\"\n\
              [serve]\nlisten = \"127.0.0.1:9000\"\nmax_sessions = 5\nrevision_poll_ms = 250\n",
         )
         .unwrap();
@@ -620,6 +660,19 @@ mod tests {
         assert_eq!(settings.domain.unwrap().as_str(), "acme.example");
         assert_eq!(settings.invite.ttl, Duration::from_hours(2));
         assert_eq!(settings.invite.max_uses, None);
+        assert_eq!(
+            settings
+                .invite_links
+                .endpoints
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["vpn.acme.example:7447", "[2001:db8::1]:7447"]
+        );
+        assert_eq!(
+            settings.invite_links.web_host.unwrap().as_str(),
+            "join.acme.example"
+        );
         assert_eq!(
             settings.serve.listen,
             "127.0.0.1:9001".parse::<SocketAddr>().unwrap()
@@ -667,13 +720,25 @@ mod tests {
         let config = Config {
             invite: InviteConfig {
                 ttl_hours: Some(0),
-                max_uses: None,
+                ..InviteConfig::default()
             },
             ..Config::default()
         };
         assert!(matches!(
             config.resolve(&paths(Path::new("/x"))),
             Err(ConfigError::InviteTtl)
+        ));
+        let endpoint: acequia_core::CoordinatorEndpoint = "vpn.acme.example:7447".parse().unwrap();
+        let config = Config {
+            invite: InviteConfig {
+                endpoints: Some(vec![endpoint; MAX_ENDPOINTS + 1]),
+                ..InviteConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(matches!(
+            config.resolve(&paths(Path::new("/x"))),
+            Err(ConfigError::InviteEndpoints(_))
         ));
     }
 }

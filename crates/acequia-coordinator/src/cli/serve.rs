@@ -12,7 +12,7 @@ use acequia_coordinator::server::Server;
 use istmo_core::{Runtime, RuntimeConfig, RuntimeInit};
 use istmo_plugins::{Readiness, ServiceContext, ServiceHost};
 
-use super::{CliError, fetcher, open};
+use super::{CliError, fetcher, invite_links, open};
 
 /// The name service managers know the coordinator by: systemd unit, launchd
 /// label and Windows service name.
@@ -87,8 +87,12 @@ pub(super) fn run(settings: Settings) -> Result<(), CliError> {
 }
 
 async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError> {
-    let admin = Arc::new(open(settings).await?);
     let key = settings.transport_key_file.load()?;
+    let admin = open(settings).await?;
+    let admin = Arc::new(match invite_links(settings, &key) {
+        Some(links) => admin.with_invite_links(links),
+        None => admin,
+    });
     let server = Server::bind(Arc::clone(&admin), &key, settings.serve.clone())
         .await?
         .with_blocklist_refresh(fetcher(settings)?);

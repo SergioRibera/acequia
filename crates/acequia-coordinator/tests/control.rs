@@ -224,6 +224,7 @@ impl Node {
         let credentials = Credentials::Invite {
             code,
             name: DeviceName::try_from(name).unwrap(),
+            org_key: None,
         };
         let (session, mut events) =
             Session::start(control.config(keypair.clone()), credentials, None);
@@ -638,6 +639,7 @@ async fn a_wrong_coordinator_key_is_refused(h: Harness) {
     let credentials = Credentials::Invite {
         code,
         name: DeviceName::try_from("laptop").unwrap(),
+        org_key: None,
     };
     let (_session, mut events) = Session::start(config, credentials, None);
     assert!(matches!(
@@ -1325,6 +1327,7 @@ impl Node {
         let credentials = Credentials::Invite {
             code,
             name: DeviceName::try_from(name).unwrap(),
+            org_key: None,
         };
         let config = SessionConfig {
             outbound_budget: budget,
@@ -1939,6 +1942,7 @@ async fn unidentified_sessions_make_room_for_nodes(h: Harness) {
         Credentials::Invite {
             code,
             name: DeviceName::try_from("third").unwrap(),
+            org_key: None,
         },
         None,
     );

@@ -24,9 +24,9 @@ use serde::{Deserialize, Serialize};
 
 use super::RequestId;
 use crate::{
-    BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsProfileId, GroupId, InviteCode,
-    InviteId, OrgId, PortRange, PostureCheck, PostureSource, PostureValue, Protocol, RuleId,
-    ShareId, UserId,
+    BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsProfileId, GroupId, HostName,
+    InviteCode, InviteId, InviteLink, OrgId, PortRange, PostureCheck, PostureSource, PostureValue,
+    Protocol, RuleId, ShareId, UserId,
 };
 
 /// Notes, reasons and descriptions are at most this many characters.
@@ -1374,6 +1374,12 @@ pub enum AdminReply {
         invite: InviteView,
         /// The code.
         code: InviteCode,
+        /// The same code as an invite link, when the coordinator is
+        /// configured with its public endpoints (`invite.endpoints`).
+        link: Option<Box<InviteLink>>,
+        /// Host of the web page that passes links on to the app, for the
+        /// https form ([`InviteLink::web_uri`]), when configured.
+        web_host: Option<HostName>,
     },
     /// A page of rules and the current version.
     Rules {
