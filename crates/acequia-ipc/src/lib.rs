@@ -1,11 +1,13 @@
 //! The IPC API of the acequia client service: what the app (UI/tray) and the
 //! CLI send to the privileged daemon and what it answers.
 //!
-//! Transport is istmo's [`SystemEndpoint`] (a Unix socket in `/run/istmo`, a
-//! protected named pipe on Windows), open to every local user; the daemon
-//! authorizes each request from the peer's OS credentials: reads
-//! ([`Access::Read`]) are allowed to everyone, changes ([`Access::Change`])
-//! only to administrators and the operator account.
+//! On desktop the transport is istmo's `SystemEndpoint` (a Unix socket in
+//! `/run/istmo`, a protected named pipe on Windows), open to every local
+//! user; the daemon authorizes each request from the peer's OS credentials:
+//! reads ([`Access::Read`]) are allowed to everyone, changes
+//! ([`Access::Change`]) only to administrators and the operator account.
+//! On Android and iOS the same messages travel between the app and the
+//! tunnel the OS runs ([`tunnel`]), through any [`transport::Transport`].
 //!
 //! Every message is a varint protocol version followed by the postcard
 //! encoding of a [`Request`], a [`Response`], [`Topics`] or an [`Event`]
@@ -28,11 +30,11 @@
 
 mod client;
 pub mod codec;
+pub mod transport;
+pub mod tunnel;
 mod types;
 
 use std::time::Duration;
-
-use istmo_plugins::{EndpointName, SystemEndpoint};
 
 pub use client::{Client, ClientError, EventStream};
 pub use codec::{CodecError, PROTOCOL_VERSION};
@@ -90,8 +92,11 @@ pub const REPLY_WAIT: Duration = Duration::from_secs(10);
 /// # Panics
 ///
 /// Never: [`ENDPOINT_NAME`] is a valid endpoint name (checked by a test).
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[must_use]
-pub fn endpoint() -> SystemEndpoint {
+pub fn endpoint() -> istmo_plugins::SystemEndpoint {
+    use istmo_plugins::{EndpointName, SystemEndpoint};
+
     let name = EndpointName::try_from(ENDPOINT_NAME)
         .expect("invariant: the endpoint name is a valid istmo endpoint name");
     SystemEndpoint::from(name)
@@ -101,7 +106,10 @@ pub fn endpoint() -> SystemEndpoint {
         .with_reply_wait(REPLY_WAIT)
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 mod tests {
     #[test]
     fn the_endpoint_name_is_valid() {

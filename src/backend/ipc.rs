@@ -104,7 +104,7 @@ impl IpcBackend {
 
 fn map_error(err: ClientError) -> BackendError {
     match err {
-        ClientError::Endpoint(_) | ClientError::Codec(_) => BackendError::ServiceDown,
+        ClientError::Transport(_) | ClientError::Codec(_) => BackendError::ServiceDown,
         ClientError::Service(IpcError::Denied) => BackendError::Denied,
         ClientError::Service(other) => BackendError::Refused(other.to_string()),
     }

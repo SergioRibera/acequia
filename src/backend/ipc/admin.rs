@@ -34,7 +34,7 @@ const MAX_PAGES: usize = 40;
 /// The interface's words for a failed relay.
 pub(super) fn client_error(error: ClientError) -> BackendError {
     match error {
-        ClientError::Endpoint(_) | ClientError::Codec(_) => BackendError::ServiceDown,
+        ClientError::Transport(_) | ClientError::Codec(_) => BackendError::ServiceDown,
         ClientError::Service(IpcError::Denied) => BackendError::Denied,
         ClientError::Service(IpcError::Offline) => BackendError::CoordinatorUnreachable,
         ClientError::Service(IpcError::Timeout) => BackendError::Refused(

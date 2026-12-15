@@ -14,8 +14,10 @@ workspace = true
 
 [dependencies]
 acequia-core.workspace  = true
-# `SystemEndpoint`: the machine-wide socket / named pipe of the service.
-istmo-plugins.workspace = true
 postcard.workspace      = true
 serde.workspace         = true
 thiserror.workspace     = true
+
+# `SystemEndpoint`: the machine-wide socket / named pipe of the service.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+istmo-plugins.workspace = true

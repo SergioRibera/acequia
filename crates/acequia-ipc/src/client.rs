@@ -1,22 +1,22 @@
 //! The requester side: what the app and the CLI use.
 
+use std::sync::Arc;
 use std::time::Duration;
-
-use istmo_plugins::{EndpointError, Subscription, SystemEndpoint};
 
 use acequia_core::control::admin::{AdminCall, AdminReply};
 
+use crate::MAX_MESSAGE_BYTES;
 use crate::codec::{self, CodecError};
+use crate::transport::{Subscription, Transport, TransportError};
 use crate::types::{Event, IpcError, Reply, Request, Response, Topics};
-use crate::{MAX_MESSAGE_BYTES, endpoint};
 
 /// Why a request did not get a reply.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    /// The service could not be reached (not running, busy, or not the
-    /// account the endpoint trusts).
+    /// The service (or the mobile tunnel) could not be reached: not
+    /// running, busy, or not the account the endpoint trusts.
     #[error("cannot reach the acequia service")]
-    Endpoint(#[source] EndpointError),
+    Transport(#[source] TransportError),
     /// The reply did not decode.
     #[error("unreadable reply from the acequia service")]
     Codec(#[source] CodecError),
@@ -25,25 +25,36 @@ pub enum ClientError {
     Service(IpcError),
 }
 
-/// Client of the service's endpoint.
+/// Client of the node: the service's endpoint on desktop, the tunnel on
+/// mobile.
 #[derive(Debug, Clone)]
 pub struct Client {
-    endpoint: SystemEndpoint,
+    transport: Arc<dyn Transport>,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl Default for Client {
+    /// A client of the service's endpoint ([`crate::endpoint`]).
     fn default() -> Self {
+        Self::from(crate::endpoint())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+impl From<istmo_plugins::SystemEndpoint> for Client {
+    /// A client of `endpoint`, e.g. [`crate::endpoint`] with another
+    /// directory (tests, a non-default service setup).
+    fn from(endpoint: istmo_plugins::SystemEndpoint) -> Self {
         Self {
-            endpoint: endpoint(),
+            transport: Arc::new(endpoint),
         }
     }
 }
 
-impl From<SystemEndpoint> for Client {
-    /// A client of `endpoint`, e.g. [`endpoint`] with another directory
-    /// (tests, a non-default service setup).
-    fn from(endpoint: SystemEndpoint) -> Self {
-        Self { endpoint }
+impl From<Arc<dyn Transport>> for Client {
+    /// A client reaching the node through `transport` (the mobile tunnel).
+    fn from(transport: Arc<dyn Transport>) -> Self {
+        Self { transport }
     }
 }
 
@@ -57,9 +68,9 @@ impl Client {
     pub fn request(&self, request: &Request) -> Result<Reply, ClientError> {
         let body = codec::encode(request).map_err(ClientError::Codec)?;
         let reply = self
-            .endpoint
+            .transport
             .request(&body)
-            .map_err(ClientError::Endpoint)?;
+            .map_err(ClientError::Transport)?;
         decode_response(&reply)
     }
 
@@ -71,10 +82,10 @@ impl Client {
     pub async fn request_async(&self, request: &Request) -> Result<Reply, ClientError> {
         let body = codec::encode(request).map_err(ClientError::Codec)?;
         let reply = self
-            .endpoint
-            .request_async(&body)
+            .transport
+            .request_async(body)
             .await
-            .map_err(ClientError::Endpoint)?;
+            .map_err(ClientError::Transport)?;
         decode_response(&reply)
     }
 
@@ -106,9 +117,9 @@ impl Client {
     pub fn subscribe(&self, topics: Topics) -> Result<EventStream, ClientError> {
         let body = codec::encode(&topics).map_err(ClientError::Codec)?;
         let subscription = self
-            .endpoint
+            .transport
             .subscribe(&body)
-            .map_err(ClientError::Endpoint)?;
+            .map_err(ClientError::Transport)?;
         EventStream::new(subscription)
     }
 }
@@ -129,12 +140,12 @@ fn decode_response(bytes: &[u8]) -> Result<Reply, ClientError> {
 /// Events of a subscription.
 #[derive(Debug)]
 pub struct EventStream {
-    subscription: Subscription,
+    subscription: Box<dyn Subscription>,
     snapshot: Vec<Event>,
 }
 
 impl EventStream {
-    fn new(subscription: Subscription) -> Result<Self, ClientError> {
+    fn new(subscription: Box<dyn Subscription>) -> Result<Self, ClientError> {
         let snapshot =
             codec::decode::<Vec<Event>>(subscription.snapshot(), MAX_MESSAGE_BYTES as usize)
                 .map_err(ClientError::Codec)?;
@@ -154,12 +165,12 @@ impl EventStream {
     ///
     /// # Errors
     ///
-    /// [`ClientError::Endpoint`] once the subscription ended (the service
+    /// [`ClientError::Transport`] once the subscription ended (the service
     /// stopped or dropped a subscriber that fell behind: subscribe again).
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Option<Event>, ClientError> {
         self.subscription
             .recv_timeout(timeout)
-            .map_err(ClientError::Endpoint)?
+            .map_err(ClientError::Transport)?
             .map(|bytes| decode_event(&bytes))
             .transpose()
     }
@@ -174,7 +185,7 @@ impl EventStream {
             .subscription
             .recv_async()
             .await
-            .map_err(ClientError::Endpoint)?;
+            .map_err(ClientError::Transport)?;
         decode_event(&bytes)
     }
 }
