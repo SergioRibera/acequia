@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use acequia_core::{AliasTable, DeviceId, DeviceName, PeerChanges};
+use acequia_core::{AliasTable, DeviceId, DeviceName, DevicePublicKey, PeerChanges};
 use acequia_dns::{MeshDomains, MeshZones, Resolver};
 
 use crate::dataplane::DataPlane;
@@ -116,10 +116,12 @@ impl Mesh {
             plane.revoke_peer(io, id);
             self.allowed.remove(&id);
         }
-        for (&id, peer) in &view.peers {
-            plane.allow_peer(io, id, peer.record.unverified().public_key);
-            self.allowed.insert(id);
-        }
+        let wanted = view
+            .peers
+            .iter()
+            .map(|(&id, peer)| (id, peer.record.unverified().public_key))
+            .collect();
+        allow_each(&mut self.allowed, plane, io, wanted);
     }
 
     /// Moves `plane`'s allowlist on `io` by one change of the view.
@@ -132,12 +134,12 @@ impl Mesh {
                 plane.revoke_peer(io, id);
             }
         }
-        for id in &changes.upserted {
-            if let Some(peer) = view.peers.get(id) {
-                plane.allow_peer(io, *id, peer.record.unverified().public_key);
-                self.allowed.insert(*id);
-            }
-        }
+        let wanted = changes
+            .upserted
+            .iter()
+            .filter_map(|&id| Some((id, view.peers.get(&id)?.record.unverified().public_key)))
+            .collect();
+        allow_each(&mut self.allowed, plane, io, wanted);
     }
 
     /// Moves the allowlist by `changes`: everything after a rebuild, the
@@ -181,6 +183,48 @@ impl Mesh {
             .map(|pair| pair.peer.record.id())
             .filter(|&peer| self.peers.connected_in(peer))
             .collect()
+    }
+}
+
+/// Allows `wanted` on `plane` and records who is allowed. One change can
+/// move a key between devices (rotations, a device re-registered under
+/// another id): the device taking a key is refused while the key still
+/// authenticates its previous holder, so the refused ones are revoked
+/// (releasing their own previous keys, which others may be waiting for) and
+/// allowed again once everyone else moved. A key still held after that is
+/// claimed by two devices of the view: neither the refused one is allowed.
+fn allow_each<D: DataPlane>(
+    allowed: &mut HashSet<DeviceId>,
+    plane: &D,
+    io: &D::Io,
+    wanted: Vec<(DeviceId, DevicePublicKey)>,
+) {
+    let mut pending = wanted;
+    for retry in [false, true] {
+        let refused: Vec<(DeviceId, DevicePublicKey)> = pending
+            .into_iter()
+            .filter(|&(id, key)| {
+                let accepted = plane.allow_peer(io, id, key);
+                if accepted {
+                    allowed.insert(id);
+                }
+                !accepted
+            })
+            .collect();
+        if refused.is_empty() {
+            return;
+        }
+        for &(id, _) in &refused {
+            plane.revoke_peer(io, id);
+            allowed.remove(&id);
+        }
+        if retry {
+            tracing::warn!(
+                peers = refused.len(),
+                "peers whose key another device still holds; not allowed"
+            );
+        }
+        pending = refused;
     }
 }
 

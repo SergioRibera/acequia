@@ -134,8 +134,11 @@ pub trait DataPlane: Send + Sync + 'static {
     /// `peer` may exchange packets with the node, authenticated by `key`:
     /// it entered the node's view (netmap peer, or an on-demand pair such
     /// as a device that connected in). zudp maps it to its runtime key
-    /// allowlist; sessions from keys never allowed are refused.
-    fn allow_peer(&self, io: &Self::Io, peer: DeviceId, key: DevicePublicKey);
+    /// allowlist; sessions from keys never allowed are refused. False when
+    /// it was refused because `key` still authenticates another device
+    /// (a key belongs to one device at a time): retried once that device
+    /// moved to its new key or left.
+    fn allow_peer(&self, io: &Self::Io, peer: DeviceId, key: DevicePublicKey) -> bool;
 
     /// `peer` left the node's view (removed, revoked, pair ended): its
     /// sessions end and its packets are refused from now on.
@@ -154,8 +157,9 @@ impl DataPlane for LoopbackHub {
         std::future::ready(Ok(self.attach_restricted(attach.node)))
     }
 
-    fn allow_peer(&self, io: &LoopbackIo, peer: DeviceId, _key: DevicePublicKey) {
+    fn allow_peer(&self, io: &LoopbackIo, peer: DeviceId, _key: DevicePublicKey) -> bool {
         self.set_allowed(io.node(), peer, true);
+        true
     }
 
     fn revoke_peer(&self, io: &LoopbackIo, peer: DeviceId) {

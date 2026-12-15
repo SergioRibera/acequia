@@ -811,7 +811,7 @@ impl DataPlane for ZudpDataPlane {
         }
     }
 
-    fn allow_peer(&self, io: &ZudpIo, peer: DeviceId, key: DevicePublicKey) {
+    fn allow_peer(&self, io: &ZudpIo, peer: DeviceId, key: DevicePublicKey) -> bool {
         let key = *key.as_bytes();
         let shared = &io.shared;
         let replaced = {
@@ -819,12 +819,12 @@ impl DataPlane for ZudpDataPlane {
             // A key authenticates one device: packets on its sessions are
             // attributed to that device alone.
             if table.by_key.get(&key).is_some_and(|owner| *owner != peer) {
-                tracing::warn!(%peer, "key already allowed for another device; not allowed again");
-                return;
+                tracing::debug!(%peer, "key still allowed for another device; not allowed yet");
+                return false;
             }
             let endpoints = table.unallowed.remove(&peer).unwrap_or_default();
             let replaced = match table.peers.get_mut(&peer) {
-                Some(slot) if slot.key == key => return,
+                Some(slot) if slot.key == key => return true,
                 Some(slot) => {
                     let old = slot.key;
                     *slot = Slot::new(key, std::mem::take(&mut slot.endpoints));
@@ -845,6 +845,7 @@ impl DataPlane for ZudpDataPlane {
         if let Err(error) = shared.sender.allow_key(key) {
             tracing::error!(%error, "cannot allow a peer's key on the data plane");
         }
+        true
     }
 
     fn revoke_peer(&self, io: &ZudpIo, peer: DeviceId) {

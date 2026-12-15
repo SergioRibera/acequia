@@ -330,3 +330,91 @@ async fn keys_never_allowed_get_no_session() {
         1
     );
 }
+
+/// One netmap delta can hand a key from one device to another (the first
+/// moving to a new key). Whatever order the delta lists them in, the device
+/// taking the key ends up allowed once the other released it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_moving_between_devices_in_one_delta_is_allowed() {
+    use acequia_core::{DeviceName, DeviceRecord, Netmap, OrgSigningKey, Peer, PeerChanges};
+    use acequia_dns::{Resolver, ResolverConfig, Upstreams};
+    use acequia_tunnel::mesh::Mesh;
+
+    let org = OrgSigningKey::from_secret(&[7; 32]);
+    let id = |n: u8| DeviceId::new(org.public_key().org_id(), LocalId::from([n; 16]));
+    let attach = async |plane: &ZudpDataPlane, n: u8| {
+        let keypair = StaticKeypair::generate().unwrap();
+        let io = plane
+            .attach(Attach {
+                node: id(n),
+                keypair: &keypair,
+                coordinator: "127.0.0.1:9".parse().unwrap(),
+                socket_hook: None,
+            })
+            .await
+            .unwrap();
+        Node {
+            id: id(n),
+            keypair,
+            io,
+        }
+    };
+    let peer = |n: u8, key: acequia_core::DevicePublicKey| Peer {
+        record: DeviceRecord {
+            id: id(n),
+            name: DeviceName::try_from(format!("dev{n}")).unwrap(),
+            public_key: key,
+        }
+        .sign(&org)
+        .unwrap(),
+        owner: None,
+        groups: std::collections::BTreeSet::new(),
+        endpoints: Vec::new(),
+    };
+    let plane = plane();
+    let node = attach(&plane, 9).await;
+    // `taker` gets the key `releaser` had; listed first in the delta, it is
+    // allowed while `releaser` still holds the key.
+    let taker = attach(&plane, 1).await;
+    let releaser = id(2);
+    let fresh = StaticKeypair::generate().unwrap();
+    let unused = StaticKeypair::generate().unwrap();
+    let netmap = |taker_key, releaser_key| {
+        let mut netmap = Netmap::empty(node.id);
+        netmap.peers.insert(taker.id, peer(1, taker_key));
+        netmap.peers.insert(releaser, peer(2, releaser_key));
+        Arc::new(netmap)
+    };
+
+    let mut mesh = Mesh::new(Arc::new(Resolver::new(
+        ResolverConfig::default(),
+        Upstreams::from(Vec::new()),
+    )));
+    let changes = mesh.peers_mut().set_netmap(
+        netmap(unused.device_key(), taker.keypair.device_key()),
+        None,
+    );
+    mesh.follow_allowed(&plane, &node.io, &changes);
+    let changes = mesh.peers_mut().set_netmap(
+        netmap(taker.keypair.device_key(), fresh.device_key()),
+        Some(&PeerChanges {
+            upserted: vec![taker.id, releaser],
+            removed: Vec::new(),
+        }),
+    );
+    mesh.follow_allowed(&plane, &node.io, &changes);
+
+    allow(&plane, &taker, &node);
+    endpoints(&plane, &taker, &node);
+    let got = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            send(&taker, node.id, b"with the moved key").await;
+            if let Some(got) = receive(&node, Duration::from_millis(200)).await {
+                return got;
+            }
+        }
+    })
+    .await
+    .expect("the device holding the moved key was never allowed");
+    assert_eq!(got, vec![(taker.id, b"with the moved key".to_vec())]);
+}
