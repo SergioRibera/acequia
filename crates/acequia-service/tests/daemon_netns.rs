@@ -13,7 +13,7 @@
 #![expect(clippy::unwrap_used, reason = "setup failures should fail the test")]
 
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +25,9 @@ use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::store::Store;
 use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
 use acequia_core::control::RedeemInvite;
-use acequia_core::{DeviceId, DeviceName, DevicePublicKey, OrgDomain, StaticKeypair};
+use acequia_core::{
+    DeviceId, DeviceName, DevicePublicKey, OrgDomain, OrgPrefix, OutboundMode, StaticKeypair,
+};
 use acequia_ipc::{
     Client, IpcError, LoginState, PeerInfo, Reply, Request, Response, Status, TunnelState, codec,
 };
@@ -135,7 +137,8 @@ impl Control {
             .redeem(&RedeemInvite {
                 code,
                 name: DeviceName::try_from(name).unwrap(),
-                public_key: DevicePublicKey::from([9; 32]),
+                // Distinct per name: live keys are unique.
+                public_key: DevicePublicKey::from([name.as_bytes()[0]; 32]),
                 outbound_budget: u32::MAX,
             })
             .await
@@ -154,6 +157,11 @@ impl Control {
 }
 
 fn settings(root: &Path, control: &Control) -> Settings {
+    settings_with(root, control, "")
+}
+
+/// [`settings`] with `extra` appended to the configuration file.
+fn settings_with(root: &Path, control: &Control, extra: &str) -> Settings {
     let paths = Paths {
         config_dir: root.join("etc"),
         state_dir: root.join("state"),
@@ -162,7 +170,7 @@ fn settings(root: &Path, control: &Control) -> Settings {
     let key = control.key.coordinator_key();
     let config = format!(
         "device_name = \"laptop\"\n[coordinator]\naddress = \"{}\"\nkey = \"{key}\"\n\
-         [tunnel]\nname = \"aqd%d\"\n[dns]\nsystem = false\n",
+         [tunnel]\nname = \"aqd%d\"\n[dns]\nsystem = false\n{extra}",
         control.addr
     );
     let file = root.join("config.toml");
@@ -532,4 +540,376 @@ async fn login_tunnel_dns_down_and_resume() {
     assert!(!dir.path().join("state").join("device.key").exists());
     within("shutdown", daemon.shutdown()).await;
     mirror_task.abort();
+}
+
+/// A policy letting `from` connect to `to` only.
+fn device_permit(from: DeviceId, to: DeviceId) -> String {
+    format!(
+        "permit (principal == Acequia::Device::\"{from}\", \
+         action == Acequia::Action::\"connect\", \
+         resource == Acequia::Device::\"{to}\");\n"
+    )
+}
+
+/// The node's own device.
+async fn me(client: &Client) -> acequia_ipc::SelfDevice {
+    match fetch_status(client).await.login {
+        LoginState::LoggedIn(me) => *me,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn peers_until(
+    client: &Client,
+    what: &str,
+    done: impl Fn(&[PeerInfo]) -> bool,
+) -> Vec<PeerInfo> {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let peers = fetch_peers(client).await;
+        if done(&peers) {
+            return peers;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never reached: {what}; last peers {peers:#?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// An IPv6 UDP packet with a valid checksum.
+fn udp6(src: Ipv6Addr, dst: Ipv6Addr, ports: (u16, u16), payload: &[u8]) -> Vec<u8> {
+    let udp_len = u16::try_from(8 + payload.len()).unwrap();
+    let mut packet = vec![0x60, 0, 0, 0];
+    packet.extend_from_slice(&udp_len.to_be_bytes());
+    packet.extend_from_slice(&[17, 64]);
+    packet.extend_from_slice(&src.octets());
+    packet.extend_from_slice(&dst.octets());
+    packet.extend_from_slice(&ports.0.to_be_bytes());
+    packet.extend_from_slice(&ports.1.to_be_bytes());
+    packet.extend_from_slice(&udp_len.to_be_bytes());
+    packet.extend_from_slice(&[0, 0]);
+    packet.extend_from_slice(payload);
+    let mut sum: u32 = 0;
+    let mut words = |bytes: &[u8]| {
+        for pair in bytes.chunks(2) {
+            let word = u16::from_be_bytes([pair[0], *pair.get(1).unwrap_or(&0)]);
+            sum += u32::from(word);
+        }
+    };
+    words(&src.octets());
+    words(&dst.octets());
+    words(&u32::from(udp_len).to_be_bytes());
+    words(&[0, 0, 0, 17]);
+    words(&packet[40..]);
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    let checksum = match !u16::try_from(sum).unwrap() {
+        0 => 0xffff,
+        checksum => checksum,
+    };
+    packet[46..48].copy_from_slice(&checksum.to_be_bytes());
+    packet
+}
+
+async fn send_raw(io: &LoopbackIo, to: DeviceId, packet: &[u8]) {
+    let mut batch = PeerBatch::default();
+    batch.push(to, packet).unwrap();
+    io.send_many(&batch).await.unwrap();
+}
+
+/// Waits for a datagram on `socket`, at most `wait`.
+async fn datagram(socket: &UdpSocket, wait: Duration) -> Option<(Vec<u8>, SocketAddr)> {
+    let mut buf = [0u8; 256];
+    let (len, from) = tokio::time::timeout(wait, socket.recv_from(&mut buf))
+        .await
+        .ok()?
+        .unwrap();
+    Some((buf[..len].to_vec(), from))
+}
+
+/// A device driven directly through `acequia-session`: its packets go
+/// through the hub by hand.
+struct Client2 {
+    device: DeviceId,
+    session: acequia_session::Session,
+    events: tokio::sync::mpsc::Receiver<acequia_session::Event>,
+}
+
+impl Client2 {
+    async fn register(control: &Control, name: &str) -> Self {
+        let code = control.invite().await.parse().unwrap();
+        let config = acequia_session::SessionConfig {
+            keepalive: Duration::from_millis(500),
+            backoff_initial: Duration::from_millis(50),
+            backoff_max: Duration::from_millis(500),
+            ..acequia_session::SessionConfig::new(
+                control.addr,
+                control.key.coordinator_key(),
+                StaticKeypair::generate().unwrap(),
+            )
+        };
+        let (session, mut events) = acequia_session::Session::start(
+            config,
+            acequia_session::Credentials::Invite {
+                code,
+                name: DeviceName::try_from(name).unwrap(),
+            },
+            None,
+        );
+        let device = within("registration", async {
+            loop {
+                if let Some(acequia_session::Event::Registered(registration)) = events.recv().await
+                {
+                    return registration.record.id();
+                }
+            }
+        })
+        .await;
+        Self {
+            device,
+            session,
+            events,
+        }
+    }
+
+    /// Waits until its netmap holds `peer`.
+    async fn holds(&mut self, peer: DeviceId) {
+        within("the client's netmap holds the peer", async {
+            loop {
+                if let Some(acequia_session::Event::Netmap { netmap, .. }) =
+                    self.events.recv().await
+                    && netmap.peers.contains_key(&peer)
+                {
+                    return;
+                }
+            }
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn devices_connecting_in_are_admitted_until_the_policy_ends_the_pair() {
+    logs();
+    loopback_up().await;
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let hub = LoopbackHub::default();
+    let settings = settings(dir.path(), &control);
+    let run_dir: PathBuf = settings.ipc_directory.clone().unwrap();
+    let daemon = Daemon::start(settings, hub.clone(), Arc::new(LogRing::default()))
+        .await
+        .unwrap();
+    let client = Client::from(acequia_ipc::endpoint().with_directory(&run_dir));
+    let code = control.invite().await;
+    within("login", cli(&run_dir, &["login", &code]))
+        .await
+        .unwrap();
+    status_until(&client, "tunnel up", |s| tunnel_up(s).is_some()).await;
+    let node = me(&client).await;
+
+    // A device that may connect to the node, but not the other way round:
+    // the node's netmap never holds it.
+    let mut remote = Client2::register(&control, "remote").await;
+    let remote_io = hub.attach(remote.device);
+    control
+        .admin
+        .set_policy(&device_permit(remote.device, node.id))
+        .await
+        .unwrap();
+    remote.holds(node.id).await;
+    let status = status_until(&client, "the node's netmap without peers", |s| {
+        s.netmap.is_some_and(|n| n.peers == 0)
+    })
+    .await;
+    assert_eq!(status.netmap.unwrap().on_demand, 0);
+
+    let remote6 = OrgPrefix::device_address(remote.device);
+    let socket = UdpSocket::bind(SocketAddr::new(IpAddr::V6(node.ipv6), 7777))
+        .await
+        .unwrap();
+    // Unannounced, its packets are refused by the data plane.
+    let hello = udp6(remote6, node.ipv6, (5555, 7777), b"hello");
+    send_raw(&remote_io, node.id, &hello).await;
+    assert_eq!(datagram(&socket, Duration::from_millis(500)).await, None);
+    assert_eq!(hub.allowed(node.id), Some(Vec::new()));
+
+    // Connecting announces it: the node admits it with its rules.
+    let reply = within("connect", remote.session.connect(node.id))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply.outcome,
+        acequia_core::control::ConnectOutcome::Delivered
+    );
+    let peers = peers_until(&client, "the remote device admitted", |peers| {
+        peers.iter().any(|peer| peer.id == remote.device)
+    })
+    .await;
+    assert!(peers[0].on_demand, "{peers:?}");
+    assert_eq!(hub.allowed(node.id), Some(vec![remote.device]));
+    let status = fetch_status(&client).await;
+    let netmap = status.netmap.unwrap();
+    assert_eq!((netmap.peers, netmap.on_demand), (1, 1));
+    assert!(netmap.rules >= 1);
+
+    send_raw(&remote_io, node.id, &hello).await;
+    let (payload, from) = datagram(&socket, Duration::from_secs(5))
+        .await
+        .expect("the remote device's datagram");
+    assert_eq!(payload, b"hello");
+    assert_eq!(from, SocketAddr::new(IpAddr::V6(remote6), 5555));
+    // Replies go straight back, without asking the coordinator.
+    socket.send_to(b"welcome", from).await.unwrap();
+    let mut batch = PeerBatch::default();
+    within("the reply", remote_io.recv_many(&mut batch))
+        .await
+        .unwrap();
+    let (sender, packet) = batch.iter().next().unwrap();
+    assert_eq!(sender, node.id);
+    assert!(packet.ends_with(b"welcome"));
+
+    // The policy no longer lets it connect: the pair ends at once.
+    control
+        .admin
+        .set_policy(&device_permit(node.id, node.id))
+        .await
+        .unwrap();
+    peers_until(&client, "the pair ended", <[PeerInfo]>::is_empty).await;
+    assert_eq!(hub.allowed(node.id), Some(Vec::new()));
+    send_raw(&remote_io, node.id, &hello).await;
+    assert_eq!(datagram(&socket, Duration::from_millis(500)).await, None);
+
+    remote.session.shutdown().await;
+    within("shutdown", daemon.shutdown()).await;
+    control.stop().await;
+}
+
+async fn echo_fails(own: IpAddr, peer: IpAddr) {
+    let socket = UdpSocket::bind(SocketAddr::new(own, 0)).await.unwrap();
+    socket.connect(SocketAddr::new(peer, 9999)).await.unwrap();
+    socket.send(b"nobody there").await.unwrap();
+    let mut buf = [0u8; 64];
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), socket.recv(&mut buf))
+            .await
+            .is_err(),
+        "nothing comes back"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn lazy_nodes_look_peers_up_by_name_and_address() {
+    logs();
+    loopback_up().await;
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let db = control.device("db").await;
+    let web = control.device("web").await;
+    let hub = LoopbackHub::default();
+    let mirrors = [
+        tokio::spawn(mirror(hub.attach(db))),
+        tokio::spawn(mirror(hub.attach(web))),
+    ];
+    // A budget of nothing: every peer is looked up on demand.
+    let settings = settings_with(dir.path(), &control, "[peers]\noutbound_budget = 0\n");
+    let run_dir: PathBuf = settings.ipc_directory.clone().unwrap();
+    let daemon = Daemon::start(settings.clone(), hub.clone(), Arc::new(LogRing::default()))
+        .await
+        .unwrap();
+    let client = Client::from(acequia_ipc::endpoint().with_directory(&run_dir));
+    let code = control.invite().await;
+    within("login", cli(&run_dir, &["login", &code]))
+        .await
+        .unwrap();
+    let status = status_until(&client, "a lazy netmap", |s| {
+        tunnel_up(s).is_some()
+            && s.netmap
+                .is_some_and(|n| n.outbound == OutboundMode::Lazy && n.peers == 0)
+            && s.session == acequia_ipc::SessionState::Connected
+    })
+    .await;
+    let node = match status.login {
+        LoginState::LoggedIn(me) => *me,
+        other => panic!("{other:?}"),
+    };
+    let own_v4 = node.ipv4.unwrap();
+
+    // A name the node does not hold is looked up before the stub answers.
+    let answer = ask("db.acme.example.", RecordType::AAAA).await;
+    assert_eq!(answer.answers.len(), 1, "{answer:?}");
+    let db6 = OrgPrefix::device_address(db);
+    assert_eq!(answer.answers[0].data, RData::AAAA(AAAA(db6)));
+    let peers = fetch_peers(&client).await;
+    assert_eq!(peers.len(), 1);
+    assert!(peers[0].on_demand);
+    let db4 = peers[0].ipv4.unwrap();
+    let answer = ask("db.acme.example.", RecordType::A).await;
+    assert_eq!(answer.answers[0].data, RData::A(A(db4)));
+    // Names that do not exist stay NXDOMAIN.
+    let answer = ask("ghost.acme.example.", RecordType::AAAA).await;
+    assert_eq!(
+        answer.metadata.response_code,
+        hickory_proto::op::ResponseCode::NXDomain
+    );
+    // Traffic flows: the first packet waits for the connect.
+    echo(IpAddr::V6(node.ipv6), IpAddr::V6(db6)).await;
+    echo(IpAddr::V4(own_v4), IpAddr::V4(db4)).await;
+
+    // Packets to an unknown address of the organization: looked up, then
+    // connected, then delivered.
+    let web6 = OrgPrefix::device_address(web);
+    echo(IpAddr::V6(node.ipv6), IpAddr::V6(web6)).await;
+    let peers = fetch_peers(&client).await;
+    assert_eq!(peers.len(), 2, "{peers:?}");
+    assert!(peers.iter().all(|peer| peer.on_demand));
+    let out = cli(&run_dir, &["peers"]).await.unwrap();
+    assert!(out.contains("web.acme.example"), "{out}");
+    assert!(out.contains("on demand"), "{out}");
+    let out = cli(&run_dir, &["status"]).await.unwrap();
+    assert!(out.contains("outbound:    lazy"), "{out}");
+
+    // Revoking the device ends its pair: no name, no traffic, no key.
+    control.admin.revoke_device(web).await.unwrap();
+    peers_until(&client, "web's pair ended", |peers| {
+        peers.len() == 1 && peers[0].id == db
+    })
+    .await;
+    let answer = ask("web.acme.example.", RecordType::AAAA).await;
+    assert_eq!(
+        answer.metadata.response_code,
+        hickory_proto::op::ResponseCode::NXDomain
+    );
+    assert_eq!(hub.allowed(node.id), Some(vec![db]));
+    echo_fails(IpAddr::V6(node.ipv6), IpAddr::V6(web6)).await;
+
+    // A restart re-declares the pairs it held: db resolves at once, and
+    // the coordinator knows the pair (revoking db ends it).
+    within("shutdown", daemon.shutdown()).await;
+    let daemon = Daemon::start(settings, hub.clone(), Arc::new(LogRing::default()))
+        .await
+        .unwrap();
+    let peers = fetch_peers(&client).await;
+    assert_eq!(peers.len(), 1);
+    assert!(peers[0].id == db && peers[0].on_demand);
+    status_until(&client, "connected again", |s| {
+        s.session == acequia_ipc::SessionState::Connected
+    })
+    .await;
+    let answer = ask("db.acme.example.", RecordType::AAAA).await;
+    assert_eq!(answer.answers[0].data, RData::AAAA(AAAA(db6)));
+    echo(IpAddr::V6(node.ipv6), IpAddr::V6(db6)).await;
+    control.admin.revoke_device(db).await.unwrap();
+    peers_until(&client, "db's pair ended", <[PeerInfo]>::is_empty).await;
+
+    within("shutdown", daemon.shutdown()).await;
+    for task in mirrors {
+        task.abort();
+    }
+    control.stop().await;
 }
