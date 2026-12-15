@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bd874fcff45c0baf6a1b695f20c705fe6da244b94c1b64073faed1fb0248f042 # shrinks to world = World { groups: [[]], users: [[]], devices: [(None, [0], 0), (None, [], 0)] }, specs = [RuleSpec { serial: 0, name: "\\", description: "", block: false, enabled: true, who: [(55, 158)], except: [(151, 56)], reaches: [(62, 103)], ports: [], schedule: None, requires: [] }], minutes = 0
+cc aa1f2a4a5603c354af5367e59a7f26ad531e8af898b9b5ed2fbe640e7bfa87e2 # shrinks to world = World { groups: [[]], users: [[]], devices: [(None, [], 0), (None, [], 0)] }, specs = [RuleSpec { serial: 0, name: "'", description: "", block: false, enabled: false, who: [(0, 0)], except: [(0, 0)], reaches: [(0, 0)], ports: [], schedule: None, requires: [] }]

@@ -795,7 +795,7 @@ proptest! {
 
         // Impact equals the diff of every outbound view.
         let impact = Compiler::impact(&before, &after, &changes, ImpactOptions {
-            online: Some(&|device: DeviceId| device.local().as_bytes()[2] % 2 == 0),
+            online: Some(&|device: DeviceId| device.local().as_bytes()[2].is_multiple_of(2)),
             peer_cap: Some(1),
             examples: 3,
         });
