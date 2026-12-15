@@ -7,7 +7,7 @@
 targets:
   AcequiaApp:
     sources:
-      - path: "../../../../../../../../.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/istmo-opener-0.1.1-alpha.11/native/ios"
+      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/56f17fe/plugins/opener/native/ios"
         name: ISTMO_OPENER
         type: group
         createIntermediateGroups: true
