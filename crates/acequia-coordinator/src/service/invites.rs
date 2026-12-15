@@ -27,7 +27,7 @@ pub enum NewInviteTarget {
 /// What a checked redemption leads to.
 enum Redemption {
     /// The key already registered this device with the same name.
-    Registered(Registration),
+    Registered(Box<Registration>),
     /// The invite admits a new device.
     Admitted(Invite),
 }
@@ -156,13 +156,13 @@ impl<C: Clock> Coordinator<C> {
         let checked = self.check_redemption(&mut tx, id, request).await?;
         tx.commit().await?;
         if let Redemption::Registered(registration) = checked {
-            return Ok(registration);
+            return Ok(*registration);
         }
         // Checked again under the lock: the invite may have been used up,
         // revoked or the name taken in between.
         let mut tx = self.directory_write().await?;
         let invite = match self.check_redemption(&mut tx, id, request).await? {
-            Redemption::Registered(registration) => return Ok(registration),
+            Redemption::Registered(registration) => return Ok(*registration),
             Redemption::Admitted(invite) => invite,
         };
         let now = self.now();
@@ -221,7 +221,7 @@ impl<C: Clock> Coordinator<C> {
         if let Some(device) = tx.live_device_by_key(self.org, &request.public_key).await? {
             return self
                 .registered_again(id, &device, request)
-                .map(Redemption::Registered);
+                .map(|registration| Redemption::Registered(Box::new(registration)));
         }
         let rejection = match invite.status(self.now()) {
             InviteStatus::Active => None,

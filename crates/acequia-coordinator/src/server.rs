@@ -43,11 +43,11 @@ mod router;
 mod session;
 mod sources;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use acequia_core::control::{
@@ -71,6 +71,7 @@ use crate::{
     Affected, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, Coordinator, Dispatch, RefreshScope,
 };
 use session::{Input, Session, SessionId};
+use sources::Source;
 
 /// UDP port `serve` listens on by default.
 pub const DEFAULT_PORT: u16 = 7447;
@@ -104,8 +105,16 @@ const PRUNE_INTERVAL: Duration = Duration::from_hours(24);
 pub struct ServerConfig {
     /// UDP address to listen on.
     pub listen: SocketAddr,
-    /// Concurrent sessions; handshakes beyond it are dropped.
+    /// Concurrent sessions. When full, a handshake evicts the oldest
+    /// session that has not identified a device yet, or is dropped when
+    /// every session has.
     pub max_sessions: usize,
+    /// Sessions that have not registered or authenticated a device yet;
+    /// a new one beyond it evicts the oldest.
+    pub max_unidentified: usize,
+    /// Unidentified sessions from one source (IPv4 `/24`, IPv6 `/56`); a
+    /// new one beyond it evicts that source's oldest.
+    pub unidentified_per_source: usize,
     /// Time from the handshake to a registered or authenticated device.
     pub auth_timeout: Duration,
     /// Silence after which a session is closed.
@@ -161,6 +170,8 @@ impl Default for ServerConfig {
         Self {
             listen: SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), DEFAULT_PORT),
             max_sessions: 10_000,
+            max_unidentified: 1_024,
+            unidentified_per_source: 64,
             auth_timeout: Duration::from_secs(10),
             session_timeout: Duration::from_secs(60),
             revision_poll: Duration::from_secs(1),
@@ -219,6 +230,7 @@ pub enum ServeError {
 pub struct ServerStats {
     sessions: AtomicUsize,
     rejected_sessions: AtomicU64,
+    evicted_sessions: AtomicU64,
     revision_syncs: AtomicU64,
 }
 
@@ -233,6 +245,12 @@ impl ServerStats {
     #[must_use]
     pub fn rejected_sessions(&self) -> u64 {
         self.rejected_sessions.load(Ordering::Relaxed)
+    }
+
+    /// Unidentified sessions closed to make room for newer ones.
+    #[must_use]
+    pub fn evicted_sessions(&self) -> u64 {
+        self.evicted_sessions.load(Ordering::Relaxed)
     }
 
     /// Syncs sessions ran because the directory revision moved (not the
@@ -452,6 +470,7 @@ impl<C: Clock + 'static> Server<C> {
             shared,
             stats,
             sessions: HashMap::new(),
+            unidentified: BTreeMap::new(),
             tasks: JoinSet::new(),
             next_id: 0,
             links: HashMap::new(),
@@ -505,6 +524,9 @@ struct Dispatcher<C> {
     shared: Arc<Shared<C>>,
     stats: Arc<ServerStats>,
     sessions: HashMap<PeerAddr, Slot>,
+    /// Sessions that had not identified a device when last looked at,
+    /// oldest first (ids grow).
+    unidentified: BTreeMap<SessionId, Pending>,
     tasks: JoinSet<(PeerAddr, SessionId)>,
     next_id: u64,
     /// Replica links, with their writer tasks.
@@ -518,6 +540,14 @@ struct Dispatcher<C> {
 struct Slot {
     id: SessionId,
     inbox: mpsc::Sender<Input>,
+}
+
+/// A session not identified yet.
+struct Pending {
+    peer: PeerAddr,
+    source: Source,
+    /// Set by the session once a device registered or authenticated.
+    identified: Arc<AtomicBool>,
 }
 
 impl<C: Clock + 'static> Dispatcher<C> {
@@ -597,7 +627,7 @@ impl<C: Clock + 'static> Dispatcher<C> {
             self.open_link(peer);
             return;
         }
-        if self.sessions.len() >= self.shared.config.max_sessions {
+        if !self.make_room(Source::from(peer)) {
             self.stats.rejected_sessions.fetch_add(1, Ordering::Relaxed);
             tracing::warn!("session limit reached; dropping a handshake");
             let _known = self.shared.sender.remove_peer(peer);
@@ -606,12 +636,22 @@ impl<C: Clock + 'static> Dispatcher<C> {
         self.next_id += 1;
         let id = SessionId(self.next_id);
         let (inbox, input) = mpsc::channel(self.shared.config.session_queue);
+        let identified = Arc::new(AtomicBool::new(false));
+        self.unidentified.insert(
+            id,
+            Pending {
+                peer,
+                source: Source::from(peer),
+                identified: Arc::clone(&identified),
+            },
+        );
         let session = Session::new(
             id,
             peer,
             DevicePublicKey::from_bytes(key),
             Arc::clone(&self.shared),
             inbox.downgrade(),
+            identified,
             input,
         );
         self.tasks.spawn(async move {
@@ -623,6 +663,56 @@ impl<C: Clock + 'static> Dispatcher<C> {
             .sessions
             .store(self.sessions.len(), Ordering::Relaxed);
         tracing::debug!(session = %id, "session opened");
+    }
+
+    /// Makes room for a session from `source`: evicts the oldest
+    /// unidentified session of that source past its cap, the oldest
+    /// unidentified one past the budget of unidentified sessions, and the
+    /// oldest unidentified one when every session slot is taken. False
+    /// when every session identified a device and none is left.
+    fn make_room(&mut self, source: Source) -> bool {
+        let sessions = &self.sessions;
+        self.unidentified.retain(|id, pending| {
+            !pending.identified.load(Ordering::Relaxed)
+                && sessions
+                    .get(&pending.peer)
+                    .is_some_and(|slot| slot.id == *id)
+        });
+        let shared = Arc::clone(&self.shared);
+        let config = &shared.config;
+        let same: Vec<SessionId> = self
+            .unidentified
+            .iter()
+            .filter(|(_, pending)| pending.source == source)
+            .map(|(&id, _)| id)
+            .collect();
+        if same.len() >= config.unidentified_per_source.max(1) {
+            self.evict(same[0]);
+        }
+        if self.unidentified.len() >= config.max_unidentified.max(1)
+            && let Some(&oldest) = self.unidentified.keys().next()
+        {
+            self.evict(oldest);
+        }
+        if self.sessions.len() < config.max_sessions {
+            return true;
+        }
+        match self.unidentified.keys().next() {
+            Some(&oldest) => {
+                self.evict(oldest);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Closes the unidentified session `id`.
+    fn evict(&mut self, id: SessionId) {
+        if let Some(pending) = self.unidentified.remove(&id) {
+            self.stats.evicted_sessions.fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(session = %id, "unidentified session evicted for a newer one");
+            self.drop_session(pending.peer);
+        }
     }
 
     /// Closes the session of `peer` now.

@@ -54,7 +54,7 @@ const MAX_ENDPOINTS: usize = 16;
 const CHUNK_WINDOW: usize = 4;
 
 /// Identifies a session in logs (never the node's address).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub(super) struct SessionId(pub(super) u64);
 
 impl fmt::Display for SessionId {
@@ -271,6 +271,9 @@ pub(super) struct Session<C> {
     /// This session's own queue, for its mailbox; weak, so the queue
     /// closes when the dispatcher drops the session.
     inbox: mpsc::WeakSender<Input>,
+    /// Tells the dispatcher a device identified, so this session is no
+    /// longer evicted for newer unidentified ones.
+    identified: Arc<std::sync::atomic::AtomicBool>,
     version: ProtocolVersion,
     phase: Phase,
     /// The last transfer id used.
@@ -284,6 +287,7 @@ impl<C: Clock + 'static> Session<C> {
         key: DevicePublicKey,
         shared: Arc<Shared<C>>,
         inbox: mpsc::WeakSender<Input>,
+        identified: Arc<std::sync::atomic::AtomicBool>,
         input: mpsc::Receiver<Input>,
     ) -> Self {
         Self {
@@ -293,6 +297,7 @@ impl<C: Clock + 'static> Session<C> {
             shared,
             input,
             inbox,
+            identified,
             version: ProtocolVersion::HELLO,
             phase: Phase::Hello,
             transfers: 0,
@@ -622,6 +627,7 @@ impl<C: Clock + 'static> Session<C> {
         budget: u32,
         mut held: Vec<HeldPair>,
     ) -> Flow {
+        self.identified.store(true, Ordering::Relaxed);
         let config = &self.shared.config;
         let mailbox = Arc::new(Mailbox::new(self.inbox.clone()));
         self.shared

@@ -28,6 +28,8 @@
 //! listen = "[::]:7447"
 //! key_file = "/var/lib/acequia-coordinator/coordinator.key"
 //! max_sessions = 10000
+//! max_unidentified = 1024
+//! unidentified_per_source = 64
 //! auth_timeout_secs = 10
 //! session_timeout_secs = 60
 //! revision_poll_ms = 1000
@@ -166,9 +168,16 @@ pub struct ServeConfig {
     /// The coordinator's transport key (X25519), the key nodes pin.
     /// Default: `coordinator.key` in the state directory.
     pub key_file: Option<PathBuf>,
-    /// Concurrent node sessions; handshakes beyond it are dropped.
-    /// Default: 10 000.
+    /// Concurrent node sessions; when full, the oldest session that has
+    /// not identified a device yet makes room, and handshakes are dropped
+    /// only when every session has. Default: 10 000.
     pub max_sessions: Option<u32>,
+    /// Sessions that have not identified a device yet; a new one beyond it
+    /// evicts the oldest. Default: 1 024.
+    pub max_unidentified: Option<u32>,
+    /// Unidentified sessions from one IPv4 `/24` or IPv6 `/56`; a new one
+    /// beyond it evicts that source's oldest. Default: 64.
+    pub unidentified_per_source: Option<u32>,
     /// Seconds a session may take from its handshake to a registered or
     /// authenticated device. Default: 10.
     pub auth_timeout_secs: Option<u32>,
@@ -465,6 +474,13 @@ impl ServeConfig {
             listen: self.listen.unwrap_or(defaults.listen),
             max_sessions: positive(self.max_sessions, "max_sessions")?
                 .map_or(defaults.max_sessions, |n| n as usize),
+            max_unidentified: positive(self.max_unidentified, "max_unidentified")?
+                .map_or(defaults.max_unidentified, |n| n as usize),
+            unidentified_per_source: positive(
+                self.unidentified_per_source,
+                "unidentified_per_source",
+            )?
+            .map_or(defaults.unidentified_per_source, |n| n as usize),
             auth_timeout: seconds(
                 self.auth_timeout_secs,
                 "auth_timeout_secs",

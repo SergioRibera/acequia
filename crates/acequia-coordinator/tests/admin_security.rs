@@ -113,6 +113,10 @@ async fn redeem(h: &Harness, reply: AdminReply, name: &str) -> Result<(), Error>
 /// deleting a role holder would hand them the owner's rights or take an
 /// administrator out unseen. Deleting a role holder needs their roles
 /// taken away first, by anyone.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario per kind of target, read top to bottom"
+)]
 async fn people_admins_reach_only_people_without_roles(h: Harness) {
     let olga = member(&h, "olga", "olga-laptop").await;
     grant(&h, olga.owner, Role::Owner).await;
@@ -617,13 +621,7 @@ async fn exit_notices_follow_transitions(h: Harness) {
     .await
     .unwrap();
     assert_eq!(h.admin.exit_presence(gw.id, false).await.unwrap().len(), 1);
-    assert!(
-        h.admin
-            .exit_presence(gw.id, false)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(h.admin.exit_presence(gw.id, false).await.unwrap().len(), 0);
     h.clock
         .advance(acequia_coordinator::EXIT_NOTICE_COOLDOWN_SECS);
     assert_eq!(h.admin.exit_presence(gw.id, false).await.unwrap().len(), 1);

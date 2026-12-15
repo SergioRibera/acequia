@@ -90,6 +90,7 @@ on_every_backend!(
     pairs_reach_neither_database_nor_logs,
     failed_redemptions_are_limited_per_source,
     resync_floods_are_coalesced,
+    unidentified_sessions_make_room_for_nodes,
 );
 
 /// How long a test waits for something that should happen.
@@ -1897,5 +1898,56 @@ async fn resync_floods_are_coalesced(h: Harness) {
     assert!((1..=3).contains(&burst), "{burst} snapshots for 20 resyncs");
     let later = snapshots_within(&mut conn, Duration::from_secs(6)).await;
     assert!(later <= 1, "{later} more snapshots");
+    control.stop().await;
+}
+
+/// Handshakes that never identify a device cannot hold the session slots:
+/// they have a small budget of their own, and the oldest of them makes
+/// room when the server is full.
+async fn unidentified_sessions_make_room_for_nodes(h: Harness) {
+    let control = Control::start_with(
+        &h,
+        ServerConfig {
+            max_sessions: 4,
+            max_unidentified: 2,
+            unidentified_per_source: 2,
+            // Idle handshakes must not leave on their own during the test.
+            auth_timeout: Duration::from_secs(60),
+            session_timeout: Duration::from_secs(60),
+            ..test_config()
+        },
+    )
+    .await;
+    let first = Node::register(&h, &control, "first").await;
+    let second = Node::register(&h, &control, "second").await;
+    let mut idle = Vec::new();
+    for _ in 0..4 {
+        idle.push(raw_client(&control).await);
+    }
+    // Two nodes and the two newest idle handshakes.
+    control.sessions_reach(4).await;
+    let code = invite(&h).await;
+    let (third, mut events) = Session::start(
+        control.config(StaticKeypair::generate().unwrap()),
+        Credentials::Invite {
+            code,
+            name: DeviceName::try_from("third").unwrap(),
+        },
+        None,
+    );
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        until(&mut events, |event| match event {
+            Event::Registered(_) => Some(()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("a node was turned away by idle handshakes");
+    assert_eq!(control.stats.evicted_sessions(), 3);
+    third.shutdown().await;
+    first.session.shutdown().await;
+    second.session.shutdown().await;
+    drop(idle);
     control.stop().await;
 }

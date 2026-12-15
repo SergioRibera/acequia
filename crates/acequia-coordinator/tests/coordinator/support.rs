@@ -46,6 +46,10 @@ pub(crate) struct Harness {
     pub(crate) key_file: OrgKeyFile,
     pub(crate) dir: tempfile::TempDir,
     /// The test database, on Postgres.
+    #[allow(
+        dead_code,
+        reason = "read by some of the test binaries sharing this module"
+    )]
     pub(crate) postgres: Option<String>,
     next_key: AtomicU8,
 }
