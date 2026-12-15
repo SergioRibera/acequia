@@ -27,6 +27,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod account;
 pub mod dataplane;
 pub mod dns;
 pub mod engine;

@@ -612,7 +612,8 @@ impl<D: DataPlane> Node<D> {
             let _ = reply.send(Err(IpcError::Busy));
             return;
         }
-        self.admin_calls.spawn(account::admin(session, call, reply));
+        self.admin_calls
+            .spawn(acequia_tunnel::account::admin(session, call, reply));
     }
 
     async fn login(&mut self, login: Login) -> Result<(), IpcError> {
@@ -752,10 +753,12 @@ impl<D: DataPlane> Node<D> {
         };
         let (session, events) = Session::resume(config, credentials, held);
         let session = Arc::new(session);
-        self.session_tasks.spawn(account::forward_notices(
-            Arc::clone(&session),
-            Arc::clone(&self.shared),
-        ));
+        let shared = Arc::clone(&self.shared);
+        self.session_tasks
+            .spawn(acequia_tunnel::account::forward_notices(
+                Arc::clone(&session),
+                move |notice| shared.publish_notice(notice),
+            ));
         self.session_tasks.spawn(account::report_posture(
             Arc::clone(&session),
             Arc::clone(&self.shared),
