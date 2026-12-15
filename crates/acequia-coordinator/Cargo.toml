@@ -19,18 +19,23 @@ acequia-core.workspace       = true
 acequia-dns.workspace        = true
 acequia-policy.workspace     = true
 blake3.workspace             = true
+bytes.workspace              = true
 clap.workspace               = true
 confex.workspace             = true
 getrandom.workspace          = true
 istmo-core.workspace         = true
+istmo-macros.workspace       = true
+istmo-plugins.workspace      = true
 postcard.workspace           = true
 serde.workspace              = true
 sqlx.workspace               = true
 thiserror.workspace          = true
-tokio                        = { workspace = true, features = ["rt", "macros", "sync"] }
+tokio                        = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 tracing.workspace            = true
 tracing-subscriber.workspace = true
+zudp.workspace               = true
 
 [dev-dependencies]
-tempfile.workspace = true
-tokio              = { workspace = true, features = ["net", "io-util", "sync"] }
+acequia-session.workspace = true
+tempfile.workspace        = true
+tokio                     = { workspace = true, features = ["net", "io-util", "sync"] }

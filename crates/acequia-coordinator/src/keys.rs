@@ -1,19 +1,23 @@
-//! The organization signing key on disk.
+//! The coordinator's secret keys on disk.
 //!
-//! The key lives in a file of its own in the state directory, never in the
-//! database: a database dump or replica does not carry it, and the file is
-//! created `0600` inside a `0700` directory on Unix. Format: one line
-//! `acequia-org-key v1 <64 hex digits>`.
+//! Keys live in files of their own in the state directory, never in the
+//! database: a database dump or replica does not carry them, and the files
+//! are created `0600` inside a `0700` directory on Unix (loading refuses
+//! files other users can read). Every replica needs both files.
+//!
+//! - [`OrgKeyFile`]: the organization's Ed25519 signing key, one line
+//!   `acequia-org-key v1 <64 hex digits>`.
+//! - [`TransportKeyFile`]: the coordinator's X25519 static key for the zudp
+//!   control transport, which nodes pin, one line
+//!   `acequia-coordinator-key v1 <64 hex digits>`.
 
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use acequia_core::OrgSigningKey;
+use acequia_core::{OrgSigningKey, StaticKeypair};
 
-const HEADER: &str = "acequia-org-key v1 ";
-
-/// Why the key file could not be written or read.
+/// Why a key file could not be written or read.
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
     /// Refusing to overwrite an existing key.
@@ -57,13 +61,14 @@ pub enum KeyError {
 
 /// Location of the organization key file.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OrgKeyFile {
-    path: PathBuf,
-}
+pub struct OrgKeyFile(SecretFile);
 
 impl From<PathBuf> for OrgKeyFile {
     fn from(path: PathBuf) -> Self {
-        Self { path }
+        Self(SecretFile {
+            path,
+            header: "acequia-org-key v1 ",
+        })
     }
 }
 
@@ -71,7 +76,7 @@ impl OrgKeyFile {
     /// The file's path.
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.0.path
     }
 
     /// Writes `key` to a new file, creating private parent directories as
@@ -82,6 +87,85 @@ impl OrgKeyFile {
     /// [`KeyError::Exists`] when the file exists, [`KeyError::Io`] when it
     /// cannot be written.
     pub fn create(&self, key: &OrgSigningKey) -> Result<(), KeyError> {
+        let mut secret = key.to_secret();
+        let written = self.0.create(&secret);
+        secret.fill(0);
+        written
+    }
+
+    /// Reads the key.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError`] when the file is missing, unreadable, accessible to
+    /// other users (Unix) or malformed.
+    pub fn load(&self) -> Result<OrgSigningKey, KeyError> {
+        let mut secret = self.0.load()?;
+        let key = OrgSigningKey::from_secret(&secret);
+        secret.fill(0);
+        Ok(key)
+    }
+
+    /// Deletes the file (used to undo a failed `init`).
+    pub(crate) fn remove(&self) -> Result<(), KeyError> {
+        self.0.remove()
+    }
+}
+
+/// Location of the coordinator's transport key file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransportKeyFile(SecretFile);
+
+impl From<PathBuf> for TransportKeyFile {
+    fn from(path: PathBuf) -> Self {
+        Self(SecretFile {
+            path,
+            header: "acequia-coordinator-key v1 ",
+        })
+    }
+}
+
+impl TransportKeyFile {
+    /// The file's path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0.path
+    }
+
+    /// Writes `key` to a new file, creating private parent directories as
+    /// needed.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::Exists`] when the file exists, [`KeyError::Io`] when it
+    /// cannot be written.
+    pub fn create(&self, key: &StaticKeypair) -> Result<(), KeyError> {
+        self.0.create(key.secret())
+    }
+
+    /// Reads the key.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError`] when the file is missing, unreadable, accessible to
+    /// other users (Unix) or malformed.
+    pub fn load(&self) -> Result<StaticKeypair, KeyError> {
+        let mut secret = self.0.load()?;
+        let key = StaticKeypair::from_secret(&secret);
+        secret.fill(0);
+        Ok(key)
+    }
+}
+
+/// A file holding one 32-byte secret after a format header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SecretFile {
+    path: PathBuf,
+    header: &'static str,
+}
+
+impl SecretFile {
+    fn create(&self, secret: &[u8; 32]) -> Result<(), KeyError> {
         if let Some(dir) = self.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             create_private_dir(dir)?;
         }
@@ -94,27 +178,19 @@ impl OrgKeyFile {
                 self.io("create", source)
             }
         })?;
-        let mut secret = key.to_secret();
-        let mut line = Vec::with_capacity(HEADER.len() + 65);
-        line.extend_from_slice(HEADER.as_bytes());
-        for byte in secret {
+        let mut line = Vec::with_capacity(self.header.len() + 65);
+        line.extend_from_slice(self.header.as_bytes());
+        for &byte in secret {
             line.extend_from_slice(&hex_pair(byte));
         }
         line.push(b'\n');
         let written = file.write_all(&line).and_then(|()| file.sync_all());
-        // Overwrite the secret's copies before freeing them.
+        // Overwrite the secret's copy before freeing it.
         line.fill(0);
-        secret.fill(0);
         written.map_err(|source| self.io("write", source))
     }
 
-    /// Reads the key.
-    ///
-    /// # Errors
-    ///
-    /// [`KeyError`] when the file is missing, unreadable, accessible to
-    /// other users (Unix) or malformed.
-    pub fn load(&self) -> Result<OrgSigningKey, KeyError> {
+    fn load(&self) -> Result<[u8; 32], KeyError> {
         let text = fs::read_to_string(&self.path).map_err(|source| {
             if source.kind() == io::ErrorKind::NotFound {
                 KeyError::Missing {
@@ -128,7 +204,10 @@ impl OrgKeyFile {
         let malformed = || KeyError::Malformed {
             path: self.path.clone(),
         };
-        let hex = text.trim_end().strip_prefix(HEADER).ok_or_else(malformed)?;
+        let hex = text
+            .trim_end()
+            .strip_prefix(self.header)
+            .ok_or_else(malformed)?;
         if hex.len() != 64 {
             return Err(malformed());
         }
@@ -137,13 +216,10 @@ impl OrgKeyFile {
             let pair = std::str::from_utf8(pair).map_err(|_| malformed())?;
             *byte = u8::from_str_radix(pair, 16).map_err(|_| malformed())?;
         }
-        let key = OrgSigningKey::from_secret(&secret);
-        secret.fill(0);
-        Ok(key)
+        Ok(secret)
     }
 
-    /// Deletes the file (used to undo a failed `init`).
-    pub(crate) fn remove(&self) -> Result<(), KeyError> {
+    fn remove(&self) -> Result<(), KeyError> {
         fs::remove_file(&self.path).map_err(|source| self.io("remove", source))
     }
 
@@ -241,6 +317,29 @@ mod tests {
             assert_eq!(mode(file.path()), 0o600);
             assert_eq!(mode(&dir.path().join("state")), 0o700);
             fs::set_permissions(file.path(), fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(matches!(file.load(), Err(KeyError::Permissions { .. })));
+        }
+    }
+
+    #[test]
+    fn transport_key_round_trips_and_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = TransportKeyFile::from(dir.path().join("state").join("coordinator.key"));
+        let key = StaticKeypair::generate().unwrap();
+        file.create(&key).unwrap();
+        assert_eq!(file.load().unwrap().public(), key.public());
+        assert!(matches!(file.create(&key), Err(KeyError::Exists { .. })));
+        // An organization key file is not a transport key file.
+        let org = OrgKeyFile::from(dir.path().join("org.key"));
+        org.create(&OrgSigningKey::generate().unwrap()).unwrap();
+        assert!(matches!(
+            TransportKeyFile::from(org.path().to_owned()).load(),
+            Err(KeyError::Malformed { .. })
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(file.path(), fs::Permissions::from_mode(0o640)).unwrap();
             assert!(matches!(file.load(), Err(KeyError::Permissions { .. })));
         }
     }

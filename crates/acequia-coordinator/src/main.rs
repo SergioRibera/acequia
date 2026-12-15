@@ -9,6 +9,9 @@ use clap::Parser as _;
 fn main() -> ExitCode {
     let cli = cli::Cli::parse();
     let result = cli.settings().and_then(|settings| {
+        if cli.is_serve() {
+            return cli::Cli::serve(settings);
+        }
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

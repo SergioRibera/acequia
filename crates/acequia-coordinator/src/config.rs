@@ -23,12 +23,21 @@
 //! [invite]
 //! ttl_hours = 168
 //! max_uses = 1
+//!
+//! [serve]
+//! listen = "[::]:7447"
+//! key_file = "/var/lib/acequia-coordinator/coordinator.key"
+//! max_sessions = 10000
+//! auth_timeout_secs = 10
+//! session_timeout_secs = 60
+//! revision_poll_ms = 1000
 //! ```
 //!
 //! Environment variables use `__` for nesting:
 //! `ACEQUIA_COORDINATOR_DATABASE__URL`, `ACEQUIA_COORDINATOR_LOG`.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -39,7 +48,8 @@ use confex::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::keys::OrgKeyFile;
+use crate::keys::{OrgKeyFile, TransportKeyFile};
+use crate::server::ServerConfig;
 
 /// App id for istmo's paths: the directory name under each base directory.
 pub const APP_ID: &str = env!("CARGO_PKG_NAME");
@@ -51,6 +61,8 @@ pub const CONFIG_FILE: &str = "config.toml";
 pub const SQLITE_FILE: &str = "coordinator.db";
 /// Name of the organization key file in the state directory.
 pub const KEY_FILE: &str = "org.key";
+/// Name of the coordinator's transport key file in the state directory.
+pub const TRANSPORT_KEY_FILE: &str = "coordinator.key";
 
 /// Configuration as written in the file and environment. Every field is
 /// optional; [`Config::resolve`] fills the defaults.
@@ -62,12 +74,20 @@ pub struct Config {
     pub log: Option<String>,
     /// Directory for the SQLite database and the organization key.
     pub state_dir: Option<PathBuf>,
+    // Sections merge key by key across layers: overriding one key (say
+    // `--database-url`) keeps the section's other keys from the file.
     /// Database settings.
+    #[config(merge = "deep")]
     pub database: DatabaseConfig,
     /// Organization settings.
+    #[config(merge = "deep")]
     pub org: OrgConfig,
     /// Defaults for new invites.
+    #[config(merge = "deep")]
     pub invite: InviteConfig,
+    /// The control server (`serve`).
+    #[config(merge = "deep")]
+    pub serve: ServeConfig,
 }
 
 /// `[database]` section.
@@ -101,6 +121,31 @@ pub struct InviteConfig {
     pub max_uses: Option<u32>,
 }
 
+/// `[serve]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServeConfig {
+    /// UDP address of the zudp control listener. Default: `[::]:7447`
+    /// ([`DEFAULT_PORT`] on every address, IPv4 included where the system
+    /// maps it into IPv6).
+    pub listen: Option<SocketAddr>,
+    /// The coordinator's transport key (X25519), the key nodes pin.
+    /// Default: `coordinator.key` in the state directory.
+    pub key_file: Option<PathBuf>,
+    /// Concurrent node sessions; handshakes beyond it are dropped.
+    /// Default: 10 000.
+    pub max_sessions: Option<u32>,
+    /// Seconds a session may take from its handshake to a registered or
+    /// authenticated device. Default: 10.
+    pub auth_timeout_secs: Option<u32>,
+    /// Seconds of silence after which a session is closed (nodes send
+    /// keepalives well inside it). Default: 60.
+    pub session_timeout_secs: Option<u32>,
+    /// Milliseconds between checks of the directory revision, which push
+    /// netmap updates to connected nodes. Default: 1000.
+    pub revision_poll_ms: Option<u32>,
+}
+
 /// Overrides from the command line; `None` leaves the lower layers alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overrides {
@@ -110,6 +155,8 @@ pub struct Overrides {
     pub state_dir: Option<PathBuf>,
     /// `--log`.
     pub log: Option<String>,
+    /// `serve --listen`.
+    pub listen: Option<SocketAddr>,
 }
 
 impl From<Overrides> for CliSource {
@@ -128,6 +175,15 @@ impl From<Overrides> for CliSource {
         }
         if let Some(log) = overrides.log {
             pairs.push(("log".to_owned(), text(log)));
+        }
+        if let Some(listen) = overrides.listen {
+            pairs.push((
+                "serve".to_owned(),
+                ConfigValue::Table(BTreeMap::from([(
+                    "listen".to_owned(),
+                    text(listen.to_string()),
+                )])),
+            ));
         }
         pairs.into_iter().collect()
     }
@@ -157,6 +213,9 @@ pub enum ConfigError {
     /// `invite.ttl_hours` is zero.
     #[error("invite.ttl_hours must be at least 1")]
     InviteTtl,
+    /// A `serve` limit or timeout is zero.
+    #[error("serve.{0} must be at least 1")]
+    ServeZero(&'static str),
 }
 
 /// Platform directories, from istmo.
@@ -223,6 +282,10 @@ pub struct Settings {
     pub key_file: OrgKeyFile,
     /// Defaults for new invites.
     pub invite: InviteDefaults,
+    /// The coordinator's transport key file.
+    pub transport_key_file: TransportKeyFile,
+    /// The control server.
+    pub serve: ServerConfig,
 }
 
 impl Config {
@@ -282,6 +345,12 @@ impl Config {
             Some(uses) => Some(uses),
             None => defaults.max_uses,
         };
+        let transport_key_file = self
+            .serve
+            .key_file
+            .clone()
+            .unwrap_or_else(|| state_dir.join(TRANSPORT_KEY_FILE));
+        let serve = self.serve.resolve()?;
         Ok(Settings {
             log: self.log.unwrap_or_else(|| "info".to_owned()),
             state_dir,
@@ -290,6 +359,43 @@ impl Config {
             domain,
             key_file: OrgKeyFile::from(key_file),
             invite: InviteDefaults { ttl, max_uses },
+            transport_key_file: TransportKeyFile::from(transport_key_file),
+            serve,
+        })
+    }
+}
+
+impl ServeConfig {
+    fn resolve(&self) -> Result<ServerConfig, ConfigError> {
+        let defaults = ServerConfig::default();
+        let positive = |value: Option<u32>, name| match value {
+            Some(0) => Err(ConfigError::ServeZero(name)),
+            other => Ok(other),
+        };
+        let seconds = |value: Option<u32>, name, default| {
+            Ok::<_, ConfigError>(
+                positive(value, name)?.map_or(default, |s| Duration::from_secs(u64::from(s))),
+            )
+        };
+        Ok(ServerConfig {
+            listen: self.listen.unwrap_or(defaults.listen),
+            max_sessions: positive(self.max_sessions, "max_sessions")?
+                .map_or(defaults.max_sessions, |n| n as usize),
+            auth_timeout: seconds(
+                self.auth_timeout_secs,
+                "auth_timeout_secs",
+                defaults.auth_timeout,
+            )?,
+            session_timeout: seconds(
+                self.session_timeout_secs,
+                "session_timeout_secs",
+                defaults.session_timeout,
+            )?,
+            revision_poll: positive(self.revision_poll_ms, "revision_poll_ms")?
+                .map_or(defaults.revision_poll, |ms| {
+                    Duration::from_millis(u64::from(ms))
+                }),
+            ..defaults
         })
     }
 }
@@ -317,6 +423,12 @@ mod tests {
         );
         assert_eq!(settings.invite, InviteDefaults::default());
         assert_eq!(settings.log, "info");
+        assert_eq!(
+            settings.transport_key_file.path(),
+            root.join("lib").join(TRANSPORT_KEY_FILE)
+        );
+        assert_eq!(settings.serve, ServerConfig::default());
+        assert_eq!(settings.serve.listen.port(), crate::server::DEFAULT_PORT);
     }
 
     #[test]
@@ -326,11 +438,13 @@ mod tests {
         std::fs::write(
             &file,
             "log = \"debug\"\n[database]\nurl = \"sqlite::memory:\"\nmax_connections = 3\n\
-             [org]\ndomain = \"Acme.Example\"\n[invite]\nttl_hours = 2\nmax_uses = 0\n",
+             [org]\ndomain = \"Acme.Example\"\n[invite]\nttl_hours = 2\nmax_uses = 0\n\
+             [serve]\nlisten = \"127.0.0.1:9000\"\nmax_sessions = 5\nrevision_poll_ms = 250\n",
         )
         .unwrap();
         let overrides = Overrides {
             log: Some("warn".to_owned()),
+            listen: Some("127.0.0.1:9001".parse().unwrap()),
             ..Overrides::default()
         };
         let settings = Config::load(&file, true, overrides)
@@ -343,6 +457,12 @@ mod tests {
         assert_eq!(settings.domain.unwrap().as_str(), "acme.example");
         assert_eq!(settings.invite.ttl, Duration::from_hours(2));
         assert_eq!(settings.invite.max_uses, None);
+        assert_eq!(
+            settings.serve.listen,
+            "127.0.0.1:9001".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(settings.serve.max_sessions, 5);
+        assert_eq!(settings.serve.revision_poll, Duration::from_millis(250));
     }
 
     #[test]

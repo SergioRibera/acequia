@@ -9,6 +9,7 @@ pub mod config;
 mod error;
 pub mod keys;
 pub mod model;
+pub mod server;
 mod service;
 pub mod store;
 

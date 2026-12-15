@@ -1,8 +1,8 @@
 //! Human-readable output of the admin commands.
 
+use acequia_coordinator::config::Settings;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
 
 use acequia_coordinator::model::{
     Device, Group, GroupBlocklist, Invite, InviteTarget, Org, SystemClock, User, UserKind,
@@ -11,8 +11,8 @@ use acequia_coordinator::{
     Coordinator, Error, GroupMembers, PolicyReport, RefreshOutcome, RefreshReport,
 };
 use acequia_core::{
-    BlocklistFormat, DeviceId, GroupId, Id, IdKind, InviteCode, Netmap, OrgPrefix, PortRange,
-    Protocol, Subject, UserId,
+    BlocklistFormat, CoordinatorKey, DeviceId, GroupId, Id, IdKind, InviteCode, Netmap, OrgPrefix,
+    PortRange, Protocol, Subject, UserId,
 };
 
 /// Names of every user, group and device, to print ids readably.
@@ -75,13 +75,22 @@ fn name_or_id<K: IdKind>(names: &BTreeMap<Id<K>, String>, id: Id<K>) -> String {
     names.get(&id).cloned().unwrap_or_else(|| id.to_string())
 }
 
-pub(super) fn org(org: &Org, key_file: &Path) {
+pub(super) fn org(org: &Org, settings: &Settings) {
     println!("organization {}", org.domain);
     println!("  id          {}", org.id);
     println!("  prefix      {}", OrgPrefix::from(org.id));
     println!("  revision    {}", org.revision);
     println!("  created     {}", org.created_at);
-    println!("  key file    {}", key_file.display());
+    println!("  key file    {}", settings.key_file.path().display());
+    match settings.transport_key_file.load() {
+        Ok(key) => println!("  coordinator {}", key.coordinator_key()),
+        Err(error) => println!("  coordinator ({error})"),
+    }
+    println!("  listen      {}", settings.serve.listen);
+}
+
+pub(super) fn coordinator_key(key: CoordinatorKey) {
+    println!("{key}");
 }
 
 pub(super) fn changed(changed: bool, state: &str) {
