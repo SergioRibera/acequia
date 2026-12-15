@@ -34,6 +34,9 @@ pub(crate) struct UnderlayBypass {
 
 #[derive(Debug, Default)]
 struct Inner {
+    /// Mark, table and rule priority, and whether strict reverse path
+    /// filtering is loosened (`[exit] loosen_rp_filter`).
+    config: SocketBypassConfig,
     active: RwLock<Option<SocketBypass>>,
     /// A socket was bound while [`UnderlayBypass::refresh`] held the
     /// bypass: it must get the hook again.
@@ -53,6 +56,16 @@ impl Inner {
 }
 
 impl UnderlayBypass {
+    /// A bypass started with `config` (see [`UnderlayBypass::start`]).
+    pub(crate) fn new(config: SocketBypassConfig) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                ..Inner::default()
+            }),
+        }
+    }
+
     /// What the transports run on each socket they bind.
     pub(crate) fn hook(&self) -> SocketHook {
         let inner = Arc::clone(&self.inner);
@@ -83,9 +96,10 @@ impl UnderlayBypass {
         if self.is_active() {
             return Ok(());
         }
-        let bypass = SocketBypass::new(tunnel, &SocketBypassConfig::default(), journal).await?;
+        let config = self.inner.config;
+        let bypass = SocketBypass::new(tunnel, &config, journal).await?;
         #[cfg(target_os = "linux")]
-        warn_strict_rp_filter(&bypass);
+        warn_strict_rp_filter(&config, &bypass);
         self.inner.missed.store(false, Ordering::Relaxed);
         *self
             .inner
@@ -112,7 +126,7 @@ impl UnderlayBypass {
         let change = bypass.refresh().await;
         #[cfg(target_os = "linux")]
         if matches!(change, Ok(BypassChange::Rerouted)) {
-            warn_strict_rp_filter(&bypass);
+            warn_strict_rp_filter(&self.inner.config, &bypass);
         }
         *self
             .inner
@@ -154,10 +168,15 @@ impl UnderlayBypass {
 
 /// Strict reverse path filtering on the physical interface drops the
 /// replies to exempted sockets (they come from addresses the main table
-/// routes into the tunnel); loose mode accepts them. The daemon does not
-/// change the host's sysctls: it says what to change.
+/// routes into the tunnel); loose mode accepts them. Unless configured to
+/// loosen it (istmo then switches it to loose for the bypass's lifetime,
+/// journaled and restored), the daemon leaves the host's sysctls alone and
+/// says what to change.
 #[cfg(target_os = "linux")]
-fn warn_strict_rp_filter(bypass: &SocketBypass) {
+fn warn_strict_rp_filter(config: &SocketBypassConfig, bypass: &SocketBypass) {
+    if config.loosens_rp_filter() {
+        return;
+    }
     let Some(gateway) = bypass.gateway(false) else {
         return;
     };
@@ -173,7 +192,7 @@ fn warn_strict_rp_filter(bypass: &SocketBypass) {
             interface,
             "strict reverse path filtering (rp_filter = 1) drops the replies the exit node's \
              bypass needs: set net.ipv4.conf.all.rp_filter and net.ipv4.conf.{interface}.rp_filter \
-             to 2 (loose)"
+             to 2 (loose), or set loosen_rp_filter = true in [exit]"
         );
     }
 }

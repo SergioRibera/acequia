@@ -77,6 +77,12 @@
 //! # When the exit node this device uses goes away: false sends internet
 //! # traffic directly until it is back, true blocks it.
 //! kill_switch = false
+//! # Linux, while this device's internet traffic goes through an exit node
+//! # (or the kill switch holds it): switch strict IPv4 reverse path
+//! # filtering (rp_filter = 1) on the physical interface to loose (2), which
+//! # the replies to the tunnel's own sockets need, and put the previous
+//! # values back afterwards. Off: the service only warns.
+//! loosen_rp_filter = false
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -95,7 +101,7 @@ use confex::{
     CliSource, ConfigLoader, ConfigSchema, ConfigValue, EnvSource, FileSource, LoadError,
     TomlFormat,
 };
-use istmo_vpn::desktop::{QueueDiscipline, TunConfig};
+use istmo_vpn::desktop::{QueueDiscipline, SocketBypassConfig, TunConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::dataplane::ZudpSettings;
@@ -171,6 +177,9 @@ pub struct ExitConfig {
     /// Block internet traffic while the exit node in use is gone.
     /// Default: false (send it directly).
     pub kill_switch: Option<bool>,
+    /// Linux: loosen strict reverse path filtering while the tunnel's own
+    /// sockets bypass a tunnel holding the default route. Default: false.
+    pub loosen_rp_filter: Option<bool>,
 }
 
 /// `[dataplane]` section.
@@ -433,6 +442,19 @@ pub struct ExitSettings {
     pub dns_upstreams: Vec<SocketAddr>,
     /// Block internet traffic while the exit node in use is gone.
     pub kill_switch: bool,
+    /// Loosen strict reverse path filtering (Linux) while the tunnel's own
+    /// sockets bypass a tunnel holding the default route.
+    pub loosen_rp_filter: bool,
+}
+
+impl ExitSettings {
+    /// How the tunnel's own sockets bypass a tunnel holding the default
+    /// route: istmo's defaults, loosening strict reverse path filtering
+    /// only when configured.
+    #[must_use]
+    pub fn socket_bypass(&self) -> SocketBypassConfig {
+        SocketBypassConfig::default().loosen_rp_filter(self.loosen_rp_filter)
+    }
 }
 
 /// Timings of the control session.
@@ -680,6 +702,7 @@ impl ExitConfig {
             },
             dns_upstreams: self.dns_upstreams.unwrap_or_default(),
             kill_switch: self.kill_switch.unwrap_or(false),
+            loosen_rp_filter: self.loosen_rp_filter.unwrap_or(false),
         })
     }
 }
@@ -711,6 +734,27 @@ mod tests {
         ));
         assert!(enabled.resolve_on(true).unwrap().enabled);
         assert!(!ExitConfig::default().resolve_on(false).unwrap().enabled);
+    }
+
+    #[test]
+    fn reverse_path_filtering_is_loosened_only_when_asked() {
+        let default = ExitConfig::default().resolve_on(true).unwrap();
+        assert!(!default.loosen_rp_filter);
+        assert_eq!(default.socket_bypass(), SocketBypassConfig::default());
+        assert!(!default.socket_bypass().loosens_rp_filter());
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        std::fs::write(&file, "[exit]\nloosen_rp_filter = true\n").unwrap();
+        let settings = Config::load(&file, true, Overrides::default())
+            .unwrap()
+            .resolve(&paths(dir.path()))
+            .unwrap();
+        assert!(settings.exit.loosen_rp_filter);
+        assert_eq!(
+            settings.exit.socket_bypass(),
+            SocketBypassConfig::default().loosen_rp_filter(true)
+        );
     }
 
     #[test]

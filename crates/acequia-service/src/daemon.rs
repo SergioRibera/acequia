@@ -232,6 +232,8 @@ impl Daemon {
         let (peer_requests_tx, peer_requests) = mpsc::channel(PEER_REQUEST_QUEUE);
         let (tunnel_events_tx, tunnel_events) = mpsc::channel(TUNNEL_EVENT_QUEUE);
         let mut node = Node {
+            // Before `settings` moves in.
+            underlay: UnderlayBypass::new(settings.exit.socket_bypass()),
             settings,
             state,
             journals,
@@ -246,7 +248,6 @@ impl Daemon {
             identified: false,
             events: None,
             relay: None,
-            underlay: UnderlayBypass::default(),
             offline: HashSet::new(),
             tunnel: None,
             dirty: false,

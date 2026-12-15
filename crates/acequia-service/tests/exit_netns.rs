@@ -25,7 +25,10 @@
 //! next start; a device without the rule cannot select the exit node; when
 //! the exit node withdraws, the client with the kill switch is cut off from
 //! the internet while still connected and the one without it goes direct;
-//! leaving the exit node restores the routes and removes the rules.
+//! leaving the exit node restores the routes and removes the rules. The
+//! client runs with strict reverse path filtering and
+//! `loosen_rp_filter = true`: the bypass switches it to loose while the exit
+//! node is in use and puts strict back when it is left.
 //! Measured: bulk TCP and UDP round trips through the exit node.
 //!
 //! Needs what `mesh_netns` needs (`just test-netns`) plus `nft` or
@@ -243,6 +246,32 @@ fn ip(pid: u32, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// `net.ipv4.conf.<scope>.rp_filter` in `pid`'s namespace.
+fn rp_filter(pid: u32, scope: &str) -> String {
+    let pid = pid.to_string();
+    let output = Command::new("nsenter")
+        .args(["-t", &pid, "-n", "--", "cat"])
+        .arg(format!("/proc/sys/net/ipv4/conf/{scope}/rp_filter"))
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// Sets strict reverse path filtering on `all` and `interface` in `pid`'s
+/// namespace.
+fn strict_rp_filter(pid: u32, interface: &str) {
+    for scope in ["all", interface] {
+        in_ns(
+            pid,
+            &[
+                "sh",
+                "-c",
+                &format!("echo 1 > /proc/sys/net/ipv4/conf/{scope}/rp_filter"),
+            ],
+        );
+    }
+}
+
 /// The socket bypass's IPv4 policy rules in `pid`'s namespace.
 fn bypass_rules(pid: u32) -> usize {
     ip(pid, &["rule", "show"])
@@ -437,7 +466,13 @@ async fn internet_traffic_goes_through_an_exit_node() {
     );
     std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
     let control = Control::start(dir.path()).await;
-    let mut client = Node::start_with("client", 4, &control, "[exit]\nkill_switch = true\n");
+    let mut client = Node::start_with(
+        "client",
+        4,
+        &control,
+        "[exit]\nkill_switch = true\nloosen_rp_filter = true\n",
+    );
+    strict_rp_filter(client.pid, "v4n");
     let exit = Node::start_with(
         "exit",
         5,
@@ -593,6 +628,10 @@ async fn internet_traffic_goes_through_an_exit_node() {
         ip(client.pid, &["rule", "show"])
     );
     bypass_table_until(&client, "10.4.0.1").await;
+    // Strict reverse path filtering would drop the replies to the bypassing
+    // sockets: loosened while the exit node is in use.
+    assert_eq!(rp_filter(client.pid, "all"), "2");
+    assert_eq!(rp_filter(client.pid, "v4n"), "2");
 
     // DNS goes through the exit node to the internet's resolver.
     let answer = client.ask("example.test.", RecordType::A).await;
@@ -852,6 +891,8 @@ async fn internet_traffic_goes_through_an_exit_node() {
         "no coordinator host route"
     );
     assert_eq!(bypass_rules(client.pid), 0, "bypass rules removed");
+    assert_eq!(rp_filter(client.pid, "all"), "1", "strict filtering back");
+    assert_eq!(rp_filter(client.pid, "v4n"), "1", "strict filtering back");
     assert_eq!(
         ip(client.pid, &["route", "show", "table", BYPASS_TABLE]),
         "",
