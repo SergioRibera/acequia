@@ -20,14 +20,16 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use acequia_core::control::admin::{AdminCall, AdminReply};
 use acequia_core::{CoordinatorKey, DeviceName, InviteCode};
 use acequia_ipc::{
-    Client, ClientError, CoordinatorTarget, Event, ExitNode, Login, LoginState, MAX_PEERS_PAGE,
-    OperatorName, PeerInfo, PreferencesUpdate, Reply, Request, Status, Topics,
+    Client, ClientError, CoordinatorTarget, Event, ExitNode, ExitNodeInfo, IpcError, Login,
+    LoginState, MAX_PEERS_PAGE, OperatorName, PeerInfo, PreferencesUpdate, Reply, Request, Status,
+    Topics,
 };
 use clap::{Parser, Subcommand};
 
-pub use format::{dns_status, peers_table, status_report};
+pub use format::{dns_status, exit_nodes_table, peers_table, status_report};
 
 /// How long `login` waits for the registration by default.
 const LOGIN_WAIT: Duration = Duration::from_secs(30);
@@ -95,6 +97,13 @@ pub enum Command {
         #[command(subcommand)]
         setting: Setting,
     },
+    /// Exit nodes: send this device's internet traffic through one, or
+    /// offer this device as one.
+    Exit {
+        /// The exit-node command.
+        #[command(subcommand)]
+        command: ExitCommand,
+    },
     /// The latest service log lines.
     Logs {
         /// Lines to show.
@@ -108,6 +117,29 @@ pub enum Command {
         #[command(subcommand)]
         command: admin::AdminCommand,
     },
+}
+
+/// Exit-node commands.
+#[derive(Debug, Subcommand)]
+pub enum ExitCommand {
+    /// The exit nodes this device may use.
+    List,
+    /// Send this device's internet traffic through an exit node.
+    Use {
+        /// Its name or id.
+        exit: String,
+    },
+    /// Send internet traffic directly again.
+    Off,
+    /// Offer this device as an exit node; a network admin approves it.
+    /// Needs `[exit] enabled = true` in the service configuration.
+    Advertise {
+        /// Region label shown to admins (`fra`, `us-east`).
+        #[arg(long)]
+        region: String,
+    },
+    /// Stop offering this device as an exit node.
+    Withdraw,
 }
 
 /// DNS commands.
@@ -135,7 +167,7 @@ pub enum Setting {
         #[arg(action = clap::ArgAction::Set)]
         accept: bool,
     },
-    /// Exit node (stored; not routed yet).
+    /// Exit node by id (`exit use` takes names too).
     ExitNode {
         /// Device id, or `none`.
         device: String,
@@ -249,6 +281,64 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             _ => Err(CliError::UnexpectedReply),
         },
         Command::Admin { command } => write(out, &admin::run(&client, command)?),
+        Command::Exit { command } => write(out, &exit(&client, command)?),
+    }
+}
+
+/// Runs an exit-node command; returns its output.
+fn exit(client: &Client, command: ExitCommand) -> Result<String, CliError> {
+    let select = |exit_node| {
+        expect_done(&client.request(&Request::SetPreferences(PreferencesUpdate {
+            accept_dns: None,
+            exit_node: Some(exit_node),
+        }))?)
+    };
+    match command {
+        ExitCommand::List => Ok(exit_nodes_table(&exit_nodes(client)?)),
+        ExitCommand::Use { exit } => {
+            let exits = exit_nodes(client)?;
+            let found = exits
+                .iter()
+                .find(|node| node.name.as_str() == exit || node.id.to_string() == exit)
+                .ok_or_else(|| CliError::Argument {
+                    what: "exit node",
+                    reason: format!(
+                        "`{exit}` is not an exit node this device may use (see `exit list`)"
+                    ),
+                })?;
+            select(ExitNode::Device(found.id))?;
+            Ok(format!("internet traffic goes through {}\n", found.name))
+        }
+        ExitCommand::Off => {
+            select(ExitNode::None)?;
+            Ok("internet traffic goes directly\n".to_owned())
+        }
+        ExitCommand::Advertise { region } => {
+            exit_admin(client, AdminCall::ExitAdvertise { region })?;
+            Ok("advertised; a network admin has to approve it\n".to_owned())
+        }
+        ExitCommand::Withdraw => {
+            exit_admin(client, AdminCall::ExitWithdraw)?;
+            Ok("withdrawn\n".to_owned())
+        }
+    }
+}
+
+fn exit_nodes(client: &Client) -> Result<Vec<ExitNodeInfo>, CliError> {
+    match client.request(&Request::ExitNodes)? {
+        Reply::ExitNodes(exits) => Ok(exits),
+        _ => Err(CliError::UnexpectedReply),
+    }
+}
+
+fn exit_admin(client: &Client, call: AdminCall) -> Result<(), CliError> {
+    match client.request(&Request::Admin(Box::new(call))) {
+        Ok(Reply::Admin(reply)) if matches!(*reply, AdminReply::Done) => Ok(()),
+        Ok(_) => Err(CliError::UnexpectedReply),
+        Err(ClientError::Service(IpcError::Admin(error))) => {
+            Err(CliError::Refused(error.to_string()))
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -485,6 +575,14 @@ mod tests {
                 .is_err(),
             "address and key go together"
         );
+        let cli = Cli::parse_from(["acequia-cli", "exit", "use", "exit-fra"]);
+        assert!(matches!(
+            cli.command,
+            Command::Exit {
+                command: ExitCommand::Use { exit }
+            } if exit == "exit-fra"
+        ));
+        assert!(Cli::try_parse_from(["acequia-cli", "exit", "advertise"]).is_err());
     }
 
     #[test]

@@ -3,7 +3,10 @@
 use std::fmt::Write as _;
 
 use acequia_core::OutboundMode;
-use acequia_ipc::{DnsStatus, LoginState, PeerInfo, SessionState, Status, SystemDns, TunnelState};
+use acequia_ipc::{
+    DnsStatus, ExitNodeInfo, ExitServing, ExitUse, LoginState, PeerInfo, SessionState, Status,
+    SystemDns, TunnelState,
+};
 
 /// `status` output.
 #[must_use]
@@ -62,13 +65,75 @@ pub fn status_report(status: &Status) -> String {
         "no"
     };
     let _ = writeln!(out, "accept dns:  {accept}");
-    if let Some(exit) = status.preferences.exit_node {
-        let _ = writeln!(out, "exit node:   {exit} (not routed yet)");
+    match &status.exit.using {
+        ExitUse::Direct => {}
+        ExitUse::Active { exit } => {
+            let _ = writeln!(
+                out,
+                "exit node:   {exit} (internet traffic goes through it)"
+            );
+        }
+        ExitUse::Unavailable {
+            exit,
+            blocked: true,
+        } => {
+            let _ = writeln!(
+                out,
+                "exit node:   {exit} unavailable; internet traffic blocked until it is back"
+            );
+        }
+        ExitUse::Unavailable {
+            exit,
+            blocked: false,
+        } => {
+            let _ = writeln!(
+                out,
+                "exit node:   {exit} unavailable; internet traffic goes directly"
+            );
+        }
+    }
+    match &status.exit.serving {
+        ExitServing::Off => {}
+        ExitServing::Forwarding { users, backend } => {
+            let _ = writeln!(
+                out,
+                "exit node for: {users} devices ({backend}; {} packets forwarded, {} refused)",
+                t.forwarded, t.exit_refused
+            );
+        }
+        ExitServing::Failed { reason } => {
+            let _ = writeln!(out, "exit node for: failed ({reason})");
+        }
     }
     let operator = status.operator.as_deref().unwrap_or("-");
     let _ = writeln!(out, "operator:    {operator}");
     if let Some(error) = &status.last_error {
         let _ = writeln!(out, "last error:  {error}");
+    }
+    out
+}
+
+/// `exit list` output: one line per exit node the device may use.
+#[must_use]
+pub fn exit_nodes_table(exits: &[ExitNodeInfo]) -> String {
+    if exits.is_empty() {
+        return "no exit nodes: no rule lets this device use one\n".to_owned();
+    }
+    let width = exits
+        .iter()
+        .map(|exit| exit.name.as_str().len())
+        .max()
+        .unwrap_or(0)
+        .max(4);
+    let mut out = format!("{:<width$}  STATE\n", "NAME");
+    for exit in exits {
+        let state = match (exit.online, exit.selected) {
+            (true, true) => "online, in use",
+            (false, true) => "offline, selected",
+            (true, false) => "online",
+            (false, false) => "offline",
+        };
+        let _ = writeln!(out, "{:<width$}  {state}", exit.name.as_str());
     }
     out
 }

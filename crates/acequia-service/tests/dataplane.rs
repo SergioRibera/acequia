@@ -104,7 +104,11 @@ async fn allowed_peers_exchange_attributed_packets_until_revoked() {
     let reported = endpoints(&plane, &a, &b);
     // Every usable address of the host, on the data plane's port.
     assert_ne!(reported, [] as [std::net::SocketAddr; 0]);
-    assert!(reported.iter().all(|endpoint| endpoint.port() == b.io.port()));
+    assert!(
+        reported
+            .iter()
+            .all(|endpoint| endpoint.port() == b.io.port())
+    );
 
     // The first packet waits for the session and then goes out.
     send(&a, b.id, b"held, then sent").await;
