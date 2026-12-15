@@ -67,18 +67,26 @@ pub enum AdminCommand {
         /// Request id.
         id: ChangeRequestId,
     },
-    /// Approves and applies a request.
+    /// Approves and applies a request at the revision reviewed: refused
+    /// when its author updated it since.
     Approve {
         /// Request id.
         id: ChangeRequestId,
+        /// The revision reviewed (`admin request` shows it); default: the
+        /// current one.
+        #[arg(long)]
+        revision: Option<u64>,
     },
-    /// Rejects a request.
+    /// Rejects a request at the revision reviewed, like `approve`.
     Reject {
         /// Request id.
         id: ChangeRequestId,
         /// Why (shown to the author).
         #[arg(long, default_value = "")]
         reason: String,
+        /// The revision reviewed; default: the current one.
+        #[arg(long)]
+        revision: Option<u64>,
     },
     /// Withdraws one's own pending request.
     Withdraw {
@@ -190,6 +198,36 @@ struct Admin<'a> {
 impl Admin<'_> {
     fn call(&self, call: AdminCall) -> Result<AdminReply, CliError> {
         self.client.admin(call).map_err(refused)
+    }
+
+    /// `revision`, or the request's current revision when `None`.
+    fn revision(&self, id: ChangeRequestId, revision: Option<u64>) -> Result<u64, CliError> {
+        if let Some(revision) = revision {
+            return Ok(revision);
+        }
+        match self.call(AdminCall::Request { id })? {
+            AdminReply::Request(detail) => Ok(detail.request.revision),
+            _ => Err(CliError::UnexpectedReply),
+        }
+    }
+
+    /// A decision on request `id` at `revision`: a refusal naming another
+    /// revision means its author updated it since.
+    fn decide(
+        &self,
+        call: AdminCall,
+        id: ChangeRequestId,
+        revision: u64,
+    ) -> Result<AdminReply, CliError> {
+        self.client.admin(call).map_err(|error| match error {
+            ClientError::Service(IpcError::Admin(AdminError::StaleBase { current })) => {
+                CliError::Refused(format!(
+                    "request {id} changed since revision {revision} (now {current}); \
+                     review it again with `admin request {id}`"
+                ))
+            }
+            other => refused(other),
+        })
     }
 
     fn version(&self) -> Result<u64, CliError> {
@@ -508,6 +546,7 @@ pub(crate) fn run(client: &Client, command: AdminCommand) -> Result<String, CliE
                 if !detail.request.note.is_empty() {
                     let _ = writeln!(text, "  note: {}", detail.request.note);
                 }
+                let _ = writeln!(text, "  revision: {}", detail.request.revision);
                 let _ = writeln!(text, "  rebase: {:?}", detail.rebase);
                 if let Some(impact) = &detail.impact_now {
                     let _ = writeln!(
@@ -520,12 +559,28 @@ pub(crate) fn run(client: &Client, command: AdminCommand) -> Result<String, CliE
             }
             _ => Err(CliError::UnexpectedReply),
         },
-        AdminCommand::Approve { id } => match admin.call(AdminCall::Approve { id })? {
-            AdminReply::Approved { version } => Ok(format!("applied as v{version}\n")),
-            _ => Err(CliError::UnexpectedReply),
-        },
-        AdminCommand::Reject { id, reason } => {
-            expect_done(&admin.call(AdminCall::Reject { id, reason })?)?;
+        AdminCommand::Approve { id, revision } => {
+            let revision = admin.revision(id, revision)?;
+            match admin.decide(AdminCall::ApproveRevision { id, revision }, id, revision)? {
+                AdminReply::Approved { version } => Ok(format!("applied as v{version}\n")),
+                _ => Err(CliError::UnexpectedReply),
+            }
+        }
+        AdminCommand::Reject {
+            id,
+            reason,
+            revision,
+        } => {
+            let revision = admin.revision(id, revision)?;
+            expect_done(&admin.decide(
+                AdminCall::RejectRevision {
+                    id,
+                    reason,
+                    revision,
+                },
+                id,
+                revision,
+            )?)?;
             Ok(format!("request {id} rejected\n"))
         }
         AdminCommand::Withdraw { id } => {
