@@ -61,4 +61,4 @@ test-postgres:
     initdb -D "$dir/data" -U postgres --auth=trust >/dev/null
     pg_ctl -D "$dir/data" -o "-k $dir -c listen_addresses=''" -l "$dir/log" -w start >/dev/null
     ACEQUIA_TEST_POSTGRES="postgres://postgres@localhost/postgres?host=$dir" \
-        cargo test -p acequia-coordinator --test coordinator -- --nocapture postgres::
+        cargo test -p acequia-coordinator --test coordinator --test control -- --nocapture postgres::
