@@ -49,6 +49,10 @@ const POSTURE_BURST: u32 = 10;
 /// Underlay endpoints a node may report at once.
 const MAX_ENDPOINTS: usize = 16;
 
+/// How long a send that failed waits for the dispatcher to say the node
+/// moved before the session gives up on it.
+const MIGRATION_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Chunks of a transfer sent and not yet acknowledged. About 400 fragments
 /// in flight: far below zudp's per-stream buffer of 1 024 sent frames, so
 /// every lost fragment can still be retransmitted.
@@ -283,6 +287,9 @@ pub(super) struct Session<C> {
     key: DevicePublicKey,
     shared: Arc<Shared<C>>,
     input: mpsc::Receiver<Input>,
+    /// Inputs taken off `input` while waiting for a migration, handled
+    /// before anything newer.
+    stash: VecDeque<Input>,
     /// This session's own queue, for its mailbox; weak, so the queue
     /// closes when the dispatcher drops the session.
     inbox: mpsc::WeakSender<Input>,
@@ -311,6 +318,7 @@ impl<C: Clock + 'static> Session<C> {
             key,
             shared,
             input,
+            stash: VecDeque::new(),
             inbox,
             identified,
             version: ProtocolVersion::HELLO,
@@ -333,7 +341,7 @@ impl<C: Clock + 'static> Session<C> {
                 Phase::Hello | Phase::Identify => None,
             };
             let flow = tokio::select! {
-                input = self.input.recv() => match input {
+                input = self.next_input() => match input {
                     None => Flow::Close,
                     Some(Input::Frame(frame)) => {
                         last_heard = Instant::now();
@@ -355,7 +363,7 @@ impl<C: Clock + 'static> Session<C> {
                 _ = idle.tick() => {
                     // Frames still queued were heard, however long this
                     // task spent on a request.
-                    if !self.input.is_empty() {
+                    if !self.input.is_empty() || !self.stash.is_empty() {
                         last_heard = Instant::now();
                     }
                     if last_heard.elapsed() > session_timeout {
@@ -1342,21 +1350,46 @@ impl<C: Clock + 'static> Session<C> {
         }
     }
 
+    /// The next input: those stashed while waiting for a migration first.
+    /// Cancellation-safe.
+    async fn next_input(&mut self) -> Option<Input> {
+        match self.stash.pop_front() {
+            Some(input) => Some(input),
+            None => self.input.recv().await,
+        }
+    }
+
+    /// Waits up to [`MIGRATION_GRACE`] for the dispatcher to say the node
+    /// moved, stashing whatever else arrives meanwhile. zudp moves a peer
+    /// (and stops knowing its old address) before the dispatcher hears of
+    /// it, so a send in between fails though the node is there.
+    async fn await_migration(&mut self) -> bool {
+        let deadline = tokio::time::sleep(MIGRATION_GRACE);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                () = &mut deadline => return false,
+                input = self.input.recv() => match input {
+                    None => return false,
+                    Some(Input::Migrated(peer)) => {
+                        self.peer = peer;
+                        return true;
+                    }
+                    Some(other) => self.stash.push_back(other),
+                },
+            }
+        }
+    }
+
     async fn send(&mut self, message: ServerMessage) -> Flow {
         let home = self.shared.coordinator.org_id();
         let Some(frame) = encode(self.version, message, home) else {
             return Flow::Close;
         };
-        // Reliable sends wait for room in the node's window (zudp flow
-        // control); a node that makes none is stalled and loses its
-        // session instead of holding this task.
-        let sent = tokio::time::timeout(
-            self.shared.config.send_timeout,
-            self.shared
-                .sender
-                .send_stream(RawBytes(frame), self.peer, zudp::DEFAULT_STREAM),
-        )
-        .await;
+        let mut sent = self.send_frame(frame.clone()).await;
+        if matches!(sent, Ok(Err(_))) && self.await_migration().await {
+            sent = self.send_frame(frame).await;
+        }
         match sent {
             Ok(Ok(())) => Flow::Continue,
             // zudp errors may name the node's address: not logged.
@@ -1369,6 +1402,22 @@ impl<C: Clock + 'static> Session<C> {
                 Flow::Close
             }
         }
+    }
+
+    /// Sends `frame` on the reliable stream. Reliable sends wait for room
+    /// in the node's window (zudp flow control); a node that makes none is
+    /// stalled and loses its session instead of holding this task.
+    async fn send_frame(
+        &self,
+        frame: Bytes,
+    ) -> Result<Result<(), zudp::Error>, tokio::time::error::Elapsed> {
+        tokio::time::timeout(
+            self.shared.config.send_timeout,
+            self.shared
+                .sender
+                .send_stream(RawBytes(frame), self.peer, zudp::DEFAULT_STREAM),
+        )
+        .await
     }
 
     /// Keeps the transport up for a while so the last message arrives,

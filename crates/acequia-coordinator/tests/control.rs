@@ -91,6 +91,7 @@ on_every_backend!(
     failed_redemptions_are_limited_per_source,
     resync_floods_are_coalesced,
     unidentified_sessions_make_room_for_nodes,
+    migrated_unidentified_sessions_stay_on_the_budget,
     endpoint_floods_are_coalesced,
 );
 
@@ -730,6 +731,11 @@ async fn endpoints_reach_only_peers_that_may_see_the_device(h: Harness) {
 
 /// A bare zudp client speaking the coordinator's key.
 async fn raw_client(control: &Control) -> Raw {
+    raw_client_at(control, control.addr).await
+}
+
+/// A raw connection to the coordinator through `addr`.
+async fn raw_client_at(control: &Control, addr: SocketAddr) -> Raw {
     let keypair = StaticKeypair::generate().unwrap();
     let conn = Zudp::default()
         .bind_ip("127.0.0.1".parse().unwrap())
@@ -739,7 +745,7 @@ async fn raw_client(control: &Control) -> Raw {
             private: *keypair.secret(),
         })
         .pin_remote_key(*control.key.as_bytes())
-        .connect::<RawBytes>(control.addr)
+        .connect::<RawBytes>(addr)
         .await
         .unwrap();
     Raw {
@@ -1951,6 +1957,135 @@ async fn unidentified_sessions_make_room_for_nodes(h: Harness) {
     second.session.shutdown().await;
     drop(idle);
     control.stop().await;
+}
+
+/// An unidentified session that moves to another address (zudp roams it
+/// on the first authenticated packet from there) still counts against the
+/// budget of unidentified sessions: otherwise idle handshakes that roam
+/// once would hold every slot and turn nodes away.
+async fn migrated_unidentified_sessions_stay_on_the_budget(h: Harness) {
+    let control = Control::start_with(
+        &h,
+        ServerConfig {
+            max_sessions: 4,
+            max_unidentified: 2,
+            unidentified_per_source: 4,
+            auth_timeout: Duration::from_secs(60),
+            session_timeout: Duration::from_secs(60),
+            ..test_config()
+        },
+    )
+    .await;
+    let mut roaming = Vec::new();
+    for _ in 0..4 {
+        let proxy = RoamingProxy::start(control.addr).await;
+        let mut conn = raw_client_at(&control, proxy.addr).await;
+        raw_hello(&mut conn).await;
+        proxy.roam().await;
+        keepalive_after_roaming(&mut conn).await;
+        roaming.push((proxy, conn));
+    }
+    // The two newest roamed handshakes; the older two were evicted.
+    control.sessions_reach(2).await;
+    assert_eq!(control.stats.evicted_sessions(), 2);
+    let node = Node::register(&h, &control, "node").await;
+    // Its handshake was unidentified too and evicted the oldest roamed one.
+    assert_eq!(control.stats.evicted_sessions(), 3);
+    control.sessions_reach(2).await;
+    node.session.shutdown().await;
+    drop(roaming);
+    control.stop().await;
+}
+
+/// Sends keepalives on `conn` until one is echoed. The first frame from
+/// the new address makes the coordinator check the path and move the
+/// session; an answer sent while it still sat at the old address may be
+/// lost, so the probe is repeated.
+async fn keepalive_after_roaming(conn: &mut Raw) {
+    for seq in 1..=10 {
+        raw_send(
+            conn,
+            ClientMessage::Keepalive(acequia_core::control::Keepalive { seq }),
+        )
+        .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        while let Ok(packet) = tokio::time::timeout_at(deadline, conn.conn.recv()).await {
+            let message =
+                Envelope::<ServerMessage>::decode(&packet.unwrap().msg.0, Some(conn.home))
+                    .unwrap()
+                    .message;
+            if matches!(message, ServerMessage::Keepalive(_)) {
+                return;
+            }
+        }
+    }
+    panic!("the coordinator never answered from the new address");
+}
+
+/// Sends a hello on `conn` and waits for the answer.
+async fn raw_hello(conn: &mut Raw) {
+    let hello = ClientMessage::Hello(ClientHello {
+        versions: ProtocolVersion::SUPPORTED,
+    });
+    raw_send(conn, hello).await;
+    assert!(matches!(raw_receive(conn).await, ServerMessage::Hello(_)));
+}
+
+/// A UDP relay in front of the coordinator whose upstream socket can be
+/// replaced, so the coordinator sees the client's session arrive from a
+/// new address (a client changing networks).
+struct RoamingProxy {
+    addr: SocketAddr,
+    roam: mpsc::Sender<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl RoamingProxy {
+    async fn start(server: SocketAddr) -> Self {
+        let front = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = front.local_addr().unwrap();
+        let (roam, mut roams) = mpsc::channel::<oneshot::Sender<()>>(1);
+        let task = tokio::spawn(async move {
+            let mut back = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let mut client = None;
+            let mut up = vec![0; 65_536];
+            let mut down = vec![0; 65_536];
+            loop {
+                tokio::select! {
+                    got = front.recv_from(&mut up) => {
+                        let Ok((len, from)) = got else { return };
+                        client = Some(from);
+                        let _sent = back.send_to(&up[..len], server).await;
+                    }
+                    got = back.recv(&mut down) => {
+                        let Ok(len) = got else { return };
+                        if let Some(client) = client {
+                            let _sent = front.send_to(&down[..len], client).await;
+                        }
+                    }
+                    asked = roams.recv() => {
+                        let Some(done) = asked else { return };
+                        back = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                        let _told = done.send(());
+                    }
+                }
+            }
+        });
+        Self { addr, roam, task }
+    }
+
+    /// Sends what follows from a new address.
+    async fn roam(&self) {
+        let (done, roamed) = oneshot::channel();
+        self.roam.send(done).await.unwrap();
+        roamed.await.unwrap();
+    }
+}
+
+impl Drop for RoamingProxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 /// A node flooding endpoint reports moves its watchers at the endpoint

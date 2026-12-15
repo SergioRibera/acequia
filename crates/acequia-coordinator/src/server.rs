@@ -531,14 +531,18 @@ impl<C: Clock + 'static> Server<C> {
         tracing::info!("control server running");
         let mut shutdown = std::pin::pin!(shutdown);
         let result = loop {
+            // Events before frames: zudp emits `Migrated` before it delivers
+            // frames from the new address, and a frame handled first would
+            // open a second session for a peer that only moved.
             tokio::select! {
+                biased;
                 () = &mut shutdown => break Ok(()),
-                packet = socket.recv() => match packet {
-                    Ok(packet) => dispatcher.frame(&socket, packet.from, packet.msg.0),
-                    Err(error) => break Err(ServeError::Transport(error)),
-                },
                 event = events.recv() => match event {
                     Ok(event) => dispatcher.event(&event),
+                    Err(error) => break Err(ServeError::Transport(error)),
+                },
+                packet = socket.recv() => match packet {
+                    Ok(packet) => dispatcher.frame(&socket, packet.from, packet.msg.0),
                     Err(error) => break Err(ServeError::Transport(error)),
                 },
                 Some(ended) = dispatcher.tasks.join_next() => dispatcher.ended(ended),
@@ -655,6 +659,13 @@ impl<C: Clock + 'static> Dispatcher<C> {
             }
             PeerEvent::Migrated { from, to } => {
                 if let Some(slot) = self.sessions.remove(&from) {
+                    // An unidentified session moves with its entry, so it
+                    // keeps counting against the budgets (now under its new
+                    // source) and stays evictable.
+                    if let Some(pending) = self.unidentified.get_mut(&slot.id) {
+                        pending.peer = to;
+                        pending.source = Source::from(to);
+                    }
                     if slot.inbox.try_send(Input::Migrated(to)).is_ok() {
                         self.sessions.insert(to, slot);
                     } else {
