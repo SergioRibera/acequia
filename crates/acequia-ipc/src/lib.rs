@@ -37,10 +37,10 @@ use istmo_plugins::{EndpointName, SystemEndpoint};
 pub use client::{Client, ClientError, EventStream};
 pub use codec::{CodecError, PROTOCOL_VERSION};
 pub use types::{
-    Access, BlocklistStatus, CoordinatorTarget, DnsStats, DnsStatus, Event, ExitNode, IpcError,
-    Login, LoginState, NetmapInfo, OperatorName, OperatorNameError, PeerInfo, PeerPage,
-    PostureState, Preferences, PreferencesUpdate, Reply, Request, Response, SelfDevice,
-    SessionState, Status, SystemDns, Topics, Traffic, TunnelState,
+    Access, BlocklistStatus, CoordinatorTarget, DnsStats, DnsStatus, Event, ExitNode, ExitNodeInfo,
+    ExitServing, ExitStatus, ExitUse, IpcError, Login, LoginState, NetmapInfo, OperatorName,
+    OperatorNameError, PeerInfo, PeerPage, PostureState, Preferences, PreferencesUpdate, Reply,
+    Request, Response, SelfDevice, SessionState, Status, SystemDns, Topics, Traffic, TunnelState,
 };
 
 /// Name of the service's system endpoint.

@@ -65,6 +65,8 @@ pub enum Request {
     /// The posture checks the coordinator asks for and the last report
     /// sent ([`Reply::Posture`]).
     Posture,
+    /// The exit nodes this device may use ([`Reply::ExitNodes`]).
+    ExitNodes,
 }
 
 impl Request {
@@ -72,7 +74,9 @@ impl Request {
     #[must_use]
     pub const fn access(&self) -> Access {
         match self {
-            Self::Status | Self::Peers { .. } | Self::Dns | Self::Logs { .. } => Access::Read,
+            Self::Status | Self::Peers { .. } | Self::Dns | Self::Logs { .. } | Self::ExitNodes => {
+                Access::Read
+            }
             Self::Up
             | Self::Down
             | Self::Login(_)
@@ -108,6 +112,7 @@ impl Request {
             Self::SetPreferences(_) => "set-preferences",
             Self::Admin(_) => "admin",
             Self::Posture => "posture",
+            Self::ExitNodes => "exit-nodes",
         }
     }
 }
@@ -200,7 +205,8 @@ pub struct PreferencesUpdate {
     pub exit_node: Option<ExitNode>,
 }
 
-/// Exit node selection. Stored only: exit nodes are not routed yet.
+/// Exit node selection. A device is accepted only when the netmap lists
+/// it among the exit nodes this device may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExitNode {
     /// No exit node.
@@ -238,6 +244,73 @@ pub enum Reply {
     Admin(Box<AdminReply>),
     /// For [`Request::Posture`].
     Posture(Box<PostureState>),
+    /// For [`Request::ExitNodes`], sorted by name.
+    ExitNodes(Vec<ExitNodeInfo>),
+}
+
+/// An exit node this device may use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitNodeInfo {
+    /// Its id.
+    pub id: DeviceId,
+    /// Its name.
+    pub name: DeviceName,
+    /// Whether it has a session with the coordinator.
+    pub online: bool,
+    /// Whether this device sends its internet traffic through it.
+    pub selected: bool,
+}
+
+/// Exit nodes as this device uses and serves them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitStatus {
+    /// Where this device's internet traffic goes.
+    pub using: ExitUse,
+    /// Whether this device forwards other devices' internet traffic.
+    pub serving: ExitServing,
+}
+
+/// Where this device's internet traffic goes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExitUse {
+    /// Directly (no exit node selected).
+    #[default]
+    Direct,
+    /// Through this exit node.
+    Active {
+        /// The exit node.
+        exit: DeviceId,
+    },
+    /// The selected exit node cannot be used now (offline, or the
+    /// netmap no longer lists it).
+    Unavailable {
+        /// The exit node.
+        exit: DeviceId,
+        /// Whether internet traffic is blocked meanwhile (kill switch) or
+        /// goes directly.
+        blocked: bool,
+    },
+}
+
+/// Whether this device forwards other devices' internet traffic.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExitServing {
+    /// Not configured as an exit node.
+    #[default]
+    Off,
+    /// Forwarding for these many exit users (zero until an admin approves
+    /// the advertisement and a rule names users).
+    Forwarding {
+        /// Exit users in the netmap.
+        users: u32,
+        /// The forwarding backend in use (`nftables`, `iptables`, ...).
+        backend: String,
+    },
+    /// Forwarding could not be set up.
+    Failed {
+        /// Why.
+        reason: String,
+    },
 }
 
 /// Posture reporting as the service does it.
@@ -323,6 +396,8 @@ pub struct Status {
     pub operator: Option<String>,
     /// The last error worth showing, if any.
     pub last_error: Option<String>,
+    /// Exit nodes.
+    pub exit: ExitStatus,
 }
 
 /// Registration state.
@@ -427,6 +502,11 @@ pub struct Traffic {
     /// Outbound packets dropped while waiting for a peer to be looked up
     /// or connected.
     pub held_dropped: u64,
+    /// Packets of exit users forwarded towards the internet.
+    pub forwarded: u64,
+    /// Packets of exit users refused (destination not public, too many
+    /// flows).
+    pub exit_refused: u64,
 }
 
 /// One page of peers.

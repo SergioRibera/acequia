@@ -212,6 +212,7 @@ mod tests {
             },
             operator: Some("alice".to_owned()),
             last_error: Some("boom".to_owned()),
+            exit: acequia_ipc::ExitStatus::default(),
         };
         let report = status_report(&status);
         assert!(report.contains("not logged in"));
