@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use acequia_core::control::ServerMessage;
+use acequia_core::control::NetmapPayload;
 use acequia_core::{
     BlocklistRef, DeviceId, DeviceRecord, GroupId, Netmap, NetmapDelta, NetmapVersion, NodeDns,
     OrgId, Peer, SignedDeviceRecord, UserId,
@@ -57,12 +57,12 @@ pub enum NetmapUpdate {
 }
 
 impl NetmapUpdate {
-    /// The message carrying the update, if there is one to send.
+    /// What to send the node, if anything.
     #[must_use]
-    pub fn into_message(self) -> Option<ServerMessage> {
+    pub fn into_payload(self) -> Option<NetmapPayload> {
         match self {
-            Self::Snapshot(netmap) => Some(ServerMessage::Snapshot(netmap)),
-            Self::Delta(delta) => Some(ServerMessage::Delta(delta)),
+            Self::Snapshot(netmap) => Some(NetmapPayload::Snapshot(*netmap)),
+            Self::Delta(delta) => Some(NetmapPayload::Delta(*delta)),
             Self::Current(_) => None,
         }
     }

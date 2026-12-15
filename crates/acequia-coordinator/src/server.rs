@@ -62,6 +62,11 @@ pub const DEFAULT_PORT: u16 = 7447;
 /// fragments of about one MTU, so a larger message would never arrive.
 pub const MAX_FRAME: usize = 1_000_000;
 
+/// Frames per stream kept for retransmission. zudp drops them by age (10 s),
+/// not on delivery, and a frame evicted early can never be retransmitted:
+/// room for a chunked snapshot of about 10 MB sent within that age.
+const SENT_BUFFER_FRAMES: usize = 8_192;
+
 /// How often due blocklist sources are looked for.
 const BLOCKLIST_CHECK_INTERVAL: Duration = Duration::from_hours(1);
 /// How often the change log is pruned to [`CHANGES_RETAINED`] revisions.
@@ -188,6 +193,7 @@ impl<C: Clock + 'static> Server<C> {
             .bind_ip(config.listen.ip())
             .port(config.listen.port())
             .security(keypair)
+            .sent_buffer(SENT_BUFFER_FRAMES)
             // Room for handshakes the session limit is about to turn away.
             .max_peers(
                 config

@@ -3,43 +3,23 @@
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
+use acequia_core::Netmap;
 use acequia_core::control::{
-    AuthResult, Authenticate, ClientHello, ClientMessage, ControlError, EndpointReport, Envelope,
-    Keepalive, NetmapAck, ProtocolVersion, RedeemInvite, ResyncReason, ResyncRequest,
+    ClientHello, ClientMessage, EndpointReport, Envelope, Keepalive, ProtocolVersion, ResyncReason,
     ServerMessage,
 };
-use acequia_core::{Netmap, NetmapDelta, OrgPublicKey, TrustedOrgs};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use zudp::{Keypair, RawBytes, Zudp, ZudpConn};
 
+use crate::backoff::Backoff;
+use crate::state::{Action, End, State};
 use crate::{Command, Credentials, Disconnect, Event, SessionConfig, Stop};
-
-/// How one connection ended.
-enum End {
-    /// Reconnect after a backoff.
-    Retry(Disconnect),
-    /// Stop the session.
-    Stop(Stop),
-}
-
-impl From<Disconnect> for End {
-    fn from(reason: Disconnect) -> Self {
-        Self::Retry(reason)
-    }
-}
-
-impl From<Stop> for End {
-    fn from(reason: Stop) -> Self {
-        Self::Stop(reason)
-    }
-}
 
 pub(crate) struct Driver {
     config: SessionConfig,
-    credentials: Credentials,
-    netmap: Option<Arc<Netmap>>,
+    state: State,
     endpoints: Option<Vec<SocketAddr>>,
     events: mpsc::Sender<Event>,
     commands: mpsc::Receiver<Command>,
@@ -61,16 +41,15 @@ impl Driver {
         events: mpsc::Sender<Event>,
         commands: mpsc::Receiver<Command>,
     ) -> Self {
-        // A netmap of another device is no base for deltas.
-        let netmap = netmap
-            .filter(|netmap| {
-                matches!(&credentials, Credentials::Device { device, .. } if *device == netmap.node)
-            })
-            .map(Arc::new);
-        Self {
-            config,
+        let state = State::new(
             credentials,
             netmap,
+            config.keypair.device_key(),
+            config.max_netmap_bytes,
+        );
+        Self {
+            config,
+            state,
             endpoints: None,
             events,
             commands,
@@ -78,9 +57,10 @@ impl Driver {
     }
 
     pub(crate) async fn run(mut self) {
-        let mut backoff = self.config.backoff_initial;
+        let mut backoff = Backoff::new(self.config.backoff_initial, self.config.backoff_max);
         loop {
             let (end, identified) = self.connect().await;
+            self.state.connection_lost();
             let reason = match end {
                 End::Stop(reason) => {
                     let _gone = self.events.send(Event::Stopped(reason)).await;
@@ -89,13 +69,15 @@ impl Driver {
                 End::Retry(reason) => reason,
             };
             tracing::debug!(%reason, "control connection ended");
+            // A netmap this node cannot hold will not shrink by reconnecting
+            // at once.
+            if identified && !matches!(reason, Disconnect::NetmapTooLarge { .. }) {
+                backoff.reset();
+            }
             if self.events.send(Event::Disconnected(reason)).await.is_err() {
                 return;
             }
-            if identified {
-                backoff = self.config.backoff_initial;
-            }
-            let wait = tokio::time::sleep(backoff);
+            let wait = tokio::time::sleep(backoff.next_delay());
             tokio::pin!(wait);
             loop {
                 tokio::select! {
@@ -106,11 +88,10 @@ impl Driver {
                             return;
                         }
                         Some(Command::Endpoints(endpoints)) => self.endpoints = Some(endpoints),
-                        Some(Command::Resync) => self.netmap = None,
+                        Some(Command::Resync) => self.state.forget_netmap(),
                     },
                 }
             }
-            backoff = backoff.saturating_mul(2).min(self.config.backoff_max);
         }
     }
 
@@ -163,73 +144,15 @@ impl Driver {
             versions: ProtocolVersion::SUPPORTED,
         };
         connection.send(ClientMessage::Hello(hello)).await?;
-        let hello = match self.receive(connection).await? {
-            ServerMessage::Hello(hello) => hello,
-            ServerMessage::Error(error) => return Err(refusal(error)),
-            _ => return Err(Disconnect::Protocol("expected the hello").into()),
-        };
-        if !ProtocolVersion::SUPPORTED.contains(hello.version) {
-            return Err(Disconnect::Protocol("the coordinator chose an unknown version").into());
+        let answer = self.receive(connection).await?;
+        let (version, request) = self.state.hello(answer)?;
+        connection.version = version;
+        connection.send(request).await?;
+        let answer = self.receive(connection).await?;
+        for event in self.state.identified(answer)? {
+            self.emit(event).await?;
         }
-        connection.version = hello.version;
-        match &self.credentials {
-            Credentials::Device { device, org_key } => {
-                if hello.org_key != *org_key {
-                    return Err(Stop::OrgKeyMismatch.into());
-                }
-                let have = self.netmap.as_ref().map(|netmap| netmap.version);
-                let request = Authenticate {
-                    device: *device,
-                    netmap: have,
-                };
-                connection
-                    .send(ClientMessage::Authenticate(request))
-                    .await?;
-                match self.receive(connection).await? {
-                    ServerMessage::Auth(AuthResult::Accepted { record, owner }) => {
-                        self.emit(Event::Connected { record, owner }).await
-                    }
-                    ServerMessage::Auth(AuthResult::Rejected(reason)) => {
-                        Err(Stop::Rejected(reason).into())
-                    }
-                    ServerMessage::Error(error) => Err(refusal(error)),
-                    _ => Err(Disconnect::Protocol("expected the authentication result").into()),
-                }
-            }
-            Credentials::Invite { code, name } => {
-                let request = RedeemInvite {
-                    code: code.clone(),
-                    name: name.clone(),
-                    public_key: self.config.keypair.device_key(),
-                };
-                connection.send(ClientMessage::Redeem(request)).await?;
-                match self.receive(connection).await? {
-                    ServerMessage::Registered(registration) => {
-                        let trusted = trust(registration.org_key);
-                        let ours = registration.record.verify(&trusted).is_ok_and(|record| {
-                            record.public_key == self.config.keypair.device_key()
-                        });
-                        if !ours {
-                            return Err(Disconnect::Protocol("invalid registration").into());
-                        }
-                        let device = registration.record.id();
-                        self.credentials = Credentials::Device {
-                            device,
-                            org_key: registration.org_key,
-                        };
-                        self.netmap = None;
-                        let connected = Event::Connected {
-                            record: Box::new(registration.record.clone()),
-                            owner: registration.owner,
-                        };
-                        self.emit(Event::Registered(registration)).await?;
-                        self.emit(connected).await
-                    }
-                    ServerMessage::Error(error) => Err(refusal(error)),
-                    _ => Err(Disconnect::Protocol("expected the registration").into()),
-                }
-            }
-        }
+        Ok(())
     }
 
     /// Netmap updates, endpoint pushes, commands and keepalives until the
@@ -265,7 +188,7 @@ impl Driver {
                             .await
                     }
                     Some(Command::Resync) => {
-                        self.resync(connection, ResyncReason::Requested).await
+                        connection.send(self.state.resync(ResyncReason::Requested)).await
                     }
                 },
                 _ = keepalive.tick() => {
@@ -289,76 +212,13 @@ impl Driver {
         connection: &mut Connection,
         message: ServerMessage,
     ) -> Result<(), End> {
-        match message {
-            ServerMessage::Snapshot(netmap) => self.snapshot(connection, *netmap).await,
-            ServerMessage::Delta(delta) => self.delta(connection, *delta).await,
-            ServerMessage::PeerEndpoints(endpoints) => {
-                let known = self
-                    .netmap
-                    .as_ref()
-                    .is_some_and(|netmap| netmap.peers.contains_key(&endpoints.peer));
-                if known {
-                    self.emit(Event::PeerEndpoints(endpoints)).await?;
-                }
-                Ok(())
-            }
-            // Echo of a probe; hearing it is all that matters.
-            ServerMessage::Keepalive(_) => Ok(()),
-            ServerMessage::Auth(AuthResult::Rejected(reason)) => Err(Stop::Rejected(reason).into()),
-            ServerMessage::Error(error) => Err(refusal(error)),
-            ServerMessage::Hello(_) | ServerMessage::Registered(_) | ServerMessage::Auth(_) => {
-                Err(Disconnect::Protocol("unexpected message while streaming").into())
+        for action in self.state.handle(message)? {
+            match action {
+                Action::Send(message) => connection.send(message).await?,
+                Action::Emit(event) => self.emit(event).await?,
             }
         }
-    }
-
-    async fn snapshot(&mut self, connection: &mut Connection, netmap: Netmap) -> Result<(), End> {
-        let Credentials::Device { device, org_key } = &self.credentials else {
-            return Err(Disconnect::Protocol("netmap before identification").into());
-        };
-        if netmap.node != *device {
-            return Err(Disconnect::Protocol("netmap of another device").into());
-        }
-        netmap
-            .verify(&trust(*org_key))
-            .map_err(Disconnect::InvalidNetmap)?;
-        let version = netmap.version;
-        let netmap = Arc::new(netmap);
-        self.netmap = Some(Arc::clone(&netmap));
-        connection
-            .send(ClientMessage::Ack(NetmapAck { version }))
-            .await?;
-        self.emit(Event::Netmap(netmap)).await
-    }
-
-    async fn delta(&mut self, connection: &mut Connection, delta: NetmapDelta) -> Result<(), End> {
-        let Credentials::Device { org_key, .. } = &self.credentials else {
-            return Err(Disconnect::Protocol("delta before identification").into());
-        };
-        let trusted = trust(*org_key);
-        let Some(netmap) = self.netmap.as_mut() else {
-            return self.resync(connection, ResyncReason::StateLost).await;
-        };
-        // Clones only while the consumer still holds the previous version.
-        let applied = Arc::make_mut(netmap).apply(delta, &trusted);
-        if let Err(error) = applied {
-            tracing::warn!(%error, "netmap delta does not apply; asking for a snapshot");
-            return self.resync(connection, ResyncReason::ApplyFailed).await;
-        }
-        let netmap = Arc::clone(netmap);
-        connection
-            .send(ClientMessage::Ack(NetmapAck {
-                version: netmap.version,
-            }))
-            .await?;
-        self.emit(Event::Netmap(netmap)).await
-    }
-
-    async fn resync(&self, connection: &mut Connection, reason: ResyncReason) -> Result<(), End> {
-        let have = self.netmap.as_ref().map(|netmap| netmap.version);
-        connection
-            .send(ClientMessage::Resync(ResyncRequest { have, reason }))
-            .await
+        Ok(())
     }
 
     /// The next message, within the timeout.
@@ -400,26 +260,5 @@ impl Connection {
             return Err(Disconnect::Protocol("frame at another protocol version").into());
         }
         Ok(envelope.message)
-    }
-}
-
-/// Organizations whose records this node accepts.
-fn trust(org_key: OrgPublicKey) -> TrustedOrgs {
-    [org_key].into_iter().collect()
-}
-
-/// How the session reacts to a coordinator error: refusals about this
-/// device or protocol are final, the rest is retried.
-fn refusal(error: ControlError) -> End {
-    match error {
-        ControlError::UnsupportedVersion { .. }
-        | ControlError::InviteRejected(_)
-        | ControlError::DeviceNameTaken { .. }
-        | ControlError::DeviceKeyTaken
-        | ControlError::KeyMismatch => End::Stop(Stop::Refused(error)),
-        ControlError::NotAuthenticated
-        | ControlError::AlreadyAuthenticated
-        | ControlError::UnexpectedMessage
-        | ControlError::Internal => End::Retry(Disconnect::Refused(error)),
     }
 }

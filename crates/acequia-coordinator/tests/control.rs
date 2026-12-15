@@ -18,15 +18,17 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use acequia_coordinator::model::UserName;
 use acequia_coordinator::server::{Server, ServerConfig, ServerStats};
 use acequia_coordinator::{NewInvite, NewInviteTarget};
 use acequia_core::control::{
-    AuthRejection, ClientHello, ClientMessage, ControlError, Envelope, ProtocolVersion,
-    ServerMessage, VersionRange,
+    AuthRejection, AuthResult, Authenticate, ChunkAck, ClientHello, ClientMessage, ControlError,
+    Envelope, NetmapChunk, NetmapPayload, ProtocolVersion, RedeemInvite, ResyncReason,
+    ResyncRequest, ServerMessage, TransferId, VersionRange,
 };
 use acequia_core::{
-    CoordinatorKey, DeviceId, DeviceName, InviteCode, Netmap, NetmapVersion, OrgPublicKey,
-    StaticKeypair,
+    CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapVersion,
+    OrgPublicKey, StaticKeypair,
 };
 use acequia_session::{Credentials, Event, Session, SessionConfig, Stop};
 use bytes::Bytes;
@@ -68,14 +70,18 @@ on_every_backend!(
     endpoints_reach_only_peers_that_may_see_the_device,
     unsupported_versions_are_refused,
     unidentified_sessions_time_out,
+    large_netmaps_arrive_in_chunks,
+    interrupted_transfers_recover,
 );
 
 /// How long a test waits for something that should happen.
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// A running control server.
 struct Control {
     addr: SocketAddr,
+    /// Silence after which nodes reconnect.
+    node_timeout: Duration,
     key: CoordinatorKey,
     stats: Arc<ServerStats>,
     stop: Option<oneshot::Sender<()>>,
@@ -97,7 +103,9 @@ impl Control {
     async fn start_with(h: &Harness, config: ServerConfig) -> Self {
         let coordinator = Arc::new(h.replica().await);
         let key = StaticKeypair::generate().unwrap();
-        let server = Server::bind(coordinator, &key, config).await.unwrap();
+        let server = Server::bind(coordinator, &key, config.clone())
+            .await
+            .unwrap();
         let addr = server.local_addr().unwrap();
         let stats = server.stats();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -111,6 +119,7 @@ impl Control {
         });
         Self {
             addr,
+            node_timeout: config.session_timeout.max(Duration::from_secs(5)),
             key: key.coordinator_key(),
             stats,
             stop: Some(stop),
@@ -120,8 +129,8 @@ impl Control {
 
     fn config(&self, keypair: StaticKeypair) -> SessionConfig {
         SessionConfig {
-            keepalive: Duration::from_millis(500),
-            timeout: Duration::from_secs(5),
+            keepalive: self.node_timeout / 10,
+            timeout: self.node_timeout,
             backoff_initial: Duration::from_millis(50),
             backoff_max: Duration::from_millis(200),
             ..SessionConfig::new(self.addr, self.key, keypair)
@@ -591,5 +600,176 @@ async fn unidentified_sessions_time_out(h: Harness) {
         ServerMessage::Error(ControlError::NotAuthenticated)
     );
     control.sessions_reach(0).await;
+    control.stop().await;
+}
+
+/// For netmaps of thousands of peers: an unoptimized build spends seconds
+/// verifying their signatures, during which the node sends nothing.
+fn slow_config() -> ServerConfig {
+    ServerConfig {
+        session_timeout: Duration::from_secs(60),
+        ..test_config()
+    }
+}
+
+/// Registers `count` devices under one placeholder user, straight through
+/// the coordinator.
+async fn crowd(h: &Harness, count: u32) {
+    let (_, code) = h
+        .admin
+        .create_invite(NewInvite {
+            target: NewInviteTarget::NamedPlaceholder(UserName::try_from("crowd").unwrap()),
+            max_uses: None,
+            ttl: Duration::from_hours(1),
+        })
+        .await
+        .unwrap();
+    for n in 0..count {
+        let mut key = [0xc0; 32];
+        key[..4].copy_from_slice(&n.to_be_bytes());
+        h.admin
+            .redeem(&RedeemInvite {
+                code: code.clone(),
+                name: DeviceName::try_from(format!("peer-{n}")).unwrap(),
+                public_key: DevicePublicKey::from(key),
+            })
+            .await
+            .unwrap();
+    }
+}
+
+async fn large_netmaps_arrive_in_chunks(h: Harness) {
+    const PEERS: u32 = 10_000;
+    h.admin.set_policy(ALLOW_ALL).await.unwrap();
+    crowd(&h, PEERS).await;
+    let control = Control::start_with(&h, slow_config()).await;
+    let node = Node::register(&h, &control, "laptop").await;
+    assert_eq!(node.netmap.peers.len(), usize::try_from(PEERS).unwrap());
+    let encoded = NetmapPayload::Snapshot(Netmap::clone(&node.netmap))
+        .encode()
+        .unwrap();
+    assert!(encoded.len() > 1_000_000, "{} bytes", encoded.len());
+    assert_eq!(*node.netmap, h.admin.netmap(node.device).await.unwrap());
+    acked(&h, node.device, node.netmap.version).await;
+    node.session.shutdown().await;
+    control.stop().await;
+}
+
+/// A raw client authenticated as `device`, before any netmap.
+async fn raw_device(
+    control: &Control,
+    keypair: &StaticKeypair,
+    device: DeviceId,
+) -> ZudpConn<RawBytes> {
+    let mut conn = Zudp::default()
+        .bind_ip("127.0.0.1".parse().unwrap())
+        .port(0)
+        .security(Keypair {
+            public: *keypair.public(),
+            private: *keypair.secret(),
+        })
+        .pin_remote_key(*control.key.as_bytes())
+        .connect::<RawBytes>(control.addr)
+        .await
+        .unwrap();
+    let hello = ClientMessage::Hello(ClientHello {
+        versions: ProtocolVersion::SUPPORTED,
+    });
+    raw_send(&conn, hello).await;
+    assert!(matches!(
+        raw_receive(&mut conn).await,
+        ServerMessage::Hello(_)
+    ));
+    let auth = ClientMessage::Authenticate(Authenticate {
+        device,
+        netmap: None,
+    });
+    raw_send(&conn, auth).await;
+    assert!(matches!(
+        raw_receive(&mut conn).await,
+        ServerMessage::Auth(AuthResult::Accepted { .. })
+    ));
+    conn
+}
+
+async fn raw_send(conn: &ZudpConn<RawBytes>, message: ClientMessage) {
+    let frame = Envelope::new(ProtocolVersion::V1, message)
+        .encode()
+        .unwrap();
+    conn.send(RawBytes(Bytes::from(frame))).await.unwrap();
+}
+
+/// The next chunk, skipping anything else.
+async fn raw_chunk(conn: &mut ZudpConn<RawBytes>) -> NetmapChunk {
+    loop {
+        if let ServerMessage::Chunk(chunk) = raw_receive(conn).await {
+            return chunk;
+        }
+    }
+}
+
+fn chunk_ack(chunk: &NetmapChunk) -> ClientMessage {
+    ClientMessage::ChunkAck(ChunkAck {
+        transfer: chunk.transfer,
+        index: chunk.index,
+    })
+}
+
+async fn interrupted_transfers_recover(h: Harness) {
+    h.admin.set_policy(ALLOW_ALL).await.unwrap();
+    crowd(&h, 3_000).await;
+    let control = Control::start_with(&h, slow_config()).await;
+    let node = Node::register(&h, &control, "laptop").await;
+    let expected = Netmap::clone(&node.netmap);
+    let credentials = node.credentials();
+    let keypair = node.keypair.clone();
+    let device = node.device;
+    node.session.shutdown().await;
+
+    // A transfer the node walks away from after one chunk: the next
+    // session gets the whole netmap.
+    let mut conn = raw_device(&control, &keypair, device).await;
+    let first = raw_chunk(&mut conn).await;
+    assert_eq!(first.index, 0);
+    assert!(first.count > 2, "{} chunks", first.count);
+    drop(conn);
+    let (session, mut events) = Session::start(control.config(keypair.clone()), credentials, None);
+    assert_eq!(*next_netmap(&mut events).await, expected);
+    session.shutdown().await;
+
+    // A resync in the middle of a transfer: the coordinator gives it up and
+    // starts a new one, which completes.
+    let mut conn = raw_device(&control, &keypair, device).await;
+    let first = raw_chunk(&mut conn).await;
+    raw_send(&conn, chunk_ack(&first)).await;
+    let resync = ClientMessage::Resync(ResyncRequest {
+        have: None,
+        reason: ResyncReason::ApplyFailed,
+    });
+    raw_send(&conn, resync).await;
+    let mut chunk = loop {
+        let chunk = raw_chunk(&mut conn).await;
+        if chunk.transfer != first.transfer {
+            break chunk;
+        }
+    };
+    assert_eq!(chunk.index, 0);
+    let transfer: TransferId = chunk.transfer;
+    assert!(transfer > first.transfer);
+    let mut data = Vec::new();
+    loop {
+        assert_eq!(chunk.transfer, transfer);
+        data.extend_from_slice(&chunk.data);
+        raw_send(&conn, chunk_ack(&chunk)).await;
+        if chunk.index + 1 == chunk.count {
+            break;
+        }
+        chunk = raw_chunk(&mut conn).await;
+    }
+    let NetmapPayload::Snapshot(netmap) = NetmapPayload::decode(&data).unwrap() else {
+        panic!("expected a snapshot");
+    };
+    assert_eq!(netmap, expected);
+    drop(conn);
     control.stop().await;
 }

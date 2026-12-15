@@ -927,10 +927,10 @@ async fn sync_and_ack_lifecycle(h: Harness) {
         panic!("expected the delta again");
     };
     assert_eq!(lost, again);
-    let message = NetmapUpdate::Delta(again).into_message();
+    let payload = NetmapUpdate::Delta(again).into_payload();
     assert!(matches!(
-        message,
-        Some(acequia_core::control::ServerMessage::Delta(_))
+        payload,
+        Some(acequia_core::control::NetmapPayload::Delta(_))
     ));
 }
 

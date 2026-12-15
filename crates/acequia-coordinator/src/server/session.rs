@@ -5,14 +5,14 @@
 //! it sends (netmaps, endpoint pushes, answers, delivered messages) reaches
 //! the node in the order the task produced it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
 use acequia_core::control::{
-    AuthRejection, AuthResult, Authenticate, ClientMessage, ControlError, DecodeError,
-    EndpointReport, NetmapAck, PeerEndpoints, ProtocolVersion, RedeemInvite, ServerHello,
-    ServerMessage,
+    AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage, ControlError,
+    DecodeError, EndpointReport, NetmapAck, NetmapChunk, NetmapPayload, PeerEndpoints,
+    ProtocolVersion, RedeemInvite, ServerHello, ServerMessage, TransferId, split,
 };
 use acequia_core::{DeviceId, DevicePublicKey, NetmapVersion};
 use bytes::Bytes;
@@ -28,6 +28,11 @@ use crate::service::NetmapUpdate;
 
 /// Underlay endpoints a node may report at once.
 const MAX_ENDPOINTS: usize = 16;
+
+/// Chunks of a transfer sent and not yet acknowledged. About 400 fragments
+/// in flight: far below zudp's per-stream buffer of 1 024 sent frames, so
+/// every lost fragment can still be retransmitted.
+const CHUNK_WINDOW: usize = 4;
 
 /// Identifies a session in logs (never the node's address).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -82,6 +87,22 @@ struct Streaming {
     /// Peers of the netmap last sent.
     peers: BTreeSet<DeviceId>,
     mailbox: Arc<Mailbox>,
+    /// The chunked update being sent, if any.
+    outgoing: Option<Outgoing>,
+    /// The netmap may have changed while a transfer was in flight; sync
+    /// once it completes.
+    behind: bool,
+}
+
+/// A netmap update on its way in chunks, at most [`CHUNK_WINDOW`] of them
+/// unacknowledged.
+#[derive(Debug)]
+struct Outgoing {
+    transfer: TransferId,
+    queued: VecDeque<NetmapChunk>,
+    in_flight: usize,
+    /// Peers of the netmap being sent, handed to the router once it arrived.
+    peers: BTreeSet<DeviceId>,
 }
 
 pub(super) struct Session<C> {
@@ -96,6 +117,8 @@ pub(super) struct Session<C> {
     inbox: mpsc::WeakSender<Input>,
     version: ProtocolVersion,
     phase: Phase,
+    /// The last transfer id used.
+    transfers: u64,
 }
 
 impl<C: Clock + 'static> Session<C> {
@@ -116,6 +139,7 @@ impl<C: Clock + 'static> Session<C> {
             inbox,
             version: ProtocolVersion::HELLO,
             phase: Phase::Hello,
+            transfers: 0,
         }
     }
 
@@ -156,6 +180,11 @@ impl<C: Clock + 'static> Session<C> {
                 },
                 () = wait_mailbox(mailbox.as_deref()), if streaming => self.drain_mailbox().await,
                 _ = idle.tick() => {
+                    // Frames still queued were heard, however long this
+                    // task spent on a request.
+                    if !self.input.is_empty() {
+                        last_heard = Instant::now();
+                    }
                     if last_heard.elapsed() > session_timeout {
                         tracing::debug!(session = %self.id, "session silent; closing");
                         Flow::Close
@@ -218,7 +247,10 @@ impl<C: Clock + 'static> Session<C> {
             }
             (
                 Phase::Identify,
-                ClientMessage::Ack(_) | ClientMessage::Resync(_) | ClientMessage::Endpoints(_),
+                ClientMessage::Ack(_)
+                | ClientMessage::Resync(_)
+                | ClientMessage::Endpoints(_)
+                | ClientMessage::ChunkAck(_),
             ) => self.error(ControlError::NotAuthenticated).await,
             (Phase::Streaming(_), ClientMessage::Redeem(_) | ClientMessage::Authenticate(_)) => {
                 self.error(ControlError::AlreadyAuthenticated).await
@@ -227,6 +259,7 @@ impl<C: Clock + 'static> Session<C> {
             (Phase::Streaming(_), ClientMessage::Ack(ack)) => self.ack(ack).await,
             (Phase::Streaming(_), ClientMessage::Resync(_)) => self.sync_from(None).await,
             (Phase::Streaming(_), ClientMessage::Endpoints(report)) => self.endpoints(report).await,
+            (Phase::Streaming(_), ClientMessage::ChunkAck(ack)) => self.chunk_ack(ack).await,
         }
     }
 
@@ -284,14 +317,21 @@ impl<C: Clock + 'static> Session<C> {
             sent: None,
             peers: BTreeSet::new(),
             mailbox,
+            outgoing: None,
+            behind: false,
         });
         tracing::info!(session = %self.id, %device, "device online");
         self.sync_from(have).await
     }
 
-    /// Sends what the node needs after a revision change.
+    /// Sends what the node needs after a revision change, or once the
+    /// transfer in flight completed.
     async fn follow_revision(&mut self) -> Flow {
-        let have = match &self.phase {
+        let have = match &mut self.phase {
+            Phase::Streaming(streaming) if streaming.outgoing.is_some() => {
+                streaming.behind = true;
+                return Flow::Continue;
+            }
             Phase::Streaming(streaming) => streaming.sent,
             Phase::Hello | Phase::Identify => return Flow::Continue,
         };
@@ -299,7 +339,7 @@ impl<C: Clock + 'static> Session<C> {
     }
 
     /// Sends what takes the node from `have` (a snapshot when `None`) to
-    /// its current netmap.
+    /// its current netmap, giving up any transfer in flight.
     async fn sync_from(&mut self, have: Option<NetmapVersion>) -> Flow {
         let Phase::Streaming(streaming) = &self.phase else {
             return Flow::Continue;
@@ -312,6 +352,8 @@ impl<C: Clock + 'static> Session<C> {
         let Phase::Streaming(streaming) = &mut self.phase else {
             return Flow::Continue;
         };
+        streaming.outgoing = None;
+        streaming.behind = false;
         match &update {
             NetmapUpdate::Snapshot(netmap) => {
                 streaming.peers = netmap.peers.keys().copied().collect();
@@ -331,13 +373,110 @@ impl<C: Clock + 'static> Session<C> {
             }
         }
         let peers = streaming.peers.clone();
-        if let Some(message) = update.into_message()
-            && self.send(message).await != Flow::Continue
-        {
-            return Flow::Close;
+        if let Some(payload) = update.into_payload() {
+            return self.send_update(device, payload, peers).await;
         }
-        // After the netmap: the node knows every peer whose endpoints follow.
         self.shared.router.set_peers(device, self.id, &peers);
+        Flow::Continue
+    }
+
+    /// Sends `payload` in one frame when it fits one chunk, as a transfer
+    /// of chunks otherwise. The router learns `peers` once the node holds
+    /// the netmap, so the endpoints it pushes follow the netmap adding
+    /// their peer.
+    async fn send_update(
+        &mut self,
+        device: DeviceId,
+        payload: NetmapPayload,
+        peers: BTreeSet<DeviceId>,
+    ) -> Flow {
+        let bytes = match payload.encode() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::error!(session = %self.id, %error, "cannot encode a netmap");
+                return Flow::Close;
+            }
+        };
+        if bytes.len() <= CHUNK_SIZE {
+            if self.send(payload.into_message()).await != Flow::Continue {
+                return Flow::Close;
+            }
+            self.shared.router.set_peers(device, self.id, &peers);
+            return Flow::Continue;
+        }
+        self.transfers += 1;
+        let transfer = TransferId(self.transfers);
+        let chunks = split(transfer, &bytes, CHUNK_SIZE);
+        tracing::debug!(
+            session = %self.id,
+            %transfer,
+            bytes = bytes.len(),
+            chunks = chunks.len(),
+            "netmap sent in chunks"
+        );
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        streaming.outgoing = Some(Outgoing {
+            transfer,
+            queued: chunks.into(),
+            in_flight: 0,
+            peers,
+        });
+        self.pump().await
+    }
+
+    /// Sends queued chunks while the window has room.
+    async fn pump(&mut self) -> Flow {
+        loop {
+            let Phase::Streaming(Streaming {
+                outgoing: Some(outgoing),
+                ..
+            }) = &mut self.phase
+            else {
+                return Flow::Continue;
+            };
+            if outgoing.in_flight >= CHUNK_WINDOW {
+                return Flow::Continue;
+            }
+            let Some(chunk) = outgoing.queued.pop_front() else {
+                return Flow::Continue;
+            };
+            outgoing.in_flight += 1;
+            if self.send(ServerMessage::Chunk(chunk)).await != Flow::Continue {
+                return Flow::Close;
+            }
+        }
+    }
+
+    /// One chunk arrived: send more, or finish the transfer.
+    async fn chunk_ack(&mut self, ack: ChunkAck) -> Flow {
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        let device = streaming.device;
+        // Acks of a transfer given up (resync, newer update) are stale.
+        let Some(outgoing) = streaming
+            .outgoing
+            .as_mut()
+            .filter(|outgoing| outgoing.transfer == ack.transfer && outgoing.in_flight > 0)
+        else {
+            return Flow::Continue;
+        };
+        outgoing.in_flight -= 1;
+        if !outgoing.queued.is_empty() {
+            return self.pump().await;
+        }
+        if outgoing.in_flight > 0 {
+            return Flow::Continue;
+        }
+        let Some(done) = streaming.outgoing.take() else {
+            return Flow::Continue;
+        };
+        self.shared.router.set_peers(device, self.id, &done.peers);
+        if std::mem::take(&mut streaming.behind) {
+            return self.follow_revision().await;
+        }
         Flow::Continue
     }
 
