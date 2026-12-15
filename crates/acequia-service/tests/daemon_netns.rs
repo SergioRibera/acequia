@@ -4,16 +4,20 @@
 //! must bring up the TUN device with its addresses and routes, answer mesh
 //! names from the stub on the tunnel, carry packets to a peer, refuse
 //! changes from other users, remove everything on `down` and on shutdown,
-//! and come back from its held netmap without the coordinator.
+//! and come back from its held netmap without the coordinator. A daemon
+//! that crashed leaves its link journal; the next start removes what it
+//! lists.
 //!
 //! Needs `CAP_NET_ADMIN`: `just test-netns` (`unshare -rn`). The system
-//! resolver (systemd-resolved) cannot be driven inside the namespace, so
-//! `dns.system` is off here; that path is unit-tested in `dns::linux`.
+//! resolver cannot be driven inside the namespace (the host's resolved and
+//! `/etc/resolv.conf` are shared with it), so `dns.system` is off here;
+//! istmo tests its backends.
 #![cfg(target_os = "linux")]
 #![expect(clippy::unwrap_used, reason = "setup failures should fail the test")]
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::fd::{FromRawFd as _, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +48,10 @@ use hickory_proto::op::{Message, MessageType, OpCode, Query};
 use hickory_proto::rr::rdata::{A, AAAA};
 use hickory_proto::rr::{Name, RData, RecordType};
 use istmo_plugins::UserId;
+use istmo_vpn::desktop::Interface;
+use rtnetlink::RouteMessageBuilder;
+use rtnetlink::packet_route::address::AddressAttribute;
+use rtnetlink::packet_route::route::RouteAttribute;
 use tokio::net::UdpSocket;
 use tokio::sync::oneshot;
 
@@ -539,6 +547,182 @@ async fn login_tunnel_dns_down_and_resume() {
     assert!(!link_exists(&interface).await);
     assert!(!dir.path().join("state").join("device.key").exists());
     within("shutdown", daemon.shutdown()).await;
+    mirror_task.abort();
+}
+
+/// Duplicates every TUN descriptor this process holds, so the devices
+/// outlive whoever opened them, like an interface that survives a crash.
+#[expect(
+    unsafe_code,
+    reason = "`dup` of descriptors this process holds, each copy owned once"
+)]
+fn hold_tun_devices() -> Vec<OwnedFd> {
+    let fds: Vec<RawFd> = std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            std::fs::read_link(entry.path()).is_ok_and(|target| target == Path::new("/dev/net/tun"))
+        })
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect();
+    fds.into_iter()
+        .map(|fd| {
+            // SAFETY: `fd` was open when listed and `dup` only reads it; a
+            // closed one makes `dup` fail, which the assert reports.
+            let copy = unsafe { libc::dup(fd) };
+            assert!(copy >= 0, "dup: {}", std::io::Error::last_os_error());
+            // SAFETY: `copy` was just returned by `dup` and nothing else
+            // owns it.
+            unsafe { OwnedFd::from_raw_fd(copy) }
+        })
+        .collect()
+}
+
+/// TUN descriptors open in this process.
+fn open_tun_devices() -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            std::fs::read_link(entry.path()).is_ok_and(|target| target == Path::new("/dev/net/tun"))
+        })
+        .count()
+}
+
+/// Addresses (not link-local) on the interface with `index`, and the
+/// routes acequia adds through it (organization `/48`s and the alias
+/// range `/10`).
+async fn configured_on(index: u32) -> (usize, usize) {
+    let (connection, handle, _) = rtnetlink::new_connection().unwrap();
+    let task = tokio::spawn(connection);
+    let addresses = handle
+        .address()
+        .get()
+        .set_link_index_filter(index)
+        .execute()
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|message| {
+            message.attributes.iter().any(|attribute| {
+                matches!(attribute, AddressAttribute::Address(addr)
+                    if !matches!(addr, IpAddr::V6(v6) if v6.is_unicast_link_local()))
+            })
+        })
+        .count();
+    let mut routes = 0;
+    for request in [
+        RouteMessageBuilder::<Ipv4Addr>::new().build(),
+        RouteMessageBuilder::<Ipv6Addr>::new().build(),
+    ] {
+        routes += handle
+            .route()
+            .get(request)
+            .execute()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|route| {
+                matches!(route.header.destination_prefix_length, 10 | 48)
+                    && route.attributes.iter().any(
+                        |attribute| matches!(attribute, RouteAttribute::Oif(oif) if *oif == index),
+                    )
+            })
+            .count();
+    }
+    task.abort();
+    (addresses, routes)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn a_restart_undoes_what_a_crashed_daemon_left() {
+    logs();
+    loopback_up().await;
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let db = control.device("db").await;
+    let hub = LoopbackHub::default();
+    let mirror_task = tokio::spawn(mirror(hub.attach(db)));
+    let settings = settings(dir.path(), &control);
+    let run_dir: PathBuf = settings.ipc_directory.clone().unwrap();
+    let client = Client::from(acequia_ipc::endpoint().with_directory(&run_dir));
+
+    // The first daemon runs on a runtime of its own, dropped without a
+    // shutdown: a crash, as far as the daemon can tell.
+    let crashing = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let daemon = crashing
+        .spawn(Daemon::start(
+            settings.clone(),
+            hub.clone(),
+            Arc::new(LogRing::default()),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let code = control.invite().await;
+    within("login", cli(&run_dir, &["login", &code]))
+        .await
+        .unwrap();
+    let status = status_until(&client, "tunnel up with the peer", |s| {
+        tunnel_up(s).is_some() && s.netmap.is_some_and(|n| n.peers == 1)
+    })
+    .await;
+    let crashed = tunnel_up(&status).unwrap();
+    let index = Interface::by_name(&crashed).unwrap().index();
+    let journal = dir.path().join("state").join("link.journal");
+    assert!(journal.exists(), "link changes are journaled");
+
+    // The interface outlives the daemon with its addresses and routes.
+    let held = hold_tun_devices();
+    assert!(!held.is_empty());
+    drop(daemon);
+    crashing.shutdown_background();
+    within("the crashed daemon's descriptors closed", async {
+        while open_tun_devices() > held.len() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // Its data plane handle detaches when its tasks are dropped.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(link_exists(&crashed).await);
+    let (addresses, routes) = configured_on(index).await;
+    assert!(addresses >= 3, "own IPv6, IPv4 alias and stub: {addresses}");
+    assert_eq!(routes, 2, "the organization's /48 and the alias range");
+    assert!(journal.exists(), "nobody cleaned up");
+
+    // The next start undoes the journal before anything else, then brings
+    // the tunnel up on a new interface.
+    let daemon = Daemon::start(settings, hub.clone(), Arc::new(LogRing::default()))
+        .await
+        .unwrap();
+    assert_eq!(
+        configured_on(index).await,
+        (0, 0),
+        "the crashed run's addresses and routes are removed"
+    );
+    let status = status_until(&client, "tunnel up again", |s| tunnel_up(s).is_some()).await;
+    let interface = tunnel_up(&status).unwrap();
+    assert_ne!(interface, crashed);
+    let LoginState::LoggedIn(me) = &status.login else {
+        panic!("{status:#?}")
+    };
+    let peer = &fetch_peers(&client).await[0];
+    echo(IpAddr::V6(me.ipv6), IpAddr::V6(peer.ipv6)).await;
+    echo(IpAddr::V4(me.ipv4.unwrap()), IpAddr::V4(peer.ipv4.unwrap())).await;
+
+    within("shutdown", daemon.shutdown()).await;
+    assert!(!journal.exists(), "a clean shutdown leaves no journal");
+    drop(held);
+    assert!(!link_exists(&interface).await);
+    control.stop().await;
     mirror_task.abort();
 }
 
