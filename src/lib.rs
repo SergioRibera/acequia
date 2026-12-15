@@ -7,6 +7,7 @@
 //! - iOS `staticlib`, linked into the Xcode app — same `mobile_main`.
 
 pub mod app;
+pub mod backend;
 pub mod ui;
 
 #[cfg(not(any(

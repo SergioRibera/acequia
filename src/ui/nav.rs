@@ -1,0 +1,206 @@
+//! Navigation: one stack per tab (design/UX.md), plus the onboarding stack.
+
+use freya::prelude::*;
+
+use crate::backend::{CoordinatorInfo, DeviceId, GroupId, Invite, RequestId, Role, RuleId, UserId};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Tab {
+    Network,
+    Dns,
+    Admin,
+    Settings,
+}
+
+impl Tab {
+    const fn index(self) -> usize {
+        match self {
+            Self::Network => 0,
+            Self::Dns => 1,
+            Self::Admin => 2,
+            Self::Settings => 3,
+        }
+    }
+}
+
+/// Every screen that can sit on a stack.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Route {
+    // Tab roots.
+    Network,
+    Dns,
+    Admin,
+    Settings,
+    // Member.
+    Peer(DeviceId),
+    ExitNode,
+    PostureBlocked(DeviceId),
+    Account,
+    MyDevices,
+    Networks,
+    Diagnostics,
+    // Onboarding.
+    Welcome,
+    JoinAddress,
+    ChooseAccess(CoordinatorInfo),
+    InviteCode,
+    VpnPermission,
+    // Admin.
+    Approvals,
+    Invites,
+    NewInvite,
+    InviteCreated(Invite),
+    Users,
+    User(UserId),
+    Groups,
+    Group(GroupId),
+    Rules,
+    RuleEditor,
+    PickWho { except: bool },
+    PickReaches,
+    PickPorts,
+    PickSchedule,
+    PickPosture,
+    Review,
+    Requests,
+    Request(RequestId),
+    CheckAccess { from: Option<DeviceId>, to: Option<DeviceId> },
+    History,
+    Version(u64),
+    Roles,
+    Role(Role),
+    ExitNodes,
+    Shares,
+    DnsAdmin,
+    DnsGroup(GroupId),
+    DevicePosture(DeviceId),
+    AdvancedRule(RuleId),
+    Infrastructure,
+    Identity,
+    NewProvider,
+    Federations,
+    NewFederation,
+}
+
+impl Route {
+    /// Editors, pickers and reviews hide the tab bar and use an action bar.
+    #[must_use]
+    pub const fn hides_tabs(&self) -> bool {
+        matches!(
+            self,
+            Self::RuleEditor
+                | Self::PickWho { .. }
+                | Self::PickReaches
+                | Self::PickPorts
+                | Self::PickSchedule
+                | Self::PickPosture
+                | Self::Review
+                | Self::Request(_)
+                | Self::Version(_)
+                | Self::Welcome
+                | Self::JoinAddress
+                | Self::ChooseAccess(_)
+                | Self::InviteCode
+                | Self::VpnPermission
+        )
+    }
+}
+
+/// The stacks and the selected tab.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Nav {
+    pub tab: Tab,
+    stacks: [Vec<Route>; 4],
+    onboarding: Vec<Route>,
+}
+
+impl Default for Nav {
+    fn default() -> Self {
+        Self {
+            tab: Tab::Network,
+            stacks: [vec![Route::Network], vec![Route::Dns], vec![Route::Admin], vec![Route::Settings]],
+            onboarding: vec![Route::Welcome],
+        }
+    }
+}
+
+impl Nav {
+    /// Top of the current tab's stack.
+    #[must_use]
+    pub fn current(&self) -> &Route {
+        self.stacks[self.tab.index()].last().unwrap_or(&Route::Network)
+    }
+
+    #[must_use]
+    pub fn onboarding(&self) -> &Route {
+        self.onboarding.last().unwrap_or(&Route::Welcome)
+    }
+
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.stacks[self.tab.index()].len()
+    }
+
+    pub fn push(&mut self, route: Route) {
+        self.stacks[self.tab.index()].push(route);
+    }
+
+    pub fn push_onboarding(&mut self, route: Route) {
+        self.onboarding.push(route);
+    }
+
+    /// Goes back one screen; returns false at a root.
+    pub fn back(&mut self) -> bool {
+        let stack = &mut self.stacks[self.tab.index()];
+        if stack.len() > 1 {
+            stack.pop();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn back_onboarding(&mut self) -> bool {
+        if self.onboarding.len() > 1 {
+            self.onboarding.pop();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Pops until `keep` matches the top, or the root.
+    pub fn back_to(&mut self, keep: impl Fn(&Route) -> bool) {
+        let stack = &mut self.stacks[self.tab.index()];
+        while stack.len() > 1 && !stack.last().is_some_and(&keep) {
+            stack.pop();
+        }
+    }
+
+    /// Selects a tab; selecting the current one returns to its root.
+    pub fn select(&mut self, tab: Tab) {
+        if self.tab == tab {
+            self.stacks[tab.index()].truncate(1);
+        }
+        self.tab = tab;
+    }
+
+    /// Opens `route` on `tab` from its root (deep links, notifications).
+    pub fn open(&mut self, tab: Tab, route: Route) {
+        self.tab = tab;
+        let stack = &mut self.stacks[tab.index()];
+        stack.truncate(1);
+        if *stack.first().unwrap_or(&Route::Network) != route {
+            stack.push(route);
+        }
+    }
+
+    pub fn reset_onboarding(&mut self) {
+        self.onboarding.truncate(1);
+    }
+}
+
+/// The navigation state provided at the root.
+pub fn use_nav() -> State<Nav> {
+    use_consume::<State<Nav>>()
+}

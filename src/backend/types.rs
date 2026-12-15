@@ -1,0 +1,952 @@
+//! Data the screens show. Shapes follow the boards and, for access rules,
+//! the implementation contract of `design/policy-editor.md`.
+
+use std::fmt;
+
+macro_rules! ids {
+    ($($name:ident),*) => {$(
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
+        pub struct $name(pub u32);
+    )*};
+}
+
+ids!(DeviceId, UserId, GroupId, RuleId, RequestId, InviteId, ShareId);
+
+/// Seconds elapsed since an event, rendered as "hace 2 h".
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub struct Ago(pub u64);
+
+impl fmt::Display for Ago {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = self.0;
+        match s {
+            0..=59 => f.write_str("ahora"),
+            60..=3_599 => write!(f, "hace {} min", s / 60),
+            3_600..=86_399 => write!(f, "hace {} h", s / 3_600),
+            86_400..=172_799 => f.write_str("ayer"),
+            _ => write!(f, "hace {} días", s / 86_400),
+        }
+    }
+}
+
+/// Kind of device, which picks its icon.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DeviceKind {
+    #[default]
+    Laptop,
+    Server,
+    Phone,
+}
+
+/// How a peer is reached right now. Each state has its own shape.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum PeerPath {
+    Direct { latency_ms: u32 },
+    Relay { region: String, latency_ms: u32 },
+    Connecting,
+    Offline { since: Ago },
+    Blocked,
+}
+
+impl PeerPath {
+    #[must_use]
+    pub const fn reachable(&self) -> bool {
+        matches!(self, Self::Direct { .. } | Self::Relay { .. })
+    }
+}
+
+/// One row of the peer list.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Peer {
+    pub id: DeviceId,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub owner: String,
+    pub groups: Vec<String>,
+    pub this_device: bool,
+    pub path: PeerPath,
+}
+
+/// Everything the device screen shows.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PeerDetail {
+    pub peer: Peer,
+    pub os: String,
+    pub seen: Ago,
+    pub fqdn: String,
+    pub ipv6: String,
+    pub ipv4: Option<String>,
+    /// What the viewer may use on it, e.g. "TCP 22, 443".
+    pub access: Option<PeerAccess>,
+    /// The viewer's groups, named when explaining a block.
+    pub my_groups: Vec<String>,
+    /// Why the posture blocks access, when it does.
+    pub posture_block: Option<SelfExplanation>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PeerAccess {
+    pub ports: String,
+    pub rule_from: String,
+    pub rule_to: String,
+}
+
+/// State of the connection card.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Connection {
+    Connected,
+    Connecting { peers: u32 },
+    /// Tunnel up, coordinator unreachable: known peers keep working.
+    Degraded,
+    Disconnected,
+    ServiceDown { retry_in: u32 },
+    SessionExpired,
+}
+
+impl Connection {
+    #[must_use]
+    pub const fn wants_up(&self) -> bool {
+        matches!(self, Self::Connected | Self::Connecting { .. } | Self::Degraded)
+    }
+}
+
+/// Where this device stands with an organization.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Enrollment {
+    /// No network joined yet: onboarding.
+    None,
+    /// Registered, waiting for an admin (O6).
+    Pending { device: String, code: String },
+    Enrolled,
+    /// The desktop service is not installed (O7).
+    ServiceMissing,
+}
+
+/// The status block at the top of Red.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Status {
+    pub enrollment: Enrollment,
+    pub connection: Connection,
+    pub org: String,
+    pub device: String,
+    pub ipv6: String,
+    pub initials: String,
+    pub exit_node: Option<ExitChoice>,
+    pub dns_blocked_today: u32,
+    pub dns_active: bool,
+    /// Present when the viewer holds an admin role.
+    pub admin: Option<AdminRoles>,
+    pub pending_approvals: u32,
+    pub version: String,
+}
+
+/// Roles the viewer holds (design/policy-editor.md 3.1).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct AdminRoles {
+    pub owner: bool,
+    pub network: bool,
+    pub people: bool,
+    pub auditor: bool,
+}
+
+impl AdminRoles {
+    #[must_use]
+    pub const fn can_change_rules(self) -> bool {
+        self.owner || self.network
+    }
+    #[must_use]
+    pub const fn can_change_people(self) -> bool {
+        self.owner || self.people
+    }
+}
+
+/// An exit node the member may pick.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ExitChoice {
+    pub id: DeviceId,
+    pub name: String,
+    pub region: String,
+    pub path: PeerPath,
+}
+
+/// The DNS tab.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DnsInfo {
+    pub enabled: bool,
+    pub enforced: bool,
+    pub policy_group: String,
+    pub lists: u32,
+    pub blocked_today: u32,
+    pub queries_today: u32,
+    pub recent: Vec<BlockedDomain>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BlockedDomain {
+    pub domain: String,
+    pub category: String,
+    pub when: Ago,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Account {
+    pub name: String,
+    pub email: Option<String>,
+    pub provider: Option<String>,
+    pub initials: String,
+    pub guest: bool,
+    pub devices: u32,
+    pub providers: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MyDevice {
+    pub id: DeviceId,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub os: String,
+    pub this_device: bool,
+    pub key_expires_days: Option<u32>,
+    pub path: PeerPath,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NetworkEntry {
+    pub domain: String,
+    pub label: String,
+    pub detail: String,
+    pub active: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Diagnostics {
+    pub service: String,
+    pub service_ok: bool,
+    pub coordinator: String,
+    pub nat: String,
+    pub interface: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CoordinatorInfo {
+    pub domain: String,
+    pub providers: Vec<String>,
+    pub invites_allowed: bool,
+}
+
+/// One device posture check (design/policy-editor.md 2.7).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum PostureCheck {
+    OsCurrent,
+    DiskEncrypted,
+    ScreenLock,
+    Firewall,
+    ClientVersion,
+}
+
+impl PostureCheck {
+    pub const ALL: [Self; 5] = [
+        Self::OsCurrent,
+        Self::DiskEncrypted,
+        Self::ScreenLock,
+        Self::Firewall,
+        Self::ClientVersion,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OsCurrent => "Sistema al día",
+            Self::DiskEncrypted => "Disco cifrado",
+            Self::ScreenLock => "Bloqueo de pantalla",
+            Self::Firewall => "Firewall del sistema activo",
+            Self::ClientVersion => "Versión de acequia",
+        }
+    }
+
+    /// Lower-case form used inside sentences.
+    #[must_use]
+    pub const fn phrase(self) -> &'static str {
+        match self {
+            Self::OsCurrent => "sistema al día",
+            Self::DiskEncrypted => "disco cifrado",
+            Self::ScreenLock => "bloqueo de pantalla",
+            Self::Firewall => "firewall activo",
+            Self::ClientVersion => "acequia al día",
+        }
+    }
+}
+
+/// Why the member cannot reach something (P28).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SelfExplanation {
+    pub target: String,
+    pub unmet: Vec<PostureCheck>,
+    pub how_to: String,
+    pub settings_label: String,
+    pub schedule: Option<String>,
+}
+
+/// Something the app tells the person (OS notification or snackbar).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Notice {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub action: Option<String>,
+    pub link: String,
+}
+
+// ---------------------------------------------------------------- admin
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AdminOverview {
+    pub approvals: u32,
+    pub active_invites: u32,
+    pub users: u32,
+    pub groups: u32,
+    pub rules: u32,
+    pub requests: u32,
+    pub dns_lists: u32,
+    pub infra_warnings: u32,
+    pub providers: u32,
+    pub federations: u32,
+    pub exit_nodes: u32,
+    pub shares: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DeviceApproval {
+    pub device: DeviceId,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub via: String,
+    pub when: Ago,
+    pub code: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InviteUses {
+    One,
+    Many(u32),
+    Unlimited,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InviteState {
+    Active,
+    Used,
+    Expired,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Invite {
+    pub id: InviteId,
+    pub code: String,
+    pub target: String,
+    pub groups: Vec<String>,
+    pub used: u32,
+    pub uses: InviteUses,
+    pub expires_days: i32,
+    pub state: InviteState,
+    pub needs_approval: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NewInvite {
+    pub name: String,
+    pub groups: Vec<String>,
+    pub uses: InviteUses,
+    pub expires_days: u32,
+    pub needs_approval: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UserState {
+    Active,
+    Guest,
+    Suspended,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UserSummary {
+    pub id: UserId,
+    pub name: String,
+    pub email: Option<String>,
+    pub initials: String,
+    pub devices: u32,
+    pub admin: bool,
+    pub groups: Vec<String>,
+    pub state: UserState,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UserDetail {
+    pub summary: UserSummary,
+    pub provider: Option<String>,
+    pub since: String,
+    pub invite: Option<String>,
+    pub joined: Ago,
+    pub devices: Vec<MyDevice>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GroupSummary {
+    pub id: GroupId,
+    pub name: String,
+    pub people: u32,
+    pub devices: u32,
+    pub rules: u32,
+    pub dns_profile: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GroupDetail {
+    pub summary: GroupSummary,
+    pub zone: String,
+    pub members: Vec<String>,
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct InfraNode {
+    pub name: String,
+    pub detail: String,
+    pub path: PeerPath,
+    pub exit: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Infrastructure {
+    pub coordinators: Vec<InfraNode>,
+    pub relays: Vec<InfraNode>,
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Provider {
+    pub name: String,
+    pub detail: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct IdentitySettings {
+    pub providers: Vec<Provider>,
+    pub invites_without_account: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NewProvider {
+    pub name: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Federation {
+    pub domain: String,
+    pub detail: String,
+    pub active: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FederationPreview {
+    pub domain: String,
+    pub fingerprint: String,
+    pub shareable: Vec<(GroupId, String)>,
+}
+
+// ---------------------------------------------------------- access rules
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Effect {
+    #[default]
+    Allow,
+    Block,
+}
+
+/// What a selector can name (contract 9.1 `Target`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Target {
+    Org { name: String, devices: u32 },
+    Group { id: GroupId, name: String, people: u32, devices: u32 },
+    User { id: UserId, name: String, devices: u32 },
+    Device { id: DeviceId, name: String, owner: String },
+    OwnDevices,
+    Internet { exit: DeviceId, name: String, online: bool, place: String },
+    Shared { share: ShareId, name: String, partner: String, ports: String },
+    /// A reference whose entity no longer exists.
+    Missing { name: String },
+}
+
+impl Target {
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Org { .. } => "Toda la organización".into(),
+            Self::Group { name, .. }
+            | Self::User { name, .. }
+            | Self::Device { name, .. }
+            | Self::Shared { name, .. } => name.clone(),
+            Self::OwnDevices => "Sus propios dispositivos".into(),
+            Self::Internet { name, .. } => format!("Internet por {name}"),
+            Self::Missing { name } => format!("{name} (eliminado)"),
+        }
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> TargetKind {
+        match self {
+            Self::Group { .. } => TargetKind::Groups,
+            Self::User { .. } => TargetKind::People,
+            Self::Device { .. } => TargetKind::Devices,
+            _ => TargetKind::All,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TargetKind {
+    #[default]
+    All,
+    Groups,
+    People,
+    Devices,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PickScope {
+    Who,
+    Reaches,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Selector {
+    pub any_of: Vec<Target>,
+    pub except: Vec<Target>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Protocol {
+    Tcp,
+    Udp,
+    Icmp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PortRange {
+    pub protocol: Protocol,
+    pub from: u32,
+    pub to: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Schedule {
+    /// Monday first.
+    pub days: [bool; 7],
+    pub from: (u8, u8),
+    pub to: (u8, u8),
+    pub zone: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RuleKind {
+    Visual,
+    Advanced,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PendingAction {
+    Enable,
+    Disable,
+    Edit,
+    Delete,
+}
+
+impl PendingAction {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Enable => "Pendiente: activar",
+            Self::Disable => "Pendiente: desactivar",
+            Self::Edit => "Pendiente: editar",
+            Self::Delete => "Pendiente: borrar",
+        }
+    }
+}
+
+/// Contract 9.1 `Rule`, with the counts the list shows.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Rule {
+    pub id: RuleId,
+    pub name: String,
+    pub description: String,
+    pub effect: Effect,
+    pub enabled: bool,
+    pub who: Selector,
+    pub reaches: Selector,
+    pub ports: Vec<PortRange>,
+    pub schedule: Option<Schedule>,
+    pub requires: Vec<PostureCheck>,
+    pub kind: RuleKind,
+    pub source: Option<String>,
+    pub version: u64,
+    pub devices: u32,
+    pub pending: Option<(RequestId, PendingAction)>,
+    /// Set when a reference no longer exists.
+    pub error: Option<String>,
+    pub dns_profile: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RuleFilter {
+    #[default]
+    All,
+    Blocks,
+    Errors,
+    Pending,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RuleList {
+    pub rules: Vec<Rule>,
+    pub requests_to_approve: u32,
+    pub read_only: bool,
+    pub single_admin: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SearchHit {
+    pub target: Target,
+    pub detail: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SearchResults {
+    pub hits: Vec<SearchHit>,
+    pub total: u32,
+    pub shortcuts: Vec<SearchHit>,
+    pub exits: Vec<SearchHit>,
+    pub partners: Vec<SearchHit>,
+}
+
+/// One change per request and version (contract 9.1 `Change`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Change {
+    RuleCreate(Rule),
+    RuleUpdate { before: Box<Rule>, after: Box<Rule> },
+    RuleDelete(Box<Rule>),
+    RuleEnable { rule: Box<Rule>, enabled: bool },
+    Undo { version: u64 },
+    Restore { version: u64 },
+}
+
+impl Change {
+    /// The rule the review card shows.
+    #[must_use]
+    pub fn rule(&self) -> Option<&Rule> {
+        match self {
+            Self::RuleCreate(rule) => Some(rule),
+            Self::RuleDelete(rule) => Some(rule),
+            Self::RuleUpdate { after, .. } => Some(after),
+            Self::RuleEnable { rule, .. } => Some(rule),
+            Self::Undo { .. } | Self::Restore { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Warning {
+    NoEffect { covered_by: String },
+    Overridden { by: String },
+    NoDeviceMeetsRequirements,
+    PeerBudget { device: String, peers: u32, cap: u32 },
+    TooManyExceptions,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Impact {
+    pub gain: u32,
+    pub lose: u32,
+    pub connected_losing: u32,
+    pub updated: u32,
+    pub max_outbound: Option<(String, u32, i32)>,
+    pub examples: Vec<(String, String, String)>,
+    pub warnings: Vec<Warning>,
+    pub wins_over: Vec<Rule>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Field {
+    Who,
+    Reaches,
+    Ports,
+    Schedule,
+    Name,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FieldError {
+    pub field: Field,
+    pub message: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DiffRow {
+    pub field: String,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Preview {
+    pub impact: Impact,
+    pub errors: Vec<FieldError>,
+    pub diff: Vec<DiffRow>,
+    /// Approval applies: the role has more than one member.
+    pub needs_approval: bool,
+    pub approvers: Vec<(String, String)>,
+    pub role: String,
+    pub role_members: u32,
+    pub base_version: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Submitted {
+    Applied { version: u64 },
+    Requested { id: RequestId, approver: String },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mailbox {
+    #[default]
+    ToApprove,
+    Mine,
+    Closed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RequestStatus {
+    Pending,
+    Approved,
+    Rejected,
+    Withdrawn,
+    Expired,
+    Stale,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ChangeRequest {
+    pub id: RequestId,
+    pub author: String,
+    pub author_initials: String,
+    pub when: Ago,
+    pub summary: String,
+    pub status: RequestStatus,
+    pub gain: u32,
+    pub lose: u32,
+    pub mine: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RequestDetail {
+    pub request: ChangeRequest,
+    pub note: String,
+    pub change: Change,
+    pub diff: Vec<DiffRow>,
+    pub impact: Impact,
+    pub current_version: u64,
+    /// For stale requests: what the newer version did to the same field.
+    pub stale: Option<StaleInfo>,
+    pub decided_by: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StaleInfo {
+    pub by: String,
+    pub version: u64,
+    pub today: DiffRow,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Moment {
+    Now,
+    At(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verdict {
+    Allowed,
+    BlockedByRule,
+    NoRule,
+    NotNow,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Condition {
+    Met(String),
+    OutsideSchedule(String),
+    Unmet(String),
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Explanation {
+    pub verdict: Verdict,
+    pub summary: String,
+    pub deciding: Vec<Rule>,
+    pub overridden: Vec<Rule>,
+    pub path: Vec<String>,
+    pub conditions: Vec<Condition>,
+    pub moment_label: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum HistoryFilter {
+    #[default]
+    All,
+    Mine,
+    Rule(RuleId),
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PolicyVersion {
+    pub version: u64,
+    pub author: String,
+    pub when: String,
+    pub summary: String,
+    pub approver: Option<String>,
+    pub note: Option<String>,
+    pub lose: u32,
+    pub gain: u32,
+    pub current: bool,
+    pub rule: Option<Rule>,
+    pub requested_at: String,
+    pub approved_at: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Role {
+    Owner,
+    NetworkAdmin,
+    PeopleAdmin,
+    Auditor,
+}
+
+impl Role {
+    pub const ALL: [Self; 4] = [Self::Owner, Self::NetworkAdmin, Self::PeopleAdmin, Self::Auditor];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Owner => "Propietario",
+            Self::NetworkAdmin => "Admin de red",
+            Self::PeopleAdmin => "Admin de personas",
+            Self::Auditor => "Auditor",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RoleSummary {
+    pub role: Role,
+    pub description: String,
+    pub members: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RoleMember {
+    pub user: UserId,
+    pub name: String,
+    pub initials: String,
+    pub detail: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RoleDetail {
+    pub role: Role,
+    pub members: Vec<RoleMember>,
+    pub permissions: Vec<String>,
+    pub can_assign: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ExitNodeAdmin {
+    pub device: DeviceId,
+    pub name: String,
+    pub detail: String,
+    pub pending: bool,
+    pub online: bool,
+    pub latency_ms: Option<u32>,
+    pub users_now: u32,
+    pub rules: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Share {
+    pub id: ShareId,
+    pub group: String,
+    pub partner: String,
+    pub ports: String,
+    pub enabled: bool,
+    pub pending: bool,
+    pub offered: bool,
+    pub devices: u32,
+    pub used_by: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DnsProfile {
+    pub name: String,
+    pub summary: String,
+    pub groups: Vec<(GroupId, String)>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DnsAdmin {
+    pub profiles: Vec<DnsProfile>,
+    pub allowed_domains: u32,
+    pub unblock_requests: u32,
+    pub enforced: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BlockList {
+    pub name: String,
+    pub detail: String,
+    pub tone: ListTone,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ListTone {
+    Ads,
+    Malware,
+    Doh,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DnsGroup {
+    pub group: String,
+    pub devices: u32,
+    pub enabled: bool,
+    pub profile: String,
+    pub summary: String,
+    pub lists: Vec<BlockList>,
+    pub allowed: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PostureItem {
+    pub check: PostureCheck,
+    pub detail: String,
+    pub meets: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DevicePosture {
+    pub device: String,
+    pub items: Vec<PostureItem>,
+    pub reported: Ago,
+    pub rules_affected: u32,
+}
