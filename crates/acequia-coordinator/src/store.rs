@@ -6,6 +6,7 @@
 //! Every operation runs in a transaction: writes take the organization row lock
 //! first (the revision bump), reads run in a consistent snapshot.
 
+mod admin;
 mod blocklists;
 mod changes;
 mod devices;
@@ -27,6 +28,9 @@ use sqlx::{Any, AnyPool, Row as _, Transaction};
 
 use crate::model::Timestamp;
 
+pub(crate) use admin::{
+    PostureRow, ProfileRow, RequestRow, Settings, ShareRow, VersionMeta, VersionRow,
+};
 pub(crate) use changes::{Changed, Span};
 pub(crate) use devices::NewDevice;
 pub(crate) use netmaps::Slot;

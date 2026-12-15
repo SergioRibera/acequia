@@ -17,6 +17,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use acequia_core::control::admin::{AdminError, AdminRequest, AdminResponse};
 use acequia_core::control::{
     AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage, Connect,
     ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Forget, HeldPair,
@@ -24,14 +25,16 @@ use acequia_core::control::{
     OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite, ServerHello, ServerMessage,
     TransferId, encode_value, split,
 };
-use acequia_core::{DeviceId, DevicePublicKey, NetmapVersion, OrgId};
+use acequia_core::{
+    DeviceId, DevicePublicKey, NetmapVersion, OrgId, PostureReport, PostureRequired,
+};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use zudp::{PeerAddr, RawBytes};
 
 use super::router::{DeliverError, Mailbox};
-use super::{Shared, decode, encode};
+use super::{Shared, decode, deliver_notices, encode};
 use crate::error::Error;
 use crate::model::Clock;
 use crate::service::NetmapUpdate;
@@ -108,6 +111,8 @@ struct Streaming {
     budget: u32,
     pairs: Pairs,
     limiter: Limiter,
+    /// The posture checks last asked of the node.
+    required: Option<PostureRequired>,
 }
 
 /// One on-demand pair as the node holds it.
@@ -307,9 +312,90 @@ impl<C: Clock + 'static> Session<C> {
             self.linger().await;
         }
         if let Phase::Streaming(streaming) = &self.phase {
-            self.shared.router.detach(streaming.device, self.id);
+            let device = streaming.device;
+            self.shared.router.detach(device, self.id);
+            if !self.shared.router.is_online(device) {
+                self.exit_presence(device, false).await;
+            }
         }
         self.peer
+    }
+
+    /// Tells network admins an approved exit node came or went.
+    async fn exit_presence(&self, device: DeviceId, up: bool) {
+        match self.shared.coordinator.exit_presence(device, up).await {
+            Ok(notices) => deliver_notices(&self.shared, notices).await,
+            Err(error) => {
+                tracing::warn!(session = %self.id, %error, "cannot tell exit-node presence");
+            }
+        }
+    }
+
+    /// Sends the posture checks the node must report when they changed.
+    async fn ask_posture(&mut self) -> Flow {
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let device = streaming.device;
+        let required = match self.shared.coordinator.posture_required(device).await {
+            Ok(required) => required,
+            Err(error) => return self.failed(&error).await,
+        };
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        if streaming.required.as_ref() == Some(&required) {
+            return Flow::Continue;
+        }
+        streaming.required = Some(required.clone());
+        self.send(ServerMessage::PostureRequired(required)).await
+    }
+
+    /// Runs an admin call for the session's device and pushes the notices
+    /// it caused, wherever their sessions are.
+    async fn admin(&mut self, request: AdminRequest) -> Flow {
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let device = streaming.device;
+        let AdminRequest { id, call } = request;
+        if !self.allowed() {
+            let answer = AdminResponse {
+                id,
+                result: Err(AdminError::Limited),
+            };
+            return self.send(ServerMessage::Admin(Box::new(answer))).await;
+        }
+        let router = Arc::clone(&self.shared.router);
+        let online = move |device| router.is_online(device) || router.is_online_elsewhere(device);
+        let outcome = self.shared.coordinator.admin(device, call, &online).await;
+        let answer = AdminResponse {
+            id,
+            result: outcome.result,
+        };
+        let flow = self.send(ServerMessage::Admin(Box::new(answer))).await;
+        deliver_notices(&self.shared, outcome.notices).await;
+        flow
+    }
+
+    /// Stores the node's posture; a changed class moves netmaps and may
+    /// tell the user.
+    async fn posture(&mut self, report: &PostureReport) -> Flow {
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let device = streaming.device;
+        if !self.allowed() {
+            // Reports are periodic; a dropped one is sent again.
+            return Flow::Continue;
+        }
+        match self.shared.coordinator.report_posture(device, report).await {
+            Ok(notices) => {
+                deliver_notices(&self.shared, notices).await;
+                Flow::Continue
+            }
+            Err(error) => self.failed(&error).await,
+        }
     }
 
     async fn frame(&mut self, frame: &[u8]) -> Flow {
@@ -359,7 +445,9 @@ impl<C: Clock + 'static> Session<C> {
                 | ClientMessage::ChunkAck(_)
                 | ClientMessage::Connect(_)
                 | ClientMessage::Lookup(_)
-                | ClientMessage::Forget(_),
+                | ClientMessage::Forget(_)
+                | ClientMessage::Admin(_)
+                | ClientMessage::Posture(_),
             ) => self.error(ControlError::NotAuthenticated).await,
             (Phase::Streaming(_), ClientMessage::Redeem(_) | ClientMessage::Authenticate(_)) => {
                 self.error(ControlError::AlreadyAuthenticated).await
@@ -372,6 +460,8 @@ impl<C: Clock + 'static> Session<C> {
             (Phase::Streaming(_), ClientMessage::Connect(request)) => self.connect(request).await,
             (Phase::Streaming(_), ClientMessage::Lookup(request)) => self.lookup(request).await,
             (Phase::Streaming(_), ClientMessage::Forget(forget)) => self.forget(&forget),
+            (Phase::Streaming(_), ClientMessage::Admin(request)) => self.admin(*request).await,
+            (Phase::Streaming(_), ClientMessage::Posture(report)) => self.posture(&report).await,
         }
     }
 
@@ -450,12 +540,18 @@ impl<C: Clock + 'static> Session<C> {
             budget: budget.min(config.max_outbound),
             pairs: Pairs::default(),
             limiter: Limiter::new(config.requests_per_sec, config.request_burst),
+            required: None,
         }));
         tracing::info!(session = %self.id, %device, "device online");
         let flow = self.sync_from(have).await;
         if flow != Flow::Continue {
             return flow;
         }
+        let flow = self.ask_posture().await;
+        if flow != Flow::Continue {
+            return flow;
+        }
+        self.exit_presence(device, true).await;
         held.retain(|pair| pair.peer != device && (pair.outbound || pair.inbound));
         held.sort_unstable_by_key(|pair| pair.peer);
         held.dedup_by_key(|pair| pair.peer);
@@ -758,6 +854,10 @@ impl<C: Clock + 'static> Session<C> {
             .revision_syncs
             .fetch_add(1, Ordering::Relaxed);
         let flow = self.sync_from(have).await;
+        if flow != Flow::Continue {
+            return flow;
+        }
+        let flow = self.ask_posture().await;
         if flow != Flow::Continue {
             return flow;
         }

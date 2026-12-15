@@ -1,0 +1,541 @@
+//! The admin API: every [`AdminCall`] a node's session makes, authorised by
+//! the roles of the user owning the session's device.
+//!
+//! Authorisation is decided here and nowhere else: the caller is read from
+//! the database on every call (roles may change between calls), ids from
+//! other organizations are treated as unknown, and a member without roles
+//! only reaches the self-service calls. Everything an admin changes goes
+//! through [`changes`]: one change, one policy version, or a request when
+//! the acting role has more than one member ([`requests`]).
+//!
+//! Calls answer with an [`AdminOutcome`]: the reply and the notices to
+//! push. The server resolves each [`Audience`] to devices and delivers the
+//! notices through its router, on whatever replica the sessions are.
+
+mod changes;
+mod posture;
+mod requests;
+mod views;
+
+use std::collections::BTreeSet;
+
+use acequia_core::control::admin::{
+    AdminCall, AdminError, AdminReply, Field, Notice, Problem, Role, WhoAmI,
+};
+use acequia_core::{DeviceId, UserId};
+
+use super::Coordinator;
+use crate::error::Error;
+use crate::model::Clock;
+
+pub use changes::PEER_CAP;
+pub use posture::POSTURE_INTERVAL_SECS;
+
+/// Pending requests one person may have at once.
+pub const MAX_PENDING_PER_AUTHOR: u32 = 20;
+
+/// Who makes a call: the session's device and its owner's roles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    /// The session's device.
+    pub device: DeviceId,
+    /// Its owner.
+    pub user: UserId,
+    /// The owner's roles.
+    pub roles: BTreeSet<Role>,
+}
+
+/// What a caller may do, per the permissions table of the contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Permission {
+    /// See rules, history, directory, check access.
+    Read,
+    /// Change rules, DNS filtering, exit nodes, shares.
+    Network,
+    /// Change users, groups, invitations, devices.
+    People,
+    /// Assign roles, change settings.
+    Owner,
+}
+
+impl Caller {
+    fn holds(&self, role: Role) -> bool {
+        self.roles.contains(&role)
+    }
+
+    fn may(&self, permission: Permission) -> bool {
+        let owner = self.holds(Role::Owner);
+        match permission {
+            Permission::Read => !self.roles.is_empty(),
+            Permission::Network => owner || self.holds(Role::NetworkAdmin),
+            Permission::People => owner || self.holds(Role::PeopleAdmin),
+            Permission::Owner => owner,
+        }
+    }
+
+    fn require(&self, permission: Permission) -> Result<(), AdminError> {
+        if self.may(permission) {
+            Ok(())
+        } else {
+            Err(AdminError::Forbidden)
+        }
+    }
+}
+
+/// Who a notice is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Audience {
+    /// These people's devices.
+    Users(BTreeSet<UserId>),
+    /// One device.
+    Device(DeviceId),
+    /// Everyone holding any role.
+    Admins,
+    /// Members of `role` and owners, but not `except`.
+    Approvers {
+        /// The role.
+        role: Role,
+        /// Who is left out (the author).
+        except: Option<UserId>,
+    },
+}
+
+/// A notice and who gets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dispatch {
+    /// Who.
+    pub audience: Audience,
+    /// What.
+    pub notice: Notice,
+}
+
+/// The answer to an admin call and the notices it caused.
+#[derive(Debug)]
+pub struct AdminOutcome {
+    /// The reply.
+    pub result: Result<AdminReply, AdminError>,
+    /// Notices to push.
+    pub notices: Vec<Dispatch>,
+}
+
+impl From<Error> for AdminError {
+    fn from(error: Error) -> Self {
+        refused(error)
+    }
+}
+
+impl From<crate::store::StoreError> for AdminError {
+    fn from(error: crate::store::StoreError) -> Self {
+        refused(Error::Store(error))
+    }
+}
+
+/// Maps a coordinator error to what the caller is told. Internal failures
+/// are logged here and never described to the node.
+fn refused(error: Error) -> AdminError {
+    match error {
+        Error::UnknownUser(_)
+        | Error::UnknownGroup(_)
+        | Error::UnknownDevice(_)
+        | Error::UnknownInvite(_)
+        | Error::DeviceRevoked(_) => AdminError::NotFound,
+        Error::UserNameTaken(_) | Error::GroupNameTaken(_) | Error::DeviceNameTaken(_) => {
+            AdminError::NameTaken
+        }
+        Error::UserOwnsDevices { .. } => invalid(Field::Request, "the person still owns devices"),
+        Error::GroupCycle { .. } => invalid(Field::Request, "a group cannot be nested in itself"),
+        Error::InviteAlreadyRevoked(_) => invalid(Field::Request, "already revoked"),
+        Error::PlaceholderTarget(_) | Error::NotPlaceholder(_) => {
+            invalid(Field::Request, "not possible for this person")
+        }
+        error => {
+            tracing::error!(%error, "admin call failed");
+            AdminError::Internal
+        }
+    }
+}
+
+/// One problem with the request.
+fn invalid(field: Field, message: &str) -> AdminError {
+    AdminError::Invalid(vec![Problem {
+        field,
+        message: message.to_owned(),
+    }])
+}
+
+/// Text of at most `max` characters without control characters (line
+/// breaks allowed when `lines`).
+fn bounded(text: &str, max: usize, field: Field, lines: bool) -> Result<(), AdminError> {
+    if text.chars().count() > max {
+        return Err(invalid(field, &format!("at most {max} characters")));
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && !(lines && (c == '\n' || c == '\t')))
+    {
+        return Err(invalid(field, "control characters are not allowed"));
+    }
+    Ok(())
+}
+
+impl<C: Clock> Coordinator<C> {
+    /// Answers a read of the admin API for the server operator (the
+    /// coordinator CLI), who holds no device: roles, exit nodes, rules,
+    /// history, posture, access checks and settings. Changes go through
+    /// [`Coordinator::apply_as_operator`].
+    ///
+    /// # Errors
+    ///
+    /// [`AdminError::Forbidden`] for calls that need a caller.
+    pub async fn operator_view(&self, call: AdminCall) -> Result<AdminReply, AdminError> {
+        match call {
+            AdminCall::Roles => self.role_views().await,
+            AdminCall::ExitNodes => self.exit_views(&|_| false).await,
+            AdminCall::Rules {
+                filter,
+                query,
+                cursor,
+            } => self.rule_views(filter, &query, cursor).await,
+            AdminCall::Rule { id } => self.rule_view(id).await,
+            AdminCall::History {
+                before,
+                rule,
+                author,
+            } => self.history(before, rule, author).await,
+            AdminCall::Version { version } => self.version_view(version).await,
+            AdminCall::Posture { device } => self.posture_view(device).await,
+            AdminCall::Explain { from, to, port, at } => {
+                self.explain_pair(from, to, port, at).await
+            }
+            AdminCall::ExplainExit { from, exit, at } => {
+                self.explain_exit_pair(from, exit, at).await
+            }
+            AdminCall::Settings => self.settings_view().await,
+            AdminCall::SettingsSet { settings } => self.set_settings(settings).await,
+            AdminCall::DnsProfiles => self.dns_profile_views().await,
+            AdminCall::DnsProfileCreate { profile } => self.create_dns_profile(profile).await,
+            AdminCall::DnsGroup { group } => self.dns_group_view(group).await,
+            AdminCall::Shares => self.share_views().await,
+            AdminCall::Users { query, cursor } => self.user_views(&query, cursor).await,
+            AdminCall::WhoAmI
+            | AdminCall::MyPosture
+            | AdminCall::ExplainSelf { .. }
+            | AdminCall::ExitAdvertise { .. }
+            | AdminCall::ExitWithdraw
+            | AdminCall::UserCreate { .. }
+            | AdminCall::UserRename { .. }
+            | AdminCall::UserDelete { .. }
+            | AdminCall::Groups { .. }
+            | AdminCall::GroupCreate { .. }
+            | AdminCall::GroupRename { .. }
+            | AdminCall::GroupDelete { .. }
+            | AdminCall::Devices { .. }
+            | AdminCall::DeviceRename { .. }
+            | AdminCall::DeviceRevoke { .. }
+            | AdminCall::Search { .. }
+            | AdminCall::Invites
+            | AdminCall::InviteCreate { .. }
+            | AdminCall::InviteRevoke { .. }
+            | AdminCall::Preview { .. }
+            | AdminCall::Submit { .. }
+            | AdminCall::Requests { .. }
+            | AdminCall::Request { .. }
+            | AdminCall::Approve { .. }
+            | AdminCall::Reject { .. }
+            | AdminCall::Withdraw { .. }
+            | AdminCall::RequestUpdate { .. } => Err(AdminError::Forbidden),
+        }
+    }
+
+    /// Who owns the live `device` and which roles they hold.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownDevice`], [`Error::DeviceRevoked`], [`Error::Store`].
+    pub async fn caller(&self, device: DeviceId) -> Result<Caller, Error> {
+        let mut tx = self.store.read().await?;
+        let found = self.load_live_device(&mut tx, device).await?;
+        let roles = tx.roles_of(found.owner).await?;
+        tx.commit().await?;
+        Ok(Caller {
+            device,
+            user: found.owner,
+            roles,
+        })
+    }
+
+    /// Runs an admin call made from the session of `device`. `online` says
+    /// whether a device holds a session now (for impact figures).
+    pub async fn admin(
+        &self,
+        device: DeviceId,
+        call: AdminCall,
+        online: &(dyn Fn(DeviceId) -> bool + Sync),
+    ) -> AdminOutcome {
+        let mut notices = Vec::new();
+        let result = match self.caller(device).await {
+            Ok(caller) => self.call(&caller, call, online, &mut notices).await,
+            Err(error) => Err(refused(error)),
+        };
+        if result.is_err() {
+            notices.clear();
+        }
+        AdminOutcome { result, notices }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per call keeps every authorisation check in one place"
+    )]
+    async fn call(
+        &self,
+        caller: &Caller,
+        call: AdminCall,
+        online: &(dyn Fn(DeviceId) -> bool + Sync),
+        notices: &mut Vec<Dispatch>,
+    ) -> Result<AdminReply, AdminError> {
+        match call {
+            AdminCall::WhoAmI => self.who_am_i(caller).await,
+            AdminCall::MyPosture => self.posture_view(caller.device).await,
+            AdminCall::ExplainSelf { target } => self.explain_self(caller, target).await,
+            AdminCall::ExitAdvertise { region } => {
+                self.advertise_exit(caller, &region, notices).await
+            }
+            AdminCall::ExitWithdraw => self.withdraw_exit(caller).await,
+            AdminCall::Users { query, cursor } => {
+                caller.require(Permission::Read)?;
+                self.user_views(&query, cursor).await
+            }
+            AdminCall::UserCreate { name } => {
+                caller.require(Permission::People)?;
+                self.admin_create_user(&name).await
+            }
+            AdminCall::UserRename { user, name } => {
+                caller.require(Permission::People)?;
+                self.admin_rename_user(user, &name).await
+            }
+            AdminCall::UserDelete { user } => {
+                caller.require(Permission::People)?;
+                self.admin_delete_user(user).await
+            }
+            AdminCall::Groups { query, cursor } => {
+                caller.require(Permission::Read)?;
+                self.group_views(&query, cursor).await
+            }
+            AdminCall::GroupCreate { name } => {
+                caller.require(Permission::People)?;
+                self.admin_create_group(&name).await
+            }
+            AdminCall::GroupRename { group, name } => {
+                caller.require(Permission::People)?;
+                self.admin_rename_group(group, &name).await
+            }
+            AdminCall::GroupDelete { group } => {
+                caller.require(Permission::People)?;
+                self.delete_group(group).await.map_err(refused)?;
+                Ok(AdminReply::Done)
+            }
+            AdminCall::Devices { query, cursor } => {
+                caller.require(Permission::Read)?;
+                self.device_views(&query, cursor).await
+            }
+            AdminCall::DeviceRename { device, name } => {
+                caller.require(Permission::People)?;
+                let renamed = self.rename_device(device, name).await.map_err(refused)?;
+                self.device_view(renamed).await
+            }
+            AdminCall::DeviceRevoke { device } => {
+                caller.require(Permission::People)?;
+                let revoked = self.revoke_device(device).await.map_err(refused)?;
+                self.device_view(revoked).await
+            }
+            AdminCall::Posture { device } => {
+                if !caller.may(Permission::Read) && !self.owns(caller, device).await? {
+                    return Err(AdminError::Forbidden);
+                }
+                self.posture_view(device).await
+            }
+            AdminCall::Search {
+                query,
+                scope,
+                limit,
+            } => {
+                caller.require(Permission::Read)?;
+                self.search(&query, scope, limit).await
+            }
+            AdminCall::Invites => {
+                caller.require(Permission::Read)?;
+                self.invite_views().await
+            }
+            AdminCall::InviteCreate {
+                target,
+                max_uses,
+                ttl_secs,
+            } => {
+                caller.require(Permission::People)?;
+                self.admin_create_invite(target, max_uses, ttl_secs).await
+            }
+            AdminCall::InviteRevoke { invite } => {
+                caller.require(Permission::People)?;
+                if invite.org() != self.org {
+                    return Err(AdminError::NotFound);
+                }
+                self.revoke_invite(invite).await.map_err(refused)?;
+                Ok(AdminReply::Done)
+            }
+            AdminCall::Rules {
+                filter,
+                query,
+                cursor,
+            } => {
+                caller.require(Permission::Read)?;
+                self.rule_views(filter, &query, cursor).await
+            }
+            AdminCall::Rule { id } => {
+                caller.require(Permission::Read)?;
+                self.rule_view(id).await
+            }
+            AdminCall::Preview {
+                change,
+                base_version,
+            } => self.preview(caller, change, base_version, online).await,
+            AdminCall::Submit {
+                change,
+                base_version,
+                note,
+            } => {
+                self.submit(caller, change, base_version, &note, online, notices)
+                    .await
+            }
+            AdminCall::Requests { mailbox } => self.request_views(caller, mailbox).await,
+            AdminCall::Request { id } => self.request_detail(caller, id, online).await,
+            AdminCall::Approve { id } => self.approve(caller, id, online, notices).await,
+            AdminCall::Reject { id, reason } => self.reject(caller, id, &reason, notices).await,
+            AdminCall::Withdraw { id } => self.withdraw(caller, id).await,
+            AdminCall::RequestUpdate {
+                id,
+                change,
+                base_version,
+            } => {
+                self.update_request(caller, id, change, base_version, online)
+                    .await
+            }
+            AdminCall::Explain { from, to, port, at } => {
+                caller.require(Permission::Read)?;
+                self.explain_pair(from, to, port, at).await
+            }
+            AdminCall::ExplainExit { from, exit, at } => {
+                caller.require(Permission::Read)?;
+                self.explain_exit_pair(from, exit, at).await
+            }
+            AdminCall::History {
+                before,
+                rule,
+                author,
+            } => {
+                caller.require(Permission::Read)?;
+                self.history(before, rule, author).await
+            }
+            AdminCall::Version { version } => {
+                caller.require(Permission::Read)?;
+                self.version_view(version).await
+            }
+            AdminCall::Roles => self.role_views().await,
+            AdminCall::ExitNodes => {
+                caller.require(Permission::Read)?;
+                self.exit_views(online).await
+            }
+            AdminCall::DnsProfiles => {
+                caller.require(Permission::Read)?;
+                self.dns_profile_views().await
+            }
+            AdminCall::DnsProfileCreate { profile } => {
+                caller.require(Permission::Network)?;
+                self.create_dns_profile(profile).await
+            }
+            AdminCall::DnsGroup { group } => {
+                caller.require(Permission::Read)?;
+                self.dns_group_view(group).await
+            }
+            AdminCall::Shares => {
+                caller.require(Permission::Read)?;
+                self.share_views().await
+            }
+            AdminCall::Settings => {
+                caller.require(Permission::Read)?;
+                self.settings_view().await
+            }
+            AdminCall::SettingsSet { settings } => {
+                caller.require(Permission::Owner)?;
+                self.set_settings(settings).await
+            }
+        }
+    }
+
+    async fn who_am_i(&self, caller: &Caller) -> Result<AdminReply, AdminError> {
+        let mut tx = self.store.read().await?;
+        let user = self
+            .load_user(&mut tx, caller.user)
+            .await
+            .map_err(refused)?;
+        let version = tx
+            .policy(self.org)
+            .await
+            .map_err(Error::from)
+            .map_err(refused)?
+            .map_or(0, |policy| policy.version);
+        tx.commit().await?;
+        Ok(AdminReply::WhoAmI(WhoAmI {
+            user: caller.user,
+            name: user.name.to_string(),
+            roles: caller.roles.iter().copied().collect(),
+            device: caller.device,
+            policy_version: version,
+        }))
+    }
+
+    /// Whether the caller owns `device`.
+    async fn owns(&self, caller: &Caller, device: DeviceId) -> Result<bool, AdminError> {
+        if device.org() != self.org {
+            return Ok(false);
+        }
+        let mut tx = self.store.read().await?;
+        let found = tx.device(device).await?;
+        tx.commit().await?;
+        Ok(found.is_some_and(|found| found.owner == caller.user))
+    }
+
+    /// The devices a notice for `audience` goes to.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`].
+    pub async fn audience(&self, audience: &Audience) -> Result<Vec<DeviceId>, Error> {
+        let mut tx = self.store.read().await?;
+        let users: BTreeSet<UserId> = match audience {
+            Audience::Device(device) => {
+                tx.commit().await?;
+                return Ok(vec![*device]);
+            }
+            Audience::Users(users) => users.clone(),
+            Audience::Admins => tx
+                .role_members(self.org)
+                .await?
+                .into_iter()
+                .map(|(_, user, _)| user)
+                .collect(),
+            Audience::Approvers { role, except } => tx
+                .role_members(self.org)
+                .await?
+                .into_iter()
+                .filter(|(held, user, _)| {
+                    (held == role || *held == Role::Owner) && Some(*user) != *except
+                })
+                .map(|(_, user, _)| user)
+                .collect(),
+        };
+        let devices = tx.live_devices_of(self.org, &users).await?;
+        tx.commit().await?;
+        Ok(devices)
+    }
+}

@@ -1,5 +1,6 @@
 //! Admin command line.
 
+mod access;
 mod output;
 mod serve;
 
@@ -95,6 +96,30 @@ enum AdminCommand {
     /// Inspect netmaps.
     #[command(subcommand)]
     Netmap(NetmapCommand),
+    /// Manage roles (`role add <user> owner` makes the first owner).
+    #[command(subcommand)]
+    Role(access::RoleCommand),
+    /// Manage exit nodes.
+    #[command(subcommand)]
+    Exit(access::ExitCommand),
+    /// Show or change organization settings.
+    #[command(subcommand)]
+    Settings(access::SettingsCommand),
+    /// Show a device's last posture report.
+    Posture {
+        /// Device name or id.
+        device: String,
+    },
+    /// Explain why one device may or may not reach another now.
+    Explain {
+        /// Connecting device, name or id.
+        from: String,
+        /// Target device, name or id.
+        to: String,
+        /// Protocol and port (`tcp/22`, `udp/53`, `icmp/0`); any traffic when absent.
+        #[arg(long)]
+        port: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -310,6 +335,8 @@ enum PolicyCommand {
         /// Cedar policy file (`-` reads standard input).
         file: PathBuf,
     },
+    /// List policy versions, newest first.
+    History,
 }
 
 #[derive(Debug, Subcommand)]
@@ -452,6 +479,9 @@ pub(crate) enum CliError {
     /// Randomness for a new key was unavailable.
     #[error("no randomness available")]
     Randomness(#[source] getrandom::Error),
+    /// An admin operation was refused.
+    #[error(transparent)]
+    Admin(acequia_core::control::admin::AdminError),
     /// A file could not be read.
     #[error("cannot read {path}")]
     Read {
@@ -596,6 +626,13 @@ impl AdminCommand {
                 let netmap = admin.netmap(device.id).await?;
                 let directory = output::Names::load(admin).await?;
                 output::netmap(&netmap, &directory);
+            }
+            Self::Role(command) => command.run(admin).await?,
+            Self::Exit(command) => command.run(admin).await?,
+            Self::Settings(command) => command.run(admin).await?,
+            Self::Posture { device } => access::posture(admin, &device).await?,
+            Self::Explain { from, to, port } => {
+                access::explain(admin, &from, &to, port.as_deref()).await?;
             }
         }
         Ok(())
@@ -851,6 +888,7 @@ impl PolicyCommand {
                 let report = admin.check_policy(&read_input(&file)?).await?;
                 output::policy_report(&report);
             }
+            Self::History => access::history(admin).await?,
         }
         Ok(())
     }

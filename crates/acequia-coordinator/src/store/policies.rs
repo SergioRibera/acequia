@@ -13,6 +13,18 @@ impl Tx {
         source: &str,
         now: Timestamp,
     ) -> Result<PolicyRevision, StoreError> {
+        self.insert_policy_version(org, source, now, true).await
+    }
+
+    /// Saves `source` as the next version; `changed` says whether the text
+    /// differs from the current one (only then do netmaps depend on it).
+    pub(crate) async fn insert_policy_version(
+        &mut self,
+        org: OrgId,
+        source: &str,
+        now: Timestamp,
+        changed: bool,
+    ) -> Result<PolicyRevision, StoreError> {
         let next = self
             .policy(org)
             .await?
@@ -29,7 +41,9 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("save the policy"))?;
-        self.record(Changed::Policy);
+        if changed {
+            self.record(Changed::Policy);
+        }
         Ok(PolicyRevision {
             version: next,
             source: source.to_owned(),
