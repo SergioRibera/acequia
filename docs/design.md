@@ -168,14 +168,30 @@ checks its own grant before forwarding.
 - zudp: a run-time key allowlist on the data-plane socket (keys added and
   removed as netmap peers and `Incoming` admissions come and go), refusing
   every other key during the handshake and closing the sessions of removed
-  keys. Today keys are pinned only on the builder (`pin_remote_key`), and
-  without pins any key is accepted.
+  keys. Done in zudp 0.5 (`KeyPolicy::AllowList`, `allow_key` /
+  `revoke_key`), used by the client service's data plane.
 
 ### Data plane
 
-- zudp unreliable encrypted datagrams carry IP packets between peers.
-- Direct path via hole punching; relays as fallback; migration back to direct.
-- Each node enforces the inbound filter from its netmap.
+- zudp unreliable encrypted datagrams carry IP packets between peers, on a
+  socket of their own next to the control session.
+- The socket answers only Noise IK initiations (silent to anyone without
+  the node's key) from keys in its allowlist, which is the node's effective
+  view (netmap peers, on-demand pairs, devices that connected in) plus the
+  coordinator key for the relay. Received packets are attributed to the key
+  that authenticated their session, never to their source address.
+- Paths: the first packet to a peer dials every endpoint the coordinator
+  reported for it at once; when none answers, the session goes through the
+  relay of the replica holding the node's control session, and both ends
+  approve hole punching so zudp moves it to a direct path when the NATs
+  allow. Sessions follow address changes after a path check.
+- The relay is a zudp relay node on its own port of each replica: IK only,
+  admitting the keys of devices with a control session there, and relaying
+  between two devices only when one's session watches the other (netmap
+  peer or on-demand pair). Two nodes whose sessions sit on different
+  replicas cannot relay to each other yet.
+- Each node enforces the inbound filter from its netmap before writing to
+  the TUN device.
 
 ### Addressing and discovery
 
