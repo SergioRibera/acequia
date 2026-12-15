@@ -636,6 +636,19 @@ impl<C: Clock> Coordinator<C> {
         Ok(())
     }
 
+    /// The netmap version `device` last acknowledged, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownDevice`], [`Error::Store`].
+    pub async fn acked_netmap(&self, device: DeviceId) -> Result<Option<NetmapVersion>, Error> {
+        let mut tx = self.store.read().await?;
+        self.load_device(&mut tx, device).await?;
+        let state = tx.netmap_state(device).await?;
+        tx.commit().await?;
+        Ok(state.acked.map(|netmap| netmap.version))
+    }
+
     /// How this replica's netmap cache has been kept current.
     #[must_use]
     pub fn netmap_cache_stats(&self) -> NetmapCacheStats {

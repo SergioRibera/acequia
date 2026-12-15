@@ -1,0 +1,22 @@
+[package]
+name = "acequia-session"
+description = "acequia node side of the control protocol: the session with the coordinator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+acequia-core.workspace = true
+bytes.workspace        = true
+thiserror.workspace    = true
+# zudp runs on tokio; the session task needs timers and a spawned task.
+tokio                  = { workspace = true, features = ["rt", "macros", "sync", "time"] }
+tracing.workspace      = true
+zudp.workspace         = true

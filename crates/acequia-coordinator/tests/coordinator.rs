@@ -652,7 +652,7 @@ async fn netmap_from_group_policy(h: Harness) {
     let peer = &server_map.peers[&laptop.id];
     assert_eq!(peer.owner, Some(laptop.owner));
     assert_eq!(peer.groups, BTreeSet::from([devs]));
-    assert_eq!(peer.endpoints, Vec::new());
+    assert_eq!(peer.endpoints, Vec::<std::net::SocketAddr>::new());
     server_map.verify(&h.trusted()).unwrap();
 
     let laptop_map = h.admin.netmap(laptop.id).await.unwrap();

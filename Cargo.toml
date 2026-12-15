@@ -17,8 +17,10 @@ repository   = "https://github.com/SergioRibera/acequia"
 acequia-core = { path = "crates/acequia-core" }
 acequia-dns  = { path = "crates/acequia-dns" }
 acequia-policy = { path = "crates/acequia-policy" }
+acequia-session = { path = "crates/acequia-session" }
 
 blake3        = "1.8"
+bytes         = "1.12"
 # Server-side only: the coordinator compiles policy; clients never link it.
 cedar-policy  = "4.15"
 # Benchmarks only.
@@ -36,12 +38,21 @@ tempfile      = "3.27"
 thiserror     = "2.0"
 tokio         = { version = "1.54", default-features = false }
 tracing       = "0.1"
+# Control transport (and later the data plane). `security`: Noise XX with
+# X25519 static keys, which are the devices' and coordinator's identities.
+zudp          = { version = "0.4", default-features = false, features = ["security"] }
 
 # Coordinator.
 clap               = { version = "4.6", features = ["derive", "env"] }
 # Layered configuration (file + env + CLI); paths come from istmo-core.
 confex             = { version = "0.2", default-features = false, features = ["macros", "toml"] }
 istmo-core         = "0.1.1-alpha.10"
+# `ServiceHost` and `#[istmo::service]` run `serve` under systemd, launchd
+# and the Windows SCM.
+istmo-macros       = "0.1.1-alpha.10"
+istmo-plugins      = "0.1.1-alpha.10"
+# X25519 public key of the coordinator's transport key file.
+curve25519-dalek   = "5.1"
 # Control protocol codec (see the decision log).
 postcard           = { version = "1.2", default-features = false, features = ["use-std"] }
 # One storage layer over SQLite and Postgres through the `Any` driver.

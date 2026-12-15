@@ -15,6 +15,10 @@
 //! invite ([`RedeemInvite`] → [`Registration`]) or authenticates as a known
 //! device ([`Authenticate`] → [`AuthResult`]), and the coordinator streams
 //! netmap snapshots and deltas that the node acknowledges.
+//!
+//! Liveness: the node sends [`Keepalive`] probes and the coordinator echoes
+//! each one back; the coordinator never probes, it closes sessions that stay
+//! silent past its timeout.
 
 mod codec;
 
@@ -116,7 +120,9 @@ pub enum ServerMessage {
     Error(ControlError),
     /// Answers [`RedeemInvite`]: the device is registered.
     Registered(Box<Registration>),
-    /// Answers [`Authenticate`].
+    /// Answers [`Authenticate`]. [`AuthResult::Rejected`] also arrives
+    /// unasked when the device is revoked during a session, which then
+    /// ends.
     Auth(AuthResult),
     /// Full netmap: on first sync, after a resync request, or when the node's
     /// version is unknown.
@@ -325,6 +331,10 @@ pub enum ControlError {
     /// The coordinator failed; the node should retry later.
     #[error("coordinator error; retry later")]
     Internal,
+    /// The key in [`RedeemInvite`] is not the static key the transport
+    /// authenticated for this session.
+    #[error("the device key is not the session key")]
+    KeyMismatch,
 }
 
 #[cfg(test)]

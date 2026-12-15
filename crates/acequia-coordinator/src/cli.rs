@@ -1,20 +1,25 @@
 //! Admin command line.
 
 mod output;
+mod serve;
 
 use std::io::Read as _;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use acequia_coordinator::config::{Config, ConfigError, Overrides, Paths, Settings};
 use acequia_coordinator::keys::{KeyError, create_private_dir};
 use acequia_coordinator::model::{ExternalIdentity, GroupName, NameError, SystemClock, UserName};
+use acequia_coordinator::server::ServeError;
 use acequia_coordinator::store::{Store, StoreError};
 use acequia_coordinator::{
     BLOCKLIST_REFRESH_INTERVAL, ClaimTarget, Coordinator, Error, NewInvite, NewInviteTarget,
     RefreshScope,
 };
-use acequia_core::{BlocklistFormat, DeviceName, DnsNameError, InviteId, LocalId, OrgDomain};
+use acequia_core::{
+    BlocklistFormat, DeviceName, DnsNameError, InviteId, LocalId, OrgDomain, StaticKeypair,
+};
 use acequia_dns::{FetchConfig, FetchError, Fetcher};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -40,11 +45,25 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Create the organization: its key file and database.
+    /// Create the organization: its key files and database.
     Init {
         /// Organization domain, the DNS suffix of every device [default: org.domain].
         #[arg(long)]
         domain: Option<String>,
+    },
+    /// Serve nodes over zudp until stopped (systemd, launchd, the Windows
+    /// service manager or a terminal).
+    Serve {
+        /// UDP address to listen on, overriding serve.listen.
+        #[arg(long, value_name = "ADDR")]
+        listen: Option<SocketAddr>,
+    },
+    /// Print the coordinator key nodes pin.
+    CoordinatorKey {
+        /// Create the key file first if it does not exist (copy the file to
+        /// every replica instead of creating one per replica).
+        #[arg(long)]
+        create: bool,
     },
     #[command(flatten)]
     Admin(AdminCommand),
@@ -421,6 +440,18 @@ pub(crate) enum CliError {
     /// A BLAKE3 hash is not 64 hex digits.
     #[error("`{0}` is not a BLAKE3 hash (64 hex digits)")]
     Hash(String),
+    /// The control server failed.
+    #[error(transparent)]
+    Serve(#[from] ServeError),
+    /// The service host failed.
+    #[error("the service host failed")]
+    ServiceHost(#[source] istmo_plugins::ServiceHostError),
+    /// The istmo runtime could not start.
+    #[error("cannot start the istmo runtime")]
+    Istmo(#[source] istmo_core::IstmoError),
+    /// Randomness for a new key was unavailable.
+    #[error("no randomness available")]
+    Randomness(#[source] getrandom::Error),
     /// A file could not be read.
     #[error("cannot read {path}")]
     Read {
@@ -443,6 +474,10 @@ impl Cli {
             database_url: self.database_url.clone(),
             state_dir: self.state_dir.clone(),
             log: self.log.clone(),
+            listen: match &self.command {
+                Command::Serve { listen } => *listen,
+                _ => None,
+            },
         };
         let settings = Config::load(&file, self.config.is_some(), overrides)?.resolve(&paths)?;
         let filter = tracing_subscriber::EnvFilter::try_new(&settings.log).map_err(|source| {
@@ -458,26 +493,61 @@ impl Cli {
         Ok(settings)
     }
 
+    /// Whether the command is `serve`, which blocks under the service host
+    /// and starts its own async runtime: [`Cli::serve`].
+    pub(crate) const fn is_serve(&self) -> bool {
+        matches!(self.command, Command::Serve { .. })
+    }
+
+    /// Runs `serve` until the service manager (or Ctrl+C) stops it.
+    pub(crate) fn serve(settings: Settings) -> Result<(), CliError> {
+        serve::run(settings)
+    }
+
     pub(crate) async fn run(self, settings: Settings) -> Result<(), CliError> {
         let command = match self.command {
             Command::Init { domain } => return init(&settings, domain.as_deref()).await,
+            Command::CoordinatorKey { create } => return coordinator_key(&settings, create),
+            // `main` runs `serve` outside any async runtime; see `Cli::serve`.
+            Command::Serve { .. } => return serve::run(settings),
             Command::Admin(command) => command,
         };
-        let store = connect(&settings).await?;
-        let admin = Coordinator::open(store, &settings.key_file, SystemClock).await?;
-        if let Some(configured) = &settings.domain
-            && configured != admin.domain()
-        {
-            return Err(Error::DomainMismatch {
-                configured: configured.clone(),
-                stored: admin.domain().clone(),
-            }
-            .into());
-        }
+        let admin = open(&settings).await?;
         let result = command.run(&admin, &settings).await;
         admin.store().close().await;
         result
     }
+}
+
+/// Opens the organization and checks the configured domain.
+async fn open(settings: &Settings) -> Result<Admin, CliError> {
+    let store = connect(settings).await?;
+    let admin = Coordinator::open(store, &settings.key_file, SystemClock).await?;
+    if let Some(configured) = &settings.domain
+        && configured != admin.domain()
+    {
+        return Err(Error::DomainMismatch {
+            configured: configured.clone(),
+            stored: admin.domain().clone(),
+        }
+        .into());
+    }
+    Ok(admin)
+}
+
+fn coordinator_key(settings: &Settings, create: bool) -> Result<(), CliError> {
+    let file = &settings.transport_key_file;
+    let key = match file.load() {
+        Ok(key) => key,
+        Err(KeyError::Missing { .. }) if create => {
+            let key = StaticKeypair::generate().map_err(CliError::Randomness)?;
+            file.create(&key)?;
+            key
+        }
+        Err(error) => return Err(error.into()),
+    };
+    output::coordinator_key(key.coordinator_key());
+    Ok(())
 }
 
 async fn connect(settings: &Settings) -> Result<Store, CliError> {
@@ -498,7 +568,14 @@ async fn init(settings: &Settings, domain: Option<&str>) -> Result<(), CliError>
     create_private_dir(&settings.state_dir)?;
     let store = connect(settings).await?;
     let admin = Coordinator::init(store, domain, &settings.key_file, SystemClock).await?;
-    output::org(&admin.org().await?, settings.key_file.path());
+    // A key file copied from another replica of the same organization stays.
+    let key = StaticKeypair::generate().map_err(CliError::Randomness)?;
+    match settings.transport_key_file.create(&key) {
+        Ok(()) | Err(KeyError::Exists { .. }) => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    output::org(&admin.org().await?, settings);
     admin.store().close().await;
     Ok(())
 }
@@ -506,7 +583,8 @@ async fn init(settings: &Settings, domain: Option<&str>) -> Result<(), CliError>
 impl AdminCommand {
     async fn run(self, admin: &Admin, settings: &Settings) -> Result<(), CliError> {
         match self {
-            Self::Org => output::org(&admin.org().await?, settings.key_file.path()),
+            Self::Org => output::org(&admin.org().await?, settings),
+
             Self::Invite(command) => command.run(admin, settings).await?,
             Self::User(command) => command.run(admin).await?,
             Self::Group(command) => command.run(admin).await?,
