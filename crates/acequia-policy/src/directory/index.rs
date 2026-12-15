@@ -55,6 +55,8 @@ struct Slot {
     owner: Option<u32>,
     /// For a device: the posture checks it satisfies.
     compliance: Compliance,
+    /// For a device: an approved exit node.
+    exit_node: bool,
     /// Position of the entity's own organization (itself for one).
     org: u32,
     /// Direct parents: the owner and groups of a device, the groups of a
@@ -87,6 +89,8 @@ pub(crate) struct Index {
     free: Vec<u32>,
     /// Live device positions, sorted.
     devices: Vec<u32>,
+    /// Approved exit nodes among them, sorted.
+    exit_nodes: Vec<u32>,
     device_at: HashMap<DeviceId, u32>,
     user_at: HashMap<UserId, u32>,
     group_at: HashMap<GroupId, u32>,
@@ -159,6 +163,12 @@ impl Index {
                 let slot = self.slot_mut(at);
                 slot.owner = owner;
                 slot.compliance = directory.compliance(id);
+                slot.exit_node = directory.is_exit_node(id);
+                if directory.is_exit_node(id) {
+                    insert_sorted(&mut self.exit_nodes, at);
+                } else {
+                    remove_sorted(&mut self.exit_nodes, at);
+                }
             }
         }
         for &at in &removed {
@@ -222,6 +232,16 @@ impl Index {
     pub(crate) fn same_owner(&self, a: u32, b: u32) -> bool {
         let owner = self.owner(a);
         owner.is_some() && owner == self.owner(b)
+    }
+
+    /// Approved exit nodes, sorted.
+    pub(crate) fn exit_nodes(&self) -> &[u32] {
+        &self.exit_nodes
+    }
+
+    /// Whether the device at `device` is an approved exit node.
+    pub(crate) fn is_exit_node(&self, device: u32) -> bool {
+        self.slot(device).exit_node
     }
 
     /// Posture checks the device at `device` satisfies.
@@ -441,6 +461,7 @@ impl Index {
                 }
                 self.device_at.remove(&id);
                 remove_sorted(&mut self.devices, at);
+                remove_sorted(&mut self.exit_nodes, at);
                 self.slot_mut(slot.org).own_devices -= 1;
             }
             Some(EntityRef::User(id)) => {

@@ -241,6 +241,8 @@ impl Spec {
                 .map(|user| self.user(user));
             directory.add_device(self.device(at), owner, self.group_ids(&device.groups));
             directory.set_compliance(self.device(at), compliance(device.posture));
+            // The top bit marks approved exit nodes.
+            directory.set_exit_node(self.device(at), device.posture & 0x80 != 0);
         }
         directory
     }
@@ -620,14 +622,14 @@ proptest! {
             let exits: BTreeSet<DeviceId> = devices
                 .iter()
                 .copied()
-                .filter(|&exit| oracle.allows_exit(node, exit).unwrap())
+                .filter(|&exit| directory.is_exit_node(exit) && oracle.allows_exit(node, exit).unwrap())
                 .collect();
             prop_assert_eq!(&directed.netmap.exits, &exits, "exits of {:?}\n{}", node, src);
             prop_assert_eq!(&compiler.exit_nodes(node).unwrap(), &exits);
             let exit_users: BTreeSet<DeviceId> = devices
                 .iter()
                 .copied()
-                .filter(|&from| oracle.allows_exit(from, node).unwrap())
+                .filter(|&from| directory.is_exit_node(node) && oracle.allows_exit(from, node).unwrap())
                 .collect();
             prop_assert_eq!(&directed.exit_users, &exit_users, "exit users of {:?}\n{}", node, src);
             prop_assert_eq!(&compiler.exit_users(node).unwrap(), &exit_users);

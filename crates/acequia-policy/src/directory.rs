@@ -132,6 +132,8 @@ struct DeviceEntry {
     owner: Option<UserId>,
     groups: BTreeSet<GroupId>,
     compliance: Compliance,
+    /// An approved exit node.
+    exit_node: bool,
 }
 
 /// Users, groups and devices with their memberships. The coordinator builds
@@ -175,8 +177,9 @@ impl Directory {
 
     /// Adds a device owned by `owner` (`None` for foreign devices) that also
     /// belongs to `groups` directly, or replaces its owner and groups. A new
-    /// device satisfies no posture check until [`Directory::set_compliance`];
-    /// a replaced one keeps its compliance.
+    /// device satisfies no posture check until [`Directory::set_compliance`]
+    /// and is no exit node until [`Directory::set_exit_node`]; a replaced
+    /// one keeps both.
     pub fn add_device(
         &mut self,
         id: DeviceId,
@@ -184,10 +187,10 @@ impl Directory {
         groups: impl IntoIterator<Item = GroupId>,
     ) {
         let groups = groups.into_iter().collect();
-        let compliance = self
+        let (compliance, exit_node) = self
             .devices
             .get(&id)
-            .map(|entry| entry.compliance)
+            .map(|entry| (entry.compliance, entry.exit_node))
             .unwrap_or_default();
         self.devices.insert(
             id,
@@ -195,8 +198,28 @@ impl Directory {
                 owner,
                 groups,
                 compliance,
+                exit_node,
             },
         );
+    }
+
+    /// Marks `device` as an approved exit node or not; returns whether the
+    /// directory holds the device. Netmaps list only approved exit nodes
+    /// ([`NetmapView::exits`](crate::NetmapView::exits)). A change is
+    /// reported to the compiler as [`Change::Device`](crate::Change::Device).
+    pub fn set_exit_node(&mut self, device: DeviceId, approved: bool) -> bool {
+        self.devices
+            .get_mut(&device)
+            .map(|entry| entry.exit_node = approved)
+            .is_some()
+    }
+
+    /// Whether `device` is an approved exit node.
+    #[must_use]
+    pub fn is_exit_node(&self, device: DeviceId) -> bool {
+        self.devices
+            .get(&device)
+            .is_some_and(|entry| entry.exit_node)
     }
 
     /// Sets the posture checks `device` currently satisfies; returns whether

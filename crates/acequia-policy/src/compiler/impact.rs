@@ -364,7 +364,10 @@ fn warnings(
         && impact.gained_pairs == 0
         && impact.lost_pairs == 0
         && impact.exit_gains.is_empty()
-        && impact.exit_losses.is_empty();
+        && impact.exit_losses.is_empty()
+        // Pairs are compared, not ports: without a covering rule the change
+        // may still open ports on pairs that were already allowed.
+        && !covered_by.is_empty();
     if no_effect {
         warnings.push(Warning::NoEffect {
             covered_by: covered_by.into_iter().collect(),

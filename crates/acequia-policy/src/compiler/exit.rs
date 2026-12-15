@@ -1,6 +1,10 @@
 //! Exit-node grants: which exit nodes a device may send its internet
 //! traffic through (`use_exit`), decided like `connect` over the policies
-//! whose action admits `use_exit`.
+//! whose action admits `use_exit`. Lists only name approved exit nodes
+//! ([`Directory::set_exit_node`](crate::Directory::set_exit_node)), which
+//! are few: a policy whose action is unconstrained grants `use_exit` to
+//! every device it lets connect, and enumerating those would cost as much
+//! as the outbound view.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -10,8 +14,8 @@ use super::{Action, Answer, Compiler, Direction, PairKey};
 use crate::policy::CompileError;
 
 impl Compiler {
-    /// Whether `from` may use `exit` as exit node. Whether `exit` is an
-    /// approved exit node is the coordinator's to check.
+    /// Whether policy lets `from` use `exit` as exit node, approved or not
+    /// (the explanation screens ask about devices before approval).
     ///
     /// # Errors
     ///
@@ -38,7 +42,7 @@ impl Compiler {
         Ok(!matched.is_empty())
     }
 
-    /// The exit nodes `node` may use: what its netmap carries
+    /// The approved exit nodes `node` may use: what its netmap carries
     /// ([`NetmapView::exits`](crate::NetmapView::exits)).
     ///
     /// # Errors
@@ -49,7 +53,8 @@ impl Compiler {
         Ok(self.exits_at(at, &mut HashMap::new()))
     }
 
-    /// The devices that may use `exit` as exit node.
+    /// The devices that may use `exit`; none unless it is an approved exit
+    /// node.
     ///
     /// # Errors
     ///
@@ -98,12 +103,27 @@ impl Compiler {
             .filter(|(_, forbid)| forbid.holds(index, node, direction))
             .map(|(position, _)| position)
             .collect();
-        let mut candidates: Vec<u32> = permits
-            .iter()
-            .flat_map(|&permit| layer.permits[permit].scoped.others(index, node, direction))
-            .copied()
-            .filter(|&other| other != node)
-            .collect();
+        let mut candidates: Vec<u32> = match direction {
+            Direction::Outbound => index
+                .exit_nodes()
+                .iter()
+                .copied()
+                .filter(|&exit| {
+                    permits.iter().any(|&permit| {
+                        layer.permits[permit]
+                            .scoped
+                            .admits_other(index, node, exit, direction)
+                    })
+                })
+                .collect(),
+            Direction::Inbound if index.is_exit_node(node) => permits
+                .iter()
+                .flat_map(|&permit| layer.permits[permit].scoped.others(index, node, direction))
+                .copied()
+                .collect(),
+            Direction::Inbound => Vec::new(),
+        };
+        candidates.retain(|&other| other != node);
         candidates.sort_unstable();
         candidates.dedup();
         let mut matched = Vec::new();
