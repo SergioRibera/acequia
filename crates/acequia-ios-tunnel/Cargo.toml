@@ -1,0 +1,37 @@
+[package]
+name = "acequia-ios-tunnel"
+description = "acequia packet tunnel extension for iOS: the tunnel core behind istmo-vpn's NEPacketTunnelProvider, without the interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+# Linked by the extension target `istmo-build` generates from the app's
+# `[[app.ios_extension]]` (`build-rust.sh` with `ISTMO_RUST_PACKAGE`).
+crate-type = ["staticlib", "rlib"]
+
+[lints.rust]
+# `istmo::runtime!` exports `#[unsafe(no_mangle)]` entry points.
+unsafe_code = "allow"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+dbg_macro = "deny"
+allow_attributes_without_reason = "deny"
+
+# Only the tunnel: no Freya, no UI, nothing the extension's ~50 MiB would
+# carry for nothing.
+[target.'cfg(target_os = "ios")'.dependencies]
+acequia-tunnel     = { workspace = true, features = ["mobile"] }
+istmo              = { version = "0.1.1-alpha.11", default-features = false }
+istmo-vpn          = { workspace = true, features = ["tunnel", "tokio"] }
+tracing.workspace  = true
+tracing-subscriber = { workspace = true }

@@ -18,6 +18,9 @@ workspace = true
 test-support = []
 # Download the blocklists the netmap pins (desktop service).
 fetch = ["acequia-dns/fetch"]
+# The tunnel the OS runs on Android and iOS (`mobile::MobileTunnel`):
+# istmo-vpn's packet tunnel and its tokio device, istmo's state directory.
+mobile = ["dep:istmo-core", "istmo-vpn/tunnel", "istmo-vpn/tokio"]
 
 [dependencies]
 acequia-core.workspace = true
@@ -34,6 +37,8 @@ bytes.workspace        = true
 istmo-vpn.workspace    = true
 # Device key generation.
 getrandom.workspace    = true
+# The mobile tunnel's state directory (feature `mobile`).
+istmo-core             = { workspace = true, optional = true }
 # State files: a magic line followed by postcard.
 postcard.workspace     = true
 serde.workspace        = true

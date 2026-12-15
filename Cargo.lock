@@ -133,9 +133,11 @@ dependencies = [
  "accesskit",
  "acequia-core",
  "acequia-ipc",
+ "acequia-tunnel",
  "android_logger",
  "async-io",
  "env_logger",
+ "flume 0.11.1",
  "freya",
  "freya-testing",
  "futures-channel",
@@ -148,7 +150,9 @@ dependencies = [
  "istmo-plugins",
  "istmo-share",
  "istmo-tray",
+ "istmo-vpn",
  "log",
+ "pollster",
  "qrcode",
  "tempfile",
  "thiserror 2.0.21",
@@ -224,6 +228,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "acequia-ios-tunnel"
+version = "0.1.0"
+dependencies = [
+ "acequia-tunnel",
+ "istmo",
+ "istmo-vpn",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -308,6 +323,7 @@ dependencies = [
  "divan",
  "getrandom 0.4.4",
  "hickory-proto",
+ "istmo-core",
  "istmo-vpn",
  "postcard",
  "proptest",

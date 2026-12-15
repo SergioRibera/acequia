@@ -209,7 +209,7 @@ pub struct TunnelNode {
     shared: Arc<Shared>,
     app: Arc<AppSink>,
     tunnel: watch::Receiver<TunnelState>,
-    task: JoinHandle<()>,
+    task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl fmt::Debug for TunnelNode {
@@ -260,7 +260,7 @@ impl TunnelNode {
             shared,
             app,
             tunnel,
-            task,
+            task: tokio::sync::Mutex::new(Some(task)),
         })
     }
 
@@ -369,13 +369,17 @@ impl TunnelNode {
         let _ = self.commands.send(Command::NetworkChanged(upstreams)).await;
     }
 
-    /// Saves the netmap, stops the session and the pumps.
-    pub async fn stop(self) {
+    /// Saves the netmap, stops the session and the pumps. Later calls
+    /// return at once.
+    pub async fn stop(&self) {
+        let Some(task) = self.task.lock().await.take() else {
+            return;
+        };
         let (done, stopped) = oneshot::channel();
         if self.commands.send(Command::Shutdown(done)).await.is_ok() {
             let _ = stopped.await;
         }
-        if let Err(error) = self.task.await {
+        if let Err(error) = task.await {
             tracing::error!(%error, "tunnel node task failed");
         }
     }

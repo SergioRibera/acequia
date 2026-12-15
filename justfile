@@ -89,7 +89,7 @@ test-postgres:
 
 cross_targets := "aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc x86_64-pc-windows-gnu"
 
-clippy-cross crates="acequia-service" targets=cross_targets:
+clippy-cross crates="acequia-service" targets=cross_targets args="":
     #!/usr/bin/env bash
     set -euo pipefail
     rev=$(sed -n 's/^istmo-vpn .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
@@ -106,9 +106,21 @@ clippy-cross crates="acequia-service" targets=cross_targets:
         for crate in {{crates}}; do
             echo "== clippy $crate --target $target"
             PATH="$toolchain/bin:$PATH" CARGO_TARGET_DIR=target/cross CARGO_FEATURE_PURE=1 \
-                cargo clippy -p "$crate" --target "$target" --lib --bins --locked \
+                cargo clippy -p "$crate" --target "$target" --lib --bins --locked {{args}} \
                 --config "target.$target.$awslc.rustc-cfg=[\"${target//-/_}\"]" \
                 --config "target.$target.$awslc.include=\"\"" \
                 --config "target.$target.$ring.rustc-link-search=[]" -- -D warnings
         done
     done
+
+# Clippy for Android and iOS the same way (`clippy-cross`): the tunnel
+# core with the OS tunnel (`mobile`), the iOS packet tunnel extension and
+# the shared crates it links (`acequia-dns` without blocklist downloads,
+# as the tunnel links it).
+
+mobile_targets := "aarch64-linux-android x86_64-linux-android aarch64-apple-ios aarch64-apple-ios-sim"
+
+clippy-mobile targets=mobile_targets:
+    just clippy-cross "acequia-tunnel acequia-ios-tunnel" "{{targets}}" "--features acequia-tunnel/mobile"
+    just clippy-cross "acequia-core acequia-ipc acequia-session" "{{targets}}"
+    just clippy-cross acequia-dns "{{targets}}" --no-default-features

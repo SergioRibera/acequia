@@ -35,6 +35,8 @@ pub mod exit;
 pub mod filter;
 pub mod logs;
 pub mod mesh;
+#[cfg(all(feature = "mobile", unix))]
+pub mod mobile;
 pub mod node;
 pub mod packet;
 pub mod requests;
