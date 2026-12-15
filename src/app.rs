@@ -122,12 +122,6 @@ impl App {
     pub fn run_desktop(self) {
         crate::desktop::run(&self);
     }
-
-    /// Mobile entry point: the same interface, full screen.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    pub fn run_mobile(self) {
-        crate::mobile::run(&self);
-    }
 }
 
 /// The root element for a config.

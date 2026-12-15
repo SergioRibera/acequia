@@ -133,7 +133,10 @@ istmo-notifications   = "0.1.1-alpha.11"
 istmo-share           = "0.1.1-alpha.11"
 
 # UI. `engine`: text measurement for wrapping chip rows (ui::measure).
-freya = { version = "0.5", features = ["engine"] }
+# Freya's defaults minus `gpu`, which every target but iOS adds below:
+# freya-winit 0.5 has GPU drivers for Linux, Windows, macOS and Android
+# only, so iOS renders in software.
+freya = { version = "0.5", default-features = false, features = ["engine", "winit", "accessibility", "platform-text-gamma"] }
 # Accessibility node properties (toggled, selected) of custom controls.
 accesskit = "0.25"
 # Timers of the mock backend; the same reactor Freya's executor uses.
@@ -143,6 +146,13 @@ futures-util = "0.3"
 thiserror = "2"
 # Invitation QR codes, drawn as Freya rectangles.
 qrcode = { version = "0.14", default-features = false }
+# The packet tunnel of phones (`VpnClient` in the app; on Android the
+# tunnel itself). A dependency on every target although only phones use
+# it: istmo-build writes the Xcode fragment (`istmo-plugins.yml`, with the
+# packet tunnel extension) and the Android manifests from the dependencies
+# of whatever target is built, so a desktop build must see it too or it
+# rewrites them without it.
+istmo-vpn = { workspace = true, features = ["tunnel"] }
 # The service API, spoken to the client service on desktop and to the
 # tunnel on phones.
 acequia-core.workspace = true
@@ -159,10 +169,11 @@ winit                  = "0.30"
 # Logs of the desktop binary to stderr (`RUST_LOG`).
 env_logger             = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 
-# Phones: the tunnel the OS runs, reached through istmo's VPN plugin
-# (`VpnClient` in the app; the packet tunnel itself, `tunnel`).
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+freya = { version = "0.5", default-features = false, features = ["gpu"] }
+
+# Phones: the tunnel the OS runs, reached through istmo's VPN plugin.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-istmo-vpn = { workspace = true, features = ["tunnel"] }
 # Blocking calls of the service API over the VPN plugin's async client.
 pollster = "0.4"
 # Tunnel messages to the subscription's blocking and async readers.
@@ -231,4 +242,8 @@ istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "3
 # zudp from git until 0.5 is published: wire version 6 (flow-controlled
 # reliable streams, authenticated Close), IK-only sockets, the runtime key
 # allowlist and relay path validation.
+# freya-winit 0.5 pulls rfd on every target but Android and rfd has no iOS
+# backend: Freya's only call (the message box of a panicking release build)
+# comes from a stand-in that writes it to standard error (patches/rfd).
+rfd                  = { path = "patches/rfd" }
 zudp                 = { git = "https://github.com/OxidShell/zudp", rev = "74965872ba2cd1804563cfb0af93d489a4445518" }

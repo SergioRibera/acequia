@@ -28,7 +28,14 @@ fn insets() -> Insets {
         )
 }
 
-pub(crate) fn run(app: &App) {
+impl App {
+    /// Mobile entry point: the same interface, full screen.
+    pub fn run_mobile(self) {
+        run(&self);
+    }
+}
+
+fn run(app: &App) {
     let platform = Rc::new(IstmoPlatform::new(app.runtime()));
     let theme = istmo::plugins::ThemePreferenceClient::from_runtime(app.runtime()).ok();
     let dark = theme

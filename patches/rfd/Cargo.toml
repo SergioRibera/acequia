@@ -1,0 +1,16 @@
+[package]
+# Stands in for `rfd` 0.17 through `[patch.crates-io]` in the workspace
+# manifest. freya-winit 0.5 depends on rfd on every target but Android, and
+# rfd has no iOS backend, so the app cannot build for iOS with it. Freya
+# only uses rfd for the message box it shows when a release build panics;
+# this crate provides that call (`MessageDialog`) and writes the message to
+# standard error instead. Remove it once Freya drops rfd on iOS.
+name = "rfd"
+version = "0.17.2"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "The rfd message dialog Freya calls, written to standard error on every target"
+
+[lib]
+path = "src/lib.rs"

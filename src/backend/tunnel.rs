@@ -1,7 +1,9 @@
-//! The real backend on phones: the same service API as on desktop
-//! ([`super::ipc::IpcBackend`]), carried to the tunnel the OS runs (in
-//! this process on Android, in the packet tunnel extension on iOS) through
-//! istmo's VPN plugin.
+//! The real backend on phones: the desktop's service API, carried to the
+//! tunnel through istmo's VPN plugin.
+//!
+//! The backend is [`super::ipc::IpcBackend`]; the node is the tunnel the
+//! OS runs (in this process on Android, in the packet tunnel extension on
+//! iOS).
 //!
 //! [`TunnelTransport`] sends `acequia_ipc::tunnel::AppMessage`s with
 //! `VpnClient::send_message` and turns `VpnClient::tunnel_messages` into the
