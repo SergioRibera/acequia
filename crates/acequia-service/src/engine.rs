@@ -22,6 +22,10 @@
 //! Netmap-derived state is swapped atomically by [`Engine::update`]; each
 //! packet sees one consistent snapshot.
 //!
+//! Traffic outside the mesh follows [`ExitMode`] ([`Engine::set_exit`]):
+//! to the exit node in use, or, on an exit node, forwarded for its users
+//! ([`crate::exit`]).
+//!
 //! With a gate ([`Engine::with_gate`]), the first packets of a new pair wait
 //! until the coordinator has introduced it, and a lazy node's packets to an
 //! unknown address of its organization wait for the lookup ([`gate`]); the
@@ -31,6 +35,7 @@
 mod gate;
 mod queue;
 
+use std::collections::HashSet;
 use std::io::{self, IoSlice};
 use std::net::{IpAddr, Ipv6Addr};
 use std::ops::Range;
@@ -46,11 +51,12 @@ use self::gate::{Decision, Gate, Released};
 pub use self::gate::{GateConfig, PeerRequest};
 pub use self::queue::{QueueReader, QueueWriter};
 use crate::dataplane::{PacketIo, PacketIoError};
+use crate::exit::{ExitFlows, ExitMode, FlowTimeouts};
 use crate::filter::{Conntrack, ConntrackConfig, InboundFilter, Verdict};
 use crate::packet::gro::MAX_IOV;
 use crate::packet::gso::{GsoKind, MAX_FRAME, VNET_HDR_LEN, complete_checksum, segment};
 use crate::packet::{Coalescer, IpHeader, PeerBatch, TransportOf as _, VirtioNetHdr};
-use crate::translate::{Addressing, Rejected};
+use crate::translate::{Addressing, Delivery, ExitRole, Rejected, outside_mesh};
 
 /// Why a pump stopped.
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +89,8 @@ struct Counters {
     filtered: AtomicU64,
     write_errors: AtomicU64,
     held_dropped: AtomicU64,
+    forwarded: AtomicU64,
+    exit_refused: AtomicU64,
 }
 
 /// Snapshot of the engine counters.
@@ -109,6 +117,11 @@ pub struct EngineStats {
     /// Outbound packets dropped by the gate: no room to wait, or nobody
     /// found at their address.
     pub held_dropped: u64,
+    /// Packets of exit users forwarded towards the internet.
+    pub forwarded: u64,
+    /// Packets of exit users refused: a destination that is not public, or
+    /// too many flows.
+    pub exit_refused: u64,
 }
 
 /// Netmap-derived state, replaced as a whole.
@@ -118,6 +131,9 @@ struct NodeState {
     filter: InboundFilter,
     /// The organization's prefix, when the node looks peers up on demand.
     lazy: Option<OrgPrefix>,
+    /// The devices whose internet traffic this node forwards, when it is
+    /// an approved exit node.
+    exit_users: HashSet<DeviceId>,
 }
 
 /// Where an outbound frame goes.
@@ -139,8 +155,14 @@ pub struct Engine {
     state: RwLock<Arc<NodeState>>,
     conntrack: Mutex<Conntrack>,
     gate: Option<Mutex<Gate>>,
+    exit: RwLock<Arc<ExitMode>>,
+    exit_flows: Mutex<ExitFlows>,
     counters: Counters,
 }
+
+/// Flows every exit user together may hold: sixteen users at the default
+/// share.
+const EXIT_FLOWS_TOTAL: usize = 16 * crate::exit::DEFAULT_MAX_FLOWS_PER_USER;
 
 impl Engine {
     /// Engine for `netmap`, with `aliases` synced to it, moving frames laid
@@ -157,6 +179,8 @@ impl Engine {
             state: RwLock::new(Arc::new(NodeState::new(netmap, aliases))),
             conntrack: Mutex::new(Conntrack::new(conntrack)),
             gate: None,
+            exit: RwLock::default(),
+            exit_flows: Mutex::new(ExitFlows::new(EXIT_FLOWS_TOTAL, FlowTimeouts::default())),
             counters: Counters::default(),
         }
     }
@@ -180,7 +204,29 @@ impl Engine {
             gate.retain(|peer| netmap.peers.contains_key(&peer));
             gate.forget_unknown();
         }
+        self.exit_flows()
+            .retain_users(|user| next.exit_users.contains(&user));
         *self.state.write().unwrap_or_else(PoisonError::into_inner) = next;
+    }
+
+    /// Where traffic outside the mesh goes from now on.
+    pub fn set_exit(&self, mode: ExitMode) {
+        if mode.serve.is_none() {
+            self.exit_flows().retain_users(|_| false);
+        }
+        *self.exit.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(mode);
+    }
+
+    /// Where traffic outside the mesh goes now.
+    #[must_use]
+    pub fn exit(&self) -> Arc<ExitMode> {
+        Arc::clone(&self.exit.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn exit_flows(&self) -> MutexGuard<'_, ExitFlows> {
+        self.exit_flows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The coordinator answered the connect to `peer` (`introduced`: the
@@ -265,6 +311,8 @@ impl Engine {
             filtered: get(&c.filtered),
             write_errors: get(&c.write_errors),
             held_dropped: get(&c.held_dropped),
+            forwarded: get(&c.forwarded),
+            exit_refused: get(&c.exit_refused),
         }
     }
 
@@ -317,15 +365,37 @@ impl Engine {
             return Route::Dropped;
         };
         let state = self.snapshot();
-        let peer = match state.addressing.route(&header) {
-            Ok(peer) => peer,
+        let exit = self.exit();
+        // Peers met through an exit relation hold each other already: no
+        // introduction to wait for.
+        let (peer, track, gated) = match state.addressing.route(&header) {
+            Ok(peer) => {
+                let exit_pair = exit.via == Some(peer)
+                    || (exit.serve.is_some() && state.exit_users.contains(&peer));
+                (peer, true, !exit_pair)
+            }
+            Err(Rejected::NoRoute) if outside_mesh(header.dst) => match exit.via {
+                Some(via) if state.addressing.from_node(&header) => (via, true, false),
+                _ => {
+                    bump(&self.counters.unroutable);
+                    return Route::Dropped;
+                }
+            },
             Err(Rejected::NoRoute) => return self.route_unknown(&state, &header, frame, now),
+            Err(Rejected::NotFromNode)
+                if exit.serve.is_some()
+                    && let Some(user) = state.addressing.route_return(&header)
+                    && state.exit_users.contains(&user) =>
+            {
+                // A reply the kernel forwarded back to an exit user.
+                (user, false, false)
+            }
             Err(_) => {
                 bump(&self.counters.unroutable);
                 return Route::Dropped;
             }
         };
-        if let Some(mut gate) = self.gate() {
+        if gated && let Some(mut gate) = self.gate() {
             match gate.toward_peer(peer, frame, now) {
                 Decision::Send => {}
                 decision => return self.gated(decision),
@@ -334,7 +404,9 @@ impl Engine {
         let Some(packet) = frame.get_mut(offset..) else {
             return Route::Dropped;
         };
-        self.conntrack().outbound(peer, &header, packet, now);
+        if track {
+            self.conntrack().outbound(peer, &header, packet, now);
+        }
         if hdr.gso == GsoKind::None && complete_checksum(&hdr, packet).is_err() {
             bump(&self.counters.malformed);
             return Route::Dropped;
@@ -375,11 +447,17 @@ impl Engine {
     /// those that may reach the node.
     pub fn admit_inbound(&self, batch: &mut PeerBatch, now: Instant) {
         let state = self.snapshot();
+        let exit = self.exit();
         let mut conntrack = self.conntrack();
         let mut gate = self.gate();
+        let mut flows = exit.serve.as_ref().map(|_| self.exit_flows());
         batch.retain_mut(|peer, packet, len| {
-            let header = match state.addressing.inbound(peer, packet) {
-                Ok(header) => header,
+            let role = ExitRole {
+                is_exit: exit.via == Some(peer),
+                forwards: exit.serve.is_some() && state.exit_users.contains(&peer),
+            };
+            let (header, delivery) = match state.addressing.inbound_as(peer, packet, role) {
+                Ok(classified) => classified,
                 Err(Rejected::Malformed) => {
                     bump(&self.counters.malformed);
                     return false;
@@ -392,8 +470,38 @@ impl Engine {
             // Drop link-layer padding past the IP length.
             *len = header.total_len;
             let packet = &packet[..header.total_len];
-            let admitted = conntrack.inbound(peer, &header, packet, now) == Verdict::Tracked
-                || state.filter.admits(peer, header.transport(packet));
+            let tracked = |conntrack: &mut Conntrack| {
+                conntrack.inbound(peer, &header, packet, now) == Verdict::Tracked
+            };
+            let admitted = match delivery {
+                Delivery::Mesh => {
+                    tracked(&mut conntrack)
+                        || state.filter.admits(peer, header.transport(packet))
+                        // An exit node answers its users' DNS queries.
+                        || (role.forwards && is_dns(header.transport(packet)))
+                }
+                // Only replies to what the node opened come back through
+                // its exit node, whatever the exit node's own rules.
+                Delivery::Internet => tracked(&mut conntrack),
+                Delivery::Forward => {
+                    let forwarded = match (&exit.serve, flows.as_mut()) {
+                        (Some(policy), Some(flows)) => {
+                            policy.destinations.admits(header.dst)
+                                && flows
+                                    .admit(peer, &header, packet, policy.max_flows_per_user, now)
+                                    .is_ok()
+                        }
+                        _ => false,
+                    };
+                    if forwarded {
+                        bump(&self.counters.forwarded);
+                    } else {
+                        bump(&self.counters.exit_refused);
+                        return false;
+                    }
+                    true
+                }
+            };
             if !admitted {
                 bump(&self.counters.filtered);
             } else if let Some(gate) = gate.as_mut() {
@@ -610,8 +718,17 @@ impl NodeState {
             filter: InboundFilter::new(netmap),
             lazy: (netmap.outbound == OutboundMode::Lazy)
                 .then(|| OrgPrefix::from(netmap.node.org())),
+            exit_users: netmap.access.exit_users.iter().copied().collect(),
         }
     }
+}
+
+/// DNS over UDP or TCP.
+const fn is_dns(transport: acequia_core::Transport) -> bool {
+    matches!(
+        transport,
+        acequia_core::Transport::Udp(53) | acequia_core::Transport::Tcp(53)
+    )
 }
 
 fn bump(counter: &AtomicU64) {

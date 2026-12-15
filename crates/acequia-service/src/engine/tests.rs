@@ -1,6 +1,8 @@
 //! Two engines connected through the loopback data plane, each with an
 //! in-memory TUN device.
 
+mod exit;
+
 use std::collections::{BTreeSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::Mutex;

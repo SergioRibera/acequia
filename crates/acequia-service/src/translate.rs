@@ -14,6 +14,13 @@
 //!   the packet) and the destination to its own IPv4, updating the IP and
 //!   transport checksums incrementally and the addresses quoted inside ICMP
 //!   errors. The sender only looks up which peer an alias belongs to.
+//! - **Exit traffic** has one end outside the mesh (outside
+//!   `100.64.0.0/10` and the ULA range `fc00::/7`, where every mesh address
+//!   lives). A node using an exit node sends it there from its own address
+//!   and receives the internet's replies through it with their source
+//!   untouched ([`Delivery::Internet`]); the exit node forwards what its
+//!   users send ([`Delivery::Forward`]), IPv4 with the source rewritten to
+//!   its alias of the user so its kernel's NAT and replies work per user.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -47,6 +54,40 @@ pub enum Rejected {
     /// Inbound IPv4 packet from a peer without an alias (range exhausted).
     #[error("sending peer has no IPv4 alias")]
     NoAlias,
+}
+
+/// What an inbound packet is, as far as addresses tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// Mesh traffic from the peer to the node.
+    Mesh,
+    /// Traffic the peer (an exit user of this node) sends outside the mesh,
+    /// to be forwarded.
+    Forward,
+    /// Traffic from outside the mesh coming back through the peer (the
+    /// node's exit node).
+    Internet,
+}
+
+/// What the sending peer may carry besides mesh traffic.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExitRole {
+    /// The peer is the node's exit node: packets from outside the mesh
+    /// may come through it.
+    pub is_exit: bool,
+    /// The peer is an exit user of this node: its packets to outside the
+    /// mesh are forwarded.
+    pub forwards: bool,
+}
+
+/// Whether `addr` lies outside every mesh range: `100.64.0.0/10` (IPv4
+/// aliases) and `fc00::/7` (every organization's `/48` is a ULA).
+#[must_use]
+pub fn outside_mesh(addr: IpAddr) -> bool {
+    match addr {
+        IpAddr::V4(v4) => !AliasTable::in_range(v4),
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) != 0xfc00,
+    }
 }
 
 /// The node's addresses and its peers', from one netmap and alias table.
@@ -121,53 +162,149 @@ impl Addressing {
         }
     }
 
-    /// Checks an inbound packet from `peer` and, for IPv4, rewrites its
-    /// addresses into the node's alias space in place. Returns the header
-    /// as the node sees it.
+    /// Whether an outbound packet comes from one of the node's addresses
+    /// (the only source exit traffic may leave with).
+    #[must_use]
+    pub fn from_node(&self, header: &IpHeader) -> bool {
+        match header.src {
+            IpAddr::V6(src) => src == self.own_v6,
+            IpAddr::V4(src) => Some(src) == self.own_v4,
+        }
+    }
+
+    /// The peer an outbound packet from outside the mesh goes back to: an
+    /// exit node's kernel hands it replies (de-NATed) for its users.
+    #[must_use]
+    pub fn route_return(&self, header: &IpHeader) -> Option<DeviceId> {
+        if !outside_mesh(header.src) {
+            return None;
+        }
+        match header.dst {
+            IpAddr::V6(dst) => self.by_v6.get(&dst).copied(),
+            IpAddr::V4(dst) => self.by_v4.get(&dst).copied(),
+        }
+    }
+
+    /// Checks an inbound mesh packet from `peer` and, for IPv4, rewrites
+    /// its addresses into the node's alias space in place. Returns the
+    /// header as the node sees it.
     ///
     /// # Errors
     ///
     /// [`Rejected`] when the packet must be dropped.
     pub fn inbound(&self, peer: DeviceId, packet: &mut [u8]) -> Result<IpHeader, Rejected> {
+        self.inbound_as(peer, packet, ExitRole::default())
+            .map(|(header, _)| header)
+    }
+
+    /// [`Addressing::inbound`] for a peer that may also carry exit traffic
+    /// (`role`): returns what the packet is besides its header.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejected`] when the packet must be dropped.
+    pub fn inbound_as(
+        &self,
+        peer: DeviceId,
+        packet: &mut [u8],
+        role: ExitRole,
+    ) -> Result<(IpHeader, Delivery), Rejected> {
         let header = IpHeader::parse(packet).map_err(|_| Rejected::Malformed)?;
         match (header.src, header.dst) {
             (IpAddr::V6(src), IpAddr::V6(dst)) => {
-                if !self.by_v6.contains_key(&src) {
-                    return Err(Rejected::UnknownPeer);
-                }
-                if src != OrgPrefix::device_address(peer) {
-                    return Err(Rejected::Spoofed);
-                }
-                if dst != self.own_v6 {
-                    return Err(Rejected::NotForNode);
-                }
-                Ok(header)
+                let delivery = self.classify_v6(peer, src, dst, role)?;
+                Ok((header, delivery))
             }
-            (IpAddr::V4(_), IpAddr::V4(dst)) => {
+            (IpAddr::V4(src), IpAddr::V4(dst)) => {
                 if !AliasTable::in_range(dst) {
-                    return Err(Rejected::NotForNode);
+                    if !role.forwards {
+                        return Err(Rejected::NotForNode);
+                    }
+                    // Forwarded: the source becomes this node's alias of
+                    // the user; the destination stays.
+                    let alias = *self.v4_of.get(&peer).ok_or(Rejected::NoAlias)?;
+                    rewrite_v4(packet, &header, alias, dst, Quoted::Dst(alias));
+                    let header = IpHeader {
+                        src: IpAddr::V4(alias),
+                        ..header
+                    };
+                    return Ok((header, Delivery::Forward));
                 }
                 let own = self.own_v4.ok_or(Rejected::NotForNode)?;
+                if role.is_exit && !AliasTable::in_range(src) {
+                    rewrite_v4(packet, &header, src, own, Quoted::Src(own));
+                    let header = IpHeader {
+                        dst: IpAddr::V4(own),
+                        ..header
+                    };
+                    return Ok((header, Delivery::Internet));
+                }
                 let alias = *self.v4_of.get(&peer).ok_or(Rejected::NoAlias)?;
-                rewrite_v4(packet, &header, alias, own);
-                Ok(IpHeader {
-                    src: IpAddr::V4(alias),
-                    dst: IpAddr::V4(own),
-                    ..header
-                })
+                rewrite_v4(packet, &header, alias, own, Quoted::Both(own, alias));
+                Ok((
+                    IpHeader {
+                        src: IpAddr::V4(alias),
+                        dst: IpAddr::V4(own),
+                        ..header
+                    },
+                    Delivery::Mesh,
+                ))
             }
             (IpAddr::V4(_), IpAddr::V6(_)) | (IpAddr::V6(_), IpAddr::V4(_)) => {
                 Err(Rejected::Malformed)
             }
         }
     }
+
+    fn classify_v6(
+        &self,
+        peer: DeviceId,
+        src: Ipv6Addr,
+        dst: Ipv6Addr,
+        role: ExitRole,
+    ) -> Result<Delivery, Rejected> {
+        if self.by_v6.contains_key(&src) {
+            if src != OrgPrefix::device_address(peer) {
+                return Err(Rejected::Spoofed);
+            }
+            if dst == self.own_v6 {
+                return Ok(Delivery::Mesh);
+            }
+            if role.forwards && outside_mesh(IpAddr::V6(dst)) {
+                return Ok(Delivery::Forward);
+            }
+            return Err(Rejected::NotForNode);
+        }
+        // Only the node's exit node brings packets from outside the mesh,
+        // and only to the node.
+        if role.is_exit && outside_mesh(IpAddr::V6(src)) {
+            if dst != self.own_v6 {
+                return Err(Rejected::NotForNode);
+            }
+            return Ok(Delivery::Internet);
+        }
+        Err(Rejected::UnknownPeer)
+    }
+}
+
+/// Which addresses of the packet an ICMP error quotes are rewritten.
+#[derive(Debug, Clone, Copy)]
+enum Quoted {
+    /// Mesh: the quoted packet was sent by the node (`.0`) to the peer
+    /// (`.1`).
+    Both(Ipv4Addr, Ipv4Addr),
+    /// Through the exit node: the node sent it from this address to the
+    /// internet.
+    Src(Ipv4Addr),
+    /// Forwarded: the internet sent it to the user, this node's alias.
+    Dst(Ipv4Addr),
 }
 
 /// Rewrites source and destination of an IPv4 packet and every checksum
-/// covering them. ICMP errors also get the quoted packet's addresses swapped
-/// back into the node's space (the quoted packet is one the node sent, as
-/// the peer saw it).
-fn rewrite_v4(packet: &mut [u8], header: &IpHeader, src: Ipv4Addr, dst: Ipv4Addr) {
+/// covering them. ICMP errors also get the quoted packet's addresses
+/// rewritten as `quoted` says (the quoted packet is one the other end sent,
+/// as the sender saw it).
+fn rewrite_v4(packet: &mut [u8], header: &IpHeader, src: Ipv4Addr, dst: Ipv4Addr, quoted: Quoted) {
     let mut new = [0u8; 8];
     new[..4].copy_from_slice(&src.octets());
     new[4..].copy_from_slice(&dst.octets());
@@ -183,7 +320,7 @@ fn rewrite_v4(packet: &mut [u8], header: &IpHeader, src: Ipv4Addr, dst: Ipv4Addr
     match header.protocol {
         proto::TCP if end >= l4 + 18 => patch(packet, l4 + 16, |c| adjust.apply(c)),
         proto::UDP if end >= l4 + 8 => patch(packet, l4 + 6, |c| adjust.apply_udp(c)),
-        proto::ICMP => rewrite_icmp_error(&mut packet[l4..end], dst, src),
+        proto::ICMP => rewrite_icmp_error(&mut packet[l4..end], quoted),
         _ => {}
     }
 }
@@ -193,9 +330,8 @@ const ICMP_UNREACHABLE: u8 = 3;
 const ICMP_TIME_EXCEEDED: u8 = 11;
 const ICMP_PARAMETER_PROBLEM: u8 = 12;
 
-/// The quoted packet was sent by the node to the peer: its source becomes
-/// the node's address (`own`) and its destination the peer's alias.
-fn rewrite_icmp_error(icmp: &mut [u8], own: Ipv4Addr, peer_alias: Ipv4Addr) {
+/// Rewrites the addresses of the packet an ICMP error quotes.
+fn rewrite_icmp_error(icmp: &mut [u8], quoted_as: Quoted) {
     if !matches!(
         icmp.first(),
         Some(&(ICMP_UNREACHABLE | ICMP_TIME_EXCEEDED | ICMP_PARAMETER_PROBLEM))
@@ -209,8 +345,15 @@ fn rewrite_icmp_error(icmp: &mut [u8], own: Ipv4Addr, peer_alias: Ipv4Addr) {
         return;
     }
     let mut new = [0u8; 8];
-    new[..4].copy_from_slice(&own.octets());
-    new[4..].copy_from_slice(&peer_alias.octets());
+    new.copy_from_slice(&quoted[12..20]);
+    match quoted_as {
+        Quoted::Both(src, dst) => {
+            new[..4].copy_from_slice(&src.octets());
+            new[4..].copy_from_slice(&dst.octets());
+        }
+        Quoted::Src(src) => new[..4].copy_from_slice(&src.octets()),
+        Quoted::Dst(dst) => new[4..].copy_from_slice(&dst.octets()),
+    }
     let adjust = Adjustment::default().replace(&quoted[12..20], &new);
     quoted[12..20].copy_from_slice(&new);
     patch(quoted, 10, |c| adjust.apply(c));
