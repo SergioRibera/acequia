@@ -18,9 +18,9 @@ use acequia_core::{
 use acequia_policy::rules::{Catalog, RuleEntry, RuleSet, Selector, Target};
 use acequia_policy::{Directory, Requirements};
 
-use super::super::Reach;
 use super::super::convert;
 use super::super::netmap::Snapshot;
+use super::super::{ExitNotice, Reach};
 use super::{Audience, Caller, Dispatch, bounded, invalid};
 use crate::Coordinator;
 use crate::error::Error;
@@ -924,12 +924,40 @@ impl<C: Clock> Coordinator<C> {
         if region.trim().is_empty() {
             return Err(invalid(Field::Name, "the region needs a name"));
         }
-        let mut tx = self.store.write().await?;
+        let region = region.trim();
+        let mut tx = self.store.read().await?;
         let previous = tx.exit_node(caller.device).await?;
-        tx.advertise_exit(caller.device, region.trim(), self.now())
-            .await?;
         tx.commit().await?;
-        if previous.is_none_or(|previous| previous.state != ExitState::Approved) {
+        // A rejection sticks; an approval holds for the region it was given
+        // for, so a new region needs approving again (and the node leaves
+        // every netmap's exits meanwhile).
+        let (state, notify) = match &previous {
+            None => (ExitState::Pending, true),
+            Some(previous) => match previous.state {
+                ExitState::Rejected => (ExitState::Rejected, false),
+                ExitState::Approved if previous.region == region => (ExitState::Approved, false),
+                ExitState::Approved => (ExitState::Pending, true),
+                ExitState::Pending => (ExitState::Pending, previous.region != region),
+            },
+        };
+        let unapproved = previous
+            .as_ref()
+            .is_some_and(|previous| previous.state == ExitState::Approved)
+            && state != ExitState::Approved;
+        let mut tx = if unapproved {
+            self.directory_write().await?
+        } else {
+            self.store.write().await?
+        };
+        tx.advertise_exit(caller.device, region, state, self.now())
+            .await?;
+        if unapproved {
+            tx.record(crate::store::Changed::Device(caller.device));
+        }
+        tx.commit().await?;
+        // Losing an approval is always told; new and moved advertisements at
+        // most once per cooldown.
+        if notify && (unapproved || self.exit_notice_due(caller.device, ExitNotice::Advertised)) {
             notices.push(Dispatch {
                 audience: Audience::Approvers {
                     role: wire::Role::NetworkAdmin,
@@ -937,7 +965,7 @@ impl<C: Clock> Coordinator<C> {
                 },
                 notice: wire::Notice::Admin(wire::AdminEvent::ExitNodeAdvertised {
                     device: caller.device,
-                    region: region.trim().to_owned(),
+                    region: region.to_owned(),
                 }),
             });
         }
@@ -977,6 +1005,11 @@ impl<C: Clock> Coordinator<C> {
         if exit.is_none_or(|exit| exit.state != ExitState::Approved) {
             return Ok(Vec::new());
         }
+        // An exit node coming back is told only after it was told down (the
+        // server keeps that); going down at most once per cooldown.
+        if !up && !self.exit_notice_due(device, ExitNotice::Down) {
+            return Ok(Vec::new());
+        }
         let event = if up {
             wire::AdminEvent::ExitNodeUp { device }
         } else {
@@ -989,6 +1022,28 @@ impl<C: Clock> Coordinator<C> {
             },
             notice: wire::Notice::Admin(event),
         }])
+    }
+
+    /// Whether network admins may hear about `device` now: not within
+    /// [`crate::service::EXIT_NOTICE_COOLDOWN_SECS`] of the last notice.
+    /// Records the notice when it is due.
+    fn exit_notice_due(&self, device: DeviceId, kind: ExitNotice) -> bool {
+        let now = self.now();
+        let mut last = self
+            .exit_notices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let due = last.get(&(device, kind)).is_none_or(|at| {
+            now.0.saturating_sub(at.0) >= crate::service::EXIT_NOTICE_COOLDOWN_SECS
+        });
+        if due {
+            // Bounded by the devices that ever advertised; drop old entries.
+            last.retain(|_, at| {
+                now.0.saturating_sub(at.0) < crate::service::EXIT_NOTICE_COOLDOWN_SECS
+            });
+            last.insert((device, kind), now);
+        }
+        due
     }
 
     // --- DNS ---

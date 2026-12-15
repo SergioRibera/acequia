@@ -47,6 +47,11 @@ pub struct Coordinator<C = SystemClock> {
     key: OrgSigningKey,
     clock: C,
     netmaps: netmap::Cache,
+    /// When network admins last heard each kind of notice about each exit
+    /// node, for [`EXIT_NOTICE_COOLDOWN_SECS`].
+    exit_notices: std::sync::Mutex<
+        std::collections::HashMap<(acequia_core::DeviceId, ExitNotice), Timestamp>,
+    >,
 }
 
 impl<C> std::fmt::Debug for Coordinator<C> {
@@ -119,6 +124,7 @@ impl<C: Clock> Coordinator<C> {
             key,
             clock,
             netmaps: netmap::Cache::default(),
+            exit_notices: std::sync::Mutex::default(),
         }
     }
 
@@ -233,6 +239,20 @@ pub(crate) enum Reach {
     /// they cannot take over or disable an account with more rights.
     Unprivileged,
 }
+
+/// Kinds of exit-node notices kept apart by the cooldown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ExitNotice {
+    /// Advertised (or moved to another region) and waiting for approval.
+    Advertised,
+    /// Down past the grace period.
+    Down,
+}
+
+/// Least time between two notices about one exit node going pending or
+/// down: a device withdrawing and advertising itself, or a flapping
+/// connection, would otherwise page every network admin each time.
+pub const EXIT_NOTICE_COOLDOWN_SECS: i64 = 3_600;
 
 /// Revisions of change log kept by the pruning that directory writes do.
 /// Replicas lagging further behind reload the directory.

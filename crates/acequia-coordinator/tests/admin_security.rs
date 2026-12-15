@@ -18,8 +18,8 @@ mod support;
 use acequia_coordinator::Error;
 use acequia_coordinator::model::{Device, UserName};
 use acequia_core::control::admin::{
-    AdminCall, AdminError, AdminReply, Change, Effect, InviteTargetSpec, Member, RequestStatus,
-    Role, RuleSpec, Selector, Submitted, Target,
+    AdminCall, AdminError, AdminEvent, AdminReply, Change, Effect, ExitState, InviteTargetSpec,
+    Member, Notice, RequestStatus, Role, RuleSpec, Selector, Submitted, Target,
 };
 use acequia_core::control::{InviteRejection, RedeemInvite};
 use acequia_core::{ChangeRequestId, DeviceName, UserId};
@@ -56,6 +56,7 @@ on_every_backend!(
     decided_requests_stay_decided,
     pending_requests_are_capped_under_concurrency,
     approval_needs_the_author_to_keep_the_role,
+    exit_notices_follow_transitions,
 );
 
 /// A member named `user` with one device.
@@ -501,4 +502,128 @@ async fn approval_needs_the_author_to_keep_the_role(h: Harness) {
         call(&h, &nico, AdminCall::ApproveRevision { id, revision: 0 }).await,
         Err(AdminError::Forbidden)
     );
+}
+
+/// Notices about `device` advertising itself, from one call.
+async fn advertised(h: &Harness, device: &Device, call: AdminCall) -> usize {
+    let outcome = h.admin.admin(device.id, call, &|_| false).await;
+    outcome.result.unwrap();
+    outcome
+        .notices
+        .iter()
+        .filter(|dispatch| {
+            matches!(
+                dispatch.notice,
+                Notice::Admin(AdminEvent::ExitNodeAdvertised { device: id, .. }) if id == device.id
+            )
+        })
+        .count()
+}
+
+async fn exit_state(h: &Harness, viewer: &Device, device: &Device) -> Option<(ExitState, String)> {
+    match call(h, viewer, AdminCall::ExitNodes).await.unwrap() {
+        AdminReply::ExitNodes(nodes) => nodes
+            .into_iter()
+            .find(|node| node.device == device.id)
+            .map(|node| (node.state, node.region)),
+        other => panic!("not exit nodes: {other:?}"),
+    }
+}
+
+fn advertise(region: &str) -> AdminCall {
+    AdminCall::ExitAdvertise {
+        region: region.to_owned(),
+    }
+}
+
+/// Network admins hear of an exit node when its state moves, at most once
+/// per cooldown for advertisements and outages; a rejection sticks through
+/// withdrawals, and a new region needs approving again.
+async fn exit_notices_follow_transitions(h: Harness) {
+    let olga = member(&h, "olga", "olga-laptop").await;
+    grant(&h, olga.owner, Role::Owner).await;
+    let gw = member(&h, "gwen", "gw-fra").await;
+    let rogue = member(&h, "rafa", "rafa-laptop").await;
+
+    // Advertising again, or withdrawing and advertising, does not page.
+    assert_eq!(advertised(&h, &gw, advertise("fra")).await, 1);
+    assert_eq!(advertised(&h, &gw, advertise("fra")).await, 0);
+    assert_eq!(advertised(&h, &gw, AdminCall::ExitWithdraw).await, 0);
+    assert_eq!(advertised(&h, &gw, advertise("fra")).await, 0);
+
+    // Approved for fra; advertising fra again keeps it, a new region
+    // takes the approval away and is told at once.
+    call(
+        &h,
+        &olga,
+        submit(Change::ExitNodeApprove {
+            device: gw.id,
+            approve: true,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(advertised(&h, &gw, advertise("fra")).await, 0);
+    assert_eq!(
+        exit_state(&h, &olga, &gw).await,
+        Some((ExitState::Approved, "fra".to_owned()))
+    );
+    assert_eq!(advertised(&h, &gw, advertise("mia")).await, 1);
+    assert_eq!(
+        exit_state(&h, &olga, &gw).await,
+        Some((ExitState::Pending, "mia".to_owned()))
+    );
+
+    // A rejection sticks, withdrawn or not.
+    assert_eq!(advertised(&h, &rogue, advertise("ams")).await, 1);
+    call(
+        &h,
+        &olga,
+        submit(Change::ExitNodeApprove {
+            device: rogue.id,
+            approve: false,
+        }),
+    )
+    .await
+    .unwrap();
+    h.clock
+        .advance(acequia_coordinator::EXIT_NOTICE_COOLDOWN_SECS);
+    for _ in 0..3 {
+        assert_eq!(advertised(&h, &rogue, AdminCall::ExitWithdraw).await, 0);
+        assert_eq!(advertised(&h, &rogue, advertise("ams")).await, 0);
+    }
+    assert_eq!(
+        exit_state(&h, &olga, &rogue).await,
+        Some((ExitState::Rejected, "ams".to_owned()))
+    );
+
+    // Outages of an approved node: once per cooldown.
+    let AdminReply::WhoAmI(me) = call(&h, &olga, AdminCall::WhoAmI).await.unwrap() else {
+        panic!("not who am i");
+    };
+    call(
+        &h,
+        &olga,
+        AdminCall::Submit {
+            change: Change::ExitNodeApprove {
+                device: gw.id,
+                approve: true,
+            },
+            base_version: me.policy_version,
+            note: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(h.admin.exit_presence(gw.id, false).await.unwrap().len(), 1);
+    assert!(
+        h.admin
+            .exit_presence(gw.id, false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    h.clock
+        .advance(acequia_coordinator::EXIT_NOTICE_COOLDOWN_SECS);
+    assert_eq!(h.admin.exit_presence(gw.id, false).await.unwrap().len(), 1);
 }

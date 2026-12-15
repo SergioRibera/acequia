@@ -901,24 +901,26 @@ impl Tx {
             .transpose()
     }
 
-    /// Stores an advertisement as pending (an approved node that advertises
-    /// again keeps its approval but takes the new region).
+    /// Stores an advertisement in `state` (the caller decides: a rejection
+    /// sticks, an approval holds for the region it was given for).
     pub(crate) async fn advertise_exit(
         &mut self,
         device: DeviceId,
         region: &str,
+        state: ExitState,
         now: Timestamp,
     ) -> Result<(), StoreError> {
         sqlx::query(
             "INSERT INTO exit_nodes (org, device_id, region, state, advertised_at) \
-             VALUES ($1, $2, $3, 'pending', $4) \
+             VALUES ($1, $2, $3, $5, $4) \
              ON CONFLICT (org, device_id) DO UPDATE SET region = $3, advertised_at = $4, \
-             state = CASE WHEN exit_nodes.state = 'approved' THEN 'approved' ELSE 'pending' END",
+             state = $5",
         )
         .bind(org_blob(device.org()))
         .bind(local_blob(device))
         .bind(region)
         .bind(now.0)
+        .bind(exit_state_name(state))
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("advertise an exit node"))?;
@@ -948,13 +950,17 @@ impl Tx {
         Ok(())
     }
 
+    /// Forgets an advertisement, but not a rejection: a rejected node stays
+    /// rejected however often it withdraws and advertises again.
     pub(crate) async fn delete_exit_node(&mut self, device: DeviceId) -> Result<bool, StoreError> {
-        let result = sqlx::query("DELETE FROM exit_nodes WHERE org = $1 AND device_id = $2")
-            .bind(org_blob(device.org()))
-            .bind(local_blob(device))
-            .execute(&mut *self.inner)
-            .await
-            .map_err(StoreError::query("withdraw an exit node"))?;
+        let result = sqlx::query(
+            "DELETE FROM exit_nodes WHERE org = $1 AND device_id = $2 AND state <> 'rejected'",
+        )
+        .bind(org_blob(device.org()))
+        .bind(local_blob(device))
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("withdraw an exit node"))?;
         Ok(result.rows_affected() > 0)
     }
 
