@@ -762,6 +762,9 @@ impl<D: DataPlane> Node<D> {
     async fn stop_session(&mut self) {
         self.events = None;
         self.identified = false;
+        // The next session (maybe with another coordinator) offers its own.
+        self.relay = None;
+        self.offer_relay();
         self.requests.abort_all();
         while self.requests.join_next().await.is_some() {}
         self.admin_calls.abort_all();
