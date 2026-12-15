@@ -15,11 +15,12 @@ use crate::packet::CoalesceConfig;
 use crate::packet::checksum::Checksum;
 use crate::packet::gso::{TCP_ACK, TCP_PSH};
 use crate::packet::ip::proto;
-use crate::packet::ip::tests::{checksums_valid, ipv4, ipv6, tcp, udp};
 use crate::test_support::NetmapFixture;
+use crate::test_support::packets::{checksums_valid, ipv4, ipv6, tcp, udp};
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct FakeTun {
+    format: FrameFormat,
     to_read: Mutex<VecDeque<Vec<u8>>>,
     readable: Notify,
     written: Mutex<Vec<Vec<u8>>>,
@@ -27,6 +28,16 @@ struct FakeTun {
 }
 
 impl FakeTun {
+    fn new(format: FrameFormat) -> Self {
+        Self {
+            format,
+            to_read: Mutex::default(),
+            readable: Notify::new(),
+            written: Mutex::default(),
+            wrote: Notify::new(),
+        }
+    }
+
     fn inject(&self, frame: Vec<u8>) {
         self.to_read.lock().unwrap().push_back(frame);
         self.readable.notify_one();
@@ -46,35 +57,40 @@ impl FakeTun {
                 .expect("frames written in time");
         }
     }
+
+    fn pop(&self, buf: &mut [u8]) -> Option<usize> {
+        let frame = self.to_read.lock().unwrap().pop_front()?;
+        buf[..frame.len()].copy_from_slice(&frame);
+        Some(frame.len())
+    }
 }
 
-impl TunIo for FakeTun {
-    async fn readable(&self) -> io::Result<()> {
+/// The reading half of a [`FakeTun`].
+struct FakeReader(Arc<FakeTun>);
+
+impl QueueReader for FakeReader {
+    fn frame_format(&self) -> FrameFormat {
+        self.0.format
+    }
+
+    async fn recv(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
-            let notified = self.readable.notified();
-            if !self.to_read.lock().unwrap().is_empty() {
-                return Ok(());
+            let notified = self.0.readable.notified();
+            if let Some(len) = self.0.pop(buf) {
+                return Ok(len);
             }
             notified.await;
         }
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
-        let Some(frame) = self.to_read.lock().unwrap().pop_front() else {
-            return Ok(None);
-        };
-        buf[..frame.len()].copy_from_slice(&frame);
-        Ok(Some(frame.len()))
+    fn try_recv(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        Ok(self.0.pop(buf))
     }
+}
 
-    fn write_frame(
-        &self,
-        frame: &[IoSlice<'_>],
-    ) -> impl std::future::Future<Output = io::Result<()>> + Send {
-        let bytes = frame.iter().flat_map(|s| s.iter().copied()).collect();
-        self.written.lock().unwrap().push(bytes);
-        self.wrote.notify_one();
-        std::future::ready(Ok(()))
+impl QueueWriter for FakeTun {
+    fn frame_format(&self) -> FrameFormat {
+        self.format
     }
 
     fn coalesce(&self) -> CoalesceConfig {
@@ -82,6 +98,16 @@ impl TunIo for FakeTun {
             tcp: true,
             udp: true,
         }
+    }
+
+    fn send_vectored(
+        &self,
+        frame: &[IoSlice<'_>],
+    ) -> impl std::future::Future<Output = io::Result<()>> + Send {
+        let bytes = frame.iter().flat_map(|s| s.iter().copied()).collect();
+        self.written.lock().unwrap().push(bytes);
+        self.wrote.notify_one();
+        std::future::ready(Ok(()))
     }
 }
 
@@ -98,30 +124,79 @@ struct Node {
 }
 
 fn node(netmap: &Netmap) -> Node {
+    node_with(netmap, FrameFormat::VirtioNet)
+}
+
+fn node_with(netmap: &Netmap, format: FrameFormat) -> Node {
     let mut aliases = AliasTable::default();
     aliases.sync_netmap(netmap, Instant::now());
     Node {
-        engine: Arc::new(Engine::new(netmap, &aliases, ConntrackConfig::default())),
-        tun: Arc::new(FakeTun::default()),
+        engine: Arc::new(Engine::new(
+            netmap,
+            &aliases,
+            format,
+            ConntrackConfig::default(),
+        )),
+        tun: Arc::new(FakeTun::new(format)),
         aliases,
     }
 }
 
 fn spawn(node: &Node, hub: &LoopbackHub, id: DeviceId) -> Vec<tokio::task::JoinHandle<()>> {
     let io = Arc::new(hub.attach(id));
-    let (engine, tun, io2) = (
+    let (engine, mut reader, io2) = (
         Arc::clone(&node.engine),
-        Arc::clone(&node.tun),
+        FakeReader(Arc::clone(&node.tun)),
         Arc::clone(&io),
     );
     let out = tokio::spawn(async move {
-        let _ = engine.run_outbound(&*tun, &*io2).await;
+        let _ = engine.run_outbound(&mut reader, &*io2).await;
     });
     let (engine, tun) = (Arc::clone(&node.engine), Arc::clone(&node.tun));
     let inb = tokio::spawn(async move {
         let _ = engine.run_inbound(&*tun, &*io).await;
     });
     vec![out, inb]
+}
+
+#[tokio::test]
+async fn bare_ip_frames_travel_one_packet_per_write() {
+    let fx = NetmapFixture::default();
+    let (a_id, b_id) = (fx.device(0), fx.device(1));
+    let a_map = fx.netmap(a_id, &[1]);
+    let mut b_map = fx.netmap(b_id, &[0]);
+    b_map.rules.insert(InboundRule {
+        from: Subject::Device(a_id),
+        protocol: Protocol::Udp,
+        ports: PortRange::single(53),
+    });
+    let a = node_with(&a_map, FrameFormat::Ip);
+    let b = node_with(&b_map, FrameFormat::Ip);
+    let hub = LoopbackHub::default();
+    let mut tasks = spawn(&a, &hub, a_id);
+    tasks.extend(spawn(&b, &hub, b_id));
+
+    let (a6, b6) = (
+        OrgPrefix::device_address(a_id),
+        OrgPrefix::device_address(b_id),
+    );
+    let first = ipv6(a6, b6, proto::UDP, &udp(5000, 53, b"one"));
+    let second = ipv6(a6, b6, proto::UDP, &udp(5000, 53, b"two"));
+    a.tun.inject(first.clone());
+    a.tun.inject(second.clone());
+    let at_b = b.tun.wait_written(2).await;
+    assert_eq!(at_b, vec![first, second], "bare packets, unchanged");
+
+    // A frame of the other layout is refused by the pumps.
+    let mut reader = FakeReader(Arc::new(FakeTun::new(FrameFormat::VirtioNet)));
+    let io = hub.attach(fx.device(9));
+    assert!(matches!(
+        a.engine.run_outbound(&mut reader, &io).await,
+        Err(EngineError::FrameFormat { .. })
+    ));
+    for task in tasks {
+        task.abort();
+    }
 }
 
 #[tokio::test]
@@ -265,8 +340,13 @@ async fn the_gate_holds_packets_until_the_pair_is_connected_or_found() {
     let mut aliases = AliasTable::default();
     aliases.sync_netmap(&a_map, Instant::now());
     let (requests, mut asked) = mpsc::channel(8);
-    let engine = Engine::new(&a_map, &aliases, ConntrackConfig::default())
-        .with_gate(GateConfig::default(), requests);
+    let engine = Engine::new(
+        &a_map,
+        &aliases,
+        FrameFormat::VirtioNet,
+        ConntrackConfig::default(),
+    )
+    .with_gate(GateConfig::default(), requests);
     let hub = LoopbackHub::default();
     let io = hub.attach(a_id);
     let at_b = hub.attach(b_id);

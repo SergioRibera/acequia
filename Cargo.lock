@@ -270,6 +270,7 @@ dependencies = [
  "istmo-core",
  "istmo-macros",
  "istmo-plugins",
+ "istmo-vpn",
  "libc",
  "postcard",
  "proptest",
@@ -280,7 +281,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "zbus 6.6.0",
 ]
 
 [[package]]
@@ -3538,8 +3538,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 [[package]]
 name = "istmo"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95e6d8ea1587b1c06dad60b255c9f257d9ca5bab8424c8e4c974d4fe5a52ec4a"
+source = "git+https://github.com/SergioRibera/istmo?rev=56f17fef2706b1373b7e9d0cd81523a509f4f9e0#56f17fef2706b1373b7e9d0cd81523a509f4f9e0"
 dependencies = [
  "istmo-android",
  "istmo-core",
@@ -3551,8 +3550,7 @@ dependencies = [
 [[package]]
 name = "istmo-android"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00c7698efa4c203b0ed7b0c73d31cff5aedb901ad31606caeace9634380f9cdc"
+source = "git+https://github.com/SergioRibera/istmo?rev=56f17fef2706b1373b7e9d0cd81523a509f4f9e0#56f17fef2706b1373b7e9d0cd81523a509f4f9e0"
 dependencies = [
  "android-activity",
  "flume 0.11.1",
@@ -3586,8 +3584,7 @@ dependencies = [
 [[package]]
 name = "istmo-build"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2800c9ff93d6d7e1de053f3b91d050f1d78765d63ed1880dc39511472ec1dca2"
+source = "git+https://github.com/SergioRibera/istmo?rev=56f17fef2706b1373b7e9d0cd81523a509f4f9e0#56f17fef2706b1373b7e9d0cd81523a509f4f9e0"
 dependencies = [
  "embed-resource",
  "globset",
@@ -3605,8 +3602,7 @@ dependencies = [
 [[package]]
 name = "istmo-core"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c8b35ec8ab7e9e9f69c4a1257dbf183b5473d228c47df62bbfe9e954ec4c30b"
+source = "git+https://github.com/SergioRibera/istmo?rev=56f17fef2706b1373b7e9d0cd81523a509f4f9e0#56f17fef2706b1373b7e9d0cd81523a509f4f9e0"
 dependencies = [
  "flume 0.11.1",
  "futures-core",
@@ -3621,8 +3617,7 @@ dependencies = [
 [[package]]
 name = "istmo-ios"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0007baed42df23f6a96550f92f375b4c3abe1bda4202a312db8a439b1670e12f"
+source = "git+https://github.com/SergioRibera/istmo?rev=56f17fef2706b1373b7e9d0cd81523a509f4f9e0#56f17fef2706b1373b7e9d0cd81523a509f4f9e0"
 dependencies = [
  "flume 0.11.1",
  "istmo-core",
@@ -3634,8 +3629,7 @@ dependencies = [
 [[package]]
 name = "istmo-macros"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a094929adc0a6cd57e76465213da484685d313684ff838362c63525fb914314"
+source = "git+https://github.com/SergioRibera/istmo?rev=56f17fef2706b1373b7e9d0cd81523a509f4f9e0#56f17fef2706b1373b7e9d0cd81523a509f4f9e0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3684,8 +3678,7 @@ dependencies = [
 [[package]]
 name = "istmo-opener"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "287372ba596688db0dedb231980a2401ddf2327c95809d5c71d79286b5e20257"
+source = "git+https://github.com/SergioRibera/istmo?rev=56f17fef2706b1373b7e9d0cd81523a509f4f9e0#56f17fef2706b1373b7e9d0cd81523a509f4f9e0"
 dependencies = [
  "flume 0.11.1",
  "istmo-build",
@@ -3696,8 +3689,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47b06fee5bc6a1314b41450e7f1d2db87225e371f9fb23ed380d568f49dbb8e7"
+source = "git+https://github.com/SergioRibera/istmo?rev=56f17fef2706b1373b7e9d0cd81523a509f4f9e0#56f17fef2706b1373b7e9d0cd81523a509f4f9e0"
 dependencies = [
  "block2 0.6.2",
  "flume 0.11.1",
@@ -3719,8 +3711,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins-schema"
 version = "0.1.1-alpha.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14ec1e0d78b72f2f6ab7f7c9636bb97b8c58cd573be1296071ccbdcae3cd0c9d"
+source = "git+https://github.com/SergioRibera/istmo?rev=56f17fef2706b1373b7e9d0cd81523a509f4f9e0#56f17fef2706b1373b7e9d0cd81523a509f4f9e0"
 dependencies = [
  "istmo-build",
 ]
@@ -3769,6 +3760,27 @@ dependencies = [
  "windows-sys 0.61.2",
  "zbus 5.19.0",
  "zune-jpeg",
+]
+
+[[package]]
+name = "istmo-vpn"
+version = "0.1.1-alpha.11"
+source = "git+https://github.com/SergioRibera/istmo?rev=56f17fef2706b1373b7e9d0cd81523a509f4f9e0#56f17fef2706b1373b7e9d0cd81523a509f4f9e0"
+dependencies = [
+ "async-io",
+ "core-foundation 0.10.1",
+ "flume 0.11.1",
+ "istmo-build",
+ "istmo-core",
+ "istmo-macros",
+ "libc",
+ "netlink-packet-core",
+ "netlink-packet-route",
+ "netlink-sys",
+ "system-configuration",
+ "tracing",
+ "windows-sys 0.61.2",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -7100,6 +7112,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "system-configuration"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "501336eb7ba9e417300a6a0fa985721065467aa83a6dcf0422a8e43e4c0328fa"
+dependencies = [
+ "bitflags 2.13.2",
+ "core-foundation 0.10.1",
+ "system-configuration-sys",
+]
+
+[[package]]
+name = "system-configuration-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
 name = "tar"
 version = "0.4.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7357,7 +7390,6 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
- "signal-hook-registry",
  "socket2 0.6.7",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -8759,7 +8791,6 @@ dependencies = [
  "serde",
  "serde_repr",
  "socket2 0.6.7",
- "tokio",
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",

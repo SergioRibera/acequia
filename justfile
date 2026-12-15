@@ -69,3 +69,42 @@ test-postgres:
     pg_ctl -D "$dir/data" -o "-k $dir -c listen_addresses=''" -l "$dir/log" -w start >/dev/null
     ACEQUIA_TEST_POSTGRES="postgres://postgres@localhost/postgres?host=$dir" \
         cargo test -p acequia-coordinator --lib --test coordinator --test control --test admin -- --nocapture postgres::
+
+# Clippy for macOS and Windows from Linux, as istmo checks its desktop
+# backends: checking does not link, so the targets' standard libraries are
+# enough. The toolchain is the stable one of the fenix revision istmo's
+# flake pins, at the istmo revision `Cargo.toml` patches in, combined with
+# the targets' rust-std. Library and binary only: the tests run on Linux.
+# aws-lc-sys (rustls, under the blocklist downloads) compiles C for the
+# target in its build script, which needs that target's C toolchain; as
+# nothing is linked, its script is overridden with the cfg that selects
+# its pregenerated bindings for the target, and the `include` metadata
+# aws-lc-rs's script asks for (never read when nothing is compiled).
+# blake3's script compiles its SIMD C and assembly with the target's C
+# compiler unless its `pure` feature is on, which it reads from
+# `CARGO_FEATURE_PURE` in its environment.
+# `just clippy-cross acequia-service x86_64-pc-windows-msvc` picks.
+
+cross_targets := "aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc x86_64-pc-windows-gnu"
+
+clippy-cross crates="acequia-service" targets=cross_targets:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rev=$(sed -n 's/^istmo-vpn .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
+    awslc=$(sed -n '/^name = "aws-lc-sys"$/{n;s/^version = "\(.*\)"$/aws_lc_\1/p;}' Cargo.lock | tr . _)
+    std=""
+    for target in {{targets}}; do std="$std f.targets.$target.stable.rust-std"; done
+    toolchain=$(nix build --no-link --print-out-paths --impure --expr "
+      let
+        istmo = builtins.getFlake \"github:SergioRibera/istmo/$rev\";
+        f = istmo.inputs.fenix.packages.\${builtins.currentSystem};
+      in f.combine [ f.stable.toolchain $std ]")
+    for target in {{targets}}; do
+        for crate in {{crates}}; do
+            echo "== clippy $crate --target $target"
+            PATH="$toolchain/bin:$PATH" CARGO_TARGET_DIR=target/cross CARGO_FEATURE_PURE=1 \
+                cargo clippy -p "$crate" --target "$target" --lib --bins --locked \
+                --config "target.$target.$awslc.rustc-cfg=[\"${target//-/_}\"]" \
+                --config "target.$target.$awslc.include=\"\"" -- -D warnings
+        done
+    done

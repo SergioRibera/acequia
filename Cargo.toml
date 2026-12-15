@@ -51,12 +51,15 @@ tracing       = "0.1"
 # X25519 static keys, which are the devices' and coordinator's identities.
 zudp          = { version = "0.4", default-features = false, features = ["security"] }
 
-# Client service (Linux): TUN ioctls, netlink link/address/route setup and
-# systemd-resolved over D-Bus.
+# Client service: tunnel device, addresses and routes, system DNS and
+# network change notifications on Linux, macOS and Windows (the desktop
+# module needs no feature; the mobile `tunnel` default is left out).
+istmo-vpn    = { version = "0.1.1-alpha.11", default-features = false }
+# Client service tests (Linux): inspecting links, addresses and routes over
+# netlink, and holding a TUN descriptor open across a simulated crash.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 libc         = "0.2"
 rtnetlink    = { version = "0.24", default-features = false, features = ["tokio_socket"] }
-zbus         = { version = "6.6", default-features = false, features = ["tokio", "proxy"] }
 
 # Coordinator.
 clap               = { version = "4.6", features = ["derive", "env"] }
@@ -192,3 +195,19 @@ option_if_let_else = "allow"
 
 [dev-dependencies]
 freya-testing = "0.5"
+
+# istmo from git until its next release: the desktop module of `istmo-vpn`
+# (tunnel device, link setup, system DNS, network monitor) is only on
+# `main`. Every istmo crate comes from the same revision so the workspace
+# builds one copy of each.
+[patch.crates-io]
+istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "56f17fef2706b1373b7e9d0cd81523a509f4f9e0" }
+istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "56f17fef2706b1373b7e9d0cd81523a509f4f9e0" }
+istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "56f17fef2706b1373b7e9d0cd81523a509f4f9e0" }
+istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "56f17fef2706b1373b7e9d0cd81523a509f4f9e0" }
+istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "56f17fef2706b1373b7e9d0cd81523a509f4f9e0" }
+istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "56f17fef2706b1373b7e9d0cd81523a509f4f9e0" }
+istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "56f17fef2706b1373b7e9d0cd81523a509f4f9e0" }
+istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "56f17fef2706b1373b7e9d0cd81523a509f4f9e0" }
+istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "56f17fef2706b1373b7e9d0cd81523a509f4f9e0" }
+istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "56f17fef2706b1373b7e9d0cd81523a509f4f9e0" }

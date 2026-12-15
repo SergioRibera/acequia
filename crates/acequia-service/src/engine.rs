@@ -1,6 +1,12 @@
 //! The packet engine: moves packets between one TUN queue and the data
 //! plane.
 //!
+//! One outbound pump per queue reads its [`QueueReader`] (istmo's
+//! [`TunReader`](istmo_vpn::desktop::TunReader)), one inbound pump writes
+//! through its [`QueueWriter`] ([`TunWriter`](istmo_vpn::desktop::TunWriter)).
+//! Frames are bare IP packets or, with Linux offloads, a virtio-net header
+//! plus a packet that may be a GSO super-packet ([`FrameFormat`]).
+//!
 //! Outbound (TUN → peers): read frames until the queue is empty, route each
 //! by destination address ([`Addressing::route`]), record it in connection
 //! tracking, complete partial checksums or split GSO super-packets
@@ -9,7 +15,8 @@
 //! Inbound (peers → TUN): receive a batch, check and translate every packet
 //! in place ([`Addressing::inbound`]), admit it through connection tracking
 //! or the netmap rules ([`InboundFilter`]), coalesce what survives
-//! ([`Coalescer`]) and write one frame per group.
+//! ([`Coalescer`]) and write one frame per group (one per packet without
+//! offloads).
 //!
 //! Netmap-derived state is swapped atomically by [`Engine::update`]; each
 //! packet sees one consistent snapshot.
@@ -21,6 +28,7 @@
 //! [`Engine::looked_up`]).
 
 mod gate;
+mod queue;
 
 use std::io::{self, IoSlice};
 use std::net::{IpAddr, Ipv6Addr};
@@ -30,17 +38,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Instant;
 
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgPrefix, OutboundMode};
+pub use istmo_vpn::desktop::FrameFormat;
 use tokio::sync::mpsc;
 
 use self::gate::{Decision, Gate, Released};
 pub use self::gate::{GateConfig, PeerRequest};
+#[cfg(unix)]
+pub use self::queue::TokioReader;
+pub use self::queue::{QueueReader, QueueWriter};
 use crate::dataplane::{PacketIo, PacketIoError};
 use crate::filter::{Conntrack, ConntrackConfig, InboundFilter, Verdict};
 use crate::packet::gro::MAX_IOV;
 use crate::packet::gso::{GsoKind, MAX_FRAME, VNET_HDR_LEN, complete_checksum, segment};
-use crate::packet::{Coalescer, IpHeader, PeerBatch, VirtioNetHdr};
+use crate::packet::{Coalescer, IpHeader, PeerBatch, TransportOf as _, VirtioNetHdr};
 use crate::translate::{Addressing, Rejected};
-use crate::tun::TunIo;
 
 /// Why a pump stopped.
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +62,14 @@ pub enum EngineError {
     /// The data plane failed.
     #[error(transparent)]
     DataPlane(PacketIoError),
+    /// The queue lays frames out differently than the engine was built for.
+    #[error("TUN queue frames are {queue:?}, the engine expects {engine:?}")]
+    FrameFormat {
+        /// The engine's.
+        engine: FrameFormat,
+        /// The queue's.
+        queue: FrameFormat,
+    },
 }
 
 /// Counters, read with [`Engine::stats`].
@@ -112,6 +131,7 @@ pub enum Route {
 /// every TUN queue.
 #[derive(Debug)]
 pub struct Engine {
+    frames: FrameFormat,
     state: RwLock<Arc<NodeState>>,
     conntrack: Mutex<Conntrack>,
     gate: Option<Mutex<Gate>>,
@@ -119,10 +139,17 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Engine for `netmap`, with `aliases` synced to it.
+    /// Engine for `netmap`, with `aliases` synced to it, moving frames laid
+    /// out as `frames` (the TUN device's).
     #[must_use]
-    pub fn new(netmap: &Netmap, aliases: &AliasTable, conntrack: ConntrackConfig) -> Self {
+    pub fn new(
+        netmap: &Netmap,
+        aliases: &AliasTable,
+        frames: FrameFormat,
+        conntrack: ConntrackConfig,
+    ) -> Self {
         Self {
+            frames,
             state: RwLock::new(Arc::new(NodeState::new(netmap, aliases))),
             conntrack: Mutex::new(Conntrack::new(conntrack)),
             gate: None,
@@ -252,16 +279,33 @@ impl Engine {
             .map(|gate| gate.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// Bytes before the IP packet in a frame.
+    const fn header_len(&self) -> usize {
+        match self.frames {
+            FrameFormat::VirtioNet => VNET_HDR_LEN,
+            FrameFormat::Ip => 0,
+        }
+    }
+
+    /// The virtio header of a frame; a bare packet needs no offload work.
+    fn frame_header(&self, frame: &[u8]) -> Option<VirtioNetHdr> {
+        match self.frames {
+            FrameFormat::VirtioNet => VirtioNetHdr::decode(frame).ok(),
+            FrameFormat::Ip => Some(VirtioNetHdr::PLAIN),
+        }
+    }
+
     /// Checks and routes one frame read from the device. Completes a
     /// partial checksum in place; returns the peer and the virtio header,
     /// or whether the gate kept the frame.
     pub fn route_frame(&self, frame: &mut [u8], now: Instant) -> Route {
-        let Ok(hdr) = VirtioNetHdr::decode(frame) else {
+        let Some(hdr) = self.frame_header(frame) else {
             bump(&self.counters.malformed);
             return Route::Dropped;
         };
+        let offset = self.header_len();
         let Some(header) = frame
-            .get(VNET_HDR_LEN..)
+            .get(offset..)
             .and_then(|packet| IpHeader::parse(packet).ok())
         else {
             bump(&self.counters.malformed);
@@ -282,7 +326,7 @@ impl Engine {
                 decision => return self.gated(decision),
             }
         }
-        let Some(packet) = frame.get_mut(VNET_HDR_LEN..) else {
+        let Some(packet) = frame.get_mut(offset..) else {
             return Route::Dropped;
         };
         self.conntrack().outbound(peer, &header, packet, now);
@@ -354,43 +398,62 @@ impl Engine {
         });
     }
 
-    /// Moves packets from `tun` to `io` until either fails.
+    fn check_format(&self, queue: FrameFormat) -> Result<(), EngineError> {
+        if queue == self.frames {
+            Ok(())
+        } else {
+            Err(EngineError::FrameFormat {
+                engine: self.frames,
+                queue,
+            })
+        }
+    }
+
+    /// Moves packets from the queue `tun` reads to `io` until either fails:
+    /// waits for a frame, takes every frame queued behind it, then sends
+    /// the batch.
     ///
     /// # Errors
     ///
-    /// [`EngineError`] from the device or the data plane.
-    pub async fn run_outbound<T: TunIo, P: PacketIo>(
+    /// [`EngineError`] from the device or the data plane, or a queue of
+    /// another frame format.
+    pub async fn run_outbound<R: QueueReader, P: PacketIo>(
         &self,
-        tun: &T,
+        tun: &mut R,
         io: &P,
     ) -> Result<(), EngineError> {
+        self.check_format(tun.frame_format())?;
         let mut frame = vec![0u8; MAX_FRAME];
         let mut batch = PeerBatch::default();
         let mut ranges: Vec<Range<usize>> = Vec::with_capacity(PeerBatch::DEFAULT_PACKETS);
         loop {
-            tun.readable().await.map_err(EngineError::Tun)?;
-            while let Some(len) = tun.try_read(&mut frame).map_err(EngineError::Tun)? {
-                let Some(frame) = frame.get_mut(..len) else {
-                    continue;
-                };
-                self.push_frame(io, &mut batch, &mut ranges, frame).await?;
+            let mut len = tun.recv(&mut frame).await.map_err(EngineError::Tun)?;
+            loop {
+                if let Some(frame) = frame.get_mut(..len) {
+                    self.push_frame(io, &mut batch, &mut ranges, frame).await?;
+                }
+                match tun.try_recv(&mut frame).map_err(EngineError::Tun)? {
+                    Some(next) => len = next,
+                    None => break,
+                }
             }
             self.flush(io, &mut batch).await?;
         }
     }
 
-    /// Moves packets from `io` to `tun` until either fails; returns `Ok`
-    /// when the data plane closes.
+    /// Moves packets from `io` to the queue `tun` writes until either
+    /// fails; returns `Ok` when the data plane closes.
     ///
     /// # Errors
     ///
     /// [`EngineError::DataPlane`] for data plane failures other than
-    /// closing.
-    pub async fn run_inbound<T: TunIo, P: PacketIo>(
+    /// closing, or a queue of another frame format.
+    pub async fn run_inbound<W: QueueWriter, P: PacketIo>(
         &self,
-        tun: &T,
+        tun: &W,
         io: &P,
     ) -> Result<(), EngineError> {
+        self.check_format(tun.frame_format())?;
         let mut batch = PeerBatch::default();
         let mut coalescer = Coalescer::new(tun.coalesce());
         loop {
@@ -401,20 +464,33 @@ impl Engine {
                 Err(error) => return Err(EngineError::DataPlane(error)),
             }
             self.admit_inbound(&mut batch, Instant::now());
-            coalescer.plan(&batch);
             self.counters
                 .received
                 .fetch_add(batch.len() as u64, Ordering::Relaxed);
-            for frame in 0..coalescer.frames() {
-                let mut slices = [IoSlice::new(&[]); MAX_IOV];
-                let used = coalescer.io_slices(&batch, frame, &mut slices);
-                if let Err(error) = tun.write_frame(&slices[..used]).await {
-                    // The kernel refusing one frame (interface down, bad
-                    // GSO metadata) must not stop the node.
-                    tracing::debug!(%error, "TUN write failed");
-                    bump(&self.counters.write_errors);
+            match self.frames {
+                FrameFormat::VirtioNet => {
+                    coalescer.plan(&batch);
+                    for frame in 0..coalescer.frames() {
+                        let mut slices = [IoSlice::new(&[]); MAX_IOV];
+                        let used = coalescer.io_slices(&batch, frame, &mut slices);
+                        self.write(tun, &slices[..used]).await;
+                    }
+                }
+                FrameFormat::Ip => {
+                    for (_, packet) in batch.iter() {
+                        self.write(tun, &[IoSlice::new(packet)]).await;
+                    }
                 }
             }
+        }
+    }
+
+    /// Writes one frame; the OS refusing it (interface down, bad GSO
+    /// metadata, a full Wintun ring) must not stop the node.
+    async fn write<W: QueueWriter>(&self, tun: &W, frame: &[IoSlice<'_>]) {
+        if let Err(error) = tun.send_vectored(frame).await {
+            tracing::debug!(%error, "TUN write failed");
+            bump(&self.counters.write_errors);
         }
     }
 
@@ -454,7 +530,9 @@ impl Engine {
         let Route::Peer(peer, hdr) = self.route_frame(frame, Instant::now()) else {
             return Ok(());
         };
-        let packet = &frame[VNET_HDR_LEN..];
+        let Some(packet) = frame.get(self.header_len()..) else {
+            return Ok(());
+        };
         if hdr.gso == GsoKind::None {
             if batch.push(peer, packet).is_err() {
                 self.flush(io, batch).await?;

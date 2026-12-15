@@ -21,9 +21,16 @@
 //!   names. Answers come back to this task, which applies them and
 //!   releases the held packets. Devices that connect in arrive as
 //!   `Incoming` and are admitted with their rules.
+//! - **Host changes** ([`tunnel::TunnelEvent`]): while the tunnel is up,
+//!   istmo's network monitor and resolver watcher report changes of the
+//!   host; system DNS is re-applied when something else rewrote it, the
+//!   stub's upstreams follow the system's, bypass routes follow the
+//!   default gateway and the data plane's endpoints are reported again.
 //! - **Shutdown** ([`Daemon::shutdown`]): saves the netmap and the pairs,
 //!   stops the session, reverts system DNS and removes the routes,
-//!   addresses and interface.
+//!   addresses and interface. A daemon that died instead leaves journals
+//!   in the state directory; the next start undoes what they list before
+//!   anything else ([`tunnel::Journals::recover`]).
 
 mod blocklists;
 mod on_demand;
@@ -53,7 +60,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use self::blocklists::{Blocklists, error_chain};
 use self::on_demand::{Answer, LazyNames, NameQuery};
 use self::peers::{EffectiveView, ViewChanges};
-use self::tunnel::{SystemDnsWanted, Tunnel, TunnelParams};
+use self::tunnel::{Journals, SystemDnsWanted, Tunnel, TunnelEvent, TunnelParams};
 pub(crate) use self::view::Shared;
 use self::view::{Core, DnsCore, self_device};
 use crate::config::Settings;
@@ -76,6 +83,9 @@ const COMMAND_QUEUE: usize = 16;
 const PEER_REQUEST_QUEUE: usize = 256;
 /// Name lookups the DNS stub may queue for the daemon task.
 const NAME_QUEUE: usize = 64;
+/// Host change reports waiting for the daemon task; one pending report of
+/// each kind is enough, as each makes the task re-check everything.
+const TUNNEL_EVENT_QUEUE: usize = 2;
 
 /// Why the daemon could not start.
 #[derive(Debug, thiserror::Error)]
@@ -132,21 +142,11 @@ impl Daemon {
     ) -> Result<Self, DaemonError> {
         let state = StateDir::from(settings.state_dir.clone());
         state.create()?;
+        let journals = Journals::from(settings.state_dir.as_path());
+        journals.recover().await;
         let identity = state.identity()?;
         let prefs = state.prefs()?;
-        let (held, held_pairs) = match &identity {
-            Some(identity) => (
-                state.netmap(identity.device).unwrap_or_else(|error| {
-                    tracing::warn!(error = %error_chain(&error), "held netmap ignored");
-                    None
-                }),
-                state.on_demand(identity.device).unwrap_or_else(|error| {
-                    tracing::warn!(error = %error_chain(&error), "held on-demand pairs ignored");
-                    Vec::new()
-                }),
-            ),
-            None => (None, Vec::new()),
-        };
+        let (held, held_pairs) = held_view(&state, identity.as_ref());
         let operator = resolve_operator(&prefs);
 
         let resolver = Arc::new(Resolver::new(
@@ -163,11 +163,13 @@ impl Daemon {
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let runtime = Handle::current();
         let handler = IpcHandler::new(Arc::clone(&shared), commands.clone(), runtime.clone());
-        let mut endpoint = acequia_ipc::endpoint();
+        let endpoint = acequia_ipc::endpoint();
+        // A socket directory; Windows names pipes instead.
         #[cfg(unix)]
-        if let Some(directory) = &settings.ipc_directory {
-            endpoint = endpoint.with_directory(directory);
-        }
+        let endpoint = match &settings.ipc_directory {
+            Some(directory) => endpoint.with_directory(directory),
+            None => endpoint,
+        };
         let server = endpoint
             .serve_service(access_policy(), IpcService(handler))
             .map_err(DaemonError::Endpoint)?;
@@ -179,9 +181,11 @@ impl Daemon {
         let blocklists = Blocklists::start(fetcher, Arc::clone(&resolver), Arc::clone(&shared));
         let (failures_tx, failures) = mpsc::channel(8);
         let (peer_requests_tx, peer_requests) = mpsc::channel(PEER_REQUEST_QUEUE);
+        let (tunnel_events_tx, tunnel_events) = mpsc::channel(TUNNEL_EVENT_QUEUE);
         let mut node = Node {
             settings,
             state,
+            journals,
             data_plane,
             shared: Arc::clone(&shared),
             resolver,
@@ -201,6 +205,8 @@ impl Daemon {
             failures,
             peer_requests_tx,
             peer_requests,
+            tunnel_events_tx,
+            tunnel_events,
             names,
             requests: JoinSet::new(),
         };
@@ -268,6 +274,26 @@ impl Daemon {
     }
 }
 
+/// The netmap and on-demand pairs the registered node held when it last
+/// stopped; unreadable ones are ignored.
+fn held_view(
+    state: &StateDir,
+    identity: Option<&Identity>,
+) -> (Option<Netmap>, Vec<acequia_core::control::OnDemandPeer>) {
+    let Some(identity) = identity else {
+        return (None, Vec::new());
+    };
+    let netmap = state.netmap(identity.device).unwrap_or_else(|error| {
+        tracing::warn!(error = %error_chain(&error), "held netmap ignored");
+        None
+    });
+    let pairs = state.on_demand(identity.device).unwrap_or_else(|error| {
+        tracing::warn!(error = %error_chain(&error), "held on-demand pairs ignored");
+        Vec::new()
+    });
+    (netmap, pairs)
+}
+
 /// The operator account of `prefs`, resolved now.
 fn resolve_operator(prefs: &Prefs) -> Option<UserId> {
     let name = prefs.operator.as_ref()?;
@@ -329,6 +355,7 @@ enum Wake {
     Session(Option<Event>),
     TunnelFailed(Option<String>),
     PeerRequest(Option<PeerRequest>),
+    Tunnel(Option<TunnelEvent>),
     Name(Option<NameQuery>),
     Answer(Option<Answer>),
     Save,
@@ -339,6 +366,7 @@ enum Wake {
 struct Node<D: DataPlane> {
     settings: Settings,
     state: StateDir,
+    journals: Journals,
     data_plane: D,
     shared: Arc<Shared>,
     resolver: Arc<Resolver>,
@@ -364,6 +392,8 @@ struct Node<D: DataPlane> {
     failures: mpsc::Receiver<String>,
     peer_requests_tx: mpsc::Sender<PeerRequest>,
     peer_requests: mpsc::Receiver<PeerRequest>,
+    tunnel_events_tx: mpsc::Sender<TunnelEvent>,
+    tunnel_events: mpsc::Receiver<TunnelEvent>,
     names: mpsc::Receiver<NameQuery>,
     /// Connects and lookups waiting for the coordinator.
     requests: JoinSet<Answer>,
@@ -381,6 +411,7 @@ impl<D: DataPlane> Node<D> {
                 event = next_event(&mut self.events) => Wake::Session(event),
                 failure = self.failures.recv() => Wake::TunnelFailed(failure),
                 request = self.peer_requests.recv() => Wake::PeerRequest(request),
+                event = self.tunnel_events.recv() => Wake::Tunnel(event),
                 query = self.names.recv() => Wake::Name(query),
                 answer = self.requests.join_next(), if !self.requests.is_empty() => {
                     Wake::Answer(answer.and_then(Result::ok))
@@ -418,8 +449,12 @@ impl<D: DataPlane> Node<D> {
                 }
                 Wake::PeerRequest(Some(request)) => self.on_peer_request(request).await,
                 Wake::Name(Some(query)) => self.on_name(query),
-                // Both senders live as long as the task: never closed.
-                Wake::PeerRequest(None) | Wake::Name(None) | Wake::Answer(None) => {}
+                Wake::Tunnel(Some(event)) => self.host_changed(event).await,
+                // The senders live as long as the task: never closed.
+                Wake::PeerRequest(None)
+                | Wake::Tunnel(None)
+                | Wake::Name(None)
+                | Wake::Answer(None) => {}
                 Wake::Answer(Some(answer)) => self.on_answer(answer).await,
                 Wake::Save => {
                     self.save();
@@ -981,6 +1016,25 @@ impl<D: DataPlane> Node<D> {
         SystemDnsWanted {
             configure: self.settings.dns.system && self.prefs.accept_dns,
             default_route: self.settings.dns.default_route,
+            backend: self.settings.dns.backend,
+        }
+    }
+
+    /// The host's network or resolver configuration changed under the
+    /// running tunnel.
+    async fn host_changed(&mut self, event: TunnelEvent) {
+        let (Some(tunnel), Some(view)) = (&mut self.tunnel, self.peers.view()) else {
+            return;
+        };
+        tunnel.host_changed(event, view, &self.resolver).await;
+        let (system, upstreams) = (tunnel.system_dns(), tunnel.upstreams());
+        self.shared.update(|core| {
+            core.dns.system = system;
+            core.dns.upstreams = upstreams;
+        });
+        if event == TunnelEvent::Network {
+            // The underlay addresses may have changed with the network.
+            self.report_endpoints().await;
         }
     }
 
@@ -999,6 +1053,7 @@ impl<D: DataPlane> Node<D> {
                 Ok(io) => {
                     let params = TunnelParams {
                         settings: &self.settings.tunnel,
+                        journals: &self.journals,
                         netmap: view,
                         aliases: &self.aliases,
                         domains: &domains,
@@ -1006,6 +1061,7 @@ impl<D: DataPlane> Node<D> {
                         system_dns: self.system_dns_wanted(),
                         failures: self.failures_tx.clone(),
                         requests: self.peer_requests_tx.clone(),
+                        events: self.tunnel_events_tx.clone(),
                     };
                     Tunnel::open(params, io)
                         .await
@@ -1074,8 +1130,9 @@ impl<D: DataPlane> Node<D> {
         self.allowed.clear();
         // Reports of pumps that stopped meanwhile are stale now.
         while self.failures.try_recv().is_ok() {}
-        // So are the requests of its engine.
+        // So are the requests of its engine and its watchers' reports.
         while self.peer_requests.try_recv().is_ok() {}
+        while self.tunnel_events.try_recv().is_ok() {}
         self.shared.update(|core| {
             if matches!(core.tunnel, TunnelState::Up { .. }) {
                 core.tunnel = TunnelState::Down;

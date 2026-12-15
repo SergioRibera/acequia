@@ -9,9 +9,11 @@ repository.workspace = true
 authors.workspace = true
 publish = false
 
-# The workspace lints, except `unsafe_code`: the TUN device needs `ioctl`,
-# so it is `deny` here (overridable per item with a reason) instead of the
-# workspace's `forbid`. Keep the rest in sync with `[workspace.lints]`.
+# The workspace lints, except `unsafe_code`: registering a TUN descriptor
+# with tokio's reactor is `unsafe`, and the netns tests hold one open with
+# `dup` across a simulated crash, so it is `deny` here (overridable per item
+# with a reason) instead of the workspace's `forbid`. Keep the rest in sync
+# with `[workspace.lints]`.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
@@ -40,18 +42,13 @@ getrandom.workspace          = true
 istmo-core.workspace         = true
 istmo-macros.workspace       = true
 istmo-plugins.workspace      = true
+istmo-vpn.workspace          = true
 postcard.workspace           = true
 serde.workspace              = true
 thiserror.workspace          = true
 tokio                        = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace            = true
 tracing-subscriber.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-futures-util.workspace = true
-libc.workspace         = true
-rtnetlink.workspace    = true
-zbus.workspace         = true
 
 [dev-dependencies]
 acequia-cli.workspace         = true
@@ -61,6 +58,11 @@ hickory-proto.workspace       = true
 proptest.workspace            = true
 tempfile.workspace            = true
 tokio              = { workspace = true, features = ["rt-multi-thread"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+futures-util.workspace = true
+libc.workspace         = true
+rtnetlink.workspace    = true
 
 [[bench]]
 name    = "packet"

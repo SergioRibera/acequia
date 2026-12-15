@@ -20,13 +20,12 @@ use acequia_core::{
     OrgSigningKey, Peer,
 };
 use acequia_service::dataplane::{LoopbackHub, LoopbackIo, PacketIo};
-use acequia_service::engine::Engine;
+use acequia_service::engine::{Engine, TokioReader};
 use acequia_service::filter::ConntrackConfig;
-use acequia_service::netconf::linux::LinkSetup;
-use acequia_service::netconf::{DEFAULT_MTU, LinkConfig};
+use acequia_service::netconf::{DEFAULT_MTU, LinkConfig, NodeLink as _};
 use acequia_service::packet::PeerBatch;
 use acequia_service::packet::ip::IpHeader;
-use acequia_service::tun::linux::{Tun, TunConfig};
+use istmo_vpn::desktop::{Journal, LinkSetup, Tun, TunConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, UdpSocket};
 
@@ -117,46 +116,60 @@ async fn run_mirror(io: LoopbackIo) {
 struct Running {
     tun_name: String,
     setup: LinkSetup,
+    _journal: tempfile::TempDir,
     engine: Arc<Engine>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 async fn start(w: &World, queues: usize) -> Running {
-    let tun = Tun::open(&TunConfig {
-        name: "aqtest%d".to_owned(),
-        queues: NonZeroUsize::new(queues).unwrap(),
-        offload: true,
-    })
+    let tun = Tun::create(
+        &TunConfig::default()
+            .name("aqtest%d")
+            .mtu(DEFAULT_MTU)
+            .queues(NonZeroUsize::new(queues).unwrap())
+            .offload(true),
+    )
     .expect("TUN device (run inside `unshare -rn`)");
-    let tun_name = tun.name().to_owned();
+    let tun_name = tun.interface().name().to_owned();
     eprintln!("{tun_name}: offloads {:?}", tun.offloads());
-    let config = LinkConfig::for_node(&w.netmap, &w.aliases, Some(IpAddr::V4(DNS)), DEFAULT_MTU);
-    let setup = LinkSetup::apply(&tun_name, &config)
-        .await
-        .expect("netlink setup");
+    let config = LinkConfig::for_node(&w.netmap, &w.aliases, Some(IpAddr::V4(DNS)));
+    let journal = tempfile::tempdir().unwrap();
+    let setup = LinkSetup::apply(
+        tun.interface(),
+        &config,
+        Journal::at(journal.path().join("link.journal")),
+    )
+    .await
+    .expect("netlink setup");
 
     let engine = Arc::new(Engine::new(
         &w.netmap,
         &w.aliases,
+        tun.frame_format(),
         ConntrackConfig::default(),
     ));
     let hub = LoopbackHub::default();
     let io = Arc::new(hub.attach(w.node));
     let mut tasks = vec![tokio::spawn(run_mirror(hub.attach(w.peer)))];
-    for queue in tun.into_queues() {
-        let queue = Arc::new(queue);
-        let (e, q, i) = (Arc::clone(&engine), Arc::clone(&queue), Arc::clone(&io));
+    let (_, queues) = tun.into_parts();
+    for queue in queues {
+        let (reader, writer) = queue.split();
+        let mut reader = TokioReader::try_from(reader).unwrap();
+        let (e, i) = (Arc::clone(&engine), Arc::clone(&io));
         tasks.push(tokio::spawn(async move {
-            e.run_outbound(&*q, &*i).await.expect("outbound pump");
+            e.run_outbound(&mut reader, &*i)
+                .await
+                .expect("outbound pump");
         }));
         let (e, i) = (Arc::clone(&engine), Arc::clone(&io));
         tasks.push(tokio::spawn(async move {
-            e.run_inbound(&*queue, &*i).await.expect("inbound pump");
+            e.run_inbound(&writer, &*i).await.expect("inbound pump");
         }));
     }
     Running {
         tun_name,
         setup,
+        _journal: journal,
         engine,
         tasks,
     }
@@ -167,7 +180,10 @@ impl Running {
         for task in &self.tasks {
             task.abort();
         }
-        self.setup.cleanup().await;
+        self.setup
+            .cleanup()
+            .await
+            .expect("routes and addresses removed");
     }
 }
 
