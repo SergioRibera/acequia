@@ -163,11 +163,13 @@ impl Daemon {
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let runtime = Handle::current();
         let handler = IpcHandler::new(Arc::clone(&shared), commands.clone(), runtime.clone());
-        let mut endpoint = acequia_ipc::endpoint();
+        let endpoint = acequia_ipc::endpoint();
+        // A socket directory; Windows names pipes instead.
         #[cfg(unix)]
-        if let Some(directory) = &settings.ipc_directory {
-            endpoint = endpoint.with_directory(directory);
-        }
+        let endpoint = match &settings.ipc_directory {
+            Some(directory) => endpoint.with_directory(directory),
+            None => endpoint,
+        };
         let server = endpoint
             .serve_service(access_policy(), IpcService(handler))
             .map_err(DaemonError::Endpoint)?;
