@@ -20,7 +20,7 @@ struct Pair {
 /// The pairs the coordinator made for this node, bounded.
 #[derive(Debug)]
 pub(crate) struct Pairs {
-    pairs: BTreeMap<DeviceId, Pair>,
+    held: BTreeMap<DeviceId, Pair>,
     limit: usize,
     idle: Duration,
 }
@@ -29,7 +29,7 @@ impl Pairs {
     /// At most `limit` pairs, each dropped after `idle` without use.
     pub(crate) fn new(limit: usize, idle: Duration) -> Self {
         Self {
-            pairs: BTreeMap::new(),
+            held: BTreeMap::new(),
             limit: limit.max(1),
             idle,
         }
@@ -37,7 +37,7 @@ impl Pairs {
 
     /// The pairs to re-declare when authenticating.
     pub(crate) fn held(&self) -> Vec<HeldPair> {
-        self.pairs
+        self.held
             .iter()
             .map(|(&peer, pair)| HeldPair {
                 peer,
@@ -48,31 +48,31 @@ impl Pairs {
     }
 
     pub(crate) fn get(&self, peer: DeviceId) -> Option<&OnDemandPeer> {
-        self.pairs.get(&peer).map(|pair| &pair.entry)
+        self.held.get(&peer).map(|pair| &pair.entry)
     }
 
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.pairs.len()
+        self.held.len()
     }
 
     /// Stores `entry` as the pair's current state; returns the least
     /// recently used pair evicted to make room, if any.
     pub(crate) fn upsert(&mut self, entry: OnDemandPeer, now: Instant) -> Option<DeviceId> {
         let peer = entry.peer.record.id();
-        let evicted = if self.pairs.contains_key(&peer) || self.pairs.len() < self.limit {
+        let evicted = if self.held.contains_key(&peer) || self.held.len() < self.limit {
             None
         } else {
             let oldest = self
-                .pairs
+                .held
                 .iter()
                 .min_by_key(|(_, pair)| pair.last_used)
                 .map(|(&id, _)| id);
             oldest.inspect(|id| {
-                self.pairs.remove(id);
+                self.held.remove(id);
             })
         };
-        self.pairs.insert(
+        self.held.insert(
             peer,
             Pair {
                 entry,
@@ -84,13 +84,13 @@ impl Pairs {
 
     /// Removes a pair; says whether it existed.
     pub(crate) fn remove(&mut self, peer: DeviceId) -> bool {
-        self.pairs.remove(&peer).is_some()
+        self.held.remove(&peer).is_some()
     }
 
     /// Records that `peers` carried traffic at `now`.
     pub(crate) fn touch(&mut self, peers: &[DeviceId], now: Instant) {
         for peer in peers {
-            if let Some(pair) = self.pairs.get_mut(peer) {
+            if let Some(pair) = self.held.get_mut(peer) {
                 pair.last_used = pair.last_used.max(now);
             }
         }
@@ -100,20 +100,20 @@ impl Pairs {
     pub(crate) fn sweep(&mut self, now: Instant) -> Vec<DeviceId> {
         let idle = self.idle;
         let stale: Vec<DeviceId> = self
-            .pairs
+            .held
             .iter()
             .filter(|(_, pair)| now.saturating_duration_since(pair.last_used) >= idle)
             .map(|(&id, _)| id)
             .collect();
         for id in &stale {
-            self.pairs.remove(id);
+            self.held.remove(id);
         }
         stale
     }
 
     /// The peer a lookup names, among the pairs.
     pub(crate) fn find(&self, key: &LookupKey, home: OrgId) -> Option<&Peer> {
-        self.pairs
+        self.held
             .values()
             .map(|pair| &pair.entry.peer)
             .find(|peer| matches(peer, key, home))

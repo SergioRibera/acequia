@@ -5,11 +5,11 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use acequia_core::OrgId;
 use acequia_core::control::{
     ClientHello, ClientMessage, EndpointReport, Envelope, Keepalive, ProtocolVersion, RequestId,
     ResyncReason, ServerMessage,
 };
-use acequia_core::OrgId;
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tokio::time::Instant;

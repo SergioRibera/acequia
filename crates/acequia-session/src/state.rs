@@ -10,8 +10,8 @@ use std::time::Instant;
 use acequia_core::control::{
     AuthResult, Authenticate, ChunkAck, ClientMessage, Connect, ConnectResult, ControlError,
     Forget, Incoming, Lookup, LookupAnswer, LookupKey, LookupResult, NetmapAck, NetmapChunk,
-    NetmapPayload, OnDemand, OnDemandPeer, ProtocolVersion, RedeemInvite, Registration,
-    RequestId, ResyncReason, ResyncRequest, ServerHello, ServerMessage,
+    NetmapPayload, OnDemand, OnDemandPeer, ProtocolVersion, RedeemInvite, Registration, RequestId,
+    ResyncReason, ResyncRequest, ServerHello, ServerMessage,
 };
 use acequia_core::{
     DeviceId, DevicePublicKey, Netmap, NetmapDelta, OrgId, OrgPublicKey, Peer, TrustedOrgs,
@@ -330,7 +330,11 @@ impl State {
 
     /// Starts a lookup: answered from the netmap, the pairs or the cache of
     /// negative answers when they know, asked of the coordinator otherwise.
-    pub(crate) fn lookup(&mut self, key: LookupKey, now: Instant) -> Result<LookupStart, RequestError> {
+    pub(crate) fn lookup(
+        &mut self,
+        key: LookupKey,
+        now: Instant,
+    ) -> Result<LookupStart, RequestError> {
         if let Some(home) = self.home {
             let held = self
                 .netmap
@@ -359,7 +363,6 @@ impl State {
     }
 
     /// Ends the on-demand pairs with `peers`; the message to send, if any
-
     /// existed.
     pub(crate) fn forget(&mut self, peers: &[DeviceId]) -> Option<ClientMessage> {
         let gone: Vec<DeviceId> = peers
@@ -476,10 +479,18 @@ impl State {
             outbound,
             inbound: Some(incoming.rules.clone()),
         };
-        // Report the connection first, then any pair evicted for it.
+        // Report the connection (it is the pair's announcement), then any
+        // pair evicted for it.
         let mut actions = vec![Action::Emit(Event::Incoming(Box::new(incoming)))];
-        let evicted = self.upsert(entry, now);
-        actions.extend(evicted);
+        if let Some(evicted) = self.pairs.upsert(entry, now) {
+            actions.push(Action::Send(ClientMessage::Forget(Forget {
+                peers: vec![evicted],
+            })));
+            actions.push(Action::Emit(Event::OnDemand(OnDemand {
+                upserts: Vec::new(),
+                removed: vec![evicted],
+            })));
+        }
         Ok(actions)
     }
 
@@ -616,7 +627,6 @@ impl State {
                 changes: None,
             }),
         ])
-
     }
 
     fn delta(&mut self, delta: NetmapDelta) -> Result<Vec<Action>, End> {
@@ -867,11 +877,15 @@ mod tests {
             [Action::Reply(answered, Reply::Lookup(Ok(None)))] if *answered == id
         ));
         assert!(matches!(
-            state.lookup(name("ghost"), now + Duration::from_secs(29)).unwrap(),
+            state
+                .lookup(name("ghost"), now + Duration::from_secs(29))
+                .unwrap(),
             LookupStart::Answered(None)
         ));
         assert!(matches!(
-            state.lookup(name("ghost"), now + Duration::from_secs(31)).unwrap(),
+            state
+                .lookup(name("ghost"), now + Duration::from_secs(31))
+                .unwrap(),
             LookupStart::Ask(..)
         ));
 
@@ -920,7 +934,10 @@ mod tests {
                 rules: rules.clone(),
             })))
             .unwrap();
-        assert!(matches!(actions.first(), Some(Action::Emit(Event::Incoming(_)))));
+        assert!(matches!(
+            actions.first(),
+            Some(Action::Emit(Event::Incoming(_)))
+        ));
         let pair = state.pairs().get(world.device(4)).unwrap();
         assert_eq!(pair.inbound.as_ref(), Some(&rules));
         assert!(!pair.outbound);
@@ -982,7 +999,10 @@ mod tests {
         }
         // A fourth pair evicts the least recently used one and tells the
         // coordinator.
-        state.touch(&[world.device(2), world.device(3)], start + Duration::from_secs(5));
+        state.touch(
+            &[world.device(2), world.device(3)],
+            start + Duration::from_secs(5),
+        );
         let actions = state
             .handle(ServerMessage::Incoming(Box::new(Incoming {
                 peer: world.peer(5),
@@ -1001,7 +1021,11 @@ mod tests {
         assert_eq!(auth.outbound_budget, 100);
         let held: Vec<DeviceId> = auth.on_demand.iter().map(|pair| pair.peer).collect();
         assert_eq!(held, [world.device(2), world.device(3), world.device(5)]);
-        assert!(auth.on_demand.iter().all(|pair| pair.inbound && !pair.outbound));
+        assert!(
+            auth.on_demand
+                .iter()
+                .all(|pair| pair.inbound && !pair.outbound)
+        );
 
         // Idle pairs are forgotten on both ends.
         let actions = state.sweep(start + Duration::from_secs(31 * 60));

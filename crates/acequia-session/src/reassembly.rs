@@ -208,7 +208,10 @@ mod tests {
             size: 6,
             data: vec![0; 4],
         };
-        assert!(matches!(reassembly.push(&chunk(0), None), Ok(Step::Pending)));
+        assert!(matches!(
+            reassembly.push(&chunk(0), None),
+            Ok(Step::Pending)
+        ));
         assert!(matches!(
             reassembly.push(&chunk(1), None),
             Err(ChunkError::Inconsistent(TransferId(1)))
