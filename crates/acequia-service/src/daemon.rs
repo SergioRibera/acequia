@@ -638,9 +638,15 @@ impl<D: DataPlane> Node<D> {
                         .to_owned(),
                 )
             })?;
+        let keypair = self.keypair()?;
+        // Registering before the old session stops: subscribers waiting for
+        // the outcome must never see the state of the session it replaces.
+        self.shared.update(|core| {
+            core.login = LoginState::Registering;
+            core.last_error = None;
+        });
         // A login already in progress is replaced.
         self.disconnect().await;
-        let keypair = self.keypair()?;
         self.start_session(
             coordinator,
             keypair,
@@ -652,10 +658,6 @@ impl<D: DataPlane> Node<D> {
         );
         self.pending = Some(PendingLogin { coordinator });
         self.set_want_up(true)?;
-        self.shared.update(|core| {
-            core.login = LoginState::Registering;
-            core.last_error = None;
-        });
         tracing::info!(name = %name, coordinator = %coordinator.address, "registering with an invite code");
         Ok(())
     }
