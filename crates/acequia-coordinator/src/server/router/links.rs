@@ -15,12 +15,18 @@
 //! A full queue drops the link (it reconnects and starts over with a
 //! hello); a link that goes down forgets everything its replica said, and
 //! the sessions watching those devices are told they have no endpoints.
+//! Endpoints never take a place in that queue: they are coalesced per link
+//! ([`LinkEndpoints`], the latest per device) and sent after whatever was
+//! queued before them, so devices that move often, or a watch naming
+//! thousands of devices, cannot fill it.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use acequia_core::DeviceId;
 use acequia_core::control::{PeerEndpoints, ReplicaId, ReplicaMessage, SessionClaim};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use zudp::PeerAddr;
 
 use super::{Link, Router, State};
@@ -31,9 +37,60 @@ pub(in crate::server) const LINK_QUEUE: usize = 1_024;
 /// Devices per [`ReplicaMessage::Watch`], so one stays far below a frame.
 const WATCH_BATCH: usize = 4_096;
 
+/// Endpoints due on one link, the latest per device, shared between the
+/// router and the link's writer.
+#[derive(Debug, Default)]
+pub(in crate::server) struct LinkEndpoints {
+    due: Mutex<BTreeMap<DeviceId, Vec<SocketAddr>>>,
+    ready: Notify,
+}
+
+impl LinkEndpoints {
+    /// Completes when endpoints were left since the last call.
+    pub(in crate::server) async fn ready(&self) {
+        self.ready.notified().await;
+    }
+
+    /// Takes the endpoints due, as messages for the link.
+    pub(in crate::server) fn take(&self) -> Vec<ReplicaMessage> {
+        std::mem::take(&mut *self.lock())
+            .into_iter()
+            .map(|(peer, endpoints)| ReplicaMessage::Endpoints(PeerEndpoints { peer, endpoints }))
+            .collect()
+    }
+
+    /// Devices with endpoints due.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    fn post(&self, device: DeviceId, endpoints: &[SocketAddr]) {
+        self.lock().insert(device, endpoints.to_vec());
+        self.ready.notify_one();
+    }
+
+    /// Drops what is due for `device`, whose session left: endpoints sent
+    /// after the replica heard it left would be ignored anyway, and once it
+    /// attaches again its new session reports its own.
+    fn forget(&self, device: DeviceId) {
+        self.lock().remove(&device);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<DeviceId, Vec<SocketAddr>>> {
+        self.due.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 impl Router {
-    /// A link's transport is up: queue this replica's hello on `out`.
-    pub(in crate::server) fn link_up(&self, peer: PeerAddr, out: mpsc::Sender<ReplicaMessage>) {
+    /// A link's transport is up: queue this replica's hello on `out`;
+    /// endpoints for the link are left in `endpoints`.
+    pub(in crate::server) fn link_up(
+        &self,
+        peer: PeerAddr,
+        out: mpsc::Sender<ReplicaMessage>,
+        endpoints: Arc<LinkEndpoints>,
+    ) {
         let mut state = self.lock();
         let hello = ReplicaMessage::Hello {
             replica: self.me,
@@ -47,7 +104,14 @@ impl Router {
                 .collect(),
         };
         if out.try_send(hello).is_ok() {
-            state.links.insert(peer, Link { replica: None, out });
+            state.links.insert(
+                peer,
+                Link {
+                    replica: None,
+                    out,
+                    endpoints,
+                },
+            );
         }
     }
 
@@ -177,11 +241,20 @@ impl State {
         device: DeviceId,
         endpoints: &[SocketAddr],
     ) {
-        let message = ReplicaMessage::Endpoints(PeerEndpoints {
-            peer: device,
-            endpoints: endpoints.to_vec(),
-        });
-        self.send(replica, message);
+        let link = self
+            .replicas
+            .get(&replica)
+            .and_then(|peer| self.links.get(peer));
+        if let Some(link) = link {
+            link.endpoints.post(device, endpoints);
+        }
+    }
+
+    /// Drops the endpoints of `device` still due on any link.
+    pub(super) fn forget_due_endpoints(&self, device: DeviceId) {
+        for link in self.links.values() {
+            link.endpoints.forget(device);
+        }
     }
 
     /// `replica` holds sessions of `devices` now; the ones sessions here
@@ -294,5 +367,70 @@ impl State {
             watchers.remove(&replica);
             !watchers.is_empty()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use acequia_core::OrgId;
+
+    use super::*;
+    use crate::server::router::Mailbox;
+    use crate::server::session::{Input, SessionId};
+
+    /// A watch naming more devices than the link queue holds, and a device
+    /// moving more often than the link drains, keep the link up with one
+    /// entry per device.
+    #[test]
+    fn endpoints_never_fill_a_link_queue() {
+        let other = ReplicaId([2; 16]);
+        let router = Router::new(ReplicaId([1; 16]));
+        let (inbox, _input) = mpsc::channel::<Input>(8);
+        let org = OrgId::from([7; 32]);
+        let devices: Vec<DeviceId> = (0..LINK_QUEUE * 2)
+            .map(|_| DeviceId::random(org).unwrap())
+            .collect();
+        let at = |port: u16| [SocketAddr::from(([192, 0, 2, 1], port))];
+        for (n, &device) in (0u64..).zip(&devices) {
+            router.attach(
+                device,
+                SessionId(n),
+                Arc::new(Mailbox::new(inbox.downgrade())),
+            );
+            router.report(device, SessionId(n), &at(4000));
+        }
+        // The queue is never drained: the writer is stuck.
+        let (out, _queue) = mpsc::channel(LINK_QUEUE);
+        let due = Arc::new(LinkEndpoints::default());
+        let peer = PeerAddr::Direct("192.0.2.9:7447".parse().unwrap());
+        router.link_up(peer, out, Arc::clone(&due));
+        router.link_message(
+            peer,
+            ReplicaMessage::Hello {
+                replica: other,
+                sessions: Vec::new(),
+            },
+        );
+        router.link_message(
+            peer,
+            ReplicaMessage::Watch {
+                devices: devices.clone(),
+            },
+        );
+        assert!(router.is_linked(other));
+        assert_eq!(due.len(), devices.len());
+
+        for port in 0..u16::try_from(LINK_QUEUE * 2).unwrap() {
+            router.report(devices[0], SessionId(0), &at(port));
+        }
+        assert!(router.is_linked(other));
+        let sent = due.take();
+        assert_eq!(sent.len(), devices.len());
+        let last = at(u16::try_from(LINK_QUEUE * 2 - 1).unwrap()).to_vec();
+        assert!(sent.iter().any(|message| matches!(
+            message,
+            ReplicaMessage::Endpoints(PeerEndpoints { peer, endpoints })
+                if *peer == devices[0] && *endpoints == last
+        )));
     }
 }

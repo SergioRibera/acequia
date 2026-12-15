@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -74,6 +75,8 @@ pub(super) enum Input {
     Push(Box<ServerMessage>),
     /// A resync the node asked for over its rate, due now.
     Resync,
+    /// Endpoints the node reported over its rate, due now.
+    Endpoints,
 }
 
 /// Snapshots a node may ask for (`Resync`) per second, sustained: each one
@@ -87,6 +90,14 @@ const RESYNC_BURST: u32 = 3;
 const ACK_PER_SEC: u32 = 10;
 /// Acknowledgements a node may send in a burst.
 const ACK_BURST: u32 = 50;
+/// Endpoint reports a node may send per second, sustained: each one is
+/// pushed to every session watching it, here and on other replicas.
+/// Reports past it are coalesced: the latest is applied when the bucket
+/// allows.
+const ENDPOINTS_PER_SEC: u32 = 1;
+/// Endpoint reports a node may send in a burst (a network change can take
+/// a few to settle).
+const ENDPOINTS_BURST: u32 = 5;
 
 /// Whether the session goes on after a step.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -141,6 +152,10 @@ struct Streaming {
     resync_deferred: bool,
     /// Acknowledgements.
     ack_limiter: Limiter,
+    /// Endpoint reports.
+    endpoints_limiter: Limiter,
+    /// The latest report over the rate, waiting for its turn.
+    endpoints_deferred: Option<Vec<SocketAddr>>,
     /// The version the node last acknowledged and the coordinator stored.
     acked: Option<NetmapVersion>,
 }
@@ -330,6 +345,7 @@ impl<C: Clock + 'static> Session<C> {
                     }
                     Some(Input::Push(message)) => self.push(*message).await,
                     Some(Input::Resync) => self.deferred_resync().await,
+                    Some(Input::Endpoints) => self.deferred_endpoints(),
                 },
                 () = tokio::time::sleep_until(auth_deadline), if !streaming => {
                     tracing::debug!(session = %self.id, "no device identified in time");
@@ -648,6 +664,8 @@ impl<C: Clock + 'static> Session<C> {
             resync_limiter: Limiter::new(RESYNC_PER_SEC, RESYNC_BURST),
             resync_deferred: false,
             ack_limiter: Limiter::new(ACK_PER_SEC, ACK_BURST),
+            endpoints_limiter: Limiter::new(ENDPOINTS_PER_SEC, ENDPOINTS_BURST),
+            endpoints_deferred: None,
             acked: None,
         }));
         tracing::info!(session = %self.id, %device, "device online");
@@ -1183,18 +1201,70 @@ impl<C: Clock + 'static> Session<C> {
         }
     }
 
+    /// Applies an endpoint report now while the bucket allows; otherwise
+    /// keeps it as the one applied when it does, replacing any report
+    /// already waiting.
     async fn endpoints(&mut self, report: EndpointReport) -> Flow {
-        let Phase::Streaming(streaming) = &self.phase else {
-            return Flow::Continue;
-        };
         if report.endpoints.len() > MAX_ENDPOINTS {
             return self.error(ControlError::UnexpectedMessage).await;
         }
-        self.shared
-            .router
-            .report(streaming.device, self.id, &report.endpoints);
-
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        if streaming.endpoints_limiter.take() {
+            streaming.endpoints_deferred = None;
+            let device = streaming.device;
+            self.apply_endpoints(device, &report.endpoints);
+        } else if streaming
+            .endpoints_deferred
+            .replace(report.endpoints)
+            .is_none()
+        {
+            let wait = streaming.endpoints_limiter.wait();
+            self.wake_after(wait, Input::Endpoints);
+        }
         Flow::Continue
+    }
+
+    /// The report waiting for its turn, if the bucket allows it now.
+    fn deferred_endpoints(&mut self) -> Flow {
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        if streaming.endpoints_deferred.is_none() {
+            return Flow::Continue;
+        }
+        if !streaming.endpoints_limiter.take() {
+            // Woken early (a wait rounds down): wait again.
+            let wait = streaming.endpoints_limiter.wait();
+            self.wake_after(wait, Input::Endpoints);
+            return Flow::Continue;
+        }
+        let device = streaming.device;
+        if let Some(endpoints) = streaming.endpoints_deferred.take() {
+            self.apply_endpoints(device, &endpoints);
+        }
+        Flow::Continue
+    }
+
+    fn apply_endpoints(&self, device: DeviceId, endpoints: &[SocketAddr]) {
+        self.shared
+            .stats
+            .endpoint_reports
+            .fetch_add(1, Ordering::Relaxed);
+        self.shared.router.report(device, self.id, endpoints);
+    }
+
+    /// Hands `input` to this session after `wait`.
+    fn wake_after(&self, wait: std::time::Duration, input: Input) {
+        let inbox = self.inbox.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            if let Some(inbox) = inbox.upgrade() {
+                // A full queue means the session is overloaded and closing.
+                let _ = inbox.try_send(input);
+            }
+        });
     }
 
     async fn drain_mailbox(&mut self) -> Flow {
@@ -1312,7 +1382,9 @@ impl<C: Clock + 'static> Session<C> {
                 input = self.input.recv() => match input {
                     None => return,
                     Some(Input::Migrated(peer)) => self.peer = peer,
-                    Some(Input::Frame(_) | Input::Push(_) | Input::Resync) => {}
+                    Some(
+                        Input::Frame(_) | Input::Push(_) | Input::Resync | Input::Endpoints,
+                    ) => {}
                 },
             }
         }

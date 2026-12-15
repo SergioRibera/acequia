@@ -62,6 +62,7 @@ use tokio::task::JoinSet;
 use zudp::{Keypair, PeerAddr, PeerEvent, RawBytes, Zudp, ZudpSocket};
 
 pub use relay::DEFAULT_RELAY_PORT;
+use router::LinkEndpoints;
 #[doc(hidden)]
 pub use router::measure_router;
 pub use router::{DeliverError, Router};
@@ -72,6 +73,48 @@ use crate::{
 };
 use session::{Input, Session, SessionId};
 use sources::Source;
+
+/// Sends what one replica link carries.
+struct LinkWriter {
+    sender: zudp::ZudpSender,
+    peer: PeerAddr,
+    send_timeout: Duration,
+    home: Option<OrgId>,
+}
+
+impl LinkWriter {
+    /// Sends `messages` in order; false once the link must close.
+    async fn send_all(&self, messages: Vec<ReplicaMessage>) -> bool {
+        for message in messages {
+            let frame = match Envelope::new(ProtocolVersion::V1, message).encode(self.home) {
+                Ok(frame) if frame.len() <= MAX_FRAME => frame,
+                Ok(frame) => {
+                    tracing::error!(bytes = frame.len(), "replica message too large; not sent");
+                    continue;
+                }
+                Err(error) => {
+                    tracing::error!(%error, "cannot encode a replica message");
+                    continue;
+                }
+            };
+            // A stalled replica fills the link queue behind this send: the
+            // link is dropped and redialed instead.
+            let sent = tokio::time::timeout(
+                self.send_timeout,
+                self.sender.send_stream(
+                    RawBytes(Bytes::from(frame)),
+                    self.peer,
+                    zudp::DEFAULT_STREAM,
+                ),
+            )
+            .await;
+            if !matches!(sent, Ok(Ok(()))) {
+                return false;
+            }
+        }
+        true
+    }
+}
 
 /// UDP port `serve` listens on by default.
 pub const DEFAULT_PORT: u16 = 7447;
@@ -232,6 +275,7 @@ pub struct ServerStats {
     rejected_sessions: AtomicU64,
     evicted_sessions: AtomicU64,
     revision_syncs: AtomicU64,
+    endpoint_reports: AtomicU64,
 }
 
 impl ServerStats {
@@ -258,6 +302,13 @@ impl ServerStats {
     #[must_use]
     pub fn revision_syncs(&self) -> u64 {
         self.revision_syncs.load(Ordering::Relaxed)
+    }
+
+    /// Endpoint reports applied (pushed to watchers), after each session's
+    /// rate coalesced the rest.
+    #[must_use]
+    pub fn endpoint_reports(&self) -> u64 {
+        self.endpoint_reports.load(Ordering::Relaxed)
     }
 }
 
@@ -771,38 +822,35 @@ impl<C: Clock + 'static> Dispatcher<C> {
             return;
         }
         let (out, mut queue) = mpsc::channel::<ReplicaMessage>(router::LINK_QUEUE);
-        let sender = self.shared.sender.clone();
-        let send_timeout = self.shared.config.send_timeout;
-        let home = Some(self.shared.coordinator.org_id());
-        let writer = self.link_writers.spawn(async move {
-            while let Some(message) = queue.recv().await {
-                let frame = match Envelope::new(ProtocolVersion::V1, message).encode(home) {
-                    Ok(frame) if frame.len() <= MAX_FRAME => frame,
-                    Ok(frame) => {
-                        tracing::error!(bytes = frame.len(), "replica message too large; not sent");
-                        continue;
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "cannot encode a replica message");
-                        continue;
-                    }
+        let endpoints = Arc::new(LinkEndpoints::default());
+        let writer = LinkWriter {
+            sender: self.shared.sender.clone(),
+            peer,
+            send_timeout: self.shared.config.send_timeout,
+            home: Some(self.shared.coordinator.org_id()),
+        };
+        let due = Arc::clone(&endpoints);
+        let task = self.link_writers.spawn(async move {
+            loop {
+                // Queued messages go first, so a device's endpoints never
+                // overtake the claim that announced its session.
+                let messages = tokio::select! {
+                    biased;
+                    message = queue.recv() => match message {
+                        Some(message) => vec![message],
+                        None => break,
+                    },
+                    () = due.ready() => due.take(),
                 };
-                // A stalled replica fills the link queue behind this send:
-                // the link is dropped and redialed instead.
-                let sent = tokio::time::timeout(
-                    send_timeout,
-                    sender.send_stream(RawBytes(Bytes::from(frame)), peer, zudp::DEFAULT_STREAM),
-                )
-                .await;
-                if !matches!(sent, Ok(Ok(()))) {
+                if !writer.send_all(messages).await {
                     break;
                 }
             }
             // The router dropped the link, or the transport failed.
-            let _known = sender.remove_peer(peer);
+            let _known = writer.sender.remove_peer(peer);
         });
-        self.links.insert(peer, writer);
-        self.shared.router.link_up(peer, out);
+        self.links.insert(peer, task);
+        self.shared.router.link_up(peer, out, endpoints);
         tracing::debug!("replica link opened");
     }
 

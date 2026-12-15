@@ -18,7 +18,7 @@
 
 mod links;
 
-pub(super) use links::LINK_QUEUE;
+pub(super) use links::{LINK_QUEUE, LinkEndpoints};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
@@ -80,6 +80,8 @@ struct State {
 struct Link {
     replica: Option<ReplicaId>,
     out: mpsc::Sender<ReplicaMessage>,
+    /// Endpoints due on the link, latest per device.
+    endpoints: Arc<LinkEndpoints>,
 }
 
 #[derive(Debug)]
@@ -476,6 +478,7 @@ impl State {
             self.free_slots.push(attached.slot);
         }
         self.remote_watchers.remove(&device);
+        self.forget_due_endpoints(device);
         if !attached.endpoints.is_empty() {
             self.post_to_watchers(device, &[]);
         }

@@ -91,6 +91,7 @@ on_every_backend!(
     failed_redemptions_are_limited_per_source,
     resync_floods_are_coalesced,
     unidentified_sessions_make_room_for_nodes,
+    endpoint_floods_are_coalesced,
 );
 
 /// How long a test waits for something that should happen.
@@ -1949,5 +1950,44 @@ async fn unidentified_sessions_make_room_for_nodes(h: Harness) {
     first.session.shutdown().await;
     second.session.shutdown().await;
     drop(idle);
+    control.stop().await;
+}
+
+/// A node flooding endpoint reports moves its watchers at the endpoint
+/// rate only, and the latest report still reaches them.
+async fn endpoint_floods_are_coalesced(h: Harness) {
+    let control = Control::start(&h).await;
+    let laptop = Node::register(&h, &control, "laptop").await;
+    let mut server = Node::register(&h, &control, "server").await;
+    let first: Vec<SocketAddr> = vec!["192.0.2.1:4000".parse().unwrap()];
+    laptop
+        .session
+        .report_endpoints(first.clone())
+        .await
+        .unwrap();
+    h.admin
+        .set_policy(&device_permit(server.device, laptop.device))
+        .await
+        .unwrap();
+    endpoints_of(&mut server, laptop.device, &first).await;
+    let applied = control.stats.endpoint_reports();
+
+    let flood = 200u16;
+    for port in 0..flood {
+        laptop
+            .session
+            .report_endpoints(vec![SocketAddr::from(([198, 51, 100, 7], 5000 + port))])
+            .await
+            .unwrap();
+    }
+    let last = vec![SocketAddr::from(([198, 51, 100, 7], 5000 + flood - 1))];
+    endpoints_of(&mut server, laptop.device, &last).await;
+    // The burst left after the first report, plus one coalesced report per
+    // second of the flood and the wait.
+    let flooded = control.stats.endpoint_reports() - applied;
+    assert!(flooded <= 8, "{flooded} reports applied");
+
+    laptop.session.shutdown().await;
+    server.session.shutdown().await;
     control.stop().await;
 }
