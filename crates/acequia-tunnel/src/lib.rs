@@ -17,16 +17,24 @@
 //!   introduced it.
 //! - [`view::EffectiveView`]: the held netmap plus the on-demand pairs,
 //!   which every consumer works from.
+//! - [`mesh::Mesh`]: the view plus what follows it outside the packet
+//!   path (aliases, the DNS stub's records, the data plane's allowlist),
+//!   and [`requests`]: connects and lookups of peers on demand.
+//! - [`dns`]: the stub's address and, where the node has no socket on the
+//!   tunnel interface, the stub inside the tunnel.
 //! - [`state::StateDir`]: the device key, identity, held netmap and pairs
 //!   across restarts.
 
 #![forbid(unsafe_code)]
 
 pub mod dataplane;
+pub mod dns;
 pub mod engine;
 pub mod exit;
 pub mod filter;
+pub mod mesh;
 pub mod packet;
+pub mod requests;
 pub mod state;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
