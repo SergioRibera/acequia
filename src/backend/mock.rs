@@ -1,0 +1,2851 @@
+//! In-memory backend with the organization of the boards.
+//!
+//! Scaled up on demand, with latency and failure injection. Used by the
+//! screenshots and interaction tests, selectable at run time in debug
+//! builds, and serving the admin side until the coordinator admin API exists.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use futures_channel::mpsc::{UnboundedSender, unbounded};
+
+use super::{Backend, BackendError, BackendEvent, Events, Pending};
+use crate::backend::types::{
+    Account, AdminOverview, AdminRoles, Ago, BlockList, BlockedDomain, Change, ChangeRequest,
+    Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceId, DeviceKind, DevicePosture,
+    Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsInfo, DnsProfile, Effect, Enrollment, ExitChoice,
+    ExitNodeAdmin, Explanation, Federation, FederationPreview, Field, FieldError, GroupDetail,
+    GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact, InfraNode, Infrastructure,
+    Invite, InviteId, InviteState, InviteUses, ListTone, Mailbox, Moment, MyDevice, NetworkEntry,
+    NewInvite, NewProvider, Notice, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction,
+    PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider,
+    RequestDetail, RequestId, RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule,
+    RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit, SearchResults, Selector,
+    SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, Target, TargetKind, UserDetail,
+    UserId, UserState, UserSummary, Verdict, Warning,
+};
+
+/// Starting state of the mock, one per family of boards.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Scenario {
+    /// Member, connected, 12 peers (M01).
+    #[default]
+    Member,
+    /// Admin holding owner and network admin roles, 3 approvals (A01).
+    Admin,
+    /// Admin who is the only network admin: changes apply directly.
+    SoleAdmin,
+    /// Auditor: rules are read-only (P29).
+    Auditor,
+    /// Not enrolled yet (O1).
+    Onboarding,
+    /// Waiting for an admin (O6).
+    PendingApproval,
+    /// Desktop service missing (O7).
+    ServiceMissing,
+    /// Guest that came in with an invite (M18).
+    Guest,
+}
+
+/// Knobs of the mock.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MockConfig {
+    pub scenario: Scenario,
+    /// Extra generated peers, groups, users and rules on top of the boards.
+    pub scale: u32,
+    /// Delay of every call.
+    pub latency: Duration,
+}
+
+impl Default for MockConfig {
+    fn default() -> Self {
+        Self {
+            scenario: Scenario::Member,
+            scale: 0,
+            latency: Duration::ZERO,
+        }
+    }
+}
+
+impl MockConfig {
+    #[must_use]
+    pub const fn scenario(mut self, scenario: Scenario) -> Self {
+        self.scenario = scenario;
+        self
+    }
+
+    #[must_use]
+    pub const fn scale(mut self, scale: u32) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    #[must_use]
+    pub const fn latency(mut self, latency: Duration) -> Self {
+        self.latency = latency;
+        self
+    }
+}
+
+/// A failure the next calls return, to exercise error states.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Fault {
+    ServiceDown,
+    CoordinatorUnreachable,
+}
+
+#[derive(Debug)]
+struct World {
+    status: Status,
+    peers: Vec<Peer>,
+    exit_choices: Vec<ExitChoice>,
+    local_network: bool,
+    dns: DnsInfo,
+    account: Account,
+    approvals: Vec<DeviceApproval>,
+    approve_members: bool,
+    invites: Vec<Invite>,
+    users: Vec<UserSummary>,
+    groups: Vec<GroupSummary>,
+    rules: Vec<Rule>,
+    requests: Vec<(ChangeRequest, RequestDetail)>,
+    history: Vec<PolicyVersion>,
+    version: u64,
+    network_admins: Vec<RoleMember>,
+    shares: Vec<Share>,
+    next_id: u32,
+}
+
+/// The mock backend.
+#[derive(Clone)]
+pub struct MockBackend {
+    world: Rc<RefCell<World>>,
+    config: Rc<Cell<MockConfig>>,
+    fault: Rc<RefCell<Option<Fault>>>,
+    listeners: Rc<RefCell<Vec<UnboundedSender<BackendEvent>>>>,
+}
+
+impl std::fmt::Debug for MockBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockBackend")
+            .field("config", &self.config.get())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for MockBackend {
+    fn default() -> Self {
+        Self::new(MockConfig::default())
+    }
+}
+
+impl MockBackend {
+    #[must_use]
+    pub fn new(config: MockConfig) -> Self {
+        Self {
+            world: Rc::new(RefCell::new(World::build(config))),
+            config: Rc::new(Cell::new(config)),
+            fault: Rc::new(RefCell::new(None)),
+            listeners: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+
+    /// Makes every following call fail with `fault` (or succeed again).
+    pub fn inject(&self, fault: Option<Fault>) {
+        self.fault.replace(fault);
+    }
+
+    pub fn set_latency(&self, latency: Duration) {
+        let mut config = self.config.get();
+        config.latency = latency;
+        self.config.set(config);
+    }
+
+    /// Changes the connection as the service would, and tells subscribers.
+    pub fn set_connection(&self, connection: Connection) {
+        let status = {
+            let mut world = self.world.borrow_mut();
+            world.status.connection = connection;
+            world.status.clone()
+        };
+        self.emit(&BackendEvent::Status(status));
+    }
+
+    /// Pushes a notice, as the coordinator does for approvals and access.
+    pub fn notify(&self, notice: Notice) {
+        self.emit(&BackendEvent::Notice(notice));
+    }
+
+    fn emit(&self, event: &BackendEvent) {
+        self.listeners
+            .borrow_mut()
+            .retain(|tx| tx.unbounded_send(event.clone()).is_ok());
+    }
+
+    fn reply<T: 'static>(
+        &self,
+        value: impl FnOnce(&mut World) -> Result<T, BackendError> + 'static,
+    ) -> Pending<T> {
+        let latency = self.config.get().latency;
+        let fault = self.fault.borrow().clone();
+        let world = Rc::clone(&self.world);
+        Box::pin(async move {
+            if !latency.is_zero() {
+                async_io::Timer::after(latency).await;
+            }
+            match fault {
+                Some(Fault::ServiceDown) => return Err(BackendError::ServiceDown),
+                Some(Fault::CoordinatorUnreachable) => {
+                    return Err(BackendError::CoordinatorUnreachable);
+                }
+                None => {}
+            }
+            value(&mut world.borrow_mut())
+        })
+    }
+
+    fn read<T: 'static>(&self, value: impl FnOnce(&World) -> T + 'static) -> Pending<T> {
+        self.reply(move |world| Ok(value(world)))
+    }
+
+    fn after_change(&self) {
+        let (status, peers) = {
+            let world = self.world.borrow();
+            (world.status.clone(), world.peers.clone())
+        };
+        self.emit(&BackendEvent::Status(status));
+        self.emit(&BackendEvent::Peers(peers));
+    }
+
+    fn change<T: 'static>(
+        &self,
+        value: impl FnOnce(&mut World) -> Result<T, BackendError> + 'static,
+    ) -> Pending<T> {
+        let this = self.clone();
+        let inner = self.reply(value);
+        Box::pin(async move {
+            let out = inner.await;
+            if out.is_ok() {
+                this.after_change();
+            }
+            out
+        })
+    }
+}
+
+fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
+}
+
+fn group(id: u32, name: &str, people: u32, devices: u32) -> Target {
+    Target::Group {
+        id: GroupId(id),
+        name: name.into(),
+        people,
+        devices,
+    }
+}
+
+const fn tcp(from: u32, to: u32) -> PortRange {
+    PortRange {
+        protocol: Protocol::Tcp,
+        from,
+        to,
+    }
+}
+
+fn weekdays() -> Schedule {
+    Schedule {
+        days: [true, true, true, true, true, false, false],
+        from: (8, 0),
+        to: (20, 0),
+        zone: "Buenos Aires (UTC-3)".into(),
+    }
+}
+
+/// Ports as the cards show them: "TCP 22 (SSH) y 443 (HTTPS)".
+#[must_use]
+pub fn describe_ports(ports: &[PortRange]) -> String {
+    if ports.is_empty() {
+        return "Todo el tráfico".into();
+    }
+    let name = |p: &PortRange| -> String {
+        let well_known = match (p.protocol, p.from, p.to) {
+            (Protocol::Tcp, 22, 22) => Some("SSH"),
+            (Protocol::Tcp, 443, 443) => Some("HTTPS"),
+            (Protocol::Tcp, 80, 80) => Some("HTTP"),
+            (Protocol::Tcp, 3389, 3389) => Some("RDP"),
+            (Protocol::Tcp, 5432, 5432) => Some("PostgreSQL"),
+            (Protocol::Tcp, 3306, 3306) => Some("MySQL"),
+            (Protocol::Tcp, 5900, 5900) => Some("VNC"),
+            (Protocol::Tcp, 445, 445) => Some("SMB"),
+            _ => None,
+        };
+        let range = if p.from == p.to {
+            p.from.to_string()
+        } else {
+            format!("{}-{}", p.from, p.to)
+        };
+        match well_known {
+            Some(w) if ports.len() <= 2 => format!("{range} ({w})"),
+            _ => range,
+        }
+    };
+    let mut out = String::new();
+    for proto in [Protocol::Tcp, Protocol::Udp, Protocol::Icmp] {
+        let items: Vec<String> = ports
+            .iter()
+            .filter(|p| p.protocol == proto)
+            .map(name)
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        let label = match proto {
+            Protocol::Tcp => "TCP",
+            Protocol::Udp => "UDP",
+            Protocol::Icmp => {
+                out.push_str("Ping (ICMP)");
+                continue;
+            }
+        };
+        out.push_str(label);
+        out.push(' ');
+        match items.len() {
+            1 => out.push_str(&items[0]),
+            n => {
+                out.push_str(&items[..n - 1].join(", "));
+                out.push_str(" y ");
+                out.push_str(&items[n - 1]);
+            }
+        }
+    }
+    out
+}
+
+/// "Lunes a viernes, 8:00 a 20:00".
+#[must_use]
+pub fn describe_schedule(schedule: &Schedule) -> String {
+    const NAMES: [&str; 7] = [
+        "lunes",
+        "martes",
+        "miércoles",
+        "jueves",
+        "viernes",
+        "sábado",
+        "domingo",
+    ];
+    let days = schedule.days;
+    let days_label = if days == [true, true, true, true, true, false, false] {
+        "Lunes a viernes".to_owned()
+    } else if days.iter().all(|d| *d) {
+        "Todos los días".to_owned()
+    } else {
+        let picked: Vec<&str> = NAMES
+            .iter()
+            .zip(days)
+            .filter(|(_, on)| *on)
+            .map(|(n, _)| *n)
+            .collect();
+        let mut s = picked.join(", ");
+        if let Some(first) = s.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        s
+    };
+    format!(
+        "{days_label}, {}:{:02} a {}:{:02}",
+        schedule.from.0, schedule.from.1, schedule.to.0, schedule.to.1
+    )
+}
+
+/// One sentence for the whole rule ("devs puede acceder a build-servers").
+#[must_use]
+pub fn describe_rule(rule: &Rule) -> String {
+    let join = |s: &Selector| {
+        s.any_of
+            .iter()
+            .map(Target::label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let verb = match rule.effect {
+        Effect::Allow => "puede acceder a",
+        Effect::Block => "bloquea",
+    };
+    format!("{} {verb} {}", join(&rule.who), join(&rule.reaches))
+}
+
+impl World {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the seed data of every board lives in one place"
+    )]
+    fn build(config: MockConfig) -> Self {
+        let admin = matches!(
+            config.scenario,
+            Scenario::Admin | Scenario::SoleAdmin | Scenario::Auditor
+        );
+        let roles = match config.scenario {
+            Scenario::Admin | Scenario::SoleAdmin => Some(AdminRoles {
+                owner: true,
+                network: true,
+                people: false,
+                auditor: false,
+            }),
+            Scenario::Auditor => Some(AdminRoles {
+                auditor: true,
+                ..AdminRoles::default()
+            }),
+            _ => None,
+        };
+        let enrollment = match config.scenario {
+            Scenario::Onboarding => Enrollment::None,
+            Scenario::PendingApproval => Enrollment::Pending {
+                device: "laptop-sergio".into(),
+                code: "4F12 9B20".into(),
+            },
+            Scenario::ServiceMissing => Enrollment::ServiceMissing,
+            _ => Enrollment::Enrolled,
+        };
+        let path = |ms| PeerPath::Direct { latency_ms: ms };
+        let mut peers = vec![
+            Peer {
+                id: DeviceId(1),
+                name: "laptop-sergio".into(),
+                kind: DeviceKind::Laptop,
+                owner: "Este dispositivo".into(),
+                groups: vec!["devs".into()],
+                this_device: true,
+                path: path(3),
+            },
+            Peer {
+                id: DeviceId(2),
+                name: "build-01".into(),
+                kind: DeviceKind::Server,
+                owner: "infra".into(),
+                groups: vec!["build-servers".into()],
+                this_device: false,
+                path: PeerPath::Relay {
+                    region: "sa-east".into(),
+                    latency_ms: 41,
+                },
+            },
+            Peer {
+                id: DeviceId(3),
+                name: "pixel-sergio".into(),
+                kind: DeviceKind::Phone,
+                owner: "sergio".into(),
+                groups: vec!["hogar".into()],
+                this_device: false,
+                path: path(12),
+            },
+            Peer {
+                id: DeviceId(4),
+                name: "nas-casa".into(),
+                kind: DeviceKind::Server,
+                owner: "sergio".into(),
+                groups: vec!["hogar".into()],
+                this_device: false,
+                path: PeerPath::Connecting,
+            },
+            Peer {
+                id: DeviceId(5),
+                name: "tv-living".into(),
+                kind: DeviceKind::Laptop,
+                owner: "sergio".into(),
+                groups: vec!["hogar".into()],
+                this_device: false,
+                path: PeerPath::Offline { since: Ago(7_200) },
+            },
+            Peer {
+                id: DeviceId(6),
+                name: "printer-3f".into(),
+                kind: DeviceKind::Server,
+                owner: "oficina".into(),
+                groups: vec![],
+                this_device: false,
+                path: PeerPath::Blocked,
+            },
+        ];
+        let extra_names = [
+            ("ci-runner-01", "infra", "build-servers"),
+            ("ci-runner-02", "infra", "build-servers"),
+            ("lucia-mbp", "lucia", "devs"),
+            ("ana-thinkpad", "ana", "devs"),
+            ("staging-api", "infra", "build-servers"),
+            ("gw-ba", "infra", "build-servers"),
+        ];
+        let generated = 6 + config.scale;
+        for i in 0..generated {
+            let (base, owner, grp) = extra_names[(i as usize) % extra_names.len()];
+            let name = if i < 6 {
+                base.to_owned()
+            } else {
+                format!("{base}-{i}")
+            };
+            let id = DeviceId(100 + i);
+            let kind = if owner == "infra" {
+                DeviceKind::Server
+            } else {
+                DeviceKind::Laptop
+            };
+            let path = match i % 7 {
+                0..=2 => PeerPath::Direct {
+                    latency_ms: 4 + i % 30,
+                },
+                3 => PeerPath::Relay {
+                    region: "us-east".into(),
+                    latency_ms: 80 + i % 40,
+                },
+                4 => PeerPath::Offline {
+                    since: Ago(u64::from(i) * 600),
+                },
+                5 => PeerPath::Direct { latency_ms: 18 },
+                _ => PeerPath::Connecting,
+            };
+            peers.push(Peer {
+                id,
+                name,
+                kind,
+                owner: owner.into(),
+                groups: vec![grp.into()],
+                this_device: false,
+                path,
+            });
+        }
+
+        let exit_choices = vec![
+            ExitChoice {
+                id: DeviceId(200),
+                name: "gw-ba".into(),
+                region: "Buenos Aires".into(),
+                path: PeerPath::Direct { latency_ms: 8 },
+            },
+            ExitChoice {
+                id: DeviceId(2),
+                name: "build-01".into(),
+                region: "São Paulo".into(),
+                path: PeerPath::Relay {
+                    region: "sa-east".into(),
+                    latency_ms: 41,
+                },
+            },
+            ExitChoice {
+                id: DeviceId(201),
+                name: "gw-us".into(),
+                region: "Virginia".into(),
+                path: PeerPath::Offline { since: Ago(10_800) },
+            },
+        ];
+
+        let guest = config.scenario == Scenario::Guest;
+        let account = if guest {
+            Account {
+                name: "invitado-ámbar-42".into(),
+                email: None,
+                provider: None,
+                initials: String::new(),
+                guest: true,
+                devices: 2,
+                providers: vec!["Google".into(), "GitHub".into(), "Acme SSO".into()],
+            }
+        } else {
+            Account {
+                name: "Sergio Ribera".into(),
+                email: Some("sergio@acme.example".into()),
+                provider: Some("Google".into()),
+                initials: "SR".into(),
+                guest: false,
+                devices: 3,
+                providers: vec!["Google".into(), "GitHub".into(), "Acme SSO".into()],
+            }
+        };
+
+        let devs = group(10, "devs", 41, 48);
+        let build = group(11, "build-servers", 0, 6);
+        let contractors = group(12, "contratistas", 9, 12);
+        let prod = group(13, "prod-db", 0, 3);
+        let travelers = group(14, "viajeros", 12, 12);
+        let hogar = group(15, "hogar", 3, 5);
+        let nas = Target::Device {
+            id: DeviceId(4),
+            name: "nas-casa".into(),
+            owner: "sergio".into(),
+        };
+        let base = |id: u32,
+                    name: &str,
+                    effect,
+                    who: Vec<Target>,
+                    reaches: Vec<Target>,
+                    ports: Vec<PortRange>| Rule {
+            id: RuleId(id),
+            name: name.into(),
+            description: String::new(),
+            effect,
+            enabled: true,
+            who: Selector {
+                any_of: who,
+                except: vec![],
+            },
+            reaches: Selector {
+                any_of: reaches,
+                except: vec![],
+            },
+            ports,
+            schedule: None,
+            requires: vec![],
+            kind: RuleKind::Visual,
+            source: None,
+            version: 12,
+            devices: 0,
+            pending: None,
+            error: None,
+            dns_profile: None,
+        };
+        let mut seeded = vec![
+            Rule {
+                devices: 12,
+                description: "Auditoría de producción".into(),
+                ..base(1, "contratistas bloquea prod-db", Effect::Block, vec![contractors], vec![prod], vec![])
+            },
+            Rule {
+                devices: 48,
+                schedule: Some(weekdays()),
+                requires: vec![PostureCheck::DiskEncrypted, PostureCheck::OsCurrent],
+                description: "Desarrollo a servidores de build".into(),
+                ..base(2, "devs puede acceder a build-servers", Effect::Allow, vec![devs.clone()], vec![build], vec![tcp(22, 22), tcp(443, 443)])
+            },
+            Rule {
+                devices: 12,
+                enabled: false,
+                requires: vec![PostureCheck::DiskEncrypted],
+                pending: Some((RequestId(1), PendingAction::Enable)),
+                ..base(
+                    3,
+                    "viajeros puede acceder a Internet por exit-fra",
+                    Effect::Allow,
+                    vec![travelers],
+                    vec![Target::Internet {
+                        exit: DeviceId(300),
+                        name: "exit-fra".into(),
+                        online: true,
+                        place: "Frankfurt".into(),
+                    }],
+                    vec![],
+                )
+            },
+            Rule {
+                devices: 5,
+                description: "Acceso de la familia al NAS".into(),
+                ..base(4, "hogar puede acceder a nas-casa", Effect::Allow, vec![hogar], vec![nas], vec![])
+            },
+            Rule {
+                devices: 48,
+                error: Some("El grupo qa ya no existe. Quitalo o elegí otro.".into()),
+                ..base(5, "devs puede acceder a qa", Effect::Allow, vec![devs.clone()], vec![Target::Missing { name: "qa".into() }], vec![tcp(22, 22), tcp(443, 443)])
+            },
+            Rule {
+                devices: 312,
+                description: "Cada persona llega a sus equipos".into(),
+                ..base(
+                    6,
+                    "Toda la organización puede acceder a sus propios dispositivos",
+                    Effect::Allow,
+                    vec![Target::Org {
+                        name: "acme.example".into(),
+                        devices: 312,
+                    }],
+                    vec![Target::OwnDevices],
+                    vec![],
+                )
+            },
+            Rule {
+                devices: 4,
+                kind: RuleKind::Advanced,
+                version: 9,
+                source: Some(
+                    "permit (principal, action, resource)\nwhen {\n  (principal in Group::\"oncall\" &&\n   resource in Group::\"prod\") ||\n  (principal in Group::\"sre\" &&\n   resource in Group::\"staging\")\n};"
+                        .into(),
+                ),
+                ..base(7, "oncall y sre a prod y staging", Effect::Allow, vec![group(16, "oncall", 4, 4)], vec![group(17, "prod", 0, 3)], vec![])
+            },
+            Rule {
+                devices: 48,
+                dns_profile: Some("Estricto".into()),
+                description: "Publicidad y rastreo, malware y DoH externo".into(),
+                ..base(8, "devs filtra DNS con Estricto", Effect::Allow, vec![devs], vec![], vec![])
+            },
+        ];
+        for i in 0..config.scale.min(400) / 4 {
+            seeded.push(Rule {
+                devices: 3 + i % 40,
+                description: format!("Equipo {i} a sus servidores"),
+                ..base(
+                    1_000 + i,
+                    &format!("equipo-{i} puede acceder a servidores-{i}"),
+                    Effect::Allow,
+                    vec![group(1_000 + i, &format!("equipo-{i}"), 4, 6)],
+                    vec![group(2_000 + i, &format!("servidores-{i}"), 0, 3)],
+                    vec![tcp(22, 22)],
+                )
+            });
+        }
+
+        let mut users = vec![
+            UserSummary {
+                id: UserId(1),
+                name: "Sergio Ribera".into(),
+                email: Some("sergio@acme.example".into()),
+                initials: "SR".into(),
+                devices: 3,
+                admin: true,
+                groups: vec!["devs".into()],
+                state: UserState::Active,
+            },
+            UserSummary {
+                id: UserId(2),
+                name: "Lucía Gómez".into(),
+                email: Some("lucia@acme.example".into()),
+                initials: "LG".into(),
+                devices: 2,
+                admin: false,
+                groups: vec!["devs".into(), "qa".into()],
+                state: UserState::Active,
+            },
+            UserSummary {
+                id: UserId(3),
+                name: "invitado-ámbar-42".into(),
+                email: None,
+                initials: String::new(),
+                devices: 1,
+                admin: false,
+                groups: vec!["hogar".into()],
+                state: UserState::Guest,
+            },
+            UserSummary {
+                id: UserId(4),
+                name: "Martín Paz".into(),
+                email: Some("martin@acme.example".into()),
+                initials: "MP".into(),
+                devices: 1,
+                admin: false,
+                groups: vec![],
+                state: UserState::Suspended,
+            },
+        ];
+        for i in 0..config.scale.min(2_000) {
+            let name = format!("Persona {i}");
+            users.push(UserSummary {
+                id: UserId(100 + i),
+                initials: initials(&name),
+                email: Some(format!("persona{i}@acme.example")),
+                name,
+                devices: 1 + i % 3,
+                admin: false,
+                groups: vec![["devs", "qa", "oficina"][(i % 3) as usize].into()],
+                state: UserState::Active,
+            });
+        }
+
+        let mut groups = vec![
+            GroupSummary {
+                id: GroupId(10),
+                name: "devs".into(),
+                people: 8,
+                devices: 0,
+                rules: 4,
+                dns_profile: Some("Estricto".into()),
+            },
+            GroupSummary {
+                id: GroupId(11),
+                name: "build-servers".into(),
+                people: 0,
+                devices: 5,
+                rules: 2,
+                dns_profile: None,
+            },
+            GroupSummary {
+                id: GroupId(15),
+                name: "hogar".into(),
+                people: 3,
+                devices: 0,
+                rules: 1,
+                dns_profile: Some("Familiar".into()),
+            },
+            GroupSummary {
+                id: GroupId(18),
+                name: "qa".into(),
+                people: 4,
+                devices: 0,
+                rules: 0,
+                dns_profile: None,
+            },
+            GroupSummary {
+                id: GroupId(19),
+                name: "oficina".into(),
+                people: 0,
+                devices: 7,
+                rules: 1,
+                dns_profile: None,
+            },
+        ];
+        for i in 0..config.scale.min(400) / 4 {
+            groups.push(GroupSummary {
+                id: GroupId(1_000 + i),
+                name: format!("equipo-{i}"),
+                people: 4,
+                devices: 0,
+                rules: 1,
+                dns_profile: None,
+            });
+        }
+
+        let viaje = seeded[2].clone();
+        let mut edited = seeded[1].clone();
+        edited.ports.push(tcp(8_000, 8_100));
+        let requests = vec![
+            (
+                ChangeRequest {
+                    id: RequestId(1),
+                    author: "Sergio Ribera".into(),
+                    author_initials: "SR".into(),
+                    when: Ago(600),
+                    summary: "Activar la regla viajeros puede acceder a Internet por exit-fra."
+                        .into(),
+                    status: RequestStatus::Pending,
+                    gain: 12,
+                    lose: 0,
+                    mine: false,
+                },
+                RequestDetail {
+                    request: ChangeRequest {
+                        id: RequestId(1),
+                        author: "Sergio Ribera".into(),
+                        author_initials: "SR".into(),
+                        when: Ago(600),
+                        summary: String::new(),
+                        status: RequestStatus::Pending,
+                        gain: 12,
+                        lose: 0,
+                        mine: false,
+                    },
+                    note: "Para el viaje del equipo a Berlín, del 16 al 20 de diciembre.".into(),
+                    change: Change::RuleEnable {
+                        rule: Box::new(viaje),
+                        enabled: true,
+                    },
+                    diff: vec![DiffRow {
+                        field: "Estado".into(),
+                        before: "Desactivada".into(),
+                        after: "Activada".into(),
+                    }],
+                    impact: Impact {
+                        gain: 12,
+                        updated: 13,
+                        ..Impact::default()
+                    },
+                    current_version: 15,
+                    stale: None,
+                    decided_by: None,
+                    reason: None,
+                },
+            ),
+            (
+                ChangeRequest {
+                    id: RequestId(2),
+                    author: "Sergio Ribera".into(),
+                    author_initials: "SR".into(),
+                    when: Ago(3_600),
+                    summary: "Editar devs puede acceder a build-servers: agregar TCP 8000-8100."
+                        .into(),
+                    status: RequestStatus::Stale,
+                    gain: 48,
+                    lose: 0,
+                    mine: false,
+                },
+                RequestDetail {
+                    request: ChangeRequest {
+                        id: RequestId(2),
+                        author: "Sergio Ribera".into(),
+                        author_initials: "SR".into(),
+                        when: Ago(3_600),
+                        summary: String::new(),
+                        status: RequestStatus::Stale,
+                        gain: 48,
+                        lose: 0,
+                        mine: false,
+                    },
+                    note: String::new(),
+                    change: Change::RuleUpdate {
+                        before: Box::new(seeded[1].clone()),
+                        after: Box::new(edited.clone()),
+                    },
+                    diff: vec![DiffRow {
+                        field: "Puertos en la solicitud".into(),
+                        before: "TCP 22 y 443".into(),
+                        after: "TCP 22, 443 y 8000-8100".into(),
+                    }],
+                    impact: Impact {
+                        gain: 48,
+                        updated: 54,
+                        ..Impact::default()
+                    },
+                    current_version: 16,
+                    stale: Some(StaleInfo {
+                        by: "Marta".into(),
+                        version: 16,
+                        today: DiffRow {
+                            field: "Puertos hoy (v16)".into(),
+                            before: "TCP 22 y 443".into(),
+                            after: "TCP 22".into(),
+                        },
+                    }),
+                    decided_by: None,
+                    reason: None,
+                },
+            ),
+            (
+                ChangeRequest {
+                    id: RequestId(3),
+                    author: "Vos".into(),
+                    author_initials: "SR".into(),
+                    when: Ago(5_400),
+                    summary: "Editar devs puede acceder a build-servers: agregar TCP 8000-8100."
+                        .into(),
+                    status: RequestStatus::Rejected,
+                    gain: 48,
+                    lose: 0,
+                    mine: true,
+                },
+                RequestDetail {
+                    request: ChangeRequest {
+                        id: RequestId(3),
+                        author: "Vos".into(),
+                        author_initials: "SR".into(),
+                        when: Ago(5_400),
+                        summary: String::new(),
+                        status: RequestStatus::Rejected,
+                        gain: 48,
+                        lose: 0,
+                        mine: true,
+                    },
+                    note: String::new(),
+                    change: Change::RuleUpdate {
+                        before: Box::new(seeded[1].clone()),
+                        after: Box::new(edited),
+                    },
+                    diff: vec![],
+                    impact: Impact::default(),
+                    current_version: 16,
+                    stale: None,
+                    decided_by: Some("Marta Gómez, hoy 11:42".into()),
+                    reason: Some("Prefiero abrir solo 8080 en lugar del rango completo.".into()),
+                },
+            ),
+        ];
+
+        let history = vec![
+            PolicyVersion {
+                version: 16,
+                author: "Marta".into(),
+                when: "hace 5 minutos".into(),
+                summary: "Editó devs puede acceder a build-servers: quitó TCP 443.".into(),
+                approver: Some("Sergio".into()),
+                note: None,
+                lose: 6,
+                gain: 0,
+                current: true,
+                rule: Some(seeded[1].clone()),
+                requested_at: "Marta Gómez, 15 dic 10:05".into(),
+                approved_at: Some("Sergio Ribera, 15 dic 10:12".into()),
+            },
+            PolicyVersion {
+                version: 15,
+                author: "Sergio".into(),
+                when: "ayer 18:02".into(),
+                summary: "Desactivó hogar puede acceder a nas-casa.".into(),
+                approver: Some("Marta".into()),
+                note: None,
+                lose: 0,
+                gain: 0,
+                current: false,
+                rule: Some(seeded[3].clone()),
+                requested_at: "Sergio Ribera, 14 dic 18:00".into(),
+                approved_at: Some("Marta Gómez, 14 dic 18:02".into()),
+            },
+            PolicyVersion {
+                version: 14,
+                author: "Marta".into(),
+                when: "12 de diciembre".into(),
+                summary: "Nueva: contratistas bloquea prod-db.".into(),
+                approver: Some("Sergio".into()),
+                note: Some("Auditoría de producción".into()),
+                lose: 12,
+                gain: 0,
+                current: false,
+                rule: Some(seeded[0].clone()),
+                requested_at: "Marta Gómez, 12 dic 10:05".into(),
+                approved_at: Some("Sergio Ribera, 12 dic 10:40".into()),
+            },
+        ];
+
+        let mut network_admins = vec![RoleMember {
+            user: UserId(1),
+            name: "Sergio Ribera".into(),
+            initials: "SR".into(),
+            detail: "También propietario".into(),
+        }];
+        if config.scenario != Scenario::SoleAdmin {
+            network_admins.push(RoleMember {
+                user: UserId(5),
+                name: "Marta Gómez".into(),
+                initials: "MG".into(),
+                detail: "Desde el 3 de diciembre".into(),
+            });
+        }
+
+        let approvals = if admin {
+            vec![
+                DeviceApproval {
+                    device: DeviceId(400),
+                    name: "lucia-mbp".into(),
+                    kind: DeviceKind::Laptop,
+                    via: "lucia@acme.example".into(),
+                    when: Ago(300),
+                    code: "7A21".into(),
+                },
+                DeviceApproval {
+                    device: DeviceId(401),
+                    name: "ci-runner-04".into(),
+                    kind: DeviceKind::Server,
+                    via: "invitación ACQ-7F3K".into(),
+                    when: Ago(3_600),
+                    code: "C0D9".into(),
+                },
+                DeviceApproval {
+                    device: DeviceId(402),
+                    name: "Tablet sin nombre".into(),
+                    kind: DeviceKind::Phone,
+                    via: "invitado-ámbar-42".into(),
+                    when: Ago(7_200),
+                    code: "4F12".into(),
+                },
+            ]
+        } else {
+            vec![]
+        };
+
+        let status = Status {
+            enrollment,
+            connection: Connection::Connected,
+            org: "acme.example".into(),
+            device: "laptop-sergio".into(),
+            ipv6: "fd7a:3c1e::4f12".into(),
+            initials: if guest { String::new() } else { "SR".into() },
+            exit_node: None,
+            dns_blocked_today: 128,
+            dns_active: true,
+            admin: roles,
+            pending_approvals: u32::try_from(approvals.len()).unwrap_or(u32::MAX),
+            version: "0.1.0".into(),
+        };
+
+        Self {
+            status,
+            peers,
+            exit_choices,
+            local_network: true,
+            dns: DnsInfo {
+                enabled: true,
+                enforced: false,
+                policy_group: "devs".into(),
+                lists: 3,
+                blocked_today: 128,
+                queries_today: 3_112,
+                recent: vec![
+                    BlockedDomain {
+                        domain: "ads.tracker.example".into(),
+                        category: "Publicidad".into(),
+                        when: Ago(60),
+                    },
+                    BlockedDomain {
+                        domain: "telemetry.vendor.example".into(),
+                        category: "Rastreo".into(),
+                        when: Ago(240),
+                    },
+                    BlockedDomain {
+                        domain: "dns.google (DoH)".into(),
+                        category: "DNS externo, navegador".into(),
+                        when: Ago(720),
+                    },
+                    BlockedDomain {
+                        domain: "malware-cdn.example".into(),
+                        category: "Malware".into(),
+                        when: Ago(3_600),
+                    },
+                ],
+            },
+            account,
+            approvals,
+            approve_members: true,
+            invites: vec![
+                Invite {
+                    id: InviteId(1),
+                    code: "ACQ-7F3K-92LD".into(),
+                    target: "ci-runners".into(),
+                    groups: vec!["build-servers".into()],
+                    used: 2,
+                    uses: InviteUses::Many(10),
+                    expires_days: 6,
+                    state: InviteState::Active,
+                    needs_approval: true,
+                },
+                Invite {
+                    id: InviteId(2),
+                    code: "ACQ-PL4Q-11ZX".into(),
+                    target: "invitado-ámbar-42".into(),
+                    groups: vec!["hogar".into()],
+                    used: 1,
+                    uses: InviteUses::One,
+                    expires_days: 3,
+                    state: InviteState::Used,
+                    needs_approval: false,
+                },
+                Invite {
+                    id: InviteId(3),
+                    code: "ACQ-9KD2-AA03".into(),
+                    target: "equipo QA".into(),
+                    groups: vec!["qa".into()],
+                    used: 0,
+                    uses: InviteUses::Many(5),
+                    expires_days: -1,
+                    state: InviteState::Expired,
+                    needs_approval: true,
+                },
+            ],
+            users,
+            groups,
+            rules: seeded,
+            requests,
+            history,
+            version: 16,
+            network_admins,
+            shares: vec![
+                Share {
+                    id: ShareId(1),
+                    group: "staging".into(),
+                    partner: "cliente.example".into(),
+                    ports: "TCP 443 (HTTPS)".into(),
+                    enabled: true,
+                    pending: false,
+                    offered: true,
+                    devices: 4,
+                    used_by: "Lo usan 2 reglas de cliente.example, 7 dispositivos de ellos".into(),
+                },
+                Share {
+                    id: ShareId(2),
+                    group: "docs-internos".into(),
+                    partner: "socio.example".into(),
+                    ports: "TCP 443 (HTTPS)".into(),
+                    enabled: true,
+                    pending: true,
+                    offered: true,
+                    devices: 2,
+                    used_by: String::new(),
+                },
+                Share {
+                    id: ShareId(3),
+                    group: "build-servers".into(),
+                    partner: "cliente.example".into(),
+                    ports: "TCP 22 y 443".into(),
+                    enabled: true,
+                    pending: false,
+                    offered: false,
+                    devices: 3,
+                    used_by: "Lo usa 1 regla nuestra".into(),
+                },
+            ],
+            next_id: 10_000,
+        }
+    }
+
+    const fn fresh_id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn validate(rule: &Rule) -> Vec<FieldError> {
+        let mut errors = Vec::new();
+        if rule.who.any_of.is_empty() {
+            errors.push(FieldError {
+                field: Field::Who,
+                message: "Elegí al menos un grupo, persona o dispositivo.".into(),
+            });
+        }
+        if rule.reaches.any_of.is_empty() && rule.dns_profile.is_none() {
+            errors.push(FieldError {
+                field: Field::Reaches,
+                message: "Elegí al menos un destino.".into(),
+            });
+        }
+        if let Some(Target::Missing { name }) = rule
+            .reaches
+            .any_of
+            .iter()
+            .find(|t| matches!(t, Target::Missing { .. }))
+        {
+            errors.push(FieldError {
+                field: Field::Reaches,
+                message: format!("El grupo {name} ya no existe. Quitalo o elegí otro."),
+            });
+        }
+        for port in &rule.ports {
+            if port.to > 65_535 || port.from > 65_535 || port.from == 0 {
+                errors.push(FieldError {
+                    field: Field::Ports,
+                    message: format!(
+                        "{} no es un puerto: van de 1 a 65535.",
+                        port.to.max(port.from)
+                    ),
+                });
+            } else if port.from > port.to {
+                errors.push(FieldError {
+                    field: Field::Ports,
+                    message: "El rango va de menor a mayor, por ejemplo 8000-8100.".into(),
+                });
+            }
+        }
+        if let Some(schedule) = &rule.schedule
+            && !schedule.days.iter().any(|d| *d)
+        {
+            errors.push(FieldError {
+                field: Field::Schedule,
+                message: "Elegí al menos un día.".into(),
+            });
+        }
+        errors
+    }
+
+    fn preview(&self, change: &Change, roles: Option<AdminRoles>) -> Preview {
+        let mut impact = Impact::default();
+        let mut diff = Vec::new();
+        let mut errors = Vec::new();
+        match change {
+            Change::RuleCreate(rule) => {
+                errors = Self::validate(rule);
+                if rule.effect == Effect::Block {
+                    impact.lose = rule.devices.max(12);
+                    impact.connected_losing = 3;
+                    impact.updated = impact.lose + 2;
+                    impact.wins_over = self
+                        .rules
+                        .iter()
+                        .filter(|r| {
+                            r.effect == Effect::Allow
+                                && r.reaches
+                                    .any_of
+                                    .iter()
+                                    .any(|t| rule.reaches.any_of.contains(t))
+                        })
+                        .cloned()
+                        .collect();
+                } else {
+                    impact.gain = rule
+                        .who
+                        .any_of
+                        .iter()
+                        .map(target_devices)
+                        .sum::<u32>()
+                        .max(1);
+                    impact.updated = impact.gain + 6;
+                    impact.max_outbound = Some(("build-01".into(), 312, 0));
+                    impact.examples.push((
+                        "lucia-mbp a build-01".into(),
+                        "Ahora también puede acceder".into(),
+                        "Nuevo".into(),
+                    ));
+                }
+                diff.push(DiffRow {
+                    field: "Regla".into(),
+                    before: "No existía".into(),
+                    after: describe_rule(rule),
+                });
+            }
+            Change::RuleUpdate { before, after } => {
+                errors = Self::validate(after);
+                if before.ports != after.ports {
+                    diff.push(DiffRow {
+                        field: "Puertos".into(),
+                        before: describe_ports(&before.ports),
+                        after: describe_ports(&after.ports),
+                    });
+                }
+                if before.who != after.who {
+                    diff.push(DiffRow {
+                        field: "Quién".into(),
+                        before: before
+                            .who
+                            .any_of
+                            .iter()
+                            .map(Target::label)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        after: after
+                            .who
+                            .any_of
+                            .iter()
+                            .map(Target::label)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    });
+                }
+                if before.reaches != after.reaches {
+                    diff.push(DiffRow {
+                        field: "Puede acceder a".into(),
+                        before: before
+                            .reaches
+                            .any_of
+                            .iter()
+                            .map(Target::label)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        after: after
+                            .reaches
+                            .any_of
+                            .iter()
+                            .map(Target::label)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    });
+                }
+                if before.schedule != after.schedule {
+                    diff.push(DiffRow {
+                        field: "Cuándo".into(),
+                        before: before
+                            .schedule
+                            .as_ref()
+                            .map_or_else(|| "Siempre".into(), describe_schedule),
+                        after: after
+                            .schedule
+                            .as_ref()
+                            .map_or_else(|| "Siempre".into(), describe_schedule),
+                    });
+                }
+                if before.effect != after.effect {
+                    diff.push(DiffRow {
+                        field: "Efecto".into(),
+                        before: effect_label(before.effect).into(),
+                        after: effect_label(after.effect).into(),
+                    });
+                }
+                impact.gain = after.devices;
+                impact.updated = after.devices + 6;
+                impact.max_outbound = Some(("build-01".into(), 312, 0));
+                impact.examples.push((
+                    "lucia-mbp a build-01".into(),
+                    "Ahora también TCP 8000-8100".into(),
+                    "Nuevo".into(),
+                ));
+                if self.rules.iter().any(|r| {
+                    r.id != after.id
+                        && r.effect == Effect::Allow
+                        && r.who == after.who
+                        && r.reaches == after.reaches
+                }) {
+                    impact.warnings.push(Warning::NoEffect {
+                        covered_by: "admins a toda la organización".into(),
+                    });
+                }
+            }
+            Change::RuleDelete(rule) => {
+                impact.lose = rule.devices;
+                impact.updated = rule.devices;
+                diff.push(DiffRow {
+                    field: "Regla".into(),
+                    before: describe_rule(rule),
+                    after: "Borrada".into(),
+                });
+            }
+            Change::RuleEnable { rule, enabled } => {
+                if *enabled {
+                    impact.gain = rule.devices;
+                } else {
+                    impact.lose = rule.devices;
+                }
+                impact.updated = rule.devices + 1;
+                diff.push(DiffRow {
+                    field: "Estado".into(),
+                    before: if *enabled { "Desactivada" } else { "Activada" }.into(),
+                    after: if *enabled { "Activada" } else { "Desactivada" }.into(),
+                });
+            }
+            Change::Undo { version } | Change::Restore { version } => {
+                impact.gain = 12;
+                impact.updated = 14;
+                diff.push(DiffRow {
+                    field: "Versión".into(),
+                    before: format!("v{}", self.version),
+                    after: format!("Como en v{version}"),
+                });
+            }
+        }
+        let others: Vec<(String, String)> = self
+            .network_admins
+            .iter()
+            .filter(|m| m.user != UserId(1))
+            .map(|m| (m.name.clone(), m.initials.clone()))
+            .collect();
+        Preview {
+            impact,
+            errors,
+            diff,
+            needs_approval: !others.is_empty() && roles.is_some_and(AdminRoles::can_change_rules),
+            approvers: others,
+            role: "Admin de red".into(),
+            role_members: u32::try_from(self.network_admins.len()).unwrap_or(u32::MAX),
+            base_version: self.version,
+        }
+    }
+
+    fn apply(&mut self, change: &Change) {
+        match change {
+            Change::RuleCreate(rule) => {
+                let mut rule = (**rule).clone();
+                rule.id = RuleId(self.fresh_id());
+                rule.version = self.version + 1;
+                self.rules.push(rule);
+            }
+            Change::RuleUpdate { after, .. } => {
+                if let Some(slot) = self.rules.iter_mut().find(|r| r.id == after.id) {
+                    *slot = (**after).clone();
+                    slot.pending = None;
+                    slot.error = None;
+                }
+            }
+            Change::RuleDelete(rule) => self.rules.retain(|r| r.id != rule.id),
+            Change::RuleEnable { rule, enabled } => {
+                if let Some(slot) = self.rules.iter_mut().find(|r| r.id == rule.id) {
+                    slot.enabled = *enabled;
+                    slot.pending = None;
+                }
+            }
+            Change::Undo { .. } | Change::Restore { .. } => {}
+        }
+        self.version += 1;
+        for v in &mut self.history {
+            v.current = false;
+        }
+        let summary = change.rule().map_or_else(
+            || "Volvió a una versión anterior.".into(),
+            |r| format!("{}.", describe_rule(r)),
+        );
+        self.history.insert(
+            0,
+            PolicyVersion {
+                version: self.version,
+                author: "Sergio".into(),
+                when: "ahora".into(),
+                summary,
+                approver: None,
+                note: None,
+                lose: 0,
+                gain: 0,
+                current: true,
+                rule: change.rule().cloned(),
+                requested_at: "Sergio Ribera, ahora".into(),
+                approved_at: None,
+            },
+        );
+    }
+}
+
+const fn target_devices(target: &Target) -> u32 {
+    match target {
+        Target::Org { devices, .. }
+        | Target::Group { devices, .. }
+        | Target::User { devices, .. } => *devices,
+        Target::Device { .. } => 1,
+        _ => 0,
+    }
+}
+
+const fn effect_label(effect: Effect) -> &'static str {
+    match effect {
+        Effect::Allow => "Permite",
+        Effect::Block => "Bloquea",
+    }
+}
+
+fn search_pool(world: &World) -> Vec<SearchHit> {
+    let mut hits = vec![
+        SearchHit {
+            target: group(10, "devs", 41, 48),
+            detail: "Grupo: 41 personas, 48 dispositivos".into(),
+        },
+        SearchHit {
+            target: group(20, "devops", 9, 12),
+            detail: "Grupo: 9 personas, 12 dispositivos".into(),
+        },
+        SearchHit {
+            target: Target::User {
+                id: UserId(30),
+                name: "Devon Ruiz".into(),
+                devices: 3,
+            },
+            detail: "Persona en devs, 3 dispositivos".into(),
+        },
+        SearchHit {
+            target: Target::Device {
+                id: DeviceId(31),
+                name: "dev-runner-01".into(),
+                owner: "Ops".into(),
+            },
+            detail: "Dispositivo de Ops, en build-servers".into(),
+        },
+        SearchHit {
+            target: group(11, "build-servers", 0, 6),
+            detail: "Grupo: 6 dispositivos".into(),
+        },
+        SearchHit {
+            target: group(12, "contratistas", 9, 12),
+            detail: "Grupo: 9 personas, 12 dispositivos".into(),
+        },
+        SearchHit {
+            target: group(13, "prod-db", 0, 3),
+            detail: "Grupo: 3 dispositivos".into(),
+        },
+        SearchHit {
+            target: group(14, "viajeros", 12, 12),
+            detail: "Grupo: 12 personas, 12 dispositivos".into(),
+        },
+        SearchHit {
+            target: group(15, "hogar", 3, 5),
+            detail: "Grupo: 3 personas, 5 dispositivos".into(),
+        },
+    ];
+    for g in &world.groups {
+        if !hits.iter().any(|h| h.target.label() == g.name) {
+            hits.push(SearchHit {
+                target: group(g.id.0, &g.name, g.people, g.devices),
+                detail: format!("Grupo: {} personas", g.people),
+            });
+        }
+    }
+    for u in world.users.iter().take(500) {
+        hits.push(SearchHit {
+            target: Target::User {
+                id: u.id,
+                name: u.name.clone(),
+                devices: u.devices,
+            },
+            detail: format!("Persona, {} dispositivos", u.devices),
+        });
+    }
+    for p in &world.peers {
+        hits.push(SearchHit {
+            target: Target::Device {
+                id: p.id,
+                name: p.name.clone(),
+                owner: p.owner.clone(),
+            },
+            detail: format!("Dispositivo de {}", p.owner),
+        });
+    }
+    hits
+}
+
+fn device_named(world: &World, id: DeviceId) -> Option<&Peer> {
+    world.peers.iter().find(|p| p.id == id)
+}
+
+impl Backend for MockBackend {
+    fn events(&self) -> Events {
+        let (tx, rx) = unbounded();
+        self.listeners.borrow_mut().push(tx);
+        rx
+    }
+
+    fn status(&self) -> Pending<Status> {
+        self.read(|w| w.status.clone())
+    }
+
+    fn peers(&self) -> Pending<Vec<Peer>> {
+        self.read(|w| w.peers.clone())
+    }
+
+    fn peer(&self, id: DeviceId) -> Pending<PeerDetail> {
+        self.reply(move |w| {
+            let peer = device_named(w, id).cloned().ok_or_else(|| BackendError::Refused("ese dispositivo ya no existe".into()))?;
+            let blocked = peer.path == PeerPath::Blocked;
+            let last = peer.id.0 % 250;
+            Ok(PeerDetail {
+                os: match peer.kind {
+                    DeviceKind::Phone => "Android".into(),
+                    DeviceKind::Server => "Linux".into(),
+                    DeviceKind::Laptop => "macOS".into(),
+                },
+                seen: Ago(0),
+                fqdn: format!("{}.acme.example", peer.name),
+                ipv6: format!("fd7a:3c1e::{:x}", 0x9b00 + peer.id.0 * 37),
+                ipv4: (!blocked).then(|| format!("100.64.0.{last}")),
+                access: (!blocked).then(|| PeerAccess {
+                    ports: if peer.kind == DeviceKind::Server { "TCP 22, 443, 8080".into() } else { "TCP 22, 443".into() },
+                    rule_from: "devs".into(),
+                    rule_to: peer.groups.first().cloned().unwrap_or_else(|| "hogar".into()),
+                }),
+                my_groups: vec!["devs".into(), "hogar".into()],
+                posture_block: (peer.name == "staging-api" && w.status.admin.is_none()).then(|| SelfExplanation {
+                    target: "build-servers".into(),
+                    unmet: vec![PostureCheck::DiskEncrypted],
+                    how_to: "Activá BitLocker en Configuración, Privacidad y seguridad, Cifrado del dispositivo. Puede tardar un rato.".into(),
+                    settings_label: "Abrir configuración de cifrado".into(),
+                    schedule: Some("La regla funciona de lunes a viernes, de 8:00 a 20:00".into()),
+                }),
+                peer,
+            })
+        })
+    }
+
+    fn set_connected(&self, up: bool) -> Pending<()> {
+        let this = self.clone();
+        let latency = self.config.get().latency;
+        let fault = self.fault.borrow().clone();
+        Box::pin(async move {
+            if fault.is_some()
+                || matches!(
+                    this.world.borrow().status.connection,
+                    Connection::ServiceDown { .. }
+                )
+            {
+                return Err(BackendError::ServiceDown);
+            }
+            if up {
+                if !latency.is_zero() {
+                    let peers = u32::try_from(this.world.borrow().peers.len()).unwrap_or(u32::MAX);
+                    this.set_connection(Connection::Connecting { peers });
+                    async_io::Timer::after(latency * 3).await;
+                }
+                this.set_connection(Connection::Connected);
+            } else {
+                this.set_connection(Connection::Disconnected);
+            }
+            Ok(())
+        })
+    }
+
+    fn exit_nodes_available(&self) -> Pending<Vec<ExitChoice>> {
+        self.read(|w| w.exit_choices.clone())
+    }
+
+    fn set_exit_node(&self, exit: Option<DeviceId>) -> Pending<()> {
+        self.change(move |w| {
+            w.status.exit_node =
+                exit.and_then(|id| w.exit_choices.iter().find(|c| c.id == id).cloned());
+            Ok(())
+        })
+    }
+
+    fn set_local_network(&self, allowed: bool) -> Pending<()> {
+        self.change(move |w| {
+            w.local_network = allowed;
+            Ok(())
+        })
+    }
+
+    fn dns(&self) -> Pending<DnsInfo> {
+        self.read(|w| w.dns.clone())
+    }
+
+    fn set_dns_enabled(&self, enabled: bool) -> Pending<()> {
+        self.change(move |w| {
+            if w.dns.enforced {
+                return Err(BackendError::Refused(
+                    "tu organización exige el filtro".into(),
+                ));
+            }
+            w.dns.enabled = enabled;
+            w.status.dns_active = enabled;
+            Ok(())
+        })
+    }
+
+    fn request_unblock(&self, _domain: String) -> Pending<()> {
+        self.reply(|_| Ok(()))
+    }
+
+    fn request_access(&self, _peer: DeviceId) -> Pending<()> {
+        self.reply(|_| Ok(()))
+    }
+
+    fn account(&self) -> Pending<Account> {
+        self.read(|w| w.account.clone())
+    }
+
+    fn my_devices(&self) -> Pending<Vec<MyDevice>> {
+        self.read(|_| {
+            vec![
+                MyDevice {
+                    id: DeviceId(1),
+                    name: "laptop-sergio".into(),
+                    kind: DeviceKind::Laptop,
+                    os: "Linux".into(),
+                    this_device: true,
+                    key_expires_days: None,
+                    path: PeerPath::Direct { latency_ms: 0 },
+                },
+                MyDevice {
+                    id: DeviceId(3),
+                    name: "pixel-sergio".into(),
+                    kind: DeviceKind::Phone,
+                    os: "Android".into(),
+                    this_device: false,
+                    key_expires_days: Some(82),
+                    path: PeerPath::Direct { latency_ms: 12 },
+                },
+                MyDevice {
+                    id: DeviceId(4),
+                    name: "nas-casa".into(),
+                    kind: DeviceKind::Server,
+                    os: "Linux".into(),
+                    this_device: false,
+                    key_expires_days: Some(3),
+                    path: PeerPath::Offline { since: Ago(7_200) },
+                },
+            ]
+        })
+    }
+
+    fn networks(&self) -> Pending<Vec<NetworkEntry>> {
+        self.read(|w| {
+            vec![
+                NetworkEntry {
+                    domain: w.status.org.clone(),
+                    label: "Trabajo".into(),
+                    detail: "conectado".into(),
+                    active: true,
+                },
+                NetworkEntry {
+                    domain: "casa.sergio".into(),
+                    label: "Personal".into(),
+                    detail: "tu propio coordinador".into(),
+                    active: false,
+                },
+            ]
+        })
+    }
+
+    fn switch_network(&self, domain: String) -> Pending<()> {
+        self.change(move |w| {
+            w.status.org = domain;
+            Ok(())
+        })
+    }
+
+    fn diagnostics(&self) -> Pending<Diagnostics> {
+        self.read(|w| Diagnostics {
+            service: format!("Corriendo, {}", w.status.version),
+            service_ok: true,
+            coordinator: "coord-1.acme.example, 18 ms".into(),
+            nat: "Cono restringido, rutas directas posibles".into(),
+            interface: "acequia0, MTU 1380".into(),
+        })
+    }
+
+    fn export_logs(&self) -> Pending<String> {
+        self.reply(|_| Ok("acequia-registro.txt".into()))
+    }
+
+    fn support_report(&self) -> Pending<String> {
+        self.read(|w| {
+            format!(
+                "acequia {} en {}, {} peers",
+                w.status.version,
+                w.status.org,
+                w.peers.len()
+            )
+        })
+    }
+
+    fn logout(&self) -> Pending<()> {
+        self.change(|w| {
+            w.status.enrollment = Enrollment::None;
+            w.status.connection = Connection::Disconnected;
+            Ok(())
+        })
+    }
+
+    fn explain_self(&self, _target: DeviceId) -> Pending<SelfExplanation> {
+        self.reply(|_| {
+            Ok(SelfExplanation {
+                target: "build-servers".into(),
+                unmet: vec![PostureCheck::DiskEncrypted],
+                how_to: "Activá BitLocker en Configuración, Privacidad y seguridad, Cifrado del dispositivo. Puede tardar un rato.".into(),
+                settings_label: "Abrir configuración de cifrado".into(),
+                schedule: Some("La regla funciona de lunes a viernes, de 8:00 a 20:00".into()),
+            })
+        })
+    }
+
+    fn check_posture(&self) -> Pending<SelfExplanation> {
+        self.explain_self(DeviceId(2))
+    }
+
+    fn probe_coordinator(&self, address: String) -> Pending<CoordinatorInfo> {
+        self.reply(move |_| {
+            let address = address.trim().to_owned();
+            if address.is_empty() || !address.contains('.') || address.contains("exmaple") {
+                return Err(BackendError::CoordinatorUnreachable);
+            }
+            let domain = address.trim_start_matches("acequia.").to_owned();
+            Ok(CoordinatorInfo {
+                domain,
+                providers: vec!["Google".into(), "GitHub".into(), "Acme SSO".into()],
+                invites_allowed: true,
+            })
+        })
+    }
+
+    fn sign_in(&self, _provider: String) -> Pending<Enrollment> {
+        self.change(|w| {
+            w.status.enrollment = Enrollment::Pending {
+                device: w.status.device.clone(),
+                code: "4F12 9B20".into(),
+            };
+            Ok(w.status.enrollment.clone())
+        })
+    }
+
+    fn redeem_invite(&self, code: String) -> Pending<Enrollment> {
+        self.change(move |w| {
+            let clean: String = code.chars().filter(char::is_ascii_alphanumeric).collect();
+            if clean.len() < 10 {
+                return Err(BackendError::Refused(
+                    "El código no es válido o venció.".into(),
+                ));
+            }
+            w.status.enrollment = Enrollment::Enrolled;
+            w.status.connection = Connection::Connected;
+            Ok(Enrollment::Enrolled)
+        })
+    }
+
+    fn cancel_enrollment(&self) -> Pending<()> {
+        self.change(|w| {
+            w.status.enrollment = Enrollment::None;
+            Ok(())
+        })
+    }
+
+    fn install_service(&self) -> Pending<()> {
+        self.change(|w| {
+            w.status.enrollment = Enrollment::None;
+            Ok(())
+        })
+    }
+
+    fn link_account(&self, provider: String) -> Pending<()> {
+        self.change(move |w| {
+            w.account.guest = false;
+            w.account.name = "Sergio Ribera".into();
+            w.account.initials = "SR".into();
+            w.account.email = Some("sergio@acme.example".into());
+            w.account.provider = Some(provider);
+            w.status.initials = "SR".into();
+            Ok(())
+        })
+    }
+
+    fn admin_overview(&self) -> Pending<AdminOverview> {
+        self.read(|w| AdminOverview {
+            approvals: u32::try_from(w.approvals.len()).unwrap_or(u32::MAX),
+            active_invites: 5,
+            users: 24 + u32::try_from(w.users.len()).unwrap_or(0).saturating_sub(4),
+            groups: 6 + u32::try_from(w.groups.len()).unwrap_or(0).saturating_sub(5),
+            rules: u32::try_from(w.rules.len()).unwrap_or(u32::MAX) + 6,
+            requests: u32::try_from(
+                w.requests
+                    .iter()
+                    .filter(|(r, _)| {
+                        !r.mine && matches!(r.status, RequestStatus::Pending | RequestStatus::Stale)
+                    })
+                    .count(),
+            )
+            .unwrap_or(0),
+            dns_lists: 3,
+            infra_warnings: 1,
+            providers: 2,
+            federations: 1,
+            exit_nodes: 2,
+            shares: u32::try_from(w.shares.len()).unwrap_or(0),
+        })
+    }
+
+    fn approvals(&self) -> Pending<Vec<DeviceApproval>> {
+        self.read(|w| w.approvals.clone())
+    }
+
+    fn decide_approval(&self, device: DeviceId, _approve: bool) -> Pending<()> {
+        let this = self.clone();
+        let inner = self.change(move |w| {
+            w.approvals.retain(|a| a.device != device);
+            w.status.pending_approvals = u32::try_from(w.approvals.len()).unwrap_or(0);
+            Ok(())
+        });
+        Box::pin(async move {
+            inner.await?;
+            let n = this.world.borrow().approvals.len();
+            this.emit(&BackendEvent::Approvals(u32::try_from(n).unwrap_or(0)));
+            Ok(())
+        })
+    }
+
+    fn set_approve_members(&self, on: bool) -> Pending<()> {
+        self.change(move |w| {
+            w.approve_members = on;
+            Ok(())
+        })
+    }
+
+    fn invites(&self) -> Pending<Vec<Invite>> {
+        self.read(|w| w.invites.clone())
+    }
+
+    fn create_invite(&self, invite: NewInvite) -> Pending<Invite> {
+        self.change(move |w| {
+            if invite.name.trim().is_empty() {
+                return Err(BackendError::Invalid(vec![FieldError {
+                    field: Field::Name,
+                    message: "Poné un nombre para quien entra.".into(),
+                }]));
+            }
+            let id = w.fresh_id();
+            let created = Invite {
+                id: InviteId(id),
+                code: format!("ACQ-{:04X}-{:04X}", id % 0xFFFF, (id * 7919) % 0xFFFF),
+                target: invite.name,
+                groups: invite.groups,
+                used: 0,
+                uses: invite.uses,
+                expires_days: i32::try_from(invite.expires_days).unwrap_or(i32::MAX),
+                state: InviteState::Active,
+                needs_approval: invite.needs_approval,
+            };
+            w.invites.insert(0, created.clone());
+            Ok(created)
+        })
+    }
+
+    fn users(&self, query: String) -> Pending<Vec<UserSummary>> {
+        self.read(move |w| {
+            let q = query.to_lowercase();
+            w.users
+                .iter()
+                .filter(|u| {
+                    q.is_empty()
+                        || u.name.to_lowercase().contains(&q)
+                        || u.email.as_deref().is_some_and(|e| e.contains(&q))
+                })
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn user(&self, id: UserId) -> Pending<UserDetail> {
+        self.reply(move |w| {
+            let summary = w
+                .users
+                .iter()
+                .find(|u| u.id == id)
+                .cloned()
+                .ok_or_else(|| BackendError::Refused("ese usuario ya no existe".into()))?;
+            let guest = summary.state == UserState::Guest;
+            let first = summary
+                .name
+                .split_whitespace()
+                .next()
+                .unwrap_or("x")
+                .to_lowercase();
+            Ok(UserDetail {
+                provider: (!guest).then(|| "GitHub".into()),
+                since: "desde marzo".into(),
+                invite: guest.then(|| "ACQ-PL4Q-11ZX".into()),
+                joined: Ago(172_800),
+                devices: vec![
+                    MyDevice {
+                        id: DeviceId(400 + id.0),
+                        name: format!("{first}-mbp"),
+                        kind: DeviceKind::Laptop,
+                        os: "macOS, aprobado hoy".into(),
+                        this_device: false,
+                        key_expires_days: None,
+                        path: PeerPath::Direct { latency_ms: 6 },
+                    },
+                    MyDevice {
+                        id: DeviceId(500 + id.0),
+                        name: format!("{first}-phone"),
+                        kind: DeviceKind::Phone,
+                        os: "iOS, hace 3 días".into(),
+                        this_device: false,
+                        key_expires_days: None,
+                        path: PeerPath::Offline { since: Ago(7_200) },
+                    },
+                ],
+                summary,
+            })
+        })
+    }
+
+    fn set_user_admin(&self, id: UserId, admin: bool) -> Pending<()> {
+        self.change(move |w| {
+            if let Some(u) = w.users.iter_mut().find(|u| u.id == id) {
+                u.admin = admin;
+            }
+            Ok(())
+        })
+    }
+
+    fn suspend_user(&self, id: UserId, suspended: bool) -> Pending<()> {
+        self.change(move |w| {
+            if let Some(u) = w.users.iter_mut().find(|u| u.id == id) {
+                u.state = if suspended {
+                    UserState::Suspended
+                } else {
+                    UserState::Active
+                };
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_user(&self, id: UserId) -> Pending<()> {
+        self.change(move |w| {
+            w.users.retain(|u| u.id != id);
+            Ok(())
+        })
+    }
+
+    fn rename_user(&self, id: UserId, name: String) -> Pending<()> {
+        self.change(move |w| {
+            if let Some(u) = w.users.iter_mut().find(|u| u.id == id) {
+                u.name = name;
+            }
+            Ok(())
+        })
+    }
+
+    fn groups(&self) -> Pending<Vec<GroupSummary>> {
+        self.read(|w| w.groups.clone())
+    }
+
+    fn group(&self, id: GroupId) -> Pending<GroupDetail> {
+        self.reply(move |w| {
+            let summary = w
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .cloned()
+                .ok_or_else(|| BackendError::Refused("ese grupo ya no existe".into()))?;
+            let rules = w
+                .rules
+                .iter()
+                .filter(|r| {
+                    r.who
+                        .any_of
+                        .iter()
+                        .chain(&r.reaches.any_of)
+                        .any(|t| t.label() == summary.name)
+                })
+                .take(3)
+                .cloned()
+                .collect();
+            Ok(GroupDetail {
+                zone: format!("*.{}.acme.example", summary.name),
+                members: vec![
+                    "Sergio Ribera".into(),
+                    "Lucía Gómez".into(),
+                    "Ana Ruiz".into(),
+                    "ci-runner-04".into(),
+                ],
+                rules,
+                summary,
+            })
+        })
+    }
+
+    fn delete_group(&self, id: GroupId) -> Pending<()> {
+        self.change(move |w| {
+            w.groups.retain(|g| g.id != id);
+            Ok(())
+        })
+    }
+
+    fn infrastructure(&self) -> Pending<Infrastructure> {
+        self.read(|_| Infrastructure {
+            coordinators: vec![
+                InfraNode {
+                    name: "coord-1, Buenos Aires".into(),
+                    detail: "Líder, Postgres, 18 ms".into(),
+                    path: PeerPath::Direct { latency_ms: 18 },
+                    exit: false,
+                },
+                InfraNode {
+                    name: "coord-2, São Paulo".into(),
+                    detail: "Sincronizando, 2 min de atraso".into(),
+                    path: PeerPath::Connecting,
+                    exit: false,
+                },
+            ],
+            relays: vec![
+                InfraNode {
+                    name: "gw-ba".into(),
+                    detail: "Relay y exit, 142 sesiones".into(),
+                    path: PeerPath::Direct { latency_ms: 8 },
+                    exit: false,
+                },
+                InfraNode {
+                    name: "build-01".into(),
+                    detail: "Exit node por relay".into(),
+                    path: PeerPath::Relay {
+                        region: "sa-east".into(),
+                        latency_ms: 41,
+                    },
+                    exit: true,
+                },
+                InfraNode {
+                    name: "gw-us".into(),
+                    detail: "Fuera de línea hace 3 h".into(),
+                    path: PeerPath::Offline { since: Ago(10_800) },
+                    exit: false,
+                },
+            ],
+            warning: Some("gw-us".into()),
+        })
+    }
+
+    fn identity(&self) -> Pending<IdentitySettings> {
+        self.read(|_| IdentitySettings {
+            providers: vec![
+                Provider {
+                    name: "Google".into(),
+                    detail: "acme.example, 18 usuarios".into(),
+                },
+                Provider {
+                    name: "GitHub".into(),
+                    detail: "org acme-dev, 6 usuarios".into(),
+                },
+            ],
+            invites_without_account: true,
+        })
+    }
+
+    fn save_provider(&self, provider: NewProvider) -> Pending<()> {
+        self.reply(move |_| {
+            if !provider.issuer.starts_with("https://") {
+                return Err(BackendError::Refused(
+                    "El issuer tiene que empezar con https://".into(),
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn federations(&self) -> Pending<Vec<Federation>> {
+        self.read(|_| {
+            vec![
+                Federation {
+                    domain: "cliente.example".into(),
+                    detail: "Compartís build-servers, recibís staging".into(),
+                    active: true,
+                },
+                Federation {
+                    domain: "proveedor.example".into(),
+                    detail: "Esperando que confirmen la huella".into(),
+                    active: false,
+                },
+            ]
+        })
+    }
+
+    fn preview_federation(&self, code: String) -> Pending<FederationPreview> {
+        self.reply(move |_| {
+            if !code.starts_with("ACQF-") {
+                return Err(BackendError::Refused(
+                    "Ese código no es de una organización.".into(),
+                ));
+            }
+            Ok(FederationPreview {
+                domain: "cliente.example".into(),
+                fingerprint: "8D2F 11A0 C3E9 7B42".into(),
+                shareable: vec![
+                    (GroupId(11), "build-servers".into()),
+                    (GroupId(21), "staging".into()),
+                    (GroupId(19), "oficina".into()),
+                ],
+            })
+        })
+    }
+
+    fn confirm_federation(&self, _code: String, _shared: Vec<GroupId>) -> Pending<()> {
+        self.reply(|_| Ok(()))
+    }
+
+    fn rules_list(&self, filter: RuleFilter, query: String) -> Pending<RuleList> {
+        self.read(move |w| {
+            let q = query.to_lowercase();
+            let rules = w
+                .rules
+                .iter()
+                .filter(|r| match filter {
+                    RuleFilter::All => true,
+                    RuleFilter::Blocks => r.effect == Effect::Block,
+                    RuleFilter::Errors => r.error.is_some(),
+                    RuleFilter::Pending => r.pending.is_some(),
+                })
+                .filter(|r| {
+                    q.is_empty()
+                        || describe_rule(r).to_lowercase().contains(&q)
+                        || r.description.to_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect();
+            RuleList {
+                rules,
+                requests_to_approve: u32::try_from(
+                    w.requests
+                        .iter()
+                        .filter(|(r, _)| {
+                            !r.mine
+                                && matches!(r.status, RequestStatus::Pending | RequestStatus::Stale)
+                        })
+                        .count(),
+                )
+                .unwrap_or(0),
+                read_only: w.status.admin.is_some_and(|r| !r.can_change_rules()),
+                single_admin: w.network_admins.len() < 2,
+            }
+        })
+    }
+
+    fn rule(&self, id: RuleId) -> Pending<Rule> {
+        self.reply(move |w| {
+            w.rules
+                .iter()
+                .find(|r| r.id == id)
+                .cloned()
+                .ok_or_else(|| BackendError::Refused("esa regla ya no existe".into()))
+        })
+    }
+
+    fn directory_search(
+        &self,
+        query: String,
+        kind: TargetKind,
+        scope: PickScope,
+    ) -> Pending<SearchResults> {
+        self.read(move |w| {
+            let q = query.to_lowercase();
+            let matching: Vec<SearchHit> = search_pool(w)
+                .into_iter()
+                .filter(|h| kind == TargetKind::All || h.target.kind() == kind)
+                .filter(|h| q.is_empty() || h.target.label().to_lowercase().contains(&q))
+                .collect();
+            let total = u32::try_from(matching.len()).unwrap_or(u32::MAX);
+            let org = SearchHit {
+                target: Target::Org {
+                    name: "acme.example".into(),
+                    devices: 312,
+                },
+                detail: "acme.example, 312 dispositivos".into(),
+            };
+            let reaches = scope == PickScope::Reaches;
+            SearchResults {
+                hits: matching
+                    .into_iter()
+                    .take(if q.is_empty() && reaches { 0 } else { 20 })
+                    .collect(),
+                total,
+                shortcuts: if reaches {
+                    vec![
+                        SearchHit {
+                            target: Target::OwnDevices,
+                            detail: "Cada persona llega a los dispositivos que son suyos".into(),
+                        },
+                        org,
+                    ]
+                } else {
+                    vec![org]
+                },
+                exits: if reaches {
+                    vec![
+                        SearchHit {
+                            target: Target::Internet {
+                                exit: DeviceId(300),
+                                name: "exit-fra".into(),
+                                online: true,
+                                place: "Frankfurt".into(),
+                            },
+                            detail: "Frankfurt, en línea".into(),
+                        },
+                        SearchHit {
+                            target: Target::Internet {
+                                exit: DeviceId(301),
+                                name: "exit-sao".into(),
+                                online: false,
+                                place: "San Pablo".into(),
+                            },
+                            detail: "San Pablo, sin conexión hace 2 h".into(),
+                        },
+                    ]
+                } else {
+                    vec![]
+                },
+                partners: if reaches {
+                    vec![SearchHit {
+                        target: Target::Shared {
+                            share: ShareId(3),
+                            name: "build-servers".into(),
+                            partner: "cliente.example".into(),
+                            ports: "TCP 22 y 443".into(),
+                        },
+                        detail: "Compartido por cliente.example, TCP 22 y 443".into(),
+                    }]
+                } else {
+                    vec![]
+                },
+            }
+        })
+    }
+
+    fn changes_preview(&self, change: Change) -> Pending<Preview> {
+        self.read(move |w| w.preview(&change, w.status.admin))
+    }
+
+    fn changes_submit(&self, change: Change, note: String) -> Pending<Submitted> {
+        self.change(move |w| {
+            let preview = w.preview(&change, w.status.admin);
+            if !preview.errors.is_empty() {
+                return Err(BackendError::Invalid(preview.errors));
+            }
+            if w.status.admin.is_some_and(|r| !r.can_change_rules()) {
+                return Err(BackendError::Denied);
+            }
+            if preview.needs_approval {
+                let id = RequestId(w.fresh_id());
+                let action = match &change {
+                    Change::RuleEnable { enabled: true, .. } => PendingAction::Enable,
+                    Change::RuleEnable { enabled: false, .. } => PendingAction::Disable,
+                    Change::RuleDelete(_) => PendingAction::Delete,
+                    _ => PendingAction::Edit,
+                };
+                if let Some(rule) = change.rule()
+                    && let Some(slot) = w.rules.iter_mut().find(|r| r.id == rule.id)
+                {
+                    slot.pending = Some((id, action));
+                }
+                let summary = change.rule().map_or_else(String::new, describe_rule);
+                let request = ChangeRequest {
+                    id,
+                    author: "Vos".into(),
+                    author_initials: "SR".into(),
+                    when: Ago(0),
+                    summary,
+                    status: RequestStatus::Pending,
+                    gain: preview.impact.gain,
+                    lose: preview.impact.lose,
+                    mine: true,
+                };
+                let approver = preview
+                    .approvers
+                    .first()
+                    .map(|(n, _)| n.split_whitespace().next().unwrap_or("").to_owned())
+                    .unwrap_or_default();
+                w.requests.push((
+                    request.clone(),
+                    RequestDetail {
+                        request,
+                        note,
+                        diff: preview.diff,
+                        impact: preview.impact,
+                        current_version: w.version,
+                        change,
+                        stale: None,
+                        decided_by: None,
+                        reason: None,
+                    },
+                ));
+                Ok(Submitted::Requested { id, approver })
+            } else {
+                w.apply(&change);
+                Ok(Submitted::Applied { version: w.version })
+            }
+        })
+    }
+
+    fn requests_list(&self, mailbox: Mailbox) -> Pending<Vec<ChangeRequest>> {
+        self.read(move |w| {
+            w.requests
+                .iter()
+                .map(|(r, _)| r)
+                .filter(|r| match mailbox {
+                    Mailbox::ToApprove => {
+                        !r.mine && matches!(r.status, RequestStatus::Pending | RequestStatus::Stale)
+                    }
+                    Mailbox::Mine => r.mine,
+                    Mailbox::Closed => matches!(
+                        r.status,
+                        RequestStatus::Approved
+                            | RequestStatus::Rejected
+                            | RequestStatus::Withdrawn
+                            | RequestStatus::Expired
+                    ),
+                })
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn request(&self, id: RequestId) -> Pending<RequestDetail> {
+        self.reply(move |w| {
+            w.requests
+                .iter()
+                .find(|(r, _)| r.id == id)
+                .map(|(r, d)| {
+                    let mut d = d.clone();
+                    d.request = r.clone();
+                    d
+                })
+                .ok_or_else(|| BackendError::Refused("esa solicitud ya no existe".into()))
+        })
+    }
+
+    fn approve_request(&self, id: RequestId) -> Pending<u64> {
+        self.change(move |w| {
+            let Some(pos) = w.requests.iter().position(|(r, _)| r.id == id) else {
+                return Err(BackendError::Refused("esa solicitud ya no existe".into()));
+            };
+            if w.requests[pos].0.status == RequestStatus::Stale {
+                return Err(BackendError::StaleBase { current: w.version });
+            }
+            let change = w.requests[pos].1.change.clone();
+            w.apply(&change);
+            w.requests[pos].0.status = RequestStatus::Approved;
+            Ok(w.version)
+        })
+    }
+
+    fn reject_request(&self, id: RequestId, reason: String) -> Pending<()> {
+        self.change(move |w| {
+            if let Some((r, d)) = w.requests.iter_mut().find(|(r, _)| r.id == id) {
+                r.status = RequestStatus::Rejected;
+                d.reason = Some(reason);
+            }
+            for rule in &mut w.rules {
+                if rule.pending.is_some_and(|(rid, _)| rid == id) {
+                    rule.pending = None;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn withdraw_request(&self, id: RequestId) -> Pending<()> {
+        self.change(move |w| {
+            if let Some((r, _)) = w.requests.iter_mut().find(|(r, _)| r.id == id) {
+                r.status = RequestStatus::Withdrawn;
+            }
+            Ok(())
+        })
+    }
+
+    fn ask_update(&self, _id: RequestId) -> Pending<()> {
+        self.reply(|_| Ok(()))
+    }
+
+    fn explain(
+        &self,
+        from: DeviceId,
+        to: DeviceId,
+        _port: Option<u16>,
+        at: Moment,
+    ) -> Pending<Explanation> {
+        self.read(move |w| {
+            let allow = w.rules.iter().find(|r| r.id == RuleId(2)).cloned();
+            let block = w.rules.iter().find(|r| r.id == RuleId(1)).cloned();
+            let from_name = device_named(w, from).map_or_else(|| "lucia-mbp".into(), |p| p.name.clone());
+            match (from.0, to.0, &at) {
+                (_, 13, _) | (12, _, _) => Explanation {
+                    verdict: Verdict::BlockedByRule,
+                    summary: "Un bloqueo siempre gana, aunque otra regla lo permita.".into(),
+                    deciding: block.into_iter().collect(),
+                    overridden: allow.into_iter().collect(),
+                    path: vec![],
+                    conditions: vec![],
+                    moment_label: "Ahora".into(),
+                },
+                (_, _, Moment::At(label)) => Explanation {
+                    verdict: Verdict::NotNow,
+                    summary: "La única regla que lo permitiría tiene dos condiciones que no se cumplen.".into(),
+                    deciding: allow.into_iter().collect(),
+                    overridden: vec![],
+                    path: vec![],
+                    conditions: vec![
+                        Condition::OutsideSchedule("Fuera de horario: lunes a viernes, 8:00 a 20:00. Vuelve el lunes a las 8:00.".into()),
+                        Condition::Unmet("No cumple: disco sin cifrar, informado hace 2 horas.".into()),
+                        Condition::Met("Cumple: sistema al día.".into()),
+                    ],
+                    moment_label: label.clone(),
+                },
+                (_, 6, _) => Explanation {
+                    verdict: Verdict::NoRule,
+                    summary: "Ninguna regla une devs ni qa con oficina. Todo lo no permitido queda cerrado.".into(),
+                    deciding: vec![],
+                    overridden: vec![],
+                    path: vec![],
+                    conditions: vec![],
+                    moment_label: "Ahora".into(),
+                },
+                _ => Explanation {
+                    verdict: Verdict::Allowed,
+                    summary: "TCP 22 y 443. Lo abre 1 regla y ningún bloqueo aplica.".into(),
+                    deciding: allow.into_iter().collect(),
+                    overridden: vec![],
+                    path: vec![format!("{from_name} es de Lucía, que está en devs"), "build-01 está en build-servers".into()],
+                    conditions: vec![
+                        Condition::Met("Lunes a viernes, 8:00 a 20:00. Activa ahora".into()),
+                        Condition::Met("Cumple: disco cifrado y sistema al día".into()),
+                    ],
+                    moment_label: "Ahora".into(),
+                },
+            }
+        })
+    }
+
+    fn history(&self, filter: HistoryFilter) -> Pending<Vec<PolicyVersion>> {
+        self.read(move |w| {
+            w.history
+                .iter()
+                .filter(|v| match &filter {
+                    HistoryFilter::All => true,
+                    HistoryFilter::Mine => v.author == "Sergio",
+                    HistoryFilter::Rule(id) => v.rule.as_ref().is_some_and(|r| r.id == *id),
+                })
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn version(&self, version: u64) -> Pending<PolicyVersion> {
+        self.reply(move |w| {
+            w.history
+                .iter()
+                .find(|v| v.version == version)
+                .cloned()
+                .ok_or_else(|| BackendError::Refused("esa versión no existe".into()))
+        })
+    }
+
+    fn roles(&self) -> Pending<Vec<RoleSummary>> {
+        self.read(|w| {
+            vec![
+                RoleSummary {
+                    role: Role::Owner,
+                    description: "Todo, incluidos los roles y la organización".into(),
+                    members: 1,
+                },
+                RoleSummary {
+                    role: Role::NetworkAdmin,
+                    description: "Reglas, exit nodes, compartidos y filtro DNS".into(),
+                    members: u32::try_from(w.network_admins.len()).unwrap_or(0),
+                },
+                RoleSummary {
+                    role: Role::PeopleAdmin,
+                    description: "Usuarios, grupos, invitaciones y dispositivos nuevos".into(),
+                    members: 1,
+                },
+                RoleSummary {
+                    role: Role::Auditor,
+                    description: "Ve todo y prueba acceso; no cambia nada".into(),
+                    members: 1,
+                },
+            ]
+        })
+    }
+
+    fn role(&self, role: Role) -> Pending<RoleDetail> {
+        self.read(move |w| RoleDetail {
+            role,
+            members: match role {
+                Role::NetworkAdmin => w.network_admins.clone(),
+                _ => vec![RoleMember {
+                    user: UserId(1),
+                    name: "Sergio Ribera".into(),
+                    initials: "SR".into(),
+                    detail: "Desde el inicio".into(),
+                }],
+            },
+            permissions: match role {
+                Role::Owner => vec![
+                    "Todo lo de los demás roles".into(),
+                    "Asignar roles".into(),
+                    "Configurar la organización".into(),
+                ],
+                Role::NetworkAdmin => vec![
+                    "Crear, editar, activar y desactivar reglas".into(),
+                    "Exit nodes y compartidos con otras organizaciones".into(),
+                    "Filtro DNS de los grupos".into(),
+                    "Aprobar cambios de otros admins de red".into(),
+                ],
+                Role::PeopleAdmin => vec![
+                    "Usuarios y grupos".into(),
+                    "Invitaciones".into(),
+                    "Aprobar dispositivos nuevos".into(),
+                ],
+                Role::Auditor => vec![
+                    "Ver todo".into(),
+                    "Probar acceso".into(),
+                    "Leer el historial".into(),
+                ],
+            },
+            can_assign: w.status.admin.is_some_and(|r| r.owner),
+        })
+    }
+
+    fn set_role_member(&self, role: Role, user: UserId, member: bool) -> Pending<()> {
+        self.change(move |w| {
+            if role == Role::NetworkAdmin {
+                if member {
+                    if !w.network_admins.iter().any(|m| m.user == user) {
+                        let name = w
+                            .users
+                            .iter()
+                            .find(|u| u.id == user)
+                            .map_or_else(|| "Persona".into(), |u| u.name.clone());
+                        w.network_admins.push(RoleMember {
+                            user,
+                            initials: initials(&name),
+                            name,
+                            detail: "Desde hoy".into(),
+                        });
+                    }
+                } else {
+                    w.network_admins.retain(|m| m.user != user);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn exit_node_admin(&self) -> Pending<Vec<ExitNodeAdmin>> {
+        self.read(|_| {
+            vec![
+                ExitNodeAdmin {
+                    device: DeviceId(302),
+                    name: "exit-mia".into(),
+                    detail: "Lo ofrece mia-gw-01 de Ops, hace 1 hora".into(),
+                    pending: true,
+                    online: true,
+                    latency_ms: None,
+                    users_now: 0,
+                    rules: 0,
+                },
+                ExitNodeAdmin {
+                    device: DeviceId(300),
+                    name: "exit-fra".into(),
+                    detail: "Frankfurt, fra-gw-01".into(),
+                    pending: false,
+                    online: true,
+                    latency_ms: Some(14),
+                    users_now: 9,
+                    rules: 2,
+                },
+                ExitNodeAdmin {
+                    device: DeviceId(301),
+                    name: "exit-sao".into(),
+                    detail: "San Pablo, sin conexión hace 2 horas. 1 regla lo usa.".into(),
+                    pending: false,
+                    online: false,
+                    latency_ms: None,
+                    users_now: 0,
+                    rules: 1,
+                },
+            ]
+        })
+    }
+
+    fn shares(&self) -> Pending<Vec<Share>> {
+        self.read(|w| w.shares.clone())
+    }
+
+    fn dns_profiles(&self) -> Pending<DnsAdmin> {
+        self.read(|w| DnsAdmin {
+            profiles: vec![
+                DnsProfile {
+                    name: "Estricto".into(),
+                    summary: "Publicidad, rastreo, malware, DoH externo".into(),
+                    groups: vec![
+                        (GroupId(10), "devs".into()),
+                        (GroupId(19), "oficina".into()),
+                    ],
+                },
+                DnsProfile {
+                    name: "Familiar".into(),
+                    summary: "Malware, adultos, DoH externo".into(),
+                    groups: vec![(GroupId(15), "hogar".into())],
+                },
+                DnsProfile {
+                    name: "Mínimo".into(),
+                    summary: "Solo malware".into(),
+                    groups: vec![(GroupId(18), "qa".into())],
+                },
+            ],
+            allowed_domains: 12,
+            unblock_requests: 3,
+            enforced: w.dns.enforced,
+        })
+    }
+
+    fn dns_group(&self, group: GroupId) -> Pending<DnsGroup> {
+        self.read(move |w| {
+            let name = w
+                .groups
+                .iter()
+                .find(|g| g.id == group)
+                .map_or_else(|| "devs".into(), |g| g.name.clone());
+            DnsGroup {
+                group: name,
+                devices: 48,
+                enabled: true,
+                profile: "Estricto".into(),
+                summary: "Publicidad y rastreo, malware y DoH externo".into(),
+                lists: vec![
+                    BlockList {
+                        name: "Publicidad y rastreo".into(),
+                        detail: "Formato hosts, actualizada hoy, 112 mil reglas".into(),
+                        tone: ListTone::Ads,
+                    },
+                    BlockList {
+                        name: "Malware".into(),
+                        detail: "Formato dominios, actualizada hoy, 38 mil reglas".into(),
+                        tone: ListTone::Malware,
+                    },
+                    BlockList {
+                        name: "DoH externo".into(),
+                        detail: "Bloquea resolvers públicos que saltean el filtro".into(),
+                        tone: ListTone::Doh,
+                    },
+                ],
+                allowed: 3,
+            }
+        })
+    }
+
+    fn posture(&self, device: DeviceId) -> Pending<DevicePosture> {
+        self.read(move |w| DevicePosture {
+            device: device_named(w, device)
+                .map_or_else(|| "tomas-thinkpad".into(), |p| p.name.clone()),
+            items: vec![
+                PostureItem {
+                    check: PostureCheck::OsCurrent,
+                    detail: "Windows 11, actualizado hace 6 días".into(),
+                    meets: true,
+                },
+                PostureItem {
+                    check: PostureCheck::DiskEncrypted,
+                    detail: "BitLocker apagado".into(),
+                    meets: false,
+                },
+                PostureItem {
+                    check: PostureCheck::ScreenLock,
+                    detail: "A los 5 minutos".into(),
+                    meets: true,
+                },
+                PostureItem {
+                    check: PostureCheck::Firewall,
+                    detail: "Activo".into(),
+                    meets: true,
+                },
+                PostureItem {
+                    check: PostureCheck::ClientVersion,
+                    detail: "1.4.2".into(),
+                    meets: true,
+                },
+            ],
+            reported: Ago(7_200),
+            rules_affected: 1,
+        })
+    }
+}
+
+/// Mutable access for scenario tweaks in tests and screenshots.
+impl MockBackend {
+    pub fn with_world(&self, edit: impl FnOnce(&mut MockWorld<'_>)) {
+        let mut world = self.world.borrow_mut();
+        edit(&mut MockWorld(&mut world));
+    }
+}
+
+/// Narrow view of the mock state for tests.
+#[derive(Debug)]
+pub struct MockWorld<'a>(&'a mut World);
+
+impl MockWorld<'_> {
+    pub const fn connection(&mut self, connection: Connection) {
+        self.0.status.connection = connection;
+    }
+    pub fn enrollment(&mut self, enrollment: Enrollment) {
+        self.0.status.enrollment = enrollment;
+    }
+    pub fn clear_peers(&mut self) {
+        self.0.peers.truncate(1);
+    }
+    pub fn exit_node(&mut self, index: usize) {
+        self.0.status.exit_node = self.0.exit_choices.get(index).cloned();
+    }
+    pub const fn dns_enforced(&mut self, enforced: bool) {
+        self.0.dns.enforced = enforced;
+    }
+    pub fn dns_empty(&mut self) {
+        self.0.dns.recent.clear();
+        self.0.dns.blocked_today = 0;
+        self.0.dns.queries_today = 214;
+        self.0.status.dns_blocked_today = 0;
+    }
+    pub fn clear_approvals(&mut self) {
+        self.0.approvals.clear();
+        self.0.status.pending_approvals = 0;
+    }
+    pub fn clear_rules(&mut self) {
+        self.0.rules.clear();
+    }
+    pub const fn dns_paused(&mut self) {
+        self.0.dns.enabled = false;
+        self.0.status.dns_active = false;
+    }
+    /// Peers in a given path, for state screenshots.
+    pub fn all_peers(&mut self, path: &PeerPath) {
+        for peer in &mut self.0.peers {
+            peer.path = path.clone();
+        }
+    }
+    #[must_use]
+    pub const fn peer_count(&self) -> usize {
+        self.0.peers.len()
+    }
+    #[must_use]
+    pub const fn rule_count(&self) -> usize {
+        self.0.rules.len()
+    }
+    #[must_use]
+    pub const fn version(&self) -> u64 {
+        self.0.version
+    }
+}

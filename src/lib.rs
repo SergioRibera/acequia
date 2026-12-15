@@ -7,6 +7,12 @@
 //! - iOS `staticlib`, linked into the Xcode app — same `mobile_main`.
 
 pub mod app;
+pub mod backend;
+pub mod platform;
+pub mod ui;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile;
 
 #[cfg(not(any(
     target_os = "android",

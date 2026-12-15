@@ -1,0 +1,406 @@
+//! Root of the interface: providers, event loop, tab shell and overlays.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use freya::prelude::*;
+use futures_util::StreamExt;
+
+use crate::backend::{BackendEvent, BackendHandle, Enrollment, Notice};
+use crate::ui::kit::{Action, OnSelect, SnackView, TabBar};
+use crate::ui::nav::{Nav, Route, Tab};
+use crate::ui::screens;
+use crate::ui::screens::rules::Draft;
+use crate::ui::store::{LocalSettings, Snacks, Store};
+use crate::ui::theme::{FONT_FAMILY, FormFactor, Insets, Look, ThemeMode};
+
+/// Platform services the interface asks for (istmo plugins in the app,
+/// recorders in tests).
+pub trait Platform {
+    /// Shows an OS notification (design/policy-editor.md 3.4).
+    fn notify(&self, notice: &Notice);
+    /// Copies text to the clipboard.
+    fn copy(&self, text: &str);
+    /// Opens a URL or a system settings page.
+    fn open(&self, url: &str);
+    /// Shares text through the system share sheet.
+    fn share(&self, text: &str);
+    /// Turns start-at-login on or off.
+    fn set_autostart(&self, on: bool);
+    /// Whether the app is in front, which decides snackbar or OS notification.
+    fn foreground(&self) -> bool;
+    /// Hides the tray popover (Escape at a root screen, focus lost).
+    fn dismiss(&self);
+}
+
+/// Shared handle to the [`Platform`].
+#[derive(Clone)]
+pub struct PlatformHandle(pub Rc<dyn Platform>);
+
+impl PartialEq for PlatformHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for PlatformHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PlatformHandle")
+    }
+}
+
+impl std::ops::Deref for PlatformHandle {
+    type Target = dyn Platform;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref()
+    }
+}
+
+/// How one window of the interface starts.
+#[derive(Clone, PartialEq)]
+pub struct UiConfig {
+    pub backend: BackendHandle,
+    pub platform: PlatformHandle,
+    pub form: FormFactor,
+    pub insets: Insets,
+    pub theme: ThemeMode,
+    /// Whether the OS theme is dark when the window opens.
+    pub system_dark: bool,
+    /// Later changes of the OS theme (istmo theme preference).
+    pub theme_feed: Feed<bool>,
+    /// `acequia://` links to open (notification taps, tray menu, OS).
+    pub links: Feed<String>,
+    /// Starting route on the network tab (screenshots and deep links).
+    pub start: Option<(Tab, Route)>,
+}
+
+/// Values pushed into the interface from outside (OS theme changes, deep
+/// links from notifications and the tray). The root takes the receiver once.
+pub struct Feed<T>(pub Rc<std::cell::RefCell<Option<futures_channel::mpsc::UnboundedReceiver<T>>>>);
+
+impl<T> Feed<T> {
+    #[must_use]
+    pub fn new(rx: futures_channel::mpsc::UnboundedReceiver<T>) -> Self {
+        Self(Rc::new(std::cell::RefCell::new(Some(rx))))
+    }
+
+    /// A feed nothing writes to.
+    #[must_use]
+    pub fn none() -> Self {
+        Self(Rc::new(std::cell::RefCell::new(None)))
+    }
+
+    fn take(&self) -> Option<futures_channel::mpsc::UnboundedReceiver<T>> {
+        self.0.borrow_mut().take()
+    }
+}
+
+impl<T> Clone for Feed<T> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T> Default for Feed<T> {
+    fn default() -> Self {
+        Self::none()
+    }
+}
+
+impl<T> PartialEq for Feed<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[must_use]
+pub fn use_platform() -> PlatformHandle {
+    use_consume::<PlatformHandle>()
+}
+
+/// The platform from context outside of a hook position (inside builders).
+fn use_platform_peek() -> PlatformHandle {
+    consume_context::<PlatformHandle>()
+}
+
+/// The root component.
+#[derive(Clone, PartialEq)]
+pub struct Root {
+    pub config: UiConfig,
+}
+
+impl Component for Root {
+    fn render(&self) -> impl IntoElement {
+        let config = self.config.clone();
+        use_provide_context(|| config.backend.clone());
+        use_provide_context(|| config.platform.clone());
+        let store = use_provide_context(|| {
+            let mut nav = Nav::default();
+            if let Some((tab, route)) = config.start.clone() {
+                nav.open(tab, route);
+            }
+            Store {
+                status: State::create(None),
+                peers: State::create(None),
+                nav: State::create(nav),
+                snacks: State::create(Snacks::default()),
+                draft: State::create(Draft::default()),
+                theme: State::create(config.theme),
+                settings: State::create(LocalSettings::default()),
+                revision: State::create(0),
+            }
+        });
+        let initial_dark = config.system_dark;
+        let system_dark = use_state(|| initial_dark);
+        let feed = config.theme_feed.clone();
+        use_hook(move || {
+            if let Some(mut rx) = feed.take() {
+                let mut system_dark = system_dark;
+                spawn(async move {
+                    while let Some(dark) = rx.next().await {
+                        system_dark.set(dark);
+                    }
+                });
+            }
+        });
+        let mut look = use_provide_context(|| {
+            State::create(Look {
+                palette: config.theme.palette(*system_dark.peek()),
+                form: config.form,
+                insets: config.insets,
+            })
+        });
+        let form = config.form;
+        let insets = config.insets;
+        use_side_effect(move || {
+            let palette = store.theme.read().palette(*system_dark.read());
+            look.set_if_modified(Look {
+                palette,
+                form,
+                insets,
+            });
+        });
+
+        let links = config.links.clone();
+        use_hook(move || {
+            if let Some(mut rx) = links.take() {
+                spawn(async move {
+                    while let Some(link) = rx.next().await {
+                        screens::open_link(store, &link);
+                    }
+                });
+            }
+        });
+        let dismiss_platform = config.platform.clone();
+        let tray = config.form == FormFactor::Tray;
+        let focused = freya::prelude::Platform::get()
+            .current_window()
+            .is_app_focused;
+        use_side_effect(move || {
+            if tray && !*focused.read() {
+                dismiss_platform.dismiss();
+            }
+        });
+        let backend = config.backend.clone();
+        let platform = config.platform;
+        use_hook(move || {
+            let mut status = store.status;
+            let mut peers = store.peers;
+            let initial = backend.status();
+            let initial_peers = backend.peers();
+            spawn(async move {
+                if let Ok(s) = initial.await {
+                    status.set(Some(s));
+                }
+                if let Ok(p) = initial_peers.await {
+                    peers.set(Some(p));
+                }
+            });
+            let mut events = backend.events();
+            spawn(async move {
+                while let Some(event) = events.next().await {
+                    match event {
+                        BackendEvent::Status(s) => status.set(Some(s)),
+                        BackendEvent::Peers(p) => peers.set(Some(p)),
+                        BackendEvent::Approvals(n) => {
+                            if let Some(s) = status.write().as_mut() {
+                                s.pending_approvals = n;
+                            }
+                        }
+                        BackendEvent::Notice(notice) => deliver(&platform, store, notice),
+                    }
+                }
+            });
+        });
+
+        let p = look.read().palette;
+        let status = store.status.read().clone();
+        let body: Element = match status.as_ref().map(|s| &s.enrollment) {
+            None => crate::ui::kit::loading(p).into_element(),
+            Some(Enrollment::None) => screens::onboarding::Onboarding.into_element(),
+            Some(Enrollment::Pending { device, code }) => screens::onboarding::Waiting {
+                device: device.clone(),
+                code: code.clone(),
+            }
+            .into_element(),
+            Some(Enrollment::ServiceMissing) => screens::onboarding::ServiceMissing.into_element(),
+            Some(Enrollment::Enrolled) => Tabs.into_element(),
+        };
+        rect()
+            .expanded()
+            .background(p.ground)
+            .color(p.ink)
+            .font_family(FONT_FAMILY)
+            .content(Content::flex())
+            .maybe(insets.top > 0., |r| {
+                r.child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::px(insets.top))
+                        .background(p.ground),
+                )
+            })
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .child(body),
+            )
+            .maybe(insets.bottom > 0., |r| {
+                r.child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::px(insets.bottom))
+                        .background(p.ground),
+                )
+            })
+            .child(SnackHost)
+    }
+}
+
+/// OS notification when the app is in the background, snackbar otherwise.
+fn deliver(platform: &PlatformHandle, store: Store, notice: Notice) {
+    if !platform.foreground() && store.settings.peek().notifications {
+        platform.notify(&notice);
+        return;
+    }
+    let mut snack = crate::ui::kit::Snack::info(notice.id.clone(), notice.title.clone());
+    if let Some(action) = notice.action.clone() {
+        let link = notice.link;
+        snack = snack.action(action, move || screens::open_link(store, &link));
+    }
+    store.snack(snack);
+}
+
+/// Tabs: the current screen of the selected tab plus the tab bar.
+#[derive(Clone, Copy, PartialEq)]
+struct Tabs;
+
+impl Component for Tabs {
+    fn render(&self) -> impl IntoElement {
+        let store = crate::ui::store::use_store();
+        let nav = store.nav.read().clone();
+        let status = store.status.read().clone();
+        let admin = status.as_ref().and_then(|s| s.admin).is_some();
+        let badge = status.as_ref().map_or(0, |s| s.pending_approvals);
+        let route = nav.current().clone();
+        let hides = route.hides_tabs();
+        let tabs: Vec<Tab> = if admin {
+            vec![Tab::Network, Tab::Dns, Tab::Admin, Tab::Settings]
+        } else {
+            vec![Tab::Network, Tab::Dns, Tab::Settings]
+        };
+        let mut nav_state = store.nav;
+        let select = OnSelect::new(move |i| {
+            if let Some(tab) = tabs.get(i).copied() {
+                nav_state.write().select(tab);
+            }
+        });
+        rect()
+            .expanded()
+            .content(Content::flex())
+            .on_global_key_down({
+                let platform = crate::ui::shell::use_platform_peek();
+                move |e: Event<KeyboardEventData>| {
+                    if e.key == Key::Named(NamedKey::Escape) && !nav_state.write().back() {
+                        platform.dismiss();
+                    }
+                }
+            })
+            .child(
+                rect().width(Size::fill()).height(Size::flex(1.)).child(
+                    rect()
+                        .expanded()
+                        .key(format!("{:?}{}", route, nav.depth()))
+                        .child(screens::screen(&route)),
+                ),
+            )
+            .maybe(!hides, |r| {
+                r.child(TabBar {
+                    selected: nav.tab,
+                    admin,
+                    badge,
+                    on_select: select,
+                })
+            })
+    }
+}
+
+/// Floating snackbar, 12 px above the bottom bar and never in the flow.
+#[derive(Clone, Copy, PartialEq)]
+struct SnackHost;
+
+impl Component for SnackHost {
+    fn render(&self) -> impl IntoElement {
+        let store = crate::ui::store::use_store();
+        let look = crate::ui::theme::use_look();
+        let hovered = use_state(|| false);
+        let mut snacks = store.snacks;
+        let visible = snacks.read().visible.clone();
+        let current = visible.as_ref().map(|(id, s)| (*id, s.action.is_some()));
+        use_side_effect_with_deps(&current, move |current| {
+            if let Some((id, with_action)) = *current {
+                spawn(async move {
+                    let wait = Duration::from_secs(if with_action { 8 } else { 4 });
+                    loop {
+                        async_io::Timer::after(wait).await;
+                        if *hovered.peek() {
+                            continue;
+                        }
+                        snacks.write().dismiss(id);
+                        break;
+                    }
+                });
+            }
+        });
+        let Some((id, snack)) = visible else {
+            return rect().into_element();
+        };
+        let route = store.nav.read().current().clone();
+        let enrolled = store
+            .status
+            .read()
+            .as_ref()
+            .is_some_and(|s| s.enrollment == Enrollment::Enrolled);
+        let bar = if !enrolled {
+            0.
+        } else if route.hides_tabs() {
+            61.
+        } else {
+            57.
+        };
+        let bottom = bar + 12. + look.insets.bottom;
+        rect()
+            .position(Position::new_global().bottom(bottom).left(0.))
+            .layer(Layer::Overlay)
+            .width(Size::window_percent(100.))
+            .padding((0., 16.))
+            .center()
+            .child(SnackView {
+                snack,
+                on_dismiss: Action::new(move || snacks.write().dismiss(id)),
+                hovered,
+            })
+            .into_element()
+    }
+}

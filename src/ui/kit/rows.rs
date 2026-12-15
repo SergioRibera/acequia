@@ -1,0 +1,647 @@
+//! Rows inside cards: `NavRow`, `PeerRow`, field rows, result rows and the
+//! Connection card.
+
+use freya::prelude::*;
+
+use super::{
+    Action, Spinner, Toggle, avatar, badge, interactive, line, meta, status_mark, text,
+    use_interaction,
+};
+use crate::backend::{Connection, DeviceKind, Peer, PeerPath};
+use crate::ui::icons::{Icon, IconName};
+use crate::ui::theme::{Palette, use_look};
+
+/// What sits at the right end of a [`NavRow`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Trailing {
+    Chevron,
+    Value(String),
+    /// Value made of parts separated by a dot.
+    Meta(Vec<String>),
+    Badge(u32),
+    Count(u32),
+    Toggle {
+        on: bool,
+        locked: bool,
+    },
+    Nothing,
+}
+
+/// `NavRow`: link, value, badge, toggle, destructive and disabled variants.
+#[derive(Clone, PartialEq)]
+pub struct NavRow {
+    icon: Option<IconName>,
+    label: String,
+    trailing: Trailing,
+    destructive: bool,
+    enabled: bool,
+    on_press: Option<Action>,
+}
+
+impl NavRow {
+    pub fn new(icon: IconName, label: impl Into<String>) -> Self {
+        Self {
+            icon: Some(icon),
+            label: label.into(),
+            trailing: Trailing::Chevron,
+            destructive: false,
+            enabled: true,
+            on_press: None,
+        }
+    }
+    #[must_use]
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.trailing = Trailing::Value(value.into());
+        self
+    }
+    #[must_use]
+    pub fn trailing(mut self, trailing: Trailing) -> Self {
+        self.trailing = trailing;
+        self
+    }
+    #[must_use]
+    pub fn destructive(mut self) -> Self {
+        self.destructive = true;
+        self.trailing = Trailing::Nothing;
+        self
+    }
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    #[must_use]
+    pub fn on_press(mut self, action: impl FnMut() + 'static) -> Self {
+        self.on_press = Some(Action::new(action));
+        self
+    }
+}
+
+impl Component for NavRow {
+    fn render(&self) -> impl IntoElement {
+        let look = use_look();
+        let p = look.palette;
+        let state = use_interaction();
+        let hovered = *state.hovered.read() && self.enabled;
+        let ink = if self.destructive { p.danger } else { p.ink };
+        let icon_ink = if self.destructive {
+            p.danger
+        } else {
+            p.ink_muted
+        };
+        let is_toggle = matches!(self.trailing, Trailing::Toggle { .. });
+        let trailing: Element = match &self.trailing {
+            Trailing::Chevron => {
+                Icon::new(IconName::ChevronRight, 16., p.ink_subtle).into_element()
+            }
+            Trailing::Value(v) => rect()
+                .horizontal()
+                .cross_align(Alignment::center())
+                .spacing(12.)
+                .child(line(v.clone(), 13., 400, p.ink_subtle).max_width(Size::px(170.)))
+                .child(Icon::new(IconName::ChevronRight, 16., p.ink_subtle))
+                .into_element(),
+            Trailing::Meta(parts) => rect()
+                .horizontal()
+                .cross_align(Alignment::center())
+                .spacing(12.)
+                .child(meta(parts, 13., p.ink_subtle))
+                .child(Icon::new(IconName::ChevronRight, 16., p.ink_subtle))
+                .into_element(),
+            Trailing::Badge(n) => rect()
+                .horizontal()
+                .cross_align(Alignment::center())
+                .spacing(12.)
+                .child(badge(*n, true, p))
+                .child(Icon::new(IconName::ChevronRight, 16., p.ink_subtle))
+                .into_element(),
+            Trailing::Count(n) => rect()
+                .horizontal()
+                .cross_align(Alignment::center())
+                .spacing(12.)
+                .child(line(n.to_string(), 13., 400, p.ink_subtle))
+                .child(Icon::new(IconName::ChevronRight, 16., p.ink_subtle))
+                .into_element(),
+            Trailing::Toggle { on, locked } => {
+                let action = self.on_press.clone();
+                Toggle::new(*on, self.label.clone())
+                    .locked(*locked)
+                    .enabled(self.enabled)
+                    .on_change(move || {
+                        if let Some(a) = &action {
+                            a.call();
+                        }
+                    })
+                    .into_element()
+            }
+            Trailing::Nothing => rect().into_element(),
+        };
+        let mut el = rect()
+            .horizontal()
+            .content(Content::flex())
+            .cross_align(Alignment::center())
+            .spacing(12.)
+            .width(Size::fill())
+            .height(Size::px(48.))
+            .padding((0., 12.))
+            .background(if hovered && !is_toggle {
+                p.sunken
+            } else {
+                p.surface
+            })
+            .opacity(if self.enabled { 1. } else { 0.4 })
+            .map(self.icon, |r, i| r.child(Icon::new(i, 18., icon_ink)))
+            .child(
+                line(
+                    self.label.clone(),
+                    look.form.body(),
+                    if self.destructive { 600 } else { 400 },
+                    ink,
+                )
+                .width(Size::flex(1.)),
+            )
+            .child(trailing);
+        if state.keyboard_focused() && !is_toggle {
+            el = el.shadow(Shadow::new().inset().spread(2.).color(p.focus));
+        }
+        if is_toggle {
+            el
+        } else {
+            interactive(
+                el,
+                state,
+                self.enabled,
+                AccessibilityRole::Link,
+                self.on_press.clone(),
+            )
+        }
+    }
+}
+
+/// Icon of a device kind.
+#[must_use]
+pub const fn device_icon(kind: DeviceKind) -> IconName {
+    match kind {
+        DeviceKind::Laptop => IconName::Laptop,
+        DeviceKind::Server => IconName::Server,
+        DeviceKind::Phone => IconName::Phone,
+    }
+}
+
+/// Right-hand text of a peer row: "directo, 3 ms", "relay sa-east, 41 ms".
+#[must_use]
+pub fn path_parts(path: &PeerPath) -> Vec<String> {
+    match path {
+        PeerPath::Direct { latency_ms } => vec!["directo".into(), format!("{latency_ms} ms")],
+        PeerPath::Relay { region, latency_ms } => {
+            vec![format!("relay {region}"), format!("{latency_ms} ms")]
+        }
+        PeerPath::Connecting => vec!["conectando".into()],
+        PeerPath::Offline { since } => vec![since.to_string()],
+        PeerPath::Blocked => vec!["bloqueado".into()],
+    }
+}
+
+/// `PeerRow`: 5 states by selected.
+#[derive(Clone, PartialEq)]
+pub struct PeerRow {
+    peer: Peer,
+    subtitle: Option<Vec<String>>,
+    path_override: Option<Vec<String>>,
+    selected: bool,
+    on_press: Option<Action>,
+}
+
+impl PeerRow {
+    #[must_use]
+    pub const fn new(peer: Peer) -> Self {
+        Self {
+            peer,
+            subtitle: None,
+            path_override: None,
+            selected: false,
+            on_press: None,
+        }
+    }
+    #[must_use]
+    pub fn subtitle(mut self, parts: Vec<String>) -> Self {
+        self.subtitle = Some(parts);
+        self
+    }
+    #[must_use]
+    pub fn path_text(mut self, parts: Vec<String>) -> Self {
+        self.path_override = Some(parts);
+        self
+    }
+    #[must_use]
+    pub const fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+    #[must_use]
+    pub fn on_press(mut self, action: impl FnMut() + 'static) -> Self {
+        self.on_press = Some(Action::new(action));
+        self
+    }
+}
+
+impl Component for PeerRow {
+    fn render(&self) -> impl IntoElement {
+        let look = use_look();
+        let p = look.palette;
+        let state = use_interaction();
+        let hovered = *state.hovered.read();
+        let peer = &self.peer;
+        let mut owner = vec![peer.owner.clone()];
+        owner.extend(peer.groups.iter().cloned());
+        let subtitle = self.subtitle.clone().unwrap_or(owner);
+        let path = self
+            .path_override
+            .clone()
+            .unwrap_or_else(|| path_parts(&peer.path));
+        let path_color = if peer.path == PeerPath::Blocked {
+            p.danger
+        } else {
+            p.ink_subtle
+        };
+        let bg = if self.selected {
+            p.selection
+        } else if hovered {
+            p.sunken
+        } else {
+            p.surface
+        };
+        let mut el = rect()
+            .horizontal()
+            .content(Content::flex())
+            .cross_align(Alignment::center())
+            .spacing(10.)
+            .width(Size::fill())
+            .height(Size::px(52.))
+            .padding((0., 8., 0., 12.))
+            .background(bg)
+            .a11y_alt(format!("{}, {}", peer.name, path.join(" ")))
+            .child(status_mark(&peer.path, p))
+            .child(Icon::new(device_icon(peer.kind), 18., p.ink_muted))
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .child(line(peer.name.clone(), look.form.body(), 600, p.ink))
+                    .child(meta(&subtitle, 12., p.ink_subtle)),
+            )
+            .child(meta(&path, 12., path_color))
+            .child(Icon::new(IconName::ChevronRight, 16., p.ink_subtle));
+        if state.keyboard_focused() {
+            el = el.shadow(Shadow::new().inset().spread(2.).color(p.focus));
+        }
+        interactive(
+            el,
+            state,
+            true,
+            AccessibilityRole::Link,
+            self.on_press.clone(),
+        )
+    }
+}
+
+/// Label above a value, with an optional copy button (device addresses).
+#[derive(Clone, PartialEq)]
+pub struct FieldRow {
+    label: String,
+    value: String,
+    value_color: Option<Color>,
+    on_copy: Option<Action>,
+}
+
+impl FieldRow {
+    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            value_color: None,
+            on_copy: None,
+        }
+    }
+    #[must_use]
+    pub const fn color(mut self, color: Color) -> Self {
+        self.value_color = Some(color);
+        self
+    }
+    #[must_use]
+    pub fn on_copy(mut self, action: impl FnMut() + 'static) -> Self {
+        self.on_copy = Some(Action::new(action));
+        self
+    }
+}
+
+impl Component for FieldRow {
+    fn render(&self) -> impl IntoElement {
+        let look = use_look();
+        let p = look.palette;
+        let copy = self.on_copy.clone();
+        rect()
+            .horizontal()
+            .content(Content::flex())
+            .cross_align(Alignment::center())
+            .width(Size::fill())
+            .padding((8., 4., 8., 12.))
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .spacing(2.)
+                    .child(line(self.label.clone(), 12., 400, p.ink_subtle))
+                    .child(
+                        text(
+                            self.value.clone(),
+                            look.form.body(),
+                            400,
+                            self.value_color.unwrap_or(p.ink),
+                        )
+                        .width(Size::fill()),
+                    ),
+            )
+            .maybe_child(copy.map(|action| {
+                super::IconButton::new(
+                    IconName::Copy,
+                    format!("Copiar {}", self.label.to_lowercase()),
+                )
+                .icon_size(16.)
+                .on_press(move || action.call())
+            }))
+    }
+}
+
+/// Small row with a label at the left and a bold value at the right.
+pub fn stat_row(
+    label: impl Into<String>,
+    value: impl Into<String>,
+    value_color: Color,
+    palette: Palette,
+) -> Rect {
+    rect()
+        .horizontal()
+        .content(Content::flex())
+        .width(Size::fill())
+        .cross_align(Alignment::center())
+        .child(line(label, 13., 400, palette.ink_muted).width(Size::flex(1.)))
+        .child(line(value, 13., 600, value_color))
+}
+
+/// What a [`ResultRow`] shows at its right end.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ResultEnd {
+    Chevron,
+    Check(bool),
+    Toggle(bool),
+    Pill(String, super::PillTone),
+    Count(u32),
+    Remove,
+    Nothing,
+}
+
+/// Picker and list row: tile icon, title, detail, trailing mark.
+#[derive(Clone, PartialEq)]
+pub struct ResultRow {
+    icon: IconName,
+    tone: super::TileTone,
+    title: String,
+    detail: String,
+    end: ResultEnd,
+    selected: bool,
+    dimmed: bool,
+    extra: Option<Element>,
+    avatar: Option<String>,
+    on_press: Option<Action>,
+}
+
+impl ResultRow {
+    pub fn new(icon: IconName, title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            icon,
+            tone: super::TileTone::Neutral,
+            title: title.into(),
+            detail: detail.into(),
+            end: ResultEnd::Chevron,
+            selected: false,
+            dimmed: false,
+            extra: None,
+            avatar: None,
+            on_press: None,
+        }
+    }
+    #[must_use]
+    pub const fn tone(mut self, tone: super::TileTone) -> Self {
+        self.tone = tone;
+        self
+    }
+    #[must_use]
+    pub fn end(mut self, end: ResultEnd) -> Self {
+        self.end = end;
+        self
+    }
+    #[must_use]
+    pub const fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+    #[must_use]
+    pub const fn dimmed(mut self, dimmed: bool) -> Self {
+        self.dimmed = dimmed;
+        self
+    }
+    #[must_use]
+    pub fn extra(mut self, extra: impl IntoElement) -> Self {
+        self.extra = Some(extra.into_element());
+        self
+    }
+    #[must_use]
+    pub fn avatar(mut self, initials: impl Into<String>) -> Self {
+        self.avatar = Some(initials.into());
+        self
+    }
+    #[must_use]
+    pub fn on_press(mut self, action: impl FnMut() + 'static) -> Self {
+        self.on_press = Some(Action::new(action));
+        self
+    }
+}
+
+impl Component for ResultRow {
+    fn render(&self) -> impl IntoElement {
+        let look = use_look();
+        let p = look.palette;
+        let state = use_interaction();
+        let hovered = *state.hovered.read() && self.on_press.is_some();
+        let action = self.on_press.clone();
+        let end: Element = match &self.end {
+            ResultEnd::Chevron => {
+                Icon::new(IconName::ChevronRight, 16., p.ink_subtle).into_element()
+            }
+            ResultEnd::Check(true) => Icon::new(IconName::Check, 18., p.accent_ink).into_element(),
+            ResultEnd::Check(false) | ResultEnd::Nothing => rect().into_element(),
+            ResultEnd::Toggle(on) => Toggle::new(*on, self.title.clone())
+                .on_change(move || {
+                    if let Some(a) = &action {
+                        a.call();
+                    }
+                })
+                .into_element(),
+            ResultEnd::Pill(label, tone) => super::pill(label, *tone, p).into_element(),
+            ResultEnd::Count(n) => line(n.to_string(), 13., 600, p.ink_muted).into_element(),
+            ResultEnd::Remove => Icon::new(IconName::X, 16., p.ink_muted).into_element(),
+        };
+        let lead: Element = match &self.avatar {
+            Some(initials) => avatar(initials, 32., p).into_element(),
+            None => super::tile(self.icon, self.tone, p).into_element(),
+        };
+        let toggle = matches!(self.end, ResultEnd::Toggle(_));
+        let mut el = rect()
+            .horizontal()
+            .content(Content::flex())
+            .cross_align(Alignment::center())
+            .spacing(10.)
+            .width(Size::fill())
+            .min_height(Size::px(52.))
+            .padding((10., 12.))
+            .background(if self.selected {
+                p.selection
+            } else if hovered {
+                p.sunken
+            } else {
+                p.surface
+            })
+            .opacity(if self.dimmed { 0.6 } else { 1. })
+            .child(lead)
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .spacing(2.)
+                    .child(line(self.title.clone(), look.form.body(), 600, p.ink))
+                    .maybe(!self.detail.is_empty(), |r| {
+                        r.child(
+                            text(self.detail.clone(), 12., 400, p.ink_subtle).width(Size::fill()),
+                        )
+                    })
+                    .maybe_child(self.extra.clone()),
+            )
+            .child(end);
+        if state.keyboard_focused() && !toggle {
+            el = el.shadow(Shadow::new().inset().spread(2.).color(p.focus));
+        }
+        if toggle {
+            el
+        } else {
+            interactive(
+                el,
+                state,
+                self.on_press.is_some(),
+                AccessibilityRole::Button,
+                self.on_press.clone(),
+            )
+        }
+    }
+}
+
+/// Connection card: status first, with its switch (Connection component).
+#[derive(Clone, PartialEq)]
+pub struct ConnectionCard {
+    pub connection: Connection,
+    pub subtitle: Vec<String>,
+    pub on_toggle: Option<Action>,
+}
+
+impl Component for ConnectionCard {
+    fn render(&self) -> impl IntoElement {
+        let p = use_look().palette;
+        let (title, icon, tint, bg, on, enabled) = match &self.connection {
+            Connection::Connected => (
+                "Conectado",
+                IconName::Power,
+                p.status_connected,
+                p.accent_subtle,
+                true,
+                true,
+            ),
+            Connection::Connecting { .. } => (
+                "Conectando",
+                IconName::Loader,
+                p.status_connecting,
+                p.warning_subtle,
+                true,
+                true,
+            ),
+            Connection::Degraded => (
+                "Conectado con avisos",
+                IconName::Alert,
+                p.status_connecting,
+                p.warning_subtle,
+                true,
+                true,
+            ),
+            Connection::Disconnected | Connection::SessionExpired => (
+                "Desconectado",
+                IconName::Power,
+                p.ink_subtle,
+                p.sunken,
+                false,
+                true,
+            ),
+            Connection::ServiceDown { .. } => (
+                "Servicio no disponible",
+                IconName::Alert,
+                p.danger,
+                p.danger_subtle,
+                false,
+                false,
+            ),
+        };
+        let indicator: Element = if matches!(self.connection, Connection::Connecting { .. }) {
+            Spinner::new(22., tint).into_element()
+        } else {
+            Icon::new(icon, 22., tint).into_element()
+        };
+        let action = self.on_toggle.clone();
+        let subtitle = self.subtitle.clone();
+        card(p)
+            .horizontal()
+            .content(Content::flex())
+            .cross_align(Alignment::center())
+            .spacing(12.)
+            .padding((12., 16., 12., 12.))
+            .a11y_role(AccessibilityRole::Group)
+            .a11y_alt(format!("{title}. {}", subtitle.join(", ")))
+            .child(
+                rect()
+                    .width(Size::px(44.))
+                    .height(Size::px(44.))
+                    .corner_radius(22.)
+                    .background(bg)
+                    .center()
+                    .child(indicator),
+            )
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .spacing(2.)
+                    .child(line(title, 16., 600, p.ink))
+                    .child(if subtitle.len() > 1 {
+                        meta(&subtitle, 13., p.ink_muted)
+                    } else {
+                        text(subtitle.join(""), 13., 400, p.ink_muted)
+                            .width(Size::fill())
+                            .into_element()
+                    }),
+            )
+            .child(
+                Toggle::new(on, "Conexión a la red")
+                    .enabled(enabled && action.is_some())
+                    .on_change(move || {
+                        if let Some(a) = &action {
+                            a.call();
+                        }
+                    }),
+            )
+    }
+}
+
+use super::card;

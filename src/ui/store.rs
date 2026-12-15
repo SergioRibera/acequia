@@ -1,0 +1,204 @@
+//! Shared state of the interface and the async loading helper.
+
+use std::collections::VecDeque;
+use std::future::Future;
+
+use freya::prelude::*;
+
+use crate::backend::{BackendError, BackendHandle, Peer, Pending, Status};
+use crate::ui::kit::{Action, Snack};
+use crate::ui::nav::{Nav, Route, Tab};
+use crate::ui::screens::rules::Draft;
+use crate::ui::theme::ThemeMode;
+
+/// Settings kept by the app itself (not by the service).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LocalSettings {
+    pub autostart: bool,
+    pub notifications: bool,
+}
+
+impl Default for LocalSettings {
+    fn default() -> Self {
+        Self {
+            autostart: true,
+            notifications: true,
+        }
+    }
+}
+
+/// Snackbar queue: one visible, at most three waiting (design 6).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Snacks {
+    pub visible: Option<(u64, Snack)>,
+    queue: VecDeque<Snack>,
+    next: u64,
+}
+
+impl Snacks {
+    pub fn push(&mut self, snack: Snack) {
+        let replaces = self
+            .visible
+            .as_ref()
+            .is_some_and(|(_, v)| v.subject == snack.subject);
+        if self.visible.is_none() || replaces {
+            self.next += 1;
+            self.visible = Some((self.next, snack));
+        } else {
+            self.queue.retain(|q| q.subject != snack.subject);
+            self.queue.push_back(snack);
+            while self.queue.len() > 3 {
+                self.queue.pop_front();
+            }
+        }
+    }
+
+    /// Hides the visible snack `id` and shows the next one.
+    pub fn dismiss(&mut self, id: u64) {
+        if self.visible.as_ref().is_some_and(|(v, _)| *v == id) {
+            self.visible = self.queue.pop_front().map(|s| {
+                self.next += 1;
+                (self.next, s)
+            });
+        }
+    }
+}
+
+/// Everything shared between screens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Store {
+    pub status: State<Option<Status>>,
+    pub peers: State<Option<Vec<Peer>>>,
+    pub nav: State<Nav>,
+    pub snacks: State<Snacks>,
+    pub draft: State<Draft>,
+    pub theme: State<ThemeMode>,
+    pub settings: State<LocalSettings>,
+    /// Bumped when an admin change lands, so lists reload.
+    pub revision: State<u64>,
+}
+
+impl Store {
+    pub fn snack(&self, snack: Snack) {
+        let mut snacks = self.snacks;
+        snacks.write().push(snack);
+    }
+
+    pub fn go(&self, route: Route) {
+        let mut nav = self.nav;
+        nav.write().push(route);
+    }
+
+    pub fn back(&self) {
+        let mut nav = self.nav;
+        nav.write().back();
+    }
+
+    pub fn open(&self, tab: Tab, route: Route) {
+        let mut nav = self.nav;
+        nav.write().open(tab, route);
+    }
+
+    pub fn bump(&self) {
+        let mut revision = self.revision;
+        *revision.write() += 1;
+    }
+
+    /// Back action for headers.
+    #[must_use]
+    pub fn back_action(&self) -> Action {
+        let store = *self;
+        Action::new(move || store.back())
+    }
+}
+
+#[must_use]
+pub fn use_store() -> Store {
+    use_consume::<Store>()
+}
+
+#[must_use]
+pub fn use_backend() -> BackendHandle {
+    use_consume::<BackendHandle>()
+}
+
+/// State of an async fetch.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed(BackendError),
+}
+
+impl<T> Load<T> {
+    pub const fn ready(&self) -> Option<&T> {
+        match self {
+            Self::Ready(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// A fetch tied to a component: loads on mount and on `reload`, and again
+/// when the store revision changes.
+#[derive(PartialEq, Eq)]
+pub struct Loader<T: 'static> {
+    pub state: State<Load<T>>,
+    trigger: State<u64>,
+}
+
+impl<T: 'static> Clone for Loader<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: 'static> Copy for Loader<T> {}
+
+impl<T: 'static> Loader<T> {
+    pub fn reload(&self) {
+        let mut trigger = self.trigger;
+        *trigger.write() += 1;
+    }
+}
+
+/// Loads `fetch` and keeps the result in component state.
+pub fn use_load<T: Clone + PartialEq + 'static>(
+    fetch: impl Fn(&BackendHandle) -> Pending<T> + 'static,
+) -> Loader<T> {
+    let backend = use_backend();
+    let store = use_store();
+    let mut state = use_state(|| Load::<T>::Loading);
+    let trigger = use_state(|| 0_u64);
+    use_side_effect(move || {
+        let _ = (*trigger.read(), *store.revision.read());
+        let future = fetch(&backend);
+        spawn(async move {
+            let result = future.await;
+            state.set(match result {
+                Ok(v) => Load::Ready(v),
+                Err(e) => Load::Failed(e),
+            });
+        });
+    });
+    Loader { state, trigger }
+}
+
+/// Runs an async change and reports the outcome; `busy` is set meanwhile.
+pub fn run<T: 'static>(
+    mut busy: State<bool>,
+    future: Pending<T>,
+    done: impl FnOnce(Result<T, BackendError>) + 'static,
+) {
+    busy.set(true);
+    spawn(async move {
+        let result = future.await;
+        busy.set(false);
+        done(result);
+    });
+}
+
+/// Spawns a fire-and-forget future on the UI executor.
+pub fn detach(future: impl Future<Output = ()> + 'static) {
+    spawn(future);
+}

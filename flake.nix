@@ -395,6 +395,9 @@
             libXcursor
             libXrandr
             libXi
+            # Skia text rendering of the Freya UI.
+            fontconfig
+            freetype
             # Coordinator storage backends.
             sqlite
             postgresql
@@ -418,6 +421,8 @@
               libXcursor
               libXrandr
               libXi
+              fontconfig
+              freetype
             ]
           );
         };

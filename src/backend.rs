@@ -1,0 +1,188 @@
+//! What the interface reads and changes, behind one trait.
+//!
+//! The member side maps onto the client service IPC (`acequia-ipc`, see
+//! [`ipc`]); the admin side follows the implementation contract of
+//! `design/policy-editor.md` (section 9) and is served by [`mock`] until
+//! the coordinator admin API exists. Screens never know which one runs.
+
+pub mod mock;
+pub mod types;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod ipc;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+
+pub use types::*;
+
+/// A future the UI awaits on its own executor.
+pub type Pending<T> = Pin<Box<dyn Future<Output = Result<T, BackendError>>>>;
+
+/// Why a call failed, worded for the person using the app.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BackendError {
+    /// The local acequia service does not answer.
+    #[error("el servicio de acequia no responde")]
+    ServiceDown,
+    /// The coordinator cannot be reached; nothing was applied.
+    #[error("no hay conexión con el coordinador")]
+    CoordinatorUnreachable,
+    /// The coordinator or service refused the change.
+    #[error("{0}")]
+    Refused(String),
+    /// The request failed validation.
+    #[error("hay errores en la regla")]
+    Invalid(Vec<FieldError>),
+    /// A newer version changed the same rule.
+    #[error("la regla cambió en v{current}")]
+    StaleBase { current: u64 },
+    /// The account cannot do this.
+    #[error("tu rol no permite este cambio")]
+    Denied,
+    /// Not implemented by this backend yet.
+    #[error("no disponible todavía")]
+    Unavailable,
+}
+
+/// Events pushed by the backend while the app runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackendEvent {
+    /// Connection, session or service state changed.
+    Status(Status),
+    /// The peer list changed.
+    Peers(Vec<Peer>),
+    /// The pending approvals count changed.
+    Approvals(u32),
+    /// Something the person must know (see design/policy-editor.md 3.4).
+    Notice(Notice),
+}
+
+/// Receiver of [`BackendEvent`]s.
+pub type Events = futures_channel::mpsc::UnboundedReceiver<BackendEvent>;
+
+/// Everything the interface can ask for.
+pub trait Backend {
+    /// Subscribes to pushed events.
+    fn events(&self) -> Events;
+
+    // ----- member -----
+    fn status(&self) -> Pending<Status>;
+    fn peers(&self) -> Pending<Vec<Peer>>;
+    fn peer(&self, id: DeviceId) -> Pending<PeerDetail>;
+    fn set_connected(&self, up: bool) -> Pending<()>;
+    fn exit_nodes_available(&self) -> Pending<Vec<ExitChoice>>;
+    fn set_exit_node(&self, exit: Option<DeviceId>) -> Pending<()>;
+    fn set_local_network(&self, allowed: bool) -> Pending<()>;
+    fn dns(&self) -> Pending<DnsInfo>;
+    fn set_dns_enabled(&self, enabled: bool) -> Pending<()>;
+    fn request_unblock(&self, domain: String) -> Pending<()>;
+    fn request_access(&self, peer: DeviceId) -> Pending<()>;
+    fn account(&self) -> Pending<Account>;
+    fn my_devices(&self) -> Pending<Vec<MyDevice>>;
+    fn networks(&self) -> Pending<Vec<NetworkEntry>>;
+    fn switch_network(&self, domain: String) -> Pending<()>;
+    fn diagnostics(&self) -> Pending<Diagnostics>;
+    fn export_logs(&self) -> Pending<String>;
+    fn support_report(&self) -> Pending<String>;
+    fn logout(&self) -> Pending<()>;
+    fn explain_self(&self, target: DeviceId) -> Pending<SelfExplanation>;
+    fn check_posture(&self) -> Pending<SelfExplanation>;
+
+    // ----- onboarding -----
+    fn probe_coordinator(&self, address: String) -> Pending<CoordinatorInfo>;
+    fn sign_in(&self, provider: String) -> Pending<Enrollment>;
+    fn redeem_invite(&self, code: String) -> Pending<Enrollment>;
+    fn cancel_enrollment(&self) -> Pending<()>;
+    fn install_service(&self) -> Pending<()>;
+    fn link_account(&self, provider: String) -> Pending<()>;
+
+    // ----- admin: directory -----
+    fn admin_overview(&self) -> Pending<AdminOverview>;
+    fn approvals(&self) -> Pending<Vec<DeviceApproval>>;
+    fn decide_approval(&self, device: DeviceId, approve: bool) -> Pending<()>;
+    fn set_approve_members(&self, on: bool) -> Pending<()>;
+    fn invites(&self) -> Pending<Vec<Invite>>;
+    fn create_invite(&self, invite: NewInvite) -> Pending<Invite>;
+    fn users(&self, query: String) -> Pending<Vec<UserSummary>>;
+    fn user(&self, id: UserId) -> Pending<UserDetail>;
+    fn set_user_admin(&self, id: UserId, admin: bool) -> Pending<()>;
+    fn suspend_user(&self, id: UserId, suspended: bool) -> Pending<()>;
+    fn delete_user(&self, id: UserId) -> Pending<()>;
+    fn rename_user(&self, id: UserId, name: String) -> Pending<()>;
+    fn groups(&self) -> Pending<Vec<GroupSummary>>;
+    fn group(&self, id: GroupId) -> Pending<GroupDetail>;
+    fn delete_group(&self, id: GroupId) -> Pending<()>;
+    fn infrastructure(&self) -> Pending<Infrastructure>;
+    fn identity(&self) -> Pending<IdentitySettings>;
+    fn save_provider(&self, provider: NewProvider) -> Pending<()>;
+    fn federations(&self) -> Pending<Vec<Federation>>;
+    fn preview_federation(&self, code: String) -> Pending<FederationPreview>;
+    fn confirm_federation(&self, code: String, shared: Vec<GroupId>) -> Pending<()>;
+
+    // ----- admin: access rules (design/policy-editor.md 9.2) -----
+    fn rules_list(&self, filter: RuleFilter, query: String) -> Pending<RuleList>;
+    fn rule(&self, id: RuleId) -> Pending<Rule>;
+    fn directory_search(
+        &self,
+        query: String,
+        kind: TargetKind,
+        scope: PickScope,
+    ) -> Pending<SearchResults>;
+    fn changes_preview(&self, change: Change) -> Pending<Preview>;
+    fn changes_submit(&self, change: Change, note: String) -> Pending<Submitted>;
+    fn requests_list(&self, mailbox: Mailbox) -> Pending<Vec<ChangeRequest>>;
+    fn request(&self, id: RequestId) -> Pending<RequestDetail>;
+    fn approve_request(&self, id: RequestId) -> Pending<u64>;
+    fn reject_request(&self, id: RequestId, reason: String) -> Pending<()>;
+    fn withdraw_request(&self, id: RequestId) -> Pending<()>;
+    fn ask_update(&self, id: RequestId) -> Pending<()>;
+    fn explain(
+        &self,
+        from: DeviceId,
+        to: DeviceId,
+        port: Option<u16>,
+        at: Moment,
+    ) -> Pending<Explanation>;
+    fn history(&self, filter: HistoryFilter) -> Pending<Vec<PolicyVersion>>;
+    fn version(&self, version: u64) -> Pending<PolicyVersion>;
+    fn roles(&self) -> Pending<Vec<RoleSummary>>;
+    fn role(&self, role: Role) -> Pending<RoleDetail>;
+    fn set_role_member(&self, role: Role, user: UserId, member: bool) -> Pending<()>;
+    fn exit_node_admin(&self) -> Pending<Vec<ExitNodeAdmin>>;
+    fn shares(&self) -> Pending<Vec<Share>>;
+    fn dns_profiles(&self) -> Pending<DnsAdmin>;
+    fn dns_group(&self, group: GroupId) -> Pending<DnsGroup>;
+    fn posture(&self, device: DeviceId) -> Pending<DevicePosture>;
+}
+
+/// Shared handle the components receive through context.
+#[derive(Clone)]
+pub struct BackendHandle(pub Rc<dyn Backend>);
+
+impl BackendHandle {
+    #[must_use]
+    pub fn new(backend: impl Backend + 'static) -> Self {
+        Self(Rc::new(backend))
+    }
+}
+
+impl std::ops::Deref for BackendHandle {
+    type Target = dyn Backend;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref()
+    }
+}
+
+impl std::fmt::Debug for BackendHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BackendHandle")
+    }
+}
+
+impl PartialEq for BackendHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}

@@ -7,8 +7,14 @@
 targets:
   AcequiaApp:
     sources:
-      - path: "../../../../../.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/istmo-opener-0.1.1-alpha.11/native/ios"
+      - path: "../../../../../../../../.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/istmo-opener-0.1.1-alpha.11/native/ios"
         name: ISTMO_OPENER
+        type: group
+        createIntermediateGroups: true
+        excludes:
+          - "*.fragment"
+      - path: "../../../../../../../../.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/istmo-share-0.1.1-alpha.11/native/ios"
+        name: ISTMO_SHARE
         type: group
         createIntermediateGroups: true
         excludes:
@@ -38,7 +44,7 @@ targets:
           actual="${IPHONEOS_DEPLOYMENT_TARGET:-0}"
           lowest=$(printf '%s\n%s\n' "$required" "$actual" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)
           if [ "$lowest" != "$required" ]; then
-            echo "error: istmo plugin istmo.opener requires iOS >= $required, but IPHONEOS_DEPLOYMENT_TARGET is $actual"
+            echo "error: istmo plugin istmo.share requires iOS >= $required, but IPHONEOS_DEPLOYMENT_TARGET is $actual"
             exit 1
           fi
       - name: istmo cargo build
