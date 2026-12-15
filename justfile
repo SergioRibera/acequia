@@ -120,11 +120,23 @@ clippy-cross crates="acequia-service" targets=cross_targets args="":
 # the tunnel links it) and the app. The app's Android build scripts need
 # the Android SDK and NDK (Freya's `mundy` reads android.jar, GameActivity
 # compiles C++): run it in `nix develop .#android`.
+# The app is skipped for iOS targets: freya-winit 0.5 depends on rfd on
+# every target but Android and rfd has no iOS backend, so it does not
+# compile there until Freya gates rfd off iOS (docs/upstream.md).
 
 mobile_targets := "aarch64-linux-android x86_64-linux-android aarch64-apple-ios aarch64-apple-ios-sim"
 
 clippy-mobile targets=mobile_targets:
+    #!/usr/bin/env bash
+    set -euo pipefail
     just clippy-cross "acequia-tunnel acequia-ios-tunnel" "{{targets}}" "--features acequia-tunnel/mobile"
     just clippy-cross "acequia-core acequia-ipc acequia-session" "{{targets}}"
     just clippy-cross acequia-dns "{{targets}}" --no-default-features
-    just clippy-cross acequia "{{targets}}"
+    app_targets=""
+    for target in {{targets}}; do
+        case "$target" in
+            *-apple-ios*) echo "== skip clippy acequia --target $target (rfd has no iOS backend)" ;;
+            *) app_targets="$app_targets $target" ;;
+        esac
+    done
+    if [ -n "$app_targets" ]; then just clippy-cross acequia "${app_targets# }"; fi
