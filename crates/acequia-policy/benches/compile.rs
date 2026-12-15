@@ -581,11 +581,7 @@ mod explain {
 
     use super::{Bencher, Fixture, fixture, sizes};
 
-    fn explain(
-        bencher: Bencher<'_, '_>,
-        devices: u32,
-        pair: fn(&Fixture) -> (DeviceId, DeviceId),
-    ) {
+    fn explain(bencher: Bencher<'_, '_>, devices: u32, pair: fn(&Fixture) -> (DeviceId, DeviceId)) {
         let fixture = fixture(devices);
         let compiler = fixture.policy.compiler(&fixture.directory).unwrap();
         let (from, to) = pair(&fixture);

@@ -366,7 +366,12 @@ pub(crate) fn device_entity(
     parents: HashSet<EntityUid>,
 ) -> cedar_policy::Entity {
     let attrs: HashMap<String, RestrictedExpression> = owner
-        .map(|owner| ("owner".to_owned(), RestrictedExpression::new_entity_uid(owner)))
+        .map(|owner| {
+            (
+                "owner".to_owned(),
+                RestrictedExpression::new_entity_uid(owner),
+            )
+        })
         .into_iter()
         .collect();
     cedar_policy::Entity::new(uid, attrs, parents)

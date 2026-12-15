@@ -154,11 +154,14 @@ impl Scoped {
     /// The devices that may be on the other side of a pair with `node`,
     /// where `direction` tells `node`'s side: a superset the decision
     /// narrows. For "own devices", the other devices of `node`'s owner.
-    pub(super) fn others<'a>(&self, index: &'a Index, node: u32, direction: Direction) -> &'a [u32] {
+    pub(super) fn others<'a>(
+        &self,
+        index: &'a Index,
+        node: u32,
+        direction: Direction,
+    ) -> &'a [u32] {
         if self.same_owner {
-            return index
-                .owner(node)
-                .map_or(&[], |owner| index.members(owner));
+            return index.owner(node).map_or(&[], |owner| index.members(owner));
         }
         match direction {
             Direction::Inbound => self.principal.members(index),

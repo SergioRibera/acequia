@@ -260,10 +260,9 @@ impl Compiler {
             if of_effect.is_empty() {
                 continue;
             }
-            let set = PolicySet::from_policies(
-                of_effect.iter().map(|&shape| policies[shape].clone()),
-            )
-            .expect("invariant: policies of one set have distinct ids");
+            let set =
+                PolicySet::from_policies(of_effect.iter().map(|&shape| policies[shape].clone()))
+                    .expect("invariant: policies of one set have distinct ids");
             let Some(response) = self.ask_with(action, from, to, &set, &literals, owner_keys)
             else {
                 continue;
@@ -292,10 +291,12 @@ impl Compiler {
                 .collect()
         };
         let owner = if scoped.same_owner {
-            index.owner(from).and_then(|owner| match index.entity(owner) {
-                crate::directory::EntityRef::User(user) => Some(user),
-                _ => None,
-            })
+            index
+                .owner(from)
+                .and_then(|owner| match index.entity(owner) {
+                    crate::directory::EntityRef::User(user) => Some(user),
+                    _ => None,
+                })
         } else {
             None
         };

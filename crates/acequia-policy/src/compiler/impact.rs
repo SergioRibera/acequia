@@ -135,9 +135,23 @@ impl Compiler {
         let per_node: Vec<NodeImpact> = nodes
             .into_par_iter()
             .map_init(
-                || (Scratch::default(), Scratch::default(), Vec::<u32>::new(), 0_u32),
+                || {
+                    (
+                        Scratch::default(),
+                        Scratch::default(),
+                        Vec::<u32>::new(),
+                        0_u32,
+                    )
+                },
                 |(old, new, marks, epoch), node| {
-                    after.node_impact(before, node, &translate, (old, new), (marks, epoch), examples)
+                    after.node_impact(
+                        before,
+                        node,
+                        &translate,
+                        (old, new),
+                        (marks, epoch),
+                        examples,
+                    )
                 },
             )
             .collect();
@@ -300,10 +314,18 @@ fn warnings(
     );
     let rules = after.rules();
     let index = &*after.index;
-    let layers = [(Action::Connect, &after.connect), (Action::UseExit, &after.exit)];
+    let layers = [
+        (Action::Connect, &after.connect),
+        (Action::UseExit, &after.exit),
+    ];
     let changed_permits: Vec<(Action, &Scoped)> = layers
         .iter()
-        .flat_map(|&(action, layer)| layer.permits.iter().map(move |permit| (action, &permit.scoped)))
+        .flat_map(|&(action, layer)| {
+            layer
+                .permits
+                .iter()
+                .map(move |permit| (action, &permit.scoped))
+        })
         .filter(|(_, scoped)| edited.contains(&rules.shapes[scoped.shape].id))
         .collect();
 

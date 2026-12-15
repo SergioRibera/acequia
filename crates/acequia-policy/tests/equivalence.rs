@@ -353,7 +353,10 @@ impl PolicySpec {
                  && principal.owner == resource.owner }"
                 .to_owned(),
             Some(ConditionSpec::OwnerIn(n)) => {
-                format!(" when {{ resource has owner && resource.owner in {} }}", entity(n))
+                format!(
+                    " when {{ resource has owner && resource.owner in {} }}",
+                    entity(n)
+                )
             }
             Some(ConditionSpec::Except(a, b)) => format!(
                 " unless {{ principal in {} || principal in {} }}",
@@ -412,7 +415,17 @@ fn policy_spec() -> impl Strategy<Value = PolicySpec> {
         prop::option::weighted(0.3, any::<u8>()),
     )
         .prop_map(
-            |(forbid, principal, resource, action, condition, grant, enabled, schedule, requires)| {
+            |(
+                forbid,
+                principal,
+                resource,
+                action,
+                condition,
+                grant,
+                enabled,
+                schedule,
+                requires,
+            )| {
                 PolicySpec {
                     forbid,
                     principal,
@@ -440,7 +453,12 @@ fn spec() -> impl Strategy<Value = Spec> {
             prop::collection::vec((org.clone(), picks()), 0..6),
             prop::collection::vec((org.clone(), picks()), 0..6),
             prop::collection::vec(
-                (org, prop::option::weighted(0.8, any::<u8>()), picks(), any::<u8>()),
+                (
+                    org,
+                    prop::option::weighted(0.8, any::<u8>()),
+                    picks(),
+                    any::<u8>(),
+                ),
                 1..12,
             ),
             prop::collection::vec(policy_spec(), 1..6),

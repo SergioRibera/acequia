@@ -200,9 +200,10 @@ impl Compiler {
         let epoch = *epoch;
         candidates.clear();
         for &permit in outbound_permits.iter() {
-            let others = self.connect.permits[permit]
-                .scoped
-                .others(index, node, Direction::Outbound);
+            let others =
+                self.connect.permits[permit]
+                    .scoped
+                    .others(index, node, Direction::Outbound);
             for &target in others {
                 let at = target as usize;
                 if target != node && seen_outbound[at] != epoch {
@@ -232,13 +233,10 @@ impl Compiler {
         scratch.clear_lists();
         self.select_policies(node, scratch);
         let decides = !scratch.outbound_forbids.is_empty()
-            || scratch
-                .outbound_permits
-                .iter()
-                .any(|&permit| {
-                    let scoped = &self.connect.permits[permit].scoped;
-                    scoped.conditional || scoped.same_owner
-                });
+            || scratch.outbound_permits.iter().any(|&permit| {
+                let scoped = &self.connect.permits[permit].scoped;
+                scoped.conditional || scoped.same_owner
+            });
         if let [permit] = scratch.outbound_permits[..]
             && !decides
         {
@@ -256,9 +254,10 @@ impl Compiler {
         } = scratch;
         let mut len = 0;
         for &permit in outbound_permits.iter() {
-            let others = self.connect.permits[permit]
-                .scoped
-                .others(index, node, Direction::Outbound);
+            let others =
+                self.connect.permits[permit]
+                    .scoped
+                    .others(index, node, Direction::Outbound);
             for &target in others {
                 if len >= cap {
                     return cap;
@@ -486,9 +485,10 @@ impl Compiler {
 
         candidates.clear();
         for &permit in inbound_permits.iter() {
-            let others = self.connect.permits[permit]
-                .scoped
-                .others(index, node, Direction::Inbound);
+            let others =
+                self.connect.permits[permit]
+                    .scoped
+                    .others(index, node, Direction::Inbound);
             for &sender in others {
                 let at = sender as usize;
                 if sender != node && seen_inbound[at] != epoch {

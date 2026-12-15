@@ -360,9 +360,9 @@ pub fn parse_ports(protocol: Protocol, text: &str) -> Result<Vec<PortRule>, Rule
         if item.is_empty() || !item.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(RuleError::MalformedPorts);
         }
-        let value: u64 = item.parse().map_err(|_| RuleError::PortOutOfRange {
-            port: u64::MAX,
-        })?;
+        let value: u64 = item
+            .parse()
+            .map_err(|_| RuleError::PortOutOfRange { port: u64::MAX })?;
         match u16::try_from(value) {
             Ok(port) if port > 0 => Ok(port),
             Ok(_) | Err(_) => Err(RuleError::PortOutOfRange { port: value }),

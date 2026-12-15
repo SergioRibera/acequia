@@ -392,9 +392,7 @@ impl Compiler {
         for layer in [&mut connect, &mut exit] {
             layer.permit_by_id = (0..)
                 .zip(&layer.permits)
-                .map(|(position, permit)| {
-                    (rules.shapes[permit.scoped.shape].id.clone(), position)
-                })
+                .map(|(position, permit)| (rules.shapes[permit.scoped.shape].id.clone(), position))
                 .collect();
         }
         if owner_keys {
@@ -523,9 +521,10 @@ impl Compiler {
         } = scratch;
 
         for &permit in inbound_permits.iter() {
-            let others = self.connect.permits[permit]
-                .scoped
-                .others(index, node, Direction::Inbound);
+            let others =
+                self.connect.permits[permit]
+                    .scoped
+                    .others(index, node, Direction::Inbound);
             for &sender in others {
                 if sender != node && seen_inbound[sender as usize] != epoch {
                     seen_inbound[sender as usize] = epoch;
@@ -553,9 +552,10 @@ impl Compiler {
 
         candidates.clear();
         for &permit in outbound_permits.iter() {
-            let others = self.connect.permits[permit]
-                .scoped
-                .others(index, node, Direction::Outbound);
+            let others =
+                self.connect.permits[permit]
+                    .scoped
+                    .others(index, node, Direction::Outbound);
             for &target in others {
                 let at = target as usize;
                 if target != node && peer[at] != epoch && seen_outbound[at] != epoch {

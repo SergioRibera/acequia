@@ -18,8 +18,7 @@ use acequia_policy::rules::{
     Target, Warning, parse_ports, summarize_change,
 };
 use acequia_policy::{
-    ClientVersion, Compliance, Directory, Policy, PostureCheck, Requirements, Schedule,
-    Timestamp,
+    ClientVersion, Compliance, Directory, Policy, PostureCheck, Requirements, Schedule, Timestamp,
 };
 use proptest::prelude::*;
 
@@ -103,7 +102,11 @@ fn world() -> impl Strategy<Value = World> {
         prop::collection::vec(picks(), 1..5),
         prop::collection::vec(picks(), 1..5),
         prop::collection::vec(
-            (prop::option::weighted(0.8, any::<u8>()), picks(), any::<u8>()),
+            (
+                prop::option::weighted(0.8, any::<u8>()),
+                picks(),
+                any::<u8>(),
+            ),
             2..9,
         ),
     )
@@ -173,7 +176,9 @@ impl RuleSpec {
             self.reaches
                 .iter()
                 .map(|&pick| target(world, pick, true))
-                .filter(|target| effect == Effect::Allow || !matches!(target, Target::Internet { .. })),
+                .filter(|target| {
+                    effect == Effect::Allow || !matches!(target, Target::Internet { .. })
+                }),
         );
         if reaches.is_empty() {
             reaches.push(Target::Org(org()));
@@ -188,8 +193,8 @@ impl RuleSpec {
                 .iter()
                 .map(|&(protocol, first, len)| {
                     let first = first.max(1);
-                    let range = PortRange::try_from((first, first.saturating_add(len % 100)))
-                        .unwrap();
+                    let range =
+                        PortRange::try_from((first, first.saturating_add(len % 100))).unwrap();
                     match protocol % 3 {
                         0 => PortRule::Tcp(range),
                         1 => PortRule::Udp(range),
@@ -224,7 +229,9 @@ impl RuleSpec {
             },
             reaches: Selector::any_of(reaches),
             ports,
-            schedule: self.schedule.map(|n| SCHEDULES[usize::from(n) % 3].parse().unwrap()),
+            schedule: self
+                .schedule
+                .map(|n| SCHEDULES[usize::from(n) % 3].parse().unwrap()),
             requires,
         }
     }
@@ -312,7 +319,10 @@ fn intended(
     };
     let matches = |rule: &Rule| {
         rule.enabled
-            && rule.schedule.as_ref().is_none_or(|schedule| schedule.is_active(at))
+            && rule
+                .schedule
+                .as_ref()
+                .is_none_or(|schedule| schedule.is_active(at))
             && rule.who.any_of.iter().any(|target| is(target, from))
             && !rule.who.except.iter().any(|target| is(target, from))
             && rule.reaches.any_of.iter().any(reaches)
@@ -326,7 +336,10 @@ fn intended(
     let compliance = directory.compliance(from);
     let mut grants = BTreeSet::new();
     let mut allowed = false;
-    for rule in rules.iter().filter(|rule| rule.effect == Effect::Allow && matches(rule)) {
+    for rule in rules
+        .iter()
+        .filter(|rule| rule.effect == Effect::Allow && matches(rule))
+    {
         let requires = Requirements::try_from_checks(rule.requires.iter().copied()).unwrap();
         if !requires.satisfied_by(&compliance) {
             continue;
@@ -453,7 +466,8 @@ fn base() -> Rule {
 fn canonical_cedar_reads_as_the_design_says() {
     let mut rule = base();
     rule.who.except.push(Target::User(id(2, 1)));
-    rule.ports.push(PortRule::Udp(PortRange::try_from((8000, 8100)).unwrap()));
+    rule.ports
+        .push(PortRule::Udp(PortRange::try_from((8000, 8100)).unwrap()));
     rule.reaches.any_of.push(Target::OwnDevices);
     rule.schedule = Some(SCHEDULES[0].parse().unwrap());
     rule.requires = vec![PostureCheck::DiskEncrypted];
@@ -471,7 +485,10 @@ fn canonical_cedar_reads_as_the_design_says() {
     exit.reaches = Selector::any_of([Target::Internet { exit: id(3, 0) }]);
     exit.ports.clear();
     let text = exit.to_cedar();
-    assert!(text.contains("action == Acequia::Action::\"use_exit\""), "{text}");
+    assert!(
+        text.contains("action == Acequia::Action::\"use_exit\""),
+        "{text}"
+    );
     assert!(exit.validate(&Everything).is_ok());
 
     let mut everyone = base();
@@ -611,7 +628,10 @@ fn summaries_name_the_change() {
     let rule = base();
     let mut off = rule.clone();
     off.enabled = false;
-    assert_eq!(summarize_change(None, Some(&rule)), "Created rule devs to servers.");
+    assert_eq!(
+        summarize_change(None, Some(&rule)),
+        "Created rule devs to servers."
+    );
     assert_eq!(
         summarize_change(Some(&rule), Some(&off)),
         "Turned off rule devs to servers."

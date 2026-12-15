@@ -131,7 +131,9 @@ impl WeekdaySet {
 
     /// The days of the set, Monday first.
     pub fn iter(self) -> impl Iterator<Item = Weekday> {
-        Weekday::ALL.into_iter().filter(move |&day| self.contains(day))
+        Weekday::ALL
+            .into_iter()
+            .filter(move |&day| self.contains(day))
     }
 }
 
@@ -161,7 +163,12 @@ impl fmt::Display for WeekdaySet {
             }
             first = false;
             if end - at >= 2 {
-                write!(f, "{}-{}", Weekday::ALL[at].name(), Weekday::ALL[end].name())?;
+                write!(
+                    f,
+                    "{}-{}",
+                    Weekday::ALL[at].name(),
+                    Weekday::ALL[end].name()
+                )?;
                 at = end + 1;
             } else {
                 f.write_str(Weekday::ALL[at].name())?;
@@ -478,7 +485,12 @@ impl Schedule {
         let hour = i8::try_from(time.hour()).ok()?;
         let minute = i8::try_from(time.minute()).ok()?;
         let civil = date.at(hour, minute, 0, 0);
-        let instant = self.zone.tz.to_ambiguous_timestamp(civil).compatible().ok()?;
+        let instant = self
+            .zone
+            .tz
+            .to_ambiguous_timestamp(civil)
+            .compatible()
+            .ok()?;
         Some(Timestamp(instant.as_second()))
     }
 
@@ -502,7 +514,11 @@ impl Schedule {
 /// `<days> <HH:MM>-<HH:MM> <zone>`, as `@schedule` stores it.
 impl fmt::Display for Schedule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}-{} {}", self.days, self.from, self.to, self.zone.name)
+        write!(
+            f,
+            "{} {}-{} {}",
+            self.days, self.from, self.to, self.zone.name
+        )
     }
 }
 

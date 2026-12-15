@@ -233,7 +233,9 @@ impl Reference {
                 return None;
             }
         };
-        let response = self.authorizer.is_authorized(&request, &set, &self.entities);
+        let response = self
+            .authorizer
+            .is_authorized(&request, &set, &self.entities);
         let reasons = response
             .diagnostics()
             .reason()

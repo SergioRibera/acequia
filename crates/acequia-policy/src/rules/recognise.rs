@@ -109,7 +109,11 @@ impl RuleSet {
     /// # Errors
     ///
     /// [`InvalidRule`] with every problem found.
-    pub fn validate(&self, rule: &Rule, catalog: &impl Catalog) -> Result<Vec<Warning>, InvalidRule> {
+    pub fn validate(
+        &self,
+        rule: &Rule,
+        catalog: &impl Catalog,
+    ) -> Result<Vec<Warning>, InvalidRule> {
         let mut errors = match rule.validate(catalog) {
             Ok(warnings) => return self.check_set(rule).map(|()| warnings),
             Err(invalid) => invalid.errors,
@@ -127,7 +131,10 @@ impl RuleSet {
         }
         let name = rule.name.to_lowercase();
         let taken = self.entries.iter().any(|entry| {
-            entry.id() != Some(rule.id) && entry.name().is_some_and(|other| other.to_lowercase() == name)
+            entry.id() != Some(rule.id)
+                && entry
+                    .name()
+                    .is_some_and(|other| other.to_lowercase() == name)
         });
         if taken {
             errors.push(RuleError::NameTaken {
@@ -147,10 +154,18 @@ impl RuleSet {
     /// # Errors
     ///
     /// [`InvalidRule`] when validation fails; the set is unchanged.
-    pub fn upsert(&mut self, rule: Rule, catalog: &impl Catalog) -> Result<Vec<Warning>, InvalidRule> {
+    pub fn upsert(
+        &mut self,
+        rule: Rule,
+        catalog: &impl Catalog,
+    ) -> Result<Vec<Warning>, InvalidRule> {
         let warnings = self.validate(&rule, catalog)?;
         let rule = rule.normalized();
-        match self.entries.iter_mut().find(|entry| entry.id() == Some(rule.id)) {
+        match self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id() == Some(rule.id))
+        {
             Some(entry) => *entry = RuleEntry::Visual(rule),
             None => self.entries.push(RuleEntry::Visual(rule)),
         }
@@ -229,7 +244,11 @@ fn rewrite(
     Some(out)
 }
 
-fn advanced(id: Option<RuleId>, shapes: &[&Shape], texts: &[&cedar_policy::Policy]) -> AdvancedRule {
+fn advanced(
+    id: Option<RuleId>,
+    shapes: &[&Shape],
+    texts: &[&cedar_policy::Policy],
+) -> AdvancedRule {
     AdvancedRule {
         id,
         name: shapes.iter().find_map(|shape| shape.meta.name.clone()),
@@ -292,8 +311,7 @@ fn rebuild(id: RuleId, org: OrgId, types: &Types, shapes: &[&Shape]) -> Option<R
     let mut ports = Vec::new();
     if effect == Effect::Allow && !matches!(first_target, Target::Internet { .. }) {
         for shape in shapes.iter().filter(|shape| {
-            shape.principal == first.principal
-                && target(org, types, shape) == Some(first_target)
+            shape.principal == first.principal && target(org, types, shape) == Some(first_target)
         }) {
             for &(protocol, range) in &shape.grant {
                 match protocol {
