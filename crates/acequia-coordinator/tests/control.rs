@@ -1303,7 +1303,12 @@ async fn denied_and_unknown_pairs_look_alike(h: Harness) {
         },
     )
     .await;
-    let resumed = resume(laptop, &limited).await;
+    let mut resumed = resume(laptop, &limited).await;
+    until(&mut resumed.events, |event| match event {
+        Event::Connected { .. } => Some(()),
+        _ => None,
+    })
+    .await;
     let mut outcomes = Vec::new();
     for _ in 0..4 {
         outcomes.push(resumed.session.connect(stranger).await.unwrap().outcome);
