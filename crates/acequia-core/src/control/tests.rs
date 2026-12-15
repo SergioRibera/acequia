@@ -96,6 +96,10 @@ impl Fixture {
                 endpoints: vec!["[2001:db8::1]:41641".parse().unwrap()],
             }),
             ClientMessage::Keepalive(Keepalive { seq: u64::MAX }),
+            ClientMessage::ChunkAck(ChunkAck {
+                transfer: TransferId(3),
+                index: 2,
+            }),
         ]
     }
 
@@ -141,6 +145,13 @@ impl Fixture {
                 endpoints: Vec::new(),
             }),
             ServerMessage::Keepalive(Keepalive { seq: 0 }),
+            ServerMessage::Chunk(NetmapChunk {
+                transfer: TransferId(1),
+                index: 0,
+                count: 2,
+                size: 5,
+                data: vec![1, 2, 3],
+            }),
         ]
     }
 }
@@ -304,4 +315,103 @@ fn endpoint_debug_hides_addresses() {
         endpoints: vec!["198.51.100.7:4000".parse().unwrap()],
     };
     assert!(!format!("{report:?}").contains("198.51.100.7"));
+}
+
+#[test]
+fn payloads_split_and_reassemble() {
+    let fixture = Fixture::new();
+    for payload in [
+        NetmapPayload::Snapshot(fixture.netmap()),
+        NetmapPayload::Delta(fixture.netmap().diff(&Netmap {
+            version: NetmapVersion(9),
+            ..fixture.netmap()
+        })),
+    ] {
+        let bytes = payload.encode().unwrap();
+        let chunks = split(TransferId(4), &bytes, 7);
+        assert_eq!(chunks.len(), bytes.len().div_ceil(7));
+        assert!(chunks.iter().all(|chunk| chunk.data.len() <= 7));
+        assert!(
+            chunks
+                .iter()
+                .zip(0..)
+                .all(|(chunk, index)| chunk.index == index
+                    && usize::try_from(chunk.count).unwrap() == chunks.len()
+                    && chunk.size == u64::try_from(bytes.len()).unwrap()
+                    && chunk.transfer == TransferId(4))
+        );
+        let joined: Vec<u8> = chunks.into_iter().flat_map(|chunk| chunk.data).collect();
+        assert_eq!(NetmapPayload::decode(&joined).unwrap(), payload);
+    }
+}
+
+#[test]
+fn an_empty_payload_is_one_chunk() {
+    let chunks = split(TransferId(0), &[], CHUNK_SIZE);
+    assert_eq!(chunks.len(), 1);
+    assert_eq!((chunks[0].count, chunks[0].size), (1, 0));
+}
+
+#[test]
+fn payloads_with_trailing_bytes_are_rejected() {
+    let mut bytes = NetmapPayload::Snapshot(Fixture::new().netmap())
+        .encode()
+        .unwrap();
+    bytes.push(0);
+    assert!(matches!(
+        NetmapPayload::decode(&bytes),
+        Err(PayloadError::TrailingBytes { count: 1 })
+    ));
+    assert!(matches!(
+        NetmapPayload::decode(&bytes[..bytes.len() / 2]),
+        Err(PayloadError::Malformed(_))
+    ));
+}
+
+#[test]
+fn chunk_debug_hides_the_data() {
+    let chunk = NetmapChunk {
+        transfer: TransferId(1),
+        index: 0,
+        count: 1,
+        size: 3,
+        data: vec![0xab; 3],
+    };
+    assert!(!format!("{chunk:?}").contains("171"));
+}
+
+#[test]
+fn replica_messages_round_trip() {
+    let fixture = Fixture::new();
+    let messages = [
+        ReplicaMessage::Hello {
+            replica: ReplicaId([1; 16]),
+            sessions: vec![fixture.device(1), fixture.device(2)],
+        },
+        ReplicaMessage::Sessions {
+            attached: vec![fixture.device(3)],
+            detached: vec![fixture.device(1)],
+        },
+        ReplicaMessage::Endpoints(PeerEndpoints {
+            peer: fixture.device(2),
+            endpoints: vec!["192.0.2.1:41641".parse().unwrap()],
+        }),
+        ReplicaMessage::Deliver {
+            device: fixture.device(2),
+            message: Box::new(ServerMessage::Keepalive(Keepalive { seq: 3 })),
+        },
+    ];
+    for message in messages {
+        round_trip(message);
+    }
+}
+
+#[test]
+fn replica_debug_hides_endpoints() {
+    let message = ReplicaMessage::Endpoints(PeerEndpoints {
+        peer: Fixture::new().device(2),
+        endpoints: vec!["192.0.2.1:41641".parse().unwrap()],
+    });
+    assert!(!format!("{message:?}").contains("192.0.2.1"));
+    assert_eq!(ReplicaId([0xab; 16]).to_string(), "ab".repeat(16));
 }

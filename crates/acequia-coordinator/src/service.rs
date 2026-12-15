@@ -10,6 +10,7 @@ mod groups;
 mod invites;
 mod netmap;
 mod policy;
+mod replicas;
 mod users;
 
 use acequia_core::{
@@ -21,7 +22,9 @@ pub use blocklists::{
 };
 pub use groups::GroupMembers;
 pub use invites::{NewInvite, NewInviteTarget};
-pub use netmap::{DEFAULT_INCREMENTAL_LIMIT, NetmapCacheStats, NetmapUpdate, PolicyReport};
+pub use netmap::{
+    Affected, DEFAULT_INCREMENTAL_LIMIT, NetmapCacheStats, NetmapUpdate, PolicyReport,
+};
 pub use users::ClaimTarget;
 
 use crate::error::Error;

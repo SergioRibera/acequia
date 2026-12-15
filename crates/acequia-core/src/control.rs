@@ -14,20 +14,26 @@
 //! [`ControlError::UnsupportedVersion`]). The node then either redeems an
 //! invite ([`RedeemInvite`] → [`Registration`]) or authenticates as a known
 //! device ([`Authenticate`] → [`AuthResult`]), and the coordinator streams
-//! netmap snapshots and deltas that the node acknowledges.
+//! netmap snapshots and deltas that the node acknowledges. An update too
+//! large for one frame arrives as a transfer of [`NetmapChunk`]s carrying a
+//! [`NetmapPayload`], each acknowledged with [`ChunkAck`].
 //!
 //! Liveness: the node sends [`Keepalive`] probes and the coordinator echoes
 //! each one back; the coordinator never probes, it closes sessions that stay
 //! silent past its timeout.
 
+mod chunk;
 mod codec;
+mod replica;
 
 use std::fmt;
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
+pub use chunk::{CHUNK_SIZE, NetmapChunk, NetmapPayload, PayloadError, TransferId, split};
 pub use codec::{DecodeError, EncodeError, Envelope, Message};
+pub use replica::{ReplicaId, ReplicaMessage};
 
 use crate::{
     DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapDelta, NetmapVersion,
@@ -106,6 +112,8 @@ pub enum ClientMessage {
     Endpoints(EndpointReport),
     /// Liveness probe or its echo.
     Keepalive(Keepalive),
+    /// Confirms one chunk of a transfer arrived.
+    ChunkAck(ChunkAck),
 }
 
 /// Messages the coordinator sends to a node.
@@ -134,6 +142,8 @@ pub enum ServerMessage {
     PeerEndpoints(PeerEndpoints),
     /// Liveness probe or its echo.
     Keepalive(Keepalive),
+    /// Part of a snapshot or delta too large for one frame.
+    Chunk(NetmapChunk),
 }
 
 /// First message of a session.
@@ -289,6 +299,15 @@ impl fmt::Debug for PeerEndpoints {
             .field("endpoints", &self.endpoints.len())
             .finish()
     }
+}
+
+/// Acknowledges one chunk, so the coordinator sends the next ones.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ChunkAck {
+    /// The transfer.
+    pub transfer: TransferId,
+    /// The chunk received.
+    pub index: u32,
 }
 
 /// Liveness probe; the receiver echoes `seq` back.

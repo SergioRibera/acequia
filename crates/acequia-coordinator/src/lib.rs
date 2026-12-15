@@ -15,7 +15,7 @@ pub mod store;
 
 pub use error::Error;
 pub use service::{
-    BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, ClaimTarget, Coordinator,
+    Affected, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, ClaimTarget, Coordinator,
     DEFAULT_INCREMENTAL_LIMIT, GroupMembers, NetmapCacheStats, NetmapUpdate, NewInvite,
     NewInviteTarget, PolicyReport, RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh,
 };

@@ -8,7 +8,55 @@ use sqlx::any::AnyRow;
 use super::{Changed, RowExt as _, StoreError, Tx, local_blob, org_blob};
 use crate::model::{Device, Timestamp};
 
+/// Outcome of [`Tx::insert_new_device`].
+#[derive(Debug)]
+pub(crate) enum NewDevice {
+    /// The device was inserted.
+    Inserted,
+    /// A live device already uses the key (checked first).
+    KeyTaken(Device),
+    /// A live device already has the name.
+    NameTaken,
+}
+
 impl Tx {
+    /// Inserts `device`; when a live device already has its key or name,
+    /// says which instead of failing. The insert runs under a savepoint, so
+    /// a unique violation leaves the transaction usable (Postgres aborts a
+    /// transaction on any error otherwise) and the rows it collided with,
+    /// committed by a concurrent transaction, are read back to tell the two
+    /// partial indexes apart without parsing driver messages.
+    pub(crate) async fn insert_new_device(
+        &mut self,
+        device: &Device,
+    ) -> Result<NewDevice, StoreError> {
+        self.execute_raw("SAVEPOINT insert_new_device", "open a savepoint")
+            .await?;
+        match self.insert_device(device).await {
+            Ok(()) => {
+                self.execute_raw("RELEASE SAVEPOINT insert_new_device", "release a savepoint")
+                    .await?;
+                Ok(NewDevice::Inserted)
+            }
+            Err(error) if error.is_unique_violation() => {
+                self.execute_raw(
+                    "ROLLBACK TO SAVEPOINT insert_new_device",
+                    "roll back to a savepoint",
+                )
+                .await?;
+                let org = device.id.org();
+                if let Some(existing) = self.live_device_by_key(org, &device.public_key).await? {
+                    return Ok(NewDevice::KeyTaken(existing));
+                }
+                if self.live_device_by_name(org, &device.name).await?.is_some() {
+                    return Ok(NewDevice::NameTaken);
+                }
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) async fn insert_device(&mut self, device: &Device) -> Result<(), StoreError> {
         sqlx::query(
             "INSERT INTO devices (org, id, name, public_key, owner, created_at, revoked_at) \

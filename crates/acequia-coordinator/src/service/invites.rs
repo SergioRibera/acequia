@@ -9,6 +9,7 @@ use acequia_core::{DeviceId, InviteCode, InviteId, UserId};
 use super::Coordinator;
 use crate::error::Error;
 use crate::model::{Clock, Device, Invite, InviteStatus, InviteTarget, UserName};
+use crate::store::NewDevice;
 
 /// Who devices registered with a new invite belong to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,17 +141,7 @@ impl<C: Clock> Coordinator<C> {
         // of taking another use (a single-use invite is exhausted by then).
         // The caller has checked the transport proved possession of the key.
         if let Some(device) = tx.live_device_by_key(self.org, &request.public_key).await? {
-            if device.name != request.name {
-                return Err(Error::DeviceKeyTaken);
-            }
-            tx.commit().await?;
-            tracing::info!(invite = %id, device = %device.id, "repeated redemption answered with the existing registration");
-            return Ok(Registration {
-                record: self.sign(device.record()),
-                owner: device.owner,
-                org_key: self.org_key(),
-                domain: self.domain.clone(),
-            });
+            return self.registered_again(id, &device, request);
         }
         let now = self.now();
         let rejection = match invite.status(now) {
@@ -186,20 +177,177 @@ impl<C: Clock> Coordinator<C> {
             created_at: now,
             revoked_at: None,
         };
-        tx.insert_device(&device).await.map_err(|error| {
-            if error.is_unique_violation() {
-                Error::DeviceNameTaken(request.name.clone())
-            } else {
-                error.into()
-            }
-        })?;
+        // The checks above saw no conflict, but a concurrent registration may
+        // have committed one since; the insert tells which index it hit.
+        match tx.insert_new_device(&device).await? {
+            NewDevice::Inserted => {}
+            NewDevice::NameTaken => return Err(Error::DeviceNameTaken(request.name.clone())),
+            // The invite use taken above is rolled back with the transaction.
+            NewDevice::KeyTaken(existing) => return self.registered_again(id, &existing, request),
+        }
         tx.commit().await?;
         tracing::info!(invite = %id, device = %device.id, %owner, name = %device.name, "device registered");
-        Ok(Registration {
+        Ok(self.registration(&device))
+    }
+
+    /// Answers a redemption whose key already belongs to the live `device`:
+    /// with its registration when the name matches too (the node lost the
+    /// first answer, or raced itself), [`Error::DeviceKeyTaken`] otherwise.
+    fn registered_again(
+        &self,
+        invite: InviteId,
+        device: &Device,
+        request: &RedeemInvite,
+    ) -> Result<Registration, Error> {
+        if device.name != request.name {
+            return Err(Error::DeviceKeyTaken);
+        }
+        tracing::info!(%invite, device = %device.id, "repeated redemption answered with the existing registration");
+        Ok(self.registration(device))
+    }
+
+    fn registration(&self, device: &Device) -> Registration {
+        Registration {
             record: self.sign(device.record()),
-            owner,
+            owner: device.owner,
             org_key: self.org_key(),
             domain: self.domain.clone(),
-        })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use acequia_core::{DeviceName, DevicePublicKey, OrgDomain};
+
+    use super::*;
+    use crate::keys::OrgKeyFile;
+    use crate::model::{SystemClock, Timestamp};
+    use crate::store::Store;
+
+    async fn coordinator(url: &str, dir: &tempfile::TempDir) -> Coordinator<SystemClock> {
+        let store = Store::connect(url, 2).await.unwrap();
+        store.migrate().await.unwrap();
+        let key_file = OrgKeyFile::from(dir.path().join("org.key"));
+        let domain = OrgDomain::try_from("acme.example").unwrap();
+        Coordinator::init(store, domain, &key_file, SystemClock)
+            .await
+            .unwrap()
+    }
+
+    fn device(owner: UserId, name: &str, key: u8) -> Device {
+        Device {
+            id: DeviceId::random(owner.org()).unwrap(),
+            name: DeviceName::try_from(name).unwrap(),
+            public_key: DevicePublicKey::from([key; 32]),
+            owner,
+            groups: BTreeSet::new(),
+            created_at: Timestamp(0),
+            revoked_at: None,
+        }
+    }
+
+    /// A registration racing another past the redemption's own checks hits
+    /// a unique index on insert; the key and name indexes are told apart.
+    async fn conflicting_inserts_name_the_taken_index(url: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let coordinator = coordinator(url, &dir).await;
+        let (_, code) = coordinator
+            .create_invite(NewInvite {
+                target: NewInviteTarget::RandomPlaceholder,
+                max_uses: None,
+                ttl: Duration::from_hours(1),
+            })
+            .await
+            .unwrap();
+        let request = RedeemInvite {
+            code,
+            name: DeviceName::try_from("laptop").unwrap(),
+            public_key: DevicePublicKey::from([1; 32]),
+        };
+        let first = coordinator.redeem(&request).await.unwrap();
+        let owner = first.owner;
+
+        let mut tx = coordinator.directory_write().await.unwrap();
+        let same_key = tx.insert_new_device(&device(owner, "desktop", 1)).await;
+        assert!(
+            matches!(&same_key, Ok(NewDevice::KeyTaken(existing)) if existing.id == first.record.id()),
+            "{same_key:?}"
+        );
+        let same_name = tx.insert_new_device(&device(owner, "laptop", 2)).await;
+        assert!(
+            matches!(same_name, Ok(NewDevice::NameTaken)),
+            "{same_name:?}"
+        );
+        // The transaction is still usable after both collisions.
+        let fresh = tx.insert_new_device(&device(owner, "tablet", 3)).await;
+        assert!(matches!(fresh, Ok(NewDevice::Inserted)), "{fresh:?}");
+        drop(tx);
+
+        // How redemption answers each: the same key under the same name is
+        // the device's own registration again, under another name a refusal.
+        let existing = coordinator
+            .device(&first.record.id().to_string())
+            .await
+            .unwrap();
+        let invite = InviteId::new(coordinator.org, request.code.id());
+        assert_eq!(
+            coordinator
+                .registered_again(invite, &existing, &request)
+                .unwrap(),
+            first
+        );
+        let renamed = RedeemInvite {
+            name: DeviceName::try_from("desktop").unwrap(),
+            ..request
+        };
+        assert!(matches!(
+            coordinator.registered_again(invite, &existing, &renamed),
+            Err(Error::DeviceKeyTaken)
+        ));
+        assert!(matches!(
+            coordinator.redeem(&renamed).await,
+            Err(Error::DeviceKeyTaken)
+        ));
+    }
+
+    /// A fresh database on the Postgres server at `server`.
+    async fn fresh_postgres(server: &str) -> String {
+        use sqlx::Connection as _;
+        sqlx::any::install_default_drivers();
+        let name = format!("acequia_unit_{}", acequia_core::LocalId::random().unwrap());
+        let mut admin = sqlx::AnyConnection::connect(server).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        admin.close().await.unwrap();
+        let (location, query) = server.split_once('?').unwrap_or((server, ""));
+        let (base, _) = location.rsplit_once('/').unwrap();
+        if query.is_empty() {
+            format!("{base}/{name}")
+        } else {
+            format!("{base}/{name}?{query}")
+        }
+    }
+
+    mod sqlite {
+        #[tokio::test]
+        async fn conflicting_inserts_name_the_taken_index() {
+            super::conflicting_inserts_name_the_taken_index("sqlite::memory:").await;
+        }
+    }
+
+    mod postgres {
+        /// Runs on the server `ACEQUIA_TEST_POSTGRES` names (`just
+        /// test-postgres`); skipped without it.
+        #[tokio::test]
+        async fn conflicting_inserts_name_the_taken_index() {
+            let Ok(server) = std::env::var("ACEQUIA_TEST_POSTGRES") else {
+                return;
+            };
+            let url = super::fresh_postgres(&server).await;
+            super::conflicting_inserts_name_the_taken_index(&url).await;
+        }
     }
 }

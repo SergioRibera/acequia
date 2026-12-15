@@ -5,7 +5,7 @@
 //! exchange, registers with an invite code or authenticates as a known
 //! device, holds the device's [`Netmap`] (applying snapshots and deltas,
 //! acknowledging each version, asking for a snapshot when a delta does not
-//! apply), reports the device's underlay endpoints and surfaces everything
+//! apply, reassembling updates that arrive in chunks), reports the device's underlay endpoints and surfaces everything
 //! as [`Event`]s. It reconnects with exponential backoff until it is
 //! stopped or the coordinator refuses the device.
 //!
@@ -16,7 +16,10 @@
 //! [`Credentials::Device`] built from [`Event::Registered`] and, optionally,
 //! the last [`Event::Netmap`] so the next start resumes with a delta.
 
+mod backoff;
 mod driver;
+mod reassembly;
+mod state;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -53,7 +56,16 @@ pub struct SessionConfig {
     pub backoff_max: Duration,
     /// Events buffered before the session waits for the consumer.
     pub events: usize,
+    /// Largest netmap update, in encoded bytes, the session reassembles
+    /// from chunks; a larger transfer is refused before any of it is
+    /// buffered, so a coordinator cannot make the node allocate without
+    /// limit.
+    pub max_netmap_bytes: usize,
 }
+
+/// Default for [`SessionConfig::max_netmap_bytes`]: room for a netmap of
+/// a few hundred thousand peers.
+pub const DEFAULT_MAX_NETMAP_BYTES: usize = 64 * 1024 * 1024;
 
 impl SessionConfig {
     /// Defaults for reaching the coordinator at `coordinator` with key
@@ -74,6 +86,7 @@ impl SessionConfig {
             backoff_initial: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
             events: 64,
+            max_netmap_bytes: DEFAULT_MAX_NETMAP_BYTES,
         }
     }
 }
@@ -143,6 +156,15 @@ pub enum Disconnect {
     /// A snapshot failed verification.
     #[error("the coordinator sent an invalid netmap")]
     InvalidNetmap(#[source] ApplyError),
+    /// The coordinator started a netmap transfer larger than
+    /// [`SessionConfig::max_netmap_bytes`].
+    #[error("netmap of {size} bytes exceeds the limit of {limit}")]
+    NetmapTooLarge {
+        /// Announced size.
+        size: u64,
+        /// The configured limit.
+        limit: usize,
+    },
 }
 
 /// Why a session ended for good.

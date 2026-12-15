@@ -14,6 +14,7 @@ mod invites;
 mod netmaps;
 mod orgs;
 mod policies;
+mod replicas;
 mod users;
 
 use std::collections::BTreeSet;
@@ -27,6 +28,7 @@ use sqlx::{Any, AnyPool, Row as _, Transaction};
 use crate::model::Timestamp;
 
 pub(crate) use changes::{Changed, Span};
+pub(crate) use devices::NewDevice;
 
 static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
 static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
@@ -137,6 +139,14 @@ impl StoreError {
             what,
             detail: detail.to_string(),
         }
+    }
+
+    /// Whether a transaction lost a race with a concurrent one and may
+    /// simply be run again (Postgres `serialization_failure` and
+    /// `deadlock_detected`; SQLite serializes writers instead).
+    pub(crate) fn is_retryable(&self) -> bool {
+        matches!(self, Self::Query { source: sqlx::Error::Database(error), .. }
+            if error.code().is_some_and(|code| code == "40001" || code == "40P01"))
     }
 
     /// Whether a statement failed on a unique constraint.
@@ -261,6 +271,19 @@ impl Tx {
             bumped: None,
             changes: BTreeSet::new(),
         }
+    }
+
+    /// Runs a statement without parameters or results (savepoints).
+    async fn execute_raw(
+        &mut self,
+        sql: &'static str,
+        what: &'static str,
+    ) -> Result<(), StoreError> {
+        sqlx::raw_sql(sql)
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query(what))?;
+        Ok(())
     }
 
     /// Writes the recorded changes under the bumped revision, then commits.

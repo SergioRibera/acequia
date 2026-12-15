@@ -21,8 +21,8 @@ use acequia_coordinator::model::{
     ExternalIdentity, GroupName, InviteStatus, InviteTarget, UserKind, UserName,
 };
 use acequia_coordinator::{
-    ClaimTarget, Coordinator, Error, NetmapUpdate, NewInvite, NewInviteTarget, RefreshOutcome,
-    RefreshScope,
+    Affected, ClaimTarget, Coordinator, Error, NetmapUpdate, NewInvite, NewInviteTarget,
+    RefreshOutcome, RefreshScope,
 };
 use acequia_core::control::{AuthRejection, AuthResult, InviteRejection, RedeemInvite};
 use acequia_core::{
@@ -87,6 +87,7 @@ on_every_backend!(
     replicas_apply_the_log_and_agree,
     pruned_log_reloads_in_full,
     large_change_sets_reload_in_full,
+    affected_sets_cover_exactly_the_changed_netmaps,
 );
 
 fn group_permit(from: GroupId, to: GroupId) -> String {
@@ -927,10 +928,10 @@ async fn sync_and_ack_lifecycle(h: Harness) {
         panic!("expected the delta again");
     };
     assert_eq!(lost, again);
-    let message = NetmapUpdate::Delta(again).into_message();
+    let payload = NetmapUpdate::Delta(again).into_payload();
     assert!(matches!(
-        message,
-        Some(acequia_core::control::ServerMessage::Delta(_))
+        payload,
+        Some(acequia_core::control::NetmapPayload::Delta(_))
     ));
 }
 
@@ -1201,4 +1202,96 @@ impl Harness {
         use acequia_coordinator::model::Clock as _;
         self.clock.now()
     }
+}
+
+/// Devices whose netmap differs between two sets of netmaps, versions aside.
+fn changed_netmaps(
+    before: &std::collections::BTreeMap<DeviceId, Netmap>,
+    after: &std::collections::BTreeMap<DeviceId, Netmap>,
+) -> BTreeSet<DeviceId> {
+    let content = |netmap: &Netmap| Netmap {
+        version: NetmapVersion(0),
+        ..netmap.clone()
+    };
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|device| before.get(device).map(content) != after.get(device).map(content))
+        .copied()
+        .collect()
+}
+
+async fn affected_sets_cover_exactly_the_changed_netmaps(h: Harness) {
+    let ops = group(&h, "ops").await;
+    member(&h, "alice", &[ops]).await;
+    member(&h, "bob", &[]).await;
+    let a = h.device("a", "alice").await;
+    let b = h.device("b", "alice").await;
+    let c = h.device("c", "bob").await;
+    h.admin.set_policy(&group_permit(ops, ops)).await.unwrap();
+
+    let mut netmaps = h.admin.netmaps().await.unwrap();
+    let mut revision = h.admin.org().await.unwrap().revision;
+    // A span the cache never saw move in place is unknown.
+    assert_eq!(h.admin.affected_since(0).await.unwrap().1, Affected::All);
+
+    // One step at a time: what changed, and the affected set the cache
+    // reports for it.
+    let steps: Vec<(&str, BTreeSet<DeviceId>)> = vec![
+        // A device nobody holds: only itself.
+        ("rename c", BTreeSet::from([c.id])),
+        // A device held by b: itself and b.
+        ("rename a", BTreeSet::from([a.id, b.id])),
+        // Bob joins ops: his device and everyone who now reaches it.
+        ("bob joins ops", BTreeSet::from([a.id, b.id, c.id])),
+        // A blocklist pinned on ops: its members' DNS.
+        ("pin a blocklist", BTreeSet::from([a.id, b.id, c.id])),
+    ];
+    for (step, expected) in steps {
+        match step {
+            "rename c" => {
+                h.admin
+                    .rename_device(c.id, DeviceName::try_from("c2").unwrap())
+                    .await
+                    .unwrap();
+            }
+            "rename a" => {
+                h.admin
+                    .rename_device(a.id, DeviceName::try_from("a2").unwrap())
+                    .await
+                    .unwrap();
+            }
+            "bob joins ops" => {
+                let bob = h.admin.user("bob").await.unwrap();
+                h.admin.add_user_to_group(bob.id, ops).await.unwrap();
+            }
+            _ => {
+                h.admin
+                    .assign_blocklist(
+                        ops,
+                        "https://lists.example/ads.txt",
+                        BlocklistFormat::Domains,
+                        Some([7; 32]),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        let (through, affected) = h.admin.affected_since(revision).await.unwrap();
+        assert_eq!(affected, Affected::Devices(expected.clone()), "{step}");
+        let current = h.admin.netmaps().await.unwrap();
+        let changed = changed_netmaps(&netmaps, &current);
+        assert!(
+            changed.iter().all(|&device| affected.contains(device)),
+            "{step}: {changed:?} not all affected"
+        );
+        assert_eq!(through, h.admin.org().await.unwrap().revision, "{step}");
+        netmaps = current;
+        revision = through;
+    }
+    // Nothing moved since: nobody is affected.
+    assert_eq!(
+        h.admin.affected_since(revision).await.unwrap().1,
+        Affected::Devices(BTreeSet::new())
+    );
 }
