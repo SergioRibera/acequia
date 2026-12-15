@@ -228,7 +228,10 @@ fn iptables_filters_input(rules: &str) -> bool {
 ///
 /// Its output is read on another thread while this one waits: a tool
 /// writing more than the pipe buffer (64 KiB on Linux) blocks until
-/// someone reads.
+/// someone reads. The output is awaited within the same deadline: a
+/// process the tool left behind may hold its stdout open past its exit,
+/// and the reader is then abandoned (it ends when that process closes
+/// the pipe) instead of blocking the probe.
 fn run(program: &str, args: &[&str]) -> Option<String> {
     let mut child = Command::new(program)
         .args(args)
@@ -237,13 +240,17 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let (read, output) = std::sync::mpsc::sync_channel(1);
     let reader = child.stdout.take().and_then(|stdout| {
         std::thread::Builder::new()
             .name("posture-probe".into())
-            .spawn(move || read_capped(stdout))
+            .spawn(move || {
+                // The receiver is gone when the probe gave up waiting.
+                let _ = read.send(read_capped(stdout));
+            })
             .ok()
     });
-    let Some(reader) = reader else {
+    let Some(_reader) = reader else {
         let _ = child.kill();
         let _ = child.wait();
         return None;
@@ -264,9 +271,17 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
-    let Some(output) = reader.join().ok().flatten() else {
-        tracing::debug!(program, "posture probe output unreadable or too large");
-        return None;
+    let left = COMMAND_TIMEOUT.saturating_sub(started.elapsed());
+    let output = match output.recv_timeout(left) {
+        Ok(Some(output)) => output,
+        Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            tracing::debug!(program, "posture probe output unreadable or too large");
+            return None;
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            tracing::debug!(program, "posture probe output still open after it exited");
+            return None;
+        }
     };
     String::from_utf8(output).ok()
 }
@@ -310,6 +325,19 @@ mod tests {
         assert_eq!(run("sh", &["-c", &too_large]), None);
         assert!(
             started.elapsed() < COMMAND_TIMEOUT,
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn probes_whose_output_outlives_them_end_on_time() {
+        let started = Instant::now();
+        // The tool exits at once; the process it leaves behind keeps its
+        // stdout open well past the timeout.
+        assert_eq!(run("sh", &["-c", "echo early; sleep 30 & exit 0"]), None);
+        assert!(
+            started.elapsed() < COMMAND_TIMEOUT + Duration::from_secs(1),
             "{:?}",
             started.elapsed()
         );
