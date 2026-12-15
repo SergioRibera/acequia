@@ -31,6 +31,10 @@
 //! auth_timeout_secs = 10
 //! session_timeout_secs = 60
 //! revision_poll_ms = 1000
+//! advertise = "10.0.0.5:7447"
+//! replica_heartbeat_secs = 10
+//! replica_expiry_secs = 30
+//! peer_timeout_secs = 30
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -144,6 +148,18 @@ pub struct ServeConfig {
     /// Milliseconds between checks of the directory revision, which push
     /// netmap updates to connected nodes. Default: 1000.
     pub revision_poll_ms: Option<u32>,
+    /// Address other replicas reach this one at (registered in the
+    /// database). Default: `listen` when it names one host; with neither,
+    /// this replica does not link to others.
+    pub advertise: Option<SocketAddr>,
+    /// Seconds between heartbeats in the replica registry. Default: 10.
+    pub replica_heartbeat_secs: Option<u32>,
+    /// Seconds without a heartbeat after which a replica's registration is
+    /// deleted. Default: 30.
+    pub replica_expiry_secs: Option<u32>,
+    /// Seconds of transport silence after which a node or a replica link is
+    /// dropped. Default: 30.
+    pub peer_timeout_secs: Option<u32>,
 }
 
 /// Overrides from the command line; `None` leaves the lower layers alone.
@@ -395,6 +411,22 @@ impl ServeConfig {
                 .map_or(defaults.revision_poll, |ms| {
                     Duration::from_millis(u64::from(ms))
                 }),
+            advertise: self.advertise,
+            replica_heartbeat: seconds(
+                self.replica_heartbeat_secs,
+                "replica_heartbeat_secs",
+                defaults.replica_heartbeat,
+            )?,
+            replica_expiry: seconds(
+                self.replica_expiry_secs,
+                "replica_expiry_secs",
+                defaults.replica_expiry,
+            )?,
+            peer_timeout: seconds(
+                self.peer_timeout_secs,
+                "peer_timeout_secs",
+                defaults.peer_timeout,
+            )?,
             ..defaults
         })
     }

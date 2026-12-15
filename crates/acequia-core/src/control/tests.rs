@@ -379,3 +379,39 @@ fn chunk_debug_hides_the_data() {
     };
     assert!(!format!("{chunk:?}").contains("171"));
 }
+
+#[test]
+fn replica_messages_round_trip() {
+    let fixture = Fixture::new();
+    let messages = [
+        ReplicaMessage::Hello {
+            replica: ReplicaId([1; 16]),
+            sessions: vec![fixture.device(1), fixture.device(2)],
+        },
+        ReplicaMessage::Sessions {
+            attached: vec![fixture.device(3)],
+            detached: vec![fixture.device(1)],
+        },
+        ReplicaMessage::Endpoints(PeerEndpoints {
+            peer: fixture.device(2),
+            endpoints: vec!["192.0.2.1:41641".parse().unwrap()],
+        }),
+        ReplicaMessage::Deliver {
+            device: fixture.device(2),
+            message: Box::new(ServerMessage::Keepalive(Keepalive { seq: 3 })),
+        },
+    ];
+    for message in messages {
+        round_trip(message);
+    }
+}
+
+#[test]
+fn replica_debug_hides_endpoints() {
+    let message = ReplicaMessage::Endpoints(PeerEndpoints {
+        peer: Fixture::new().device(2),
+        endpoints: vec!["192.0.2.1:41641".parse().unwrap()],
+    });
+    assert!(!format!("{message:?}").contains("192.0.2.1"));
+    assert_eq!(ReplicaId([0xab; 16]).to_string(), "ab".repeat(16));
+}

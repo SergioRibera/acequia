@@ -14,6 +14,7 @@ mod invites;
 mod netmaps;
 mod orgs;
 mod policies;
+mod replicas;
 mod users;
 
 use std::collections::BTreeSet;

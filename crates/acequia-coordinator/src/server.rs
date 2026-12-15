@@ -27,12 +27,16 @@
 //!
 //! # Replicas
 //!
-//! Replicas share only the database. Netmap updates work across replicas
-//! because every replica polls the shared revision and applies the change
-//! log to its own cache. Endpoints and other
-//! session messages go through [`Router::deliver`], which reaches only the
-//! sessions this replica holds; nodes whose sessions sit on different
-//! replicas do not exchange endpoints yet.
+//! Replicas share the database and talk over links. Netmap updates work
+//! across replicas because every replica polls the shared revision and
+//! applies the change log to its own cache. Every replica registers its
+//! control address in the database (no device data, a heartbeat and an
+//! expiry) and links to the others over zudp on its control socket: a peer
+//! whose handshake proves the coordinator key is another replica, since
+//! only replicas hold that key. Of two replicas, the one with the smaller
+//! id dials. Over the links they exchange which devices' sessions each
+//! holds (memory only), so [`Router::deliver`] reaches a session on any
+//! replica and endpoints reach peers wherever their session is.
 
 mod router;
 mod session;
@@ -44,7 +48,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use acequia_core::control::{ClientMessage, Envelope, ServerMessage};
+use acequia_core::control::{
+    ClientMessage, Envelope, ProtocolVersion, ReplicaId, ReplicaMessage, ServerMessage,
+};
 use acequia_core::{DevicePublicKey, StaticKeypair};
 use acequia_dns::Fetcher;
 use bytes::Bytes;
@@ -94,6 +100,18 @@ pub struct ServerConfig {
     /// How long a session stays open after its last message (an error or a
     /// rejection) so the node receives it.
     pub linger: Duration,
+    /// Address other replicas reach this one at; by default the listening
+    /// address when it names one host. Without one, this replica links to
+    /// no other.
+    pub advertise: Option<SocketAddr>,
+    /// Interval between heartbeats in the replica registry, which is also
+    /// when missing links are dialed.
+    pub replica_heartbeat: Duration,
+    /// Silence after which a replica's registration is deleted.
+    pub replica_expiry: Duration,
+    /// Transport silence after which zudp drops a peer (a node or a
+    /// replica link); zudp probes every third of it.
+    pub peer_timeout: Duration,
 }
 
 impl Default for ServerConfig {
@@ -106,6 +124,10 @@ impl Default for ServerConfig {
             revision_poll: Duration::from_secs(1),
             session_queue: 64,
             linger: Duration::from_secs(2),
+            advertise: None,
+            replica_heartbeat: Duration::from_secs(10),
+            replica_expiry: Duration::from_secs(30),
+            peer_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -128,6 +150,9 @@ pub enum ServeError {
     /// The zudp engine stopped.
     #[error("the transport stopped")]
     Transport(#[source] zudp::Error),
+    /// No randomness for the replica id.
+    #[error("cannot draw a replica id")]
+    Randomness(#[source] getrandom::Error),
 }
 
 /// Counters of a running server.
@@ -162,7 +187,7 @@ impl ServerStats {
 /// What every session shares.
 struct Shared<C> {
     coordinator: Arc<Coordinator<C>>,
-    router: Router,
+    router: Arc<Router>,
     config: ServerConfig,
     sender: zudp::ZudpSender,
     stats: Arc<ServerStats>,
@@ -175,6 +200,9 @@ pub struct Server<C> {
     config: ServerConfig,
     fetcher: Option<Fetcher>,
     stats: Arc<ServerStats>,
+    router: Arc<Router>,
+    /// The coordinator key's public half: the key replica links prove.
+    replica_key: [u8; 32],
 }
 
 impl<C> std::fmt::Debug for Server<C> {
@@ -204,6 +232,8 @@ impl<C: Clock + 'static> Server<C> {
             .bind_ip(config.listen.ip())
             .port(config.listen.port())
             .security(keypair)
+            .peer_timeout(config.peer_timeout)
+            .keepalive_interval(config.peer_timeout / 3)
             .sent_buffer(SENT_BUFFER_FRAMES)
             // Room for handshakes the session limit is about to turn away.
             .max_peers(
@@ -217,12 +247,15 @@ impl<C: Clock + 'static> Server<C> {
                 addr: config.listen,
                 source,
             })?;
+        let replica = ReplicaId::random().map_err(ServeError::Randomness)?;
         Ok(Self {
             coordinator,
             socket,
             config,
             fetcher: None,
             stats: Arc::default(),
+            router: Arc::new(Router::new(replica)),
+            replica_key: *key.public(),
         })
     }
 
@@ -248,18 +281,37 @@ impl<C: Clock + 'static> Server<C> {
         Arc::clone(&self.stats)
     }
 
+    /// The router of this replica's sessions and links.
+    #[must_use]
+    pub fn router(&self) -> Arc<Router> {
+        Arc::clone(&self.router)
+    }
+
+    /// The address other replicas reach this one at, if any.
+    fn advertised(&self) -> Option<SocketAddr> {
+        self.config.advertise.or_else(|| {
+            self.socket
+                .local_addr()
+                .ok()
+                .filter(|addr| !addr.ip().is_unspecified())
+        })
+    }
+
     /// Serves nodes until `shutdown` completes, then closes every session.
     ///
     /// # Errors
     ///
     /// [`ServeError::Transport`] when the zudp engine stops on its own.
     pub async fn run(self, shutdown: impl Future<Output = ()>) -> Result<(), ServeError> {
+        let advertised = self.advertised();
         let Self {
             coordinator,
             mut socket,
             config,
             fetcher,
             stats,
+            router,
+            replica_key,
         } = self;
         let mut background = JoinSet::new();
         if let Some(fetcher) = fetcher {
@@ -270,18 +322,29 @@ impl<C: Clock + 'static> Server<C> {
         let mut events = socket.events();
         let shared = Arc::new(Shared {
             coordinator,
-            router: Router::default(),
+            router,
             config,
             sender: socket.sender(),
             stats: Arc::clone(&stats),
         });
         background.spawn(watch_revision(Arc::clone(&shared)));
+        let (dialed, mut dials) = mpsc::channel(16);
+        if let Some(address) = advertised {
+            background.spawn(heartbeat(Arc::clone(&shared), address, dialed));
+        } else {
+            tracing::info!(
+                "no address to advertise (serve.advertise); not linking to other replicas"
+            );
+        }
         let mut dispatcher = Dispatcher {
             shared,
             stats,
             sessions: HashMap::new(),
             tasks: JoinSet::new(),
             next_id: 0,
+            links: HashMap::new(),
+            link_writers: JoinSet::new(),
+            replica_key,
         };
         tracing::info!("control server running");
         let mut shutdown = std::pin::pin!(shutdown);
@@ -297,10 +360,19 @@ impl<C: Clock + 'static> Server<C> {
                     Err(error) => break Err(ServeError::Transport(error)),
                 },
                 Some(ended) = dispatcher.tasks.join_next() => dispatcher.ended(ended),
+                Some(peer) = dials.recv() => dispatcher.dialed(&socket, peer),
+                // Finished writers only need reaping; their links are gone.
+                Some(_) = dispatcher.link_writers.join_next() => {}
             }
         };
         dispatcher.close_all().await;
         background.shutdown().await;
+        if advertised.is_some() {
+            let replica = dispatcher.shared.router.replica();
+            if let Err(error) = dispatcher.shared.coordinator.forget_replica(replica).await {
+                tracing::warn!(%error, "cannot unregister this replica");
+            }
+        }
         tracing::info!("control server stopped");
         result
     }
@@ -314,6 +386,11 @@ struct Dispatcher<C> {
     sessions: HashMap<PeerAddr, Slot>,
     tasks: JoinSet<(PeerAddr, SessionId)>,
     next_id: u64,
+    /// Replica links, with their writer tasks.
+    links: HashMap<PeerAddr, tokio::task::AbortHandle>,
+    /// The writer tasks; dropping the set aborts them.
+    link_writers: JoinSet<()>,
+    replica_key: [u8; 32],
 }
 
 /// A session as the dispatcher holds it.
@@ -324,12 +401,22 @@ struct Slot {
 
 impl<C: Clock + 'static> Dispatcher<C> {
     fn frame(&mut self, socket: &ZudpSocket<RawBytes>, peer: PeerAddr, frame: Bytes) {
-        if !self.sessions.contains_key(&peer) {
+        if !self.sessions.contains_key(&peer) && !self.links.contains_key(&peer) {
             // Frames can overtake the `Connected` event.
             let Some(key) = socket.peer_remote_static_key(peer) else {
                 return;
             };
             self.open(peer, key);
+        }
+        if self.links.contains_key(&peer) {
+            match Envelope::<ReplicaMessage>::decode(&frame) {
+                Ok(envelope) => self.shared.router.link_message(peer, envelope.message),
+                Err(error) => {
+                    tracing::warn!(%error, "malformed frame on a replica link; dropping it");
+                    self.close_link(peer);
+                }
+            }
+            return;
         }
         let Some(slot) = self.sessions.get(&peer) else {
             return;
@@ -345,6 +432,7 @@ impl<C: Clock + 'static> Dispatcher<C> {
             PeerEvent::Connected { addr, key } => {
                 if let Some(key) = key
                     && !self.sessions.contains_key(&addr)
+                    && !self.links.contains_key(&addr)
                 {
                     self.open(addr, key);
                 }
@@ -352,9 +440,15 @@ impl<C: Clock + 'static> Dispatcher<C> {
             PeerEvent::Reset { addr, key } => {
                 // A new handshake from the same address: a new session.
                 self.sessions.remove(&addr);
+                self.forget_link(addr);
                 if let Some(key) = key {
                     self.open(addr, key);
                 }
+            }
+            PeerEvent::Migrated { from, to } if self.links.contains_key(&from) => {
+                // Replicas do not roam; the link is redialed.
+                self.close_link(from);
+                let _known = self.shared.sender.remove_peer(to);
             }
             PeerEvent::Migrated { from, to } => {
                 if let Some(slot) = self.sessions.remove(&from) {
@@ -368,6 +462,7 @@ impl<C: Clock + 'static> Dispatcher<C> {
             PeerEvent::Disconnected { addr, .. } => {
                 // Dropping the inbox ends the session task.
                 self.sessions.remove(&addr);
+                self.forget_link(addr);
             }
             // Relayed paths do not apply to coordinator sessions; future
             // zudp events need nothing from the session table.
@@ -376,6 +471,10 @@ impl<C: Clock + 'static> Dispatcher<C> {
     }
 
     fn open(&mut self, peer: PeerAddr, key: [u8; 32]) {
+        if key == self.replica_key {
+            self.open_link(peer);
+            return;
+        }
         if self.sessions.len() >= self.shared.config.max_sessions {
             self.stats.rejected_sessions.fetch_add(1, Ordering::Relaxed);
             tracing::warn!("session limit reached; dropping a handshake");
@@ -437,7 +536,77 @@ impl<C: Clock + 'static> Dispatcher<C> {
             .store(self.sessions.len(), Ordering::Relaxed);
     }
 
+    /// A peer this replica dialed is up; it is a link if it proved the
+    /// coordinator key (the dial pinned nothing, so check).
+    fn dialed(&mut self, socket: &ZudpSocket<RawBytes>, peer: PeerAddr) {
+        if self.links.contains_key(&peer) || self.sessions.contains_key(&peer) {
+            return;
+        }
+        match socket.peer_remote_static_key(peer) {
+            Some(key) if key == self.replica_key => self.open_link(peer),
+            Some(_) => {
+                tracing::warn!("a registered replica address answered with another key");
+                let _known = self.shared.sender.remove_peer(peer);
+            }
+            None => {}
+        }
+    }
+
+    /// Starts the link with another replica at `peer`: a writer task that
+    /// sends what the router queues, and the router's hello.
+    fn open_link(&mut self, peer: PeerAddr) {
+        if self.links.contains_key(&peer) {
+            return;
+        }
+        let (out, mut queue) = mpsc::channel::<ReplicaMessage>(router::LINK_QUEUE);
+        let sender = self.shared.sender.clone();
+        let writer = self.link_writers.spawn(async move {
+            while let Some(message) = queue.recv().await {
+                let frame = match Envelope::new(ProtocolVersion::V1, message).encode() {
+                    Ok(frame) if frame.len() <= MAX_FRAME => frame,
+                    Ok(frame) => {
+                        tracing::error!(bytes = frame.len(), "replica message too large; not sent");
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "cannot encode a replica message");
+                        continue;
+                    }
+                };
+                let sent = sender
+                    .send_stream(RawBytes(Bytes::from(frame)), peer, zudp::DEFAULT_STREAM)
+                    .await;
+                if sent.is_err() {
+                    break;
+                }
+            }
+            // The router dropped the link, or the transport failed.
+            let _known = sender.remove_peer(peer);
+        });
+        self.links.insert(peer, writer);
+        self.shared.router.link_up(peer, out);
+        tracing::debug!("replica link opened");
+    }
+
+    /// The transport of a link is gone.
+    fn forget_link(&mut self, peer: PeerAddr) {
+        if let Some(writer) = self.links.remove(&peer) {
+            writer.abort();
+            self.shared.router.link_down(peer);
+        }
+    }
+
+    /// Ends a link now.
+    fn close_link(&mut self, peer: PeerAddr) {
+        self.forget_link(peer);
+        let _known = self.shared.sender.remove_peer(peer);
+    }
+
     async fn close_all(&mut self) {
+        let links: Vec<PeerAddr> = self.links.keys().copied().collect();
+        for peer in links {
+            self.close_link(peer);
+        }
         let peers: Vec<PeerAddr> = self.sessions.drain().map(|(peer, _)| peer).collect();
         self.tasks.shutdown().await;
         for peer in peers {
@@ -482,6 +651,53 @@ async fn watch_revision<C: Clock + 'static>(shared: Arc<Shared<C>>) {
         let told = shared.router.netmap_changed(&affected);
         tracing::debug!(after, through, told, "directory revision moved");
         seen = Some(through.max(revision));
+    }
+}
+
+/// Keeps this replica registered at `address` and dials the live replicas
+/// it has no link to and whose id is larger (the other side dials the
+/// rest), handing every dialed peer to the dispatcher.
+async fn heartbeat<C: Clock + 'static>(
+    shared: Arc<Shared<C>>,
+    address: SocketAddr,
+    dialed: mpsc::Sender<PeerAddr>,
+) {
+    let me = shared.router.replica();
+    let mut ticks = tokio::time::interval(shared.config.replica_heartbeat);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tracing::info!(replica = %me, "registering as a replica");
+    loop {
+        ticks.tick().await;
+        let live = match shared
+            .coordinator
+            .heartbeat_replica(me, address, shared.config.replica_expiry)
+            .await
+        {
+            Ok(live) => live,
+            Err(error) => {
+                tracing::warn!(%error, "replica heartbeat failed");
+                continue;
+            }
+        };
+        for (replica, at) in live {
+            if replica <= me || shared.router.is_linked(replica) {
+                continue;
+            }
+            let attempt =
+                tokio::time::timeout(shared.config.peer_timeout, shared.sender.connect(at)).await;
+            match attempt {
+                Ok(Ok(peer)) => {
+                    if dialed.send(peer).await.is_err() {
+                        return;
+                    }
+                }
+                // Registered addresses are not secret, but there is no need
+                // to log them either.
+                Ok(Err(_)) | Err(_) => {
+                    tracing::debug!(%replica, "cannot reach a registered replica");
+                }
+            }
+        }
     }
 }
 

@@ -3,20 +3,23 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::{ClientMessage, ProtocolVersion, ServerMessage, VersionRange};
+use super::{ClientMessage, ProtocolVersion, ReplicaMessage, ServerMessage, VersionRange};
 
 mod sealed {
     pub trait Sealed {}
 }
 
-/// A message type that travels in an [`Envelope`]: [`ClientMessage`] or
-/// [`ServerMessage`]. Sealed.
+/// A message type that travels in an [`Envelope`]: [`ClientMessage`],
+/// [`ServerMessage`] or, between coordinator replicas, [`ReplicaMessage`].
+/// Sealed.
 pub trait Message: sealed::Sealed + Serialize + DeserializeOwned {}
 
 impl sealed::Sealed for ClientMessage {}
 impl Message for ClientMessage {}
 impl sealed::Sealed for ServerMessage {}
 impl Message for ServerMessage {}
+impl sealed::Sealed for ReplicaMessage {}
+impl Message for ReplicaMessage {}
 
 /// One control frame: a message and the protocol version it is encoded at.
 #[derive(Clone, PartialEq, Eq, Debug)]

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_coordinator::model::UserName;
-use acequia_coordinator::server::{Server, ServerConfig, ServerStats};
+use acequia_coordinator::server::{DeliverError, Router, Server, ServerConfig, ServerStats};
 use acequia_coordinator::{NewInvite, NewInviteTarget};
 use acequia_core::control::{
     AuthRejection, AuthResult, Authenticate, ChunkAck, ClientHello, ClientMessage, ControlError,
@@ -74,6 +74,9 @@ on_every_backend!(
     interrupted_transfers_recover,
     revisions_sync_only_affected_sessions,
     resumed_sessions_exchange_endpoints,
+    endpoints_and_messages_cross_replicas,
+    nodes_move_between_replicas,
+    a_dying_replica_is_forgotten,
 );
 
 /// How long a test waits for something that should happen.
@@ -86,6 +89,7 @@ struct Control {
     node_timeout: Duration,
     key: CoordinatorKey,
     stats: Arc<ServerStats>,
+    router: Arc<Router>,
     stop: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -104,12 +108,14 @@ impl Control {
 
     async fn start_with(h: &Harness, config: ServerConfig) -> Self {
         let coordinator = Arc::new(h.replica().await);
-        let key = StaticKeypair::generate().unwrap();
+        // Every replica of an organization holds the same coordinator key.
+        let key = StaticKeypair::from_secret(&[0x42; 32]);
         let server = Server::bind(coordinator, &key, config.clone())
             .await
             .unwrap();
         let addr = server.local_addr().unwrap();
         let stats = server.stats();
+        let router = server.router();
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             server
@@ -124,6 +130,7 @@ impl Control {
             node_timeout: config.session_timeout.max(Duration::from_secs(5)),
             key: key.coordinator_key(),
             stats,
+            router,
             stop: Some(stop),
             task,
         }
@@ -168,6 +175,8 @@ fn test_config() -> ServerConfig {
         session_timeout: Duration::from_secs(2),
         revision_poll: Duration::from_millis(50),
         linger: Duration::from_millis(300),
+        replica_heartbeat: Duration::from_millis(100),
+        peer_timeout: Duration::from_millis(1_500),
         ..ServerConfig::default()
     }
 }
@@ -836,6 +845,218 @@ async fn revisions_sync_only_affected_sessions(h: Harness) {
         node.session.shutdown().await;
     }
     control.stop().await;
+}
+
+impl Control {
+    /// Ends the replica as a crash would: no goodbye, nothing unregistered.
+    async fn kill(self) {
+        self.task.abort();
+        let _ = self.task.await;
+    }
+
+    /// Waits until this replica holds `count` links to others.
+    async fn links_reach(&self, count: usize) {
+        tokio::time::timeout(PATIENCE, async {
+            while self.router.links() != count {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the replica links never settled");
+    }
+}
+
+/// Two linked replicas over the harness's database.
+async fn two_replicas(h: &Harness) -> (Control, Control) {
+    let a = Control::start(h).await;
+    let b = Control::start(h).await;
+    a.links_reach(1).await;
+    b.links_reach(1).await;
+    (a, b)
+}
+
+/// The next endpoints `node` learns for `peer` that equal `expected`.
+async fn endpoints_of(node: &mut Node, peer: DeviceId, expected: &[SocketAddr]) {
+    until(&mut node.events, |event| match event {
+        Event::PeerEndpoints(pushed) if pushed.peer == peer && pushed.endpoints == expected => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+}
+
+/// `node`'s session ended and started again at `control`, holding its
+/// last netmap.
+async fn resume(node: Node, control: &Control) -> Node {
+    let credentials = node.credentials();
+    let Node {
+        session,
+        keypair,
+        device,
+        org_key,
+        netmap,
+        ..
+    } = node;
+    session.shutdown().await;
+    let (session, events) = Session::start(
+        control.config(keypair.clone()),
+        credentials,
+        Some(Netmap::clone(&netmap)),
+    );
+    Node {
+        session,
+        events,
+        keypair,
+        device,
+        org_key,
+        netmap,
+    }
+}
+
+fn addr(text: &str) -> Vec<SocketAddr> {
+    vec![text.parse().unwrap()]
+}
+
+/// A laptop on replica `a` and a server on replica `b` that see each other.
+async fn split_pair(h: &Harness, a: &Control, b: &Control) -> (Node, Node) {
+    h.admin.set_policy(ALLOW_ALL).await.unwrap();
+    let mut laptop = Node::register(h, a, "laptop").await;
+    let mut server = Node::register(h, b, "server").await;
+    let server_id = server.device;
+    let laptop_id = laptop.device;
+    laptop
+        .netmap_until(|netmap| netmap.peers.contains_key(&server_id))
+        .await;
+    server
+        .netmap_until(|netmap| netmap.peers.contains_key(&laptop_id))
+        .await;
+    (laptop, server)
+}
+
+async fn endpoints_and_messages_cross_replicas(h: Harness) {
+    let (a, b) = two_replicas(&h).await;
+    let (mut laptop, mut server) = split_pair(&h, &a, &b).await;
+
+    laptop
+        .session
+        .report_endpoints(addr("192.0.2.1:4000"))
+        .await
+        .unwrap();
+    endpoints_of(&mut server, laptop.device, &addr("192.0.2.1:4000")).await;
+    server
+        .session
+        .report_endpoints(addr("198.51.100.7:4100"))
+        .await
+        .unwrap();
+    endpoints_of(&mut laptop, server.device, &addr("198.51.100.7:4100")).await;
+
+    // Any message for a device reaches its session on the other replica.
+    assert!(a.router.is_online_elsewhere(server.device));
+    let pushed = acequia_core::control::PeerEndpoints {
+        peer: laptop.device,
+        endpoints: addr("203.0.113.9:4200"),
+    };
+    a.router
+        .deliver(server.device, ServerMessage::PeerEndpoints(pushed))
+        .unwrap();
+    endpoints_of(&mut server, laptop.device, &addr("203.0.113.9:4200")).await;
+    let stranger = DeviceId::new(laptop.device.org(), acequia_core::LocalId::from([7; 16]));
+    assert_eq!(
+        a.router.deliver(
+            stranger,
+            ServerMessage::Keepalive(acequia_core::control::Keepalive { seq: 1 })
+        ),
+        Err(DeliverError::Offline)
+    );
+
+    laptop.session.shutdown().await;
+    server.session.shutdown().await;
+    a.stop().await;
+    b.stop().await;
+}
+
+async fn nodes_move_between_replicas(h: Harness) {
+    let (a, b) = two_replicas(&h).await;
+    let (mut laptop, server) = split_pair(&h, &a, &b).await;
+
+    // The server leaves replica b for replica a, next to the laptop.
+    let mut server = resume(server, &a).await;
+    server
+        .session
+        .report_endpoints(addr("198.51.100.7:4100"))
+        .await
+        .unwrap();
+    endpoints_of(&mut laptop, server.device, &addr("198.51.100.7:4100")).await;
+    assert!(a.router.is_online(server.device));
+
+    // Then the laptop moves to replica b: the server, now on a, still
+    // learns its endpoints, over the link.
+    let laptop = resume(laptop, &b).await;
+    laptop
+        .session
+        .report_endpoints(addr("192.0.2.1:4000"))
+        .await
+        .unwrap();
+    endpoints_of(&mut server, laptop.device, &addr("192.0.2.1:4000")).await;
+    assert!(a.router.is_online_elsewhere(laptop.device));
+    assert!(!b.router.is_online_elsewhere(laptop.device));
+
+    laptop.session.shutdown().await;
+    server.session.shutdown().await;
+    a.stop().await;
+    b.stop().await;
+}
+
+async fn a_dying_replica_is_forgotten(h: Harness) {
+    let (a, b) = two_replicas(&h).await;
+    let (mut laptop, server) = split_pair(&h, &a, &b).await;
+    server
+        .session
+        .report_endpoints(addr("198.51.100.7:4100"))
+        .await
+        .unwrap();
+    endpoints_of(&mut laptop, server.device, &addr("198.51.100.7:4100")).await;
+
+    // Replica b dies without a word: once its link times out, the laptop
+    // is told the server has no endpoints any more.
+    b.kill().await;
+    endpoints_of(&mut laptop, server.device, &[]).await;
+    a.links_reach(0).await;
+    assert!(!a.router.is_online_elsewhere(server.device));
+    assert_eq!(
+        a.router.deliver(
+            server.device,
+            ServerMessage::Keepalive(acequia_core::control::Keepalive { seq: 1 })
+        ),
+        Err(DeliverError::Offline)
+    );
+
+    // Its registration expires once its heartbeats stop; replica a keeps
+    // its own alive.
+    h.clock.advance(60);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let probe = acequia_core::control::ReplicaId([0; 16]);
+    let live = h
+        .admin
+        .heartbeat_replica(probe, a.addr, Duration::from_secs(30))
+        .await
+        .unwrap();
+    assert_eq!(live.len(), 1, "{live:?}");
+    h.admin.forget_replica(probe).await.unwrap();
+
+    // The server comes back through replica a.
+    let server = resume(server, &a).await;
+    server
+        .session
+        .report_endpoints(addr("198.51.100.8:4100"))
+        .await
+        .unwrap();
+    endpoints_of(&mut laptop, server.device, &addr("198.51.100.8:4100")).await;
+
+    laptop.session.shutdown().await;
+    server.session.shutdown().await;
+    a.stop().await;
 }
 
 async fn resumed_sessions_exchange_endpoints(h: Harness) {

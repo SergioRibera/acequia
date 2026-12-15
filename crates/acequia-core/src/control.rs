@@ -24,6 +24,7 @@
 
 mod chunk;
 mod codec;
+mod replica;
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 pub use chunk::{CHUNK_SIZE, NetmapChunk, NetmapPayload, PayloadError, TransferId, split};
 pub use codec::{DecodeError, EncodeError, Envelope, Message};
+pub use replica::{ReplicaId, ReplicaMessage};
 
 use crate::{
     DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapDelta, NetmapVersion,

@@ -3,9 +3,18 @@
 //! which pushes a device's underlay endpoints to the sessions whose netmap
 //! holds it.
 //!
+//! Sessions on other replicas are reached over replica links (see
+//! [`links`]): every replica tells the others which devices it holds, so
+//! `deliver` forwards to the replica holding a device, and a device's
+//! endpoints go to the replicas holding its peers.
+//!
 //! Endpoints live here and nowhere else: in memory, for as long as the
 //! reporting session lasts. They are never written to the database or
 //! logged.
+
+mod links;
+
+pub(super) use links::LINK_QUEUE;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
@@ -14,8 +23,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use acequia_core::DeviceId;
-use acequia_core::control::ServerMessage;
+use acequia_core::control::{ReplicaId, ReplicaMessage, ServerMessage};
 use tokio::sync::{Notify, mpsc};
+use zudp::PeerAddr;
 
 use super::session::{Input, SessionId};
 use crate::Affected;
@@ -23,17 +33,19 @@ use crate::Affected;
 /// Why [`Router::deliver`] could not hand a message over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DeliverError {
-    /// No session of the device on this replica.
-    #[error("the device has no session here")]
+    /// No session of the device on this replica or a linked one.
+    #[error("the device has no session")]
     Offline,
-    /// The session's queue is full or it is closing.
+    /// The session's queue, or the link to its replica, is full or closing.
     #[error("the device's session is not accepting messages")]
     Overloaded,
 }
 
-/// Routes messages to the device sessions of this replica.
-#[derive(Debug, Default)]
+/// Routes messages to the device sessions of this replica and, over
+/// replica links, of the others.
+#[derive(Debug)]
 pub struct Router {
+    me: ReplicaId,
     state: Mutex<State>,
 }
 
@@ -42,6 +54,22 @@ struct State {
     sessions: HashMap<DeviceId, Attached>,
     /// For each device, the attached devices whose netmap holds it.
     watchers: HashMap<DeviceId, HashSet<DeviceId>>,
+    /// Links to other replicas, by transport peer.
+    links: HashMap<PeerAddr, Link>,
+    /// Identified links, by replica.
+    replicas: HashMap<ReplicaId, PeerAddr>,
+    /// Devices whose session another replica holds.
+    directory: HashMap<DeviceId, ReplicaId>,
+    /// Endpoints of devices whose session another replica holds.
+    remote_endpoints: HashMap<DeviceId, Vec<SocketAddr>>,
+}
+
+/// One link to another replica: its outgoing queue, and who it is once its
+/// hello arrived.
+#[derive(Debug)]
+struct Link {
+    replica: Option<ReplicaId>,
+    out: mpsc::Sender<ReplicaMessage>,
 }
 
 #[derive(Debug)]
@@ -128,24 +156,53 @@ impl Mailbox {
 }
 
 impl Router {
+    /// The router of replica `me`.
+    #[must_use]
+    pub fn new(me: ReplicaId) -> Self {
+        Self {
+            me,
+            state: Mutex::default(),
+        }
+    }
+
+    /// This replica.
+    #[must_use]
+    pub const fn replica(&self) -> ReplicaId {
+        self.me
+    }
+
     /// Hands `message` to the session of `device`, which sends it to the
-    /// node in order with everything else it sends.
+    /// node in order with everything else it sends. When another replica
+    /// holds the session, the message goes over the link to it (and is
+    /// dropped there if the session ended meanwhile).
     ///
     /// # Errors
     ///
-    /// [`DeliverError::Offline`] when this replica holds no session of the
-    /// device, [`DeliverError::Overloaded`] when its queue is full.
+    /// [`DeliverError::Offline`] when no replica this one knows of holds a
+    /// session of the device, [`DeliverError::Overloaded`] when the
+    /// session's queue or the link is full.
     pub fn deliver(&self, device: DeviceId, message: ServerMessage) -> Result<(), DeliverError> {
-        let state = self.lock();
-        let attached = state.sessions.get(&device).ok_or(DeliverError::Offline)?;
-        let inbox = attached
-            .mailbox
-            .inbox
-            .upgrade()
-            .ok_or(DeliverError::Offline)?;
-        inbox
-            .try_send(Input::Push(Box::new(message)))
-            .map_err(|_| DeliverError::Overloaded)
+        let mut state = self.lock();
+        if state.sessions.contains_key(&device) {
+            return state.deliver_local(device, message);
+        }
+        let replica = *state.directory.get(&device).ok_or(DeliverError::Offline)?;
+        let forward = ReplicaMessage::Deliver {
+            device,
+            message: Box::new(message),
+        };
+        if state.send(replica, forward) {
+            Ok(())
+        } else {
+            Err(DeliverError::Overloaded)
+        }
+    }
+
+    /// Whether another replica holds a session of `device`, as far as the
+    /// links tell.
+    #[must_use]
+    pub fn is_online_elsewhere(&self, device: DeviceId) -> bool {
+        self.lock().directory.contains_key(&device)
     }
 
     /// Tells the sessions of the `affected` devices that their netmap may
@@ -194,6 +251,9 @@ impl Router {
     /// was replaced and ends.
     pub(super) fn attach(&self, device: DeviceId, session: SessionId, mailbox: Arc<Mailbox>) {
         let mut state = self.lock();
+        // A session here supersedes what another replica said about it.
+        state.directory.remove(&device);
+        state.remote_endpoints.remove(&device);
         let previous = state.sessions.insert(
             device,
             Attached {
@@ -207,6 +267,10 @@ impl Router {
             state.unwatch(device, &previous.peers);
             previous.mailbox.replace();
         }
+        state.broadcast(&ReplicaMessage::Sessions {
+            attached: vec![device],
+            detached: Vec::new(),
+        });
     }
 
     /// Removes `session` (if it is still the device's) and tells the
@@ -227,6 +291,10 @@ impl Router {
         if !attached.endpoints.is_empty() {
             state.post_to_watchers(device, &[]);
         }
+        state.broadcast(&ReplicaMessage::Sessions {
+            attached: Vec::new(),
+            detached: vec![device],
+        });
     }
 
     /// Records the peers in the netmap `session` last sent and queues the
@@ -247,18 +315,27 @@ impl Router {
         };
         let old = mem::replace(&mut attached.peers, peers.clone());
         let mailbox = Arc::clone(&attached.mailbox);
+        let own = attached.endpoints.clone();
         let removed: BTreeSet<DeviceId> = old.difference(peers).copied().collect();
         mailbox.forget_endpoints(&removed);
         state.unwatch(device, &removed);
+        let mut remote = BTreeSet::new();
         for &peer in peers.difference(&old) {
             state.watchers.entry(peer).or_default().insert(device);
             if let Some(endpoints) = state
-                .sessions
-                .get(&peer)
-                .map(|online| &online.endpoints)
+                .endpoints_of(peer)
                 .filter(|endpoints| !endpoints.is_empty())
             {
-                mailbox.post_endpoints(peer, endpoints.clone());
+                mailbox.post_endpoints(peer, endpoints.to_vec());
+            }
+            if let Some(&replica) = state.directory.get(&peer) {
+                remote.insert(replica);
+            }
+        }
+        // The replicas of new remote peers learn this device's endpoints.
+        if !own.is_empty() {
+            for replica in remote {
+                state.send_endpoints(replica, device, &own);
             }
         }
     }
@@ -278,7 +355,11 @@ impl Router {
             return;
         }
         attached.endpoints = endpoints.to_vec();
+        let peers = attached.peers.clone();
         state.post_to_watchers(device, endpoints);
+        for replica in state.replicas_holding(&peers) {
+            state.send_endpoints(replica, device, endpoints);
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -287,6 +368,26 @@ impl Router {
 }
 
 impl State {
+    fn deliver_local(&self, device: DeviceId, message: ServerMessage) -> Result<(), DeliverError> {
+        let attached = self.sessions.get(&device).ok_or(DeliverError::Offline)?;
+        let inbox = attached
+            .mailbox
+            .inbox
+            .upgrade()
+            .ok_or(DeliverError::Offline)?;
+        inbox
+            .try_send(Input::Push(Box::new(message)))
+            .map_err(|_| DeliverError::Overloaded)
+    }
+
+    /// The endpoints known for `device`, wherever its session is.
+    fn endpoints_of(&self, device: DeviceId) -> Option<&[SocketAddr]> {
+        match self.sessions.get(&device) {
+            Some(attached) => Some(&attached.endpoints),
+            None => self.remote_endpoints.get(&device).map(Vec::as_slice),
+        }
+    }
+
     /// Stops counting `device` as a watcher of `peers`.
     fn unwatch(&mut self, device: DeviceId, peers: &BTreeSet<DeviceId>) {
         for peer in peers {

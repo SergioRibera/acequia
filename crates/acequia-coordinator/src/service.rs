@@ -10,6 +10,7 @@ mod groups;
 mod invites;
 mod netmap;
 mod policy;
+mod replicas;
 mod users;
 
 use acequia_core::{
