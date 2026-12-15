@@ -185,6 +185,11 @@ impl Driver {
                 self.state.touch(&peers, std::time::Instant::now());
                 true
             }
+            Some(Command::ReapplySocketHook(done)) => {
+                // The next socket gets the hook when it is bound.
+                let _gone = done.send(());
+                true
+            }
         }
     }
 
@@ -240,6 +245,9 @@ impl Driver {
             .pin_remote_key(coordinator_key)
             .handshake_timeout(self.config.handshake_timeout)
             .peer_timeout(self.config.timeout);
+        if let Some(hook) = &self.config.socket_hook {
+            builder = hook.install(builder);
+        }
         if self.config.compact {
             builder = builder
                 .recv_buffers(zudp::RecvBufferSizes::compact())
@@ -410,6 +418,17 @@ impl Driver {
             Some(Command::Posture(report)) => {
                 self.posture = Some(report.clone());
                 connection.send(ClientMessage::Posture(report)).await
+            }
+            Some(Command::ReapplySocketHook(done)) => {
+                if let Some(hook) = &self.config.socket_hook
+                    && let Err(error) = connection
+                        .socket
+                        .configure_socket(|socket| hook.apply_zudp(socket))
+                {
+                    tracing::warn!(%error, "cannot set the host's options on the control socket");
+                }
+                let _gone = done.send(());
+                Ok(())
             }
         }
     }

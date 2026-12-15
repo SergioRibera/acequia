@@ -61,6 +61,7 @@ mod backoff;
 mod driver;
 mod on_demand;
 mod reassembly;
+mod socket;
 mod state;
 
 use std::fmt;
@@ -80,6 +81,8 @@ use acequia_core::{
 use acequia_core::{PostureReport, PostureRequired};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+
+pub use self::socket::{SocketHook, UnderlaySocket};
 
 /// Default [`SessionConfig::outbound_budget`] on desktop and server
 /// operating systems.
@@ -149,6 +152,9 @@ pub struct SessionConfig {
     /// socket (zudp's `RecvBufferSizes::compact`), for memory-limited
     /// processes such as the iOS packet tunnel extension.
     pub compact: bool,
+    /// Runs on every control socket once it is bound: how the host keeps
+    /// it out of a tunnel that holds the default route.
+    pub socket_hook: Option<SocketHook>,
 }
 
 /// Default for [`SessionConfig::max_netmap_bytes`]: room for a netmap of
@@ -180,6 +186,7 @@ impl SessionConfig {
             on_demand_idle: Duration::from_secs(30 * 60),
             negative_lookup_ttl: Duration::from_secs(30),
             compact: cfg!(any(target_os = "android", target_os = "ios")),
+            socket_hook: None,
         }
     }
 }
@@ -409,6 +416,7 @@ enum Command {
     Touch(Vec<DeviceId>),
     Admin(Box<AdminCall>, AdminWaiter),
     Posture(PostureReport),
+    ReapplySocketHook(oneshot::Sender<()>),
     Shutdown,
 }
 
@@ -495,6 +503,20 @@ impl Session {
     /// [`SessionEnded`] when the session stopped.
     pub async fn resync(&self) -> Result<(), SessionEnded> {
         self.command(Command::Resync).await
+    }
+
+    /// Runs [`SessionConfig::socket_hook`] again on the live control
+    /// socket, for instance after the host started keeping sockets out of
+    /// the tunnel. Returns once it ran, or at once while disconnected (the
+    /// next socket gets the hook when it is bound).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionEnded`] when the session stopped.
+    pub async fn reapply_socket_hook(&self) -> Result<(), SessionEnded> {
+        let (reply, done) = oneshot::channel();
+        self.command(Command::ReapplySocketHook(reply)).await?;
+        done.await.map_err(|_| SessionEnded)
     }
 
     /// Asks the coordinator to introduce this node to `peer`: the peer's

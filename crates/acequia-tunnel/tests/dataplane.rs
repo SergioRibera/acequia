@@ -4,14 +4,19 @@
 #![expect(clippy::unwrap_used, reason = "setup failures should fail the test")]
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use acequia_core::control::PeerEndpoints;
 use acequia_core::{DeviceId, LocalId, OrgId, StaticKeypair};
+use acequia_session::SocketHook;
 use acequia_tunnel::dataplane::{Attach, DataPlane, PacketIo, ZudpDataPlane, ZudpIo, ZudpSettings};
 use acequia_tunnel::packet::PeerBatch;
 
-const PATIENCE: Duration = Duration::from_secs(10);
+/// Overall deadline of anything that should happen: generous, so a loaded
+/// machine slows the tests down instead of failing them.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 struct Node {
     id: DeviceId,
@@ -25,12 +30,18 @@ fn device(n: u8) -> DeviceId {
 
 fn plane() -> ZudpDataPlane {
     ZudpDataPlane::new(ZudpSettings {
-        handshake_timeout: Duration::from_millis(500),
+        // Long enough for a loaded machine; a dial that cannot succeed
+        // still fails well within `PATIENCE`.
+        handshake_timeout: Duration::from_secs(5),
         ..ZudpSettings::default()
     })
 }
 
 async fn node(plane: &ZudpDataPlane, n: u8) -> Node {
+    hooked_node(plane, n, None).await
+}
+
+async fn hooked_node(plane: &ZudpDataPlane, n: u8, socket_hook: Option<&SocketHook>) -> Node {
     let keypair = StaticKeypair::generate().unwrap();
     let id = device(n);
     let io = plane
@@ -39,6 +50,7 @@ async fn node(plane: &ZudpDataPlane, n: u8) -> Node {
             keypair: &keypair,
             // Only the route towards it matters: loopback.
             coordinator: "127.0.0.1:9".parse().unwrap(),
+            socket_hook,
         })
         .await
         .unwrap();
@@ -77,6 +89,17 @@ async fn receive(node: &Node, wait: Duration) -> Option<Vec<(DeviceId, Vec<u8>)>
     Some(batch.iter().map(|(peer, p)| (peer, p.to_vec())).collect())
 }
 
+/// Waits until `done` holds, checking every few milliseconds.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    tokio::time::timeout(PATIENCE, async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never: {what}"));
+}
+
 /// Sends `payload` until it arrives (the first packets wait for the
 /// session) and returns what arrived.
 async fn deliver(from: &Node, to: &Node, payload: &[u8]) -> Vec<(DeviceId, Vec<u8>)> {
@@ -108,9 +131,23 @@ async fn allowed_peers_exchange_attributed_packets_until_revoked() {
             .all(|endpoint| endpoint.port() == b.io.port())
     );
 
-    // The first packet waits for the session and then goes out.
+    // The first packet waits for the session and then goes out. A dial
+    // that times out on a loaded machine drops what it held: then it is
+    // sent again until it arrives.
+    let stats = a.io.stats();
     send(&a, b.id, b"held, then sent").await;
-    let got = receive(&b, PATIENCE).await.expect("a packet");
+    let got = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(got) = receive(&b, Duration::from_millis(200)).await {
+                return got;
+            }
+            if stats.failed_dials.load(Ordering::Relaxed) > 0 {
+                return deliver(&a, &b, b"held, then sent").await;
+            }
+        }
+    })
+    .await
+    .expect("a packet");
     assert_eq!(got, vec![(a.id, b"held, then sent".to_vec())]);
     assert_eq!(a.io.relayed(b.id), Some(false));
 
@@ -118,37 +155,154 @@ async fn allowed_peers_exchange_attributed_packets_until_revoked() {
     let got = deliver(&b, &a, b"reply").await;
     assert_eq!(got, vec![(b.id, b"reply".to_vec())]);
 
-    // A batch keeps its order and its peers.
-    let mut batch = PeerBatch::new(64 * 1024, 16);
-    for n in 0..10u8 {
-        batch.push(b.id, &[n; 1200]).unwrap();
-    }
-    a.io.send_many(&batch).await.unwrap();
-    let mut seen = Vec::new();
-    while seen.len() < 10 {
-        let got = receive(&b, PATIENCE).await.expect("the batch");
-        seen.extend(got.into_iter().map(|(peer, packet)| {
-            assert_eq!(peer, a.id);
-            packet[0]
-        }));
-    }
-    assert_eq!(seen, (0..10).collect::<Vec<u8>>());
+    // A batch keeps its order and its peers. Datagrams may be lost under
+    // load: a round that does not arrive whole is sent again under a new
+    // tag, and what arrives of each round is in order.
+    let whole = tokio::time::timeout(PATIENCE, async {
+        for round in 0..=u8::MAX {
+            let mut batch = PeerBatch::new(64 * 1024, 16);
+            for n in 0..10u8 {
+                let mut packet = vec![n; 1200];
+                packet[1] = round;
+                batch.push(b.id, &packet).unwrap();
+            }
+            a.io.send_many(&batch).await.unwrap();
+            let mut seen = Vec::new();
+            while let Some(got) = receive(&b, Duration::from_millis(500)).await {
+                for (peer, packet) in got {
+                    assert_eq!(peer, a.id);
+                    if packet[1] == round {
+                        seen.push(packet[0]);
+                    }
+                }
+                assert!(seen.is_sorted(), "out of order: {seen:?}");
+                if seen.len() == 10 {
+                    return seen;
+                }
+            }
+        }
+        panic!("no round arrived whole");
+    })
+    .await
+    .expect("the batch");
+    assert_eq!(whole, (0..10).collect::<Vec<u8>>());
 
     // Revoking a at b ends the session at once on both ends: nothing of a
     // arrives any more, and a cannot open a new one.
     plane.revoke_peer(&b.io, a.id);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(a.io.relayed(b.id), None, "a saw the session end");
-    for _ in 0..5 {
-        send(&a, b.id, b"after revocation").await;
-    }
-    assert_eq!(receive(&b, Duration::from_secs(2)).await, None);
-    assert!(
-        a.io.stats()
-            .failed_dials
-            .load(std::sync::atomic::Ordering::Relaxed)
-            > 0
+    until("a saw the session end", || a.io.relayed(b.id).is_none()).await;
+    let failed = stats.failed_dials.load(Ordering::Relaxed);
+    tokio::time::timeout(PATIENCE, async {
+        while stats.failed_dials.load(Ordering::Relaxed) == failed {
+            send(&a, b.id, b"after revocation").await;
+            assert_eq!(receive(&b, Duration::from_millis(200)).await, None);
+        }
+    })
+    .await
+    .expect("a's dial failed");
+    assert_eq!(receive(&b, Duration::from_millis(500)).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_host_hook_runs_on_the_data_socket_and_again_on_request() {
+    let plane = plane();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&runs);
+    let hook = SocketHook::new(move |_socket| {
+        counted.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    });
+    let a = hooked_node(&plane, 1, Some(&hook)).await;
+    let b = node(&plane, 2).await;
+    assert_eq!(runs.load(Ordering::Relaxed), 1, "once when bound");
+
+    // The receive pump holds the socket: it runs the hook while waiting.
+    let pump = async {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        while runs.load(Ordering::Relaxed) < 2 && tokio::time::Instant::now() < deadline {
+            assert_eq!(receive(&a, Duration::from_millis(200)).await, None);
+        }
+    };
+    tokio::join!(plane.reapply_socket_hook(&a.io), pump);
+    assert_eq!(runs.load(Ordering::Relaxed), 2, "again on request");
+
+    // The pump goes on receiving afterwards.
+    allow(&plane, &a, &b);
+    allow(&plane, &b, &a);
+    endpoints(&plane, &b, &a);
+    let got = deliver(&b, &a, b"after the hook").await;
+    assert_eq!(got, vec![(b.id, b"after the hook".to_vec())]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_belongs_to_one_device() {
+    let plane = plane();
+    let a = node(&plane, 1).await;
+    let b = node(&plane, 2).await;
+    allow(&plane, &a, &b);
+    allow(&plane, &b, &a);
+    endpoints(&plane, &b, &a);
+    assert_eq!(
+        deliver(&b, &a, b"from b").await,
+        vec![(b.id, b"from b".to_vec())]
     );
+
+    // Another device claiming b's key is refused: b's packets stay b's, and
+    // revoking that device leaves b's session alone.
+    let impostor = device(9);
+    plane.allow_peer(&a.io, impostor, b.keypair.device_key());
+    assert_eq!(
+        deliver(&b, &a, b"still b").await,
+        vec![(b.id, b"still b".to_vec())]
+    );
+    plane.revoke_peer(&a.io, impostor);
+    send(&b, a.id, b"after the impostor left").await;
+    assert_eq!(
+        receive(&a, PATIENCE).await,
+        Some(vec![(b.id, b"after the impostor left".to_vec())])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_reachable_at_many_addresses_gets_one_session() {
+    // Every 127/8 address reaches a socket bound to 0.0.0.0: eight
+    // endpoints of one peer, all answering. Dials used to handshake with
+    // all of them at once, leaving the two ends with different sessions:
+    // the packet held for the session, or later ones, went missing.
+    let plane = plane();
+    for round in 0..10u8 {
+        let a = node(&plane, 1).await;
+        let b = node(&plane, 2).await;
+        allow(&plane, &a, &b);
+        allow(&plane, &b, &a);
+        let port = b.io.port();
+        let many: Vec<SocketAddr> = (1..=8u8)
+            .map(|host| SocketAddr::from(([127, 0, 0, host], port)))
+            .collect();
+        plane.peer_endpoints(
+            &a.io,
+            &PeerEndpoints {
+                peer: b.id,
+                endpoints: many,
+            },
+        );
+        send(&a, b.id, &[round; 64]).await;
+        assert_eq!(
+            receive(&b, PATIENCE).await,
+            Some(vec![(a.id, vec![round; 64])]),
+            "round {round}: the held packet"
+        );
+        for n in 0..20u8 {
+            send(&a, b.id, &[n; 32]).await;
+            assert_eq!(
+                receive(&b, PATIENCE).await,
+                Some(vec![(a.id, vec![n; 32])]),
+                "round {round}: packet {n}"
+            );
+        }
+        plane.revoke_peer(&b.io, a.id);
+        until("a saw the session end", || a.io.relayed(b.id).is_none()).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

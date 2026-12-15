@@ -227,30 +227,31 @@ freya-testing = "0.5"
 tempfile.workspace = true
 
 # istmo from git until its next release: the desktop module of `istmo-vpn`
-# (tunnel device, link setup, system DNS, network monitor) and the mobile
-# tunnel's packet I/O are only on `main`. Every istmo crate comes from the
-# same revision so the workspace builds one copy of each, the plugins
-# included (the published istmo-notifications ships no Android sources).
+# (tunnel device, link setup, socket bypass, system DNS, network monitor)
+# and the mobile tunnel's packet I/O are only on `main`. Every istmo crate
+# comes from the same revision so the workspace builds one copy of each, the
+# plugins included (the published istmo-notifications ships no Android sources).
 [patch.crates-io]
-istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-autostart      = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-notifications  = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-share          = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-tray           = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
-istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
+istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-autostart      = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-notifications  = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-share          = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-tray           = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
+istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "9d700072db6239ecc7d51b19ddd8a04cb57ea701" }
 # zudp from git until 0.5 is published: wire version 6 (flow-controlled
 # reliable streams, authenticated Close), IK-only sockets, the runtime key
-# allowlist and relay path validation.
+# allowlist, relay path validation and the hook that sets options on every
+# data socket (the socket bypass of a tunnel holding the default route).
 # freya-winit 0.5 pulls rfd on every target but Android and rfd has no iOS
 # backend: Freya's only call (the message box of a panicking release build)
 # comes from a stand-in that writes it to standard error (patches/rfd).
 rfd                  = { path = "patches/rfd" }
-zudp                 = { git = "https://github.com/OxidShell/zudp", rev = "74965872ba2cd1804563cfb0af93d489a4445518" }
+zudp                 = { git = "https://github.com/OxidShell/zudp", rev = "02f5f9d2f1e64a3ac0caa9a42b3bce133a73f726" }
