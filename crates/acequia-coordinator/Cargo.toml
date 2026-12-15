@@ -37,5 +37,11 @@ zudp.workspace               = true
 
 [dev-dependencies]
 acequia-session.workspace = true
+divan.workspace           = true
 tempfile.workspace        = true
 tokio                     = { workspace = true, features = ["net", "io-util", "sync"] }
+
+[[bench]]
+name    = "memory"
+# divan provides its own `main`.
+harness = false
