@@ -315,12 +315,18 @@ pub fn qr(data: &str, size: f32, color: Color) -> Rect {
     };
     let width = code.width();
     let colors = code.to_colors();
-    let module = size / width as f32;
-    let mut grid = rect().width(Size::px(size)).height(Size::px(size)).a11y_alt("Código QR de la invitación".to_owned());
+    // Whole-pixel modules, so neighbouring modules never show seams.
+    let module = (size / width as f32).floor().max(1.);
+    let side = module * width as f32;
+    let mut grid = rect().width(Size::px(side)).height(Size::px(side)).a11y_alt("Código QR de la invitación".to_owned());
     for (y, row) in colors.chunks(width).enumerate() {
         let mut line_el = rect().horizontal().height(Size::px(module));
-        for dark in row {
-            line_el = line_el.child(rect().width(Size::px(module)).height(Size::px(module)).maybe(*dark == qrcode::Color::Dark, |r| r.background(color)));
+        let mut x = 0;
+        while x < row.len() {
+            let dark = row[x] == qrcode::Color::Dark;
+            let run = row[x..].iter().take_while(|c| (**c == qrcode::Color::Dark) == dark).count();
+            line_el = line_el.child(rect().width(Size::px(module * run as f32)).height(Size::px(module)).maybe(dark, |r| r.background(color)));
+            x += run;
         }
         grid = grid.child(line_el.key(y));
     }

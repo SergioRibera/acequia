@@ -57,7 +57,7 @@ pub fn subject_line(rule: &Rule, p: Palette) -> Rect {
     for except in &rule.who.except {
         row = row.child(target_chip(except, true));
     }
-    row = row.child(Icon::new(IconName::ChevronRight, 14., p.ink_subtle));
+    row = row.child(rect().height(Size::px(26.)).center().child(Icon::new(IconName::ChevronRight, 14., p.ink_subtle)));
     match &rule.dns_profile {
         Some(profile) => row.child(ChipItem::new(format!("Perfil {profile}")).tone(ChipTone::Info).icon(IconName::Filter)),
         None => {
@@ -357,13 +357,14 @@ impl Component for AddLink {
             .horizontal()
             .cross_align(Alignment::center())
             .spacing(4.)
+            .width(Size::px(crate::ui::measure::text_width(&self.label, 13., 600) + 30.))
             .height(Size::px(26.))
             .padding((0., 6.))
             .corner_radius(6.)
             .background(if hovered { p.accent_subtle } else { Color::TRANSPARENT })
             .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
             .child(Icon::new(IconName::Plus, 14., p.accent_ink))
-            .child(line(self.label.clone(), 13., 600, p.accent_ink));
+            .child(text(self.label.clone(), 13., 600, p.accent_ink).max_lines(1));
         interactive(el, state, true, AccessibilityRole::Button, Some(self.on_press.clone()))
     }
 }

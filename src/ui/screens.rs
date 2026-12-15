@@ -107,7 +107,7 @@ pub fn page(header: impl IntoElement, body: Vec<Element>, bar: Option<Element>) 
         .expanded()
         .content(Content::flex())
         .child(header)
-        .child(ScrollView::new().width(Size::fill()).height(Size::flex(1.)).auto_hide_scrollbars(true).child(content))
+        .child(ScrollView::new().width(Size::fill()).height(Size::flex(1.)).show_scrollbar(false).child(content))
         .maybe_child(bar)
 }
 

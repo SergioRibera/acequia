@@ -177,6 +177,11 @@ impl Component for EmptyState {
 /// A modal layer: scrim plus a centred dialog (tray) or a bottom sheet
 /// (phone, or when `sheet` is asked for).
 pub fn modal(palette: Palette, sheet: bool, on_dismiss: Action, content: Element) -> Rect {
+    modal_sized(palette, sheet, 312., on_dismiss, content)
+}
+
+/// [`modal`] with the dialog width of the board (312 confirm, 328 approval).
+pub fn modal_sized(palette: Palette, sheet: bool, width: f32, on_dismiss: Action, content: Element) -> Rect {
     let dismiss = on_dismiss.clone();
     rect()
         .position(Position::new_global().top(0.).left(0.))
@@ -186,7 +191,7 @@ pub fn modal(palette: Palette, sheet: bool, on_dismiss: Action, content: Element
         .background(palette.scrim)
         .main_align(if sheet { Alignment::end() } else { Alignment::center() })
         .cross_align(Alignment::center())
-        .padding(if sheet { Gaps::new_all(0.) } else { Gaps::new_all(24.) })
+        .padding(if sheet { Gaps::new_all(0.) } else { Gaps::new_all(16.) })
         .on_key_down(move |e: Event<KeyboardEventData>| {
             if e.key == Key::Named(NamedKey::Escape) {
                 dismiss.call();
@@ -195,7 +200,7 @@ pub fn modal(palette: Palette, sheet: bool, on_dismiss: Action, content: Element
         .child(
             rect()
                 .width(Size::fill())
-                .max_width(Size::px(if sheet { 600. } else { 312. }))
+                .max_width(Size::px(if sheet { 600. } else { width }))
                 .background(palette.surface)
                 .padding(if sheet { Gaps::new(8., 20., 34., 20.) } else { Gaps::new(20., 20., 16., 20.) })
                 .spacing(16.)

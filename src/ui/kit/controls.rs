@@ -53,7 +53,11 @@ pub fn interactive(element: Rect, mut state: Interaction, enabled: bool, role: A
         .on_pointer_down(move |_| state.pressed.set(true))
         .on_global_pointer_up(move |_| state.pressed.set_if_modified(false));
     match (enabled, on_press) {
-        (true, Some(action)) => base.cursor(CursorIcon::Pointer).on_press(move |_| action.call()),
+        (true, Some(action)) => base.cursor(CursorIcon::Pointer).on_press(move |e: Event<PressEventData>| {
+            // Nested controls (a switch inside a card) must not also press the card.
+            e.stop_propagation();
+            action.call();
+        }),
         (false, _) => base.cursor(CursorIcon::NotAllowed),
         (true, None) => base,
     }
@@ -172,7 +176,7 @@ impl Component for Btn {
             .center()
             .spacing(8.)
             .height(Size::px(height))
-            .padding((0., 16.))
+            .padding((0., if self.fill { 8. } else { 16. }))
             .corner_radius(8.)
             .background(bg)
             .maybe(self.fill, |r| r.width(Size::fill()))
@@ -437,16 +441,19 @@ impl Component for ChipItem {
             ChipTone::Selected => Some(IconName::Check),
             _ => None,
         });
+        let icon_size = if matches!(self.tone, ChipTone::Exit | ChipTone::Partner) { 12. } else { 14. };
+        let width = crate::ui::measure::text_width(&self.label, 12., 500) + 20. + icon.map_or(0., |_| icon_size + 2.);
         let mut el = rect()
             .horizontal()
             .cross_align(Alignment::center())
             .spacing(4.)
+            .width(Size::px(width))
             .height(Size::px(26.))
             .padding((0., 10., 0., if icon.is_some() { 8. } else { 10. }))
             .corner_radius(13.)
             .background(bg)
-            .map(icon, |r, i| r.child(Icon::new(i, if matches!(self.tone, ChipTone::Exit | ChipTone::Partner) { 12. } else { 14. }, ink)))
-            .child(line(self.label.clone(), 12., 500, ink));
+            .map(icon, |r, i| r.child(Icon::new(i, icon_size, ink)))
+            .child(text(self.label.clone(), 12., 500, ink).max_lines(1));
         if let Some(b) = border {
             el = el.border(Border::new().width(1.).alignment(BorderAlignment::Inner).fill(b));
         }

@@ -6,6 +6,7 @@
 
 pub mod icons;
 pub mod kit;
+pub mod measure;
 pub mod nav;
 pub mod screens;
 pub mod shell;

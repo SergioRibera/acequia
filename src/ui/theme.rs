@@ -255,10 +255,10 @@ pub fn use_palette() -> Palette {
 /// Typeface bundled with the app.
 pub const FONT_FAMILY: &str = "Inter";
 
-/// The four Inter weights the design uses.
+/// The four weights of Inter Display, the cut the Penpot file renders.
 pub const FONTS: [(&str, &[u8]); 4] = [
-    ("Inter", include_bytes!("../../assets/fonts/Inter-Regular.ttf")),
-    ("Inter", include_bytes!("../../assets/fonts/Inter-Medium.ttf")),
-    ("Inter", include_bytes!("../../assets/fonts/Inter-SemiBold.ttf")),
-    ("Inter", include_bytes!("../../assets/fonts/Inter-Bold.ttf")),
+    ("Inter", include_bytes!("../../assets/fonts/InterDisplay-Regular.ttf")),
+    ("Inter", include_bytes!("../../assets/fonts/InterDisplay-Medium.ttf")),
+    ("Inter", include_bytes!("../../assets/fonts/InterDisplay-SemiBold.ttf")),
+    ("Inter", include_bytes!("../../assets/fonts/InterDisplay-Bold.ttf")),
 ];

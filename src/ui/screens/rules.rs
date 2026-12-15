@@ -406,7 +406,7 @@ impl Component for EditorScreen {
                     })),
                 })
                 .map(error_for(&errors, Field::Reaches), |r, e| r.child(FieldMessage::error(e)))
-                .maybe(error_for(&errors, Field::Reaches).is_none() && reach_devices > 0, |r| r.child(hint(format!("{reach_devices} dispositivos"), p)))
+                .maybe(error_for(&errors, Field::Reaches).is_none() && reach_devices > 0, |r| r.child(hint(if reach_devices == 1 { "1 dispositivo".to_owned() } else { format!("{reach_devices} dispositivos") }, p)))
                 .into_element(),
         );
         if rule.effect == Effect::Allow {
@@ -753,6 +753,6 @@ impl Component for ApprovalModal {
             )
             .child(TextField::new(note_text).label("Nota para quien aprueba (opcional)").placeholder("Por ejemplo, para qué es el cambio").helper("La ven quien aprueba y el historial"))
             .child(pair(Btn::new("Cancelar").secondary().on_press(move || cancel.call()), Btn::new("Enviar solicitud").loading(*busy.read()).on_press(send)));
-        modal(p, look.form.is_phone(), self.on_cancel.clone(), body.into_element())
+        modal_sized(p, look.form.is_phone(), 328., self.on_cancel.clone(), body.into_element())
     }
 }

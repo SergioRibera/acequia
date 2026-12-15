@@ -384,7 +384,6 @@ fn peer_body(d: &PeerDetail, p: Palette, store: crate::ui::store::Store, platfor
                     .horizontal()
                     .cross_align(Alignment::center())
                     .spacing(5.)
-                    .content(Content::wrap_spacing(2.))
                     .child(line(a.ports.clone(), 14., 400, p.ink))
                     .child(rect().width(Size::px(2.5)).height(Size::px(2.5)).corner_radius(2.).background(p.ink))
                     .child(line(format!("regla {}", a.rule_from), 14., 400, p.ink))

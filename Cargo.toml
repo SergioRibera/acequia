@@ -117,7 +117,7 @@ log   = "0.4"
 # so `istmo::runtime!()` wires the clients and the native projects get
 # the backends without further setup.
 istmo-opener          = "0.1.1-alpha.11"
-freya = "0.5"
+freya = { version = "0.5", features = ["engine"] }
 # Timers of the mock backend; the same reactor Freya's executor uses.
 async-io = "2"
 futures-channel = "0.3"
