@@ -33,8 +33,6 @@ pub use id::{
     UserId,
 };
 pub use invite::{InviteCode, InviteSecret, InviteVerifier, ParseInviteError};
-pub use netmap::{
-    ApplyError, Netmap, NetmapDelta, NetmapVersion, OutboundMode, Peer, PeerChanges,
-};
+pub use netmap::{ApplyError, Netmap, NetmapDelta, NetmapVersion, OutboundMode, Peer, PeerChanges};
 pub use org::{DnsNameError, OrgDomain, OrgId, OrgPublicKey, OrgSignature, OrgSigningKey};
 pub use static_key::{CoordinatorKey, ParseKeyError, StaticKeypair};

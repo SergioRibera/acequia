@@ -209,11 +209,15 @@ impl AliasTable {
         )
     }
 
-
     /// Releases the aliases of `devices`, all of which have one, in id
     /// order so held aliases are stolen in the same order whatever the
     /// caller's order.
-    fn release_all(&mut self, mut devices: Vec<DeviceId>, now: Instant, changes: &mut AliasChanges) {
+    fn release_all(
+        &mut self,
+        mut devices: Vec<DeviceId>,
+        now: Instant,
+        changes: &mut AliasChanges,
+    ) {
         devices.sort_unstable();
         devices.dedup();
         for device in devices {
@@ -531,7 +535,10 @@ mod tests {
         let mut releases: Vec<_> = table.releases.iter().copied().collect();
         // Entries of ended holds are skipped when popped: compare live ones.
         releases.retain(|&(until, alias)| {
-            table.held.get(&alias).is_some_and(|held| held.until == until)
+            table
+                .held
+                .get(&alias)
+                .is_some_and(|held| held.until == until)
         });
         (assigned, held, releases)
     }
@@ -568,7 +575,6 @@ mod tests {
 
     #[test]
     fn huge_hold_does_not_overflow() {
-
         let now = Instant::now();
         let mut table = AliasTable::new(Duration::MAX);
         table.sync([device(1)], now);

@@ -4,9 +4,11 @@
 //!
 //! Each side opens a link with [`ReplicaMessage::Hello`] listing the
 //! devices whose sessions it holds, then keeps the other informed of
-//! sessions attached and detached, forwards the endpoints of its devices to
-//! the replicas holding their peers, and hands over messages for devices
-//! whose session the other holds.
+//! sessions attached and detached, says which of the other's devices its
+//! sessions watch ([`ReplicaMessage::Watch`]: peers of their netmaps and
+//! on-demand pairs), forwards the endpoints of its devices to the replicas
+//! watching them, and hands over messages for devices whose session the
+//! other holds.
 
 use std::fmt;
 
@@ -70,5 +72,16 @@ pub enum ReplicaMessage {
         device: DeviceId,
         /// What its session sends it.
         message: Box<ServerMessage>,
+    },
+    /// Sessions on the sender now watch these devices, whose sessions the
+    /// receiver holds: send their endpoints, now and when they change.
+    Watch {
+        /// The devices.
+        devices: Vec<DeviceId>,
+    },
+    /// No session on the sender watches these devices any more.
+    Unwatch {
+        /// The devices.
+        devices: Vec<DeviceId>,
     },
 }

@@ -26,20 +26,21 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
+use std::net::Ipv6Addr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use acequia_core::control::NetmapPayload;
+use acequia_core::control::{HeldPair, LookupKey, NetmapPayload, OnDemandPeer};
 use acequia_core::{
-    BlocklistRef, DeviceId, DeviceRecord, GroupId, Netmap, NetmapDelta, NetmapVersion, NodeDns,
-    OrgId, Peer, SignedDeviceRecord, UserId,
+    BlocklistRef, DeviceId, DeviceName, DeviceRecord, GroupId, InboundRule, Netmap, NetmapDelta,
+    NetmapVersion, NodeDns, OrgId, OrgPrefix, OutboundMode, Peer, SignedDeviceRecord, UserId,
 };
 use acequia_policy::{Change, Compiler, Directory, NodeView, Policy};
 
 use super::Coordinator;
 use crate::error::Error;
 use crate::model::{Clock, Device, GroupBlocklist, PolicyRevision};
-use crate::store::{Changed, Span, Tx};
+use crate::store::{Changed, Slot, Span, Tx};
 
 /// Changed entities above which a replica reloads the whole directory
 /// instead of applying the change log: past this, re-reading every row costs
@@ -355,17 +356,35 @@ impl Delta {
     }
 }
 
+/// Netmap parts computed at a snapshot's revision (or an earlier one when
+/// every change since provably left them alone).
+#[derive(Debug, Default)]
+struct ViewCache {
+    /// Outbound peers of nodes whose netmap carried them, sorted: shared
+    /// with the sessions and the router, never copied per holder.
+    outbound: HashMap<DeviceId, Arc<[DeviceId]>>,
+    /// Group and organization rules.
+    group_rules: HashMap<DeviceId, Arc<BTreeSet<InboundRule>>>,
+}
+
 /// The directory, compiled policy, signed records and blocklists at one
-/// revision, with the views computed at it so far.
+/// revision, with the netmap parts computed at it so far.
 pub(super) struct Snapshot {
     revision: u64,
     directory: Directory,
     compiler: Compiler,
     records: BTreeMap<DeviceId, SignedDeviceRecord>,
+    /// Live devices by name and by overlay address, for lookups.
+    names: HashMap<DeviceName, DeviceId>,
+    addresses: HashMap<Ipv6Addr, DeviceId>,
     blocklists: BTreeMap<GroupId, BTreeSet<BlocklistRef>>,
-    /// Views computed at this revision, or at an earlier one when every
-    /// change since provably left them alone.
-    views: Mutex<HashMap<DeviceId, Arc<NodeView>>>,
+    views: Mutex<ViewCache>,
+}
+
+/// A node's netmap and the outbound peers it carries.
+pub(super) struct Built {
+    netmap: Netmap,
+    peers: Arc<[DeviceId]>,
 }
 
 impl Snapshot {
@@ -384,10 +403,10 @@ impl Snapshot {
         for user in tx.users(org).await? {
             directory.add_user(user.id, user.groups);
         }
-        let mut records = BTreeMap::new();
+        let mut snapshot_records = Records::default();
         for device in tx.devices(org).await?.into_iter().filter(Device::is_live) {
             directory.add_device(device.id, Some(device.owner), device.groups.iter().copied());
-            records.insert(device.id, sign(device.record()));
+            snapshot_records.insert(device.id, sign(device.record()));
         }
         let mut blocklists: BTreeMap<GroupId, BTreeSet<BlocklistRef>> = BTreeMap::new();
         for assignment in tx.group_blocklists(org).await? {
@@ -400,21 +419,30 @@ impl Snapshot {
         }
         let policy = parse_policy(tx.policy(org).await?.as_ref())?;
         let compiler = policy.compiler(&directory).map_err(Error::Compile)?;
+        let Records {
+            signed: records,
+            names,
+            addresses,
+        } = snapshot_records;
         Ok(Self {
             revision,
             directory,
             compiler,
             records,
+            names,
+            addresses,
             blocklists,
             views: Mutex::default(),
         })
     }
 
-    /// Moves the snapshot forward by `delta`, keeping the views of the nodes
-    /// the changes cannot affect, and returns the nodes whose netmap may
-    /// have changed: those the compiler reports, the changed devices and
-    /// the members of groups whose blocklists changed. On error the
-    /// snapshot is half updated and must be dropped.
+    /// Moves the snapshot forward by `delta`, keeping the netmap parts of
+    /// the nodes the changes cannot affect (only the group rules of nodes
+    /// affected on the inbound side alone), and returns the nodes whose
+    /// netmap or on-demand pairs may have changed: those the compiler
+    /// reports, the changed devices and the members of groups whose
+    /// blocklists changed. On error the snapshot is half updated and must
+    /// be dropped.
     fn apply(&mut self, delta: Delta) -> Result<BTreeSet<DeviceId>, Error> {
         let Delta {
             span,
@@ -443,10 +471,10 @@ impl Snapshot {
                         }
                         None => self.directory.remove_device(id),
                     }
-                    match records.remove(&id) {
-                        Some(record) => self.records.insert(id, record),
-                        None => self.records.remove(&id),
-                    };
+                    self.forget_record(id);
+                    if let Some(record) = records.remove(&id) {
+                        self.insert_record(id, record);
+                    }
                     dropped.push(id);
                     compiled.push(Change::Device(id));
                 }
@@ -481,15 +509,22 @@ impl Snapshot {
             }
         }
         let policy = policy.unwrap_or_else(|| self.compiler.policy().clone());
-        let affected = self
+        let by_direction = self
             .compiler
-            .update(&policy, &self.directory, &compiled)
+            .update_by_direction(&policy, &self.directory, &compiled)
             .map_err(Error::Compile)?;
         let views = self.views.get_mut().unwrap_or_else(PoisonError::into_inner);
-        for device in affected.iter().chain(&dropped) {
-            views.remove(device);
+        for (device, side) in &by_direction {
+            if side.outbound() {
+                views.outbound.remove(device);
+            }
+            views.group_rules.remove(device);
         }
-        let mut affected = affected;
+        for device in &dropped {
+            views.outbound.remove(device);
+            views.group_rules.remove(device);
+        }
+        let mut affected: BTreeSet<DeviceId> = by_direction.into_keys().collect();
         affected.extend(dropped);
         for group in regrouped {
             affected.extend(self.compiler.devices_in(group));
@@ -505,72 +540,119 @@ impl Snapshot {
         Ok(affected)
     }
 
+    fn insert_record(&mut self, id: DeviceId, record: SignedDeviceRecord) {
+        self.names.insert(record.unverified().name.clone(), id);
+        self.addresses.insert(OrgPrefix::device_address(id), id);
+        self.records.insert(id, record);
+    }
+
+    fn forget_record(&mut self, id: DeviceId) {
+        if let Some(old) = self.records.remove(&id) {
+            let name = &old.unverified().name;
+            if self.names.get(name) == Some(&id) {
+                self.names.remove(name);
+            }
+            self.addresses.remove(&OrgPrefix::device_address(id));
+        }
+    }
+
     fn version(&self) -> NetmapVersion {
         NetmapVersion(self.revision)
     }
 
-    /// `node`'s view, from the cache when it holds one.
-    fn view(&self, node: DeviceId) -> Result<Arc<NodeView>, Error> {
-        let cached = self
-            .views
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&node)
-            .cloned();
-        if let Some(view) = cached {
-            return Ok(view);
+    /// `node`'s outbound peers, from the cache when it holds them.
+    fn outbound(&self, node: DeviceId) -> Result<Arc<[DeviceId]>, Error> {
+        if let Some(cached) = self.lock_views().outbound.get(&node) {
+            return Ok(Arc::clone(cached));
         }
-        let view = Arc::new(self.compiler.view(node).map_err(Error::Compile)?);
-        self.views
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(node, Arc::clone(&view));
-        Ok(view)
+        let view = self.compiler.netmap_view(node).map_err(Error::Compile)?;
+        let outbound: Arc<[DeviceId]> = view.outbound.into_iter().collect();
+        let mut views = self.lock_views();
+        views.outbound.insert(node, Arc::clone(&outbound));
+        views
+            .group_rules
+            .entry(node)
+            .or_insert_with(|| Arc::new(view.group_rules));
+        Ok(outbound)
     }
 
-    /// The views of every live device, computing the missing ones in
-    /// parallel.
-    fn views(&self) -> Result<BTreeMap<DeviceId, Arc<NodeView>>, Error> {
-        let mut views: BTreeMap<DeviceId, Arc<NodeView>> = {
-            let cached = self.views.lock().unwrap_or_else(PoisonError::into_inner);
-            self.records
-                .keys()
-                .filter_map(|&device| Some((device, Arc::clone(cached.get(&device)?))))
-                .collect()
-        };
-        let missing: Vec<DeviceId> = self
-            .records
-            .keys()
-            .filter(|device| !views.contains_key(device))
-            .copied()
-            .collect();
-        let computed = self.compiler.views_of(missing).map_err(Error::Compile)?;
-        let mut cached = self.views.lock().unwrap_or_else(PoisonError::into_inner);
-        for (device, view) in computed {
-            let view = Arc::new(view);
-            cached.insert(device, Arc::clone(&view));
-            views.insert(device, view);
+    /// `node`'s group and organization rules, from the cache when it holds
+    /// them.
+    fn group_rules(&self, node: DeviceId) -> Result<Arc<BTreeSet<InboundRule>>, Error> {
+        if let Some(cached) = self.lock_views().group_rules.get(&node) {
+            return Ok(Arc::clone(cached));
         }
-        Ok(views)
+        let rules = Arc::new(self.compiler.group_rules(node).map_err(Error::Compile)?);
+        self.lock_views()
+            .group_rules
+            .insert(node, Arc::clone(&rules));
+        Ok(rules)
     }
 
-    /// `node`'s netmap. Peers carry no endpoints: those are session state.
-    fn netmap(&self, node: DeviceId, view: &NodeView) -> Netmap {
-        let peers = view
-            .peers
-            .iter()
-            .filter_map(|&peer| {
-                let record = self.records.get(&peer)?.clone();
-                Some((
-                    peer,
-                    Peer {
-                        record,
-                        owner: self.directory.owner(peer),
-                        groups: self.directory.groups_of(peer),
-                        endpoints: Vec::new(),
+    fn lock_views(&self) -> std::sync::MutexGuard<'_, ViewCache> {
+        self.views.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The entry of `device` as a peer: its signed record, owner and
+    /// groups, no endpoints. `None` for devices not live.
+    fn entry(&self, device: DeviceId) -> Option<Peer> {
+        Some(Peer {
+            record: self.records.get(&device)?.clone(),
+            owner: self.directory.owner(device),
+            groups: self.directory.groups_of(device),
+            endpoints: Vec::new(),
+        })
+    }
+
+    /// Whether `from` may connect to `to`, with the rules on `to` that
+    /// admit it. Unknown or revoked devices are denied like any pair.
+    fn allows(&self, from: DeviceId, to: DeviceId) -> Option<BTreeSet<InboundRule>> {
+        if !self.records.contains_key(&from) || !self.records.contains_key(&to) {
+            return None;
+        }
+        self.compiler.allows(from, to).ok().flatten()
+    }
+
+    /// The live device a lookup names, in this organization.
+    fn find(&self, key: &LookupKey) -> Option<DeviceId> {
+        match key {
+            LookupKey::Device(device) => self.records.contains_key(device).then_some(*device),
+            LookupKey::Name(name) => self.names.get(name).copied(),
+            LookupKey::Address(addr) => self.addresses.get(addr).copied(),
+        }
+    }
+
+    /// `node`'s netmap for an outbound `budget`: every outbound peer when
+    /// they fit it, none (lazy) otherwise. Peers carry no endpoints: those
+    /// are session state.
+    fn build(&self, node: DeviceId, budget: u32) -> Result<Built, Error> {
+        if !self.records.contains_key(&node) {
+            return Err(Error::UnknownDevice(node.to_string()));
+        }
+        let unlimited = budget == u32::MAX;
+        let budget = usize::try_from(budget).unwrap_or(usize::MAX);
+        let lazy = !unlimited
+            && self
+                .lock_views()
+                .outbound
+                .get(&node)
+                .map_or_else(
+                    || {
+                        self.compiler
+                            .outbound_len(node, budget.saturating_add(1))
+                            .map(|len| len > budget)
                     },
-                ))
-            })
+                    |cached| Ok(cached.len() > budget),
+                )
+                .map_err(Error::Compile)?;
+        let (outbound, peers_out) = if lazy {
+            (OutboundMode::Lazy, Arc::from(Vec::new()))
+        } else {
+            (OutboundMode::Ahead, self.outbound(node)?)
+        };
+        let peers = peers_out
+            .iter()
+            .filter_map(|&peer| Some((peer, self.entry(peer)?)))
             .collect();
         let blocklists = self
             .directory
@@ -580,31 +662,70 @@ impl Snapshot {
             .flatten()
             .cloned()
             .collect();
-        Netmap {
-            node,
-            version: self.version(),
-            peers,
-            rules: view.rules.clone(),
-            dns: NodeDns {
-                blocklists,
-                upstream: Vec::new(),
+        let rules = self.group_rules(node)?;
+        Ok(Built {
+            netmap: Netmap {
+                node,
+                version: self.version(),
+                peers,
+                rules: (*rules).clone(),
+                dns: NodeDns {
+                    blocklists,
+                    upstream: Vec::new(),
+                },
+                outbound,
             },
-        }
+            peers: peers_out,
+        })
     }
 
-    fn netmap_of(&self, node: DeviceId) -> Result<Netmap, Error> {
-        if !self.records.contains_key(&node) {
-            return Err(Error::UnknownDevice(node.to_string()));
-        }
-        Ok(self.netmap(node, &*self.view(node)?))
-    }
-
+    /// Every live device's netmap with every outbound peer, computing the
+    /// missing views in parallel.
     fn netmaps(&self) -> Result<BTreeMap<DeviceId, Netmap>, Error> {
-        Ok(self
-            .views()?
-            .into_iter()
-            .map(|(node, view)| (node, self.netmap(node, &view)))
-            .collect())
+        let missing: Vec<DeviceId> = {
+            let views = self.lock_views();
+            self.records
+                .keys()
+                .filter(|device| !views.outbound.contains_key(device))
+                .copied()
+                .collect()
+        };
+        let computed = self
+            .compiler
+            .netmap_views_of(missing)
+            .map_err(Error::Compile)?;
+        {
+            let mut views = self.lock_views();
+            for (device, view) in computed {
+                views
+                    .outbound
+                    .insert(device, view.outbound.into_iter().collect());
+                views
+                    .group_rules
+                    .entry(device)
+                    .or_insert_with(|| Arc::new(view.group_rules));
+            }
+        }
+        self.records
+            .keys()
+            .map(|&node| Ok((node, self.build(node, u32::MAX)?.netmap)))
+            .collect()
+    }
+}
+
+/// Signed records of live devices with their lookup indexes, as loaded.
+#[derive(Default)]
+struct Records {
+    signed: BTreeMap<DeviceId, SignedDeviceRecord>,
+    names: HashMap<DeviceName, DeviceId>,
+    addresses: HashMap<Ipv6Addr, DeviceId>,
+}
+
+impl Records {
+    fn insert(&mut self, id: DeviceId, record: SignedDeviceRecord) {
+        self.names.insert(record.unverified().name.clone(), id);
+        self.addresses.insert(OrgPrefix::device_address(id), id);
+        self.signed.insert(id, record);
     }
 }
 
@@ -635,13 +756,9 @@ async fn retry_races<T, F: Future<Output = Result<T, Error>>>(
     }
 }
 
-/// Whether two netmaps of a node differ in anything but their version.
-fn same_content(a: &Netmap, b: &Netmap) -> bool {
-    a.node == b.node && a.peers == b.peers && a.rules == b.rules && a.dns == b.dns
-}
-
 impl<C: Clock> Coordinator<C> {
-    /// `device`'s current netmap, without recording it as sent.
+    /// `device`'s current netmap with every outbound peer, without
+    /// recording it as sent.
     ///
     /// # Errors
     ///
@@ -651,13 +768,13 @@ impl<C: Clock> Coordinator<C> {
         let mut tx = self.store.read().await?;
         self.load_live_device(&mut tx, device).await?;
         let netmap = self
-            .with_snapshot(&mut tx, |snapshot| snapshot.netmap_of(device))
+            .with_snapshot(&mut tx, |snapshot| snapshot.build(device, u32::MAX))
             .await?;
         tx.commit().await?;
-        netmap
+        Ok(netmap?.netmap)
     }
 
-    /// Current netmaps of every live device.
+    /// Current netmaps of every live device, with every outbound peer.
     ///
     /// # Errors
     ///
@@ -680,9 +797,8 @@ impl<C: Clock> Coordinator<C> {
         Ok(PolicyReport::of(views.values()))
     }
 
-    /// What `device`, holding netmap version `have`, needs to be current.
-    /// Answers with a delta when `have` is the version it last acknowledged
-    /// (or was last sent), a snapshot otherwise, and records what was sent.
+    /// What `device`, holding netmap version `have`, needs to be current,
+    /// with every outbound peer (no budget). See [`Coordinator::sync_peers`].
     ///
     /// # Errors
     ///
@@ -693,12 +809,20 @@ impl<C: Clock> Coordinator<C> {
         device: DeviceId,
         have: Option<NetmapVersion>,
     ) -> Result<NetmapUpdate, Error> {
-        Ok(self.sync_peers(device, have).await?.0)
+        Ok(self.sync_peers(device, have, u32::MAX).await?.0)
     }
 
-    /// [`Coordinator::sync`], also returning the peers of the netmap the
-    /// node holds once it has the update (what a session needs to route
-    /// endpoints, whether it sent a snapshot, a delta or nothing).
+    /// What `device`, holding netmap version `have` and accepting at most
+    /// `budget` outbound peers ahead of time, needs to be current: a delta
+    /// when `have` is the version it last acknowledged (or was last sent),
+    /// a snapshot otherwise; records what was sent. Also returns the
+    /// outbound peers of the netmap the node holds once it has the update
+    /// (what a session needs to route endpoints, whatever kind of update
+    /// it is).
+    ///
+    /// A netmap whose content digest equals the stored one is answered
+    /// [`NetmapUpdate::Current`] without decoding the stored netmap; only
+    /// the base of a delta is ever decoded.
     ///
     /// # Errors
     ///
@@ -707,44 +831,50 @@ impl<C: Clock> Coordinator<C> {
         &self,
         device: DeviceId,
         have: Option<NetmapVersion>,
-    ) -> Result<(NetmapUpdate, BTreeSet<DeviceId>), Error> {
-        retry_races(|| self.sync_once(device, have)).await
+        budget: u32,
+    ) -> Result<(NetmapUpdate, Arc<[DeviceId]>), Error> {
+        retry_races(|| self.sync_once(device, have, budget)).await
     }
 
     async fn sync_once(
         &self,
         device: DeviceId,
         have: Option<NetmapVersion>,
-    ) -> Result<(NetmapUpdate, BTreeSet<DeviceId>), Error> {
+        budget: u32,
+    ) -> Result<(NetmapUpdate, Arc<[DeviceId]>), Error> {
         let mut tx = self.store.snapshot_write().await?;
         self.load_live_device(&mut tx, device).await?;
-        let current = self
-            .with_snapshot(&mut tx, |snapshot| snapshot.netmap_of(device))
+        let Built {
+            netmap: current,
+            peers,
+        } = self
+            .with_snapshot(&mut tx, |snapshot| snapshot.build(device, budget))
             .await??;
-        let mut state = tx.netmap_state(device).await?;
-        let base = have.and_then(|version| {
-            [state.acked.as_ref(), state.sent.as_ref()]
-                .into_iter()
-                .flatten()
-                .find(|netmap| netmap.version == version)
-                .cloned()
-        });
-        let peers = current.peers.keys().copied().collect();
-        let update = if let Some(base) = base {
+        let digest = current.content_digest();
+        let heads = tx.netmap_heads(device).await?;
+        let base = have.and_then(|version| heads.find(version));
+        let update = if let Some((slot, head)) = base {
             // Holding the sent version proves it arrived.
-            state.acked = Some(base.clone());
-            if same_content(&base, &current) {
-                NetmapUpdate::Current(base.version)
+            if slot == Slot::Sent {
+                tx.ack_sent(device).await?;
+            }
+            if head.digest == digest {
+                NetmapUpdate::Current(head.version)
             } else {
-                let delta = base.diff(&current);
-                state.sent = Some(current);
+                let stored = tx.netmap_body(device, slot).await?.ok_or_else(|| {
+                    Error::Store(crate::store::StoreError::corrupt(
+                        "netmap",
+                        "a stored head without its body",
+                    ))
+                })?;
+                let delta = stored.diff(&current);
+                tx.store_sent(device, &current, digest).await?;
                 NetmapUpdate::Delta(Box::new(delta))
             }
         } else {
-            state.sent = Some(current.clone());
+            tx.store_sent(device, &current, digest).await?;
             NetmapUpdate::Snapshot(Box::new(current))
         };
-        tx.store_netmap_state(device, &state).await?;
         tx.commit().await?;
         let kind = match &update {
             NetmapUpdate::Snapshot(_) => "snapshot",
@@ -768,19 +898,13 @@ impl<C: Clock> Coordinator<C> {
     async fn ack_once(&self, device: DeviceId, version: NetmapVersion) -> Result<(), Error> {
         let mut tx = self.store.snapshot_write().await?;
         self.load_device(&mut tx, device).await?;
-        let mut state = tx.netmap_state(device).await?;
-        let sent = state.sent.as_ref().filter(|sent| sent.version == version);
-        let acked = state
-            .acked
-            .as_ref()
-            .is_some_and(|acked| acked.version == version);
+        let heads = tx.netmap_heads(device).await?;
+        let sent = heads.sent.is_some_and(|sent| sent.version == version);
+        let acked = heads.acked.is_some_and(|acked| acked.version == version);
         match (sent, acked) {
-            (Some(sent), _) => {
-                state.acked = Some(sent.clone());
-                tx.store_netmap_state(device, &state).await?;
-            }
-            (None, true) => {}
-            (None, false) => return Err(Error::UnknownNetmapVersion { device, version }),
+            (true, _) => tx.ack_sent(device).await?,
+            (false, true) => {}
+            (false, false) => return Err(Error::UnknownNetmapVersion { device, version }),
         }
         tx.commit().await?;
         Ok(())
@@ -794,11 +918,93 @@ impl<C: Clock> Coordinator<C> {
     pub async fn acked_netmap(&self, device: DeviceId) -> Result<Option<NetmapVersion>, Error> {
         let mut tx = self.store.read().await?;
         self.load_device(&mut tx, device).await?;
-        let state = tx.netmap_state(device).await?;
+        let heads = tx.netmap_heads(device).await?;
         tx.commit().await?;
-        Ok(state.acked.map(|netmap| netmap.version))
+        Ok(heads.acked.map(|head| head.version))
     }
 
+    /// Decides a [`acequia_core::control::Connect`] from `from` to `to` at
+    /// the current revision: `from`'s entry and the rules on `to` that admit
+    /// it, or `None` when the policy denies the pair, either device is
+    /// unknown or revoked, or the two are the same.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Compile`], [`Error::Store`].
+    pub async fn connect(
+        &self,
+        from: DeviceId,
+        to: DeviceId,
+    ) -> Result<Option<(Peer, BTreeSet<InboundRule>)>, Error> {
+        self.on_snapshot(|snapshot| {
+            let rules = snapshot.allows(from, to)?;
+            Some((snapshot.entry(from)?, rules))
+        })
+        .await
+    }
+
+    /// Answers a [`acequia_core::control::Lookup`] of `node`: the entry of
+    /// the device `key` names, only when `node` may connect to it. Missing
+    /// and denied devices both answer `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Compile`], [`Error::Store`].
+    pub async fn lookup(&self, node: DeviceId, key: &LookupKey) -> Result<Option<Peer>, Error> {
+        self.on_snapshot(|snapshot| {
+            let target = snapshot.find(key)?;
+            snapshot.allows(node, target)?;
+            snapshot.entry(target)
+        })
+        .await
+    }
+
+    /// The current state of `node`'s on-demand pairs: for each pair, its
+    /// entry, whether `node` may still connect to the peer (when the pair
+    /// is outbound) and the rules that admit the peer (when inbound).
+    /// `None` for a pair the policy no longer allows in any direction it
+    /// had, or whose device is gone.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Compile`], [`Error::Store`].
+    pub async fn on_demand(
+        &self,
+        node: DeviceId,
+        pairs: &[HeldPair],
+    ) -> Result<Vec<(DeviceId, Option<OnDemandPeer>)>, Error> {
+        self.on_snapshot(|snapshot| {
+            pairs
+                .iter()
+                .map(|pair| {
+                    let outbound = pair.outbound && snapshot.allows(node, pair.peer).is_some();
+                    let inbound = if pair.inbound {
+                        snapshot.allows(pair.peer, node)
+                    } else {
+                        None
+                    };
+                    let current = (outbound || inbound.is_some())
+                        .then(|| snapshot.entry(pair.peer))
+                        .flatten()
+                        .map(|peer| OnDemandPeer {
+                            peer,
+                            outbound,
+                            inbound,
+                        });
+                    (pair.peer, current)
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// Runs `read` on a snapshot at the current revision or newer.
+    async fn on_snapshot<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> Result<T, Error> {
+        let mut tx = self.store.read().await?;
+        let answer = self.with_snapshot(&mut tx, read).await?;
+        tx.commit().await?;
+        Ok(answer)
+    }
     /// The nodes whose netmap may have changed since revision `after`, and
     /// the revision that answer reaches. Brings this replica's cache to the
     /// current revision first.

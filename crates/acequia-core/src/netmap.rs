@@ -222,7 +222,11 @@ impl Netmap {
                 version: delta.version,
             });
         }
-        if delta.upserts.iter().any(|peer| peer.record.id() == self.node) {
+        if delta
+            .upserts
+            .iter()
+            .any(|peer| peer.record.id() == self.node)
+        {
             return Err(ApplyError::SelfPeer { node: self.node });
         }
         // A regrouped peer keeps its record: only changed records are
@@ -383,7 +387,6 @@ impl postcard::ser_flavors::Flavor for Digest {
     }
 }
 
-
 impl NetmapDelta {
     /// Which peers the delta adds, changes or removes: what incremental
     /// consumers (alias table, DNS records) need.
@@ -411,7 +414,6 @@ impl PeerChanges {
         self.upserted.iter().chain(&self.removed).copied()
     }
 }
-
 
 /// Serde for the peer map as a list of peers: the key repeats the record's
 /// id, so it is not sent.
@@ -641,9 +643,10 @@ mod tests {
 
         // Regrouping keeps the record: applies without a new signature.
         let mut regrouped = fx.peer(3);
-        regrouped
-            .groups
-            .insert(GroupId::new(fx.key.public_key().org_id(), LocalId::from([7; 16])));
+        regrouped.groups.insert(GroupId::new(
+            fx.key.public_key().org_id(),
+            LocalId::from([7; 16]),
+        ));
         let delta = NetmapDelta {
             base: NetmapVersion(0),
             version: NetmapVersion(1),
@@ -659,7 +662,6 @@ mod tests {
 
     #[test]
     fn stale_delta_is_rejected_without_changes() {
-
         let fx = Fixture::new();
         let mut netmap = Netmap::empty(fx.device(0));
         let delta = NetmapDelta {

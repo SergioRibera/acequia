@@ -4,24 +4,33 @@
 //! The session task is the only writer of its node's stream, so everything
 //! it sends (netmaps, endpoint pushes, answers, delivered messages) reaches
 //! the node in the order the task produced it.
+//!
+//! On-demand pairs (devices the node looked up or connected to, devices
+//! that connected to it) are kept here, in memory only: never written to
+//! the database, never logged (logs name sessions, not peers). They are
+//! revalidated against the policy whenever the directory revision may have
+//! affected the node, and the node is told at once of every pair that
+//! changed or ended.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use acequia_core::control::{
-    AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage, ControlError,
-    DecodeError, EndpointReport, NetmapAck, NetmapChunk, NetmapPayload, PeerEndpoints,
-    ProtocolVersion, RedeemInvite, ServerHello, ServerMessage, TransferId, split,
+    AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage, Connect,
+    ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Forget, HeldPair,
+    Incoming, Lookup, LookupAnswer, LookupResult, NetmapAck, NetmapChunk, NetmapPayload, OnDemand,
+    OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite, ServerHello, ServerMessage,
+    TransferId, encode_value, split,
 };
-use acequia_core::{DeviceId, DevicePublicKey, NetmapVersion};
+use acequia_core::{DeviceId, DevicePublicKey, NetmapVersion, OrgId};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use zudp::{PeerAddr, RawBytes};
 
-use super::router::Mailbox;
+use super::router::{DeliverError, Mailbox};
 use super::{Shared, decode, encode};
 use crate::error::Error;
 use crate::model::Clock;
@@ -75,7 +84,7 @@ enum Phase {
     /// Waiting for a registration or authentication.
     Identify,
     /// A device is registered or authenticated.
-    Streaming(Streaming),
+    Streaming(Box<Streaming>),
 }
 
 /// State of an authenticated session. Memory only.
@@ -85,14 +94,115 @@ struct Streaming {
     /// Version of the last netmap or delta sent; the node holds it once
     /// that message arrives (the stream is reliable and ordered).
     sent: Option<NetmapVersion>,
-    /// Peers of the netmap last sent.
-    peers: BTreeSet<DeviceId>,
+    /// Peers of the netmap last sent, sorted; shared with the netmap cache
+    /// and the router.
+    peers: Arc<[DeviceId]>,
     mailbox: Arc<Mailbox>,
     /// The chunked update being sent, if any.
     outgoing: Option<Outgoing>,
     /// The netmap may have changed while a transfer was in flight; sync
     /// once it completes.
     behind: bool,
+    /// Outbound peers the node accepts ahead of time, capped by this
+    /// coordinator's limit.
+    budget: u32,
+    pairs: Pairs,
+    limiter: Limiter,
+}
+
+/// One on-demand pair as the node holds it.
+#[derive(Clone, Copy, Debug)]
+struct Pair {
+    outbound: bool,
+    inbound: bool,
+    /// Digest of the entry the node holds, to tell when it changed; zero
+    /// when unknown, which forces the next revalidation to send it.
+    digest: [u8; 32],
+    /// Order of arrival: the oldest pair makes room for a new one.
+    seq: u64,
+}
+
+/// A session's on-demand pairs.
+#[derive(Debug, Default)]
+struct Pairs {
+    pairs: BTreeMap<DeviceId, Pair>,
+    next_seq: u64,
+}
+
+impl Pairs {
+    fn held(&self) -> Vec<HeldPair> {
+        self.pairs
+            .iter()
+            .map(|(&peer, pair)| HeldPair {
+                peer,
+                outbound: pair.outbound,
+                inbound: pair.inbound,
+            })
+            .collect()
+    }
+
+    fn ids(&self) -> BTreeSet<DeviceId> {
+        self.pairs.keys().copied().collect()
+    }
+
+    /// Stores a pair; returns the oldest pair evicted to keep `limit`.
+    fn insert(&mut self, peer: DeviceId, mut pair: Pair, limit: usize) -> Option<DeviceId> {
+        let evicted = if self.pairs.contains_key(&peer) || self.pairs.len() < limit.max(1) {
+            None
+        } else {
+            let oldest = self
+                .pairs
+                .iter()
+                .min_by_key(|(_, pair)| pair.seq)
+                .map(|(&id, _)| id);
+            oldest.inspect(|id| {
+                self.pairs.remove(id);
+            })
+        };
+        self.next_seq += 1;
+        pair.seq = self.next_seq;
+        self.pairs.insert(peer, pair);
+        evicted
+    }
+}
+
+/// Token bucket for lookups and connects.
+#[derive(Debug)]
+struct Limiter {
+    tokens: f64,
+    burst: f64,
+    rate: f64,
+    at: Instant,
+}
+
+impl Limiter {
+    fn new(rate: u32, burst: u32) -> Self {
+        Self {
+            tokens: f64::from(burst),
+            burst: f64::from(burst),
+            rate: f64::from(rate),
+            at: Instant::now(),
+        }
+    }
+
+    /// Takes one token; false when none is left.
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        let refill = now.duration_since(self.at).as_secs_f64() * self.rate;
+        self.tokens = (self.tokens + refill).min(self.burst);
+        self.at = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Digest of an on-demand entry as the node holds it.
+fn entry_digest(entry: &OnDemandPeer, home: OrgId) -> [u8; 32] {
+    encode_value(entry, Some(home)).map_or([0; 32], |bytes| *blake3::hash(&bytes).as_bytes())
 }
 
 /// A netmap update on its way in chunks, at most [`CHUNK_WINDOW`] of them
@@ -103,7 +213,7 @@ struct Outgoing {
     queued: VecDeque<NetmapChunk>,
     in_flight: usize,
     /// Peers of the netmap being sent, handed to the router once it arrived.
-    peers: BTreeSet<DeviceId>,
+    peers: Arc<[DeviceId]>,
 }
 
 pub(super) struct Session<C> {
@@ -168,7 +278,7 @@ impl<C: Clock + 'static> Session<C> {
                         self.peer = peer;
                         Flow::Continue
                     }
-                    Some(Input::Push(message)) => self.send(*message).await,
+                    Some(Input::Push(message)) => self.push(*message).await,
                 },
                 () = tokio::time::sleep_until(auth_deadline), if !streaming => {
                     tracing::debug!(session = %self.id, "no device identified in time");
@@ -203,7 +313,7 @@ impl<C: Clock + 'static> Session<C> {
     }
 
     async fn frame(&mut self, frame: &[u8]) -> Flow {
-        let envelope = match decode(frame) {
+        let envelope = match decode(frame, self.shared.coordinator.org_id()) {
             Ok(envelope) => envelope,
             Err(DecodeError::UnsupportedVersion { .. }) => {
                 return self.unsupported_version().await;
@@ -246,7 +356,10 @@ impl<C: Clock + 'static> Session<C> {
                 ClientMessage::Ack(_)
                 | ClientMessage::Resync(_)
                 | ClientMessage::Endpoints(_)
-                | ClientMessage::ChunkAck(_),
+                | ClientMessage::ChunkAck(_)
+                | ClientMessage::Connect(_)
+                | ClientMessage::Lookup(_)
+                | ClientMessage::Forget(_),
             ) => self.error(ControlError::NotAuthenticated).await,
             (Phase::Streaming(_), ClientMessage::Redeem(_) | ClientMessage::Authenticate(_)) => {
                 self.error(ControlError::AlreadyAuthenticated).await
@@ -256,6 +369,9 @@ impl<C: Clock + 'static> Session<C> {
             (Phase::Streaming(_), ClientMessage::Resync(_)) => self.sync_from(None).await,
             (Phase::Streaming(_), ClientMessage::Endpoints(report)) => self.endpoints(report).await,
             (Phase::Streaming(_), ClientMessage::ChunkAck(ack)) => self.chunk_ack(ack).await,
+            (Phase::Streaming(_), ClientMessage::Connect(request)) => self.connect(request).await,
+            (Phase::Streaming(_), ClientMessage::Lookup(request)) => self.lookup(request).await,
+            (Phase::Streaming(_), ClientMessage::Forget(forget)) => self.forget(&forget),
         }
     }
 
@@ -274,7 +390,8 @@ impl<C: Clock + 'static> Session<C> {
                 {
                     return Flow::Close;
                 }
-                self.stream(device, None).await
+                self.stream(device, None, request.outbound_budget, Vec::new())
+                    .await
             }
             Err(error) => self.failed(&error).await,
         }
@@ -293,7 +410,14 @@ impl<C: Clock + 'static> Session<C> {
                     return Flow::Close;
                 }
                 if accepted {
-                    self.stream(request.device, request.netmap).await
+                    let Authenticate {
+                        device,
+                        netmap,
+                        outbound_budget,
+                        on_demand,
+                    } = request;
+                    self.stream(device, netmap, outbound_budget, on_demand)
+                        .await
                 } else {
                     Flow::Linger
                 }
@@ -302,22 +426,320 @@ impl<C: Clock + 'static> Session<C> {
         }
     }
 
-    /// Enters streaming as `device` and sends its first netmap.
-    async fn stream(&mut self, device: DeviceId, have: Option<NetmapVersion>) -> Flow {
+    /// Enters streaming as `device`, sends its first netmap and revalidates
+    /// the on-demand pairs it re-declared.
+    async fn stream(
+        &mut self,
+        device: DeviceId,
+        have: Option<NetmapVersion>,
+        budget: u32,
+        mut held: Vec<HeldPair>,
+    ) -> Flow {
+        let config = &self.shared.config;
         let mailbox = Arc::new(Mailbox::new(self.inbox.clone()));
         self.shared
             .router
             .attach(device, self.id, Arc::clone(&mailbox));
-        self.phase = Phase::Streaming(Streaming {
+        self.phase = Phase::Streaming(Box::new(Streaming {
             device,
             sent: None,
-            peers: BTreeSet::new(),
+            peers: Arc::from(Vec::new()),
             mailbox,
             outgoing: None,
             behind: false,
-        });
+            budget: budget.min(config.max_outbound),
+            pairs: Pairs::default(),
+            limiter: Limiter::new(config.requests_per_sec, config.request_burst),
+        }));
         tracing::info!(session = %self.id, %device, "device online");
-        self.sync_from(have).await
+        let flow = self.sync_from(have).await;
+        if flow != Flow::Continue {
+            return flow;
+        }
+        held.retain(|pair| pair.peer != device && (pair.outbound || pair.inbound));
+        held.sort_unstable_by_key(|pair| pair.peer);
+        held.dedup_by_key(|pair| pair.peer);
+        held.truncate(self.shared.config.max_on_demand);
+        if held.is_empty() {
+            return Flow::Continue;
+        }
+        self.revalidate(held).await
+    }
+
+    /// Rechecks `pairs` against the current policy: pairs whose entry or
+    /// rules changed are sent again, pairs no longer allowed are ended. The
+    /// node is told in one [`OnDemand`].
+    async fn revalidate(&mut self, pairs: Vec<HeldPair>) -> Flow {
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let device = streaming.device;
+        let current = match self.shared.coordinator.on_demand(device, &pairs).await {
+            Ok(current) => current,
+            Err(error) => return self.failed(&error).await,
+        };
+        let home = self.shared.coordinator.org_id();
+        let limit = self.shared.config.max_on_demand;
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        let mut changes = OnDemand::default();
+        for (peer, entry) in current {
+            match entry {
+                None => {
+                    // Declared but never held here counts as ended too.
+                    streaming.pairs.pairs.remove(&peer);
+                    changes.removed.push(peer);
+                }
+                Some(entry) => {
+                    let digest = entry_digest(&entry, home);
+                    let known = streaming.pairs.pairs.get(&peer).map(|pair| pair.digest);
+                    if known != Some(digest) {
+                        let pair = Pair {
+                            outbound: entry.outbound,
+                            inbound: entry.inbound.is_some(),
+                            digest,
+                            seq: 0,
+                        };
+                        if let Some(old) = streaming.pairs.pairs.get_mut(&peer) {
+                            old.outbound = pair.outbound;
+                            old.inbound = pair.inbound;
+                            old.digest = digest;
+                        } else if let Some(evicted) = streaming.pairs.insert(peer, pair, limit) {
+                            changes.removed.push(evicted);
+                        }
+                        changes.upserts.push(entry);
+                    }
+                }
+            }
+        }
+        let ids = streaming.pairs.ids();
+        self.shared.router.set_pairs(device, self.id, ids);
+        if changes.is_empty() {
+            return Flow::Continue;
+        }
+        self.send(ServerMessage::OnDemand(changes)).await
+    }
+
+    /// A message for the node from elsewhere. An [`Incoming`] makes its
+    /// sender an inbound pair first.
+    async fn push(&mut self, message: ServerMessage) -> Flow {
+        let ServerMessage::Incoming(incoming) = message else {
+            return self.send(message).await;
+        };
+        let home = self.shared.coordinator.org_id();
+        let limit = self.shared.config.max_on_demand;
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        let device = streaming.device;
+        let sender = incoming.peer.record.id();
+        if sender == device {
+            return Flow::Continue;
+        }
+        let outbound = streaming
+            .pairs
+            .pairs
+            .get(&sender)
+            .is_some_and(|pair| pair.outbound);
+        let mut held = incoming.peer.clone();
+        held.endpoints.clear();
+        let digest = entry_digest(
+            &OnDemandPeer {
+                peer: held,
+                outbound,
+                inbound: Some(incoming.rules.clone()),
+            },
+            home,
+        );
+        let pair = Pair {
+            outbound,
+            inbound: true,
+            digest,
+            seq: 0,
+        };
+        let evicted = streaming.pairs.insert(sender, pair, limit);
+        let ids = streaming.pairs.ids();
+        self.shared.router.set_pairs(device, self.id, ids);
+        if self.send(ServerMessage::Incoming(incoming)).await != Flow::Continue {
+            return Flow::Close;
+        }
+        match evicted {
+            Some(evicted) => {
+                self.send(ServerMessage::OnDemand(OnDemand {
+                    upserts: Vec::new(),
+                    removed: vec![evicted],
+                }))
+                .await
+            }
+            None => Flow::Continue,
+        }
+    }
+
+    /// Takes a request token; false when the session is over its rate.
+    fn allowed(&mut self) -> bool {
+        match &mut self.phase {
+            Phase::Streaming(streaming) => streaming.limiter.take(),
+            Phase::Hello | Phase::Identify => false,
+        }
+    }
+
+    /// Introduces the node to a peer: checks the pair, hands the peer an
+    /// [`Incoming`] wherever its session is, and answers with the peer's
+    /// endpoints. A peer the node holds neither in its netmap nor as an
+    /// outbound pair becomes one, and the node gets its entry first.
+    async fn connect(&mut self, request: Connect) -> Flow {
+        let Connect {
+            id,
+            peer,
+            endpoints,
+        } = request;
+        if endpoints.len() > MAX_ENDPOINTS {
+            return self.error(ControlError::UnexpectedMessage).await;
+        }
+        let answer = |outcome, endpoints| {
+            ServerMessage::ConnectResult(ConnectResult {
+                id,
+                outcome,
+                endpoints,
+            })
+        };
+        if !self.allowed() {
+            return self.send(answer(ConnectOutcome::Limited, Vec::new())).await;
+        }
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let device = streaming.device;
+        let held = streaming.peers.binary_search(&peer).is_ok()
+            || streaming
+                .pairs
+                .pairs
+                .get(&peer)
+                .is_some_and(|pair| pair.outbound);
+        let inbound = streaming
+            .pairs
+            .pairs
+            .get(&peer)
+            .is_some_and(|pair| pair.inbound);
+        let decided = match self.shared.coordinator.connect(device, peer).await {
+            Ok(decided) => decided,
+            Err(error) => return self.failed(&error).await,
+        };
+        let Some((mut entry, rules)) = decided else {
+            return self.send(answer(ConnectOutcome::Denied, Vec::new())).await;
+        };
+        entry.endpoints = endpoints;
+        let incoming = ServerMessage::Incoming(Box::new(Incoming { peer: entry, rules }));
+        let outcome = match self.shared.router.deliver(peer, incoming) {
+            Ok(()) => ConnectOutcome::Delivered,
+            Err(DeliverError::Offline) => ConnectOutcome::Offline,
+            Err(DeliverError::Overloaded) => ConnectOutcome::Limited,
+        };
+        if outcome != ConnectOutcome::Delivered {
+            return self.send(answer(outcome, Vec::new())).await;
+        }
+        if !held {
+            let pair = HeldPair {
+                peer,
+                outbound: true,
+                inbound,
+            };
+            let flow = self.revalidate(vec![pair]).await;
+            if flow != Flow::Continue {
+                return flow;
+            }
+        }
+        let endpoints = self.shared.router.endpoints_of(peer);
+        self.send(answer(ConnectOutcome::Delivered, endpoints))
+            .await
+    }
+
+    /// Resolves a device the node may connect to; it becomes an outbound
+    /// pair. Missing and denied devices answer alike.
+    async fn lookup(&mut self, request: Lookup) -> Flow {
+        let Lookup { id, by } = request;
+        let answer = |answer| ServerMessage::LookupResult(LookupResult { id, answer });
+        if !self.allowed() {
+            return self.send(answer(LookupAnswer::Limited)).await;
+        }
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let device = streaming.device;
+        let found = match self.shared.coordinator.lookup(device, &by).await {
+            Ok(found) => found,
+            Err(error) => return self.failed(&error).await,
+        };
+        let Some(peer) = found else {
+            return self.send(answer(LookupAnswer::NotFound)).await;
+        };
+        let home = self.shared.coordinator.org_id();
+        let limit = self.shared.config.max_on_demand;
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        let target = peer.record.id();
+        let mut evicted = None;
+        match streaming.pairs.pairs.get_mut(&target) {
+            // The node merges the rules it holds: its entry is unknown here
+            // until the next revalidation sends it.
+            Some(pair) if pair.inbound => {
+                pair.outbound = true;
+                pair.digest = [0; 32];
+            }
+            Some(pair) => {
+                pair.outbound = true;
+            }
+            None => {
+                let digest = entry_digest(
+                    &OnDemandPeer {
+                        peer: peer.clone(),
+                        outbound: true,
+                        inbound: None,
+                    },
+                    home,
+                );
+                let pair = Pair {
+                    outbound: true,
+                    inbound: false,
+                    digest,
+                    seq: 0,
+                };
+                evicted = streaming.pairs.insert(target, pair, limit);
+            }
+        }
+        let ids = streaming.pairs.ids();
+        self.shared.router.set_pairs(device, self.id, ids);
+        if self.send(answer(LookupAnswer::Found(Box::new(peer)))).await != Flow::Continue {
+            return Flow::Close;
+        }
+        match evicted {
+            Some(evicted) => {
+                self.send(ServerMessage::OnDemand(OnDemand {
+                    upserts: Vec::new(),
+                    removed: vec![evicted],
+                }))
+                .await
+            }
+            None => Flow::Continue,
+        }
+    }
+
+    /// The node ended some pairs.
+    fn forget(&mut self, forget: &Forget) -> Flow {
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        let before = streaming.pairs.pairs.len();
+        for peer in &forget.peers {
+            streaming.pairs.pairs.remove(peer);
+        }
+        if streaming.pairs.pairs.len() != before {
+            let ids = streaming.pairs.ids();
+            self.shared.router.set_pairs(streaming.device, self.id, ids);
+        }
+        Flow::Continue
     }
 
     /// Sends what the node needs after a revision change, or once the
@@ -335,7 +757,18 @@ impl<C: Clock + 'static> Session<C> {
             .stats
             .revision_syncs
             .fetch_add(1, Ordering::Relaxed);
-        self.sync_from(have).await
+        let flow = self.sync_from(have).await;
+        if flow != Flow::Continue {
+            return flow;
+        }
+        let held = match &self.phase {
+            Phase::Streaming(streaming) => streaming.pairs.held(),
+            Phase::Hello | Phase::Identify => Vec::new(),
+        };
+        if held.is_empty() {
+            return Flow::Continue;
+        }
+        self.revalidate(held).await
     }
 
     /// Sends what takes the node from `have` (a snapshot when `None`) to
@@ -345,7 +778,13 @@ impl<C: Clock + 'static> Session<C> {
             return Flow::Continue;
         };
         let device = streaming.device;
-        let (update, peers) = match self.shared.coordinator.sync_peers(device, have).await {
+        let budget = streaming.budget;
+        let (update, peers) = match self
+            .shared
+            .coordinator
+            .sync_peers(device, have, budget)
+            .await
+        {
             Ok(synced) => synced,
             Err(error) => return self.failed(&error).await,
         };
@@ -366,7 +805,7 @@ impl<C: Clock + 'static> Session<C> {
         if let Some(payload) = update.into_payload() {
             return self.send_update(device, payload, peers).await;
         }
-        self.shared.router.set_peers(device, self.id, &peers);
+        self.shared.router.set_peers(device, self.id, peers);
         Flow::Continue
     }
 
@@ -378,9 +817,9 @@ impl<C: Clock + 'static> Session<C> {
         &mut self,
         device: DeviceId,
         payload: NetmapPayload,
-        peers: BTreeSet<DeviceId>,
+        peers: Arc<[DeviceId]>,
     ) -> Flow {
-        let bytes = match payload.encode() {
+        let bytes = match payload.encode(Some(self.shared.coordinator.org_id())) {
             Ok(bytes) => bytes,
             Err(error) => {
                 tracing::error!(session = %self.id, %error, "cannot encode a netmap");
@@ -391,7 +830,7 @@ impl<C: Clock + 'static> Session<C> {
             if self.send(payload.into_message()).await != Flow::Continue {
                 return Flow::Close;
             }
-            self.shared.router.set_peers(device, self.id, &peers);
+            self.shared.router.set_peers(device, self.id, peers);
             return Flow::Continue;
         }
         self.transfers += 1;
@@ -419,11 +858,10 @@ impl<C: Clock + 'static> Session<C> {
     /// Sends queued chunks while the window has room.
     async fn pump(&mut self) -> Flow {
         loop {
-            let Phase::Streaming(Streaming {
-                outgoing: Some(outgoing),
-                ..
-            }) = &mut self.phase
-            else {
+            let Phase::Streaming(streaming) = &mut self.phase else {
+                return Flow::Continue;
+            };
+            let Some(outgoing) = streaming.outgoing.as_mut() else {
                 return Flow::Continue;
             };
             if outgoing.in_flight >= CHUNK_WINDOW {
@@ -463,7 +901,7 @@ impl<C: Clock + 'static> Session<C> {
         let Some(done) = streaming.outgoing.take() else {
             return Flow::Continue;
         };
-        self.shared.router.set_peers(device, self.id, &done.peers);
+        self.shared.router.set_peers(device, self.id, done.peers);
         if std::mem::take(&mut streaming.behind) {
             return self.follow_revision().await;
         }
@@ -578,7 +1016,8 @@ impl<C: Clock + 'static> Session<C> {
     }
 
     async fn send(&mut self, message: ServerMessage) -> Flow {
-        let Some(frame) = encode(self.version, message) else {
+        let home = self.shared.coordinator.org_id();
+        let Some(frame) = encode(self.version, message, home) else {
             return Flow::Close;
         };
         let sent = self

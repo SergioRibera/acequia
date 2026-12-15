@@ -98,7 +98,6 @@ pub fn encode_value<T: Serialize>(value: &T, home: Option<OrgId>) -> Result<Vec<
 }
 
 impl<M: Message> Envelope<M> {
-
     /// `message` at the session's negotiated `version`.
     #[must_use]
     pub const fn new(version: ProtocolVersion, message: M) -> Self {
@@ -146,7 +145,6 @@ impl<M: Message> Envelope<M> {
             });
         }
         let (message, rest) = wire::scoped(home, || postcard::take_from_bytes::<M>(body))
-
             .map_err(|source| DecodeError::Body { version, source })?;
         if !rest.is_empty() {
             return Err(DecodeError::TrailingBytes { count: rest.len() });

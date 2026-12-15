@@ -26,11 +26,13 @@ use acequia_core::control::{
     Envelope, NetmapChunk, NetmapPayload, ProtocolVersion, RedeemInvite, ResyncReason,
     ResyncRequest, ServerMessage, TransferId, VersionRange,
 };
+use acequia_core::control::{ConnectOutcome, LookupKey};
 use acequia_core::{
     CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapVersion,
-    OrgPublicKey, StaticKeypair,
+    OrgId, OrgPublicKey, StaticKeypair,
 };
-use acequia_session::{Credentials, Event, Session, SessionConfig, Stop};
+use acequia_core::{OrgPrefix, OutboundMode};
+use acequia_session::{Credentials, Event, Held, Session, SessionConfig, Stop};
 use bytes::Bytes;
 use support::{Db, Harness};
 use tokio::sync::{mpsc, oneshot};
@@ -77,6 +79,13 @@ on_every_backend!(
     endpoints_and_messages_cross_replicas,
     nodes_move_between_replicas,
     a_dying_replica_is_forgotten,
+    netmaps_over_the_budget_are_lazy,
+    lookups_answer_only_within_the_outbound_view,
+    denied_and_unknown_pairs_look_alike,
+    connects_cross_replicas,
+    revoked_pairs_end_at_once_without_a_netmap_delta,
+    resumed_sessions_redeclare_their_pairs,
+    pairs_reach_neither_database_nor_logs,
 );
 
 /// How long a test waits for something that should happen.
@@ -88,6 +97,8 @@ struct Control {
     /// Silence after which nodes reconnect.
     node_timeout: Duration,
     key: CoordinatorKey,
+    /// The organization ids travel relative to.
+    home: OrgId,
     stats: Arc<ServerStats>,
     router: Arc<Router>,
     stop: Option<oneshot::Sender<()>>,
@@ -108,6 +119,7 @@ impl Control {
 
     async fn start_with(h: &Harness, config: ServerConfig) -> Self {
         let coordinator = Arc::new(h.replica().await);
+        let home = coordinator.org_id();
         // Every replica of an organization holds the same coordinator key.
         let key = StaticKeypair::from_secret(&[0x42; 32]);
         let server = Server::bind(coordinator, &key, config.clone())
@@ -129,6 +141,7 @@ impl Control {
             addr,
             node_timeout: config.session_timeout.max(Duration::from_secs(5)),
             key: key.coordinator_key(),
+            home,
             stats,
             router,
             stop: Some(stop),
@@ -271,7 +284,7 @@ async fn until<T>(
 
 async fn next_netmap(events: &mut mpsc::Receiver<Event>) -> Arc<Netmap> {
     until(events, |event| match event {
-        Event::Netmap(netmap) => Some(netmap),
+        Event::Netmap { netmap, .. } => Some(netmap),
         _ => None,
     })
     .await
@@ -344,7 +357,8 @@ async fn registrations_and_policy_changes_arrive_as_acked_deltas(h: Harness) {
     server.netmap_until(|netmap| netmap.peers.is_empty()).await;
     acked(&h, laptop.device, netmap.version).await;
 
-    // And back, one direction only: both still see each other.
+    // And back, one direction only: only the laptop holds the server; the
+    // laptop reaches the server on demand.
     h.admin
         .set_policy(&device_permit(laptop.device, server.device))
         .await
@@ -352,17 +366,13 @@ async fn registrations_and_policy_changes_arrive_as_acked_deltas(h: Harness) {
     let laptop_view = laptop
         .netmap_until(|netmap| netmap.peers.contains_key(&server.device))
         .await;
-    let server_view = server
-        .netmap_until(|netmap| netmap.peers.contains_key(&laptop.device))
-        .await;
     assert_eq!(
         laptop_view,
         Arc::new(h.admin.netmap(laptop.device).await.unwrap())
     );
-    assert_eq!(
-        server_view,
-        Arc::new(h.admin.netmap(server.device).await.unwrap())
-    );
+    let server_view = Arc::clone(&server.netmap);
+    assert!(server_view.peers.is_empty());
+    assert!(server_view.same_content(&h.admin.netmap(server.device).await.unwrap()));
     acked(&h, server.device, server_view.version).await;
 
     laptop.session.shutdown().await;
@@ -465,40 +475,18 @@ async fn endpoints_reach_only_peers_that_may_see_the_device(h: Harness) {
         .await
         .unwrap();
 
-    // The policy admits laptop → server; the server learns the laptop's
-    // endpoints with the netmap that adds it.
-    h.admin
-        .set_policy(&device_permit(laptop.device, server.device))
-        .await
-        .unwrap();
-    let pushed = until(&mut server.events, |event| match event {
-        Event::PeerEndpoints(endpoints) => Some(endpoints),
-        _ => None,
-    })
-    .await;
-    assert_eq!(pushed.peer, laptop.device);
-    assert_eq!(pushed.endpoints, first);
-
-    // A new report reaches the server too.
-    let second: Vec<SocketAddr> = vec!["198.51.100.7:4100".parse().unwrap()];
-    laptop
-        .session
-        .report_endpoints(second.clone())
-        .await
-        .unwrap();
-    let pushed = until(&mut server.events, |event| match event {
-        Event::PeerEndpoints(endpoints) => Some(endpoints),
-        _ => None,
-    })
-    .await;
-    assert_eq!((pushed.peer, pushed.endpoints), (laptop.device, second));
-
-    // The server reports as well; the laptop may be reached by it, so it
-    // sees the server's endpoints, and the outsider sees nobody's.
+    // The policy admits laptop → server; the laptop learns the server's
+    // endpoints with the netmap that adds it. The server does not hold the
+    // laptop: it learns the laptop's endpoints only when the laptop
+    // connects.
     let third: Vec<SocketAddr> = vec!["203.0.113.9:4200".parse().unwrap()];
     server
         .session
         .report_endpoints(third.clone())
+        .await
+        .unwrap();
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
         .await
         .unwrap();
     let pushed = until(&mut laptop.events, |event| match event {
@@ -506,7 +494,32 @@ async fn endpoints_reach_only_peers_that_may_see_the_device(h: Harness) {
         _ => None,
     })
     .await;
-    assert_eq!((pushed.peer, pushed.endpoints), (server.device, third));
+    assert_eq!(
+        (pushed.peer, pushed.endpoints),
+        (server.device, third.clone())
+    );
+
+    // Connecting hands the server the laptop's endpoints and answers with
+    // the server's.
+    let reply = laptop.session.connect(server.device).await.unwrap();
+    assert_eq!(reply.outcome, ConnectOutcome::Delivered);
+    assert_eq!(reply.endpoints, third);
+    let incoming = until(&mut server.events, |event| match event {
+        Event::Incoming(incoming) => Some(incoming),
+        _ => None,
+    })
+    .await;
+    assert_eq!(incoming.peer.record.id(), laptop.device);
+    assert_eq!(incoming.peer.endpoints, first);
+
+    // A new report of the laptop reaches the server now.
+    let second: Vec<SocketAddr> = vec!["198.51.100.7:4100".parse().unwrap()];
+    laptop
+        .session
+        .report_endpoints(second.clone())
+        .await
+        .unwrap();
+    endpoints_of(&mut server, laptop.device, &second).await;
 
     // The laptop leaves: the server is told it has no endpoints any more.
     laptop.session.shutdown().await;
@@ -531,9 +544,9 @@ async fn endpoints_reach_only_peers_that_may_see_the_device(h: Harness) {
 }
 
 /// A bare zudp client speaking the coordinator's key.
-async fn raw_client(control: &Control) -> ZudpConn<RawBytes> {
+async fn raw_client(control: &Control) -> Raw {
     let keypair = StaticKeypair::generate().unwrap();
-    Zudp::default()
+    let conn = Zudp::default()
         .bind_ip("127.0.0.1".parse().unwrap())
         .port(0)
         .security(Keypair {
@@ -543,15 +556,25 @@ async fn raw_client(control: &Control) -> ZudpConn<RawBytes> {
         .pin_remote_key(*control.key.as_bytes())
         .connect::<RawBytes>(control.addr)
         .await
-        .unwrap()
+        .unwrap();
+    Raw {
+        conn,
+        home: control.home,
+    }
 }
 
-async fn raw_receive(conn: &mut ZudpConn<RawBytes>) -> ServerMessage {
-    let packet = tokio::time::timeout(PATIENCE, conn.recv())
+/// A raw connection and the organization its frames are relative to.
+struct Raw {
+    conn: ZudpConn<RawBytes>,
+    home: OrgId,
+}
+
+async fn raw_receive(raw: &mut Raw) -> ServerMessage {
+    let packet = tokio::time::timeout(PATIENCE, raw.conn.recv())
         .await
         .unwrap()
         .unwrap();
-    Envelope::<ServerMessage>::decode(&packet.msg.0)
+    Envelope::<ServerMessage>::decode(&packet.msg.0, Some(raw.home))
         .unwrap()
         .message
 }
@@ -571,14 +594,15 @@ async fn unsupported_versions_are_refused(h: Harness) {
         },
     });
     let frame = Envelope::new(ProtocolVersion::HELLO, hello)
-        .encode()
+        .encode(None)
         .unwrap();
-    conn.send(RawBytes(Bytes::from(frame))).await.unwrap();
+    conn.conn.send(RawBytes(Bytes::from(frame))).await.unwrap();
     assert_eq!(raw_receive(&mut conn).await, refused);
 
     // A frame at a version this build does not speak at all.
     let mut conn = raw_client(&control).await;
-    conn.send(RawBytes(Bytes::from_static(&[9, 0, 1])))
+    conn.conn
+        .send(RawBytes(Bytes::from_static(&[9, 0, 1])))
         .await
         .unwrap();
     assert_eq!(raw_receive(&mut conn).await, refused);
@@ -599,9 +623,9 @@ async fn unidentified_sessions_time_out(h: Harness) {
         versions: ProtocolVersion::SUPPORTED,
     });
     let frame = Envelope::new(ProtocolVersion::HELLO, hello)
-        .encode()
+        .encode(None)
         .unwrap();
-    conn.send(RawBytes(Bytes::from(frame))).await.unwrap();
+    conn.conn.send(RawBytes(Bytes::from(frame))).await.unwrap();
     assert!(matches!(
         raw_receive(&mut conn).await,
         ServerMessage::Hello(_)
@@ -643,6 +667,7 @@ async fn crowd(h: &Harness, count: u32) {
                 code: code.clone(),
                 name: DeviceName::try_from(format!("peer-{n}")).unwrap(),
                 public_key: DevicePublicKey::from(key),
+                outbound_budget: u32::MAX,
             })
             .await
             .unwrap();
@@ -657,7 +682,7 @@ async fn large_netmaps_arrive_in_chunks(h: Harness) {
     let node = Node::register(&h, &control, "laptop").await;
     assert_eq!(node.netmap.peers.len(), usize::try_from(PEERS).unwrap());
     let encoded = NetmapPayload::Snapshot(Netmap::clone(&node.netmap))
-        .encode()
+        .encode(None)
         .unwrap();
     assert!(encoded.len() > 1_000_000, "{} bytes", encoded.len());
     assert_eq!(*node.netmap, h.admin.netmap(node.device).await.unwrap());
@@ -667,12 +692,8 @@ async fn large_netmaps_arrive_in_chunks(h: Harness) {
 }
 
 /// A raw client authenticated as `device`, before any netmap.
-async fn raw_device(
-    control: &Control,
-    keypair: &StaticKeypair,
-    device: DeviceId,
-) -> ZudpConn<RawBytes> {
-    let mut conn = Zudp::default()
+async fn raw_device(control: &Control, keypair: &StaticKeypair, device: DeviceId) -> Raw {
+    let conn = Zudp::default()
         .bind_ip("127.0.0.1".parse().unwrap())
         .port(0)
         .security(Keypair {
@@ -683,6 +704,10 @@ async fn raw_device(
         .connect::<RawBytes>(control.addr)
         .await
         .unwrap();
+    let mut conn = Raw {
+        conn,
+        home: control.home,
+    };
     let hello = ClientMessage::Hello(ClientHello {
         versions: ProtocolVersion::SUPPORTED,
     });
@@ -694,6 +719,8 @@ async fn raw_device(
     let auth = ClientMessage::Authenticate(Authenticate {
         device,
         netmap: None,
+        outbound_budget: u32::MAX,
+        on_demand: Vec::new(),
     });
     raw_send(&conn, auth).await;
     assert!(matches!(
@@ -703,15 +730,15 @@ async fn raw_device(
     conn
 }
 
-async fn raw_send(conn: &ZudpConn<RawBytes>, message: ClientMessage) {
+async fn raw_send(conn: &Raw, message: ClientMessage) {
     let frame = Envelope::new(ProtocolVersion::V1, message)
-        .encode()
+        .encode(Some(conn.home))
         .unwrap();
-    conn.send(RawBytes(Bytes::from(frame))).await.unwrap();
+    conn.conn.send(RawBytes(Bytes::from(frame))).await.unwrap();
 }
 
 /// The next chunk, skipping anything else.
-async fn raw_chunk(conn: &mut ZudpConn<RawBytes>) -> NetmapChunk {
+async fn raw_chunk(conn: &mut Raw) -> NetmapChunk {
     loop {
         match raw_receive(conn).await {
             ServerMessage::Chunk(chunk) => return chunk,
@@ -779,7 +806,8 @@ async fn interrupted_transfers_recover(h: Harness) {
         }
         chunk = raw_chunk(&mut conn).await;
     }
-    let NetmapPayload::Snapshot(netmap) = NetmapPayload::decode(&data).unwrap() else {
+    let NetmapPayload::Snapshot(netmap) = NetmapPayload::decode(&data, Some(control.home)).unwrap()
+    else {
         panic!("expected a snapshot");
     };
     assert_eq!(netmap, expected);
@@ -806,7 +834,7 @@ async fn revision_syncs_settle(control: &Control) -> u64 {
 async fn revisions_sync_only_affected_sessions(h: Harness) {
     let control = Control::start(&h).await;
     let mut laptop = Node::register(&h, &control, "laptop").await;
-    let mut server = Node::register(&h, &control, "server").await;
+    let server = Node::register(&h, &control, "server").await;
     let mut outsider = Node::register(&h, &control, "outsider").await;
     h.admin
         .set_policy(&device_permit(laptop.device, server.device))
@@ -814,9 +842,6 @@ async fn revisions_sync_only_affected_sessions(h: Harness) {
         .unwrap();
     laptop
         .netmap_until(|netmap| netmap.peers.contains_key(&server.device))
-        .await;
-    server
-        .netmap_until(|netmap| netmap.peers.contains_key(&laptop.device))
         .await;
     let before = revision_syncs_settle(&control).await;
 
@@ -839,7 +864,7 @@ async fn revisions_sync_only_affected_sessions(h: Harness) {
     assert_eq!(revision_syncs_settle(&control).await - before, 2);
     while let Ok(event) = outsider.events.try_recv() {
         assert!(
-            !matches!(event, Event::Netmap(_)),
+            !matches!(event, Event::Netmap { .. }),
             "the outsider got a netmap: {event:?}"
         );
     }
@@ -1096,6 +1121,484 @@ async fn resumed_sessions_exchange_endpoints(h: Harness) {
     .await;
     assert_eq!((pushed.peer, pushed.endpoints), (server.device, reported));
     session.shutdown().await;
+    server.session.shutdown().await;
+    control.stop().await;
+}
+
+impl Node {
+    /// Registers a new device whose session declares `budget` outbound
+    /// peers, and waits for its first netmap.
+    async fn register_budget(h: &Harness, control: &Control, name: &str, budget: u32) -> Self {
+        let code = invite(h).await;
+        let keypair = StaticKeypair::generate().unwrap();
+        let credentials = Credentials::Invite {
+            code,
+            name: DeviceName::try_from(name).unwrap(),
+        };
+        let config = SessionConfig {
+            outbound_budget: budget,
+            ..control.config(keypair.clone())
+        };
+        let (session, mut events) = Session::start(config, credentials, None);
+        let registration = until(&mut events, |event| match event {
+            Event::Registered(registration) => Some(registration),
+            _ => None,
+        })
+        .await;
+        let netmap = next_netmap(&mut events).await;
+        Self {
+            session,
+            events,
+            keypair,
+            device: registration.record.id(),
+            org_key: registration.org_key,
+            netmap,
+        }
+    }
+}
+
+fn name(text: &str) -> LookupKey {
+    LookupKey::Name(DeviceName::try_from(text).unwrap())
+}
+
+/// The next on-demand change `node` reports.
+async fn on_demand(node: &mut Node) -> acequia_core::control::OnDemand {
+    until(&mut node.events, |event| match event {
+        Event::OnDemand(changes) => Some(changes),
+        _ => None,
+    })
+    .await
+}
+
+async fn netmaps_over_the_budget_are_lazy(h: Harness) {
+    h.admin.set_policy(ALLOW_ALL).await.unwrap();
+    crowd(&h, 5).await;
+    let control = Control::start(&h).await;
+    let mut lazy = Node::register_budget(&h, &control, "laptop", 3).await;
+    assert_eq!(lazy.netmap.outbound, OutboundMode::Lazy);
+    assert!(lazy.netmap.peers.is_empty());
+    let eager = Node::register_budget(&h, &control, "desk", 10).await;
+    assert_eq!(eager.netmap.outbound, OutboundMode::Ahead);
+    assert_eq!(eager.netmap.peers.len(), 6);
+
+    // The lazy node looks peers up; each becomes an on-demand pair.
+    let target = h.admin.device("peer-1").await.unwrap().id;
+    let found = lazy.session.lookup(name("peer-1")).await.unwrap().unwrap();
+    assert_eq!(found.record.id(), target);
+    let changes = on_demand(&mut lazy).await;
+    assert_eq!(changes.upserts.len(), 1);
+    assert!(changes.upserts[0].outbound);
+    assert_eq!(changes.upserts[0].peer.record.id(), target);
+
+    // A coordinator cap below the node's budget wins.
+    lazy.session.shutdown().await;
+    eager.session.shutdown().await;
+    control.stop().await;
+    let capped = Control::start_with(
+        &h,
+        ServerConfig {
+            max_outbound: 2,
+            ..test_config()
+        },
+    )
+    .await;
+    let node = Node::register_budget(&h, &capped, "tablet", 100).await;
+    assert_eq!(node.netmap.outbound, OutboundMode::Lazy);
+    node.session.shutdown().await;
+    capped.stop().await;
+}
+
+async fn lookups_answer_only_within_the_outbound_view(h: Harness) {
+    let control = Control::start(&h).await;
+    let laptop = Node::register_budget(&h, &control, "laptop", 0).await;
+    let server = Node::register(&h, &control, "server").await;
+    let outsider = Node::register(&h, &control, "outsider").await;
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
+        .await
+        .unwrap();
+    // The policy reached the coordinator's cache once the laptop's lazy
+    // netmap moved.
+    let session = &laptop.session;
+    let mut found = None;
+    for _ in 0..100 {
+        found = session
+            .lookup(LookupKey::Device(server.device))
+            .await
+            .unwrap();
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(found.unwrap().record.id(), server.device);
+    let by_name = session.lookup(name("server")).await.unwrap().unwrap();
+    assert_eq!(by_name.record.id(), server.device);
+    let address = OrgPrefix::device_address(server.device);
+    let by_address = session
+        .lookup(LookupKey::Address(address))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(by_address.record.id(), server.device);
+
+    // A device the laptop may not reach looks exactly like one that does
+    // not exist.
+    assert_eq!(session.lookup(name("outsider")).await.unwrap(), None);
+    assert_eq!(session.lookup(name("ghost")).await.unwrap(), None);
+    let outsider_address = OrgPrefix::device_address(outsider.device);
+    assert_eq!(
+        session
+            .lookup(LookupKey::Address(outsider_address))
+            .await
+            .unwrap(),
+        None
+    );
+    // Only the initiating side may look the other up.
+    assert_eq!(server.session.lookup(name("laptop")).await.unwrap(), None);
+
+    for node in [laptop, server, outsider] {
+        node.session.shutdown().await;
+    }
+    control.stop().await;
+}
+
+async fn denied_and_unknown_pairs_look_alike(h: Harness) {
+    let control = Control::start(&h).await;
+    let laptop = Node::register(&h, &control, "laptop").await;
+    let server = Node::register(&h, &control, "server").await;
+    let outsider = Node::register(&h, &control, "outsider").await;
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
+        .await
+        .unwrap();
+    let mut laptop = laptop;
+    laptop
+        .netmap_until(|netmap| netmap.peers.contains_key(&server.device))
+        .await;
+    let stranger = DeviceId::new(laptop.device.org(), acequia_core::LocalId::from([7; 16]));
+    for (from, to) in [
+        (&server, laptop.device),
+        (&outsider, server.device),
+        (&laptop, stranger),
+        (&laptop, laptop.device),
+    ] {
+        let reply = from.session.connect(to).await.unwrap();
+        assert_eq!(reply.outcome, ConnectOutcome::Denied);
+        assert_eq!(reply.endpoints, Vec::<SocketAddr>::new());
+    }
+    // An allowed pair whose target has no session.
+    server.session.shutdown().await;
+    control.sessions_reach(2).await;
+    let reply = laptop.session.connect(server.device).await.unwrap();
+    assert_eq!(reply.outcome, ConnectOutcome::Offline);
+
+    // Requests are rate limited per session.
+    let limited = Control::start_with(
+        &h,
+        ServerConfig {
+            requests_per_sec: 1,
+            request_burst: 2,
+            ..test_config()
+        },
+    )
+    .await;
+    let resumed = resume(laptop, &limited).await;
+    let mut outcomes = Vec::new();
+    for _ in 0..4 {
+        outcomes.push(resumed.session.connect(stranger).await.unwrap().outcome);
+    }
+    assert!(outcomes.contains(&ConnectOutcome::Limited), "{outcomes:?}");
+    resumed.session.shutdown().await;
+    outsider.session.shutdown().await;
+    limited.stop().await;
+    control.stop().await;
+}
+
+async fn connects_cross_replicas(h: Harness) {
+    let (a, b) = two_replicas(&h).await;
+    let mut laptop = Node::register(&h, &a, "laptop").await;
+    let mut server = Node::register(&h, &b, "server").await;
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
+        .await
+        .unwrap();
+    let server_id = server.device;
+    laptop
+        .netmap_until(|netmap| netmap.peers.contains_key(&server_id))
+        .await;
+    // The laptop's replica watches the server over the link.
+    server
+        .session
+        .report_endpoints(addr("198.51.100.7:4100"))
+        .await
+        .unwrap();
+    endpoints_of(&mut laptop, server.device, &addr("198.51.100.7:4100")).await;
+
+    laptop
+        .session
+        .report_endpoints(addr("192.0.2.1:4000"))
+        .await
+        .unwrap();
+    let reply = laptop.session.connect(server.device).await.unwrap();
+    assert_eq!(reply.outcome, ConnectOutcome::Delivered);
+    assert_eq!(reply.endpoints, addr("198.51.100.7:4100"));
+    let incoming = until(&mut server.events, |event| match event {
+        Event::Incoming(incoming) => Some(incoming),
+        _ => None,
+    })
+    .await;
+    assert_eq!(incoming.peer.record.id(), laptop.device);
+    assert_eq!(incoming.peer.endpoints, addr("192.0.2.1:4000"));
+    assert!(!incoming.rules.is_empty());
+
+    // The server's replica now watches the laptop over the link.
+    laptop
+        .session
+        .report_endpoints(addr("192.0.2.2:4000"))
+        .await
+        .unwrap();
+    endpoints_of(&mut server, laptop.device, &addr("192.0.2.2:4000")).await;
+
+    laptop.session.shutdown().await;
+    server.session.shutdown().await;
+    a.stop().await;
+    b.stop().await;
+}
+
+async fn revoked_pairs_end_at_once_without_a_netmap_delta(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut laptop = Node::register(&h, &control, "laptop").await;
+    let mut server = Node::register(&h, &control, "server").await;
+    let outsider = Node::register(&h, &control, "outsider").await;
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
+        .await
+        .unwrap();
+    let server_id = server.device;
+    laptop
+        .netmap_until(|netmap| netmap.peers.contains_key(&server_id))
+        .await;
+    assert_eq!(
+        laptop.session.connect(server_id).await.unwrap().outcome,
+        ConnectOutcome::Delivered
+    );
+    until(&mut server.events, |event| match event {
+        Event::Incoming(incoming) => Some(incoming),
+        _ => None,
+    })
+    .await;
+
+    // A policy change that only touches the server's inbound side: its
+    // pair with the laptop ends, its netmap stays as it is.
+    h.admin
+        .set_policy(&device_permit(outsider.device, server.device))
+        .await
+        .unwrap();
+    let mut netmaps = 0;
+    let removed = until(&mut server.events, |event| match event {
+        Event::OnDemand(changes) => Some(changes),
+        Event::Netmap { .. } => {
+            netmaps += 1;
+            None
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(removed.removed, vec![laptop.device], "{removed:?}");
+    assert_eq!(netmaps, 0, "the server got a netmap delta");
+
+    // Revoking the initiator ends the pair as well.
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
+        .await
+        .unwrap();
+    laptop
+        .netmap_until(|netmap| netmap.peers.contains_key(&server_id))
+        .await;
+    assert_eq!(
+        laptop.session.connect(server_id).await.unwrap().outcome,
+        ConnectOutcome::Delivered
+    );
+    until(&mut server.events, |event| match event {
+        Event::Incoming(incoming) => Some(incoming),
+        _ => None,
+    })
+    .await;
+    h.admin.revoke_device(laptop.device).await.unwrap();
+    let removed = on_demand(&mut server).await;
+    assert_eq!(removed.removed, vec![laptop.device]);
+
+    for node in [laptop, server, outsider] {
+        node.session.shutdown().await;
+    }
+    control.stop().await;
+}
+
+async fn resumed_sessions_redeclare_their_pairs(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut laptop = Node::register_budget(&h, &control, "laptop", 0).await;
+    let server = Node::register(&h, &control, "server").await;
+    let outsider = Node::register(&h, &control, "outsider").await;
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
+        .await
+        .unwrap();
+    let mut found = None;
+    for _ in 0..100 {
+        found = laptop.session.lookup(name("server")).await.unwrap();
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(found.is_some());
+    let mut held = on_demand(&mut laptop).await.upserts;
+    // A pair the laptop claims but the policy never allowed.
+    held.push(acequia_core::control::OnDemandPeer {
+        peer: acequia_core::Peer {
+            record: h.admin.device_record(outsider.device).await.unwrap(),
+            owner: None,
+            groups: std::collections::BTreeSet::new(),
+            endpoints: Vec::new(),
+        },
+        outbound: true,
+        inbound: None,
+    });
+
+    let credentials = laptop.credentials();
+    let netmap = Netmap::clone(&laptop.netmap);
+    let keypair = laptop.keypair.clone();
+    laptop.session.shutdown().await;
+    let config = SessionConfig {
+        outbound_budget: 0,
+        ..control.config(keypair)
+    };
+    let (session, mut events) = Session::resume(
+        config,
+        credentials,
+        Held {
+            netmap: Some(netmap),
+            on_demand: held,
+        },
+    );
+    // Revalidation ends the forged pair at once.
+    let first = until(&mut events, |event| match event {
+        Event::OnDemand(changes) => Some(changes),
+        _ => None,
+    })
+    .await;
+    assert_eq!(first.removed, vec![outsider.device]);
+    // The coordinator holds the real one: ending the grant ends it.
+    h.admin.set_policy("").await.unwrap();
+    let ended = until(&mut events, |event| match event {
+        Event::OnDemand(changes) if !changes.removed.is_empty() => Some(changes),
+        _ => None,
+    })
+    .await;
+    assert_eq!(ended.removed, vec![server.device]);
+
+    session.shutdown().await;
+    server.session.shutdown().await;
+    outsider.session.shutdown().await;
+    control.stop().await;
+}
+
+/// Log lines of every test from the first call on, at every level.
+fn captured_logs() -> &'static std::sync::Mutex<Vec<u8>> {
+    static LOGS: std::sync::OnceLock<&'static std::sync::Mutex<Vec<u8>>> =
+        std::sync::OnceLock::new();
+    LOGS.get_or_init(|| {
+        let logs: &'static std::sync::Mutex<Vec<u8>> =
+            Box::leak(Box::new(std::sync::Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || LogWriter(logs))
+            .finish();
+        let _ = tracing::subscriber::set_global_default(subscriber);
+        logs
+    })
+}
+
+struct LogWriter(&'static std::sync::Mutex<Vec<u8>>);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn pairs_reach_neither_database_nor_logs(h: Harness) {
+    let logs = captured_logs();
+    let control = Control::start(&h).await;
+    let mut laptop = Node::register_budget(&h, &control, "laptop", 0).await;
+    let mut server = Node::register(&h, &control, "server").await;
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
+        .await
+        .unwrap();
+    let mut found = None;
+    for _ in 0..100 {
+        found = laptop.session.lookup(name("server")).await.unwrap();
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(found.is_some());
+    on_demand(&mut laptop).await;
+    let rows = h.store.table_rows().await.unwrap();
+    let mark = logs.lock().unwrap().len();
+
+    let endpoint = "192.0.2.77:4777";
+    laptop
+        .session
+        .report_endpoints(addr(endpoint))
+        .await
+        .unwrap();
+    server
+        .session
+        .report_endpoints(addr("198.51.100.77:4777"))
+        .await
+        .unwrap();
+    let reply = laptop.session.connect(server.device).await.unwrap();
+    assert_eq!(reply.outcome, ConnectOutcome::Delivered);
+    until(&mut server.events, |event| match event {
+        Event::Incoming(incoming) => Some(incoming),
+        _ => None,
+    })
+    .await;
+    laptop.session.forget(vec![server.device]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Nothing was written: every table holds the rows it held.
+    assert_eq!(h.store.table_rows().await.unwrap(), rows);
+    // Nothing about the pair was logged: no endpoint, and no line naming
+    // both devices (a device's own syncs may name it, never its peers).
+    let logged = String::from_utf8_lossy(&logs.lock().unwrap()[mark..]).into_owned();
+    let (one, other) = (
+        laptop.device.local().to_string(),
+        server.device.local().to_string(),
+    );
+    for line in logged.lines() {
+        assert!(
+            !(line.contains(&one) && line.contains(&other)),
+            "a log line names the pair: {line}"
+        );
+        for endpoint in [endpoint, "198.51.100.77"] {
+            assert!(
+                !line.contains(endpoint),
+                "a log line names an endpoint: {line}"
+            );
+        }
+    }
+    laptop.session.shutdown().await;
     server.session.shutdown().await;
     control.stop().await;
 }

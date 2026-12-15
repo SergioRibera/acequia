@@ -232,7 +232,6 @@ pub struct Authenticate {
     pub on_demand: Vec<HeldPair>,
 }
 
-
 /// Outcome of [`Authenticate`].
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum AuthResult {

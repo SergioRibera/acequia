@@ -246,7 +246,10 @@ impl TrustedOrgs {
     ) -> Result<(), VerifyError> {
         let mut by_org: BTreeMap<OrgId, Vec<&SignedDeviceRecord>> = BTreeMap::new();
         for record in records {
-            by_org.entry(record.record.id.org()).or_default().push(record);
+            by_org
+                .entry(record.record.id.org())
+                .or_default()
+                .push(record);
         }
         for (org, records) in by_org {
             let key = self.get(org).ok_or(VerifyError::UnknownOrg { org })?;

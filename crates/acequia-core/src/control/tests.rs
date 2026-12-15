@@ -225,7 +225,6 @@ fn round_trip<M: Message + PartialEq + std::fmt::Debug + Clone>(message: M) {
     assert_eq!(Envelope::<M>::decode(&relative, Some(home)).unwrap(), frame);
 }
 
-
 #[test]
 fn every_client_message_round_trips() {
     Fixture::new()
