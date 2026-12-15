@@ -7,7 +7,9 @@
 //! On a lazy node, a packet to an unknown address inside the
 //! organization's `/48` asks the coordinator who holds it
 //! ([`PeerRequest::Lookup`]) first. Waiting packets are bounded per
-//! destination and in destinations, and wait at most
+//! destination, in destinations and in bytes (with a separate small cap
+//! on GSO super-frames per destination, which reach 64 KiB each), and
+//! wait at most
 //! [`GateConfig::hold`]: a connect that takes longer lets them through,
 //! a lookup that takes longer drops them.
 //!
@@ -36,6 +38,12 @@ pub enum PeerRequest {
 pub struct GateConfig {
     /// Packets held per destination; later ones are dropped.
     pub per_destination: usize,
+    /// Frames larger than [`LARGE_FRAME`] (GSO super-frames) held per
+    /// destination; later ones are dropped.
+    pub large_per_destination: usize,
+    /// Bytes held across every destination (frame lengths); frames that
+    /// would exceed it are dropped.
+    pub max_bytes: usize,
     /// Destinations with held packets; packets to further ones are
     /// dropped.
     pub destinations: usize,
@@ -50,12 +58,18 @@ impl Default for GateConfig {
     fn default() -> Self {
         Self {
             per_destination: 32,
+            large_per_destination: 2,
+            max_bytes: 4 << 20,
             destinations: 256,
             hold: Duration::from_secs(5),
             retry: Duration::from_secs(10),
         }
     }
 }
+
+/// Frames above this many bytes carry several packets (GSO super-frames)
+/// and count against [`GateConfig::large_per_destination`].
+pub const LARGE_FRAME: usize = 4_096;
 
 /// What to do with an outbound packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +93,10 @@ enum Waiting {
 struct Held {
     since: Instant,
     frames: VecDeque<Vec<u8>>,
+    /// Sum of the frames' lengths.
+    bytes: usize,
+    /// Frames above [`LARGE_FRAME`].
+    large: usize,
 }
 
 /// Where a pair stands with the coordinator.
@@ -108,6 +126,8 @@ pub(crate) struct Gate {
     requests: mpsc::Sender<PeerRequest>,
     links: HashMap<DeviceId, Link>,
     held: HashMap<Waiting, Held>,
+    /// Sum of [`Held::bytes`].
+    held_bytes: usize,
     /// Addresses whose lookup found nothing, and when.
     unknown: HashMap<Ipv6Addr, Instant>,
     touched: HashSet<DeviceId>,
@@ -120,6 +140,7 @@ impl Gate {
             requests,
             links: HashMap::new(),
             held: HashMap::new(),
+            held_bytes: 0,
             unknown: HashMap::new(),
             touched: HashSet::new(),
         }
@@ -182,7 +203,7 @@ impl Gate {
         }
         match self.hold(key, frame, now) {
             Decision::Held if !self.ask(PeerRequest::Lookup(addr)) => {
-                self.held.remove(&key);
+                self.take(key);
                 Decision::Drop
             }
             decision => decision,
@@ -256,10 +277,18 @@ impl Gate {
     pub(crate) fn retain(&mut self, holds: impl Fn(DeviceId) -> bool) {
         self.links.retain(|&peer, _| holds(peer));
         self.touched.retain(|&peer| holds(peer));
-        self.held.retain(|key, _| match key {
-            Waiting::Peer(peer) => holds(*peer),
-            Waiting::Address(_) => true,
+        let mut freed = 0;
+        self.held.retain(|key, held| {
+            let keep = match key {
+                Waiting::Peer(peer) => holds(*peer),
+                Waiting::Address(_) => true,
+            };
+            if !keep {
+                freed += held.bytes;
+            }
+            keep
         });
+        self.held_bytes = self.held_bytes.saturating_sub(freed);
     }
 
     /// Forgets that an address found nothing (the node's view changed).
@@ -281,6 +310,10 @@ impl Gate {
     }
 
     fn hold(&mut self, key: Waiting, frame: &[u8], now: Instant) -> Decision {
+        if self.held_bytes.saturating_add(frame.len()) > self.config.max_bytes {
+            return Decision::Drop;
+        }
+        let large = frame.len() > LARGE_FRAME;
         let full = self.held.len() >= self.config.destinations;
         let held = match self.held.entry(key) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -291,21 +324,39 @@ impl Gate {
                 entry.insert(Held {
                     since: now,
                     frames: VecDeque::new(),
+                    bytes: 0,
+                    large: 0,
                 })
             }
         };
-        if held.frames.len() >= self.config.per_destination {
+        if held.frames.len() >= self.config.per_destination
+            || (large && held.large >= self.config.large_per_destination)
+        {
             return Decision::Drop;
         }
         held.frames.push_back(frame.to_vec());
+        held.bytes += frame.len();
+        held.large += usize::from(large);
+        self.held_bytes += frame.len();
         Decision::Held
     }
 
     fn take(&mut self, key: Waiting) -> Vec<Vec<u8>> {
-        self.held
-            .remove(&key)
-            .map(|held| held.frames.into())
-            .unwrap_or_default()
+        let Some(held) = self.held.remove(&key) else {
+            return Vec::new();
+        };
+        self.held_bytes = self.held_bytes.saturating_sub(held.bytes);
+        held.frames.into()
+    }
+
+    /// Bytes of the frames held.
+    #[cfg(test)]
+    fn held_bytes(&self) -> usize {
+        debug_assert_eq!(
+            self.held_bytes,
+            self.held.values().map(|held| held.bytes).sum::<usize>()
+        );
+        self.held_bytes
     }
 }
 
@@ -330,7 +381,60 @@ mod tests {
             destinations: 2,
             hold: Duration::from_secs(5),
             retry: Duration::from_secs(10),
+            ..GateConfig::default()
         }
+    }
+
+    /// The largest GSO frame the TUN device hands over: a 64 KiB IP
+    /// packet plus the virtio-net header.
+    const SUPER_FRAME: usize = 65_545;
+
+    #[test]
+    fn gso_super_frames_are_bounded_per_destination_and_in_total() {
+        let (tx, _rx) = mpsc::channel(1_024);
+        let config = GateConfig::default();
+        let mut gate = Gate::new(config, tx);
+        let now = Instant::now();
+        let frame = vec![0u8; SUPER_FRAME];
+        let mut held = 0;
+        for n in 0..=255u8 {
+            for _ in 0..config.per_destination {
+                if gate.toward_peer(device(n), &frame, now) == Decision::Held {
+                    held += 1;
+                }
+            }
+        }
+        assert!(
+            gate.held_bytes() <= config.max_bytes,
+            "{} B",
+            gate.held_bytes()
+        );
+        assert_eq!(held, config.max_bytes / SUPER_FRAME);
+        assert!(
+            gate.held
+                .values()
+                .all(|held| held.large <= config.large_per_destination)
+        );
+
+        // Small frames still wait behind the destination's super-frames.
+        let (tx, _rx) = mpsc::channel(16);
+        let mut gate = Gate::new(config, tx);
+        for _ in 0..4 {
+            gate.toward_peer(device(1), &frame, now);
+        }
+        assert_eq!(
+            gate.toward_peer(device(1), &[0; 1_400], now),
+            Decision::Held
+        );
+        assert_eq!(gate.held_bytes(), 2 * SUPER_FRAME + 1_400);
+
+        // Released and dropped frames give their bytes back.
+        let released = gate.connected(device(1), true, now);
+        assert_eq!(released.frames.len(), 3);
+        assert_eq!(gate.held_bytes(), 0);
+        gate.toward_peer(device(2), &frame, now);
+        gate.retain(|peer| peer != device(2));
+        assert_eq!(gate.held_bytes(), 0);
     }
 
     #[test]

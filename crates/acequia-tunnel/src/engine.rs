@@ -50,7 +50,7 @@ use acequia_core::{AliasTable, DeviceId, Netmap, OrgPrefix, OutboundMode};
 use tokio::sync::mpsc;
 
 use self::gate::{Decision, Gate, Released};
-pub use self::gate::{GateConfig, PeerRequest};
+pub use self::gate::{GateConfig, LARGE_FRAME, PeerRequest};
 pub use self::queue::{FrameFormat, QueueReader, QueueWriter};
 use crate::dataplane::{PacketIo, PacketIoError};
 use crate::dns::LocalQuery;

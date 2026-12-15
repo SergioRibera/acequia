@@ -92,6 +92,7 @@ impl NodeConfig {
             mtu: DEFAULT_MTU,
             gate: GateConfig {
                 destinations: 64,
+                max_bytes: 1 << 20,
                 ..GateConfig::default()
             },
             conntrack: ConntrackConfig {
