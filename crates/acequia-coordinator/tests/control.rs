@@ -88,6 +88,7 @@ on_every_backend!(
     revoked_pairs_end_at_once_without_a_netmap_delta,
     resumed_sessions_redeclare_their_pairs,
     pairs_reach_neither_database_nor_logs,
+    failed_redemptions_are_limited_per_source,
 );
 
 /// How long a test waits for something that should happen.
@@ -1786,5 +1787,68 @@ async fn pairs_reach_neither_database_nor_logs(h: Harness) {
     }
     laptop.session.shutdown().await;
     server.session.shutdown().await;
+    control.stop().await;
+}
+
+/// Redeems `code` on a fresh raw session and returns the answer.
+async fn raw_redeem(control: &Control, code: InviteCode, name: &str) -> ServerMessage {
+    let keypair = StaticKeypair::generate().unwrap();
+    let conn = Zudp::default()
+        .bind_ip("127.0.0.1".parse().unwrap())
+        .port(0)
+        .security(Keypair {
+            public: *keypair.public(),
+            private: *keypair.secret(),
+        })
+        .pin_remote_key(*control.key.as_bytes())
+        .connect::<RawBytes>(control.addr)
+        .await
+        .unwrap();
+    let mut conn = Raw {
+        conn,
+        home: control.home,
+    };
+    raw_send(
+        &conn,
+        ClientMessage::Hello(ClientHello {
+            versions: ProtocolVersion::SUPPORTED,
+        }),
+    )
+    .await;
+    assert!(matches!(
+        raw_receive(&mut conn).await,
+        ServerMessage::Hello(_)
+    ));
+    raw_send(
+        &conn,
+        ClientMessage::Redeem(RedeemInvite {
+            code,
+            name: DeviceName::try_from(name).unwrap(),
+            public_key: keypair.device_key(),
+            outbound_budget: u32::MAX,
+        }),
+    )
+    .await;
+    raw_receive(&mut conn).await
+}
+
+/// Guessing invite codes costs a source its redemptions for a while, even
+/// with a valid code, before the database is read again.
+async fn failed_redemptions_are_limited_per_source(h: Harness) {
+    let control = Control::start(&h).await;
+    let good = invite(&h).await;
+    let wrong = InviteCode::generate(good.id()).unwrap();
+    for n in 0..acequia_coordinator::server::REDEEM_FAILURES {
+        assert_eq!(
+            raw_redeem(&control, wrong.clone(), &format!("guess-{n}")).await,
+            ServerMessage::Error(ControlError::InviteRejected(
+                acequia_core::control::InviteRejection::Invalid
+            ))
+        );
+    }
+    assert_eq!(
+        raw_redeem(&control, good, "honest").await,
+        ServerMessage::Error(ControlError::Internal)
+    );
     control.stop().await;
 }

@@ -21,9 +21,9 @@ use acequia_core::control::admin::{AdminError, AdminRequest, AdminResponse};
 use acequia_core::control::{
     AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage, Connect,
     ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Forget, HeldPair,
-    Incoming, Lookup, LookupAnswer, LookupResult, NetmapAck, NetmapChunk, NetmapPayload, OnDemand,
-    OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite, RelayOffer, ServerHello,
-    ServerMessage, TransferId, encode_value, split,
+    Incoming, InviteRejection, Lookup, LookupAnswer, LookupResult, NetmapAck, NetmapChunk,
+    NetmapPayload, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite,
+    RelayOffer, ServerHello, ServerMessage, TransferId, encode_value, split,
 };
 use acequia_core::{
     DeviceId, DevicePublicKey, NetmapVersion, OrgId, PostureReport, PostureRequired,
@@ -34,6 +34,7 @@ use tokio::time::Instant;
 use zudp::{PeerAddr, RawBytes};
 
 use super::router::{DeliverError, Mailbox};
+use super::sources::Source;
 use super::{Shared, decode, deliver_notices, encode, tell_exit_presence};
 use crate::error::Error;
 use crate::model::Clock;
@@ -523,7 +524,17 @@ impl<C: Clock + 'static> Session<C> {
             tracing::info!(session = %self.id, "registration with a key other than the session's");
             return self.refuse(ControlError::KeyMismatch).await;
         }
-        match self.shared.coordinator.redeem(&request).await {
+        let source = Source::from(self.peer);
+        if self.shared.redemptions.exhausted(source) {
+            tracing::info!(session = %self.id, "too many failed redemptions from this source");
+            // "Retry later": the node backs off, the database is not read.
+            return self.refuse(ControlError::Internal).await;
+        }
+        let redeemed = self.shared.coordinator.redeem(&request).await;
+        if let Err(Error::InviteRejected(InviteRejection::Invalid)) = &redeemed {
+            self.shared.redemptions.failed(source);
+        }
+        match redeemed {
             Ok(registration) => {
                 let device = registration.record.id();
                 if self

@@ -22,7 +22,7 @@ use acequia_core::control::admin::{
     Member, Notice, RequestStatus, Role, RuleSpec, Selector, Submitted, Target,
 };
 use acequia_core::control::{InviteRejection, RedeemInvite};
-use acequia_core::{ChangeRequestId, DeviceName, UserId};
+use acequia_core::{ChangeRequestId, DeviceName, InviteCode, UserId};
 use support::{Db, Harness};
 
 macro_rules! on_every_backend {
@@ -57,6 +57,7 @@ on_every_backend!(
     pending_requests_are_capped_under_concurrency,
     approval_needs_the_author_to_keep_the_role,
     exit_notices_follow_transitions,
+    wrong_codes_never_wait_for_the_directory_lock,
 );
 
 /// A member named `user` with one device.
@@ -626,4 +627,58 @@ async fn exit_notices_follow_transitions(h: Harness) {
     h.clock
         .advance(acequia_coordinator::EXIT_NOTICE_COOLDOWN_SECS);
     assert_eq!(h.admin.exit_presence(gw.id, false).await.unwrap().len(), 1);
+}
+
+/// A wrong invite code is refused from a read: it never queues behind
+/// (nor holds) the organization lock every directory write takes.
+async fn wrong_codes_never_wait_for_the_directory_lock(h: Harness) {
+    use sqlx::Connection as _;
+    // SQLite in memory has one connection: a held write blocks everything.
+    let Some(url) = h.postgres.clone() else {
+        return;
+    };
+    let reply = call(
+        &h,
+        &member(&h, "olga", "olga-laptop").await,
+        AdminCall::WhoAmI,
+    )
+    .await;
+    assert!(reply.is_ok());
+    let olga = h.admin.user("olga").await.unwrap();
+    grant(&h, olga.id, Role::Owner).await;
+    let (_, code) = h
+        .admin
+        .create_invite(acequia_coordinator::NewInvite {
+            target: acequia_coordinator::NewInviteTarget::RandomPlaceholder,
+            max_uses: Some(1),
+            ttl: std::time::Duration::from_hours(1),
+        })
+        .await
+        .unwrap();
+    let wrong = InviteCode::generate(code.id()).unwrap();
+    // Another writer holds the organization row (as a directory write does).
+    let mut writer = sqlx::AnyConnection::connect(&url).await.unwrap();
+    sqlx::raw_sql("BEGIN; UPDATE orgs SET revision = revision;")
+        .execute(&mut writer)
+        .await
+        .unwrap();
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        h.admin.redeem(&RedeemInvite {
+            code: wrong,
+            name: DeviceName::try_from("intruder").unwrap(),
+            public_key: h.fresh_key(),
+            outbound_budget: u32::MAX,
+        }),
+    )
+    .await
+    .expect("a wrong code waited for the directory lock");
+    assert!(matches!(
+        refused,
+        Err(Error::InviteRejected(InviteRejection::Invalid))
+    ));
+    sqlx::raw_sql("ROLLBACK;")
+        .execute(&mut writer)
+        .await
+        .unwrap();
 }

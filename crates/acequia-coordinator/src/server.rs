@@ -41,6 +41,7 @@
 mod relay;
 mod router;
 mod session;
+mod sources;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -82,6 +83,13 @@ pub const MAX_FRAME: usize = 1_000_000;
 /// acknowledges it, and never sends past the node's window): room for the
 /// chunk window of a netmap transfer and the pushes around it.
 const SENT_BUFFER_FRAMES: usize = 8_192;
+
+/// Failed redemptions (unknown or wrong invite codes) one source may make
+/// per [`REDEEM_WINDOW`]; past it, its redemptions are refused before the
+/// database is read.
+pub const REDEEM_FAILURES: u32 = 10;
+/// Window of [`REDEEM_FAILURES`].
+pub const REDEEM_WINDOW: Duration = Duration::from_mins(10);
 
 /// Longest wait for the transport to take the `Close` notices at shutdown.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -246,6 +254,8 @@ struct Shared<C> {
     relay: Option<Arc<relay::RelayClients>>,
     /// Approved exit nodes this replica told network admins are down.
     exits_down: std::sync::Mutex<std::collections::HashSet<DeviceId>>,
+    /// Failed redemptions per source.
+    redemptions: sources::FailureLimit,
 }
 
 /// A bound control server.
@@ -426,6 +436,7 @@ impl<C: Clock + 'static> Server<C> {
             stats: Arc::clone(&stats),
             relay: relay_clients,
             exits_down: std::sync::Mutex::default(),
+            redemptions: sources::FailureLimit::new(REDEEM_FAILURES, REDEEM_WINDOW),
         });
         background.spawn(watch_revision(Arc::clone(&shared)));
         background.spawn(maintain(Arc::clone(&shared)));

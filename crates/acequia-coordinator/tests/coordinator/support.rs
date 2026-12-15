@@ -45,22 +45,23 @@ pub(crate) struct Harness {
     pub(crate) store: Store,
     pub(crate) key_file: OrgKeyFile,
     pub(crate) dir: tempfile::TempDir,
+    /// The test database, on Postgres.
+    pub(crate) postgres: Option<String>,
     next_key: AtomicU8,
 }
 
 impl Harness {
     /// A harness on `db`, or `None` when Postgres is not configured.
     pub(crate) async fn new(db: Db) -> Option<Self> {
-        let store = match db {
-            Db::Sqlite => Store::connect("sqlite::memory:", 1).await.unwrap(),
+        let (store, postgres) = match db {
+            Db::Sqlite => (Store::connect("sqlite::memory:", 1).await.unwrap(), None),
             Db::Postgres => {
                 let Ok(server) = std::env::var(POSTGRES_ENV) else {
                     eprintln!("{POSTGRES_ENV} is not set; Postgres variant skipped");
                     return None;
                 };
-                Store::connect(&fresh_database(&server).await, 4)
-                    .await
-                    .unwrap()
+                let url = fresh_database(&server).await;
+                (Store::connect(&url, 4).await.unwrap(), Some(url))
             }
         };
         store.migrate().await.unwrap();
@@ -82,6 +83,7 @@ impl Harness {
             store,
             key_file,
             dir,
+            postgres,
             next_key: AtomicU8::new(1),
         })
     }

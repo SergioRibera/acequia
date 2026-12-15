@@ -24,6 +24,14 @@ pub enum NewInviteTarget {
     RandomPlaceholder,
 }
 
+/// What a checked redemption leads to.
+enum Redemption {
+    /// The key already registered this device with the same name.
+    Registered(Registration),
+    /// The invite admits a new device.
+    Admitted(Invite),
+}
+
 /// Parameters of a new invite.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewInvite {
@@ -133,58 +141,33 @@ impl<C: Clock> Coordinator<C> {
     /// use, so a node that lost the answer can
     /// retry.
     ///
+    /// The code is checked in a read transaction first: wrong codes, spent
+    /// or expired invites and repeated redemptions never take the
+    /// organization's write lock, which every directory change waits on.
+    ///
     /// # Errors
     ///
     /// [`Error::InviteRejected`] (unknown ids and wrong secrets alike are
     /// [`InviteRejection::Invalid`]), [`Error::DeviceNameTaken`],
     /// [`Error::DeviceKeyTaken`], [`Error::Store`].
     pub async fn redeem(&self, request: &RedeemInvite) -> Result<Registration, Error> {
-        let mut tx = self.directory_write().await?;
         let id = InviteId::new(self.org, request.code.id());
-        let invalid = Error::InviteRejected(InviteRejection::Invalid);
-        let Some((invite, verifier)) = tx.invite(id).await? else {
-            tracing::info!(invite = %id, "redemption of an unknown invite");
-            return Err(invalid);
+        let mut tx = self.store.read().await?;
+        let checked = self.check_redemption(&mut tx, id, request).await?;
+        tx.commit().await?;
+        if let Redemption::Registered(registration) = checked {
+            return Ok(registration);
+        }
+        // Checked again under the lock: the invite may have been used up,
+        // revoked or the name taken in between.
+        let mut tx = self.directory_write().await?;
+        let invite = match self.check_redemption(&mut tx, id, request).await? {
+            Redemption::Registered(registration) => return Ok(registration),
+            Redemption::Admitted(invite) => invite,
         };
-        // Constant-time comparison: the selector found the row, only the
-        // secret's verifier proves possession of the code.
-        if verifier != request.code.secret().verifier() {
-            tracing::warn!(invite = %id, "redemption with a wrong invite secret");
-            return Err(invalid);
-        }
-        // A node that lost the answer to its redemption retries with the same
-        // code, key and name: hand it the registration it already has instead
-        // of taking another use (a single-use invite is exhausted by then).
-        // The caller has checked the transport proved possession of the key.
-        if let Some(device) = tx.live_device_by_key(self.org, &request.public_key).await? {
-            return self.registered_again(id, &device, request);
-        }
         let now = self.now();
-        let rejection = match invite.status(now) {
-            InviteStatus::Active => None,
-            InviteStatus::Expired => Some(InviteRejection::Expired),
-            InviteStatus::Exhausted => Some(InviteRejection::Exhausted),
-            InviteStatus::Revoked => Some(InviteRejection::Revoked),
-        };
-        if let Some(reason) = rejection {
-            tracing::info!(invite = %id, ?reason, "invite redemption rejected");
-            return Err(Error::InviteRejected(reason));
-        }
-        if let InviteTarget::User(user) = invite.target
-            && !self.may_register_for(&mut tx, id, user).await?
-        {
-            tracing::warn!(invite = %id, "invite for a person holding roles not issued by an owner");
-            return Err(invalid);
-        }
         if !tx.take_invite_use(id, now).await? {
             return Err(Error::InviteRejected(InviteRejection::Exhausted));
-        }
-        if tx
-            .live_device_by_name(self.org, &request.name)
-            .await?
-            .is_some()
-        {
-            return Err(Error::DeviceNameTaken(request.name.clone()));
         }
         let owner = match invite.target {
             InviteTarget::User(user) => user,
@@ -210,6 +193,60 @@ impl<C: Clock> Coordinator<C> {
         tx.commit().await?;
         tracing::info!(invite = %id, device = %device.id, %owner, name = %device.name, "device registered");
         Ok(self.registration(&device))
+    }
+
+    /// Checks a redemption of invite `id` in `tx`: the secret, a repeated
+    /// redemption, the invite's state, whom it registers for and the name.
+    async fn check_redemption(
+        &self,
+        tx: &mut crate::store::Tx,
+        id: InviteId,
+        request: &RedeemInvite,
+    ) -> Result<Redemption, Error> {
+        let invalid = Error::InviteRejected(InviteRejection::Invalid);
+        let Some((invite, verifier)) = tx.invite(id).await? else {
+            tracing::info!(invite = %id, "redemption of an unknown invite");
+            return Err(invalid);
+        };
+        // Constant-time comparison: the selector found the row, only the
+        // secret's verifier proves possession of the code.
+        if verifier != request.code.secret().verifier() {
+            tracing::warn!(invite = %id, "redemption with a wrong invite secret");
+            return Err(invalid);
+        }
+        // A node that lost the answer to its redemption retries with the same
+        // code, key and name: hand it the registration it already has instead
+        // of taking another use (a single-use invite is exhausted by then).
+        // The caller has checked the transport proved possession of the key.
+        if let Some(device) = tx.live_device_by_key(self.org, &request.public_key).await? {
+            return self
+                .registered_again(id, &device, request)
+                .map(Redemption::Registered);
+        }
+        let rejection = match invite.status(self.now()) {
+            InviteStatus::Active => None,
+            InviteStatus::Expired => Some(InviteRejection::Expired),
+            InviteStatus::Exhausted => Some(InviteRejection::Exhausted),
+            InviteStatus::Revoked => Some(InviteRejection::Revoked),
+        };
+        if let Some(reason) = rejection {
+            tracing::info!(invite = %id, ?reason, "invite redemption rejected");
+            return Err(Error::InviteRejected(reason));
+        }
+        if let InviteTarget::User(user) = invite.target
+            && !self.may_register_for(tx, id, user).await?
+        {
+            tracing::warn!(invite = %id, "invite for a person holding roles not issued by an owner");
+            return Err(invalid);
+        }
+        if tx
+            .live_device_by_name(self.org, &request.name)
+            .await?
+            .is_some()
+        {
+            return Err(Error::DeviceNameTaken(request.name.clone()));
+        }
+        Ok(Redemption::Admitted(invite))
     }
 
     /// Whether invite `id` may register a device for `user`: always when
