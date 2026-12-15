@@ -20,7 +20,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use acequia_core::DeviceId;
-pub use istmo_vpn::desktop::IpPrefix;
+pub use istmo_vpn::IpPrefix;
 
 use crate::packet::gso::{TCP_FIN, TCP_RST};
 use crate::packet::ip::{IpHeader, Ports, proto};

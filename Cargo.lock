@@ -2321,7 +2321,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3559,7 +3559,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 [[package]]
 name = "istmo"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=6b0c5cff4073f015e487d6366cbfce7fd08011fb#6b0c5cff4073f015e487d6366cbfce7fd08011fb"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "istmo-android",
  "istmo-core",
@@ -3571,7 +3571,7 @@ dependencies = [
 [[package]]
 name = "istmo-android"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=6b0c5cff4073f015e487d6366cbfce7fd08011fb#6b0c5cff4073f015e487d6366cbfce7fd08011fb"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "android-activity",
  "flume 0.11.1",
@@ -3605,7 +3605,7 @@ dependencies = [
 [[package]]
 name = "istmo-build"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=6b0c5cff4073f015e487d6366cbfce7fd08011fb#6b0c5cff4073f015e487d6366cbfce7fd08011fb"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "embed-resource",
  "globset",
@@ -3623,7 +3623,7 @@ dependencies = [
 [[package]]
 name = "istmo-core"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=6b0c5cff4073f015e487d6366cbfce7fd08011fb#6b0c5cff4073f015e487d6366cbfce7fd08011fb"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "flume 0.11.1",
  "futures-core",
@@ -3638,7 +3638,7 @@ dependencies = [
 [[package]]
 name = "istmo-ios"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=6b0c5cff4073f015e487d6366cbfce7fd08011fb#6b0c5cff4073f015e487d6366cbfce7fd08011fb"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "flume 0.11.1",
  "istmo-core",
@@ -3650,7 +3650,7 @@ dependencies = [
 [[package]]
 name = "istmo-macros"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=6b0c5cff4073f015e487d6366cbfce7fd08011fb#6b0c5cff4073f015e487d6366cbfce7fd08011fb"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3699,7 +3699,7 @@ dependencies = [
 [[package]]
 name = "istmo-opener"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=6b0c5cff4073f015e487d6366cbfce7fd08011fb#6b0c5cff4073f015e487d6366cbfce7fd08011fb"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "flume 0.11.1",
  "istmo-build",
@@ -3710,7 +3710,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=6b0c5cff4073f015e487d6366cbfce7fd08011fb#6b0c5cff4073f015e487d6366cbfce7fd08011fb"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "block2 0.6.2",
  "flume 0.11.1",
@@ -3732,7 +3732,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins-schema"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=6b0c5cff4073f015e487d6366cbfce7fd08011fb#6b0c5cff4073f015e487d6366cbfce7fd08011fb"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "istmo-build",
 ]
@@ -3786,7 +3786,7 @@ dependencies = [
 [[package]]
 name = "istmo-vpn"
 version = "0.1.1-alpha.11"
-source = "git+https://github.com/SergioRibera/istmo?rev=6b0c5cff4073f015e487d6366cbfce7fd08011fb#6b0c5cff4073f015e487d6366cbfce7fd08011fb"
+source = "git+https://github.com/SergioRibera/istmo?rev=3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40#3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40"
 dependencies = [
  "async-io",
  "core-foundation 0.10.1",
@@ -5724,7 +5724,7 @@ dependencies = [
  "once_cell",
  "socket2 0.5.10",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5737,7 +5737,7 @@ dependencies = [
  "libc",
  "socket2 0.5.10",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6217,7 +6217,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6275,7 +6275,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7194,7 +7194,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8178,7 +8178,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

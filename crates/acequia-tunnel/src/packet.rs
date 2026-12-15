@@ -2,12 +2,12 @@
 //! plane, and how the inbound filter sees a packet's transport.
 //!
 //! IP header views, checksums and the GSO/GRO work at the TUN boundary come
-//! from istmo ([`istmo_vpn::desktop::packet`], re-exported here).
+//! from istmo ([`istmo_vpn::packet`], re-exported here).
 
 mod batch;
 
 use acequia_core::Transport;
-pub use istmo_vpn::desktop::packet::{
+pub use istmo_vpn::packet::{
     CoalesceConfig, Coalescer, Fragment, GsoError, GsoKind, IpHeader, Packets, ParseError, Ports,
     Segmented, VirtioNetHdr, checksum, gro, gso, ip,
 };

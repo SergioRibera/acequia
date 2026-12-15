@@ -205,16 +205,16 @@ tempfile.workspace = true
 # `main`. Every istmo crate comes from the same revision so the workspace
 # builds one copy of each.
 [patch.crates-io]
-istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "6b0c5cff4073f015e487d6366cbfce7fd08011fb" }
-istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "6b0c5cff4073f015e487d6366cbfce7fd08011fb" }
-istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "6b0c5cff4073f015e487d6366cbfce7fd08011fb" }
-istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "6b0c5cff4073f015e487d6366cbfce7fd08011fb" }
-istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "6b0c5cff4073f015e487d6366cbfce7fd08011fb" }
-istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "6b0c5cff4073f015e487d6366cbfce7fd08011fb" }
-istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "6b0c5cff4073f015e487d6366cbfce7fd08011fb" }
-istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "6b0c5cff4073f015e487d6366cbfce7fd08011fb" }
-istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "6b0c5cff4073f015e487d6366cbfce7fd08011fb" }
-istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "6b0c5cff4073f015e487d6366cbfce7fd08011fb" }
+istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
+istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
+istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
+istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
+istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
+istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
+istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
+istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
+istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
+istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "3b28986ab71f4acff4f5e3dff1ab359eb8dfaf40" }
 # zudp from git until 0.5 is published: wire version 6 (flow-controlled
 # reliable streams, authenticated Close), IK-only sockets, the runtime key
 # allowlist and relay path validation.

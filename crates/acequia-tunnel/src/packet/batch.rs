@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use acequia_core::DeviceId;
-use istmo_vpn::desktop::packet::Packets;
+use istmo_vpn::packet::Packets;
 
 /// A batch of IP packets, each tagged with the peer it goes to (outbound)
 /// or came from (inbound).
