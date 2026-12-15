@@ -1,474 +1,764 @@
-# acequia · Visual access-rule editor (admin)
+# acequia: visual access-rule editor (admin)
 
-Status: proposal, 2026-12-15. Extends the approved UI/UX (`design/UX.md`,
-screens A13–A17) so an admin configures access and DNS filtering entirely
-from the app: no Cedar, no text, no code.
+Status: proposal, revised 2026-12-15 with the answers to the first round of
+open questions. Extends the approved UI/UX (`design/UX.md`, screens A13 to
+A17) so admins configure access, approvals, exit nodes, shares and DNS
+filtering entirely from the app: no Cedar, no text, no code.
 
-Penpot: file **acequia**, page **07 · Admin · Reglas de acceso**
+Penpot: file **acequia**, page **07 Admin - Reglas de acceso**
 (<https://design.penpot.app/#/workspace?team-id=0934fdb1-9078-8011-8004-2106f834990c&file-id=b0f0dfde-066d-80eb-8009-165bf1b00b0b&page-id=deadeaac-9a3f-808f-8009-1948b8371fec>).
-The approved pages 00–06 were not modified. The new boards reuse the library
-components (Header, TabBar, Search, Chip, Button, Input, Banner, EmptyState)
-and the light semantic colours from `design/palette/tokens.json`. Screen copy
-in Penpot is Spanish like the rest of the file; the English strings are in
-[Copy](#copy).
+Approved board **A14 Editor de regla** on page 04 was updated (tab bar
+removed, sticky action bar, "Revisar cambios"); nothing else on pages 00 to 06
+changed. The new boards reuse the library components (Header, TabBar, Search,
+Chip, Switch, Button, Input, Banner, EmptyState, Toast, Avatar) and the light
+semantic colours of `design/palette/tokens.json`. Icons are the outline set
+the file already uses (check, x, ban, alert, info, chevrons, plus, clock,
+globe, shield, user, users, laptop, server, lock, disk, filter, building,
+send, network). Screen copy is Spanish like the rest of the file; English
+strings are in [Copy](#7-copy). No decorative characters (arrows, middle
+dots, check marks, ellipsis, emoji) appear in any text layer: direction is
+an icon or the words "puede acceder a", state is an icon plus a word.
 
 ---
 
-## 1. Analysis
+## 1. Rules and policies
 
-### 1.1 What the admin needs to say
+A **rule** is what the admin sees and edits: one card in the list, one
+on/off switch, one entry in history, one approval. It compiles to **one or
+more Cedar policies** that all carry the rule's `@rule("<id>")` annotation:
+one per pair of subject and target and per protocol, so every policy stays
+on the compiler's unconditional fast path. Admins never see policies; the
+coordinator stores and versions the Cedar text, and the app reads it back
+as rules. Policies outside the canonical subset (hand-written text) show as
+read-only **advanced rules**.
 
-| Need | Example | Today in Cedar |
-|---|---|---|
-| Who may open connections to what | `devs` → `build-servers` | `permit (principal in Group, …, resource in Group)` |
-| On which protocol and ports | SSH, HTTPS, 8000–8100 | `@protocol`, `@ports` (one protocol per policy) |
-| Several subjects or targets in one rule | `devs`, `qa` → `staging`, `qa-lab` | one scope entity per side; more needs `when { … \|\| … }` or several policies |
-| Exceptions | `devs` except `interns` | `unless { principal in Group::"interns" }` |
-| A hard "never" that beats every permit | contractors never reach `prod-db` | `forbid` (whole pair; no ports allowed, `PolicyError::ScopedForbid`) |
-| Everyone reaches their own devices | Tailscale's `autogroup:self` | **not expressible**: entities have no attributes (`schema.cedarschema`), so "same owner" can only be written as one policy per user |
-| DNS filtering per group | `devs` get the Strict profile | not Cedar: `group_blocklists` table, union over the device's groups (`NodeDns::blocklists`) |
-| Exit nodes (later) | `travellers` may use `exit-fra` | not modelled yet |
-| Time windows, device posture (later) | office hours, disk encrypted | not modelled; no request context or attributes |
+## 2. Analysis and engine decision
 
-Because entities carry no attributes and requests no context, every
-condition a policy can contain today is a boolean combination of
-`principal`/`resource` `==`, `in` and `is` against directory entities. The
-whole policy language, as acequia uses it, is **set algebra over the
-directory plus ports**. That is exactly what a visual editor can show.
+### 2.1 What the admin needs to say
 
-### 1.2 What a visual rule covers
-
-One visual rule:
-
-```
-effect:   Allow | Block
-who:      any of [org | group | user | device]      minus  except [..]
-reaches:  any of [org | group | user | device | own devices]  minus  except [..]
-on:       all traffic | [(tcp|udp, port range)…] | ICMP      (Allow only)
-name, description, paused
-```
-
-It maps onto a **canonical Cedar subset**:
-
-| Visual | Cedar emitted |
+| Need | Example |
 |---|---|
-| Rule id, name, description | `@rule("<id>")`, `@name("…")`, `@description("…")` on every policy of the rule |
-| one subject × one target | scope constraints only: `principal in X`, `resource in Y` (or `==` for a device, nothing for the organization) — the compiler's unconditional fast path |
-| n subjects × m targets | n × m policies sharing `@rule`, still unconditional (do **not** emit `when { a \|\| b }`: it turns the rule conditional) |
-| TCP and UDP ports in one rule | one policy per protocol, sharing `@rule` |
-| Except | `unless { principal in E1 \|\| principal in E2 }` (conditional; answered through the per-signature cache) |
-| Block | `forbid` with the same scopes, no annotations besides the metadata ones |
-| Paused | `@paused("true")`: kept in the source, skipped by `Policy::parse` when building the sets |
+| Who may open connections to what | devs puede acceder a build-servers |
+| Protocol and ports | SSH, HTTPS, 8000-8100 |
+| Several subjects or targets, exceptions | devs y qa, excepto interns |
+| A hard "never" | contratistas nunca llegan a prod-db |
+| Each person to their own devices | Toda la organización puede acceder a sus propios dispositivos |
+| Internet through an exit node | viajeros salen a internet por exit-fra |
+| Partner resources | devs puede acceder a build-servers de cliente.example |
+| Time windows | lunes a viernes, 8:00 a 20:00, Buenos Aires |
+| Device posture | solo con disco cifrado y sistema al día |
+| DNS filtering per group | devs filtra DNS con el perfil Estricto |
+| On/off | desactivar una regla sin borrarla |
 
-Anything outside the subset (cross-coupled disjunctions, `is` mixed with
-literals, hand-written conditions) stays valid and is shown as a read-only
-**Advanced rule** (board P16). The admin can test, pause or delete it, but
-not edit it in the app.
+### 2.2 Decision: keep Cedar
 
-### 1.3 Should Cedar be replaced?
+Cedar stays the engine and the stored format. Every item above maps onto
+Cedar plus acequia annotations that the compiler already handles the same
+way it handles `@protocol` and `@ports` today. No item needs a different
+engine; three need schema or compiler work, listed below with exactly what
+changes. Replacing Cedar would only pay off for ordered or prioritised
+rules or port-scoped partial denies, and the design has neither.
 
-Default: keep Cedar. I checked every need of the design against what Cedar
-and the current compiler already do:
+### 2.3 Canonical Cedar for a rule
 
-| Design need | Covered by | Engine change? |
+| Rule part | Cedar emitted |
+|---|---|
+| Identity and text | `@rule("<id>")`, `@name("...")`, `@description("...")` on every policy of the rule |
+| On/off | `@enabled("false")` when off; absent means on |
+| One subject, one target | scopes only: `principal in X`, `resource in Y` (`==` for a device, nothing for the organization) |
+| n subjects by m targets | n by m policies sharing `@rule`; never `when { a \|\| b }` |
+| TCP and UDP ports | one policy per protocol, sharing `@rule` |
+| Exceptions | `unless { principal in E1 \|\| principal in E2 }` |
+| Block | `forbid`, same scopes, no `@protocol` / `@ports` |
+| Own devices | `when { principal has owner && resource has owner && resource.owner == principal.owner }` plus `@target("own-devices")` |
+| Exit node | action `use_exit` instead of `connect`, resource the exit node device |
+| Time window | `@schedule("mon-fri 08:00-20:00 America/Argentina/Buenos_Aires")` |
+| Posture | `@requires("os-current, disk-encrypted")` |
+
+### 2.4 Own devices: `owner` attribute
+
+Schema: `entity Device in [User, Group, Org] { owner?: User };` (devices
+without an owner, such as servers registered by invite to a placeholder,
+simply never match). The coordinator fills `owner` from the directory.
+
+Compiler: the condition above would make the policy conditional, and the
+per-pair answer cache keys pairs by which named entities each device is in;
+"same owner" is a relation between the two devices, not a property of
+either, so the cache would be wrong. The compiler therefore recognises the
+exact emitted pattern (marked by `@target("own-devices")`) and resolves it
+as a scope relation: for a node, candidates are the other devices of its
+owner, read from the index's member rows of that user (O(devices of the
+owner)). A hand-written policy that uses `owner` in any other way stays
+conditional and its cache key gains a "same owner" bit per pair. The
+`Policy::reference` oracle evaluates the attribute through Cedar with real
+entity attributes, so the property tests keep checking the shortcut.
+
+### 2.5 On/off
+
+`@enabled("false")` keeps the policy in the stored text and in the parsed
+set for display, history and diffs; `Policy::parse` leaves it out of the
+compiled sets and shapes. Turning a rule on or off is a change like any
+other: one version, one review, one approval when the role needs it. The
+switch on the card (approved A13) stays.
+
+### 2.6 Time windows
+
+Two ways to express them, and the one chosen:
+
+- As Cedar context (`context.now`, datetime extension) in `when` clauses:
+  every such policy becomes conditional, so every pair it covers is asked
+  of Cedar, and the answer depends on the moment, so it cannot be cached
+  per signature. Netmaps would still have to be recomputed when a window
+  opens or closes, because nodes enforce precomputed rules. Rejected.
+- As the `@schedule` annotation (chosen): the compiler takes an "active
+  set" of policies, the enabled policies whose schedule contains the
+  revision's instant. Cedar never sees time; the fast path stays.
+
+Coordinator: netmaps are a function of committed revisions, so the instant
+must be part of the revision. `orgs` gains `schedule_epoch` (Unix seconds).
+Every replica computes the next boundary of any enabled schedule (time zone
+database, DST included) and, at that instant, runs
+`UPDATE orgs SET revision = revision + 1, schedule_epoch = $t WHERE schedule_epoch < $t`;
+one replica wins, the change log records `policy` changes for the rules
+whose activity flips, and nodes get deltas. Peers removed when a window
+closes are torn down like any removed peer (the UI says so in P07). The
+coordinator clock is authoritative; node clocks do not matter. Check access
+evaluates the active set at the chosen instant.
+
+### 2.7 Device posture
+
+Checks in the first set, all booleans or versions the client service can
+read without extra privileges on each OS:
+
+| Check | Meaning | Sources |
 |---|---|---|
-| Rule cards, multi-subject, excepts, ports | canonical subset above | no |
-| "Block always wins", order-free list | Cedar semantics (forbid overrides permit, default deny) | no |
-| Check access: verdict and the rules that decided it | `Response` diagnostics give the determining policy ids; the compiler resolves scopes and can return the permits/forbids whose scopes contain the pair; membership path from the index's ancestor rows | no (new compiler query) |
-| Impact preview before saving | `Coordinator::check_policy` already compiles a candidate policy without saving; extend `PolicyReport` into a diff | no |
-| History, rollback, diff | `policies (org, version, source)` already versions the text; per-rule diff by `@rule` id | no (columns for author/summary) |
-| Scale (thousands of groups/devices) | pickers search the directory; scope-indexed compiler | no |
-| Federation shares/grants (later) | separate objects in the design (docs/design.md); grants can compile to permits over imported groups | no |
-| Port-scoped Block | Cedar can, acequia forbids it on purpose (`ScopedForbid`); the design keeps Block = whole pair, which is easier to explain | no |
-| **Own devices** | not expressible without an `owner` attribute | **yes, small** (see below) |
+| `os-current` | security updates installed within 30 days | Windows Update API, macOS softwareupdate history, distro package manager metadata, Android security patch level, iOS version |
+| `disk-encrypted` | system volume encrypted | BitLocker, FileVault, LUKS on the root device, mobile always-on encryption |
+| `screen-lock` | lock with password, PIN or biometrics | OS policy APIs, Android KeyguardManager, iOS LAContext |
+| `firewall` | OS firewall on (computers only) | Windows Firewall, macOS ALF, nftables/firewalld |
+| `client-version` | acequia at or above a minimum | the client itself |
 
-Only one concrete gap: **"own devices"**. Options, both staying on Cedar:
+Engine, same reasoning as time: posture as Cedar attributes in `when`
+clauses would make policies conditional; posture has few classes (five
+checks), so the signature cache could absorb it, but the simpler and faster
+form is the `@requires` annotation. The compiler keeps a posture index
+(device to satisfied checks) and narrows a policy's principal set to the
+devices that satisfy all its required checks before pairing. Posture
+applies to WHO only (the device that opens the connection).
 
-1. Give `Device` an `owner: User` attribute in the schema and recognise the
-   exact pattern `when { resource in principal.owner }` (or the reverse) in
-   the compiler as a dedicated scope (pairs grouped by owner), so it never
-   falls into per-pair Cedar evaluation.
-2. Skip it in v1: the template "Each person to their own devices" is
-   generated as one rule per user. Too many policies at 100k users.
+Control protocol (v1 has not shipped, so messages change in place):
 
-Recommendation: **keep Cedar** as the engine and as the stored format. The
-visual model is a view over a canonical Cedar subset, not a new engine. Do
-option 1 if "own devices" ships in v1 (open question Q1). Replacing Cedar
-would only be worth it if acequia later needs ordered/prioritised rules,
-port-scoped denies with partial overlap, or many attribute conditions that
-the compiler must special-case anyway. None of these are in the design.
+- `ServerMessage::PostureRequired { checks, interval }`: the coordinator
+  asks each node only for the checks some enabled rule could apply to it
+  (data minimisation).
+- `ClientMessage::Posture(PostureReport { checks: Vec<(Check, Value)>, collected_at })`:
+  sent at connect, every `interval` (1 hour) and on local change.
+- `Netmap.own_posture`: the node's own compliance as the coordinator sees
+  it, so the app can explain a block offline (P28).
 
-Trade-offs accepted by keeping Cedar:
+Coordinator: the last report per device is stored (`device_posture`,
+needed so every replica computes the same netmap); a revision is bumped
+only when a device's compliance class changes, not on every report.
+Staleness: a report older than 24 hours (configurable) counts as failing
+every check; an hourly sweep turns stale devices non-compliant through the
+same revision bump. Trust model: reports are produced by the privileged
+`acequia-service` (desktop) or the app (mobile) and are **self-reported**:
+a modified client can lie. The UI says "Lo informó el dispositivo". Later,
+platform attestation (Apple managed device attestation, Android key
+attestation and Play Integrity, TPM on Windows and Linux) can mark checks
+as verified; a rule can then require verified posture.
 
-- The emitter must avoid conditional policies (cross product instead of
-  `||`), because past 128 entity literals the compiler asks Cedar per pair
-  (decision log, 2026-12-14). Excepts are the only conditional part; the
-  editor warns when one rule has more than about 20 excepts.
-- The source text gets larger (n × m policies per rule). This is cheap: it
-  is parsed once per version.
-- Two representations exist (card and Cedar). Only the canonical emitter
-  writes text from the app, and a round-trip test (`emit ∘ recognise = id`)
-  keeps them in step.
+What a member sees: the coordinator answers `ExplainSelf { target }` with
+the unmet checks of the rule that would give them access, and nothing else
+about the policy (P28).
 
-### 1.4 What changes in `acequia-policy` and the coordinator
+### 2.8 Exit nodes
 
-No change to the netmap, the wire protocol or the compiler's semantics.
+Schema: `action use_exit appliesTo { principal: Device, resource: Device };`.
+An exit-node rule is a normal rule whose target is "Internet por
+<exit node>"; it compiles to `use_exit` policies. The compiler returns, per
+node, the exit nodes it may use (and the exit node gets the reverse as
+inbound rules for forwarding). Devices advertise themselves as exit nodes;
+a network admin approves the advertisement (through the approval workflow
+when the role has more than one member). Table `exit_nodes (org, device,
+advertised_at, approved_by, approved_at)`.
+
+### 2.9 Federation
+
+Imported shares are resources owned by the partner organization (`Group`
+ids carry their `OrgId`), so a rule granting access to them is a normal
+permit; the card and picker show a partner badge with the partner domain.
+What the organization exports is not a rule: shares live in their own
+**Compartidos** screen and table (`shares`, later phase per
+`docs/design.md`).
+
+### 2.10 Changes summary
 
 `acequia-policy`:
 
-- `Policy::parse`: read `@rule`, `@name`, `@description`, `@paused`; paused
-  policies are kept in `set` for display but left out of the compiled sets
-  and shapes. `@rule` is required to be the same for all policies of a rule
-  and unique across rules.
-- New module `rules` (visual model): `Rule { id, effect, who: Selector,
-  reaches: Selector, ports: Grant, name, description, paused }`,
-  `Selector { any_of, except }`, `Target::{Org, Group, User, Device,
-  OwnDevices}`. `Rule::emit(&self) -> String` (canonical text) and
-  `Rules::recognise(&Policy) -> Vec<Recognised>` where `Recognised` is
-  `Visual(Rule)` or `Advanced { id, source }`. Property test: random rules
-  emit, parse, recognise back to themselves and compile to the same views as
-  `Policy::reference`.
-- `Compiler::explain(from, to, port) -> Explanation { verdict, grants,
-  deciding: Vec<RuleId>, overridden: Vec<RuleId>, paths }`: from the scoped
-  policies containing the pair (plus Cedar's determining policies for
-  conditional ones); `paths` are the membership chains from the index
-  ("lucia-mbp → owner Lucía → member of devs").
-- `Compiler::impact(&self, candidate: &Policy) -> Impact { gained_pairs,
-  lost_pairs, affected_nodes, max_outbound: (DeviceId, usize), examples }`,
-  reusing `affected_since` to bound the work.
-- Option 1 for "own devices" if Q1 says so: schema attribute plus compiler
-  scope.
+- Schema: `owner?: User` on `Device`; action `use_exit`.
+- `Policy::parse`: annotations `@rule`, `@name`, `@description`,
+  `@enabled`, `@target`, `@schedule`, `@requires`; disabled policies out
+  of the compiled sets.
+- Compiler: active set per instant, posture index and principal
+  narrowing, own-devices relation, `use_exit` views.
+- New `rules` module: `Rule` and `Selector` with `emit` and `recognise`,
+  round-trip property test against `Policy::reference`.
+- `Compiler::explain(from, to, port, at)` returning verdict, deciding and
+  overridden rules, membership paths, unmet schedule and posture.
+- `Compiler::impact(candidate)` returning gained and lost pairs, affected
+  nodes, largest outbound view (with the measured snapshot cap warning).
 
 Coordinator:
 
-- Migration 0003: `policies` gains `author` (user id), `summary` (generated
-  text, e.g. "Edited devs → build-servers: added TCP 8000-8100") and
-  `impact` (stored counts) so history shows what each version did.
-- `set_policy(source, base_version)`: rejects with a typed
-  `StaleBase { current }` when another admin applied a version in between;
-  the app recomputes the impact on top of the new version (board P15).
-  Rule-level merge: if the other version touched different `@rule` ids the
-  app rebases automatically; same id → the admin picks.
-- Admin API (over the control session, admin users only): `rules()`,
-  `preview(rules)`, `apply(rules, base_version)`, `explain(a, b, port)`,
-  `history()`, `version(n)`, `search_directory(query, kinds, limit)`.
-- Roles (Q3): `owner`, `network admin` (edits rules and DNS), `auditor`
-  (reads and tests). Today there is only "admin".
-- DNS: today groups point straight at list URLs. The design groups lists
-  into **profiles** (Strict, Family, Minimal, custom) and adds per-group
-  **always-allowed domains**; both need coordinator tables
-  (`dns_profiles`, `dns_profile_lists`, `group_dns_profile`,
-  `group_allowed_domains`) and `NodeDns` gaining allowed domains. The
-  per-device semantics stay: union of the lists of all its groups; an
-  allowed domain from any of its groups wins.
+- Migration 0003: `policies.author`, `policies.summary`,
+  `policies.request` (the change request that produced the version);
+  `orgs.schedule_epoch`; tables `change_requests`, `roles`,
+  `role_members`, `device_posture`, `exit_nodes`, `dns_profiles`,
+  `dns_profile_lists`, `group_dns_profile`, `group_allowed_domains`.
+- `set_policy(source, base_version)` with a typed stale-base error.
+- Change requests, roles and notifications (section 3).
+- Control messages: posture (2.7), `AdminEvent` for notifications,
+  `ExplainSelf`.
 
-Migration of existing Cedar text: on first open, recognised policies become
-visual rules (ids assigned and written back as `@rule` on the next save);
-the rest are Advanced rules. Nothing is rejected or rewritten without a save.
+Migration of existing Cedar text: recognised policies become rules (ids
+written back as `@rule` on the next version); the rest are advanced rules.
 
----
+## 3. Roles and approvals
 
-## 2. Interaction design
+### 3.1 Roles
 
-### 2.1 Mental model
+| Role | Sees | Changes | Approves |
+|---|---|---|---|
+| Propietario | everything | everything, including roles and organization settings | any change request |
+| Admin de red | everything | rules (create, edit, on/off, delete), exit nodes, shares, DNS filtering | requests of other network admins |
+| Admin de personas | users, groups, invitations, devices, rules read-only | users, groups, invitations, device approvals | requests of other people admins |
+| Auditor | everything, history, check access | nothing | nothing |
 
-- **Everything is closed by default.** Each rule opens a path:
-  **WHO → CAN REACH → WHAT, ON PORTS**. Replies always flow back; the admin
-  never opens the return path.
-- **Two kinds of rule.** *Allow* (green tag "ALLOWS", white card) and
-  *Block* (solid red tag "BLOCKS", red-tinted card, red border). Blocks are
-  listed first under "Blocks · always win"; allows under "Allows · order
-  does not matter". There is no ordering and no priority to manage.
-- **DNS filtering uses the same card shape**: WHO → FILTERED WITH profile
-  (blue tag "FILTERS DNS").
-- **Groups are the unit.** Subjects and targets are groups, people,
-  devices or the whole organization; there are no IP addresses anywhere.
+A person may hold several roles. Only owners assign roles; there is always
+at least one owner. When there are two or more owners, role changes are
+change requests too.
 
-### 2.2 Building blocks
+### 3.2 When a change needs approval
+
+- A change needs approval when the role that makes it has **more than one
+  member**. The approver is any other member of that role or an owner;
+  nobody approves their own request.
+- With one member the change applies directly, still after Review.
+- It applies to every change of access: creating, editing, deleting a rule,
+  flipping its switch, DNS filtering changes, exit-node approvals, shares,
+  undo and restore from history.
+- **One change per request, one request per version.** A request holds a
+  single rule change (or a single DNS, exit-node or share change); bundles
+  are not allowed. History and requests line up one to one.
+
+### 3.3 Request lifecycle
+
+1. Author edits (or flips a switch) and reaches Review: diff, impact,
+   examples.
+2. The primary action reads "Enviar para aprobación". Pressing it (or
+   flipping a switch on the list) opens a modal on desktop (P12) or a
+   bottom sheet on mobile (MP12): what will happen, who can approve, an
+   optional note.
+3. The card shows the pending state: amber border, a "Pendiente: activar"
+   (or editar, borrar) chip, the switch disabled in its current position.
+   The live network is unchanged.
+4. Approvers get a notification and a badge (3.4); the request appears in
+   Solicitudes (P13).
+5. The approver opens it (P14): note, rule card, diff, impact recomputed on
+   the current version. "Aprobar y aplicar" applies it as a new version;
+   "Rechazar" asks for an optional reason.
+6. The author gets the result (P16). Rejected requests can be edited and
+   sent again as a new request.
+7. Requests expire after 7 days; the author can withdraw while pending.
+
+### 3.4 Notifications
+
+Two channels, never both for the same event on the same device:
+
+- **OS notification** through `istmo-notifications` when the person must
+  act or loses something while the app may be closed.
+- **Snackbar** (floating, section 6) for feedback on something the person
+  just did in the app, or for an event that arrives while the relevant
+  screen is open (then the OS notification is suppressed).
+
+Plus two passive signals: the Admin tab badge counts the requests the
+viewer can approve (same badge as A02), and the tray icon shows "needs
+attention" while any wait.
+
+| Event | Who | Channel | Title / body (ES) | Actions |
+|---|---|---|---|---|
+| Change request awaiting your approval | other members of the role, owners | OS | "Solicitud de cambio" / "Sergio pide activar una regla: viajeros puede acceder a Internet por exit-fra." | "Revisar" (opens P14), "Más tarde" (snooze 1 h) |
+| Your request approved | author | OS if the app is closed, snackbar otherwise | "Solicitud aprobada" / "Marta aprobó tu cambio. Ya está aplicado como v17." | "Ver" |
+| Your request rejected | author | OS if closed, snackbar otherwise | "Solicitud rechazada" / "Marta rechazó tu cambio: Prefiero abrir solo 8080." | "Ver" (opens P16) |
+| Your request became stale | author | OS | "Tu solicitud quedó desactualizada" / "La regla cambió en v16. Actualizala para que se pueda aprobar." | "Actualizar" |
+| Request expired | author | snackbar at next open | "Venció tu solicitud de cambio" | "Ver" |
+| Posture blocks access | the device's user, on that device | OS, once per check and day | "Falta un requisito" / "Sin disco cifrado no podés acceder a build-servers." | "Cómo resolverlo" (opens P28) |
+| Posture fixed | same | snackbar | "Ya cumplís los requisitos" | none |
+| Access revoked (rule change removed a peer the person used in the last 24 h) | the device's user | OS | "Cambió tu acceso" / "Ya no podés acceder a prod-db-1." | "Ver detalles" |
+| Schedule closes with open connections | the device's user | OS, 5 minutes before | "Tu acceso termina a las 20:00" / "Las conexiones a build-servers se cortan en 5 minutos." | none |
+| Exit node down while in use | users of that exit node | OS | "exit-fra no responde" / "Tu tráfico a internet sale directo hasta que vuelva." | "Elegir otro" |
+| Exit node down | network admins | OS, after 5 minutes down | "exit-fra sin conexión" / "9 dispositivos lo estaban usando." | "Ver" (opens P24) |
+| Exit node advertised | network admins | OS | "Nuevo exit node para aprobar" / "mia-gw-01 ofrece salir a internet como exit-mia." | "Revisar" |
+| Change applied / request sent / rule turned on directly | actor | snackbar | "Regla aplicada como v17" / "Solicitud enviada a Marta" | "Deshacer" / "Ver" |
+
+`istmo-notifications` mapping: one channel per category declared in
+`istmo.toml` (`[[app.notification_channel]]`): `approvals` (default
+importance), `access` (high: posture, revoked, schedule end),
+`infrastructure` (exit nodes). Notification ids are stable per subject so
+updates replace instead of stacking: `request:<id>`, `posture:<device>`,
+`access:<device>`, `exit:<device>`. Buttons are `Action::button` with a
+URL (`acequia://requests/<id>`, `acequia://posture`, `acequia://exit-nodes`)
+so taps arrive as deep links; "Más tarde" is `Action::snooze` (one hour).
+Where a platform lacks buttons the plugin simulates them; on Linux without
+the portal, taps while the app is closed are lost, so the badge and the
+tray state remain the source of truth. A resolved event (request decided,
+posture fixed, exit node back) removes its notification by id. Approving
+from the notification itself is not offered: approval always shows the
+impact first.
+
+Delivery: the coordinator sends `AdminEvent` (approvals, exit nodes) and
+`AccessEvent` (posture, revoked, schedule end) over the control session to
+the affected person's devices only; the desktop service forwards them to the
+app over istmo IPC, and the app (or the mobile tunnel) shows them.
+
+### 3.5 Stale requests and conflicts
+
+A request records its base version. When the approver opens it:
+
+- Same base: approve as is.
+- Newer versions changed **other** rules: the request is rebased
+  automatically and the impact recomputed; approve as usual.
+- A newer version changed **the same rule**: the request is "Desactualizada"
+  (P15). It cannot be approved; the approver can reject it or ask the author
+  to update it, which reopens the editor on the current rule with the
+  requested change applied on top.
+- Two pending requests on the same rule: the second one shows a warning
+  "Hay otra solicitud pendiente para esta regla"; approving one makes the
+  other stale.
+- If the role drops to one member while requests are pending, they stay
+  pending; the remaining member may approve others' requests and may
+  withdraw and apply their own directly.
+
+## 4. Interaction design
+
+### 4.1 Mental model
+
+- **Everything is closed by default.** Each rule opens a path: QUIÉN puede
+  acceder a QUÉ, en PUERTOS, CUÁNDO, con REQUISITOS. Replies always flow
+  back.
+- **Block and allow.** Allow: green tag with check icon "Permite", white
+  card. Block: solid red tag with ban icon "Bloquea", red-tinted card.
+  Blocks are listed first ("Bloqueos, siempre ganan"), allows after
+  ("Permisos, el orden no importa"). No ordering or priority.
+- **Direction** is the chevron icon between subject and target chips (as
+  in approved A13) and the words "puede acceder a" in sentences.
+- **Targets have types** with their own chip: group or device (grey),
+  "Sus propios dispositivos" (user icon), "Internet por exit-fra" (globe,
+  blue), partner resources (building icon, amber, partner domain).
+- **DNS filtering** uses the same card shape: devs, chevron, profile
+  (blue "Filtra DNS" tag).
+- **Every card has its on/off switch**; a pending change shows amber.
+
+### 4.2 Building blocks
 
 | Block | Behaviour |
 |---|---|
-| Effect switch | Segmented "Allow / Block". Switching to Block hides the ports field and explains "Blocks all traffic between them". |
-| Selector field (Who / Can reach) | Chips of chosen entities plus "+ Add". Helper line shows live counts ("48 devices of 41 people"). "+ Except" opens the same picker for exclusions, shown as red-outlined chips prefixed "except". |
-| Picker (P04) | Full-height stack screen. Search first, filters All / Groups / People / Devices, results capped at the first 20 with "4 of 23 results. Keep typing to narrow it down." Each row: type badge (G square, person round, D square, organization), name, one meta line with counts. Shortcuts: Whole organization; Own devices (only in Can reach). Never lists the whole directory. |
-| Ports picker (P05) | Segmented "All traffic / Choose ports". Preset chips: SSH 22, HTTPS 443, HTTP 80, RDP 3389, VNC 5900, SMB 445, PostgreSQL 5432, MySQL 3306, DNS 53, Ping (ICMP). Custom: TCP/UDP + "8080", "8000-8100" or comma list, validated on "Add". |
-| "In plain words" summary | Green panel generated from the rule: "The 48 devices of devs will be able to open SSH and HTTPS on the 6 of build-servers. Replies flow back on their own." |
-| Rule card | Tag, optional reach count, from chips → to chips, ports line, description. States: allow, block, paused (muted, "Paused · applies to no one"), error (red border, broken chip "qa (deleted)"), advanced, overridden (60 % opacity in check-access). |
-| Impact panel | Key/value rows: Gain access · Lose access · Get an update · Most peers on one device. Losses in danger colour. |
-| Verdict panel | Allowed (green, check) or Blocked (red, prohibition sign), always icon plus text, never colour alone. |
+| Effect | Segmented "Permitir / Bloquear". Block hides ports, schedule stays (a block can be timed), posture is hidden (blocks apply to every device). |
+| Quién | Chips plus "Agregar"; "Excepto" adds red-outlined exception chips. Helper with live counts. |
+| Requisitos del dispositivo | Value field opening P08; helper "3 de los 48 no cumplen hoy". |
+| Puede acceder a | Chips plus "Agregar"; picker P05 with sections Atajos (Sus propios dispositivos, Toda la organización), Internet por un exit node, Otras organizaciones grouped by partner. |
+| Puertos | Value field opening P06: presets (SSH 22, HTTPS 443, HTTP 80, RDP 3389, VNC 5900, SMB 445, PostgreSQL 5432, MySQL 3306, DNS 53, Ping) and custom TCP/UDP ranges. |
+| Cuándo | Value field opening P07: "Siempre / Solo en horario", day toggles, from/to, time zone (organization default), "Activa ahora" status with the next change. |
+| En palabras | Generated sentence of the whole rule. |
+| Rule card | Tag, count, switch; subject chips, chevron, target chips; ports; clock line for schedule; shield line for requirements; pending chip; description. States: on, off, pending, error, advanced, overridden (dimmed), selected. |
+| Impact panel | Ganan acceso, Pierden acceso, Reciben una actualización, Más peers en un equipo. |
+| Diff | Field name with two columns "Antes" and "Ahora"; no plus or minus signs. |
+| Verdict | Icon plus title plus body: Permitido (check, green), Bloqueado por una regla (ban, red), No permitido ahora (clock or shield, amber). |
 
-### 2.3 Flows
+### 4.3 Flows
 
-**F1 Create a rule** (P01 → P03 → P04/P05 → P07 → P01)
-1. Rules list, "+" in the header (or a template on the empty state P02).
-2. Editor opens with Allow selected and focus in Who.
-3. Who: picker, type "dev", choose `devs`, Done. Counts appear under the field.
-4. Can reach: picker, choose `build-servers`.
-5. On: ports picker, tap SSH and HTTPS, Done. Empty means all traffic.
-6. Optional "What it is for" description.
-7. The plain-words panel updates on every change.
-8. "Review changes" (disabled while there are errors).
-9. Review (P07): diff, impact, examples. "Apply" commits a new version, the
-   list returns with a toast "Rule applied · v15 · Undo". Undo opens the
-   review of the reverting change (it may remove access, so it is never
-   silent).
+**F1 Create a rule** (P01, P03, P04 to P08, P10 or P12): "+" in the header
+or a template (P02) opens the editor; fill Quién, Requisitos, Puede acceder
+a, Puertos, Cuándo; "Revisar cambios"; Review; "Aplicar" (one member) or
+"Enviar para aprobación" (more than one).
 
-**F2 Edit a rule**: tap a card → editor with the current values → Review
-shows a field-level diff (struck old value, new value) → Apply.
+**F2 Turn a rule on or off** (P01, MP12): flip the switch. One member: a
+compact review of the impact opens and applies on confirm. More than one:
+the approval sheet opens directly with the impact in its text; on send, the
+card turns pending.
 
-**F3 Block something** (P03 with Block → P08): choosing Block hides ports.
-Review lists who loses access, how many are connected now, and which allow
-rules it overrides ("Wins over"). Primary button becomes danger:
-"Apply and cut 12".
+**F3 Edit or delete**: tap a card, edit, Review with the field diff; delete
+lives at the bottom of the editor and goes through Review ("12 dispositivos
+pierden acceso").
 
-**F4 Check access** (P09/P10): from the list, a device, a group, or a
-blocked device (A24). Pick From and To (device search), optional port.
-Verdict plus "Why": the deciding rule cards and the membership path. When a
-block wins, the allows it overrides are shown below "Overridden by the block".
-"Create rule" appears when the verdict is "No rule connects them" (existing
-A16 behaviour).
+**F4 Block** (P11): Review lists who loses access, who is connected now, and
+the allows it overrides ("Gana sobre").
 
-**F5 History and rollback** (P11 → P12): versions newest first, author,
-time, generated summary, impact at the time. A version offers "Undo this
-change" (applies the inverse of that version only) and "Go back to v13"
-(restores the whole set). Both go through Review with today's impact.
+**F5 Approve** (P13, P14, P15, P16): notification, Solicitudes, request
+detail, approve or reject; stale handling per 3.5.
 
-**F6 Conflict** (P15): when another admin applied a version since the editor
-opened, Review shows a warning banner, rebases automatically when they
-touched other rules, and recomputes the impact. Same rule touched: the admin
-chooses which one stays.
+**F6 Check access** (P17, P18, P19): pick devices, optional port and
+moment ("Ahora" by default). Verdict, deciding rules and membership path;
+for schedules and posture, each condition with its state ("Fuera de
+horario", "No cumple: disco sin cifrar", "Cumple: sistema al día").
 
-**F7 DNS filtering per group** (P13): Group detail → "DNS filter" → card
-`devs → Strict profile`, lists of the profile with freshness and size,
-always-allowed domains count, explanation of the multi-group rule, "Test a
-domain". Changing a profile goes through the same Review screen (impact =
-devices whose filter changes).
+**F7 History** (P20, P21): one version per change with author, approver,
+note and impact; "Deshacer este cambio" and "Volver a vN" go through Review
+and approval like any change.
 
-**F8 Read-only** (P14): users without the edit role see the list with an info
-banner, can open cards and use Check access; editing controls are absent
-(not disabled), "Request access" notifies owners.
+**F8 Roles** (P22, P23): owners assign people to roles; the role detail
+shows members, what the role can do and whether approval is active.
 
-**F9 Advanced rule** (P16): rules written as text show their source (names
-in place of ids), Test, Pause, Delete.
+**F9 Exit nodes** (P24): pending advertisements to review, active exit
+nodes with health (online, latency, devices using it, rules using it).
 
-### 2.4 Decisions (with the law behind them)
+**F10 Shares** (P25): what the organization offers to partners
+("Ofrecemos") and what it receives ("Recibimos"), each with its switch and
+pending state.
 
-- **Blocks first, visually distinct, and always win.** No ordering to learn
-  (Tesler's law: the complexity stays in the engine), Block colour plus tag
-  plus label (never colour alone).
-- **Nothing applies without a review.** Every change to access shows its
-  impact first. This replaces the approved "apply at once with undo" for
-  rules only, because one tap can cut a whole team off (peak-end rule: the
-  painful moment is the outage, not the extra tap). Approved A13 has a
-  pause switch on each card; here pausing moves into the editor and goes
-  through Review (Q4).
-- **Counts on every selector.** "48 devices" next to `devs` makes the
-  blast radius visible while editing (feedback, Doherty threshold: counts
-  come from the coordinator in under 400 ms; show a skeleton otherwise).
-- **Search, not lists.** Pickers show at most 20 results; Hick's law and
-  scale (thousands of groups).
-- **Editor and review are focused tasks**: no tab bar, a sticky action bar
-  at the bottom (approved A14 keeps the tab bar; Q5).
-- **Templates on the empty state** for the three rules almost every
-  organization starts with (Jakob's law: Tailscale admins expect them).
+**F11 DNS filtering per group** (P26): group, profile, lists, always-allowed
+domains, multi-group rule.
 
-### 2.5 Validation and errors (P06)
+**F12 Device posture** (P27 admin, P28 and MP28 member): per-device check
+list with "Cumple" or "No cumple" and the report age; the member sees what
+is missing and how to fix it, with "Comprobar ahora".
 
-| Case | When | Message |
-|---|---|---|
-| Who empty | on Review attempt and on leaving the field | "Choose at least one group, person or device." |
-| Target deleted | on open | "The group "qa" no longer exists. Remove it or choose another." (chip with prohibition sign) |
-| Port out of range | on Add | "70000 is not a port: ports go from 1 to 65535." |
-| Range reversed | on Add | "The range must go from low to high, like 8000-8100." |
-| Ports with ICMP | on Add | "Ping has no ports." |
-| No effect | live, warning | "This rule would change nothing. "admins → Whole organization" already allows all of this." (save still allowed) |
-| Fully overridden | live, warning | "A block already covers this: "contractors → prod-db" wins." |
-| Too many excepts | live, warning | "Many exceptions slow rule checks. Consider a group for them." |
-| Peer budget | on Review | "ci-mac-mini would have 2 400 peers; phones receive up to about 1 900." (ties to the measured snapshot cap) |
-| Stale base | on Apply | P15 |
-| Offline coordinator | any | Banner "Coordinator unreachable. Rules cannot be changed right now; nothing was applied." Editor keeps the draft. |
+**F13 Read-only** (P29): auditors see cards with the state as text instead
+of a switch.
 
-Drafts survive navigation and app restarts locally (per admin, never
-synced) until applied or discarded.
+### 4.4 Decisions
 
-### 2.6 Mobile
+- Review before every change of access; approval on top when the role has
+  more than one member.
+- Switch stays on the card (approved A13); flipping it starts F2.
+- Editor, pickers and review hide the tab bar and use a sticky action bar
+  (approved; A14 updated).
+- Search first in every picker, at most 20 results, counts on every row.
+- Time and posture are conditions of a rule, shown as their own lines on the
+  card, never hidden in the description.
 
-Same screens, full screen 390 × 844 (MP boards): 48 px targets for buttons,
-search and fields, 15–16 px body text, pickers as full-height stack screens,
-action bar above the home indicator, Review and Check access identical in
-content. Long-press on a rule card opens a native action sheet (Edit,
-Check access, Pause, Delete).
+### 4.5 Validation and errors (P09)
 
----
+| Case | Message (ES) |
+|---|---|
+| Quién empty | Elegí al menos un grupo, persona o dispositivo. |
+| Target deleted | El grupo qa ya no existe. Quitalo o elegí otro. |
+| Port out of range | 70000 no es un puerto: van de 1 a 65535. |
+| Reversed range | El rango va de menor a mayor, por ejemplo 8000-8100. |
+| Ping with ports | Ping no usa puertos. |
+| Empty schedule | Elegí al menos un día. |
+| Hours reversed | Para horarios que cruzan la medianoche, elegí Hasta al día siguiente. |
+| No effect (warning) | Esta regla no cambiaría nada. La regla admins a toda la organización ya permite todo esto. |
+| Overridden (warning) | Un bloqueo ya cubre esto: contratistas bloquea prod-db. |
+| No device meets the requirements (warning) | Ningún dispositivo de devs cumple hoy estos requisitos. |
+| Peer budget (warning) | ci-mac-mini tendría 2400 peers; un teléfono recibe hasta unos 1900. |
+| Offline coordinator | No hay conexión con el coordinador. No se aplicó nada; tu borrador queda guardado. |
 
-## 3. Screen inventory (Penpot page "07 · Admin · Reglas de acceso")
+### 4.6 Mobile
 
-Desktop tray, 360 × 600:
+Same screens full screen (390 by 844): 48 px targets, 15 to 16 px body,
+pickers as full-height stack screens, approval as a bottom sheet with a
+grabber and room for the home indicator, member tab bar on member screens.
+
+## 5. Screen inventory
+
+Page **07 Admin - Reglas de acceso**. Desktop tray, 360 by 600:
 
 | Board | Content |
 |---|---|
-| P01 Reglas · lista | Check access + History, search, filters (All / Blocks / With errors), Blocks section, Allows section |
-| P02 Reglas · vacío | Empty state "No rules yet", three templates, "Create rule from scratch" |
-| P03 Regla · editor | Allow/Block, Who (+ Except), Can reach, On, plain-words summary, description, Test / Review changes |
-| P04 Selector · quién | Search, type filters, results with counts, shortcuts (Whole organization, Own devices), Done · 1 chosen |
-| P05 Selector · puertos | All traffic / Choose ports, presets, custom TCP/UDP range, summary |
-| P06 Regla · errores | Empty Who, deleted group, invalid port, "would change nothing" warning, disabled actions |
-| P07 Revisar cambios | Field diff, impact, examples, Back / Apply |
-| P08 Revisar cambios · pierden acceso | New block, loss banner, impact, "Wins over" allow, Apply and cut 12 |
-| P09 Probar acceso · permitido | From/To, Allowed verdict, deciding rule, membership path |
-| P10 Probar acceso · bloqueado | Blocked by a rule, block card, overridden allow |
-| P11 Historial | Versions with author, time, summary; "Current" chip |
-| P12 Historial · versión | Version detail, impact at the time, Undo this change / Go back to v13 |
-| P13 Filtro DNS · grupo | `devs → Strict profile`, lists, allowed domains, multi-group explanation |
-| P14 Reglas · solo lectura | Read-only banner, Check access, cards without edit controls |
-| P15 Revisar cambios · conflicto | Stale-base warning, rebased diff and impact, Discard / Apply on v15 |
-| P16 Regla avanzada | Rule written as text: source, Test, Pause, Delete |
+| P01 Reglas - lista | Check access, Solicitudes (2), search; block card, scheduled allow, pending exit-node rule with posture; floating snackbar "Solicitud enviada a Marta" |
+| P02 Reglas - vacío | Empty state, templates including "Cada persona a sus propios dispositivos" |
+| P03 Regla - editor | Effect, Quién, Requisitos, Puede acceder a, Puertos, Cuándo with "Activa ahora", summary |
+| P04 Selector - quién | Search, type filters, results with counts, Toda la organización |
+| P05 Selector - puede acceder a | Sus propios dispositivos, organization, exit nodes, partner section with badge |
+| P06 Selector - puertos | Presets and custom ranges |
+| P07 Selector - horario | Days, hours, time zone, active-now card |
+| P08 Selector - requisitos del dispositivo | Five checks with switches, compliance count, staleness note |
+| P09 Regla - errores | Field errors and "no effect" warning |
+| P10 Revisar cambios | Diff, impact, examples, direct apply (one member) |
+| P11 Revisar cambios - pierden acceso | Block review, losses, "Gana sobre", send for approval |
+| P12 Enviar para aprobación | Modal with approver and optional note |
+| P13 Solicitudes | Inbox: to approve, mine, closed; stale request |
+| P14 Solicitud - revisar | Note, rule, Antes/Ahora diff, impact on current version, approve or reject |
+| P15 Solicitud - desactualizada | Same rule changed: cannot approve, ask for update |
+| P16 Mis solicitudes - rechazada | Floating snackbar, rejected verdict with reason, edit and resend |
+| P17 Probar acceso - permitido | Verdict, deciding rule with schedule and posture met, membership path |
+| P18 Probar acceso - bloqueado | Block wins, overridden allow |
+| P19 Probar acceso - horario y requisitos | Moment picker, "No permitido ahora", each condition with its state |
+| P20 Historial | One version per change, approver pills |
+| P21 Historial - versión | Requested by, approved by, note, impact, undo or restore |
+| P22 Roles | Four roles, member counts, approval pill |
+| P23 Rol - Admin de red | Members, approval status, permissions |
+| P24 Exit nodes | Pending advertisement, health of active exit nodes |
+| P25 Compartidos | Offered shares with partner badge, switch and pending state |
+| P26 Filtro DNS - grupo | DNS card with switch, profile lists, allowed domains |
+| P27 Dispositivo - requisitos | Admin view of a device's posture |
+| P28 Miembro - bloqueado por requisitos | Member view with how to fix and "Comprobar ahora" |
+| P29 Reglas - solo lectura | Auditor view |
+| P30 Regla avanzada | Hand-written policy, test, on/off, delete |
 
-Mobile, 390 × 844: MP01 list, MP03 editor, MP04 picker, MP07 review,
-MP09 check access (blocked).
+Mobile, 390 by 844: MP01 list (with partner rule and floating snackbar), MP03 editor with "Sus
+propios dispositivos", MP05 target picker, MP10 review, MP12 approval bottom
+sheet from the switch, MP14 approve request, MP19 check access with time and
+posture, MP28 member blocked by posture.
 
-Open the page from the link at the top; boards are named as above (filter
-the layers panel by "P0", "P1" or "MP").
+Page 04: **A14 Editor de regla** now has no tab bar, a sticky action bar
+with "Probar acceso" and "Revisar cambios", and the hint "Si lo dejás vacío,
+todo el tráfico".
 
----
+## 6. Component specs
 
-## 4. Component specs (new or extended)
-
-Proposed additions to page 01 · Componentes; on page 07 they are detached
-boards with the same geometry.
+Proposed additions to page 01; on page 07 they are built from library
+instances plus detached boards with the same geometry.
 
 | Component | Spec |
 |---|---|
-| RuleCard (extended) | 328 wide, padding 12, gap 6, radius 10, border 1 `border`. New `Kind`: allow / block / dns / advanced; `State`: active / paused / error / overridden / selected (2 px `focus` border). Block: fill `danger-subtle`, border 1.5 `danger`, tag fill `danger` with `on-danger` text "⊘ BLOCKS". Allow tag: `accent-subtle` / `accent-ink` "✓ ALLOWS". DNS tag: `info-subtle` / `info`. No switch on the card. |
-| EffectTag | 11/700 caps, padding 2 × 8, radius 6, icon plus word. |
-| SelectorField | Label 13/500 `ink-muted` with optional right action 13/600 `accent`; field radius 8, border 1 `border-strong` (2 `focus` focused, 2 `danger` error), wrapping chips, "+ Add" 13/600 `accent`; helper 12/400 `ink-subtle` (`danger` on error). |
-| ResultRow | padding 10 × 12 (12 on mobile), type badge 32 (square radius 8 for groups/devices, round for people), name 14/600, meta 12/400, check 15/700 `accent` when chosen, selected row fill `accent-subtle`. |
-| PortPreset | Chip `filter` / `filter-selected`, label "Name · port". |
-| ImpactPanel | Card with key/value rows 13/400 `ink-muted` vs 13/600 value; gains `success`, losses `danger`. |
-| DiffRow | Field name 12/500; old value 13/400 `danger` struck through, prefixed "−"; new 13/600 `success`, prefixed "+". |
-| Verdict | padding 12, radius 10, fill `success-subtle`/`danger-subtle`, border same hue, title 15/700 with icon, body 13/400. |
-| MembershipPath | Card with 12/400 `ink-muted` lines. |
-| ActionBar | Fill `surface`, top border, padding 12 × 16, buttons fill width. |
+| RuleCard (extended) | 328 wide, padding 12, gap 8, radius 10. Top row: EffectTag, count 12/400 `ink-subtle`, Switch. Second row: target chips with a 14 px chevron icon between subject and target. Ports 13/500. Condition lines: 14 px icon (clock, shieldCheck) plus 12/400 `ink-muted`. States: allow (border `border`), block (fill `danger-subtle`, border 1.5 `danger`), pending (border 1.5 `status-connecting`, Chip pending, Switch disabled), selected (border 1.5 `focus`), overridden (opacity 0.6), off (ports in `ink-subtle`). |
+| EffectTag | padding 2 by 6/8, radius 6, 12 px icon plus 11/700 word. Allow `accent-subtle` / `accent-ink` check; Block `danger` / white ban; DNS `info-subtle` / `info` filter. |
+| TargetChip | Chip geometry (26 high, radius 13, padding 10) with a 12 px icon: own devices (user, grey), exit node (globe, `info`), partner (building, `warning` on `warning-subtle`), exception (x, `danger` outline), broken (library Chip blocked). |
+| ValueField | Label 13/500; field radius 8, border `border-strong`, 16 px leading icon, 14/400 value, trailing chevron; helper or status below. |
+| Status | 8 px dot plus 12/600 text: `focus` and `success` when on, `border-strong` and `ink-muted` when off. Never colour alone. |
+| Pill | padding 2 by 8, radius 6, 11/600: gain (`success-subtle`/`success`), loss (`danger-subtle`/`danger`), wait (`warning-subtle`/`warning`), info, neutral. |
+| Diff | Field label 12/600; two equal columns radius 8: "ANTES" on `sunken`, "AHORA" on `accent-subtle`, label 10/700, value 13/500. |
+| Verdict | padding 12, radius 10, 18 px icon plus 15/700 title, 13/400 body; success, danger or warning hues. |
+| RequestCard | Card with Avatar, name 13/600, time 12/400, chevron; body 13/400; pills. Stale: border `status-connecting`. |
+| ApprovalDialog / ApprovalSheet | padding 20, radius 14 (sheet 16 top, grabber 36 by 5), icon badge (send) plus 16/600 title, 14/400 body, approver row with Avatar, Input for the note, Cancelar and Enviar solicitud. Sheet adds 34 px bottom padding. |
+| DayToggle | 36 high, radius 18; on `accent` with white 13/600, off `surface` with `border`. |
+| ToggleRow | ResultRow with a type badge (success when on) and a Switch. |
+| ActionBar | `surface`, top border, padding 12 by 16, optional info line above the buttons. |
+| Snackbar (Toast, floating) | Overlay, never in the layout flow. Anchored 12 px above the top edge of the bottom bar (tab bar, or the action bar on screens without tabs) and above the home indicator on mobile; centred with 16 px side margins; max width 328 (tray) and 358 (phone), height 44, radius 10, shadow 0 6 20 at 28 % `ink`, z above content and below dialogs and sheets. Content: 16 px icon, message 13/500 (one line, two at most, then truncated), optional single action 13/600 in `accent` dark-theme colour (`#2DD4BF`) at the right with a 44 px hit area. Auto-dismiss: 4 s without action, 8 s with an action ("Deshacer", "Ver"); paused while hovered or focused, and while a screen reader is reading it; Esc or swipe dismisses. Queue: one at a time; a new one replaces the visible one when it supersedes it (same subject), otherwise waits; at most 3 queued, older ones dropped. It never covers primary actions: because it sits above the bottom bar, the bar's buttons stay reachable; when the keyboard is open it sits above the keyboard. Live region: polite. Boards: P01, P16, MP01. |
 
-Dark theme: every colour above is a semantic token, so the dark variants
-come from `semantic.dark` like D01–D10.
+Dark theme comes from `semantic.dark` like D01 to D10.
 
----
+## 7. Copy
 
-## 5. Copy
+English is the reference string; Spanish is what the Penpot boards show.
 
-| Key | English | Spanish (Penpot) |
+| Key | English | Spanish |
 |---|---|---|
 | rules.title | Access rules | Reglas de acceso |
-| rules.search | Search rules, groups, people… | Buscar reglas, grupos, personas… |
-| rules.filter.all | All · {n} | Todas · {n} |
-| rules.filter.blocks | Blocks · {n} | Bloquean · {n} |
-| rules.filter.errors | With errors · {n} | Con error · {n} |
-| rules.section.blocks | Blocks · always win | Bloqueos · siempre ganan |
-| rules.section.allows | Allows · order does not matter | Permisos · el orden no importa |
-| rule.tag.allow | ALLOWS | PERMITE |
-| rule.tag.block | BLOCKS | BLOQUEA |
-| rule.tag.dns | FILTERS DNS | FILTRA DNS |
+| rules.search | Search rules, groups or people | Buscar reglas, grupos o personas |
+| rules.requests | Requests ({n}) | Solicitudes ({n}) |
+| rules.section.blocks | Blocks, always win | Bloqueos, siempre ganan |
+| rules.section.allows | Allows, order does not matter | Permisos, el orden no importa |
+| rule.tag.allow / block / dns | Allows / Blocks / Filters DNS | Permite / Bloquea / Filtra DNS |
+| rule.reaches | can access | puede acceder a |
 | rule.allTraffic | All traffic | Todo el tráfico |
-| rule.paused | Paused · applies to no one | Pausada · no aplica a nadie |
+| rule.pending.on / off / edit / delete | Pending: turn on / turn off / edit / delete | Pendiente: activar / desactivar / editar / borrar |
+| target.own | Their own devices | Sus propios dispositivos |
+| target.org | Whole organization | Toda la organización |
+| target.exit | Internet through {exit} | Internet por {exit} |
+| target.partnerSection | Other organizations | Otras organizaciones |
+| target.exitSection | Internet through an exit node | Internet por un exit node |
 | rules.empty.title | No rules yet | Todavía no hay reglas |
 | rules.empty.body | Everything is closed: no device reaches another until a rule allows it. | Todo está cerrado: ningún dispositivo llega a otro hasta que una regla lo permita. |
-| rules.empty.templates | Start from a template | Empezá con una plantilla |
-| tpl.own | Each person to their own devices | Cada persona a sus dispositivos |
+| tpl.own | Each person to their own devices | Cada persona a sus propios dispositivos |
 | tpl.admins | Admins to the whole network | Admins a toda la red |
 | tpl.team | A team to its servers | Un equipo a sus servidores |
-| rules.empty.scratch | Create rule from scratch | Crear regla desde cero |
 | editor.new / edit | New rule / Edit rule | Nueva regla / Editar regla |
 | editor.allow / block | Allow / Block | Permitir / Bloquear |
 | editor.who | Who | Quién |
-| editor.except | + Except | + Excepto |
-| editor.reaches | Can reach | Puede llegar a |
-| editor.on | On | En |
-| editor.add / addPort | + Add / + Port | + Agregar / + Puerto |
-| editor.portsHelper | No ports = all traffic | Sin puertos = todo el tráfico |
-| editor.purpose | What it is for | Para qué es |
-| editor.purposeHelper | Other admins see this | Lo ven los demás admins |
+| editor.except | Except | Excepto |
+| editor.add | Add | Agregar |
+| editor.requirements | Device requirements | Requisitos del dispositivo |
+| editor.reaches | Can access | Puede acceder a |
+| editor.ports | Ports | Puertos |
+| editor.when | When | Cuándo |
 | editor.plain | In plain words | En palabras |
-| editor.plainBody | The {n} devices of {who} will be able to open {ports} on the {m} of {target}. Replies flow back on their own. | Los {n} dispositivos de {who} van a poder abrir {ports} en los {m} de {target}. Las respuestas vuelven solas. |
 | editor.test / review | Test / Review changes | Probar / Revisar cambios |
 | picker.results | {k} of {n} results. Keep typing to narrow it down. | {k} de {n} resultados. Seguí escribiendo para acotar. |
-| picker.org | Whole organization | Toda la organización |
-| picker.own | Own devices | Sus propios dispositivos |
-| picker.done | Done · {n} chosen | Listo · {n} elegido(s) |
+| picker.done | Done, {n} chosen | Listo, {n} elegido |
 | ports.all / choose | All traffic / Choose ports | Todo el tráfico / Elegir puertos |
-| ports.common / custom | Common / Other port or range | Comunes / Otro puerto o rango |
 | ports.helper | One port (8080), a range (8000-8100) or several separated by commas. | Un puerto (8080), un rango (8000-8100) o varios separados por coma. |
+| ports.empty | If you leave it empty, all traffic | Si lo dejás vacío, todo el tráfico |
+| when.always / schedule | Always / Only on a schedule | Siempre / Solo en horario |
+| when.days / hours / from / to / tz | Days / Hours / From / To / Time zone | Días / Horas / Desde / Hasta / Zona horaria |
+| when.activeNow | Active now | Activa ahora |
+| when.activeUntil | Active now, until {time} | Activa ahora, hasta las {time} |
+| when.endNote | When it ends, open connections are cut. | Al terminar, las conexiones abiertas se cortan. |
+| posture.lead | Only devices that meet every checked requirement use this rule. | Solo los dispositivos que cumplen todos los requisitos marcados usan esta regla. |
+| posture.os | System up to date | Sistema al día |
+| posture.disk | Disk encrypted | Disco cifrado |
+| posture.lock | Screen lock | Bloqueo de pantalla |
+| posture.firewall | System firewall on | Firewall del sistema activo |
+| posture.client | acequia version | Versión de acequia |
+| posture.meets / fails | Meets / Does not meet | Cumple / No cumple |
+| posture.stale | A report older than 24 hours counts as not meeting. | Un informe de más de 24 horas cuenta como que no cumple. |
+| posture.selfReported | Reported by the device | Lo informó el dispositivo |
 | review.title | Review changes | Revisar cambios |
 | review.lead | Nothing has been applied yet. This is the network if you confirm. | Todavía no se aplicó nada. Así queda la red si confirmás. |
 | review.gain / lose / update / peers | Gain access / Lose access / Get an update / Most peers on one device | Ganan acceso / Pierden acceso / Reciben una actualización / Más peers en un equipo |
-| review.nobody | Nobody | Nadie |
-| review.lossTitle | {n} devices lose access | {n} dispositivos pierden acceso |
-| review.lossBody | Their connections to {target} are cut as soon as you apply. {k} are connected now. | Se cortan sus conexiones a {target} en cuanto apliques. Incluye {k} que están conectados ahora. |
+| review.before / after | Before / Now | Antes / Ahora |
 | review.winsOver | Wins over | Gana sobre |
-| review.apply / applyCut / back | Apply / Apply and cut {n} / Back | Aplicar / Aplicar y cortar {n} / Volver |
-| toast.applied | Rule applied · v{n} | Regla aplicada · v{n} |
+| review.apply | Apply | Aplicar |
+| review.send | Send for approval | Enviar para aprobación |
+| review.single | You are the only person with the Network admin role: the change applies when you confirm. | Sos la única persona con el rol Admin de red: el cambio se aplica al confirmar. |
+| approval.title | Send for approval | Enviar para aprobación |
+| approval.body | There are {n} people with the {role} role. Your change applies when another one approves it; until then the rule stays as it is. | Hay {n} personas con el rol {role}. Tu cambio se aplica cuando otra lo apruebe; hasta entonces la regla sigue como está. |
+| approval.approver | Can approve: {names} | Puede aprobar: {names} |
+| approval.note | Note for the approver (optional) | Nota para quien aprueba (opcional) |
+| approval.send / cancel | Send request / Cancel | Enviar solicitud / Cancelar |
+| requests.title | Change requests | Solicitudes de cambio |
+| requests.toApprove / mine / closed | To approve ({n}) / Mine ({n}) / Closed | Para aprobar ({n}) / Mías ({n}) / Cerradas |
+| requests.rule | Each request is a single change. It is approved or rejected whole and expires after 7 days. | Cada solicitud es un solo cambio. Se aprueba o rechaza entera, y vence a los 7 días. |
+| request.title | Request from {name} | Solicitud de {name} |
+| request.ifApproved | What changes if you approve it | Qué cambia si la aprobás |
+| request.computedOn | Computed on the current version, v{n}. | Calculado sobre la versión actual, v{n}. |
+| request.approve / reject | Approve and apply / Reject | Aprobar y aplicar / Rechazar |
+| request.stale.title | The rule changed since it was requested | La regla cambió desde que se pidió |
+| request.stale.ask | Ask for an update | Pedir que la actualice |
+| request.rejected | Rejected | Rechazada |
+| request.reason | Reason | Motivo |
+| request.resend | Edit and resend | Editar y reenviar |
+| notify.request | {name} asks to {action} a rule: {rule} | {name} pide {action} una regla: {rule} |
+| notify.approved / rejected | {name} approved your request / {name} rejected your request | {name} aprobó tu solicitud / {name} rechazó tu solicitud |
 | check.title | Check access | Probar acceso |
-| check.from / to | From / To | Desde / Hacia |
+| check.from / to / moment | From / To / Moment | Desde / Hacia / Momento |
 | check.allowed | Allowed | Permitido |
 | check.blockedRule | Blocked by a rule | Bloqueado por una regla |
-| check.blockedRuleBody | A block always wins, even if another rule allows it. | Un bloqueo siempre gana, aunque otra regla lo permita. |
-| check.noRule | No rule connects them | Ninguna regla los une |
-| check.why / overridden | Why / Overridden by the block | Por qué / Superada por el bloqueo |
+| check.notNow | Not allowed now | No permitido ahora |
+| check.outside | Outside the schedule: {schedule}. Back {next}. | Fuera de horario: {schedule}. Vuelve {next}. |
+| check.overridden | Overridden by the block | Superada por el bloqueo |
 | history.title | Rule history | Historial de reglas |
-| history.current | Current | Actual |
-| history.note | Every version is kept. Restoring creates a new one; nothing is deleted. | Se guardan todas las versiones. Restaurar crea una nueva; nada se borra. |
+| history.note | One version per change. All are kept; going back creates a new version. | Una versión por cambio. Se guardan todas; volver atrás crea una versión nueva. |
 | history.undo / restore | Undo this change / Go back to v{n} | Deshacer este cambio / Volver a v{n} |
-| conflict.title | Rules changed while you were editing | Las reglas cambiaron mientras editabas |
-| conflict.body | {who} applied v{n}. Your change is intact; the impact was recalculated with theirs. | {who} aplicó v{n}. Tu cambio sigue intacto; el impacto se recalculó con el de ella/él. |
-| readonly.title / body | Read only / You can view and test rules. Changing them needs the Network admin role. | Solo lectura / Podés ver y probar reglas. Para cambiarlas hace falta el rol «Admin de red». |
-| advanced.title / body | Written as text / Uses conditions the visual editor does not show yet. You can test, pause or delete it; editing it needs the text. | Escrita como texto / Usa condiciones que el editor visual no muestra todavía… |
-| dns.multi | A device in several groups gets the sum of their filters. A domain allowed in any of its groups wins. | Si un dispositivo está en varios grupos recibe la suma de sus filtros… |
+| roles.title | Roles | Roles |
+| roles.owner / network / people / auditor | Owner / Network admin / People admin / Auditor | Propietario / Admin de red / Admin de personas / Auditor |
+| roles.approvalOn | Approval on | Aprobación activa |
+| roles.approvalBody | With 2 or more people, every change is approved by another person in this role or an owner. Nobody approves their own changes. | Con 2 o más personas, cada cambio lo aprueba otra persona de este rol o un propietario. Nadie aprueba sus propios cambios. |
+| exit.title | Exit nodes | Exit nodes |
+| exit.lead | Devices that offer a way out to the internet. Who uses them is decided with rules. | Dispositivos que ofrecen salir a internet. Quién los usa se decide con reglas. |
+| exit.online / offline | Online / Offline | En línea / Sin conexión |
+| shares.title | Shares | Compartidos |
+| shares.offer / receive | We offer / We receive | Ofrecemos / Recibimos |
+| dns.multi | A device in several groups gets the sum of their filters. A domain allowed in any of its groups wins. | Si un dispositivo está en varios grupos recibe la suma de sus filtros. Un dominio permitido en cualquiera de sus grupos gana. |
+| member.postureBlocked | You cannot access it for now | No podés acceder por ahora |
+| member.fix | How to fix it | Cómo resolverlo |
+| member.checkNow | Check now | Comprobar ahora |
+| readonly.body | With the Auditor role you can view rules, check access and read the history. Changing rules needs the Network admin role. | Con el rol Auditor podés ver, probar acceso y leer el historial. Para cambiar reglas hace falta el rol Admin de red. |
+| advanced.body | Uses conditions the visual editor does not show. You can test it, turn it on or off, or delete it; editing it needs the text. | Usa condiciones que el editor visual no muestra. Podés probarla, activarla, desactivarla o borrarla; para editarla hace falta el texto. |
 
-Validation strings: see 2.5.
+## 8. Accessibility
 
----
+- State is never colour alone: tags and verdicts carry an icon and a word,
+  pending carries a chip, status dots carry text, diffs carry "Antes" and
+  "Ahora" labels.
+- Accessible names: rule card "{Permite|Bloquea}: {quién} puede acceder a
+  {qué}, {puertos}. {horario}. {requisitos}. {Activa|Desactivada}"; the
+  switch is named "Activar regla {name}" and announces "Se enviará para
+  aprobación" when approval applies.
+- Icons inside text lines are decorative for screen readers; the text
+  carries the meaning.
+- Keyboard on desktop: `/` focuses search, `n` new rule, arrows move between
+  cards, Space toggles the focused card's switch, Enter opens, Esc goes
+  back, `Ctrl+Enter` runs the primary action of the action bar. Focus
+  states still missing in the library (Chip, RuleCard, Search) must be added
+  before handoff.
+- Day toggles are a group of toggle buttons with full day names as labels.
+- Mobile: 48 px targets, 15 to 16 px body, text grows with the system font
+  size and chips wrap.
 
-## 6. Accessibility
+## 9. Implementation contract
 
-- Effect is tag text plus icon plus colour; verdicts are icon plus title;
-  diff lines carry "−"/"+" and are read as "removed"/"added".
-- Accessible names: rule card = "{Allows|Blocks} {who} to {target}, {ports}.
-  {description}"; chips inside are not separate tab stops in the list.
-- Keyboard (desktop tray): `/` focuses search, `n` new rule, arrow keys move
-  through cards, Enter opens, Esc goes back, `Ctrl+Enter` = primary action of
-  the action bar. Focus states missing in the approved library (Chip,
-  RuleCard, Search…) must be added before handoff.
-- Pickers announce result counts ("4 of 23 results") through a live region;
-  selection toggles announce "devs chosen".
-- Counts that load async show a skeleton, never a jumping layout.
-- Contrast: all text pairs use the semantic tokens already checked in
-  `tokens.json`'s contrast table; `ink-subtle` on `danger-subtle` (block
-  card description) needs checking.
-- Mobile: 48 px targets, 15–16 px body, Dynamic Type / font scale grows
-  cards vertically (chips wrap).
+Everything the screens rely on. Names are proposals; shapes and rules are
+the contract. "Admin API" means requests over the authenticated control
+session from an admin's device (desktop app through `acequia-service` and
+istmo IPC, mobile tunnel directly); every call is authorised on the
+coordinator by the caller's roles, never by the client.
 
----
+### 9.1 Entities and fields
 
-## 7. Open questions
+| Entity | Fields | Notes |
+|---|---|---|
+| Rule | `id` (RuleId, `(OrgId, LocalId)`), `name` (1 to 80 chars), `description` (0 to 280), `effect` (`allow` / `block`), `enabled` (bool), `who: Selector`, `reaches: Selector`, `ports: Vec<(Protocol, PortRange)>` (empty = all traffic; `allow` only), `schedule: Option<Schedule>`, `requires: Vec<PostureCheck>` (`allow` only), `kind` (`visual` / `advanced`), `source` (advanced only), `created_by`, `updated_at`, `version` (last policy version that changed it) | Stored as Cedar per 2.3; the coordinator also returns the parsed form |
+| Selector | `any_of: Vec<Target>` (1 to 50), `except: Vec<Target>` (0 to 20) | `except` only on `who` |
+| Target | `Org(OrgId)`, `Group(GroupId)`, `User(UserId)`, `Device(DeviceId)`, `OwnDevices` (`reaches` only), `Internet { exit: DeviceId }` (`reaches` only, `allow` only, then `ports` must be empty), `Shared { share: ShareId }` (partner resource, `reaches` only) | Each carries display data in responses: name, type, device and person counts, partner domain |
+| Schedule | `days: WeekdaySet` (non-empty), `from: HH:MM`, `to: HH:MM` (`to` before `from` means it ends the next day), `zone` (IANA name, default organization zone) | Minute granularity |
+| PostureCheck | `os-current`, `disk-encrypted`, `screen-lock`, `firewall`, `client-version(min)` | Extensible enum; unknown checks are rejected on write |
+| PolicyVersion | `version` (u64), `source`, `author`, `approver: Option<UserId>`, `request: Option<RequestId>`, `summary` (generated, one sentence), `impact: Impact`, `created_at` | Exactly one rule (or DNS, exit-node, share) change per version |
+| ChangeRequest | `id`, `author`, `role`, `base_version`, `change: Change`, `note` (0 to 280), `status` (`pending` / `approved` / `rejected` / `withdrawn` / `expired` / `stale`), `impact_at_submit: Impact`, `created_at`, `expires_at` (created + 7 days), `decided_by`, `decided_at`, `reason` (0 to 280), `applied_version: Option<u64>` | |
+| Change | `RuleCreate(Rule)`, `RuleUpdate { id, rule }`, `RuleDelete { id }`, `RuleEnable { id, enabled }`, `DnsProfileAssign { group, profile }`, `DnsAllowedDomains { group, domains }`, `ExitNodeApprove { device, approve }`, `ShareCreate / ShareUpdate / ShareEnable / ShareDelete`, `Restore { version }`, `Undo { version }` | Undo is the inverse of one version, Restore replaces the whole set; both compute to one of the other changes for approval and history |
+| Impact | `gain_devices`, `lose_devices`, `connected_losing` (now), `updated_nodes`, `max_outbound: (DeviceId, usize, delta)`, `examples: Vec<(DeviceId, DeviceId, String)>` (up to 5), `warnings: Vec<Warning>` | `Warning`: `NoEffect { covered_by }`, `Overridden { by }`, `NoDeviceMeetsRequirements`, `PeerBudget { device, peers, cap }`, `TooManyExceptions` |
+| Role / RoleMember | `role` (`owner` / `network_admin` / `people_admin` / `auditor`), `user`, `since` | At least one owner always |
+| DevicePosture | `device`, `checks: Vec<(PostureCheck, Value)>`, `collected_at`, `received_at`, `compliance: BTreeSet<PostureCheck>` (satisfied), `source` (`self_reported` / `verified`) | Last report only |
+| ExitNode | `device`, `region_label`, `advertised_at`, `approved_by`, `approved_at`, `state` (`pending` / `approved` / `rejected`) | Health is runtime: `online`, `latency_ms` (from coordinator), `users_now` |
+| DnsProfile | `id`, `name`, `lists: Vec<BlocklistSource>`, `block_doh` | Built-in Estricto, Familiar, Mínimo; custom allowed |
+| Share (later phase) | `id`, `group`, `partner: OrgId`, `ports`, `enabled`, display names per device | |
 
-1. **Own devices**: ship in v1 (needs an `owner` attribute in the Cedar
-   schema plus a compiler fast path) or leave the template out?
-2. **Paused rules**: `@paused` annotation in the stored text (proposed) or
-   kept outside the policy source?
-3. **Roles**: owner / network admin / auditor, or keep a single admin role
-   for now? Who may edit DNS profiles?
-4. **Pause switch on cards** (approved A13) removed in favour of pause
-   through Review. Accept?
-5. **Tab bar hidden** in editor, pickers and review (approved A14 shows it).
-   Accept?
-6. **Batch drafts**: one change per review (proposed), or several rule edits
-   reviewed and applied together as one version?
-7. **DNS profiles and per-group allowed domains** need new coordinator
-   tables; confirm the profile model (A17 already shows profiles).
-8. **Exit nodes**: a third card kind "USES EXIT NODE" (who → exit node) in
-   the same list, or a separate screen under Infrastructure?
-9. **Federation grants**: show imported shares as targets in the picker
-   (with the peer organization's badge) or only in Federation (A21)?
-10. **Time windows and posture**: out of v1. If wanted later they need
-    request context or attributes and scheduled revisions; confirm they can
-    wait.
+### 9.2 Admin API
+
+| Call | Roles | Returns / does |
+|---|---|---|
+| `rules.list(filter: all / blocks / errors / pending, query, cursor)` | all admin roles, auditor | Rules with counts, state, pending request id; 50 per page |
+| `rules.get(id)` | same | Rule plus who/reaches counts and compliance count |
+| `directory.search(query, kinds, scope: who / reaches, limit up to 20)` | same | Ranked matches with type, counts, partner domain; total count; shortcuts `OwnDevices`, `Org`, exit nodes, shares when `scope = reaches` |
+| `changes.preview(change, base_version)` | network admin, owner (people admin for its own changes) | `Impact` plus validation errors (9.4); no write |
+| `changes.submit(change, base_version, note)` | same | Applies (role has 1 member) returning the new version, or creates a `ChangeRequest`; typed errors `StaleBase { current }`, `Invalid(errors)`, `PendingConflict { request }` (warning only) |
+| `requests.list(box: to_approve / mine / closed)` | all admin roles | Requests with recomputed state (`stale` evaluated on read) |
+| `requests.get(id)` | author, approvers, owners, auditors | Request plus impact recomputed on the current version and rebase outcome |
+| `requests.approve(id)` | other members of the role, owners; never the author | Rebases if needed, applies as one version, notifies; `Stale` error if the same rule changed |
+| `requests.reject(id, reason)` / `requests.withdraw(id)` / `requests.update(id, change)` | approver / author / author | `update` replaces the change and base, keeps the id, restarts expiry |
+| `access.explain(from, to, port?, at?)` | all admin roles, auditor | Verdict (`allowed` / `blocked_by_rule` / `no_rule` / `not_now`), deciding rules, overridden rules, membership paths, per-condition state (schedule, each posture check with report age) |
+| `history.list(cursor, rule?, author?)` / `history.get(version)` | same | Versions with summary, author, approver, note, impact |
+| `roles.list()` / `roles.set(user, role, member)` | everyone reads; owners write | Role changes are change requests when there are 2 or more owners |
+| `exit_nodes.list()` | all admin roles | Pending and approved with health and the rules using each |
+| `posture.get(device)` | admins, auditor, and the device's own user | Checks, ages, source |
+| `dns.group(group)` / DNS changes through `changes.*` | network admin | Profile, lists with freshness, allowed domains |
+
+Member-side: `access.explain_self(target)` returns only the unmet checks or
+schedule of the rule that would give the caller access, or `no_access`.
+
+### 9.3 Events
+
+- `AdminEvent::{RequestCreated, RequestDecided, RequestStale, RequestExpired, ExitNodeAdvertised, ExitNodeDown, ExitNodeUp}` to the devices of people who can act or authored the request.
+- `AccessEvent::{PostureFailing { checks, target }, PostureOk, AccessRevoked { peer }, ScheduleEnding { rule, at }}` to the affected person's devices.
+- `PolicyChanged { version }` to every admin device with the app open, so lists refresh.
+- Desktop: the service forwards events to the app over istmo IPC; the app chooses OS notification or snackbar per 3.4.
+
+### 9.4 Validation (coordinator, authoritative; the app mirrors it)
+
+- `who.any_of` non-empty; `reaches.any_of` non-empty; every referenced entity exists and is not revoked; no target appears twice.
+- `OwnDevices` only in `reaches`; `Internet` only in `reaches` of an `allow`, and then `ports` empty and the device is an approved exit node.
+- Ports 1 to 65535, ranges ascending, at most 32 entries; ICMP has no ports.
+- `block` takes no ports and no requirements.
+- Schedule: at least one day; `from != to`; valid IANA zone.
+- `except` at most 20 entries; more gives `TooManyExceptions` (warning).
+- Names unique per organization among rules (case-insensitive).
+- Notes and reasons at most 280 characters, plain text.
+- Advanced rules: only `enabled` and delete are accepted through `changes.*`.
+
+### 9.5 Permissions summary
+
+| Action | Owner | Network admin | People admin | Auditor | Member |
+|---|---|---|---|---|---|
+| See rules, history, check access | yes | yes | yes | yes | no |
+| Change rules, DNS filtering, exit nodes, shares | yes | yes | no | no | no |
+| Change users, groups, invitations | yes | no | yes | no | no |
+| Approve a request | yes | role's requests, not own | role's requests, not own | no | no |
+| Assign roles | yes | no | no | no | no |
+| Explain own access | yes | yes | yes | yes | yes |
+
+### 9.6 Limits and timing
+
+- Pickers: 20 results per query, server-side search, response target under 400 ms.
+- Requests expire after 7 days; at most 20 pending per author.
+- Posture: report every hour and on change; stale after 24 hours.
+- Schedules: boundaries applied within 1 second of the instant by the winning replica; nodes get deltas through the normal path.
+- Snackbar timings per section 6; OS notifications for posture at most once per check per day per device.
+- Every applied change is exactly one policy version; there is no batch apply.
+
+## 10. Open questions
+
+1. Should group membership changes (Admin de personas) also go through
+   approval, since they change access as much as rules do?
+2. Default posture staleness of 24 hours and report interval of 1 hour:
+   acceptable for laptops that sleep for a weekend (they reconnect
+   non-compliant until the first report)?
+3. Should a rule be able to require **verified** posture once attestation
+   exists, or is self-reported enough for v1 everywhere?
+4. Approval expiry of 7 days: right default, and should it be configurable
+   per organization?
+5. Exit-node rules on mobile: should "Internet por exit-fra" also appear in
+   the member's own exit-node picker (existing NavRow "Exit node") filtered
+   to the ones their rules allow? Proposed yes.
