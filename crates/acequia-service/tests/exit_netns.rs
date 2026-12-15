@@ -477,11 +477,11 @@ async fn internet_traffic_goes_through_an_exit_node() {
         "exit",
         5,
         &control,
-        // The internet namespace sits in documentation ranges, which are
-        // not public: allowed explicitly, as an operator would a LAN.
+        // The public server and the internet namespace sit in documentation
+        // ranges, which are not public: allowed as an operator would a LAN.
         &format!(
             "[exit]\nenabled = true\ndns_upstreams = [\"{INTERNET4}:53\"]\n\
-             allowed_private = [\"198.51.100.0/24\", \"2001:db8:1::/48\"]\n"
+             allowed_private = [\"192.0.2.0/24\", \"198.51.100.0/24\", \"2001:db8:1::/48\"]\n"
         ),
     );
     let other = Node::start("other", 6, &control);
