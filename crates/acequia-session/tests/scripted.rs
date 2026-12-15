@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use acequia_core::control::{
-    ClientMessage, Envelope, NetmapAck, ProtocolVersion, Registration, ServerHello, ServerMessage,
+    AuthResult, ClientMessage, ControlError, Envelope, NetmapAck, ProtocolVersion, Registration,
+    ServerHello, ServerMessage,
 };
 use acequia_core::{
     DeviceId, DeviceName, DeviceRecord, InviteCode, LocalId, Netmap, NetmapVersion, NodeDns,
@@ -90,11 +91,15 @@ impl Coordinator {
             .unwrap();
     }
 
-    /// Forgets the connection without a word, as a lost link would.
-    fn drop_connection(&mut self) {
-        if let Some(peer) = self.current.take() {
-            let _known = self.socket.sender().remove_peer(peer);
-        }
+    /// Ends the connection as a coordinator failure would: a retryable
+    /// refusal the node acts on at once, then the script stops listening to
+    /// that connection (the node opens a new one from a new port). Waiting
+    /// for the node's timeout instead made the script depend on timing:
+    /// under load a short timeout also fired in the middle of later steps.
+    async fn drop_connection(&mut self) {
+        self.send(ServerMessage::Error(ControlError::Internal))
+            .await;
+        self.current = None;
     }
 
     async fn hello(&mut self) {
@@ -141,8 +146,6 @@ impl Coordinator {
     }
 }
 
-
-
 async fn next_event(events: &mut mpsc::Receiver<Event>) -> Event {
     tokio::time::timeout(PATIENCE, events.recv())
         .await
@@ -156,8 +159,10 @@ async fn a_lost_registration_is_redeemed_again_then_the_device_authenticates() {
     let node_key = StaticKeypair::from_secret(&[4; 32]);
     let mut coordinator = Coordinator::bind(&coordinator_key).await;
     let config = SessionConfig {
-        keepalive: Duration::from_millis(100),
-        timeout: Duration::from_millis(800),
+        // Long enough never to fire under load: connections end only when
+        // the script ends them.
+        keepalive: Duration::from_secs(5),
+        timeout: Duration::from_secs(30),
         handshake_timeout: Duration::from_secs(2),
         backoff_initial: Duration::from_millis(20),
         backoff_max: Duration::from_millis(100),
@@ -180,7 +185,7 @@ async fn a_lost_registration_is_redeemed_again_then_the_device_authenticates() {
         panic!("expected a redemption");
     };
     assert_eq!(first.public_key, node_key.device_key());
-    coordinator.drop_connection();
+    coordinator.drop_connection().await;
     assert!(matches!(
         next_event(&mut events).await,
         Event::Disconnected(_)
@@ -214,11 +219,14 @@ async fn a_lost_registration_is_redeemed_again_then_the_device_authenticates() {
             version: NetmapVersion(3)
         })
     );
-    assert!(matches!(next_event(&mut events).await, Event::Netmap { .. }));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::Netmap { .. }
+    ));
 
     // From now on the session is the device's: it authenticates, resuming
     // from the netmap it holds.
-    coordinator.drop_connection();
+    coordinator.drop_connection().await;
     assert!(matches!(
         next_event(&mut events).await,
         Event::Disconnected(_)
@@ -229,5 +237,16 @@ async fn a_lost_registration_is_redeemed_again_then_the_device_authenticates() {
     };
     assert_eq!(auth.device, coordinator.device());
     assert_eq!(auth.netmap, Some(NetmapVersion(3)));
+    // Answered, so the node streams (and handles the shutdown) at once.
+    coordinator
+        .send(ServerMessage::Auth(AuthResult::Accepted {
+            record: Box::new(registration.record.clone()),
+            owner: registration.owner,
+        }))
+        .await;
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::Connected { .. }
+    ));
     session.shutdown().await;
 }
