@@ -182,6 +182,7 @@ impl IpcHandler {
             Request::SetPreferences(update) => self.change(Change::SetPreferences(update)),
             Request::Admin(call) => self.admin(call),
             Request::Posture => Ok(Reply::Posture(Box::new(self.shared.posture()))),
+            Request::ExitNodes => Ok(Reply::ExitNodes(self.shared.exit_nodes())),
         }
     }
 

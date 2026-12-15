@@ -3,7 +3,9 @@
 //! [`NodeLink::for_node`] builds istmo's [`LinkConfig`]: the node's own
 //! IPv6 (`/128`) and IPv4 alias (`/32`), the DNS stub address, a route for
 //! the `/48` of every organization in the netmap and one for the alias
-//! range `100.64.0.0/10`. istmo's [`LinkSetup`](istmo_vpn::desktop::LinkSetup)
+//! range `100.64.0.0/10`, plus the default routes of both families while
+//! the node's internet traffic goes through an exit node (istmo installs
+//! each as two `/1` halves). istmo's [`LinkSetup`](istmo_vpn::desktop::LinkSetup)
 //! applies it on Linux, macOS and Windows and removes exactly what it added.
 
 use std::collections::BTreeSet;
@@ -19,13 +21,24 @@ pub const ALIAS_RANGE: (Ipv4Addr, u8) = (Ipv4Addr::new(100, 64, 0, 0), 10);
 pub trait NodeLink: Sized {
     /// Configuration for the node of `netmap`, with `aliases` synced to it
     /// and the DNS stub listening on `stub` (an address reserved in
-    /// `aliases`, or `None` when the stub listens elsewhere).
+    /// `aliases`, or `None` when the stub listens elsewhere);
+    /// `full_tunnel` adds the default routes.
     #[must_use]
-    fn for_node(netmap: &Netmap, aliases: &AliasTable, stub: Option<IpAddr>) -> Self;
+    fn for_node(
+        netmap: &Netmap,
+        aliases: &AliasTable,
+        stub: Option<IpAddr>,
+        full_tunnel: bool,
+    ) -> Self;
 }
 
 impl NodeLink for LinkConfig {
-    fn for_node(netmap: &Netmap, aliases: &AliasTable, stub: Option<IpAddr>) -> Self {
+    fn for_node(
+        netmap: &Netmap,
+        aliases: &AliasTable,
+        stub: Option<IpAddr>,
+        full_tunnel: bool,
+    ) -> Self {
         let own_v4 = aliases.get(netmap.node);
         let addresses = std::iter::once(IpAddr::V6(OrgPrefix::device_address(netmap.node)))
             .chain(own_v4.map(IpAddr::V4))
@@ -40,9 +53,16 @@ impl NodeLink for LinkConfig {
         let alias_range = own_v4
             .is_some()
             .then(|| IpPrefix::new(IpAddr::V4(ALIAS_RANGE.0), ALIAS_RANGE.1));
+        let defaults = [
+            IpPrefix::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+            IpPrefix::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 0),
+        ]
+        .into_iter()
+        .filter(|_| full_tunnel);
         let config = addresses.fold(Self::default(), Self::address);
         prefixes
             .chain(alias_range)
+            .chain(defaults)
             // The lengths are within their family's bits by construction.
             .filter_map(Result::ok)
             .fold(config, Self::route)
@@ -73,7 +93,7 @@ mod tests {
         aliases.reserve(dns).unwrap();
         aliases.sync_netmap(&netmap, Instant::now());
 
-        let config = LinkConfig::for_node(&netmap, &aliases, Some(IpAddr::V4(dns)));
+        let config = LinkConfig::for_node(&netmap, &aliases, Some(IpAddr::V4(dns)), false);
         assert_eq!(
             config.addresses(),
             [
@@ -87,5 +107,9 @@ mod tests {
             &IpPrefix::new(IpAddr::V6(OrgPrefix::from(foreign.org()).network()), 48).unwrap()
         ));
         assert!(config.routes().contains(&"100.64.0.0/10".parse().unwrap()));
+        let full = LinkConfig::for_node(&netmap, &aliases, Some(IpAddr::V4(dns)), true);
+        assert_eq!(full.routes().len(), 5);
+        assert!(full.routes().contains(&"0.0.0.0/0".parse().unwrap()));
+        assert!(full.routes().contains(&"::/0".parse().unwrap()));
     }
 }

@@ -137,7 +137,7 @@ async fn start(w: &World, queues: usize) -> Running {
         tun.qdisc_replaced()
     );
     assert!(tun.qdisc_replaced(), "noqueue is the default root qdisc");
-    let config = LinkConfig::for_node(&w.netmap, &w.aliases, Some(IpAddr::V4(DNS)));
+    let config = LinkConfig::for_node(&w.netmap, &w.aliases, Some(IpAddr::V4(DNS)), false);
     let journal = tempfile::tempdir().unwrap();
     let setup = LinkSetup::apply(
         tun.interface(),

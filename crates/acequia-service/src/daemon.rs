@@ -26,6 +26,16 @@
 //!   host; system DNS is re-applied when something else rewrote it, the
 //!   stub's upstreams follow the system's, bypass routes follow the
 //!   default gateway and the data plane's endpoints are reported again.
+//! - **Exit nodes**: the selected exit node (`SetPreferences`, checked
+//!   against the netmap's `access.exits`) takes the node's internet
+//!   traffic while the netmap lists it and it is online: default routes
+//!   through the tunnel, bypass routes for the coordinator, the relay and
+//!   peers' public endpoints, the stub forwarding to the exit node's
+//!   resolver and system DNS sending every name to the stub. When it goes
+//!   away, traffic goes directly or, with `[exit] kill_switch`, stays
+//!   blocked until it is back; users hear `ExitNodeDown` / `ExitNodeUp`.
+//!   With `[exit] enabled`, the tunnel also forwards the netmap's
+//!   `exit_users` ([`tunnel::Tunnel::route_exit`], [`crate::exit`]).
 //! - **The device's owner** ([`account`]): admin calls made over IPC are
 //!   relayed over the session (bounded, with a timeout), the coordinator's
 //!   notices go to the IPC subscribers allowed to read them, and the
@@ -45,19 +55,20 @@ mod peers;
 mod tunnel;
 mod view;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acequia_core::control::PeerEndpoints;
-use acequia_core::control::admin::{AdminCall, AdminReply};
+use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
 use acequia_core::{AliasTable, DeviceId, DeviceName, Netmap, StaticKeypair};
 use acequia_dns::{
     FetchConfig, Fetcher, MeshDomains, MeshLookup, MeshZones, Resolver, ResolverConfig, Upstreams,
 };
 use acequia_ipc::{
-    CoordinatorTarget, ExitNode, IpcError, Login, LoginState, OperatorName, Preferences,
-    PreferencesUpdate, SessionState, SystemDns, TunnelState,
+    CoordinatorTarget, ExitNode, ExitStatus, ExitUse, IpcError, Login, LoginState, OperatorName,
+    Preferences, PreferencesUpdate, SessionState, SystemDns, TunnelState,
 };
 use acequia_session::{Credentials, Event, Held, Session, SessionConfig, Stop};
 use istmo_plugins::{EndpointError, SystemServer, UserId};
@@ -68,7 +79,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use self::blocklists::{Blocklists, error_chain};
 use self::on_demand::{Answer, LazyNames, NameQuery};
 use self::peers::{EffectiveView, ViewChanges};
-use self::tunnel::{Journals, SystemDnsWanted, Tunnel, TunnelEvent, TunnelParams};
+use self::tunnel::{
+    ExitRoute, Journals, SystemDnsWanted, Tunnel, TunnelEvent, TunnelParams, exit_resolver,
+};
 pub(crate) use self::view::Shared;
 use self::view::{Core, DnsCore, self_device};
 use crate::config::Settings;
@@ -228,6 +241,8 @@ impl Daemon {
             aliases: fresh_aliases(),
             allowed: HashSet::new(),
             relay: None,
+            endpoints: HashMap::new(),
+            offline: HashSet::new(),
             tunnel: None,
             dirty: false,
             failures_tx,
@@ -357,6 +372,7 @@ fn initial_core(identity: Option<&Identity>, prefs: &Prefs) -> Core {
             upstreams: Vec::new(),
             blocklists: Vec::new(),
         },
+        exit: ExitStatus::default(),
     }
 }
 
@@ -420,6 +436,11 @@ struct Node<D: DataPlane> {
     allowed: HashSet<DeviceId>,
     /// The data-plane relay the coordinator offered last.
     relay: Option<std::net::SocketAddr>,
+    /// Peers' underlay endpoints, for the bypass routes an exit node in
+    /// use needs. Never logged.
+    endpoints: HashMap<DeviceId, Vec<SocketAddr>>,
+    /// Peers whose last endpoint report was empty: offline.
+    offline: HashSet<DeviceId>,
     tunnel: Option<Tunnel<D::Io>>,
     /// The netmap or the pairs changed since they were saved.
     dirty: bool,
@@ -551,10 +572,18 @@ impl<D: DataPlane> Node<D> {
                 Ok(())
             }
             Change::SetPreferences(update) => {
+                let exit_changed = update.exit_node.is_some();
                 if let Some(exit_node) = update.exit_node {
                     self.prefs.exit_node = match exit_node {
                         ExitNode::None => None,
-                        ExitNode::Device(device) => Some(device),
+                        ExitNode::Device(device) => {
+                            if !self.shared.may_use_exit(device) {
+                                return Err(IpcError::Invalid(
+                                    "not an exit node this device may use".to_owned(),
+                                ));
+                            }
+                            Some(device)
+                        }
                     };
                 }
                 let dns_changed = update
@@ -569,6 +598,9 @@ impl<D: DataPlane> Node<D> {
                 if dns_changed {
                     self.refresh_system_dns().await;
                 }
+                if exit_changed {
+                    self.apply_exit().await;
+                }
                 Ok(())
             }
         }
@@ -581,6 +613,13 @@ impl<D: DataPlane> Node<D> {
         call: Box<AdminCall>,
         reply: oneshot::Sender<Result<AdminReply, IpcError>>,
     ) {
+        if matches!(*call, AdminCall::ExitAdvertise { .. }) && !self.settings.exit.enabled {
+            let _ = reply.send(Err(IpcError::Invalid(
+                "this device does not forward exit traffic: set [exit] enabled = true in the service configuration first"
+                    .to_owned(),
+            )));
+            return;
+        }
         let session = match &self.session {
             Some(session) if self.identified => Arc::clone(session),
             _ => {
@@ -844,11 +883,15 @@ impl<D: DataPlane> Node<D> {
             }
             Event::PeerEndpoints(update) => {
                 self.peer_endpoints(&update);
+                if self.prefs.exit_node.is_some() {
+                    self.apply_exit().await;
+                }
                 return;
             }
             Event::Relay(address) => {
                 self.relay = Some(address);
                 self.offer_relay();
+                self.apply_exit().await;
                 return;
             }
             Event::Disconnected(reason) => {
@@ -932,7 +975,14 @@ impl<D: DataPlane> Node<D> {
     }
 
     /// A peer's endpoints: to the data plane, and its online flag.
-    fn peer_endpoints(&self, update: &PeerEndpoints) {
+    fn peer_endpoints(&mut self, update: &PeerEndpoints) {
+        if update.endpoints.is_empty() {
+            self.endpoints.remove(&update.peer);
+            self.offline.insert(update.peer);
+        } else {
+            self.endpoints.insert(update.peer, update.endpoints.clone());
+            self.offline.remove(&update.peer);
+        }
         if let Some(tunnel) = &self.tunnel {
             self.data_plane.peer_endpoints(tunnel.io(), update);
         }
@@ -1021,7 +1071,138 @@ impl<D: DataPlane> Node<D> {
                 self.open_tunnel().await;
             }
         }
+        self.apply_exit().await;
         self.shared.publish_peers();
+    }
+
+    /// Where the node's internet traffic goes now, and the route for it.
+    fn exit_plan(&self) -> (ExitUse, ExitRoute) {
+        let Some(exit) = self.prefs.exit_node else {
+            return (ExitUse::Direct, ExitRoute::default());
+        };
+        let listed = self.peers.view().is_some_and(|view| {
+            view.access.exits.contains(&exit) && view.peers.contains_key(&exit)
+        });
+        let blocked = self.settings.exit.kill_switch;
+        if !listed || self.offline.contains(&exit) {
+            let route = ExitRoute {
+                full_tunnel: blocked,
+                bypass: if blocked {
+                    self.bypass_targets()
+                } else {
+                    Vec::new()
+                },
+                ..ExitRoute::default()
+            };
+            return (ExitUse::Unavailable { exit, blocked }, route);
+        }
+        let route = ExitRoute {
+            via: Some(exit),
+            full_tunnel: true,
+            bypass: self.bypass_targets(),
+            dns: Some(exit_resolver(exit)),
+        };
+        (ExitUse::Active { exit }, route)
+    }
+
+    /// The underlay addresses that must stay outside the tunnel when it
+    /// takes the default routes: the coordinator, the relay and the public
+    /// endpoints of every peer (private ones sit behind more specific
+    /// routes of the host already).
+    fn bypass_targets(&self) -> Vec<IpAddr> {
+        let coordinator = self
+            .identity
+            .as_ref()
+            .map(|identity| identity.coordinator.ip());
+        let relay = self.relay.map(|relay| relay.ip());
+        let view_endpoints = self
+            .peers
+            .view()
+            .into_iter()
+            .flat_map(|view| view.peers.values())
+            .flat_map(|peer| peer.endpoints.iter());
+        let mut targets: Vec<IpAddr> = coordinator
+            .into_iter()
+            .chain(relay)
+            .chain(
+                view_endpoints
+                    .chain(self.endpoints.values().flatten())
+                    .map(SocketAddr::ip)
+                    .filter(|ip| crate::exit::is_public(*ip)),
+            )
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        targets
+    }
+
+    /// Moves the tunnel's internet route to the current plan and tells
+    /// subscribers (and, when the exit node in use comes or goes, the
+    /// device's users through a notice).
+    async fn apply_exit(&mut self) {
+        let (using, route) = self.exit_plan();
+        let full_tunnel = route.full_tunnel;
+        let mut failed = None;
+        let mut dns_flipped = false;
+        if let (Some(tunnel), Some(view)) = (&mut self.tunnel, self.peers.view()) {
+            dns_flipped = tunnel.full_tunnel() != full_tunnel;
+            if let Err(error) = tunnel
+                .route_exit(route, view, &self.aliases, &self.resolver)
+                .await
+            {
+                failed = Some(error_chain(&error));
+            }
+        }
+        if let Some(reason) = failed {
+            tracing::error!(%reason, "cannot route internet traffic; taking the tunnel down");
+            self.close_tunnel().await;
+            self.shared.update(|core| {
+                core.tunnel = TunnelState::Failed {
+                    reason: reason.clone(),
+                };
+                core.last_error = Some(reason);
+            });
+            self.shared.publish_state();
+            return;
+        }
+        if dns_flipped {
+            self.refresh_system_dns().await;
+        }
+        let serving = self
+            .tunnel
+            .as_ref()
+            .map(Tunnel::exit_serving)
+            .unwrap_or_default();
+        let mut notice = None;
+        let changed = {
+            let mut changed = false;
+            self.shared.update(|core| {
+                notice = match (&core.exit.using, &using) {
+                    (ExitUse::Active { exit }, ExitUse::Unavailable { exit: same, .. })
+                        if exit == same =>
+                    {
+                        Some(AdminEvent::ExitNodeDown { device: *exit })
+                    }
+                    (ExitUse::Unavailable { exit, .. }, ExitUse::Active { exit: same })
+                        if exit == same =>
+                    {
+                        Some(AdminEvent::ExitNodeUp { device: *exit })
+                    }
+                    _ => None,
+                };
+                changed = core.exit.using != using || core.exit.serving != serving;
+                core.exit.using = using.clone();
+                core.exit.serving = serving;
+            });
+            changed
+        };
+        if let Some(event) = notice {
+            tracing::info!(?event, "exit node in use changed state");
+            self.shared.publish_notice(Notice::Admin(event));
+        }
+        if changed {
+            self.shared.publish_state();
+        }
     }
 
     /// Hands the view to the running tunnel: engine, routes, allowlist.
@@ -1119,9 +1300,13 @@ impl<D: DataPlane> Node<D> {
     }
 
     fn system_dns_wanted(&self) -> SystemDnsWanted {
+        // Through an exit node every name goes to the stub, which sends it
+        // on through the tunnel: nothing leaks to the local network's
+        // resolvers.
+        let full_tunnel = self.tunnel.as_ref().is_some_and(Tunnel::full_tunnel);
         SystemDnsWanted {
             configure: self.settings.dns.system && self.prefs.accept_dns,
-            default_route: self.settings.dns.default_route,
+            default_route: self.settings.dns.default_route || full_tunnel,
             backend: self.settings.dns.backend,
         }
     }
@@ -1171,6 +1356,7 @@ impl<D: DataPlane> Node<D> {
                 Ok(io) => {
                     let params = TunnelParams {
                         settings: &self.settings.tunnel,
+                        exit: &self.settings.exit,
                         journals: &self.journals,
                         netmap: view,
                         aliases: &self.aliases,
@@ -1210,6 +1396,7 @@ impl<D: DataPlane> Node<D> {
                     core.dns.upstreams = upstreams;
                 });
                 self.report_endpoints().await;
+                self.apply_exit().await;
             }
             Err(reason) => {
                 tracing::error!(%reason, "cannot bring the tunnel up");
@@ -1258,6 +1445,7 @@ impl<D: DataPlane> Node<D> {
             }
             core.dns.stub = None;
             core.dns.system = SystemDns::Off;
+            core.exit.serving = acequia_ipc::ExitServing::Off;
         });
     }
 

@@ -9,25 +9,34 @@
 //! [`TunnelEvent`]s. Link and DNS changes are journaled in the state
 //! directory ([`Journals`]) so a daemon that died undoes them on its next
 //! start.
+//!
+//! Exit nodes: an exit node's tunnel also turns on forwarding with source
+//! NAT (istmo's [`Forwarding`], journaled too) and answers its users' DNS
+//! on its overlay address; a tunnel using an exit node
+//! ([`Tunnel::route_exit`]) takes the default routes, keeps the underlay
+//! endpoints out of them with bypass routes and sends DNS to the exit
+//! node.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use acequia_core::{AliasTable, Netmap};
-use acequia_dns::{MeshDomains, Resolver, Server, ServerConfig, Upstreams};
-use acequia_ipc::SystemDns as SystemDnsState;
+use acequia_core::{AliasTable, DeviceId, Netmap, OrgPrefix};
+use acequia_dns::{MeshDomains, Resolver, ResolverConfig, Server, ServerConfig, Upstreams};
+use acequia_ipc::{ExitServing, SystemDns as SystemDnsState};
 use istmo_vpn::desktop::{
-    Enforcement, Interface, Journal, LinkError, LinkSetup, NetworkMonitor, Recovered, SystemDns,
-    TokioTunQueue, Tun, TunConfig, TunError,
+    Enforcement, Forwarding, ForwardingConfig, Interface, IpPrefix, Journal, LinkError, LinkSetup,
+    NetworkMonitor, Recovered, SystemDns, TokioTunQueue, TokioTunReader, TokioTunWriter, Tun,
+    TunConfig, TunError,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use crate::config::TunnelSettings;
+use crate::config::{ExitSettings, TunnelSettings};
 use crate::daemon::blocklists::error_chain;
 use crate::dataplane::PacketIo;
 use crate::dns::{DnsBackendChoice, DnsRouting, MeshRouting as _, STUB_ADDR, stub_socket};
 use crate::engine::{Engine, GateConfig, PeerRequest};
+use crate::exit::{ExitMode, ForwardPolicy};
 use crate::filter::ConntrackConfig;
 use crate::netconf::{LinkConfig, NodeLink as _};
 
@@ -65,6 +74,7 @@ pub(crate) enum TunnelEvent {
 pub(crate) struct Journals {
     link: Journal,
     dns: Journal,
+    forward: Journal,
 }
 
 impl From<&std::path::Path> for Journals {
@@ -72,6 +82,7 @@ impl From<&std::path::Path> for Journals {
         Self {
             link: Journal::at(state_dir.join("link.journal")),
             dns: Journal::at(state_dir.join("dns.journal")),
+            forward: Journal::at(state_dir.join("forward.journal")),
         }
     }
 }
@@ -92,6 +103,14 @@ impl Journals {
             Err(error) => tracing::warn!(
                 error = %error_chain(&error),
                 "cannot undo the previous run's link configuration"
+            ),
+        }
+        match Forwarding::recover(&self.forward).await {
+            Ok(true) => tracing::info!("removed the forwarding a previous run left"),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                error = %error_chain(&error),
+                "cannot undo the previous run's forwarding"
             ),
         }
         match SystemDns::recover(&self.dns).await {
@@ -116,9 +135,30 @@ pub(crate) struct SystemDnsWanted {
     pub(crate) backend: DnsBackendChoice,
 }
 
+/// Where the node's internet traffic goes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExitRoute {
+    /// The exit node it goes through; `None` drops it in the engine.
+    pub(crate) via: Option<DeviceId>,
+    /// The tunnel takes the default routes (an exit node in use, or the
+    /// kill switch holding traffic while it is gone).
+    pub(crate) full_tunnel: bool,
+    /// Underlay addresses kept out of the tunnel: coordinator, relay and
+    /// peers' public endpoints.
+    pub(crate) bypass: Vec<IpAddr>,
+    /// The resolver the stub forwards to instead of the system's.
+    pub(crate) dns: Option<SocketAddr>,
+}
+
+/// Prefixes of the devices an exit node forwards for: the IPv4 aliases it
+/// gives them and every organization's ULA.
+const EXIT_SOURCES: [&str; 2] = ["100.64.0.0/10", "fc00::/7"];
+
 /// What the tunnel is built from.
 pub(crate) struct TunnelParams<'a> {
     pub(crate) settings: &'a TunnelSettings,
+    /// Serving as an exit node.
+    pub(crate) exit: &'a ExitSettings,
     pub(crate) journals: &'a Journals,
     /// The effective view: netmap plus on-demand pairs.
     pub(crate) netmap: &'a Netmap,
@@ -142,6 +182,19 @@ struct AppliedDns {
     watcher: JoinSet<()>,
 }
 
+/// What a tunnel does as an exit node.
+#[derive(Debug)]
+struct Serving {
+    policy: ForwardPolicy,
+    forwarding: Option<Forwarding>,
+    /// Answers exit users' DNS on the node's overlay address.
+    dns: Option<Server>,
+    resolver: Arc<Resolver>,
+    /// Configured resolvers; empty: the stub's.
+    upstreams: Vec<SocketAddr>,
+    state: ExitServing,
+}
+
 /// A running tunnel.
 #[derive(Debug)]
 pub(crate) struct Tunnel<I> {
@@ -149,6 +202,8 @@ pub(crate) struct Tunnel<I> {
     journals: Journals,
     link: Option<LinkSetup>,
     link_config: LinkConfig,
+    exit_route: ExitRoute,
+    serving: Option<Serving>,
     engine: Arc<Engine>,
     io: Arc<I>,
     /// Packet pumps and the network monitor; dropping it stops them.
@@ -181,8 +236,12 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             .map(|queue| TokioTunQueue::new(queue).map(TokioTunQueue::split))
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(TunnelError::Register)?;
-        let link_config =
-            LinkConfig::for_node(params.netmap, params.aliases, Some(IpAddr::V4(STUB_ADDR)));
+        let link_config = LinkConfig::for_node(
+            params.netmap,
+            params.aliases,
+            Some(IpAddr::V4(STUB_ADDR)),
+            false,
+        );
         let link = LinkSetup::apply(&interface, &link_config, params.journals.link.clone())
             .await
             .map_err(TunnelError::Link)?;
@@ -197,36 +256,15 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         );
         let io = Arc::new(io);
         let mut tasks = JoinSet::new();
-        for (mut reader, writer) in queues {
-            let (e, i, report) = (
-                Arc::clone(&engine),
-                Arc::clone(&io),
-                params.failures.clone(),
-            );
-            tasks.spawn(async move {
-                if let Err(error) = e.run_outbound(&mut reader, &*i).await {
-                    let _ = report.send(error_chain(&error)).await;
-                }
-            });
-            let (e, i, report) = (
-                Arc::clone(&engine),
-                Arc::clone(&io),
-                params.failures.clone(),
-            );
-            tasks.spawn(async move {
-                let reason = match e.run_inbound(&writer, &*i).await {
-                    Ok(()) => "the data plane closed".to_owned(),
-                    Err(error) => error_chain(&error),
-                };
-                let _ = report.send(reason).await;
-            });
-        }
+        spawn_pumps(&mut tasks, queues, &engine, &io, &params.failures);
         watch_network(&mut tasks, params.events.clone());
         let mut tunnel = Self {
             interface,
             journals: params.journals.clone(),
             link: Some(link),
             link_config,
+            exit_route: ExitRoute::default(),
+            serving: None,
             engine,
             io,
             tasks,
@@ -258,8 +296,154 @@ impl<I: PacketIo + 'static> Tunnel<I> {
                 params.resolver,
             )
             .await;
+        if params.exit.enabled {
+            tunnel.serve_exit(params.exit, params.netmap).await;
+        }
         tracing::info!(interface = %tunnel.interface, "tunnel up");
         Ok(tunnel)
+    }
+
+    /// Turns on forwarding with source NAT and the DNS forwarder for exit
+    /// users. A failure leaves the node a plain mesh member and shows in
+    /// [`Tunnel::exit_serving`].
+    async fn serve_exit(&mut self, settings: &ExitSettings, netmap: &Netmap) {
+        let config = EXIT_SOURCES
+            .iter()
+            .filter_map(|text| text.parse::<IpPrefix>().ok())
+            .fold(ForwardingConfig::default(), ForwardingConfig::source);
+        let config = match std::num::NonZeroU32::new(
+            u32::try_from(settings.forward.max_flows_per_user).unwrap_or(u32::MAX),
+        ) {
+            Some(cap) => config.max_flows_per_source(cap),
+            None => config,
+        };
+        let resolver = Arc::new(Resolver::new(
+            ResolverConfig::default(),
+            Upstreams::from(Vec::new()),
+        ));
+        let mut serving = Serving {
+            policy: settings.forward.clone(),
+            forwarding: None,
+            dns: None,
+            resolver,
+            upstreams: settings.dns_upstreams.clone(),
+            state: ExitServing::Off,
+        };
+        match Forwarding::apply(&self.interface, &config, self.journals.forward.clone()).await {
+            Ok(forwarding) => {
+                serving.state = ExitServing::Forwarding {
+                    users: count(netmap.access.exit_users.len()),
+                    backend: forwarding.backend().to_string(),
+                };
+                serving.forwarding = Some(forwarding);
+            }
+            Err(error) => {
+                let reason = error_chain(&error);
+                tracing::error!(%reason, "cannot forward exit users' traffic");
+                serving.state = ExitServing::Failed { reason };
+                self.serving = Some(serving);
+                return;
+            }
+        }
+        let own = SocketAddr::new(IpAddr::V6(OrgPrefix::device_address(netmap.node)), 53);
+        match Server::bind(own, Arc::clone(&serving.resolver), ServerConfig::default()).await {
+            Ok(server) => serving.dns = Some(server),
+            Err(error) => tracing::warn!(
+                error = %error_chain(&error),
+                "exit users' DNS will not be answered"
+            ),
+        }
+        self.serving = Some(serving);
+        self.apply_exit_mode();
+        self.apply_exit_upstreams();
+    }
+
+    /// Whether the tunnel holds the default routes.
+    pub(crate) const fn full_tunnel(&self) -> bool {
+        self.exit_route.full_tunnel
+    }
+
+    /// Whether and how the tunnel serves as an exit node.
+    pub(crate) fn exit_serving(&self) -> ExitServing {
+        self.serving
+            .as_ref()
+            .map_or(ExitServing::Off, |serving| serving.state.clone())
+    }
+
+    fn apply_exit_mode(&self) {
+        let serve = self
+            .serving
+            .as_ref()
+            .filter(|serving| serving.forwarding.is_some())
+            .map(|serving| serving.policy.clone());
+        self.engine.set_exit(ExitMode {
+            via: self.exit_route.via,
+            serve,
+        });
+    }
+
+    /// The resolvers exit users' queries go to: configured ones, else the
+    /// stub's (the host's).
+    fn apply_exit_upstreams(&self) {
+        let Some(serving) = &self.serving else {
+            return;
+        };
+        let upstreams = if serving.upstreams.is_empty() {
+            self.system_upstreams.clone()
+        } else {
+            serving.upstreams.clone()
+        };
+        serving.resolver.set_upstreams(Upstreams::from(upstreams));
+    }
+
+    /// Sends the node's internet traffic as `route` says: bypass routes
+    /// first (so the control session and peers stay outside the tunnel),
+    /// then the default routes, then the engine and the stub's upstreams.
+    /// Leaving an exit node goes the other way round.
+    ///
+    /// # Errors
+    ///
+    /// [`TunnelError::Link`] when the routes could not be changed.
+    pub(crate) async fn route_exit(
+        &mut self,
+        route: ExitRoute,
+        netmap: &Netmap,
+        aliases: &AliasTable,
+        resolver: &Resolver,
+    ) -> Result<(), TunnelError> {
+        if route == self.exit_route {
+            return Ok(());
+        }
+        let config = LinkConfig::for_node(
+            netmap,
+            aliases,
+            Some(IpAddr::V4(STUB_ADDR)),
+            route.full_tunnel,
+        );
+        let previous = std::mem::replace(&mut self.exit_route, route);
+        if let Some(link) = &mut self.link {
+            if self.exit_route.full_tunnel {
+                link.set_bypass(&self.exit_route.bypass)
+                    .await
+                    .map_err(TunnelError::Link)?;
+            }
+            if config != self.link_config {
+                link.update(&config).await.map_err(TunnelError::Link)?;
+                self.link_config = config;
+            }
+            if !self.exit_route.full_tunnel && previous.full_tunnel {
+                link.set_bypass(&[]).await.map_err(TunnelError::Link)?;
+            }
+        }
+        self.apply_exit_mode();
+        self.apply_upstreams(netmap, resolver);
+        tracing::info!(
+            via = ?self.exit_route.via,
+            full_tunnel = self.exit_route.full_tunnel,
+            bypass = self.exit_route.bypass.len(),
+            "internet route changed"
+        );
+        Ok(())
     }
 
     pub(crate) fn interface(&self) -> &str {
@@ -303,7 +487,17 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         wanted: SystemDnsWanted,
     ) -> Result<(), TunnelError> {
         self.engine.update(netmap, aliases);
-        let config = LinkConfig::for_node(netmap, aliases, Some(IpAddr::V4(STUB_ADDR)));
+        if let Some(serving) = &mut self.serving
+            && let ExitServing::Forwarding { users, .. } = &mut serving.state
+        {
+            *users = count(netmap.access.exit_users.len());
+        }
+        let config = LinkConfig::for_node(
+            netmap,
+            aliases,
+            Some(IpAddr::V4(STUB_ADDR)),
+            self.exit_route.full_tunnel,
+        );
         if config != self.link_config
             && let Some(link) = &mut self.link
         {
@@ -313,7 +507,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         let failed = match (&mut self.dns, &self.stub) {
             (Some(applied), Some(stub)) => {
                 let routing = DnsRouting::mesh(stub.local_addr(), domains, wanted.default_route);
-                if routing.domains() == applied.dns.routing().domains() {
+                if routing == *applied.dns.routing() {
                     None
                 } else {
                     applied.dns.update(&routing).await.err()
@@ -408,7 +602,12 @@ impl<I: PacketIo + 'static> Tunnel<I> {
     }
 
     fn apply_upstreams(&mut self, netmap: &Netmap, resolver: &Resolver) {
-        let upstreams = Upstreams::from_node(&netmap.dns, &self.system_upstreams);
+        self.apply_exit_upstreams();
+        let upstreams = match self.exit_route.dns {
+            // Through the exit node, so no query leaves outside the tunnel.
+            Some(exit) => Upstreams::from(vec![exit]),
+            None => Upstreams::from_node(&netmap.dns, &self.system_upstreams),
+        };
         if upstreams.addresses() != self.upstreams.as_slice() {
             self.upstreams = upstreams.addresses().to_vec();
             resolver.set_upstreams(upstreams);
@@ -436,6 +635,19 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         if let Some(stub) = self.stub.take() {
             stub.shutdown().await;
         }
+        if let Some(serving) = self.serving.take() {
+            if let Some(dns) = serving.dns {
+                dns.shutdown().await;
+            }
+            if let Some(forwarding) = serving.forwarding
+                && let Err(error) = forwarding.revert().await
+            {
+                tracing::warn!(
+                    error = %error_chain(&error),
+                    "cannot undo forwarding; the next start retries"
+                );
+            }
+        }
         if let Some(link) = self.link.take()
             && let Err(error) = link.cleanup().await
         {
@@ -450,12 +662,48 @@ impl<I: PacketIo + 'static> Tunnel<I> {
     }
 }
 
+fn count(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// The exit node's resolver for its users: its overlay address, port 53.
+pub(crate) fn exit_resolver(exit: DeviceId) -> SocketAddr {
+    SocketAddr::new(IpAddr::V6(OrgPrefix::device_address(exit)), 53)
+}
+
 /// The servers the system resolver used besides the stub.
 async fn read_upstreams(dns: &SystemDns) -> Vec<SocketAddr> {
     dns.upstreams().await.unwrap_or_else(|error| {
         tracing::warn!(error = %error_chain(&error), "cannot read the system's DNS servers");
         Vec::new()
     })
+}
+
+/// One outbound and one inbound pump per queue; a pump that stops reports
+/// why on `failures`.
+fn spawn_pumps<I: PacketIo + 'static>(
+    tasks: &mut JoinSet<()>,
+    queues: Vec<(TokioTunReader, TokioTunWriter)>,
+    engine: &Arc<Engine>,
+    io: &Arc<I>,
+    failures: &mpsc::Sender<String>,
+) {
+    for (mut reader, writer) in queues {
+        let (e, i, report) = (Arc::clone(engine), Arc::clone(io), failures.clone());
+        tasks.spawn(async move {
+            if let Err(error) = e.run_outbound(&mut reader, &*i).await {
+                let _ = report.send(error_chain(&error)).await;
+            }
+        });
+        let (e, i, report) = (Arc::clone(engine), Arc::clone(io), failures.clone());
+        tasks.spawn(async move {
+            let reason = match e.run_inbound(&writer, &*i).await {
+                Ok(()) => "the data plane closed".to_owned(),
+                Err(error) => error_chain(&error),
+            };
+            let _ = report.send(reason).await;
+        });
+    }
 }
 
 /// Reports host network changes on `events` while `tasks` runs. A full

@@ -56,6 +56,22 @@
 //! # Seconds between keepalives of idle sessions (they keep NAT mappings
 //! # open); a peer silent for three of them is dropped and dialed again.
 //! keepalive_secs = 10
+//!
+//! [exit]
+//! # Forward the internet traffic of the devices the coordinator lists as
+//! # this node's exit users (they also need an approved advertisement:
+//! # `acequia-cli exit advertise`). Turns on IP forwarding and source NAT.
+//! enabled = false
+//! # Non-public destinations exit users may still reach through this node,
+//! # such as its LAN; by default only public addresses are forwarded.
+//! allowed_private = []
+//! # Connections each exit user may hold through this node at once.
+//! max_flows_per_user = 4096
+//! # Where exit users' DNS queries go; default: this node's own resolvers.
+//! dns_upstreams = []
+//! # When the exit node this device uses goes away: false sends internet
+//! # traffic directly until it is back, true blocks it.
+//! kill_switch = false
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -78,6 +94,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dataplane::ZudpSettings;
 use crate::dns::DnsBackendChoice;
+use crate::exit::{DEFAULT_MAX_FLOWS_PER_USER, DestinationPolicy, ForwardPolicy, IpPrefix};
 use crate::netconf::DEFAULT_MTU;
 
 /// App id for istmo's paths: the directory name under each base directory.
@@ -128,6 +145,26 @@ pub struct Config {
     /// The encrypted data plane.
     #[config(merge = "deep")]
     pub dataplane: DataPlaneConfig,
+    /// Exit nodes: serving as one, and using one.
+    #[config(merge = "deep")]
+    pub exit: ExitConfig,
+}
+
+/// `[exit]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExitConfig {
+    /// Forward exit users' internet traffic. Default: false.
+    pub enabled: Option<bool>,
+    /// Non-public prefixes exit users may reach (`"192.168.1.0/24"`).
+    pub allowed_private: Option<Vec<String>>,
+    /// Connections per exit user, 1 to 1 000 000. Default: 4096.
+    pub max_flows_per_user: Option<u32>,
+    /// Resolvers for exit users' DNS queries. Default: this node's.
+    pub dns_upstreams: Option<Vec<SocketAddr>>,
+    /// Block internet traffic while the exit node in use is gone.
+    /// Default: false (send it directly).
+    pub kill_switch: Option<bool>,
 }
 
 /// `[dataplane]` section.
@@ -367,6 +404,19 @@ pub struct DnsSettings {
     pub backend: DnsBackendChoice,
 }
 
+/// Exit nodes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExitSettings {
+    /// Forward exit users' internet traffic.
+    pub enabled: bool,
+    /// What is forwarded for them.
+    pub forward: ForwardPolicy,
+    /// Resolvers for their DNS queries; empty: this node's.
+    pub dns_upstreams: Vec<SocketAddr>,
+    /// Block internet traffic while the exit node in use is gone.
+    pub kill_switch: bool,
+}
+
 /// Timings of the control session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionTuning {
@@ -416,6 +466,8 @@ pub struct Settings {
     pub outbound_budget: u32,
     /// The encrypted data plane.
     pub dataplane: ZudpSettings,
+    /// Exit nodes.
+    pub exit: ExitSettings,
 }
 
 impl Config {
@@ -491,38 +543,8 @@ impl Config {
                 expected: "between 1280 and 65535",
             });
         }
-        let decrypt_threads = self
-            .dataplane
-            .decrypt_threads
-            .map(|threads| {
-                (1..=64)
-                    .contains(&threads)
-                    .then(|| usize::try_from(threads).ok().and_then(NonZeroUsize::new))
-                    .flatten()
-                    .ok_or(ConfigError::OutOfRange {
-                        key: "dataplane.decrypt_threads",
-                        expected: "between 1 and 64",
-                    })
-            })
-            .transpose()?;
-        let defaults = ZudpSettings::default();
-        let keepalive = match self.dataplane.keepalive_secs {
-            None => defaults.keepalive,
-            Some(secs @ 1..=600) => Duration::from_secs(u64::from(secs)),
-            Some(_) => {
-                return Err(ConfigError::OutOfRange {
-                    key: "dataplane.keepalive_secs",
-                    expected: "between 1 and 600",
-                });
-            }
-        };
-        let dataplane = ZudpSettings {
-            port: self.dataplane.port.unwrap_or(0),
-            compact: self.dataplane.compact_buffers.unwrap_or(false),
-            decrypt_threads,
-            keepalive,
-            ..defaults
-        };
+        let dataplane = self.dataplane.resolve()?;
+        let exit = self.exit.resolve()?;
         Ok(Settings {
             log: self.log.unwrap_or_else(|| "info".to_owned()),
             state_dir: self.state_dir.unwrap_or_else(|| paths.state_dir.clone()),
@@ -548,6 +570,77 @@ impl Config {
                 .outbound_budget
                 .unwrap_or_else(acequia_session::default_outbound_budget),
             dataplane,
+            exit,
+        })
+    }
+}
+
+impl DataPlaneConfig {
+    fn resolve(self) -> Result<ZudpSettings, ConfigError> {
+        let decrypt_threads = self
+            .decrypt_threads
+            .map(|threads| {
+                (1..=64)
+                    .contains(&threads)
+                    .then(|| usize::try_from(threads).ok().and_then(NonZeroUsize::new))
+                    .flatten()
+                    .ok_or(ConfigError::OutOfRange {
+                        key: "dataplane.decrypt_threads",
+                        expected: "between 1 and 64",
+                    })
+            })
+            .transpose()?;
+        let defaults = ZudpSettings::default();
+        let keepalive = match self.keepalive_secs {
+            None => defaults.keepalive,
+            Some(secs @ 1..=600) => Duration::from_secs(u64::from(secs)),
+            Some(_) => {
+                return Err(ConfigError::OutOfRange {
+                    key: "dataplane.keepalive_secs",
+                    expected: "between 1 and 600",
+                });
+            }
+        };
+        Ok(ZudpSettings {
+            port: self.port.unwrap_or(0),
+            compact: self.compact_buffers.unwrap_or(false),
+            decrypt_threads,
+            keepalive,
+            ..defaults
+        })
+    }
+}
+
+impl ExitConfig {
+    fn resolve(self) -> Result<ExitSettings, ConfigError> {
+        let allowed = self
+            .allowed_private
+            .unwrap_or_default()
+            .iter()
+            .map(|text| text.parse::<IpPrefix>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ConfigError::OutOfRange {
+                key: "exit.allowed_private",
+                expected: "a list of prefixes such as \"192.168.1.0/24\"",
+            })?;
+        let max_flows = match self.max_flows_per_user {
+            None => DEFAULT_MAX_FLOWS_PER_USER,
+            Some(max @ 1..=1_000_000) => usize::try_from(max).unwrap_or(usize::MAX),
+            Some(_) => {
+                return Err(ConfigError::OutOfRange {
+                    key: "exit.max_flows_per_user",
+                    expected: "between 1 and 1000000",
+                });
+            }
+        };
+        Ok(ExitSettings {
+            enabled: self.enabled.unwrap_or(false),
+            forward: ForwardPolicy {
+                destinations: DestinationPolicy::allowing(allowed),
+                max_flows_per_user: max_flows,
+            },
+            dns_upstreams: self.dns_upstreams.unwrap_or_default(),
+            kill_switch: self.kill_switch.unwrap_or(false),
         })
     }
 }

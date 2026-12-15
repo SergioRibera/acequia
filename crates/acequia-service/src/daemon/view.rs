@@ -13,9 +13,9 @@ use acequia_core::control::admin::Notice;
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
 use acequia_ipc::{
-    Access, BlocklistStatus, DnsStats, DnsStatus, Event, LoginState, NetmapInfo, PeerInfo,
-    PeerPage, PostureState, Preferences, SelfDevice, SessionState, Status, SystemDns, Topics,
-    Traffic, TunnelState, codec,
+    Access, BlocklistStatus, DnsStats, DnsStatus, Event, ExitNodeInfo, ExitStatus, LoginState,
+    NetmapInfo, PeerInfo, PeerPage, PostureState, Preferences, SelfDevice, SessionState, Status,
+    SystemDns, Topics, Traffic, TunnelState, codec,
 };
 use istmo_plugins::{EventPublisher, UserId};
 use tokio::sync::watch;
@@ -35,6 +35,7 @@ pub(crate) struct Core {
     pub(crate) operator: Option<String>,
     pub(crate) last_error: Option<String>,
     pub(crate) dns: DnsCore,
+    pub(crate) exit: ExitStatus,
 }
 
 /// DNS state the daemon task maintains.
@@ -57,6 +58,8 @@ struct PeerList {
     on_demand: u32,
     outbound: OutboundMode,
     peers: Vec<PeerInfo>,
+    /// The exit nodes the node may use.
+    exits: Vec<DeviceId>,
 }
 
 /// State shared between the daemon task and the IPC handlers.
@@ -208,6 +211,7 @@ impl Shared {
             on_demand: u32::try_from(on_demand).unwrap_or(u32::MAX),
             outbound: netmap.outbound,
             peers,
+            exits: netmap.access.exits.iter().copied().collect(),
         });
         let own = aliases.get(netmap.node);
         self.update(|core| {
@@ -263,6 +267,8 @@ impl Shared {
                     rejected: stats.rejected,
                     malformed: stats.malformed,
                     held_dropped: stats.held_dropped,
+                    forwarded: stats.forwarded,
+                    exit_refused: stats.exit_refused,
                 }
             })
             .unwrap_or_default();
@@ -277,7 +283,31 @@ impl Shared {
             preferences: core.preferences,
             operator: core.operator,
             last_error: core.last_error,
+            exit: core.exit,
         }
+    }
+
+    /// The exit nodes the node may use, sorted by name.
+    pub(crate) fn exit_nodes(&self) -> Vec<ExitNodeInfo> {
+        let list = Arc::clone(&read(&self.peers));
+        let online = read(&self.online);
+        let selected = read(&self.core).preferences.exit_node;
+        list.peers
+            .iter()
+            .filter(|peer| list.exits.contains(&peer.id))
+            .map(|peer| ExitNodeInfo {
+                id: peer.id,
+                name: peer.name.clone(),
+                online: online.contains(&peer.id),
+                selected: selected == Some(peer.id),
+            })
+            .collect()
+    }
+
+    /// Whether the netmap lists `exit` among the exit nodes the node may
+    /// use.
+    pub(crate) fn may_use_exit(&self, exit: DeviceId) -> bool {
+        read(&self.peers).exits.contains(&exit)
     }
 
     /// A page of peers.
