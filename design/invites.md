@@ -1,0 +1,189 @@
+# acequia: invite links and QR
+
+Status: proposal, 2026-12-15. Extends the invite codes of the decision log
+(`AGENTS.md`, "Invite codes: selector plus secret, verifier stored") so an
+invite travels as one link, and as a QR of the same link, that carries
+everything a device needs to join. Nobody types an address, a key or a code.
+
+Penpot: file **acequia**, page **08 Invitaciones - enlace y QR**; the admin
+side also lives on page 04 (A05 to A07) and page 05 (Mo05).
+
+## 1. What the link carries
+
+| Field | Key | Content | Encoding | Size | Required |
+|---|---|---|---|---|---|
+| Format version | `v` | `1` | decimal | 1 to 3 chars | yes |
+| Organisation name | `n` | Display name chosen by the admin ("Acme") | UTF-8, percent-encoded | at most 64 bytes before encoding | no |
+| Organisation domain | `d` | DNS suffix of the mesh (`acme.example`) | lowercase A-label (punycode for IDN) | at most 253 | yes |
+| Organisation key | `ok` | Ed25519 public key of the organisation (32 bytes); the app derives `OrgId` and the ULA `/48` from it | RFC 4648 base32, lowercase, no padding | 52 chars | yes |
+| Coordinator | `c` | `host[:port]`, port 7447 omitted; IPv6 literals in brackets; repeat the key for replicas | RFC 3986 host | at most 255 each, 1 or 2 entries | yes |
+| Coordinator key | `ck` | X25519 static public key of the coordinators (32 bytes, the `CoordinatorKey` every replica shares) | base32 as `ok` | 52 chars | yes |
+| Invite code | `i` | The `aq-` code without prefix and dashes: 128-bit selector, 160-bit secret, 32-bit checksum | base32 as `ok` | 64 chars | yes |
+
+Rules:
+
+- Parsers accept any order, reject a repeated key other than `c`, ignore
+  unknown keys (so v1 can gain optional fields) and refuse a `v` they do not
+  know with "Actualizá acequia" (board E08). A change in the meaning of an
+  existing field bumps `v`.
+- Writers emit the canonical order `v, n, d, ok, c, ck, i` so the same
+  invite always gives the same link and the same QR.
+- The code checksum is verified before anything is shown; a damaged link
+  lands on E07 without contacting anyone.
+- At most two coordinators go in the link. The node learns the others from
+  the coordinator after joining (see open question 3).
+
+## 2. Two spellings of the same link
+
+**Custom scheme** (opened by the app on every platform):
+
+```text
+acequia://join?v=1&n=Acme&d=acme.example&ok=klzcmzngbqjnfciylwkq52ebgyerm33lce6rpdlmb7jzah7shgqq&c=coord-1.acme.example&c=coord-2.acme.example:7447&ck=uck7ed4tsvsqz6jybohnwisknmsiuhusj2h5blrodkkjfizql4ma&i=rs3bbeapty2h7luinxdfa54v5r2fytb7zmxlfrz6csjuzbt64bl3u4sjtp5behud
+```
+
+**HTTPS link** (what the QR and the share sheet carry, because a camera app
+or a chat opens it even where the custom scheme is not clickable):
+
+```text
+https://join.acequia.dev/#v=1&n=Acme&d=acme.example&ok=...&c=...&ck=...&i=...
+```
+
+- The payload goes in the **fragment**, so the web server never receives the
+  secret and it never reaches access logs or `Referer` headers.
+- With the app installed, iOS universal links and Android App Links open the
+  app directly; that needs a domain the app publisher controls
+  (`apple-app-site-association` and `assetlinks.json`), so it has to be a
+  project domain such as `join.acequia.dev`, not each organisation's domain.
+- Without the app, the domain serves one static page: no third-party
+  scripts, `Referrer-Policy: no-referrer`, reads the fragment in the browser
+  only, offers "Abrir en acequia" (the custom-scheme spelling) and the
+  download links, and shows the `aq-` code for the paste flow. It removes the
+  fragment from history (`history.replaceState`) once it has handed off.
+- An organisation that does not want to depend on the project domain uses
+  the custom scheme only; the QR then works only from the in-app scanner.
+
+The app accepts both spellings, and also a bare `aq-` code (section 5).
+
+## 3. QR
+
+- Content: the HTTPS spelling, byte mode, error correction level M.
+- The example above is 281 bytes: QR version 12, 65 by 65 modules. Keep the
+  link at or under **360 bytes** (version 14 at level M, 73 modules); with
+  two coordinators of 30 characters it stays near 300.
+- Drawn dark on white in both themes, with a quiet zone of 4 modules; at
+  least 3 px per module on desktop (the QRCode component is 232 px with the
+  195 px code inside) and the full card width on phones.
+- Level M rather than L because the code is read off a screen with glare;
+  H would push it past version 16.
+- States in the library: default, loading, expired, used, revoked. Once an
+  invite is no longer usable the code is faded and labelled, so a screenshot
+  cannot pass for a live invite.
+
+## 4. Flows and boards
+
+Admin, creating (pages 04 and 08):
+
+1. A05 Invitaciones: list with the selector (`aq-rs3bbeap`), target, uses,
+   expiry and a status badge (Usada, Vencida).
+2. A06 Nueva invitación: "Para quién" opens I01 (persona nueva con nombre,
+   with the generated name editable) or I02 (alguien que ya está en la red,
+   single-select search); "Grupos" is a PickerField that opens I03
+   (multi-select with chips and count; groups only an owner may assign are
+   disabled with the reason). Uses (1, varios, sin límite), expiry and
+   "Requiere aprobación".
+3. A07 Invitación lista (Mo05 on phones): "Se muestra una sola vez", the
+   QR, the InviteLink field with copy, and the details (para, grupos, usos,
+   vence). Phones add "Compartir", which opens the native share sheet with
+   the HTTPS link.
+
+Member, joining (page 08):
+
+1. The app opens from the link (istmo deep link), from the in-app scanner
+   (MJ02) or from paste (J05, MJ05).
+2. **J01 Confirmar red** (MJ01, D11 dark): organisation name and domain,
+   coordinator, coordinator fingerprint, the invite selector, what joining
+   means (an address in that network, the admins see this device's name,
+   system and connection times, internet traffic unchanged unless an exit
+   node is chosen) and a trust note. Explicit "Unirme a Acme"; "No unirme"
+   discards the link. Nothing is sent before this tap.
+3. J02 Nombre del equipo, prefilled with the host name; says so when the
+   invite requires approval.
+4. MJ03 on phones: why the VPN permission is needed, before the system
+   dialog (Mo03).
+5. J03 Conectando: coordinator verified, invite redeemed, network set up.
+6. J04 Listo (MJ04), or O6 Esperando aprobación when the invite requires it.
+
+Errors (page 08): E01 vencida, E02 sin usos, E03 revocada, E04 the
+coordinator answered with another key (or another organisation key), E05
+this device is already in another network (add and switch, add without
+switching, cancel), E06 already in this network, E07 damaged link, E08 link
+from a newer format. J06 is the paste field with an incomplete code.
+
+## 5. Code without a link
+
+The `aq-` code alone (75 characters with dashes, 8 groups of 8) still works
+for people who receive it by voice or on paper: J05 accepts it, then asks
+for the coordinator address (O2). Without the link there is no pinned
+coordinator key, so the confirmation shows the fingerprint the coordinator
+presented and asks to compare it with the admin's (trust on first use).
+
+## 6. Security notes
+
+1. The link is a bearer secret: anyone holding it can redeem it until its
+   uses run out or it expires. Defaults stay at one use and one week; a QR
+   shown on a screen should be one use. The coordinator stores only the
+   verifier; A07 shows the link once and A05 can revoke it.
+2. Opening a link never joins by itself. J01 is mandatory, so a link that
+   points at someone else's coordinator cannot silently pull a device into
+   a foreign network (which would learn its name, system and online times
+   and could push DNS policy for its own zones).
+3. `n` is chosen by whoever made the link. J01 leads with the domain and
+   the coordinator host, shows the name as the organisation's claim, never
+   says "verificado" about it, and shows IDN domains in their A-label form.
+4. `ck` is pinned before the handshake: Noise XX fails on a different key
+   and `RedeemInvite` is never sent (E04). `ok` is compared with the
+   organisation key the coordinator presents (the session already pins it);
+   a mismatch is also E04.
+5. The app never logs the full link or code, only the selector
+   (`aq-rs3bbeap`). Copying the link marks the clipboard entry as sensitive
+   where the OS supports it (Android 13 `EXTRA_IS_SENSITIVE`, iOS local-only
+   pasteboard with expiry).
+6. A link for another organisation never replaces the active network
+   silently (E05); one for the current organisation does not spend a use
+   (E06).
+7. On desktop the unprivileged app receives the link; joining changes the
+   daemon's state, which the daemon allows only to OS administrators or the
+   configured operator (decision 2026-12-14). Other users see J01 with the
+   action asking for an administrator (open question 4).
+
+## 7. Platform support (istmo)
+
+Present in istmo today: `[[app.url_scheme]]` registers `acequia` on Android
+(intent filter), Apple (`CFBundleURLTypes`) and desktop packaging
+(`x-scheme-handler`, Windows URL protocol), and the `istmo.deeplinks` plugin
+delivers inbound URLs, including cold start and forwarding to the running
+instance. Not found in istmo, to be added there rather than worked around in
+the app:
+
+- associated domains and Android App Links for the HTTPS spelling
+  (entitlement `applinks:join.acequia.dev`, `autoVerify` intent filter);
+- a camera QR scanner for MJ02 (AVFoundation / CameraX or ML Kit);
+- the native share sheet for Mo05;
+- copying text to the clipboard marked as sensitive.
+
+## 8. Open questions
+
+1. Project domain for the HTTPS spelling (`join.acequia.dev` is a
+   placeholder) and who hosts the fallback page.
+2. Should J01 show expiry and remaining uses? The link does not carry them;
+   it would need an `InvitePreview` control message answered without
+   spending a use, which also tells an attacker probing selectors whether
+   one exists.
+3. How a node learns replicas beyond the two in the link (part of the
+   netmap, or a coordinator list in `ServerHello`).
+4. Desktop joins by non-administrators: elevate per join, or let the
+   operator user join, or allow joining but not leaving.
+5. Should the organisation sign the link (64 more bytes, about 103 base32
+   characters, version 15 to 16)? It adds nothing against a malicious link
+   (the attacker signs with their own key) and the pinned keys already
+   catch a tampered address, so this proposal leaves it out.

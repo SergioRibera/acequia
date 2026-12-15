@@ -7,9 +7,9 @@ filtering entirely from the app: no Cedar, no text, no code.
 
 Penpot: file **acequia**, page **07 Admin - Reglas de acceso**
 (<https://design.penpot.app/#/workspace?team-id=0934fdb1-9078-8011-8004-2106f834990c&file-id=b0f0dfde-066d-80eb-8009-165bf1b00b0b&page-id=deadeaac-9a3f-808f-8009-1948b8371fec>).
-Approved board **A14 Editor de regla** on page 04 was updated (tab bar
-removed, sticky action bar, "Revisar cambios"); nothing else on pages 00 to 06
-changed. The new boards reuse the library components (Header, TabBar, Search,
+The first rule boards on page 04 (A13 to A16) were superseded by this page
+and removed on 2026-12-15, when pages 00 to 06 also lost every decorative
+glyph and gained the picker components (section 6). The new boards reuse the library components (Header, TabBar, Search,
 Chip, Switch, Button, Input, Banner, EmptyState, Toast, Avatar) and the light
 semantic colours of `design/palette/tokens.json`. Icons are the outline set
 the file already uses (check, x, ban, alert, info, chevrons, plus, clock,
@@ -431,9 +431,9 @@ of a switch.
 
 - Review before every change of access; approval on top when the role has
   more than one member.
-- Switch stays on the card (approved A13); flipping it starts F2.
+- Switch stays on the card (approved on the old A13, now P01); flipping it starts F2.
 - Editor, pickers and review hide the tab bar and use a sticky action bar
-  (approved; A14 updated).
+  (approved on the old A14, now P03).
 - Search first in every picker, at most 20 results, counts on every row.
 - Time and posture are conditions of a rule, shown as their own lines on the
   card, never hidden in the description.
@@ -503,14 +503,16 @@ propios dispositivos", MP05 target picker, MP10 review, MP12 approval bottom
 sheet from the switch, MP14 approve request, MP19 check access with time and
 posture, MP28 member blocked by posture.
 
-Page 04: **A14 Editor de regla** now has no tab bar, a sticky action bar
-with "Probar acceso" and "Revisar cambios", and the hint "Si lo dejás vacío,
-todo el tráfico".
+Page 04: A13 to A16 (the first rule list, editor, editor error and check
+access) were removed on 2026-12-15; P01, P03, P09 and P17 replace them and
+the navigation map on page 02 points to page 07 ("P01 Reglas de acceso").
 
 ## 6. Component specs
 
-Proposed additions to page 01; on page 07 they are built from library
-instances plus detached boards with the same geometry.
+The selection pieces are now library components on page 01 with every
+behaviour variant (see "Selection components" below); the rest are still
+proposed additions, built on page 07 from library instances plus detached
+boards with the same geometry.
 
 | Component | Spec |
 |---|---|
@@ -530,6 +532,33 @@ instances plus detached boards with the same geometry.
 | Snackbar (Toast, floating) | Overlay, never in the layout flow. Anchored 12 px above the top edge of the bottom bar (tab bar, or the action bar on screens without tabs) and above the home indicator on mobile; centred with 16 px side margins; max width 328 (tray) and 358 (phone), height 44, radius 10, shadow 0 6 20 at 28 % `ink`, z above content and below dialogs and sheets. Content: 16 px icon, message 13/500 (one line, two at most, then truncated), optional single action 13/600 in `accent` dark-theme colour (`#2DD4BF`) at the right with a 44 px hit area. Auto-dismiss: 4 s without action, 8 s with an action ("Deshacer", "Ver"); paused while hovered or focused, and while a screen reader is reading it; Esc or swipe dismisses. Queue: one at a time; a new one replaces the visible one when it supersedes it (same subject), otherwise waits; at most 3 queued, older ones dropped. It never covers primary actions: because it sits above the bottom bar, the bar's buttons stay reachable; when the keyboard is open it sits above the keyboard. Live region: polite. Boards: P01, P16, MP01. |
 
 Dark theme comes from `semantic.dark` like D01 to D10.
+
+### Selection components (page 01, added 2026-12-15)
+
+Every form field that names something in the directory (groups, people,
+devices, exit nodes, DNS profiles, roles, invite targets) is a picker, never
+free text. Multi-select opens PickerRow `Mode=multi` (P04, P05, I03);
+single-select opens PickerRow `Mode=single` (I02) or, for a short fixed set,
+SelectCard (I01). The closed field is PickerField (chips of what is chosen,
+count in the label row) or a NavRow `value` / DetailRow `link` when one value
+is shown. Variants, all in `light` and `dark`:
+
+| Component | Properties and states |
+|---|---|
+| Checkbox | Value off, on, mixed (indeterminate) by State default, hover, focus, pressed, disabled, error. 18 px, radius 4; focus is a 2 px `focus` ring. |
+| Radio | Value off, on by the same six states. 18 px circle, 8 px dot. |
+| PickerRow | Mode multi: default, hover, focus, pressed, selected, indeterminate, disabled. Mode single: default, hover, focus, pressed, selected, disabled. 56 high: control, 32 px type badge (group, person, device, exit node, DNS profile, role), title 14/600, subtitle 12/400 written as a phrase ("Grupo: 41 personas, 48 dispositivos"). Disabled rows say why and show a lock. |
+| PickerField | State empty, filled, hover, focus, error, disabled, read-only, loading. Label row with the count at the right ("2 elegidos", "Opcional", "Ninguno elegido" in `danger`), field with Chip `input` instances and a chevron, helper below. |
+| Chip | New State property (default, hover, focus, pressed, disabled) for `filter` and `filter-selected`, and the removable `input` kind (default, hover, focus, pressed, disabled, error for an entity that no longer exists). |
+| SelectCard | Value off, on by State default, hover, focus, pressed, disabled: radio, title 14/600, description 12/400. |
+| DetailRow | Kind text, copy, badge, link: label at the left, value at the right; the replacement for "label · value" metadata. |
+
+States added to existing families: IconButton pressed; Switch hover, pressed,
+loading; Input hover, read-only, loading; Search hover, disabled, loading;
+NavRow State (default, hover, focus, pressed); PeerRow Interaction (default,
+hover, focus, pressed); Segmented State (default, focus, disabled); RuleCard
+focus and pending; Toast warning, loading and success-undo (snackbar with
+"Deshacer").
 
 ## 7. Copy
 

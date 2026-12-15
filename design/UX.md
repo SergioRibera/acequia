@@ -1,15 +1,16 @@
-# acequia · UI/UX
+# acequia: UI/UX
 
 Source of truth for screens and components: the Penpot file **acequia**
 (project "Apps Desktop"):
 <https://design.penpot.app/#/workspace?team-id=0934fdb1-9078-8011-8004-2106f834990c&file-id=b0f0dfde-066d-80eb-8009-165bf1b00b0b>.
-Approved 2026-12-13. Colours come from `design/palette/tokens.json`.
+Approved 2026-12-13, revised 2026-12-15 (no decorative glyphs, pickers,
+invite links and QR). Colours come from `design/palette/tokens.json`.
 
 ## Shape of the app
 
-One UI everywhere. On desktop it is the tray popover (360 × 600) of the
+One UI everywhere. On desktop it is the tray popover (360 by 600) of the
 `acequia` app; on Android and iOS the same screens fill the display
-(390 × 844). The desktop window is never a "normal" app window.
+(390 by 844). The desktop window is never a "normal" app window.
 
 - **Tabs:** Red, DNS, Ajustes. Admins get a fourth tab, Admin, with a badge
   for pending approvals. The role changes the tab bar and adds admin-only
@@ -20,52 +21,99 @@ One UI everywhere. On desktop it is the tray popover (360 × 600) of the
 - **Tray icon:** monochrome template icon with five states (connected,
   connecting, disconnected, needs attention, error). Click opens the popover;
   right-click opens the native menu (connect/disconnect, exit node, DNS,
-  open, settings, quit) with standard shortcuts.
+  open, settings, quit) with the platform's accelerators (Ctrl on Linux and
+  Windows, Cmd on macOS, drawn by the OS).
 
 ## Penpot pages
 
 | Page | Content |
 |---|---|
-| 00 · Fundamentos | Semantic colours (light/dark), type scale, spacing and shape, UX decisions |
-| 01 · Componentes | 24 component families with variants; `Theme` is a variant property |
-| 02 · Flujo | Navigation map per tab and role |
-| 03 · Tray · Miembro | O1–O7 onboarding, M01–M23 member screens, T1 tray icon and native menu |
-| 04 · Tray · Admin | A01–A24 admin screens |
-| 05 · Mobile | Mo01–Mo06 phone layouts, VPN permission, share sheet |
-| 06 · Oscuro | D01–D10 dark theme from the same instances |
+| 00 - Fundamentos | Semantic colours (light/dark), type scale (Inter Tight), spacing and shape, UX decisions |
+| 01 - Componentes | 30 component families with variants; `Theme` is a variant property |
+| 02 - Flujo | Navigation map per tab and role, including the invite-link column |
+| 03 - Tray - Miembro | O1 to O7 onboarding, M01 to M23 member screens, T1 tray icon and native menu |
+| 04 - Tray - Admin | A01 to A12 and A17 to A24 admin screens (A13 to A16 removed, see page 07) |
+| 05 - Mobile | Mo01 to Mo06 phone layouts, VPN permission, invite created |
+| 06 - Oscuro | D01 to D11 dark theme from the same instances |
+| 07 Admin - Reglas de acceso | P01 to P30 and MP boards, see `design/policy-editor.md` |
+| 08 Invitaciones - enlace y QR | J01 to J06 join from a link, E01 to E08 link errors, I01 to I03 invite pickers, MJ01 to MJ05 mobile, see `design/invites.md` |
 
 ## Components
 
-Button (4 kinds × default/hover/pressed/focus/disabled/loading), IconButton,
-Switch, Status (connected/relay/connecting/offline/blocked, each with its own
-shape), Connection (connected/connecting/degraded/disconnected/error), Chip,
-Badge, Avatar (user/guest), Banner (info/success/warning/danger), Input
-(default/focus/filled/error/disabled), Search, PeerRow (5 states × selected),
-NavRow (link/value/badge/toggle/destructive/disabled), Header
-(root/stack/stack-action), TabBar (member × 3, admin × 4), Segmented, Dialog
-(destructive/confirm), Toast (success/error/info), EmptyState (peers/search/
-approvals/blocked), RuleCard (active/paused/error), TrayIcon (5 states × light
-or dark menu bar).
+Button (4 kinds by default/hover/pressed/focus/disabled/loading), IconButton
+(default/hover/focus/pressed/disabled), Switch (on/off by
+default/hover/focus/pressed/disabled/loading), Checkbox (off/on/mixed by
+default/hover/focus/pressed/disabled/error), Radio (off/on by the same),
+Status (connected/relay/connecting/offline/blocked, each with its own shape),
+Connection (connected/connecting/degraded/disconnected/error; device name and
+copyable address on their own lines), Chip (filter and filter-selected by
+default/hover/focus/pressed/disabled, removable `input` chips with an error
+state, group/admin/guest/pending/blocked), Badge, Avatar (user/guest),
+Banner (info/success/warning/danger), Input
+(default/hover/focus/filled/error/disabled/read-only/loading), PickerField
+(empty/filled/hover/focus/error/disabled/read-only/loading), Search
+(default/hover/focus/filled/disabled/loading), PickerRow (multi and single by
+default/hover/focus/pressed/selected/indeterminate/disabled), SelectCard
+(off/on by default/hover/focus/pressed/disabled), PeerRow (5 network states by
+selected, plus hover/focus/pressed), NavRow
+(link/value/badge/toggle/destructive/disabled, plus hover/focus/pressed),
+DetailRow (text/copy/badge/link), InviteLink
+(default/hover/focus/pressed/copied/expired), QRCode
+(default/loading/expired/used/revoked), Header (root/stack/stack-action),
+TabBar (member by 3, admin by 4), Segmented (default/focus/disabled), Dialog
+(destructive/confirm), Toast (success/success-undo/info/warning/loading/error),
+EmptyState (peers/search/approvals/blocked), RuleCard
+(active/disabled/error/focus/pending), TrayIcon (5 states by light or dark
+menu bar), Keycap.
 
 ## Decisions
 
 - Status first: the Connection card and its switch lead every Red screen.
 - A network state is never colour alone: shape plus text on every indicator.
+- No decorative glyphs in the UI text: no arrows, middle dots, bullets,
+  check or cross marks, ellipsis characters, guillemets or dashes used as
+  separators. What they tried to say is designed instead:
+  - metadata is a phrase with commas ("De sergio, en devs") or a labelled
+    DetailRow, never "a · b";
+  - path and latency are their own columns in PeerRow (latency right-aligned
+    in a 36 px column, so values line up across rows);
+  - direction and navigation are chevron icons from the icon set (rule
+    subject to target, submenus, pushes in the flow map);
+  - status is a chip or badge with colour and a word ("Usada", "Vencida");
+  - a check in a menu is the `check` icon; keyboard accelerators are text
+    ("Ctrl+D") because the OS draws them;
+  - work in progress is a spinner icon plus a verb without an ellipsis
+    ("Conectando");
+  - long values (links, fingerprints) are cut by the layout with a fade at
+    the right edge, never with an ellipsis character;
+  - quoted names are set in semibold instead of quotation marks;
+  - an empty value is a word ("Sin asignar"), never a dash.
+- Choose, don't type: every field that names something in the directory
+  (groups, people, devices, exit nodes, DNS profiles, roles, invite target)
+  is a picker: search, checkbox or radio rows with counts, chips of what is
+  chosen and the count in the field label. Free text is left for names,
+  addresses, secrets and descriptions.
 - Blocked explains itself: the detail names the missing rule and offers
   "Pedir acceso" (member) or "Crear regla" and "Probar acceso" (admin).
 - Admin lives in the tray, no web console: short lists, one-column editors,
   "Probar acceso" to check a rule before saving it.
 - Destructive actions use a dialog naming the object and the consequence;
-  everything else applies at once with a toast and undo.
+  everything else applies at once with a snackbar and undo.
+- Invites travel as a link and a QR that carry everything needed to join;
+  the person who opens one confirms the organisation and coordinator before
+  joining. The invite is shown once. Details in `design/invites.md`.
 - Invite-code users appear as guests ("Invitado") with a path to link an
   account; linking keeps their devices and groups.
 - Federation screens exist from the start: peer organisations, pending
   peerings, fingerprint check, and what each side shares.
 - Mobile keeps the structure and adds status bar, home indicator, 48 px
-  targets, 16 px body and the native share sheet.
+  targets, 16 px body, the native share sheet and a QR scanner.
 
 ## Known gaps in the Penpot file
 
-- The QR on the invite screen is a placeholder.
-- Focus states are missing for Chip, NavRow, PeerRow, Search, Segmented and RuleCard.
-- Some rows are detached instances (swapped icons); re-link them before handing off.
+- Some rows on pages 03 to 06 are detached PeerRow copies; they carry the
+  new latency column by hand. Re-link them before handing off.
+- PickerRow has one type badge per variant (group); person, device and
+  placeholder rows on I02 are detached to swap the badge icon. A `Kind`
+  property would remove that.
+- The NavRow on J05 still shows the library's default icon.
