@@ -318,7 +318,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             None => config,
         };
         let resolver = Arc::new(Resolver::new(
-            ResolverConfig::default(),
+            ResolverConfig::compact(),
             Upstreams::from(Vec::new()),
         ));
         let mut serving = Serving {
@@ -346,7 +346,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             }
         }
         let own = SocketAddr::new(IpAddr::V6(OrgPrefix::device_address(netmap.node)), 53);
-        match Server::bind(own, Arc::clone(&serving.resolver), ServerConfig::default()).await {
+        match Server::bind(own, Arc::clone(&serving.resolver), exit_dns_limits()).await {
             Ok(server) => serving.dns = Some(server),
             Err(error) => tracing::warn!(
                 error = %error_chain(&error),
@@ -666,6 +666,17 @@ fn count(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
+/// Listener limits of the exit node's DNS forwarder: every exit user
+/// shares it, so fewer queries in flight than the local stub (each holds
+/// a parsed upstream answer).
+fn exit_dns_limits() -> ServerConfig {
+    ServerConfig {
+        max_inflight_udp: 128,
+        max_tcp_connections: 32,
+        ..ServerConfig::default()
+    }
+}
+
 /// The exit node's resolver for its users: its overlay address, port 53.
 pub(crate) fn exit_resolver(exit: DeviceId) -> SocketAddr {
     SocketAddr::new(IpAddr::V6(OrgPrefix::device_address(exit)), 53)
@@ -754,6 +765,16 @@ fn watch_dns(tasks: &mut JoinSet<()>, dns: &SystemDns, events: mpsc::Sender<Tunn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_dns_runs_on_tight_limits() {
+        let limits = exit_dns_limits();
+        assert!(limits.max_inflight_udp <= 128);
+        assert!(limits.rate_limit.is_some());
+        let resolver = ResolverConfig::compact();
+        assert!(resolver.cache.max_bytes <= 4 << 20);
+        assert!(resolver.forward.max_tcp_answer <= 8_192);
+    }
 
     #[test]
     fn journals_live_in_the_state_directory() {

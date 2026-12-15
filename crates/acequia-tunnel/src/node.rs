@@ -30,7 +30,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use acequia_core::{AliasTable, Netmap, OrgPrefix};
-use acequia_dns::{CacheConfig, MeshDomains, ResolverConfig};
+use acequia_dns::{MeshDomains, ResolverConfig};
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
 use acequia_ipc::{
     Event, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES, MAX_PEERS_PAGE, Reply, Request,
@@ -99,13 +99,7 @@ impl NodeConfig {
                 max_flows: 8_192,
                 ..ConntrackConfig::default()
             },
-            resolver: ResolverConfig {
-                cache: CacheConfig {
-                    max_entries: 1_000,
-                    ..CacheConfig::default()
-                },
-                ..ResolverConfig::default()
-            },
+            resolver: ResolverConfig::compact(),
             batch: BatchSize::small(),
         }
     }
