@@ -57,8 +57,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use std::time::Duration;
 
 use ::zudp::{
-    DisconnectReason, HandshakeMode, KeyPolicy, Keypair, Packet, PeerAddr, PeerEvent, RawBytes, RecvBufferSizes,
-    Zudp, ZudpSender, ZudpSocket,
+    DisconnectReason, HandshakeMode, KeyPolicy, Keypair, Packet, PeerAddr, PeerEvent, RawBytes,
+    RecvBufferSizes, Zudp, ZudpSender, ZudpSocket,
 };
 use acequia_core::control::PeerEndpoints;
 use acequia_core::{DeviceId, DevicePublicKey};

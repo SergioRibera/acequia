@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use acequia_ipc::tunnel::StartOptions;
 use acequia_ipc::{MAX_REQUEST_BYTES, TunnelState, codec};
+use acequia_session::SocketHook;
 use istmo_vpn::{
     DnsConfig, IpNet, LifecycleEvent, StartTrigger, StopReason, TokioTunDevice, TunnelClient,
     TunnelConfig, TunnelError, TunnelHandler,
@@ -122,6 +123,7 @@ impl TunnelHandler for MobileTunnel {
         let host = IstmoHost {
             client: Arc::clone(&client),
             runtime: runtime.handle().clone(),
+            socket_hook: protect_hook(&client)?,
         };
         let started = runtime.spawn(async move {
             let data_plane = ZudpDataPlane::new(ZudpSettings {
@@ -227,10 +229,45 @@ async fn follow_underlay(client: Arc<TunnelClient>, node: Arc<TunnelNode>) {
     }
 }
 
+/// What keeps the node's sockets out of its own tunnel.
+///
+/// Android: `VpnService.protect` on every socket, synchronously on the
+/// thread that binds it (istmo's [`ProtectHandle`](istmo_vpn::ProtectHandle));
+/// a socket that cannot be protected fails its bind, so nothing the node
+/// sends to the coordinator, the relay or a peer is ever routed into the
+/// tunnel. iOS: nothing, a packet tunnel provider's own sockets never
+/// enter its tunnel.
+///
+/// # Errors
+///
+/// Android: [`TunnelError::Failed`] when the service has not bound istmo's
+/// protector (it binds it before starting the handler).
+#[cfg(target_os = "android")]
+fn protect_hook(client: &TunnelClient) -> Result<Option<SocketHook>, TunnelError> {
+    let protect = client
+        .protect_handle()
+        .map_err(|error| TunnelError::Failed(format!("socket protection: {error}")))?;
+    Ok(Some(SocketHook::new(move |socket| {
+        protect.protect(socket).map_err(io::Error::from)
+    })))
+}
+
+/// What keeps the node's sockets out of its own tunnel: nothing outside
+/// Android (see the Android version).
+#[cfg(not(target_os = "android"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "one signature with the Android version, which can fail"
+)]
+const fn protect_hook(_client: &TunnelClient) -> Result<Option<SocketHook>, TunnelError> {
+    Ok(None)
+}
+
 /// The OS tunnel through istmo-vpn.
 struct IstmoHost {
     client: Arc<TunnelClient>,
     runtime: tokio::runtime::Handle,
+    socket_hook: Option<SocketHook>,
 }
 
 impl TunnelHost for IstmoHost {
@@ -271,6 +308,10 @@ impl TunnelHost for IstmoHost {
                 tracing::debug!(%error, "event not delivered to the app");
             }
         });
+    }
+
+    fn socket_hook(&self) -> Option<SocketHook> {
+        self.socket_hook.clone()
     }
 }
 

@@ -18,7 +18,11 @@
 //!
 //! Unlike the desktop service, the node does not serve exit traffic, use
 //! an exit node, download blocklists or report posture yet, and the OS
-//! owns routes and system DNS.
+//! owns routes and system DNS. The node's own sockets stay out of the
+//! tunnel whatever it routes: the host's [`TunnelHost::socket_hook`]
+//! (Android's `VpnService.protect`) runs on the control session's and the
+//! data plane's sockets, so a tunnel holding more than mesh prefixes (an
+//! exit node) does not carry its own underlay.
 
 mod driver;
 
@@ -36,6 +40,7 @@ use acequia_ipc::{
     Event, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES, MAX_PEERS_PAGE, Reply, Request,
     Response, Topics, TunnelState, codec,
 };
+use acequia_session::SocketHook;
 use istmo_vpn::IpPrefix;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -188,6 +193,14 @@ pub trait TunnelHost: Send + Sync + 'static {
     /// Hands an encoded [`Event`] to the app. Undeliverable events may be
     /// dropped: the app reads the status again when it comes back.
     fn send_to_app(&self, event: Vec<u8>);
+
+    /// What keeps the node's own sockets (the control session's and the
+    /// data plane's) out of the tunnel: run on every one of them once it
+    /// is bound. `None` when the OS keeps them out already (iOS: a packet
+    /// tunnel provider's sockets never enter its tunnel).
+    fn socket_hook(&self) -> Option<SocketHook> {
+        None
+    }
 }
 
 /// Why the node could not start.

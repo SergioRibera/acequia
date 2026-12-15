@@ -264,20 +264,12 @@ checks its own grant before forwarding.
   (`SO_PEERCRED` / `getpeereid`, named-pipe ACLs and client token on Windows).
   To be added to istmo.
 - **Mobile VPN entry points.** Done: `istmo-vpn` (`tunnel` feature) with
-  packet I/O on the OS tunnel device and the underlay's resolvers.
-  Remaining: the data plane's and the control session's sockets are not
-  `VpnService.protect`ed, which an exit node on a phone needs. zudp now runs
-  a synchronous hook on every data socket (rebinds included) and acequia
-  passes one through `SocketHook`, but istmo's
-  `TunnelClient::protect_socket` is async (a call to the provider): istmo
-  needs a synchronous protect for a borrowed descriptor (JNI from the
-  tunnel process) before the mobile tunnel can route more than mesh
-  prefixes.
-- **Reverse path filtering.** The desktop socket bypass on Linux needs
-  loose `rp_filter` on the physical interface (replies to marked sockets
-  come from addresses the main table routes into the tunnel). The service
-  reads the sysctls and warns; istmo offers no safe, journaled way to
-  relax them for the tunnel's lifetime.
+  packet I/O on the OS tunnel device and the underlay's resolvers, and a
+  synchronous `ProtectHandle` (`TunnelClient::protect_handle`): on Android
+  the mobile tunnel protects every control and data-plane socket with
+  `VpnService.protect` through its `SocketHook` (rebinds included), so it
+  can route more than mesh prefixes (an exit node on a phone). iOS needs
+  nothing: a packet tunnel provider's own sockets never enter its tunnel.
 - **Service install/supervision** on each desktop OS (systemd unit, Windows
   service, launchd daemon), likely next to `istmo-autostart`.
 - **Device posture.** No istmo plugin reads disk encryption (FileVault,
