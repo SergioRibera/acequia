@@ -3,9 +3,7 @@
 # - client: the `acequia` app (UI/tray) and the privileged `acequia-service`.
 # - server: `acequia-coordinator`.
 #
-# Needs a committed Cargo.lock (`cargo generate-lockfile` once). Git
-# dependencies, e.g. a `[patch.crates-io]` pointing at an istmo checkout,
-# also need their hash in `cargoLock.outputHashes`.
+# Needs a committed Cargo.lock (`cargo generate-lockfile` once).
 {
   pkgs,
   lib,
@@ -62,8 +60,8 @@ let
       inherit pname version src;
       cargoLock = {
         inherit lockFile;
-        # Git dependencies (a `[patch]` to an unreleased istmo) are fetched
-        # by their locked revision, so bumping it needs no hash update.
+        # Git dependencies (e.g. a `[patch]` to an unreleased istmo) are
+        # fetched by their locked revision, so bumping it needs no hash update.
         allowBuiltinFetchGit = true;
       };
       nativeBuildInputs = [ pkgs.pkg-config ];

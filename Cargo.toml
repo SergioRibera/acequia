@@ -46,11 +46,11 @@ zudp          = { version = "0.4", default-features = false, features = ["securi
 clap               = { version = "4.6", features = ["derive", "env"] }
 # Layered configuration (file + env + CLI); paths come from istmo-core.
 confex             = { version = "0.2", default-features = false, features = ["macros", "toml"] }
-istmo-core         = "0.1.1-alpha.10"
+istmo-core         = "0.1.1-alpha.11"
 # `ServiceHost` and `#[istmo::service]` run `serve` under systemd, launchd
 # and the Windows SCM.
-istmo-macros       = "0.1.1-alpha.10"
-istmo-plugins      = "0.1.1-alpha.10"
+istmo-macros       = "0.1.1-alpha.11"
+istmo-plugins      = "0.1.1-alpha.11"
 # X25519 public key of the coordinator's transport key file.
 curve25519-dalek   = "5.1"
 # Control protocol codec (see the decision log).
@@ -99,13 +99,13 @@ path = "src/main.rs"
 # `game-activity`: the Android host is `IstmoGameActivity`, a
 # `ComponentActivity`, so plugins whose backend needs the activity
 # (sign-in, share, file picker, …) work out of the box.
-istmo = { version = "0.1.1-alpha.10", default-features = false, features = ["game-activity"] }
+istmo = { version = "0.1.1-alpha.11", default-features = false, features = ["game-activity"] }
 log   = "0.4"
 
 # Plugin crates. Their build scripts hand their manifest to `build.rs`,
 # so `istmo::runtime!()` wires the clients and the native projects get
 # the backends without further setup.
-istmo-opener          = "0.1.1-alpha.10"
+istmo-opener          = "0.1.1-alpha.11"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
@@ -113,7 +113,7 @@ android_logger = "0.14"
 [build-dependencies]
 # `istmo_build::emit()` reads `istmo.toml`, collects every plugin's
 # manifest and contract, and generates the Kotlin / Swift glue.
-istmo-build = "0.1.1-alpha.10"
+istmo-build = "0.1.1-alpha.11"
 
 [lints.rust]
 # Toolchains older than clippy 1.100 do not know `unused_async_trait_impl`.
@@ -132,15 +132,3 @@ missing_panics_doc = "allow"
 # Plugin traits are async; sync backends implement them with `async fn`
 # rather than hand-built `std::future::ready` futures.
 unused_async_trait_impl = "allow"
-
-# istmo from its pushed `main` until the next alpha is published.
-[patch.crates-io]
-istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
-istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
-istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
-istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
-istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
-istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
-istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
-istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }
-istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "dffb772fa1fb753906d044f52bb08b33e7a87833" }

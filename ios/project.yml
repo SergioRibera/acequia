@@ -21,7 +21,7 @@ options:
 packages:
   IstmoRuntime:
     url: https://github.com/SergioRibera/istmo
-    exactVersion: "0.1.1-alpha.10"
+    exactVersion: "0.1.1-alpha.11"
 
 settings:
   base:
