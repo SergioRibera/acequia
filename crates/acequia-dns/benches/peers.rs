@@ -686,7 +686,6 @@ mod heap {
         bencher.bench(|| Envelope::<ServerMessage>::decode(&fixture.snapshot, home).unwrap());
     }
 
-
     /// The rule set alone, which the inbound filter scans.
     #[divan::bench(args = sizes(), sample_count = 3, sample_size = 1)]
     fn rules(bencher: Bencher<'_, '_>, peers: u32) {

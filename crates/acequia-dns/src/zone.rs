@@ -245,7 +245,11 @@ impl MeshZones {
         }
         for device in &changes.upserted {
             if let Some(peer) = netmap.peers.get(device) {
-                self.upsert(*device, &peer.record.unverified().name, aliases.get(*device));
+                self.upsert(
+                    *device,
+                    &peer.record.unverified().name,
+                    aliases.get(*device),
+                );
             }
         }
         let realiased = alias_changes
@@ -308,8 +312,7 @@ impl MeshZones {
             Some(Holders::One(other)) => {
                 let other = *other;
                 self.unindex(other);
-                self.by_name
-                    .insert(key, Holders::Shared(vec![other, slot]));
+                self.by_name.insert(key, Holders::Shared(vec![other, slot]));
                 self.shared += 1;
             }
             Some(Holders::Shared(slots)) => slots.push(slot),
@@ -389,8 +392,8 @@ impl MeshZones {
             *free = Some(host);
             return slot;
         }
-        let slot = u32::try_from(self.hosts.len())
-            .expect("invariant: fewer than 2^32 named devices");
+        let slot =
+            u32::try_from(self.hosts.len()).expect("invariant: fewer than 2^32 named devices");
         self.hosts.push(Some(host));
         slot
     }
@@ -439,7 +442,6 @@ impl MeshZones {
             self.by_v4.remove(&v4);
         }
     }
-
 
     /// Answer for `name`/`qtype`, or `None` when the name is outside every
     /// mesh zone and must be resolved elsewhere.
@@ -616,7 +618,6 @@ impl MeshZones {
         soa_record: Record,
     ) -> Authoritative {
         let Some(host) = host.and_then(|&slot| self.host(slot)) else {
-
             return Authoritative::nx(soa_record);
         };
         let answers = if matches!(qtype, RecordType::PTR | RecordType::ANY) {
@@ -925,7 +926,6 @@ mod tests {
 
     #[test]
     fn duplicate_names_do_not_resolve() {
-
         let mut f = fixture();
         let key = OrgSigningKey::from_secret(&[1; 32]);
         let twin = peer(&key, 4, "laptop");
