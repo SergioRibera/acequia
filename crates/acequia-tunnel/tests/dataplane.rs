@@ -264,6 +264,48 @@ async fn a_key_belongs_to_one_device() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_reachable_at_many_addresses_gets_one_session() {
+    // Every 127/8 address reaches a socket bound to 0.0.0.0: eight
+    // endpoints of one peer, all answering. Dials used to handshake with
+    // all of them at once, leaving the two ends with different sessions:
+    // the packet held for the session, or later ones, went missing.
+    let plane = plane();
+    for round in 0..10u8 {
+        let a = node(&plane, 1).await;
+        let b = node(&plane, 2).await;
+        allow(&plane, &a, &b);
+        allow(&plane, &b, &a);
+        let port = b.io.port();
+        let many: Vec<SocketAddr> = (1..=8u8)
+            .map(|host| SocketAddr::from(([127, 0, 0, host], port)))
+            .collect();
+        plane.peer_endpoints(
+            &a.io,
+            &PeerEndpoints {
+                peer: b.id,
+                endpoints: many,
+            },
+        );
+        send(&a, b.id, &[round; 64]).await;
+        assert_eq!(
+            receive(&b, PATIENCE).await,
+            Some(vec![(a.id, vec![round; 64])]),
+            "round {round}: the held packet"
+        );
+        for n in 0..20u8 {
+            send(&a, b.id, &[n; 32]).await;
+            assert_eq!(
+                receive(&b, PATIENCE).await,
+                Some(vec![(a.id, vec![n; 32])]),
+                "round {round}: packet {n}"
+            );
+        }
+        plane.revoke_peer(&b.io, a.id);
+        until("a saw the session end", || a.io.relayed(b.id).is_none()).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn keys_never_allowed_get_no_session() {
     let plane = plane();
     let a = node(&plane, 1).await;
