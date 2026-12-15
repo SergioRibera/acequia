@@ -217,4 +217,4 @@ istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "2
 # zudp from git until 0.5 is published: wire version 6 (flow-controlled
 # reliable streams, authenticated Close), IK-only sockets, the runtime key
 # allowlist and relay path validation.
-zudp                 = { git = "https://github.com/OxidShell/zudp", rev = "cbbae4d4846d34fbe4665fb4069aee762f35c1f6" }
+zudp                 = { git = "https://github.com/OxidShell/zudp", rev = "74965872ba2cd1804563cfb0af93d489a4445518" }

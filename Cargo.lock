@@ -347,6 +347,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -7173,7 +7174,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -9046,7 +9047,7 @@ dependencies = [
 [[package]]
 name = "zudp"
 version = "0.5.0"
-source = "git+https://github.com/OxidShell/zudp?rev=cbbae4d4846d34fbe4665fb4069aee762f35c1f6#cbbae4d4846d34fbe4665fb4069aee762f35c1f6"
+source = "git+https://github.com/OxidShell/zudp?rev=74965872ba2cd1804563cfb0af93d489a4445518#74965872ba2cd1804563cfb0af93d489a4445518"
 dependencies = [
  "bytes",
  "dashmap",

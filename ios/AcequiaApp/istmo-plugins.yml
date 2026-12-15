@@ -7,13 +7,13 @@
 targets:
   AcequiaApp:
     sources:
-      - path: "../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/2f3e07f/plugins/opener/native/ios"
+      - path: "../../../../../../../../.cargo/git/checkouts/istmo-825a331e2f073a26/2f3e07f/plugins/opener/native/ios"
         name: ISTMO_OPENER
         type: group
         createIntermediateGroups: true
         excludes:
           - "*.fragment"
-      - path: "../../../../../.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/istmo-share-0.1.1-alpha.11/native/ios"
+      - path: "../../../../../../../../.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/istmo-share-0.1.1-alpha.11/native/ios"
         name: ISTMO_SHARE
         type: group
         createIntermediateGroups: true
