@@ -24,16 +24,22 @@ use std::time::Duration;
 
 use acequia_cli::Cli;
 use acequia_coordinator::keys::OrgKeyFile;
-use acequia_coordinator::model::SystemClock;
+use acequia_coordinator::model::{SystemClock, UserName};
 use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::store::Store;
 use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
 use acequia_core::control::RedeemInvite;
+use acequia_core::control::admin::{
+    AdminCall, AdminError, AdminEvent, AdminReply, Change, Effect, Notice, RequestBox, Role,
+    RuleFilter, RuleSpec, Selector, Submitted, Target, Verdict,
+};
 use acequia_core::{
-    DeviceId, DeviceName, DevicePublicKey, OrgDomain, OrgPrefix, OutboundMode, StaticKeypair,
+    CheckKind, DeviceId, DeviceName, DevicePublicKey, InviteCode, OrgDomain, OrgPrefix,
+    OutboundMode, PostureCheck, PostureValue, StaticKeypair,
 };
 use acequia_ipc::{
-    Client, IpcError, LoginState, PeerInfo, Reply, Request, Response, Status, TunnelState, codec,
+    Client, Event, IpcError, LoginState, PeerInfo, Reply, Request, Response, Status, Topics,
+    TunnelState, codec,
 };
 use acequia_service::Daemon;
 use acequia_service::config::{Config, Paths, SessionTuning, Settings};
@@ -1095,5 +1101,380 @@ async fn lazy_nodes_look_peers_up_by_name_and_address() {
     for task in mirrors {
         task.abort();
     }
+    control.stop().await;
+}
+
+/// Posture as the e2e device reports it: an encrypted disk, nothing else
+/// known but the client version.
+struct EncryptedDisk;
+
+impl acequia_service::posture::PostureProbe for EncryptedDisk {
+    fn value(&self, check: CheckKind) -> Option<PostureValue> {
+        match check {
+            CheckKind::DiskEncrypted => Some(PostureValue::DiskEncrypted(true)),
+            CheckKind::ClientVersion => Some(PostureValue::ClientVersion(
+                acequia_service::posture::client_version(),
+            )),
+            CheckKind::OsCurrent | CheckKind::ScreenLock | CheckKind::Firewall => None,
+        }
+    }
+}
+
+/// An admin call through the daemon's IPC endpoint.
+async fn admin_call(
+    client: &Client,
+    call: AdminCall,
+) -> Result<AdminReply, acequia_ipc::ClientError> {
+    let client = client.clone();
+    blocking(move || client.admin(call)).await
+}
+
+/// An admin call through the handler, as `caller`.
+async fn admin_as(daemon: &Daemon, caller: Caller, call: AdminCall) -> Result<Reply, IpcError> {
+    let handler = daemon.handler();
+    let bytes = codec::encode(&Request::Admin(Box::new(call))).unwrap();
+    let response = blocking(move || handler.handle(&caller, &bytes)).await;
+    codec::decode::<Response>(&response, 1 << 20).unwrap()
+}
+
+fn rule(name: &str, who: Target, to: Target, requires: Vec<PostureCheck>) -> RuleSpec {
+    RuleSpec {
+        name: name.to_owned(),
+        description: String::new(),
+        effect: Effect::Allow,
+        enabled: true,
+        who: Selector {
+            any_of: vec![who],
+            except: Vec::new(),
+        },
+        reaches: Selector {
+            any_of: vec![to],
+            except: Vec::new(),
+        },
+        ports: Vec::new(),
+        schedule: None,
+        requires,
+    }
+}
+
+/// The next notice on `events` that `pick` accepts.
+async fn notice_until<T: Send + 'static>(
+    events: Arc<acequia_ipc::EventStream>,
+    pick: impl Fn(&Notice) -> Option<T> + Send + 'static,
+) -> T {
+    blocking(move || {
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while std::time::Instant::now() < deadline {
+            if let Some(Event::Notice(notice)) =
+                events.recv_timeout(Duration::from_secs(1)).unwrap()
+                && let Some(found) = pick(&notice)
+            {
+                return found;
+            }
+        }
+        panic!("no such notice");
+    })
+    .await
+}
+
+/// Creates the user `name` as an owner and an invitation for them.
+async fn owner(control: &Control, name: &str) -> (acequia_core::UserId, InviteCode) {
+    let user = control
+        .admin
+        .create_user(UserName::try_from(name).unwrap(), false, None)
+        .await
+        .unwrap()
+        .id;
+    control
+        .admin
+        .apply_as_operator(Change::RoleSet {
+            user,
+            role: Role::Owner,
+            member: true,
+        })
+        .await
+        .unwrap();
+    let (_, code) = control
+        .admin
+        .create_invite(NewInvite {
+            target: NewInviteTarget::User(user),
+            max_uses: Some(1),
+            ttl: Duration::from_secs(3600),
+        })
+        .await
+        .unwrap();
+    (user, code)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario: each step starts from the previous one's state"
+)]
+async fn the_operator_administers_through_the_daemon() {
+    logs();
+    loopback_up().await;
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let db = control.device("db").await;
+    let (alice, code) = owner(&control, "alice").await;
+
+    let hub = LoopbackHub::default();
+    let settings = settings(dir.path(), &control);
+    let run_dir: PathBuf = settings.ipc_directory.clone().unwrap();
+    let daemon = Daemon::start_with(
+        settings,
+        hub.clone(),
+        Arc::new(LogRing::default()),
+        Arc::new(EncryptedDisk),
+    )
+    .await
+    .unwrap();
+    let client = Client::from(acequia_ipc::endpoint().with_directory(&run_dir));
+    within("login", cli(&run_dir, &["login", &code.to_string()]))
+        .await
+        .unwrap();
+    let status = status_until(&client, "connected", |s| {
+        s.session == acequia_ipc::SessionState::Connected && s.netmap.is_some()
+    })
+    .await;
+    let LoginState::LoggedIn(me) = &status.login else {
+        panic!("{status:#?}")
+    };
+    let laptop = me.id;
+
+    // Notices and posture reach subscribers allowed to act as the
+    // device's owner (root of the namespace is an administrator).
+    let events = {
+        let client = client.clone();
+        Arc::new(
+            blocking(move || {
+                client.subscribe(Topics {
+                    notices: true,
+                    posture: true,
+                    ..Topics::default()
+                })
+            })
+            .await
+            .unwrap(),
+        )
+    };
+    assert!(matches!(events.snapshot(), [Event::Posture(_)]));
+
+    // The operator reads who they are and the rules.
+    let AdminReply::WhoAmI(who) = admin_call(&client, AdminCall::WhoAmI).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(who.user, alice);
+    assert_eq!(who.device, laptop);
+    assert_eq!(who.roles, vec![Role::Owner]);
+    let out = cli(&run_dir, &["admin", "rules"]).await.unwrap();
+    assert!(out.contains("advanced"), "{out}");
+    let AdminReply::Rules { rules, version } = admin_call(
+        &client,
+        AdminCall::Rules {
+            filter: RuleFilter::All,
+            query: String::new(),
+            cursor: 0,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(rules.len(), 1, "the advanced permit-all");
+
+    // Preview, then submit as the sole owner: applied at once.
+    let change = Change::RuleCreate(rule(
+        "laptop to db",
+        Target::Device(laptop),
+        Target::Device(db),
+        vec![PostureCheck::DiskEncrypted],
+    ));
+    let AdminReply::Preview(preview) = admin_call(
+        &client,
+        AdminCall::Preview {
+            change: change.clone(),
+            base_version: version,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!()
+    };
+    assert!(!preview.needs_approval);
+    let AdminReply::Submitted(Submitted::Applied { version: applied }) = admin_call(
+        &client,
+        AdminCall::Submit {
+            change,
+            base_version: version,
+            note: "db access".to_owned(),
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!()
+    };
+    assert!(applied > version);
+    // Invalid changes come back as the coordinator's typed refusal.
+    let error = admin_call(
+        &client,
+        AdminCall::Submit {
+            change: Change::RuleCreate(rule(
+                "",
+                Target::Device(laptop),
+                Target::Device(db),
+                vec![],
+            )),
+            base_version: applied,
+            note: String::new(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, acequia_ipc::ClientError::Service(IpcError::Admin(AdminError::Invalid(problems))) if !problems.is_empty()),
+        "{error:?}"
+    );
+
+    // The rule requires an encrypted disk of the laptop: the coordinator
+    // asks for it, the daemon reports it and the coordinator holds it.
+    let reported = blocking({
+        let client = client.clone();
+        move || {
+            let deadline = std::time::Instant::now() + PATIENCE;
+            loop {
+                if let Ok(Reply::Posture(state)) = client.request(&Request::Posture)
+                    && let Some(report) = state.reported
+                    && state.required.checks.contains(&CheckKind::DiskEncrypted)
+                {
+                    return report;
+                }
+                assert!(std::time::Instant::now() < deadline, "never reported");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    })
+    .await;
+    assert!(reported.values.contains(&PostureValue::DiskEncrypted(true)));
+    let posture = within("posture at the coordinator", async {
+        loop {
+            if let Ok(AdminReply::Posture(view)) = admin_call(&client, AdminCall::MyPosture).await
+                && view.satisfied.contains(&PostureCheck::DiskEncrypted)
+            {
+                return view;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(posture.device, laptop);
+
+    // Explain: the laptop reaches db through the new rule.
+    let AdminReply::Explanation(explanation) = admin_call(
+        &client,
+        AdminCall::Explain {
+            from: laptop,
+            to: db,
+            port: None,
+            at: None,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(explanation.verdict, Verdict::Allowed);
+    let out = cli(&run_dir, &["admin", "explain", "laptop", "db"])
+        .await
+        .unwrap();
+    assert!(out.contains("allowed"), "{out}");
+
+    // A second owner joins from another device: their change becomes a
+    // request the operator is told about and approves.
+    let (_bob, bob_code) = owner(&control, "bob").await;
+    let (bob_session, mut bob_events) = acequia_session::Session::start(
+        acequia_session::SessionConfig::new(
+            control.addr,
+            control.key.coordinator_key(),
+            StaticKeypair::generate().unwrap(),
+        ),
+        acequia_session::Credentials::Invite {
+            code: bob_code,
+            name: DeviceName::try_from("bob-phone").unwrap(),
+        },
+        None,
+    );
+    within("bob connects", async {
+        while let Some(event) = bob_events.recv().await {
+            if matches!(event, acequia_session::Event::Netmap { .. }) {
+                return;
+            }
+        }
+        panic!("bob's session ended");
+    })
+    .await;
+    let base = bob_session.who_am_i().await.unwrap().policy_version;
+    let submitted = bob_session
+        .submit(
+            Change::RuleCreate(rule(
+                "db to laptop",
+                Target::Device(db),
+                Target::Device(laptop),
+                vec![],
+            )),
+            base,
+            "the other way too".to_owned(),
+        )
+        .await
+        .unwrap();
+    let Submitted::Requested { id, .. } = submitted else {
+        panic!("{submitted:?}")
+    };
+    let notified = notice_until(Arc::clone(&events), move |notice| match notice {
+        Notice::Admin(AdminEvent::RequestCreated { id: created, .. }) if *created == id => {
+            Some(*created)
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(notified, id);
+    let out = cli(&run_dir, &["admin", "requests"]).await.unwrap();
+    assert!(out.contains(&id.to_string()), "{out}");
+    let AdminReply::Requests(to_approve) = admin_call(
+        &client,
+        AdminCall::Requests {
+            mailbox: RequestBox::ToApprove,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        to_approve.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![id]
+    );
+    let out = cli(&run_dir, &["admin", "approve", &id.to_string()])
+        .await
+        .unwrap();
+    assert!(out.contains("applied as v"), "{out}");
+
+    // Another OS user is refused before anything reaches the coordinator;
+    // once named the operator, the same user gets through.
+    let other = Caller::new(UserId::from_uid(65_534), false);
+    assert_eq!(
+        admin_as(&daemon, other.clone(), AdminCall::WhoAmI).await,
+        Err(IpcError::Denied)
+    );
+    cli(&run_dir, &["set", "operator", "nobody"]).await.unwrap();
+    assert!(matches!(
+        admin_as(&daemon, other, AdminCall::WhoAmI).await,
+        Ok(Reply::Admin(reply)) if matches!(*reply, AdminReply::WhoAmI(_))
+    ));
+
+    bob_session.shutdown().await;
+    within("shutdown", daemon.shutdown()).await;
     control.stop().await;
 }
