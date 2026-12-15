@@ -144,7 +144,10 @@
               {
                 name = "acequia-coordinator";
                 description = "acequia coordinator";
-                exec = installedBin id "acequia-coordinator";
+                exec = "${installedBin id "acequia-coordinator"} serve";
+                # `serve` reports READY=1 once its listener is bound
+                # (istmo's ServiceHost with explicit readiness).
+                type = "notify";
                 restart = "always";
                 startAtBoot = true;
                 # It binds its public listeners on start.
