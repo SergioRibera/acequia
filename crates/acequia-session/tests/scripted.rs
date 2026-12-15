@@ -60,7 +60,8 @@ impl Coordinator {
                 if self.current.is_some_and(|current| current != packet.from) {
                     continue;
                 }
-                let message = Envelope::<ClientMessage>::decode(&packet.msg.0)
+                let home = Some(self.org.public_key().org_id());
+                let message = Envelope::<ClientMessage>::decode(&packet.msg.0, home)
                     .unwrap()
                     .message;
                 if matches!(message, ClientMessage::Keepalive(_)) {
@@ -76,7 +77,7 @@ impl Coordinator {
 
     async fn send(&self, message: ServerMessage) {
         let frame = Envelope::new(ProtocolVersion::V1, message)
-            .encode()
+            .encode(Some(self.org.public_key().org_id()))
             .unwrap();
         self.socket
             .sender()
@@ -135,9 +136,12 @@ impl Coordinator {
                 blocklists: BTreeSet::new(),
                 upstream: Vec::new(),
             },
+            outbound: acequia_core::OutboundMode::Ahead,
         }
     }
 }
+
+
 
 async fn next_event(events: &mut mpsc::Receiver<Event>) -> Event {
     tokio::time::timeout(PATIENCE, events.recv())
@@ -210,7 +214,7 @@ async fn a_lost_registration_is_redeemed_again_then_the_device_authenticates() {
             version: NetmapVersion(3)
         })
     );
-    assert!(matches!(next_event(&mut events).await, Event::Netmap(_)));
+    assert!(matches!(next_event(&mut events).await, Event::Netmap { .. }));
 
     // From now on the session is the device's: it authenticates, resuming
     // from the netmap it holds.

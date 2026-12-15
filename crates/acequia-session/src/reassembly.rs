@@ -1,5 +1,6 @@
 //! Reassembly of chunked netmap transfers, bounded in size.
 
+use acequia_core::OrgId;
 use acequia_core::control::{NetmapChunk, NetmapPayload, PayloadError, TransferId};
 
 /// What a chunk did to the transfer.
@@ -83,7 +84,11 @@ impl Reassembly {
     /// # Errors
     ///
     /// [`ChunkError`]; the transfer in progress is dropped.
-    pub(crate) fn push(&mut self, chunk: &NetmapChunk) -> Result<Step, ChunkError> {
+    pub(crate) fn push(
+        &mut self,
+        chunk: &NetmapChunk,
+        home: Option<OrgId>,
+    ) -> Result<Step, ChunkError> {
         if chunk.index == 0 {
             self.partial = None;
             let fits = usize::try_from(chunk.size).is_ok_and(|size| size <= self.limit);
@@ -135,7 +140,7 @@ impl Reassembly {
         if u64::try_from(done.data.len()).ok() != Some(done.size) {
             return Err(ChunkError::Inconsistent(done.transfer));
         }
-        NetmapPayload::decode(&done.data)
+        NetmapPayload::decode(&done.data, home)
             .map(|payload| Step::Complete(Box::new(payload)))
             .map_err(ChunkError::Malformed)
     }
@@ -154,7 +159,7 @@ mod tests {
     }
 
     fn chunks(transfer: u64, size: usize) -> Vec<NetmapChunk> {
-        split(TransferId(transfer), &payload().encode().unwrap(), size)
+        split(TransferId(transfer), &payload().encode(None).unwrap(), size)
     }
 
     #[test]
@@ -164,7 +169,7 @@ mod tests {
         let mut reassembly = Reassembly::new(1024);
         let last = chunks.len() - 1;
         for (at, chunk) in chunks.into_iter().enumerate() {
-            match reassembly.push(&chunk).unwrap() {
+            match reassembly.push(&chunk, None).unwrap() {
                 Step::Pending => assert!(at < last),
                 Step::Complete(payload) => {
                     assert_eq!(at, last);
@@ -187,7 +192,7 @@ mod tests {
             data: vec![0; 4],
         };
         assert!(matches!(
-            reassembly.push(&first),
+            reassembly.push(&first, None),
             Err(ChunkError::TooLarge { size, limit: 8 }) if size == 1 << 40
         ));
         assert!(!reassembly.in_progress());
@@ -203,9 +208,9 @@ mod tests {
             size: 6,
             data: vec![0; 4],
         };
-        assert!(matches!(reassembly.push(&chunk(0)), Ok(Step::Pending)));
+        assert!(matches!(reassembly.push(&chunk(0), None), Ok(Step::Pending)));
         assert!(matches!(
-            reassembly.push(&chunk(1)),
+            reassembly.push(&chunk(1), None),
             Err(ChunkError::Inconsistent(TransferId(1)))
         ));
         assert!(!reassembly.in_progress());
@@ -216,17 +221,17 @@ mod tests {
         let mut chunks = chunks(1, 5).into_iter();
         let mut reassembly = Reassembly::new(1024);
         assert!(matches!(
-            reassembly.push(&chunks.next().unwrap()),
+            reassembly.push(&chunks.next().unwrap(), None),
             Ok(Step::Pending)
         ));
         let _lost = chunks.next();
         assert!(matches!(
-            reassembly.push(&chunks.next().unwrap()),
+            reassembly.push(&chunks.next().unwrap(), None),
             Err(ChunkError::OutOfOrder { index: 2, .. })
         ));
         // Leftovers of the abandoned transfer are ignored.
         assert!(matches!(
-            reassembly.push(&chunks.next().unwrap()),
+            reassembly.push(&chunks.next().unwrap(), None),
             Ok(Step::Ignored)
         ));
     }
@@ -235,16 +240,16 @@ mod tests {
     fn a_new_transfer_replaces_one_in_progress() {
         let mut reassembly = Reassembly::new(1024);
         let old = chunks(1, 5);
-        assert!(matches!(reassembly.push(&old[0]), Ok(Step::Pending)));
+        assert!(matches!(reassembly.push(&old[0], None), Ok(Step::Pending)));
         let mut outcome = None;
         for chunk in chunks(2, 5) {
-            outcome = Some(reassembly.push(&chunk).unwrap());
+            outcome = Some(reassembly.push(&chunk, None).unwrap());
         }
         assert!(matches!(outcome, Some(Step::Complete(_))));
         // A chunk of another transfer in the middle of one is out of order.
-        assert!(matches!(reassembly.push(&old[0]), Ok(Step::Pending)));
+        assert!(matches!(reassembly.push(&old[0], None), Ok(Step::Pending)));
         assert!(matches!(
-            reassembly.push(&chunks(3, 5)[1]),
+            reassembly.push(&chunks(3, 5)[1], None),
             Err(ChunkError::OutOfOrder { .. })
         ));
     }
@@ -260,7 +265,7 @@ mod tests {
             data: vec![0xff; 3],
         };
         assert!(matches!(
-            reassembly.push(&chunk),
+            reassembly.push(&chunk, None),
             Err(ChunkError::Malformed(_))
         ));
     }
@@ -276,7 +281,7 @@ mod tests {
             data: vec![0; 3],
         };
         assert!(matches!(
-            reassembly.push(&chunk),
+            reassembly.push(&chunk, None),
             Err(ChunkError::Inconsistent(TransferId(9)))
         ));
     }
