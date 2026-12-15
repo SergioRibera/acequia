@@ -25,6 +25,7 @@
 //! on every replica alike, whatever revision each replica's cache reached.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -613,6 +614,27 @@ fn parse_policy(revision: Option<&PolicyRevision>) -> Result<Policy, Error> {
     Policy::parse(source).map_err(Error::InvalidPolicy)
 }
 
+/// Attempts of a netmap-state transaction that loses a race.
+const RACE_ATTEMPTS: usize = 3;
+
+/// Runs `attempt` again when it lost a race with a concurrent transaction
+/// on the same device's netmap state (two sessions of one device during a
+/// handover, a sync and an ack on different replicas).
+async fn retry_races<T, F: Future<Output = Result<T, Error>>>(
+    mut attempt: impl FnMut() -> F,
+) -> Result<T, Error> {
+    let mut left = RACE_ATTEMPTS;
+    loop {
+        match attempt().await {
+            Err(Error::Store(error)) if error.is_retryable() && left > 1 => {
+                left -= 1;
+                tracing::debug!(%error, "netmap state transaction lost a race; retrying");
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Whether two netmaps of a node differ in anything but their version.
 fn same_content(a: &Netmap, b: &Netmap) -> bool {
     a.node == b.node && a.peers == b.peers && a.rules == b.rules && a.dns == b.dns
@@ -686,6 +708,14 @@ impl<C: Clock> Coordinator<C> {
         device: DeviceId,
         have: Option<NetmapVersion>,
     ) -> Result<(NetmapUpdate, BTreeSet<DeviceId>), Error> {
+        retry_races(|| self.sync_once(device, have)).await
+    }
+
+    async fn sync_once(
+        &self,
+        device: DeviceId,
+        have: Option<NetmapVersion>,
+    ) -> Result<(NetmapUpdate, BTreeSet<DeviceId>), Error> {
         let mut tx = self.store.snapshot_write().await?;
         self.load_live_device(&mut tx, device).await?;
         let current = self
@@ -732,6 +762,10 @@ impl<C: Clock> Coordinator<C> {
     /// [`Error::UnknownNetmapVersion`] when that version was never sent,
     /// [`Error::UnknownDevice`], [`Error::Store`].
     pub async fn ack(&self, device: DeviceId, version: NetmapVersion) -> Result<(), Error> {
+        retry_races(|| self.ack_once(device, version)).await
+    }
+
+    async fn ack_once(&self, device: DeviceId, version: NetmapVersion) -> Result<(), Error> {
         let mut tx = self.store.snapshot_write().await?;
         self.load_device(&mut tx, device).await?;
         let mut state = tx.netmap_state(device).await?;

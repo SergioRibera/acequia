@@ -141,6 +141,14 @@ impl StoreError {
         }
     }
 
+    /// Whether a transaction lost a race with a concurrent one and may
+    /// simply be run again (Postgres `serialization_failure` and
+    /// `deadlock_detected`; SQLite serializes writers instead).
+    pub(crate) fn is_retryable(&self) -> bool {
+        matches!(self, Self::Query { source: sqlx::Error::Database(error), .. }
+            if error.code().is_some_and(|code| code == "40001" || code == "40P01"))
+    }
+
     /// Whether a statement failed on a unique constraint.
     pub(crate) fn is_unique_violation(&self) -> bool {
         matches!(self, Self::Query { source: sqlx::Error::Database(error), .. }

@@ -713,8 +713,10 @@ async fn raw_send(conn: &ZudpConn<RawBytes>, message: ClientMessage) {
 /// The next chunk, skipping anything else.
 async fn raw_chunk(conn: &mut ZudpConn<RawBytes>) -> NetmapChunk {
     loop {
-        if let ServerMessage::Chunk(chunk) = raw_receive(conn).await {
-            return chunk;
+        match raw_receive(conn).await {
+            ServerMessage::Chunk(chunk) => return chunk,
+            ServerMessage::Error(error) => panic!("the coordinator refused: {error}"),
+            _ => {}
         }
     }
 }
