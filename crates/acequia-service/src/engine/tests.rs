@@ -263,6 +263,7 @@ async fn gso_out_coalesced_in_filtered_and_tracked() {
     assert_eq!(written.gso_size, 1000);
     assert_eq!(at_b[0].len(), VNET_HDR_LEN + 60 + 3000);
     assert_eq!(&at_b[0][VNET_HDR_LEN + 60..], &payload[..]);
+    assert_eq!(a.engine.stats().segmented, 1, "one super-packet split");
 
     // B → A: the UDP reply, in B's alias space.
     let b4_at_b = b.aliases.get(b_id).unwrap();

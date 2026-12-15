@@ -24,6 +24,9 @@
 //! queues = 1
 //! mtu = 1280
 //! offload = true
+//! # Root qdisc of the interface (Linux): "noqueue" lets GSO super-packets
+//! # reach the tunnel whole; "system" keeps `net.core.default_qdisc`.
+//! qdisc = "noqueue"
 //!
 //! [dns]
 //! # Configure the system resolver (also needs the `accept_dns` preference).
@@ -57,6 +60,7 @@ use confex::{
     CliSource, ConfigLoader, ConfigSchema, ConfigValue, EnvSource, FileSource, LoadError,
     TomlFormat,
 };
+use istmo_vpn::desktop::{QueueDiscipline, TunConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::dns::DnsBackendChoice;
@@ -141,6 +145,43 @@ pub struct TunnelConfig {
     pub mtu: Option<u32>,
     /// Checksum and segmentation offloads. Default on.
     pub offload: Option<bool>,
+    /// Root qdisc of the interface (Linux). Default `noqueue`.
+    pub qdisc: Option<QdiscChoice>,
+}
+
+/// Root qdisc of the tunnel interface (`[tunnel] qdisc`). Only Linux has
+/// one; macOS and Windows ignore it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QdiscChoice {
+    /// `noqueue` (the default): packets go straight to the device and GSO
+    /// super-packets arrive whole. Qdiscs such as `cake` split them, which
+    /// costs most of the bulk throughput.
+    #[default]
+    Noqueue,
+    /// Whatever the system attaches (`net.core.default_qdisc`), for hosts
+    /// that shape the tunnel's traffic themselves.
+    System,
+}
+
+impl From<&TunnelSettings> for TunConfig {
+    fn from(settings: &TunnelSettings) -> Self {
+        Self::default()
+            .name(settings.name.clone())
+            .mtu(settings.mtu)
+            .queues(settings.queues)
+            .offload(settings.offload)
+            .queue_discipline(settings.qdisc.into())
+    }
+}
+
+impl From<QdiscChoice> for QueueDiscipline {
+    fn from(choice: QdiscChoice) -> Self {
+        match choice {
+            QdiscChoice::Noqueue => Self::NoQueue,
+            QdiscChoice::System => Self::System,
+        }
+    }
 }
 
 /// `[dns]` section.
@@ -278,6 +319,8 @@ pub struct TunnelSettings {
     pub mtu: u32,
     /// Offloads.
     pub offload: bool,
+    /// Root qdisc.
+    pub qdisc: QdiscChoice,
 }
 
 /// DNS.
@@ -424,6 +467,7 @@ impl Config {
                 queues,
                 mtu,
                 offload: self.tunnel.offload.unwrap_or(true),
+                qdisc: self.tunnel.qdisc.unwrap_or_default(),
             },
             dns: DnsSettings {
                 system: self.dns.system.unwrap_or(true),
@@ -465,6 +509,7 @@ mod tests {
         assert_eq!(settings.tunnel.queues.get(), 1);
         assert_eq!(settings.tunnel.mtu, DEFAULT_MTU);
         assert!(settings.tunnel.offload);
+        assert_eq!(settings.tunnel.qdisc, QdiscChoice::Noqueue);
         assert!(settings.dns.system);
         assert!(!settings.dns.default_route);
         assert_eq!(settings.dns.backend, DnsBackendChoice::Auto);
@@ -485,7 +530,7 @@ mod tests {
             format!(
                 "log = \"debug\"\ndevice_name = \"Laptop\"\n\
                  [coordinator]\naddress = \"192.0.2.1:7447\"\nkey = \"{key}\"\n\
-                 [tunnel]\nname = \"aq0\"\nmtu = 1400\nqueues = 2\n\
+                 [tunnel]\nname = \"aq0\"\nmtu = 1400\nqueues = 2\nqdisc = \"system\"\n\
                  [dns]\ndefault_route = true\nbackend = \"resolv-conf\"\n\
                  [peers]\noutbound_budget = 0\n"
             ),
@@ -512,6 +557,7 @@ mod tests {
         assert_eq!(settings.tunnel.name, "aq9");
         assert_eq!(settings.tunnel.mtu, 1400);
         assert_eq!(settings.tunnel.queues.get(), 2);
+        assert_eq!(settings.tunnel.qdisc, QdiscChoice::System);
         assert!(settings.dns.default_route);
         assert!(settings.dns.system);
         assert_eq!(settings.dns.backend, DnsBackendChoice::ResolvConf);

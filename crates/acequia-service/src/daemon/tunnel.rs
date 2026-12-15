@@ -166,14 +166,13 @@ impl<I: PacketIo + 'static> Tunnel<I> {
     /// points the system resolver at it. On failure, everything done so far
     /// is undone.
     pub(crate) async fn open(params: TunnelParams<'_>, io: I) -> Result<Self, TunnelError> {
-        let tun = Tun::create(
-            &TunConfig::default()
-                .name(params.settings.name.clone())
-                .mtu(params.settings.mtu)
-                .queues(params.settings.queues)
-                .offload(params.settings.offload),
-        )
-        .map_err(TunnelError::Tun)?;
+        let tun = Tun::create(&TunConfig::from(params.settings)).map_err(TunnelError::Tun)?;
+        tracing::debug!(
+            interface = tun.interface().name(),
+            offloads = ?tun.offloads(),
+            qdisc_replaced = tun.qdisc_replaced(),
+            "TUN device created"
+        );
         let frames = tun.frame_format();
         let (interface, queues) = tun.into_parts();
         // Dropping the queues on failure removes the interface.

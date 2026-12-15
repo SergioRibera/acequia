@@ -75,6 +75,7 @@ pub enum EngineError {
 #[derive(Debug, Default)]
 struct Counters {
     sent: AtomicU64,
+    segmented: AtomicU64,
     received: AtomicU64,
     unroutable: AtomicU64,
     malformed: AtomicU64,
@@ -89,6 +90,10 @@ struct Counters {
 pub struct EngineStats {
     /// Packets handed to the data plane.
     pub sent: u64,
+    /// GSO super-packets read from the device and split into `sent`
+    /// packets. Zero when the device has no offloads or a qdisc split them
+    /// before the device.
+    pub segmented: u64,
     /// Packets accepted from the data plane and written to the device.
     pub received: u64,
     /// Outbound packets not from the node or to no peer.
@@ -252,6 +257,7 @@ impl Engine {
         let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         EngineStats {
             sent: get(&c.sent),
+            segmented: get(&c.segmented),
             received: get(&c.received),
             unroutable: get(&c.unroutable),
             malformed: get(&c.malformed),
@@ -541,6 +547,7 @@ impl Engine {
             }
             return Ok(());
         }
+        bump(&self.counters.segmented);
         let mut from = 0;
         loop {
             ranges.clear();

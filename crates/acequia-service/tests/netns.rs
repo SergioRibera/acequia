@@ -131,7 +131,12 @@ async fn start(w: &World, queues: usize) -> Running {
     )
     .expect("TUN device (run inside `unshare -rn`)");
     let tun_name = tun.interface().name().to_owned();
-    eprintln!("{tun_name}: offloads {:?}", tun.offloads());
+    eprintln!(
+        "{tun_name}: offloads {:?}, noqueue {}",
+        tun.offloads(),
+        tun.qdisc_replaced()
+    );
+    assert!(tun.qdisc_replaced(), "noqueue is the default root qdisc");
     let config = LinkConfig::for_node(&w.netmap, &w.aliases, Some(IpAddr::V4(DNS)));
     let journal = tempfile::tempdir().unwrap();
     let setup = LinkSetup::apply(
@@ -265,6 +270,9 @@ async fn bulk_tcp_through_tso_and_coalescing() {
     );
     assert_eq!(stats.filtered, 0);
     assert_eq!(stats.write_errors, 0);
+    // Without `noqueue` a GSO-splitting qdisc (`cake`) hands the TUN only
+    // MSS-sized packets.
+    assert!(stats.segmented > 0, "GSO super-packets reached the TUN");
     running.stop().await;
 }
 
