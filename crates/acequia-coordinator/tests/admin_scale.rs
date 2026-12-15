@@ -23,8 +23,7 @@ use acequia_coordinator::model::{GroupName, UserName};
 use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
 use acequia_core::control::RedeemInvite;
 use acequia_core::control::admin::{
-    AdminCall, AdminReply, Change, Effect, PortRule, Role, RuleSpec, ScheduleSpec, Selector,
-    Target,
+    AdminCall, AdminReply, Change, Effect, PortRule, Role, RuleSpec, ScheduleSpec, Selector, Target,
 };
 use acequia_core::{DeviceId, DeviceName, DevicePublicKey, GroupId, PortRange, Protocol};
 use support::{Db, Harness, ManualClock};
@@ -79,7 +78,10 @@ async fn company(h: &Harness) -> (Vec<GroupId>, Vec<DeviceId>) {
     for n in 0..GROUPS {
         let group = h
             .admin
-            .create_group(GroupName::try_from(format!("dept-{n}")).unwrap(), BTreeSet::new())
+            .create_group(
+                GroupName::try_from(format!("dept-{n}")).unwrap(),
+                BTreeSet::new(),
+            )
             .await
             .unwrap();
         groups.push(group.id);
@@ -89,7 +91,11 @@ async fn company(h: &Harness) -> (Vec<GroupId>, Vec<DeviceId>) {
     for n in 0..USERS {
         let user = h
             .admin
-            .create_user(UserName::try_from(format!("user-{n}")).unwrap(), false, None)
+            .create_user(
+                UserName::try_from(format!("user-{n}")).unwrap(),
+                false,
+                None,
+            )
             .await
             .unwrap()
             .id;
@@ -140,6 +146,10 @@ async fn admin_call(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "builds a 10 000-device organization; run by hand in release"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one measurement after another, printed in order"
+)]
 async fn admin_latency_at_ten_thousand_devices() {
     let h = Harness::new(Db::Sqlite).await.unwrap();
     let start = Instant::now();
@@ -278,7 +288,10 @@ async fn admin_latency_at_ten_thousand_devices() {
     .await;
     let applied = start.elapsed();
     let start = Instant::now();
-    h.admin.netmap(devices[30 * DEVICES_PER_USER]).await.unwrap();
+    h.admin
+        .netmap(devices[30 * DEVICES_PER_USER])
+        .await
+        .unwrap();
     eprintln!(
         "submit applied directly {applied:?}; next netmap after it {:?}",
         start.elapsed()
