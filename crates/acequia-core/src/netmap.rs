@@ -15,6 +15,7 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::filter::{Source, Transport};
+use crate::posture::PostureCheck;
 use crate::{
     DeviceId, GroupId, InboundRule, NodeDns, OrgId, SignedDeviceRecord, TrustedOrgs, UserId,
     VerifyError, wire,
@@ -83,6 +84,24 @@ pub struct Netmap {
     pub dns: NodeDns,
     /// Whether `peers` holds every outbound peer or none of them.
     pub outbound: OutboundMode,
+    /// Exit nodes, forwarding and posture.
+    pub access: NodeAccess,
+}
+
+/// What a node may do besides connecting to its peers, and how the
+/// coordinator sees it.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct NodeAccess {
+    /// Approved exit nodes the node may send its internet traffic through.
+    /// Each one is also in the netmap's peers.
+    pub exits: BTreeSet<DeviceId>,
+    /// When the node is an approved exit node: the devices whose internet
+    /// traffic it forwards.
+    pub exit_users: BTreeSet<DeviceId>,
+    /// The posture checks the coordinator holds the node to satisfy now
+    /// (empty when its last report is missing or stale), so the app can
+    /// explain a block without asking.
+    pub own_posture: Vec<PostureCheck>,
 }
 
 /// Changes between two netmap versions of the same node.
@@ -102,6 +121,8 @@ pub struct NetmapDelta {
     pub dns: Option<NodeDns>,
     /// New outbound mode, when it changed.
     pub outbound: Option<OutboundMode>,
+    /// New exit nodes, forwarding and posture, when they changed.
+    pub access: Option<NodeAccess>,
 }
 
 /// Why a netmap or delta was rejected. Any error means the node must ask the
@@ -155,8 +176,14 @@ impl Netmap {
             dns: NodeDns {
                 blocklists: BTreeSet::new(),
                 upstream: Vec::new(),
+                allowed: BTreeSet::new(),
             },
             outbound: OutboundMode::Ahead,
+            access: NodeAccess {
+                exits: BTreeSet::new(),
+                exit_users: BTreeSet::new(),
+                own_posture: Vec::new(),
+            },
         }
     }
 
@@ -256,6 +283,9 @@ impl Netmap {
         if let Some(outbound) = delta.outbound {
             self.outbound = outbound;
         }
+        if let Some(access) = delta.access {
+            self.access = access;
+        }
         self.version = delta.version;
         Ok(())
     }
@@ -279,6 +309,7 @@ impl Netmap {
         let rules = (self.rules != next.rules).then(|| next.rules.clone());
         let dns = (self.dns != next.dns).then(|| next.dns.clone());
         let outbound = (self.outbound != next.outbound).then_some(next.outbound);
+        let access = (self.access != next.access).then(|| next.access.clone());
         NetmapDelta {
             base: self.version,
             version: next.version,
@@ -287,6 +318,7 @@ impl Netmap {
             rules,
             dns,
             outbound,
+            access,
         }
     }
 
@@ -324,6 +356,7 @@ impl Netmap {
             &self.rules,
             &self.dns,
             &self.outbound,
+            &self.access,
         );
         wire::scoped(Some(self.node.org()), || {
             postcard::serialize_with_flavor(&content, Digest(blake3::Hasher::new()))
@@ -339,6 +372,7 @@ impl Netmap {
             && self.rules == other.rules
             && self.dns == other.dns
             && self.outbound == other.outbound
+            && self.access == other.access
     }
 
     /// Whether an inbound packet from peer `from` may reach this node.
@@ -637,6 +671,7 @@ mod tests {
             rules: None,
             dns: None,
             outbound: None,
+            access: None,
         };
         assert!(delta_target.apply(delta, &fx.trusted).is_err());
         assert_eq!(delta_target, held);
@@ -655,6 +690,7 @@ mod tests {
             rules: None,
             dns: None,
             outbound: None,
+            access: None,
         };
         held.apply(delta, &fx.trusted).unwrap();
         assert_eq!(held.peers[&fx.device(3)], regrouped);
@@ -672,6 +708,7 @@ mod tests {
             rules: None,
             dns: None,
             outbound: None,
+            access: None,
         };
         assert!(matches!(
             netmap.apply(delta, &fx.trusted),
@@ -692,6 +729,7 @@ mod tests {
             rules: None,
             dns: None,
             outbound: None,
+            access: None,
         };
         assert!(matches!(
             netmap.apply(delta(fx.peer(0)), &fx.trusted),

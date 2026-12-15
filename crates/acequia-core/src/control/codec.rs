@@ -97,6 +97,19 @@ pub fn encode_value<T: Serialize>(value: &T, home: Option<OrgId>) -> Result<Vec<
     wire::scoped(home, || postcard::to_stdvec(value)).map_err(EncodeError::Body)
 }
 
+/// Decodes one whole value [`encode_value`] wrote with the same `home`
+/// (how the coordinator stores changes and impacts).
+///
+/// # Errors
+///
+/// When the bytes are not exactly one value.
+pub fn decode_value<T: DeserializeOwned>(
+    bytes: &[u8],
+    home: Option<OrgId>,
+) -> Result<T, postcard::Error> {
+    wire::scoped(home, || postcard::from_bytes(bytes))
+}
+
 impl<M: Message> Envelope<M> {
     /// `message` at the session's negotiated `version`.
     #[must_use]

@@ -37,6 +37,7 @@
 //! the last netmap and on-demand pairs ([`Held`]) so the next start resumes
 //! with a delta.
 
+mod admin;
 mod backoff;
 mod driver;
 mod on_demand;
@@ -48,6 +49,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::control::{
     AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, Incoming, LookupKey,
     OnDemand, OnDemandPeer, PeerEndpoints, Registration,
@@ -56,7 +58,8 @@ use acequia_core::{
     ApplyError, CoordinatorKey, DeviceId, DeviceName, InviteCode, Netmap, OrgPublicKey, Peer,
     PeerChanges, SignedDeviceRecord, StaticKeypair, UserId,
 };
-use tokio::sync::{mpsc, oneshot};
+use acequia_core::{PostureReport, PostureRequired};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 /// Default [`SessionConfig::outbound_budget`] on desktop and server
@@ -330,6 +333,26 @@ impl fmt::Debug for ConnectReply {
 
 type ConnectWaiter = oneshot::Sender<Result<ConnectReply, RequestError>>;
 type LookupWaiter = oneshot::Sender<Result<Option<Box<Peer>>, RequestError>>;
+type AdminWaiter = oneshot::Sender<Result<Result<AdminReply, AdminError>, RequestError>>;
+
+/// Notices kept for a subscriber that falls behind; older ones are lost
+/// (the subscriber sees [`broadcast::error::RecvError::Lagged`]).
+const NOTICE_BUFFER: usize = 64;
+
+/// Why an admin call gave no reply.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum AdminCallError {
+    /// The request could not be sent or answered.
+    #[error(transparent)]
+    Request(#[from] RequestError),
+    /// The coordinator refused it.
+    #[error(transparent)]
+    Refused(#[from] AdminError),
+    /// The coordinator answered with a reply of another call (a bug on
+    /// one side).
+    #[error("the coordinator answered with an unexpected reply")]
+    UnexpectedReply,
+}
 
 /// What the handle asks of the session task.
 #[derive(Debug)]
@@ -340,6 +363,8 @@ enum Command {
     Lookup(LookupKey, LookupWaiter),
     Forget(Vec<DeviceId>),
     Touch(Vec<DeviceId>),
+    Admin(Box<AdminCall>, AdminWaiter),
+    Posture(PostureReport),
     Shutdown,
 }
 
@@ -348,6 +373,8 @@ enum Command {
 pub struct Session {
     commands: mpsc::Sender<Command>,
     task: JoinHandle<()>,
+    notices: broadcast::Sender<Notice>,
+    required: watch::Receiver<PostureRequired>,
 }
 
 impl Session {
@@ -388,9 +415,23 @@ impl Session {
     ) -> (Self, mpsc::Receiver<Event>) {
         let (events, receiver) = mpsc::channel(config.events.max(1));
         let (commands, inbox) = mpsc::channel(64);
-        let driver = driver::Driver::new(config, credentials, held, events, inbox);
+        let (notices, _) = broadcast::channel(NOTICE_BUFFER);
+        let (required_tx, required) = watch::channel(PostureRequired::default());
+        let outlets = driver::Outlets {
+            notices: notices.clone(),
+            required: required_tx,
+        };
+        let driver = driver::Driver::new(config, credentials, held, events, inbox, outlets);
         let task = tokio::spawn(driver.run());
-        (Self { commands, task }, receiver)
+        (
+            Self {
+                commands,
+                task,
+                notices,
+                required,
+            },
+            receiver,
+        )
     }
 
     /// Reports the device's current underlay endpoints (sent now when
@@ -463,6 +504,56 @@ impl Session {
     /// [`SessionEnded`] when the session stopped.
     pub async fn touch(&self, peers: Vec<DeviceId>) -> Result<(), SessionEnded> {
         self.command(Command::Touch(peers)).await
+    }
+
+    /// Subscribes to the coordinator's [`Notice`]s: requests to approve,
+    /// decisions, posture and access changes, exit nodes, new policy
+    /// versions. Every subscriber gets every notice that arrives after it
+    /// subscribed; one that falls more than 64 behind loses the oldest.
+    /// The desktop service forwards them to the app over IPC, where the
+    /// app picks an OS notification or a snackbar.
+    #[must_use]
+    pub fn notices(&self) -> broadcast::Receiver<Notice> {
+        self.notices.subscribe()
+    }
+
+    /// The posture checks the coordinator wants reported and how often;
+    /// empty until it says (and whenever no rule could require any). Watch
+    /// it, collect those checks and send them with
+    /// [`Session::report_posture`] now, every interval and when a value
+    /// changes.
+    #[must_use]
+    pub fn posture_required(&self) -> watch::Receiver<PostureRequired> {
+        self.required.clone()
+    }
+
+    /// Reports the device's posture: sent now when connected, and again
+    /// first thing after every reconnection (so a device waking up is
+    /// judged on fresh values).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionEnded`] when the session stopped.
+    pub async fn report_posture(&self, report: PostureReport) -> Result<(), SessionEnded> {
+        self.command(Command::Posture(report)).await
+    }
+
+    /// Sends one admin call and waits for its answer. The typed methods
+    /// ([`Session::who_am_i`], [`Session::rules`], ...) wrap it; this is
+    /// what a proxy (the desktop service relaying the app's calls) uses.
+    /// Calls are answered only while connected.
+    ///
+    /// # Errors
+    ///
+    /// [`AdminCallError::Request`] when no answer can come,
+    /// [`AdminCallError::Refused`] when the coordinator refused.
+    pub async fn admin(&self, call: AdminCall) -> Result<AdminReply, AdminCallError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(Command::Admin(Box::new(call), reply))
+            .await
+            .map_err(RequestError::from)?;
+        let answer = answer.await.map_err(|_| RequestError::Disconnected)??;
+        Ok(answer?)
     }
 
     /// Stops the session and waits for its task.

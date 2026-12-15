@@ -140,8 +140,10 @@ impl Coordinator {
             dns: NodeDns {
                 blocklists: BTreeSet::new(),
                 upstream: Vec::new(),
+                allowed: std::collections::BTreeSet::new(),
             },
             outbound: acequia_core::OutboundMode::Ahead,
+            access: acequia_core::NodeAccess::default(),
         }
     }
 }

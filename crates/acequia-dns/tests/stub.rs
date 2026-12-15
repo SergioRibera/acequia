@@ -473,6 +473,7 @@ impl Mesh {
             rules: BTreeSet::new(),
             dns: NodeDns::default(),
             outbound: acequia_core::OutboundMode::Ahead,
+            access: acequia_core::NodeAccess::default(),
         };
         let mut mesh = Self {
             domains: MeshDomains::new(org, OrgDomain::try_from("corp.example").unwrap()),

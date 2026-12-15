@@ -22,6 +22,7 @@
 //! each one back; the coordinator never probes, it closes sessions that stay
 //! silent past its timeout.
 
+pub mod admin;
 mod chunk;
 mod codec;
 mod on_demand;
@@ -33,7 +34,7 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 pub use chunk::{CHUNK_SIZE, NetmapChunk, NetmapPayload, PayloadError, TransferId, split};
-pub use codec::{DecodeError, EncodeError, Envelope, Message, encode_value};
+pub use codec::{DecodeError, EncodeError, Envelope, Message, decode_value, encode_value};
 
 pub use on_demand::{
     Connect, ConnectOutcome, ConnectResult, Forget, HeldPair, Incoming, Lookup, LookupAnswer,
@@ -43,7 +44,7 @@ pub use replica::{ReplicaId, ReplicaMessage};
 
 use crate::{
     DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapDelta, NetmapVersion,
-    OrgDomain, OrgPublicKey, SignedDeviceRecord, UserId,
+    OrgDomain, OrgPublicKey, PostureReport, PostureRequired, SignedDeviceRecord, UserId,
 };
 
 /// Version of the control protocol.
@@ -126,6 +127,10 @@ pub enum ClientMessage {
     Lookup(Lookup),
     /// Ends on-demand pairs.
     Forget(Forget),
+    /// An admin call ([`admin`]).
+    Admin(Box<admin::AdminRequest>),
+    /// The device's posture.
+    Posture(PostureReport),
 }
 
 /// Messages the coordinator sends to a node.
@@ -164,6 +169,13 @@ pub enum ServerMessage {
     Incoming(Box<Incoming>),
     /// On-demand pairs changed or ended.
     OnDemand(OnDemand),
+    /// Answers [`ClientMessage::Admin`].
+    Admin(Box<admin::AdminResponse>),
+    /// Something the node's user should hear about.
+    Notice(Box<admin::Notice>),
+    /// The posture checks to report, and how often; sent after
+    /// authentication and whenever they change.
+    PostureRequired(PostureRequired),
 }
 
 /// First message of a session.

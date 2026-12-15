@@ -18,6 +18,7 @@ mod id;
 mod invite;
 mod netmap;
 mod org;
+mod posture;
 mod static_key;
 mod wire;
 
@@ -29,10 +30,16 @@ pub use device::{
 pub use dns::{BlocklistFormat, BlocklistRef, NodeDns};
 pub use filter::{EmptyPortRange, InboundRule, PortRange, Protocol, Subject, Transport};
 pub use id::{
-    Device, DeviceId, Group, GroupId, Id, IdKind, Invite, InviteId, LocalId, ParseIdError, User,
-    UserId,
+    ChangeRequest, ChangeRequestId, Device, DeviceId, DnsProfile, DnsProfileId, Group, GroupId, Id,
+    IdKind, Invite, InviteId, LocalId, ParseIdError, Rule, RuleId, Share, ShareId, User, UserId,
 };
 pub use invite::{InviteCode, InviteSecret, InviteVerifier, ParseInviteError};
-pub use netmap::{ApplyError, Netmap, NetmapDelta, NetmapVersion, OutboundMode, Peer, PeerChanges};
+pub use netmap::{
+    ApplyError, Netmap, NetmapDelta, NetmapVersion, NodeAccess, OutboundMode, Peer, PeerChanges,
+};
 pub use org::{DnsNameError, OrgDomain, OrgId, OrgPublicKey, OrgSignature, OrgSigningKey};
+pub use posture::{
+    CheckKind, ClientVersion, MAX_POSTURE_VALUES, ParsePostureError, PostureCheck, PostureReport,
+    PostureRequired, PostureSource, PostureValue,
+};
 pub use static_key::{CoordinatorKey, ParseKeyError, StaticKeypair};

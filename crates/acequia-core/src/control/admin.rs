@@ -1,0 +1,1547 @@
+//! Administration over the control session: what the admin screens ask
+//! and what the coordinator pushes.
+//!
+//! A node sends [`AdminRequest`]s (`ClientMessage::Admin`) and gets one
+//! [`AdminResponse`] per request (`ServerMessage::Admin`), correlated by
+//! [`RequestId`]. Every call is authorised on the coordinator by the
+//! [`Role`]s of the user owning the session's device, never by the client;
+//! a member without roles may only ask about themselves
+//! ([`AdminCall::WhoAmI`], [`AdminCall::ExplainSelf`],
+//! [`AdminCall::MyPosture`], [`AdminCall::ExitAdvertise`],
+//! [`AdminCall::ExitWithdraw`]).
+//!
+//! Every change of access goes through [`AdminCall::Submit`]: it applies as
+//! one policy version when the acting role has one member, and becomes a
+//! [`ChangeRequestView`] another member of the role (or an owner) approves
+//! otherwise. Pushes arrive as [`Notice`]s (`ServerMessage::Notice`) on the
+//! devices of the people concerned.
+//!
+//! Sizes are bounded by the coordinator ([`NOTE_MAX`], [`PAGE_MAX`],
+//! [`SEARCH_MAX`], [`QUERY_MAX`], [`DOMAINS_MAX`]) and by the frame size;
+//! requests over a bound answer [`AdminError::Invalid`].
+
+use serde::{Deserialize, Serialize};
+
+use super::RequestId;
+use crate::{
+    BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsProfileId, GroupId, InviteCode,
+    InviteId, OrgId, PortRange, PostureCheck, PostureSource, PostureValue, Protocol, RuleId,
+    ShareId, UserId,
+};
+
+/// Notes, reasons and descriptions are at most this many characters.
+pub const NOTE_MAX: usize = 280;
+/// Items per page of a listing.
+pub const PAGE_MAX: usize = 50;
+/// Results of a directory search.
+pub const SEARCH_MAX: usize = 20;
+/// Characters of a search query.
+pub const QUERY_MAX: usize = 80;
+/// Allowed domains per group.
+pub const DOMAINS_MAX: usize = 500;
+/// Lists per DNS profile.
+pub const PROFILE_LISTS_MAX: usize = 32;
+
+/// What a person may do in the organization. A person may hold several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Role {
+    /// Propietario: everything, including roles and settings; approves any
+    /// request. There is always at least one.
+    Owner,
+    /// Admin de red: rules, exit nodes, shares, DNS filtering.
+    NetworkAdmin,
+    /// Admin de personas: users, groups, invitations, devices.
+    PeopleAdmin,
+    /// Auditor: reads everything, changes nothing.
+    Auditor,
+}
+
+impl Role {
+    /// Every role.
+    pub const ALL: [Self; 4] = [
+        Self::Owner,
+        Self::NetworkAdmin,
+        Self::PeopleAdmin,
+        Self::Auditor,
+    ];
+
+    /// Stable lowercase name (`owner`, `network_admin`, ...).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::NetworkAdmin => "network_admin",
+            Self::PeopleAdmin => "people_admin",
+            Self::Auditor => "auditor",
+        }
+    }
+}
+
+impl std::str::FromStr for Role {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|role| role.as_str() == text)
+            .ok_or_else(|| format!("unknown role `{text}`"))
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One admin call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminRequest {
+    /// Correlates the answer; unique among the node's requests in flight.
+    pub id: RequestId,
+    /// What is asked.
+    pub call: AdminCall,
+}
+
+/// The answer to an [`AdminRequest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminResponse {
+    /// The request.
+    pub id: RequestId,
+    /// What it gave.
+    pub result: Result<AdminReply, AdminError>,
+}
+
+/// Every call of the admin API.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdminCall {
+    // --- Self ---
+    /// Who the session's user is and which roles they hold. Everyone.
+    WhoAmI,
+    /// The device's own posture. Everyone.
+    MyPosture,
+    /// Why the caller's device cannot reach `target` (member view: only
+    /// the unmet requirements). Everyone.
+    ExplainSelf {
+        /// What the caller wants to reach.
+        target: SelfTarget,
+    },
+    /// Advertises the session's device as an exit node. Everyone.
+    ExitAdvertise {
+        /// Region label shown to admins (`fra`, `us-east`).
+        region: String,
+    },
+    /// Withdraws the session's device as an exit node. Everyone.
+    ExitWithdraw,
+
+    // --- Directory ---
+    /// Users, by name; [`PAGE_MAX`] per page.
+    Users {
+        /// Name prefix or substring, case-insensitive.
+        query: String,
+        /// Continue after this user.
+        cursor: Option<UserId>,
+    },
+    /// Creates a user. People admin, owner.
+    UserCreate {
+        /// Its name.
+        name: String,
+    },
+    /// Renames a user. People admin, owner.
+    UserRename {
+        /// The user.
+        user: UserId,
+        /// The new name.
+        name: String,
+    },
+    /// Deletes a user without live devices. People admin, owner.
+    UserDelete {
+        /// The user.
+        user: UserId,
+    },
+    /// Groups, by name.
+    Groups {
+        /// Name substring, case-insensitive.
+        query: String,
+        /// Continue after this group.
+        cursor: Option<GroupId>,
+    },
+    /// Creates a group. People admin, owner.
+    GroupCreate {
+        /// Its name.
+        name: String,
+    },
+    /// Renames a group. People admin, owner.
+    GroupRename {
+        /// The group.
+        group: GroupId,
+        /// The new name.
+        name: String,
+    },
+    /// Deletes a group. People admin, owner.
+    GroupDelete {
+        /// The group.
+        group: GroupId,
+    },
+    /// Devices, by name.
+    Devices {
+        /// Name substring, case-insensitive.
+        query: String,
+        /// Continue after this device.
+        cursor: Option<DeviceId>,
+    },
+    /// Renames a device. People admin, owner.
+    DeviceRename {
+        /// The device.
+        device: DeviceId,
+        /// The new name.
+        name: DeviceName,
+    },
+    /// Revokes a device. People admin, owner.
+    DeviceRevoke {
+        /// The device.
+        device: DeviceId,
+    },
+    /// A device's posture. Admins, auditors and the device's owner.
+    Posture {
+        /// The device.
+        device: DeviceId,
+    },
+    /// Ranked matches for the rule editor's pickers.
+    Search {
+        /// Name substring, case-insensitive.
+        query: String,
+        /// Side of the rule the picker fills.
+        scope: SearchScope,
+        /// Results wanted, at most [`SEARCH_MAX`].
+        limit: u8,
+    },
+
+    // --- Invitations ---
+    /// Invitations. People admin, owner, auditor.
+    Invites,
+    /// Issues an invitation; its code is shown once. People admin, owner.
+    InviteCreate {
+        /// Who registered devices belong to.
+        target: InviteTargetSpec,
+        /// Uses allowed; `None` for unlimited.
+        max_uses: Option<u32>,
+        /// Seconds until it expires.
+        ttl_secs: u32,
+    },
+    /// Revokes an invitation. People admin, owner.
+    InviteRevoke {
+        /// The invitation.
+        invite: InviteId,
+    },
+
+    // --- Rules ---
+    /// Rules, [`PAGE_MAX`] per page.
+    Rules {
+        /// Which rules.
+        filter: RuleFilter,
+        /// Name substring, case-insensitive.
+        query: String,
+        /// Continue after this many rules.
+        cursor: u32,
+    },
+    /// One rule with its counts.
+    Rule {
+        /// The rule.
+        id: RuleId,
+    },
+    /// What a change would do, without applying it.
+    Preview {
+        /// The change.
+        change: Change,
+        /// The policy version it was edited against.
+        base_version: u64,
+    },
+    /// Applies a change, or creates a request when the acting role has
+    /// more than one member.
+    Submit {
+        /// The change.
+        change: Change,
+        /// The policy version it was edited against.
+        base_version: u64,
+        /// For the approver, up to [`NOTE_MAX`] characters.
+        note: String,
+    },
+
+    // --- Requests ---
+    /// Requests in a box.
+    Requests {
+        /// Which box.
+        mailbox: RequestBox,
+    },
+    /// One request, with its impact recomputed on the current version.
+    Request {
+        /// The request.
+        id: ChangeRequestId,
+    },
+    /// Approves and applies a request.
+    Approve {
+        /// The request.
+        id: ChangeRequestId,
+    },
+    /// Rejects a request.
+    Reject {
+        /// The request.
+        id: ChangeRequestId,
+        /// Why, up to [`NOTE_MAX`] characters.
+        reason: String,
+    },
+    /// The author withdraws a pending request.
+    Withdraw {
+        /// The request.
+        id: ChangeRequestId,
+    },
+    /// The author replaces the change of a request (pending, stale or
+    /// rejected); expiry restarts.
+    RequestUpdate {
+        /// The request.
+        id: ChangeRequestId,
+        /// The new change.
+        change: Change,
+        /// The version it was edited against.
+        base_version: u64,
+    },
+
+    // --- Access ---
+    /// Why `from` may or may not reach `to`.
+    Explain {
+        /// The connecting device.
+        from: DeviceId,
+        /// The target device.
+        to: DeviceId,
+        /// Protocol and port; any traffic when `None`.
+        port: Option<(Protocol, u16)>,
+        /// Instant (Unix seconds); now when `None`.
+        at: Option<i64>,
+    },
+    /// Why `from` may or may not use `exit` as exit node.
+    ExplainExit {
+        /// The device.
+        from: DeviceId,
+        /// The exit node.
+        exit: DeviceId,
+        /// Instant (Unix seconds); now when `None`.
+        at: Option<i64>,
+    },
+
+    // --- History ---
+    /// Policy versions, newest first, [`PAGE_MAX`] per page.
+    History {
+        /// Versions older than this one.
+        before: Option<u64>,
+        /// Only versions that changed this rule.
+        rule: Option<RuleId>,
+        /// Only versions by this author.
+        author: Option<UserId>,
+    },
+    /// One version with its Cedar text.
+    Version {
+        /// The version.
+        version: u64,
+    },
+
+    // --- Roles ---
+    /// Who holds which role. Everyone.
+    Roles,
+
+    // --- Exit nodes ---
+    /// Exit nodes, pending and approved.
+    ExitNodes,
+
+    // --- DNS ---
+    /// DNS profiles.
+    DnsProfiles,
+    /// Creates a custom DNS profile. Network admin, owner.
+    DnsProfileCreate {
+        /// The profile.
+        profile: DnsProfileSpec,
+    },
+    /// A group's DNS filtering.
+    DnsGroup {
+        /// The group.
+        group: GroupId,
+    },
+
+    // --- Shares ---
+    /// Shares offered and received.
+    Shares,
+
+    // --- Settings ---
+    /// Organization settings.
+    Settings,
+    /// Changes organization settings. Owners.
+    SettingsSet {
+        /// The settings.
+        settings: OrgSettings,
+    },
+}
+
+/// What [`AdminCall::ExplainSelf`] asks about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SelfTarget {
+    /// A device.
+    Device(DeviceId),
+    /// The internet through an exit node.
+    Exit(DeviceId),
+}
+
+/// Side of a rule a picker fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchScope {
+    /// "Who".
+    Who,
+    /// "Can access": also offers own devices, exit nodes and shares.
+    Reaches,
+}
+
+/// Which rules [`AdminCall::Rules`] lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuleFilter {
+    /// Every rule.
+    All,
+    /// Block rules.
+    Blocks,
+    /// Rules naming something that no longer exists.
+    Errors,
+    /// Rules with a pending request.
+    Pending,
+}
+
+/// Which requests [`AdminCall::Requests`] lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RequestBox {
+    /// Pending requests the caller may approve.
+    ToApprove,
+    /// The caller's own requests.
+    Mine,
+    /// Decided, withdrawn and expired requests.
+    Closed,
+}
+
+/// Who an invitation's devices belong to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InviteTargetSpec {
+    /// An existing user.
+    User(UserId),
+    /// A named placeholder, created with the invitation.
+    Placeholder(String),
+    /// A fresh `guest-…` placeholder per use.
+    Guest,
+}
+
+/// Allow or block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Effect {
+    /// Opens a path.
+    Allow,
+    /// Closes a path whatever allows it.
+    Block,
+}
+
+/// One chip of a rule's "who" or "can access".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Target {
+    /// Every device of an organization.
+    Org(OrgId),
+    /// Devices in a group.
+    Group(GroupId),
+    /// Devices a person owns.
+    User(UserId),
+    /// One device.
+    Device(DeviceId),
+    /// The connecting person's other devices ("can access" only).
+    OwnDevices,
+    /// The internet through an exit node ("can access" of an allow only).
+    Internet {
+        /// The exit node.
+        exit: DeviceId,
+    },
+    /// A partner's group imported through a share ("can access" only).
+    Shared {
+        /// The partner's group.
+        group: GroupId,
+    },
+}
+
+/// Who or what a rule covers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Selector {
+    /// 1 to 50 targets.
+    pub any_of: Vec<Target>,
+    /// 0 to 20 exceptions; "who" only.
+    pub except: Vec<Target>,
+}
+
+/// One entry of a rule's ports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PortRule {
+    /// TCP to these ports.
+    Tcp(PortRange),
+    /// UDP to these ports.
+    Udp(PortRange),
+    /// ICMP; no ports.
+    Icmp,
+}
+
+/// A weekly window in a time zone.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ScheduleSpec {
+    /// Days the window starts on: bit 0 Monday to bit 6 Sunday.
+    pub days: u8,
+    /// Start, minutes after midnight.
+    pub from: u16,
+    /// End, minutes after midnight; before `from` ends the next day.
+    pub to: u16,
+    /// IANA time zone.
+    pub zone: String,
+}
+
+/// A rule as the editor edits it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RuleSpec {
+    /// 1 to 80 characters, unique ignoring case.
+    pub name: String,
+    /// 0 to 280 characters.
+    pub description: String,
+    /// Allow or block.
+    pub effect: Effect,
+    /// On or off.
+    pub enabled: bool,
+    /// Devices that open the connection.
+    pub who: Selector,
+    /// What they may reach.
+    pub reaches: Selector,
+    /// Empty: all traffic. Allows only.
+    pub ports: Vec<PortRule>,
+    /// When it applies; always when `None`.
+    pub schedule: Option<ScheduleSpec>,
+    /// Posture the connecting device must meet. Allows only.
+    pub requires: Vec<PostureCheck>,
+}
+
+/// A rule as listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuleView {
+    /// Editable.
+    Visual {
+        /// Its id.
+        id: RuleId,
+        /// The rule.
+        rule: RuleSpec,
+    },
+    /// Hand-written Cedar: only on/off and delete.
+    Advanced {
+        /// Its id, once assigned.
+        id: Option<RuleId>,
+        /// `@name`, when present.
+        name: Option<String>,
+        /// On or off.
+        enabled: bool,
+        /// The Cedar text.
+        source: String,
+    },
+}
+
+/// A rule with what the list and detail screens show next to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSummary {
+    /// The rule.
+    pub rule: RuleView,
+    /// The rule in plain words (English).
+    pub sentence: String,
+    /// Who created it.
+    pub created_by: Option<UserId>,
+    /// When it last changed (Unix seconds).
+    pub updated_at: Option<i64>,
+    /// The last version that changed it.
+    pub version: Option<u64>,
+    /// A pending request on it.
+    pub pending: Option<ChangeRequestId>,
+    /// Devices "who" covers now.
+    pub who_devices: u32,
+    /// Devices "can access" covers now.
+    pub reaches_devices: u32,
+    /// Of `who_devices`, those meeting the requirements now.
+    pub compliant: u32,
+    /// Targets that no longer exist.
+    pub broken: bool,
+}
+
+/// What a request or a version changes: exactly one thing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Change {
+    /// A new rule.
+    RuleCreate(RuleSpec),
+    /// A rule edited.
+    RuleUpdate {
+        /// The rule.
+        id: RuleId,
+        /// Its new form.
+        rule: RuleSpec,
+    },
+    /// A rule deleted.
+    RuleDelete {
+        /// The rule.
+        id: RuleId,
+    },
+    /// A rule turned on or off.
+    RuleEnable {
+        /// The rule.
+        id: RuleId,
+        /// On or off.
+        enabled: bool,
+    },
+    /// A group's DNS profile.
+    DnsProfileAssign {
+        /// The group.
+        group: GroupId,
+        /// The profile; `None` for no filtering.
+        profile: Option<DnsProfileId>,
+    },
+    /// A group's allowed domains, replaced.
+    DnsAllowedDomains {
+        /// The group.
+        group: GroupId,
+        /// Domains never blocked for its members.
+        domains: Vec<String>,
+    },
+    /// An exit node advertisement approved or rejected.
+    ExitNodeApprove {
+        /// The device.
+        device: DeviceId,
+        /// Approve or reject.
+        approve: bool,
+    },
+    /// A share offered to a partner.
+    ShareCreate(ShareSpec),
+    /// A share edited.
+    ShareUpdate {
+        /// The share.
+        id: ShareId,
+        /// Its new form.
+        share: ShareSpec,
+    },
+    /// A share turned on or off.
+    ShareEnable {
+        /// The share.
+        id: ShareId,
+        /// On or off.
+        enabled: bool,
+    },
+    /// A share withdrawn.
+    ShareDelete {
+        /// The share.
+        id: ShareId,
+    },
+    /// Every rule as it was at a version.
+    Restore {
+        /// The version.
+        version: u64,
+    },
+    /// The inverse of one version.
+    Undo {
+        /// The version.
+        version: u64,
+    },
+    /// A role granted or taken away. Owners.
+    RoleSet {
+        /// The person.
+        user: UserId,
+        /// The role.
+        role: Role,
+        /// Grant or take away.
+        member: bool,
+    },
+    /// A group membership. People admins, owners.
+    Membership {
+        /// The group.
+        group: GroupId,
+        /// Who joins or leaves.
+        member: Member,
+        /// Join or leave.
+        join: bool,
+    },
+}
+
+/// A member of a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Member {
+    /// A person (and their devices).
+    User(UserId),
+    /// One device.
+    Device(DeviceId),
+    /// A nested group.
+    Group(GroupId),
+}
+
+/// A rule's policies, or a policy without a rule.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum RuleKey {
+    /// A rule.
+    Rule(RuleId),
+    /// A hand-written policy without `@rule`, by Cedar id.
+    Policy(String),
+}
+
+/// Something worth telling the admin about a change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImpactWarning {
+    /// Nothing moves: other rules already grant it.
+    NoEffect {
+        /// Those rules.
+        covered_by: Vec<RuleKey>,
+    },
+    /// A block covers everything the rule allows.
+    Overridden {
+        /// The overridden rule.
+        rule: RuleKey,
+        /// The blocks.
+        by: Vec<RuleKey>,
+    },
+    /// No device the rule applies to meets its requirements now.
+    NoDeviceMeetsRequirements {
+        /// The rule.
+        rule: RuleKey,
+    },
+    /// A device would get more peers than its netmap carries.
+    PeerBudget {
+        /// The device.
+        device: DeviceId,
+        /// Its peers after the change.
+        peers: u32,
+        /// The budget.
+        cap: u32,
+    },
+    /// More exceptions than recommended.
+    TooManyExceptions {
+        /// How many.
+        len: u32,
+        /// The recommended maximum.
+        max: u32,
+    },
+}
+
+/// One pair whose access changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairExample {
+    /// The connecting device.
+    pub from: DeviceId,
+    /// The device it connects to.
+    pub to: DeviceId,
+    /// Gained, otherwise lost.
+    pub gained: bool,
+}
+
+/// The largest outbound view after a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboundPeak {
+    /// The device.
+    pub device: DeviceId,
+    /// Its outbound peers after the change.
+    pub peers: u32,
+    /// Change against before.
+    pub delta: i64,
+}
+
+/// What a change does to access.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Impact {
+    /// Devices that gain access to some device.
+    pub gain_devices: u32,
+    /// Devices that lose access to some device.
+    pub lose_devices: u32,
+    /// Pairs gained.
+    pub gained_pairs: u64,
+    /// Pairs lost.
+    pub lost_pairs: u64,
+    /// Losing devices connected now.
+    pub connected_losing: u32,
+    /// Exit-node grants gained and lost.
+    pub exit_gains: u32,
+    /// Exit-node grants lost.
+    pub exit_losses: u32,
+    /// Nodes that get a netmap update.
+    pub updated_nodes: u32,
+    /// The largest outbound view among the changed nodes.
+    pub max_outbound: Option<OutboundPeak>,
+    /// Up to five changed pairs.
+    pub examples: Vec<PairExample>,
+    /// Warnings.
+    pub warnings: Vec<ImpactWarning>,
+}
+
+/// A field a problem concerns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Field {
+    /// Rule name.
+    Name,
+    /// Rule description.
+    Description,
+    /// "Who".
+    Who,
+    /// "Except".
+    Except,
+    /// "Can access".
+    Reaches,
+    /// Ports.
+    Ports,
+    /// Requirements.
+    Requires,
+    /// Schedule.
+    Schedule,
+    /// Note or reason.
+    Note,
+    /// Anything else in the request.
+    Request,
+}
+
+/// One reason a request cannot be accepted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    /// The field.
+    pub field: Field,
+    /// What is wrong (English).
+    pub message: String,
+}
+
+/// What a preview gives.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preview {
+    /// The change's effect.
+    pub impact: Impact,
+    /// The change in one sentence.
+    pub summary: String,
+    /// Whether it would need approval.
+    pub needs_approval: bool,
+    /// A pending request on the same subject.
+    pub pending_conflict: Option<ChangeRequestId>,
+}
+
+/// What a submit did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Submitted {
+    /// Applied as this policy version.
+    Applied {
+        /// The version.
+        version: u64,
+    },
+    /// Waiting for approval.
+    Requested {
+        /// The request.
+        id: ChangeRequestId,
+        /// Another pending request on the same subject (a warning).
+        pending_conflict: Option<ChangeRequestId>,
+    },
+}
+
+/// Where a request is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RequestStatus {
+    /// Waiting.
+    Pending,
+    /// Applied.
+    Approved,
+    /// Turned down.
+    Rejected,
+    /// Taken back by its author.
+    Withdrawn,
+    /// Not decided in time.
+    Expired,
+    /// The same subject changed since its base: cannot be approved.
+    Stale,
+}
+
+/// A change request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeRequestView {
+    /// Its id.
+    pub id: ChangeRequestId,
+    /// Who asked.
+    pub author: UserId,
+    /// The role they acted as.
+    pub role: Role,
+    /// The version the change was edited against.
+    pub base_version: u64,
+    /// The change.
+    pub change: Change,
+    /// The change in one sentence.
+    pub summary: String,
+    /// The author's note.
+    pub note: String,
+    /// Where it is (stale and expired evaluated on read).
+    pub status: RequestStatus,
+    /// What it did when submitted.
+    pub impact_at_submit: Impact,
+    /// When submitted (Unix seconds).
+    pub created_at: i64,
+    /// When it expires.
+    pub expires_at: i64,
+    /// Who decided it.
+    pub decided_by: Option<UserId>,
+    /// When.
+    pub decided_at: Option<i64>,
+    /// The reason given with a rejection.
+    pub reason: String,
+    /// The version it was applied as.
+    pub applied_version: Option<u64>,
+}
+
+/// How a request stands against the current version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rebase {
+    /// No version since its base.
+    Current,
+    /// Newer versions changed other things; it applies on top.
+    Rebased,
+    /// A newer version changed the same subject.
+    Stale {
+        /// That version.
+        changed_in: u64,
+    },
+}
+
+/// A request with its impact recomputed on the current version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestDetail {
+    /// The request.
+    pub request: ChangeRequestView,
+    /// What it would do now; `None` when it cannot apply.
+    pub impact_now: Option<Impact>,
+    /// Against the current version.
+    pub rebase: Rebase,
+    /// Another pending request on the same subject.
+    pub pending_conflict: Option<ChangeRequestId>,
+}
+
+/// A policy version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionView {
+    /// The version.
+    pub version: u64,
+    /// Who made it; `None` for versions from the operator CLI.
+    pub author: Option<UserId>,
+    /// Who approved it.
+    pub approver: Option<UserId>,
+    /// The request it came from.
+    pub request: Option<ChangeRequestId>,
+    /// One sentence.
+    pub summary: String,
+    /// The request's note.
+    pub note: String,
+    /// What it did.
+    pub impact: Option<Impact>,
+    /// The change, when made through the admin API.
+    pub change: Option<Change>,
+    /// When (Unix seconds).
+    pub created_at: i64,
+}
+
+/// An entity on a membership path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntityRef {
+    /// An organization.
+    Org(OrgId),
+    /// A group.
+    Group(GroupId),
+    /// A person.
+    User(UserId),
+    /// A device.
+    Device(DeviceId),
+}
+
+/// A schedule at an instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleState {
+    /// Open now.
+    pub active: bool,
+    /// When that changes (Unix seconds).
+    pub next_change: Option<i64>,
+}
+
+/// One rule matching a pair.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    /// The rule.
+    pub rule: RuleKey,
+    /// Its name, when it has one.
+    pub name: Option<String>,
+    /// A block.
+    pub block: bool,
+    /// Protocols and ports it allows.
+    pub grant: Vec<(Protocol, PortRange)>,
+    /// From the connecting device up to the rule's "who".
+    pub principal_path: Vec<EntityRef>,
+    /// From the target up to the rule's "can access".
+    pub resource_path: Vec<EntityRef>,
+    /// The shared owner, for "own devices".
+    pub owner: Option<UserId>,
+    /// The schedule's state.
+    pub schedule: Option<ScheduleState>,
+    /// Each required check and whether the device meets it.
+    pub requirements: Vec<(PostureCheck, bool)>,
+}
+
+/// The outcome of an explanation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Verdict {
+    /// Allowed now.
+    Allowed,
+    /// A block rule matches.
+    BlockedByRule,
+    /// No rule allows it.
+    NoRule,
+    /// A rule would allow it outside its schedule or posture.
+    NotNow,
+}
+
+/// Why a device may or may not reach another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Explanation {
+    /// The outcome.
+    pub verdict: Verdict,
+    /// The rules that decide it.
+    pub deciding: Vec<Finding>,
+    /// Allows that lose to a block.
+    pub overridden: Vec<Finding>,
+    /// Allows out of schedule or posture.
+    pub unmet: Vec<Finding>,
+    /// Allows on other ports.
+    pub other_ports: Vec<Finding>,
+    /// Age of the connecting device's posture report, in seconds.
+    pub posture_age: Option<i64>,
+}
+
+/// What a member may learn about their own access.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SelfAccess {
+    /// Allowed now.
+    Allowed,
+    /// No rule gives access, or a block decides it: nothing more is said.
+    NoAccess,
+    /// A rule would give access once these are met.
+    Unmet {
+        /// Checks the device fails.
+        checks: Vec<PostureCheck>,
+        /// The window, when closed now.
+        schedule: Option<ScheduleState>,
+    },
+}
+
+/// A person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserView {
+    /// Id.
+    pub id: UserId,
+    /// Name.
+    pub name: String,
+    /// A placeholder created by an invitation.
+    pub placeholder: bool,
+    /// Roles held.
+    pub roles: Vec<Role>,
+    /// Groups joined directly.
+    pub groups: Vec<GroupId>,
+    /// Live devices owned.
+    pub devices: u32,
+}
+
+/// A group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupView {
+    /// Id.
+    pub id: GroupId,
+    /// Name.
+    pub name: String,
+    /// Groups it is nested in.
+    pub parents: Vec<GroupId>,
+    /// Devices in it, directly or not.
+    pub devices: u32,
+}
+
+/// Approval state of an exit node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ExitState {
+    /// Advertised, waiting.
+    Pending,
+    /// Approved: rules may name it.
+    Approved,
+    /// Turned down.
+    Rejected,
+}
+
+/// A device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceView {
+    /// Id.
+    pub id: DeviceId,
+    /// Name.
+    pub name: DeviceName,
+    /// Owner.
+    pub owner: UserId,
+    /// Groups joined directly.
+    pub groups: Vec<GroupId>,
+    /// Registration (Unix seconds).
+    pub created_at: i64,
+    /// Revocation.
+    pub revoked_at: Option<i64>,
+    /// Exit-node state, when advertised.
+    pub exit: Option<ExitState>,
+}
+
+/// Status of an invitation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum InviteStatus {
+    /// Redeemable.
+    Active,
+    /// Past its expiry.
+    Expired,
+    /// No uses left.
+    Exhausted,
+    /// Revoked.
+    Revoked,
+}
+
+/// An invitation, without its secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteView {
+    /// Id.
+    pub id: InviteId,
+    /// Owner of registered devices; `None` for a fresh guest per use.
+    pub user: Option<UserId>,
+    /// Uses allowed.
+    pub max_uses: Option<u32>,
+    /// Uses so far.
+    pub uses: u32,
+    /// Expiry (Unix seconds).
+    pub expires_at: i64,
+    /// Status now.
+    pub status: InviteStatus,
+}
+
+/// A device's last posture report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostureView {
+    /// The device.
+    pub device: DeviceId,
+    /// What it reported.
+    pub values: Vec<PostureValue>,
+    /// When it collected them (device clock).
+    pub collected_at: Option<i64>,
+    /// When the coordinator received them.
+    pub received_at: Option<i64>,
+    /// Seconds since received.
+    pub age: Option<i64>,
+    /// Checks the device counts as meeting now.
+    pub satisfied: Vec<PostureCheck>,
+    /// The report is older than the organization's staleness limit.
+    pub stale: bool,
+    /// "Lo informó el dispositivo".
+    pub source: PostureSource,
+}
+
+/// An exit node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitNodeView {
+    /// The device.
+    pub device: DeviceId,
+    /// Its name.
+    pub name: DeviceName,
+    /// Region label.
+    pub region: String,
+    /// Approval.
+    pub state: ExitState,
+    /// When advertised (Unix seconds).
+    pub advertised_at: i64,
+    /// Who decided.
+    pub approved_by: Option<UserId>,
+    /// When.
+    pub approved_at: Option<i64>,
+    /// Holds a control session now (on any replica this one links to).
+    pub online: bool,
+    /// Rules naming it.
+    pub rules: Vec<RuleId>,
+}
+
+/// One list of a DNS profile.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DnsList {
+    /// Where it is fetched from.
+    pub url: String,
+    /// Line format.
+    pub format: BlocklistFormat,
+}
+
+/// A DNS profile to create.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsProfileSpec {
+    /// Unique name.
+    pub name: String,
+    /// Its lists, up to [`PROFILE_LISTS_MAX`].
+    pub lists: Vec<DnsList>,
+    /// Also block public DNS-over-HTTPS endpoints.
+    pub block_doh: bool,
+}
+
+/// A DNS profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsProfileView {
+    /// Id.
+    pub id: DnsProfileId,
+    /// The profile.
+    pub profile: DnsProfileSpec,
+    /// Built in (Estricto, Familiar, Mínimo).
+    pub builtin: bool,
+}
+
+/// One list as a group applies it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListState {
+    /// The list.
+    pub list: DnsList,
+    /// When its content was last pinned (Unix seconds).
+    pub pinned_at: Option<i64>,
+    /// When it was last fetched.
+    pub checked_at: Option<i64>,
+}
+
+/// A group's DNS filtering.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsGroupView {
+    /// The group.
+    pub group: GroupId,
+    /// Its profile.
+    pub profile: Option<DnsProfileId>,
+    /// Its lists with freshness.
+    pub lists: Vec<ListState>,
+    /// Domains never blocked.
+    pub allowed_domains: Vec<String>,
+}
+
+/// A share as offered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareSpec {
+    /// The shared group.
+    pub group: GroupId,
+    /// The partner organization.
+    pub partner: OrgId,
+    /// Its domain, for display.
+    pub partner_domain: String,
+    /// Ports opened; empty for all traffic.
+    pub ports: Vec<PortRule>,
+    /// On or off.
+    pub enabled: bool,
+}
+
+/// Which way a share goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ShareDirection {
+    /// This organization offers it.
+    Offered,
+    /// A partner offers it to this organization.
+    Received,
+}
+
+/// A share. Federation is not built yet: shares are stored and listed only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareView {
+    /// Id.
+    pub id: ShareId,
+    /// Which way.
+    pub direction: ShareDirection,
+    /// The share.
+    pub share: ShareSpec,
+    /// When created (Unix seconds).
+    pub created_at: i64,
+}
+
+/// A picker result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    /// What to put in the rule.
+    pub target: Target,
+    /// Its name.
+    pub name: String,
+    /// Devices it covers.
+    pub devices: u32,
+    /// People it covers.
+    pub people: u32,
+    /// The partner's domain, for shares.
+    pub partner_domain: Option<String>,
+}
+
+/// Organization settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgSettings {
+    /// Posture reports older than this count as failing (seconds).
+    pub posture_stale_secs: u32,
+    /// Change requests expire after this long (seconds).
+    pub request_expiry_secs: u32,
+}
+
+/// The session's user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhoAmI {
+    /// The user.
+    pub user: UserId,
+    /// Their name.
+    pub name: String,
+    /// Their roles; empty for a member.
+    pub roles: Vec<Role>,
+    /// The session's device.
+    pub device: DeviceId,
+    /// The current policy version.
+    pub policy_version: u64,
+}
+
+/// One role holder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleMember {
+    /// The role.
+    pub role: Role,
+    /// The person.
+    pub user: UserId,
+    /// Since when (Unix seconds).
+    pub since: i64,
+}
+
+/// What a successful call gives.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdminReply {
+    /// Done, nothing to return.
+    Done,
+    /// [`AdminCall::WhoAmI`].
+    WhoAmI(WhoAmI),
+    /// A posture.
+    Posture(Box<PostureView>),
+    /// [`AdminCall::ExplainSelf`].
+    SelfAccess(SelfAccess),
+    /// A page of users.
+    Users(Vec<UserView>),
+    /// A user.
+    User(UserView),
+    /// A page of groups.
+    Groups(Vec<GroupView>),
+    /// A group.
+    Group(GroupView),
+    /// A page of devices.
+    Devices(Vec<DeviceView>),
+    /// A device.
+    Device(DeviceView),
+    /// Picker results and the total count.
+    Search {
+        /// The results.
+        hits: Vec<SearchHit>,
+        /// Matches in all.
+        total: u32,
+    },
+    /// Invitations.
+    Invites(Vec<InviteView>),
+    /// A new invitation and its code, shown once.
+    Invite {
+        /// The invitation.
+        invite: InviteView,
+        /// The code.
+        code: InviteCode,
+    },
+    /// A page of rules and the current version.
+    Rules {
+        /// The rules.
+        rules: Vec<RuleSummary>,
+        /// The current policy version.
+        version: u64,
+    },
+    /// One rule.
+    Rule(Box<RuleSummary>),
+    /// A preview.
+    Preview(Box<Preview>),
+    /// A submit.
+    Submitted(Submitted),
+    /// Requests.
+    Requests(Vec<ChangeRequestView>),
+    /// One request.
+    Request(Box<RequestDetail>),
+    /// An approval: the version it applied as.
+    Approved {
+        /// The version.
+        version: u64,
+    },
+    /// An explanation.
+    Explanation(Box<Explanation>),
+    /// Versions.
+    History(Vec<VersionView>),
+    /// One version and its Cedar text.
+    Version {
+        /// The version.
+        version: Box<VersionView>,
+        /// Its Cedar text.
+        source: String,
+    },
+    /// Role holders.
+    Roles(Vec<RoleMember>),
+    /// Exit nodes.
+    ExitNodes(Vec<ExitNodeView>),
+    /// DNS profiles.
+    DnsProfiles(Vec<DnsProfileView>),
+    /// A DNS profile.
+    DnsProfile(DnsProfileView),
+    /// A group's DNS filtering.
+    DnsGroup(Box<DnsGroupView>),
+    /// Shares.
+    Shares(Vec<ShareView>),
+    /// Settings.
+    Settings(OrgSettings),
+}
+
+/// Why a call failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum AdminError {
+    /// The caller's roles do not allow it.
+    #[error("not allowed")]
+    Forbidden,
+    /// Nothing with that id (or not visible to the caller).
+    #[error("not found")]
+    NotFound,
+    /// The request is invalid.
+    #[error("invalid request: {0:?}")]
+    Invalid(Vec<Problem>),
+    /// The policy moved past the base the change was edited against and
+    /// changed the same subject; reload and edit again.
+    #[error("the policy is at version {current}; reload")]
+    StaleBase {
+        /// The current version.
+        current: u64,
+    },
+    /// The request cannot be approved: the same subject changed.
+    #[error("the request is stale: version {changed_in} changed the same subject")]
+    Stale {
+        /// That version.
+        changed_in: u64,
+    },
+    /// Nobody approves their own request.
+    #[error("you cannot approve your own request")]
+    SelfApproval,
+    /// The request is no longer pending.
+    #[error("the request is {0:?}")]
+    NotPending(RequestStatus),
+    /// Too many pending requests by the caller.
+    #[error("at most {max} pending requests per person")]
+    TooManyPending {
+        /// The limit.
+        max: u32,
+    },
+    /// The name is taken.
+    #[error("the name is taken")]
+    NameTaken,
+    /// The organization would be left without an owner.
+    #[error("there must always be an owner")]
+    LastOwner,
+    /// The change does nothing.
+    #[error("nothing to change")]
+    NoChange,
+    /// Too many requests; retry later.
+    #[error("too many requests")]
+    Limited,
+    /// The coordinator failed; retry later.
+    #[error("coordinator error")]
+    Internal,
+}
+
+/// Pushed to the devices of the people concerned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Notice {
+    /// For approvers and authors.
+    Admin(AdminEvent),
+    /// For the person whose access changed.
+    Access(AccessEvent),
+    /// A new policy version: admin screens refresh.
+    PolicyChanged {
+        /// The version.
+        version: u64,
+    },
+}
+
+/// Events about requests and exit nodes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdminEvent {
+    /// A request awaits the receiver's approval.
+    RequestCreated {
+        /// The request.
+        id: ChangeRequestId,
+        /// Its author.
+        author: UserId,
+        /// The change in one sentence.
+        summary: String,
+    },
+    /// The receiver's request was decided.
+    RequestDecided {
+        /// The request.
+        id: ChangeRequestId,
+        /// Approved, otherwise rejected.
+        approved: bool,
+        /// Who decided.
+        by: UserId,
+        /// The reason given.
+        reason: String,
+        /// The version it applied as.
+        version: Option<u64>,
+    },
+    /// The receiver's request became stale.
+    RequestStale {
+        /// The request.
+        id: ChangeRequestId,
+        /// The version that changed its subject.
+        changed_in: u64,
+    },
+    /// The receiver's request expired.
+    RequestExpired {
+        /// The request.
+        id: ChangeRequestId,
+    },
+    /// A device offers to be an exit node.
+    ExitNodeAdvertised {
+        /// The device.
+        device: DeviceId,
+        /// Its region label.
+        region: String,
+    },
+    /// An approved exit node lost its control session.
+    ExitNodeDown {
+        /// The device.
+        device: DeviceId,
+    },
+    /// It is back.
+    ExitNodeUp {
+        /// The device.
+        device: DeviceId,
+    },
+}
+
+/// Events about the receiver's own access.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccessEvent {
+    /// The device fails checks some rule requires of it.
+    PostureFailing {
+        /// The failing checks.
+        checks: Vec<PostureCheck>,
+        /// A rule that requires them.
+        rule: Option<RuleId>,
+    },
+    /// It meets them again.
+    PostureOk,
+    /// A rule change removed a peer.
+    AccessRevoked {
+        /// The peer.
+        peer: DeviceId,
+    },
+    /// A rule's window closes soon.
+    ScheduleEnding {
+        /// The rule.
+        rule: RuleId,
+        /// When (Unix seconds).
+        at: i64,
+    },
+}

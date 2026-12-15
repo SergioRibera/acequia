@@ -99,6 +99,14 @@ id_kinds! {
     Group => GroupId;
     /// An invite code.
     Invite => InviteId;
+    /// An access rule: one or more Cedar policies sharing `@rule`.
+    Rule => RuleId;
+    /// A change request waiting for approval.
+    ChangeRequest => ChangeRequestId;
+    /// A DNS filtering profile.
+    DnsProfile => DnsProfileId;
+    /// A share offered to or received from a partner organization.
+    Share => ShareId;
 }
 
 /// Organization-scoped identifier of an entity of kind `K`.

@@ -63,8 +63,10 @@ impl Fixture {
                     format: BlocklistFormat::Domains,
                 }]),
                 upstream: vec![IpAddr::V6(Ipv6Addr::LOCALHOST)],
+                allowed: std::collections::BTreeSet::new(),
             },
             outbound: crate::OutboundMode::Ahead,
+            access: crate::NodeAccess::default(),
         }
     }
 
