@@ -5,7 +5,8 @@
 //! request is authorized from the peer's OS credentials ([`Caller`]):
 //! reads are allowed to everyone, changes only to administrators (root,
 //! elevated Windows administrators, `LocalSystem`) and the operator account
-//! set with `SetOperator`. Admin calls, coordinator notices and posture act
+//! set with `SetOperator`, which only administrators may send
+//! ([`Access::Admin`]). Admin calls, coordinator notices and posture act
 //! as (or read about) the device's owner and follow the rule of changes
 //! ([`Access::Account`]): the coordinator then authorizes each admin call
 //! by that person's roles. Requests are capped at
@@ -60,6 +61,7 @@ impl Caller {
         match access {
             Access::Read => true,
             Access::Change | Access::Account => self.admin || operator == Some(&self.user),
+            Access::Admin => self.admin,
         }
     }
 }
@@ -312,6 +314,11 @@ mod tests {
         assert!(operator.may(Access::Account, Some(&op)));
         assert!(!operator.may(Access::Account, None));
         assert!(!other.may(Access::Account, Some(&op)));
+        // Only administrators choose the operator: the operator cannot
+        // hand its rights to another account.
+        assert!(root.may(Access::Admin, Some(&op)));
+        assert!(!operator.may(Access::Admin, Some(&op)));
+        assert!(!other.may(Access::Admin, Some(&op)));
     }
 
     #[test]
