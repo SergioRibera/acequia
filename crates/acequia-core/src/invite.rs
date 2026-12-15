@@ -8,6 +8,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::{LocalId, bytes};
 
@@ -43,7 +44,7 @@ impl fmt::Debug for InviteSecret {
 
 impl Drop for InviteSecret {
     fn drop(&mut self) {
-        self.0.fill(0);
+        self.0.zeroize();
     }
 }
 
@@ -149,7 +150,7 @@ impl fmt::Display for InviteCode {
         payload.extend_from_slice(&self.secret.0);
         payload.extend_from_slice(&Self::checksum(&self.id, &self.secret));
         let encoded = bytes::base32_encode(&payload);
-        payload.fill(0);
+        payload.zeroize();
 
         f.write_str(PREFIX)?;
         for (i, group) in encoded.as_bytes().chunks(GROUP).enumerate() {
@@ -187,7 +188,7 @@ impl FromStr for InviteCode {
             .collect();
         let mut payload = bytes::base32_decode(&digits).ok_or(ParseInviteError::Encoding)?;
         let parsed = parse_payload(&payload);
-        payload.fill(0);
+        payload.zeroize();
         parsed
     }
 }

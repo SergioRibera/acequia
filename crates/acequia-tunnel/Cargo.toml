@@ -51,6 +51,8 @@ tracing.workspace      = true
 tracing-subscriber.workspace = true
 # The data plane: tunneled packets as unreliable encrypted datagrams.
 zudp.workspace         = true
+# The node key file text and secret are wiped once read.
+zeroize.workspace      = true
 
 # Desktop: the engine's pumps read istmo's TUN queues on the tokio runtime
 # that polls them.

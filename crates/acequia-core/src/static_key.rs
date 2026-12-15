@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 use curve25519_dalek::MontgomeryPoint;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::{DevicePublicKey, bytes};
 
@@ -26,7 +27,7 @@ impl StaticKeypair {
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret)?;
         let key = Self::from_secret(&secret);
-        secret.fill(0);
+        secret.zeroize();
         Ok(key)
     }
 
@@ -73,7 +74,7 @@ impl Clone for StaticKeypair {
 
 impl Drop for StaticKeypair {
     fn drop(&mut self) {
-        self.secret.fill(0);
+        self.secret.zeroize();
     }
 }
 

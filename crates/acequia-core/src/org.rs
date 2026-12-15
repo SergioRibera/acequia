@@ -6,6 +6,7 @@ use std::fmt;
 
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::bytes;
 
@@ -150,7 +151,7 @@ impl OrgSigningKey {
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret)?;
         let key = Self::from_secret(&secret);
-        secret.fill(0);
+        secret.zeroize();
         Ok(key)
     }
 

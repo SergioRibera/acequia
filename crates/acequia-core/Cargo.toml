@@ -19,6 +19,8 @@ getrandom.workspace     = true
 postcard.workspace      = true
 serde.workspace         = true
 thiserror.workspace     = true
+# Key bytes are wiped with writes the compiler cannot drop as dead stores.
+zeroize.workspace       = true
 
 [dev-dependencies]
 proptest.workspace = true

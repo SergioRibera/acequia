@@ -8,6 +8,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use acequia_core::StaticKeypair;
+use zeroize::Zeroizing;
 
 use super::{StateError, open_new_private};
 
@@ -57,7 +58,8 @@ impl DeviceKeyFile {
     /// [`StateError::Missing`] when the file does not exist; otherwise as
     /// [`Self::load_or_create`].
     pub fn load(&self) -> Result<StaticKeypair, StateError> {
-        let text = fs::read_to_string(&self.path).map_err(|source| {
+        // The file text and the decoded secret are wiped however this ends.
+        let text = Zeroizing::new(fs::read_to_string(&self.path).map_err(|source| {
             if source.kind() == io::ErrorKind::NotFound {
                 StateError::Missing {
                     path: self.path.clone(),
@@ -65,7 +67,7 @@ impl DeviceKeyFile {
             } else {
                 StateError::io("read", &self.path, source)
             }
-        })?;
+        })?);
         super::check_private(&self.path)?;
         let malformed = || StateError::Malformed {
             path: self.path.clone(),
@@ -74,14 +76,12 @@ impl DeviceKeyFile {
         if hex.len() != 64 {
             return Err(malformed());
         }
-        let mut secret = [0u8; 32];
+        let mut secret = Zeroizing::new([0u8; 32]);
         for (byte, pair) in secret.iter_mut().zip(hex.as_bytes().chunks(2)) {
             let pair = std::str::from_utf8(pair).map_err(|_| malformed())?;
             *byte = u8::from_str_radix(pair, 16).map_err(|_| malformed())?;
         }
-        let key = StaticKeypair::from_secret(&secret);
-        secret.fill(0);
-        Ok(key)
+        Ok(StaticKeypair::from_secret(&secret))
     }
 
     /// Writes `key` to a new file.
@@ -103,15 +103,13 @@ impl DeviceKeyFile {
                 StateError::io("create", &self.path, source)
             }
         })?;
-        let mut line = Vec::with_capacity(HEADER.len() + 65);
+        let mut line = Zeroizing::new(Vec::with_capacity(HEADER.len() + 65));
         line.extend_from_slice(HEADER.as_bytes());
         for &byte in key.secret() {
             line.extend_from_slice(&hex_pair(byte));
         }
         line.push(b'\n');
         let written = file.write_all(&line).and_then(|()| file.sync_all());
-        // Overwrite the secret's copy before freeing it.
-        line.fill(0);
         written.map_err(|source| StateError::io("write", &self.path, source))
     }
 
