@@ -232,6 +232,12 @@ checks its own grant before forwarding.
 - Mobile: the tunnel runs inside Android `VpnService` / iOS
   `NEPacketTunnelProvider`. The iOS extension is a separate process with a
   tight memory limit, so the tunnel core is a small Rust library without UI.
+  The core (`acequia-tunnel`) is the desktop service's engine, filter,
+  effective view, data plane, DNS stub and session glue over a packet
+  device the OS hands it; the stub answers inside the tunnel because the
+  OS owns the tunnel's addresses. The app speaks the service's IPC API to
+  it through istmo's VPN plugin (provider messages), so the interface is
+  the same on every platform.
 
 ### DNS (`acequia-dns`)
 
@@ -257,8 +263,11 @@ checks its own grant before forwarding.
   so istmo needs a system-scope endpoint with peer credential checks
   (`SO_PEERCRED` / `getpeereid`, named-pipe ACLs and client token on Windows).
   To be added to istmo.
-- **Mobile VPN entry points.** istmo plugins for Android `VpnService` and iOS
-  `NEPacketTunnelProvider`. To be added to istmo.
+- **Mobile VPN entry points.** Done: `istmo-vpn` (`tunnel` feature) with
+  packet I/O on the OS tunnel device and the underlay's resolvers.
+  Remaining: the data plane's and the control session's sockets are not
+  `VpnService.protect`ed (zudp gives no access to its socket), which an exit
+  node on a phone needs.
 - **Service install/supervision** on each desktop OS (systemd unit, Windows
   service, launchd daemon), likely next to `istmo-autostart`.
 - **Device posture.** No istmo plugin reads disk encryption (FileVault,
