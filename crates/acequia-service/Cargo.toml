@@ -36,6 +36,7 @@ acequia-core.workspace       = true
 acequia-dns                  = { workspace = true, features = ["fetch"] }
 acequia-ipc.workspace        = true
 acequia-session.workspace    = true
+bytes.workspace              = true
 clap.workspace               = true
 confex.workspace             = true
 getrandom.workspace          = true
@@ -50,6 +51,8 @@ thiserror.workspace          = true
 tokio                        = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace            = true
 tracing-subscriber.workspace = true
+# The data plane: tunneled packets as unreliable encrypted datagrams.
+zudp.workspace               = true
 
 [dev-dependencies]
 acequia-cli.workspace         = true

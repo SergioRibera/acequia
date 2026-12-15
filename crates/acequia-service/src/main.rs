@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use acequia_service::config::{Config, ConfigError, Overrides, Paths, Settings};
-use acequia_service::dataplane::LoopbackHub;
+use acequia_service::dataplane::ZudpDataPlane;
 use acequia_service::logs::LogRing;
 use acequia_service::{Daemon, DaemonError};
 use clap::Parser;
@@ -195,10 +195,8 @@ async fn serve(
     logs: Arc<LogRing>,
     ctx: &ServiceContext,
 ) -> Result<(), ServiceError> {
-    // The zudp data plane replaces the in-memory one once it lands; until
-    // then tunneled packets only reach peers in this process (none).
-    tracing::warn!("the zudp data plane is not wired yet: packets to peers are dropped");
-    let daemon = Daemon::start(settings, LoopbackHub::default(), logs).await?;
+    let data_plane = ZudpDataPlane::new(settings.dataplane);
+    let daemon = Daemon::start(settings, data_plane, logs).await?;
     if let Err(error) = ctx.ready() {
         tracing::warn!(%error, "cannot report readiness to the service manager");
     }

@@ -43,6 +43,16 @@
 //! # reach more looks each one up when it needs it. Default 20000 on desktop
 //! # and servers, 2900 on Android and iOS.
 //! outbound_budget = 20000
+//!
+//! [dataplane]
+//! # UDP port of the encrypted data plane; 0 picks a free one.
+//! port = 0
+//! # Small receive buffers (about 0.1 MiB, no UDP GRO) for memory-limited
+//! # hosts, at some CPU cost under load.
+//! compact_buffers = false
+//! # Threads decrypting large receive batches (default: one per core, up
+//! # to 4).
+//! decrypt_threads = 4
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -63,6 +73,7 @@ use confex::{
 use istmo_vpn::desktop::{QueueDiscipline, TunConfig};
 use serde::{Deserialize, Serialize};
 
+use crate::dataplane::ZudpSettings;
 use crate::dns::DnsBackendChoice;
 use crate::netconf::DEFAULT_MTU;
 
@@ -111,6 +122,22 @@ pub struct Config {
     /// Peers ahead of time and on demand.
     #[config(merge = "deep")]
     pub peers: PeersConfig,
+    /// The encrypted data plane.
+    #[config(merge = "deep")]
+    pub dataplane: DataPlaneConfig,
+}
+
+/// `[dataplane]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DataPlaneConfig {
+    /// UDP port; 0 (default) picks a free one.
+    pub port: Option<u16>,
+    /// Small receive buffers for memory-limited hosts. Default: false.
+    pub compact_buffers: Option<bool>,
+    /// Threads decrypting large receive batches, 1 to 64. Default: one per
+    /// core, up to 4.
+    pub decrypt_threads: Option<u32>,
 }
 
 /// `[peers]` section.
@@ -381,6 +408,8 @@ pub struct Settings {
     pub session: SessionTuning,
     /// Outbound peers accepted in the netmap ahead of time.
     pub outbound_budget: u32,
+    /// The encrypted data plane.
+    pub dataplane: ZudpSettings,
 }
 
 impl Config {
@@ -456,6 +485,26 @@ impl Config {
                 expected: "between 1280 and 65535",
             });
         }
+        let decrypt_threads = self
+            .dataplane
+            .decrypt_threads
+            .map(|threads| {
+                (1..=64)
+                    .contains(&threads)
+                    .then(|| usize::try_from(threads).ok().and_then(NonZeroUsize::new))
+                    .flatten()
+                    .ok_or(ConfigError::OutOfRange {
+                        key: "dataplane.decrypt_threads",
+                        expected: "between 1 and 64",
+                    })
+            })
+            .transpose()?;
+        let dataplane = ZudpSettings {
+            port: self.dataplane.port.unwrap_or(0),
+            compact: self.dataplane.compact_buffers.unwrap_or(false),
+            decrypt_threads,
+            ..ZudpSettings::default()
+        };
         Ok(Settings {
             log: self.log.unwrap_or_else(|| "info".to_owned()),
             state_dir: self.state_dir.unwrap_or_else(|| paths.state_dir.clone()),
@@ -480,6 +529,7 @@ impl Config {
                 .peers
                 .outbound_budget
                 .unwrap_or_else(acequia_session::default_outbound_budget),
+            dataplane,
         })
     }
 }

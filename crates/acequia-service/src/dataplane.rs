@@ -8,6 +8,7 @@
 //! [`LoopbackHub`] connects engines in memory for tests.
 
 mod loopback;
+mod zudp;
 
 use std::future::Future;
 use std::io;
@@ -19,6 +20,7 @@ use acequia_core::{CoordinatorKey, DeviceId, DevicePublicKey, StaticKeypair};
 use crate::packet::PeerBatch;
 
 pub use self::loopback::{LoopbackHub, LoopbackIo};
+pub use self::zudp::{ZudpDataPlane, ZudpIo, ZudpSettings, ZudpStats};
 
 /// Why the data plane cannot move packets.
 #[derive(Debug, thiserror::Error)]
