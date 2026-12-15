@@ -32,10 +32,12 @@ pub mod dns;
 pub mod engine;
 pub mod exit;
 pub mod filter;
+pub mod logs;
 pub mod mesh;
 pub mod packet;
 pub mod requests;
 pub mod state;
+pub mod status;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod translate;

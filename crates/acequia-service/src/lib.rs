@@ -30,12 +30,11 @@ pub mod config;
 mod daemon;
 pub mod dns;
 pub mod ipc;
-pub mod logs;
 pub mod netconf;
 pub mod posture;
 pub mod state;
 
 // The tunnel core, under the paths this crate has always exposed.
-pub use acequia_tunnel::{dataplane, engine, exit, filter, packet, translate};
+pub use acequia_tunnel::{dataplane, engine, exit, filter, logs, packet, translate};
 
 pub use daemon::{Daemon, DaemonError};

@@ -172,7 +172,7 @@ mod tests {
         });
         let lines = ring.tail(10);
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].ends_with("INFO acequia_service::logs::tests: netmap applied peers=3"));
-        assert!(lines[1].ends_with("WARN acequia_service::logs::tests: careful"));
+        assert!(lines[0].ends_with("INFO acequia_tunnel::logs::tests: netmap applied peers=3"));
+        assert!(lines[1].ends_with("WARN acequia_tunnel::logs::tests: careful"));
     }
 }

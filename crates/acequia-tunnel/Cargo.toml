@@ -26,6 +26,8 @@ acequia-core.workspace = true
 acequia-dns            = { workspace = true, default-features = false }
 # The node's control session with the coordinator.
 acequia-session.workspace = true
+# The read model answers the service API's messages (`Status`, `Peers`, …).
+acequia-ipc.workspace  = true
 bytes.workspace        = true
 # IP header views, checksums, GSO/GRO and prefixes on every target; the
 # desktop TUN queue types on Linux, macOS and Windows.
@@ -38,6 +40,8 @@ serde.workspace        = true
 thiserror.workspace    = true
 tokio                  = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace      = true
+# The recent log lines a node serves (`logs::RingLayer`).
+tracing-subscriber.workspace = true
 # The data plane: tunneled packets as unreliable encrypted datagrams.
 zudp.workspace         = true
 
