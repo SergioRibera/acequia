@@ -232,6 +232,13 @@ impl Context {
     pub(super) fn account(&self) -> MutexGuard<'_, Account> {
         lock(&self.account)
     }
+    /// Records that the owner could not be read (not the operator, or no
+    /// coordinator), so callers do not ask again until it expires.
+    pub(super) fn forget_account(&self) {
+        let mut account = self.account();
+        account.me = None;
+        account.loaded = Some(Instant::now());
+    }
     pub(super) fn domain(&self) -> String {
         lock(&self.domain).clone()
     }

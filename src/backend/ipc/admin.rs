@@ -112,8 +112,15 @@ impl Admin {
                 return Ok(me);
             }
         }
-        let AdminReply::WhoAmI(me) = self.call(AdminCall::WhoAmI).await? else {
-            return Err(unexpected());
+        let me = match self.call(AdminCall::WhoAmI).await {
+            Ok(AdminReply::WhoAmI(me)) => me,
+            Ok(_) => return Err(unexpected()),
+            Err(error) => {
+                // Not the operator, or no coordinator: no roles for a while
+                // rather than asking again on every status.
+                self.ctx.forget_account();
+                return Err(error);
+            }
         };
         let approvals = if me.roles.is_empty() {
             0

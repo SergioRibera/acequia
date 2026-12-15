@@ -233,7 +233,10 @@ fn refresh_account(client: &Client, ctx: &Context) -> bool {
         (account.roles(), account.approvals)
     };
     let Ok(AdminReply::WhoAmI(me)) = client.admin(AdminCall::WhoAmI) else {
-        return false;
+        // Not the operator, or no coordinator: no roles for a while rather
+        // than asking again on every state event.
+        ctx.forget_account();
+        return before.0.is_some();
     };
     let approvals = if me.roles.is_empty() {
         0
