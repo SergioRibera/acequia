@@ -3,86 +3,114 @@
 //! The stub listens on an address of the tunnel interface reserved in the
 //! alias table ([`STUB_ADDR`]). The system resolver must send it every name
 //! under a mesh domain and every reverse name of the mesh
-//! ([`MeshDomains::zones`]); with [`DnsRouting::default_route`] it also gets
-//! every other name, so blocklists apply to all lookups.
+//! ([`MeshDomains::zones`]); with `default_route` it also gets every other
+//! name, so blocklists apply to all lookups.
 //!
-//! Linux backends, detected in this order ([`linux::detect`]):
-//!
-//! 1. **systemd-resolved** (`/etc/resolv.conf` points at `127.0.0.53`):
-//!    per-link DNS server and routing domains over D-Bus
-//!    ([`linux::ResolvedLink`]). Implemented.
-//! 2. **`NetworkManager` without resolved**: `NetworkManager` owns
-//!    `/etc/resolv.conf` and ignores unmanaged links; split DNS needs its
-//!    dnsmasq plugin or a connection profile for the tunnel. Not
-//!    implemented: [`DnsError::Unsupported`].
-//! 3. **Plain `/etc/resolv.conf`**: no split DNS is possible; the stub would
-//!    become the only nameserver and forward everything else to the
-//!    previous servers, restoring the file on shutdown. Not implemented:
-//!    [`DnsError::Unsupported`].
-
-#[cfg(target_os = "linux")]
-pub mod linux;
+//! istmo's [`SystemDns`](istmo_vpn::desktop::SystemDns) applies the routing
+//! through whatever manages the host's resolver: systemd-resolved,
+//! `NetworkManager`, openresolv, Debian resolvconf or a static
+//! `/etc/resolv.conf` on Linux, resolver files and the dynamic store on
+//! macOS, NRPT rules on Windows. The backend is detected unless the
+//! configuration names one ([`DnsBackendChoice`]). Where it cannot route
+//! single domains (resolvconf, a static resolv.conf), the stub becomes the
+//! default resolver and forwards every other name to the servers that were
+//! in effect before.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use acequia_dns::MeshDomains;
+pub use istmo_vpn::desktop::{DnsBackend, DnsRouting, SplitFallback};
+use serde::{Deserialize, Serialize};
 
 /// Address of the DNS stub on the tunnel interface: inside the alias range
 /// (reserved in the alias table) so it needs no route of its own, and the
 /// same on every node.
 pub const STUB_ADDR: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 100);
 
-/// Why system DNS could not be configured.
-#[derive(Debug, thiserror::Error)]
-pub enum DnsError {
-    /// The system's resolver setup has no implementation yet.
-    #[error("system DNS managed by {backend} is not supported yet; {hint}")]
-    Unsupported {
-        /// What manages DNS.
-        backend: &'static str,
-        /// What to do meanwhile.
-        hint: &'static str,
-    },
-    /// Talking to systemd-resolved failed.
-    #[cfg(target_os = "linux")]
-    #[error("systemd-resolved: {op} failed")]
-    Resolved {
-        /// The D-Bus call.
-        op: &'static str,
-        /// Cause.
-        #[source]
-        source: zbus::Error,
-    },
-    /// The interface index does not fit the D-Bus `int32` argument.
-    #[error("interface index {0} out of range")]
-    InterfaceIndex(u32),
+/// The stub on [`STUB_ADDR`], port 53 (Windows' NRPT and resolv.conf take
+/// no other port).
+#[must_use]
+pub const fn stub_socket() -> SocketAddr {
+    SocketAddr::new(IpAddr::V4(STUB_ADDR), 53)
 }
 
-/// What the system resolver must send to the stub.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DnsRouting {
-    /// Where the stub listens.
-    pub stub: SocketAddr,
-    /// Zones routed to the stub (no trailing dot).
-    pub zones: Vec<String>,
-    /// Send every name to the stub, not only the mesh zones.
-    pub default_route: bool,
-}
-
-impl DnsRouting {
-    /// Routing for the stub at `stub` serving `domains`.
+/// The routing that sends the mesh zones to the stub.
+pub trait MeshRouting: Sized {
+    /// Routing for the stub at `stub` serving `domains`; every name goes
+    /// to it with `default_route`, and also on hosts that cannot route
+    /// single domains.
     #[must_use]
-    pub fn new(stub: SocketAddr, domains: &MeshDomains, default_route: bool) -> Self {
-        Self {
-            stub,
-            zones: domains.zones(),
-            default_route,
+    fn mesh(stub: SocketAddr, domains: &MeshDomains, default_route: bool) -> Self;
+}
+
+impl MeshRouting for DnsRouting {
+    fn mesh(stub: SocketAddr, domains: &MeshDomains, default_route: bool) -> Self {
+        Self::new(stub)
+            .domains_from(domains.zones())
+            .default_route(default_route)
+            .split_fallback(SplitFallback::DefaultRoute)
+    }
+}
+
+/// Which system resolver backend to use: detected, or the one named in
+/// the configuration (`[dns] backend`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DnsBackendChoice {
+    /// Detected at run time (the default).
+    #[default]
+    Auto,
+    /// systemd-resolved over D-Bus (Linux).
+    SystemdResolved,
+    /// `NetworkManager` over D-Bus (Linux).
+    NetworkManager,
+    /// openresolv's `resolvconf` (Linux).
+    Openresolv,
+    /// Debian's `resolvconf` (Linux).
+    DebianResolvconf,
+    /// `/etc/resolv.conf` rewritten and restored (Linux).
+    ResolvConf,
+    /// Resolver files and the dynamic store (macOS).
+    Macos,
+    /// NRPT rules (Windows).
+    Nrpt,
+}
+
+impl DnsBackendChoice {
+    /// The backend named, `None` for detection.
+    #[must_use]
+    pub const fn backend(self) -> Option<DnsBackend> {
+        match self {
+            Self::Auto => None,
+            Self::SystemdResolved => Some(DnsBackend::SystemdResolved),
+            Self::NetworkManager => Some(DnsBackend::NetworkManager),
+            Self::Openresolv => Some(DnsBackend::Openresolv),
+            Self::DebianResolvconf => Some(DnsBackend::DebianResolvconf),
+            Self::ResolvConf => Some(DnsBackend::ResolvConfFile),
+            Self::Macos => Some(DnsBackend::MacSystemConfiguration),
+            Self::Nrpt => Some(DnsBackend::WindowsNrpt),
         }
     }
+}
 
-    /// The stub on [`STUB_ADDR`], port 53.
-    #[must_use]
-    pub fn default_stub() -> SocketAddr {
-        SocketAddr::new(IpAddr::V4(STUB_ADDR), 53)
+#[cfg(test)]
+mod tests {
+    use acequia_core::{OrgDomain, OrgId};
+
+    use super::*;
+
+    #[test]
+    fn routes_every_mesh_zone_to_the_stub() {
+        let domains = MeshDomains::new(
+            OrgId::from([1; 32]),
+            OrgDomain::try_from("acme.example").unwrap(),
+        );
+        let routing = DnsRouting::mesh(stub_socket(), &domains, false);
+        assert_eq!(routing.resolver(), stub_socket());
+        assert!(!routing.is_default_route());
+        assert_eq!(routing.domains().len(), domains.zones().len());
+        assert!(routing.domains().iter().any(|d| d == "acme.example"));
+        assert!(routing.domains().iter().any(|d| d == "64.100.in-addr.arpa"));
+        assert!(DnsRouting::mesh(stub_socket(), &domains, true).is_default_route());
     }
 }

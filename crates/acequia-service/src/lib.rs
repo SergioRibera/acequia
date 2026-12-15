@@ -12,9 +12,11 @@
 //!   data plane: routing by destination, IPv4 alias translation
 //!   ([`translate`]), the inbound filter with connection tracking
 //!   ([`filter`]), GSO splitting and GRO coalescing ([`packet`]).
-//! - [`tun`]: the TUN device (Linux: `IFF_VNET_HDR` with TSO/USO offloads).
-//! - [`netconf`]: link, addresses and routes of the TUN device.
-//! - [`dns`]: pointing the system resolver at the `acequia-dns` stub.
+//! - istmo's desktop VPN primitives ([`istmo_vpn::desktop`]) on Linux,
+//!   macOS and Windows: the TUN device (Linux: `IFF_VNET_HDR` with TSO/USO
+//!   offloads), the interface's addresses and routes ([`netconf`] derives
+//!   them from the netmap), the system resolver ([`dns`] routes the mesh
+//!   zones to the stub) and network change notifications.
 //!
 //! Around them, the daemon ([`Daemon`]): configuration ([`config`]),
 //! persistent state ([`state`]), the control session (`acequia-session`),
@@ -35,6 +37,5 @@ pub mod state;
 #[cfg(test)]
 mod test_support;
 pub mod translate;
-pub mod tun;
 
 pub use daemon::{Daemon, DaemonError};

@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use acequia_core::DeviceId;
+use istmo_vpn::desktop::packet::Packets;
 
 /// A batch of IP packets, each tagged with the peer it goes to (outbound)
 /// or came from (inbound).
@@ -156,6 +157,17 @@ impl PeerBatch {
 impl Default for PeerBatch {
     fn default() -> Self {
         Self::new(Self::DEFAULT_BYTES, Self::DEFAULT_PACKETS)
+    }
+}
+
+/// The packets without their peers, as the GRO coalescer reads them.
+impl Packets for PeerBatch {
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn packet(&self, index: usize) -> Option<&[u8]> {
+        self.get(index).map(|(_, packet)| packet)
     }
 }
 

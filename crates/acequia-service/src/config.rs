@@ -30,6 +30,10 @@
 //! system = true
 //! # Send every lookup to the stub so blocklists apply to all names.
 //! default_route = false
+//! # Who configures the system resolver: "auto" (detected), or one of
+//! # "systemd-resolved", "network-manager", "openresolv",
+//! # "debian-resolvconf", "resolv-conf" (Linux), "macos", "nrpt" (Windows).
+//! backend = "auto"
 //!
 //! [peers]
 //! # Peers this node accepts in its netmap ahead of time; a node that may
@@ -55,6 +59,7 @@ use confex::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::dns::DnsBackendChoice;
 use crate::netconf::DEFAULT_MTU;
 
 /// App id for istmo's paths: the directory name under each base directory.
@@ -146,6 +151,8 @@ pub struct DnsConfig {
     pub system: Option<bool>,
     /// Send every name to the stub. Default off.
     pub default_route: Option<bool>,
+    /// System resolver backend. Default: detected.
+    pub backend: Option<DnsBackendChoice>,
 }
 
 /// `[ipc]` section.
@@ -280,6 +287,8 @@ pub struct DnsSettings {
     pub system: bool,
     /// Send every name to the stub.
     pub default_route: bool,
+    /// System resolver backend.
+    pub backend: DnsBackendChoice,
 }
 
 /// Timings of the control session.
@@ -419,6 +428,7 @@ impl Config {
             dns: DnsSettings {
                 system: self.dns.system.unwrap_or(true),
                 default_route: self.dns.default_route.unwrap_or(false),
+                backend: self.dns.backend.unwrap_or_default(),
             },
             ipc_directory: self.ipc.directory,
             session: SessionTuning::default(),
@@ -457,6 +467,7 @@ mod tests {
         assert!(settings.tunnel.offload);
         assert!(settings.dns.system);
         assert!(!settings.dns.default_route);
+        assert_eq!(settings.dns.backend, DnsBackendChoice::Auto);
         assert_eq!(settings.ipc_directory, None);
         assert_eq!(
             settings.outbound_budget,
@@ -475,7 +486,8 @@ mod tests {
                 "log = \"debug\"\ndevice_name = \"Laptop\"\n\
                  [coordinator]\naddress = \"192.0.2.1:7447\"\nkey = \"{key}\"\n\
                  [tunnel]\nname = \"aq0\"\nmtu = 1400\nqueues = 2\n\
-                 [dns]\ndefault_route = true\n[peers]\noutbound_budget = 0\n"
+                 [dns]\ndefault_route = true\nbackend = \"resolv-conf\"\n\
+                 [peers]\noutbound_budget = 0\n"
             ),
         )
         .unwrap();
@@ -502,6 +514,7 @@ mod tests {
         assert_eq!(settings.tunnel.queues.get(), 2);
         assert!(settings.dns.default_route);
         assert!(settings.dns.system);
+        assert_eq!(settings.dns.backend, DnsBackendChoice::ResolvConf);
         assert_eq!(settings.outbound_budget, 0);
     }
 

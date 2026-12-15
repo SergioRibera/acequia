@@ -1,4 +1,6 @@
-//! Netmaps for unit tests.
+//! Netmaps and packets for unit tests.
+
+pub(crate) mod packets;
 
 use std::collections::BTreeSet;
 

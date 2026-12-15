@@ -351,7 +351,7 @@ mod tests {
     use acequia_core::{LocalId, OrgId};
 
     use super::*;
-    use crate::packet::ip::tests::{ipv4, ipv6, tcp, udp};
+    use crate::test_support::packets::{ipv4, ipv6, tcp, udp};
 
     const US: Ipv4Addr = Ipv4Addr::new(100, 64, 0, 1);
     const THEM: Ipv4Addr = Ipv4Addr::new(100, 64, 0, 2);

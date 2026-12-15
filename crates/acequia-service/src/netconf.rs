@@ -1,90 +1,51 @@
-//! Link, addresses and routes of the tunnel interface.
+//! What the tunnel interface carries, derived from the netmap.
 //!
-//! [`LinkConfig::for_node`] derives what the interface needs from the
-//! netmap: the node's own IPv6 (`/128`) and IPv4 alias (`/32`), the DNS stub
-//! address, a route for the `/48` of every organization in the netmap and
-//! one for the alias range `100.64.0.0/10`. The OS layer applies it and
-//! removes exactly what it added on shutdown ([`linux::LinkSetup`]).
-
-#[cfg(target_os = "linux")]
-pub mod linux;
+//! [`NodeLink::for_node`] builds istmo's [`LinkConfig`]: the node's own
+//! IPv6 (`/128`) and IPv4 alias (`/32`), the DNS stub address, a route for
+//! the `/48` of every organization in the netmap and one for the alias
+//! range `100.64.0.0/10`. istmo's [`LinkSetup`](istmo_vpn::desktop::LinkSetup)
+//! applies it on Linux, macOS and Windows and removes exactly what it added.
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
 use acequia_core::{AliasTable, Netmap, OrgPrefix};
-
-/// Default tunnel MTU: a 1500-byte underlay minus zudp's outer IPv6/UDP and
-/// encryption overhead, leaving room for the IPv6 minimum of 1280.
-pub const DEFAULT_MTU: u32 = 1280;
+pub use istmo_vpn::desktop::{DEFAULT_MTU, IpPrefix, LinkConfig};
 
 /// The alias range every IPv4 alias lives in.
 pub const ALIAS_RANGE: (Ipv4Addr, u8) = (Ipv4Addr::new(100, 64, 0, 0), 10);
 
-/// One route into the tunnel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Route {
-    /// Network address.
-    pub network: IpAddr,
-    /// Prefix length.
-    pub prefix: u8,
-}
-
-/// What the tunnel interface must look like.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkConfig {
-    /// Interface MTU.
-    pub mtu: u32,
-    /// Addresses assigned to the interface, each as a host address
-    /// (`/128` or `/32`).
-    pub addresses: Vec<IpAddr>,
-    /// Routes through the interface.
-    pub routes: Vec<Route>,
-}
-
-impl LinkConfig {
+/// The interface configuration of a node.
+pub trait NodeLink: Sized {
     /// Configuration for the node of `netmap`, with `aliases` synced to it
-    /// and the DNS stub listening on `dns` (an address reserved in
+    /// and the DNS stub listening on `stub` (an address reserved in
     /// `aliases`, or `None` when the stub listens elsewhere).
     #[must_use]
-    pub fn for_node(netmap: &Netmap, aliases: &AliasTable, dns: Option<IpAddr>, mtu: u32) -> Self {
-        let mut addresses = vec![IpAddr::V6(OrgPrefix::device_address(netmap.node))];
-        let own_v4 = aliases.get(netmap.node);
-        if let Some(v4) = own_v4 {
-            addresses.push(IpAddr::V4(v4));
-        }
-        addresses.extend(dns);
+    fn for_node(netmap: &Netmap, aliases: &AliasTable, stub: Option<IpAddr>) -> Self;
+}
 
+impl NodeLink for LinkConfig {
+    fn for_node(netmap: &Netmap, aliases: &AliasTable, stub: Option<IpAddr>) -> Self {
+        let own_v4 = aliases.get(netmap.node);
+        let addresses = std::iter::once(IpAddr::V6(OrgPrefix::device_address(netmap.node)))
+            .chain(own_v4.map(IpAddr::V4))
+            .chain(stub)
+            .map(IpPrefix::host);
         let orgs: BTreeSet<_> = std::iter::once(netmap.node.org())
             .chain(netmap.peers.keys().map(acequia_core::Id::org))
             .collect();
-        let mut routes: Vec<Route> = orgs
+        let prefixes = orgs
             .into_iter()
-            .map(|org| Route {
-                network: IpAddr::V6(OrgPrefix::from(org).network()),
-                prefix: OrgPrefix::LEN,
-            })
-            .collect();
-        if own_v4.is_some() {
-            routes.push(Route {
-                network: IpAddr::V4(ALIAS_RANGE.0),
-                prefix: ALIAS_RANGE.1,
-            });
-        }
-        Self {
-            mtu,
-            addresses,
-            routes,
-        }
-    }
-}
-
-/// Host prefix length of an address.
-#[must_use]
-pub const fn host_prefix(addr: IpAddr) -> u8 {
-    match addr {
-        IpAddr::V4(_) => 32,
-        IpAddr::V6(_) => 128,
+            .map(|org| IpPrefix::new(IpAddr::V6(OrgPrefix::from(org).network()), OrgPrefix::LEN));
+        let alias_range = own_v4
+            .is_some()
+            .then(|| IpPrefix::new(IpAddr::V4(ALIAS_RANGE.0), ALIAS_RANGE.1));
+        let config = addresses.fold(Self::default(), Self::address);
+        prefixes
+            .chain(alias_range)
+            // The lengths are within their family's bits by construction.
+            .filter_map(Result::ok)
+            .fold(config, Self::route)
     }
 }
 
@@ -112,23 +73,19 @@ mod tests {
         aliases.reserve(dns).unwrap();
         aliases.sync_netmap(&netmap, Instant::now());
 
-        let config = LinkConfig::for_node(&netmap, &aliases, Some(IpAddr::V4(dns)), DEFAULT_MTU);
+        let config = LinkConfig::for_node(&netmap, &aliases, Some(IpAddr::V4(dns)));
         assert_eq!(
-            config.addresses,
-            vec![
-                IpAddr::V6(OrgPrefix::device_address(node)),
-                IpAddr::V4(aliases.get(node).unwrap()),
-                IpAddr::V4(dns),
+            config.addresses(),
+            [
+                IpPrefix::host(IpAddr::V6(OrgPrefix::device_address(node))),
+                IpPrefix::host(IpAddr::V4(aliases.get(node).unwrap())),
+                IpPrefix::host(IpAddr::V4(dns)),
             ]
         );
-        assert_eq!(config.routes.len(), 3);
-        assert!(config.routes.contains(&Route {
-            network: IpAddr::V6(OrgPrefix::from(foreign.org()).network()),
-            prefix: 48,
-        }));
-        assert!(config.routes.contains(&Route {
-            network: IpAddr::V4(Ipv4Addr::new(100, 64, 0, 0)),
-            prefix: 10,
-        }));
+        assert_eq!(config.routes().len(), 3);
+        assert!(config.routes().contains(
+            &IpPrefix::new(IpAddr::V6(OrgPrefix::from(foreign.org()).network()), 48).unwrap()
+        ));
+        assert!(config.routes().contains(&"100.64.0.0/10".parse().unwrap()));
     }
 }
