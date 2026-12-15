@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use acequia_core::{DeviceId, InboundRule, Netmap, PortRange, Protocol, Subject, Transport};
 
-pub use self::conntrack::{Conntrack, ConntrackConfig, Verdict};
+pub use self::conntrack::{Conntrack, ConntrackConfig, FlowScope, Verdict};
 
 /// What one peer may send to the node.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]

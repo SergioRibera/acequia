@@ -3,16 +3,20 @@
 //!
 //! Flows are keyed by peer `DeviceId` (from the authenticated session, not
 //! from addresses), family, protocol and ports, so IPv4 alias changes do not
-//! matter. Only outbound packets create entries, and for TCP only a SYN does:
+//! matter. Flows to the internet through an exit node are kept apart from
+//! mesh flows with the exit node itself, and are keyed by the internet
+//! address too: a reply from the exit node, or from another internet host,
+//! never passes for one. Only outbound packets create entries, and for TCP only a SYN does:
 //! a peer cannot fill the table by connecting to the node, and its traffic
 //! to open ports is admitted by rules anyway. Entries expire per state; the
 //! table is capped, sweeping expired entries at most once per
 //! `sweep_interval` and evicting an arbitrary flow when it is still full.
 
-use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use acequia_core::DeviceId;
+use foldhash::{HashMap, HashMapExt};
 
 use crate::packet::gso::{TCP_ACK, TCP_FIN, TCP_RST, TCP_SYN};
 use crate::packet::ip::{IPV4_HEADER, IPV6_HEADER, IpHeader, Ports, proto};
@@ -62,9 +66,35 @@ pub enum Verdict {
     Untracked,
 }
 
+/// Who is at the other end of a flow with a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowScope {
+    /// The peer itself.
+    Mesh,
+    /// An internet host, through the peer as the node's exit node.
+    Internet,
+}
+
+/// The far end of a tracked flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Remote {
+    Mesh,
+    Internet(IpAddr),
+}
+
+impl Remote {
+    const fn new(scope: FlowScope, addr: IpAddr) -> Self {
+        match scope {
+            FlowScope::Mesh => Self::Mesh,
+            FlowScope::Internet => Self::Internet(addr),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct FlowKey {
     peer: DeviceId,
+    remote_addr: Remote,
     v6: bool,
     protocol: u8,
     /// The node's port (ICMP: echo identifier).
@@ -132,12 +162,21 @@ impl Conntrack {
         self.flows.is_empty()
     }
 
-    /// Records an outbound packet to `peer`.
-    pub fn outbound(&mut self, peer: DeviceId, header: &IpHeader, packet: &[u8], now: Instant) {
+    /// Records an outbound packet to `peer` (`FlowScope::Internet`: to the
+    /// packet's destination through `peer`).
+    pub fn outbound(
+        &mut self,
+        peer: DeviceId,
+        scope: FlowScope,
+        header: &IpHeader,
+        packet: &[u8],
+        now: Instant,
+    ) {
         let v6 = header.is_v6();
+        let remote = Remote::new(scope, header.dst);
         match (header.protocol, header.ports(packet)) {
             (proto::TCP, Ports::Ports { src, dst }) => {
-                let key = FlowKey::new(peer, v6, proto::TCP, src, dst);
+                let key = FlowKey::new(peer, remote, v6, proto::TCP, src, dst);
                 let flags = header.l4(packet).get(13).copied().unwrap_or(0);
                 if flags & (TCP_FIN | TCP_RST) != 0 {
                     self.update(key, State::TcpClosing, now);
@@ -148,7 +187,7 @@ impl Conntrack {
                 }
             }
             (proto::UDP, Ports::Ports { src, dst }) => {
-                let key = FlowKey::new(peer, v6, proto::UDP, src, dst);
+                let key = FlowKey::new(peer, remote, v6, proto::UDP, src, dst);
                 match self.flows.get(&key) {
                     Some(flow) if flow.state == State::UdpReplied => {
                         self.update(key, State::UdpReplied, now);
@@ -159,26 +198,32 @@ impl Conntrack {
             (protocol @ (proto::ICMP | proto::ICMPV6), Ports::Icmp { kind, id })
                 if kind == echo_request(v6) =>
             {
-                self.insert(FlowKey::new(peer, v6, protocol, id, 0), State::Icmp, now);
+                self.insert(
+                    FlowKey::new(peer, remote, v6, protocol, id, 0),
+                    State::Icmp,
+                    now,
+                );
             }
             _ => {}
         }
         self.maybe_sweep(now);
     }
 
-    /// Looks up an inbound packet from `peer`, refreshing the flow it
-    /// belongs to.
+    /// Looks up an inbound packet from `peer` (`FlowScope::Internet`: from the
+    /// packet's source through `peer`), refreshing the flow it belongs to.
     pub fn inbound(
         &mut self,
         peer: DeviceId,
+        scope: FlowScope,
         header: &IpHeader,
         packet: &[u8],
         now: Instant,
     ) -> Verdict {
         let v6 = header.is_v6();
+        let remote = Remote::new(scope, header.src);
         let (key, next) = match (header.protocol, header.ports(packet)) {
             (proto::TCP, Ports::Ports { src, dst }) => {
-                let key = FlowKey::new(peer, v6, proto::TCP, dst, src);
+                let key = FlowKey::new(peer, remote, v6, proto::TCP, dst, src);
                 let Some(flow) = self.live(&key, now) else {
                     return Verdict::Untracked;
                 };
@@ -193,7 +238,7 @@ impl Conntrack {
                 (key, next)
             }
             (proto::UDP, Ports::Ports { src, dst }) => {
-                let key = FlowKey::new(peer, v6, proto::UDP, dst, src);
+                let key = FlowKey::new(peer, remote, v6, proto::UDP, dst, src);
                 if self.live(&key, now).is_none() {
                     return Verdict::Untracked;
                 }
@@ -201,11 +246,11 @@ impl Conntrack {
             }
             (protocol @ (proto::ICMP | proto::ICMPV6), Ports::Icmp { kind, id }) => {
                 if kind == echo_reply(v6) {
-                    let key = FlowKey::new(peer, v6, protocol, id, 0);
+                    let key = FlowKey::new(peer, remote, v6, protocol, id, 0);
                     return self.verdict(&key, now);
                 }
                 if is_icmp_error(kind, v6) {
-                    return self.icmp_error(peer, v6, header.l4(packet), now);
+                    return self.icmp_error(peer, scope, v6, header.l4(packet), now);
                 }
                 return Verdict::Untracked;
             }
@@ -215,16 +260,38 @@ impl Conntrack {
         Verdict::Tracked
     }
 
-    /// An ICMP error quoting a packet the node sent to `peer`.
-    fn icmp_error(&self, peer: DeviceId, v6: bool, icmp: &[u8], now: Instant) -> Verdict {
+    /// An ICMP error quoting a packet the node sent to `peer` (or, for
+    /// `FlowScope::Internet`, to the quoted destination through `peer`): any
+    /// router on the way may send it, so the quoted packet names the flow.
+    fn icmp_error(
+        &self,
+        peer: DeviceId,
+        scope: FlowScope,
+        v6: bool,
+        icmp: &[u8],
+        now: Instant,
+    ) -> Verdict {
         let Some(quoted) = icmp.get(8..) else {
             return Verdict::Untracked;
         };
-        let (protocol, l4) = if v6 {
-            (quoted.get(6).copied(), IPV6_HEADER)
+        let (protocol, l4, quoted_dst) = if v6 {
+            let dst = quoted
+                .get(24..40)
+                .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
+                .map(|bytes| IpAddr::V6(Ipv6Addr::from(bytes)));
+            (quoted.get(6).copied(), IPV6_HEADER, dst)
         } else {
             let ihl = quoted.first().map_or(0, |b| usize::from(b & 0x0f) * 4);
-            (quoted.get(9).copied(), ihl.max(IPV4_HEADER))
+            let dst = quoted
+                .get(16..20)
+                .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+                .map(|bytes| IpAddr::V4(Ipv4Addr::from(bytes)));
+            (quoted.get(9).copied(), ihl.max(IPV4_HEADER), dst)
+        };
+        let remote = match (scope, quoted_dst) {
+            (FlowScope::Mesh, _) => Remote::Mesh,
+            (FlowScope::Internet, Some(dst)) => Remote::Internet(dst),
+            (FlowScope::Internet, None) => return Verdict::Untracked,
         };
         let word = |at: usize| {
             quoted
@@ -236,13 +303,13 @@ impl Conntrack {
                 let (Some(src), Some(dst)) = (word(l4), word(l4 + 2)) else {
                     return Verdict::Untracked;
                 };
-                FlowKey::new(peer, v6, protocol, src, dst)
+                FlowKey::new(peer, remote, v6, protocol, src, dst)
             }
             Some(protocol @ (proto::ICMP | proto::ICMPV6)) => {
                 let Some(id) = word(l4 + 4) else {
                     return Verdict::Untracked;
                 };
-                FlowKey::new(peer, v6, protocol, id, 0)
+                FlowKey::new(peer, remote, v6, protocol, id, 0)
             }
             _ => return Verdict::Untracked,
         };
@@ -315,9 +382,17 @@ impl Conntrack {
 }
 
 impl FlowKey {
-    const fn new(peer: DeviceId, v6: bool, protocol: u8, local: u16, remote: u16) -> Self {
+    const fn new(
+        peer: DeviceId,
+        remote_addr: Remote,
+        v6: bool,
+        protocol: u8,
+        local: u16,
+        remote: u16,
+    ) -> Self {
         Self {
             peer,
+            remote_addr,
             v6,
             protocol,
             local,
@@ -361,11 +436,88 @@ mod tests {
     }
 
     fn out(ct: &mut Conntrack, packet: &[u8], now: Instant) {
-        ct.outbound(peer(1), &IpHeader::parse(packet).unwrap(), packet, now);
+        out_as(ct, FlowScope::Mesh, packet, now);
+    }
+
+    fn out_as(ct: &mut Conntrack, scope: FlowScope, packet: &[u8], now: Instant) {
+        ct.outbound(
+            peer(1),
+            scope,
+            &IpHeader::parse(packet).unwrap(),
+            packet,
+            now,
+        );
     }
 
     fn back(ct: &mut Conntrack, from: DeviceId, packet: &[u8], now: Instant) -> Verdict {
-        ct.inbound(from, &IpHeader::parse(packet).unwrap(), packet, now)
+        back_as(ct, from, FlowScope::Mesh, packet, now)
+    }
+
+    fn back_as(
+        ct: &mut Conntrack,
+        from: DeviceId,
+        scope: FlowScope,
+        packet: &[u8],
+        now: Instant,
+    ) -> Verdict {
+        ct.inbound(from, scope, &IpHeader::parse(packet).unwrap(), packet, now)
+    }
+
+    #[test]
+    fn internet_flows_are_apart_from_mesh_flows_and_other_hosts() {
+        const WEB: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
+        const OTHER: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
+        let mut ct = Conntrack::default();
+        let t0 = Instant::now();
+        // Through the exit node (peer 1) to a web server.
+        out_as(
+            &mut ct,
+            FlowScope::Internet,
+            &ipv4(US, WEB, proto::UDP, &udp(40000, 443, b"q")),
+            t0,
+        );
+        let reply = ipv4(WEB, US, proto::UDP, &udp(443, 40000, b"a"));
+        assert_eq!(
+            back_as(&mut ct, peer(1), FlowScope::Internet, &reply, t0),
+            Verdict::Tracked
+        );
+        // The exit node itself, from the same ports, is not that flow.
+        let from_exit = ipv4(THEM, US, proto::UDP, &udp(443, 40000, b"x"));
+        assert_eq!(back(&mut ct, peer(1), &from_exit, t0), Verdict::Untracked);
+        // Nor is another internet host.
+        let elsewhere = ipv4(OTHER, US, proto::UDP, &udp(443, 40000, b"x"));
+        assert_eq!(
+            back_as(&mut ct, peer(1), FlowScope::Internet, &elsewhere, t0),
+            Verdict::Untracked
+        );
+        // A router's error about the flow names it in the quoted packet.
+        let sent = ipv4(US, WEB, proto::UDP, &udp(40000, 443, b"q"));
+        let mut unreachable = vec![3, 1, 0, 0, 0, 0, 0, 0];
+        unreachable.extend_from_slice(&sent[..28]);
+        let error = ipv4(OTHER, US, proto::ICMP, &unreachable);
+        assert_eq!(
+            back_as(&mut ct, peer(1), FlowScope::Internet, &error, t0),
+            Verdict::Tracked
+        );
+        let mut wrong = vec![3, 1, 0, 0, 0, 0, 0, 0];
+        wrong.extend_from_slice(&ipv4(US, OTHER, proto::UDP, &udp(40000, 443, b"q"))[..28]);
+        let error = ipv4(OTHER, US, proto::ICMP, &wrong);
+        assert_eq!(
+            back_as(&mut ct, peer(1), FlowScope::Internet, &error, t0),
+            Verdict::Untracked
+        );
+
+        // And a mesh flow with the exit node lets no internet host in.
+        out(
+            &mut ct,
+            &ipv4(US, THEM, proto::UDP, &udp(5000, 53, b"q")),
+            t0,
+        );
+        let spoof = ipv4(WEB, US, proto::UDP, &udp(53, 5000, b"a"));
+        assert_eq!(
+            back_as(&mut ct, peer(1), FlowScope::Internet, &spoof, t0),
+            Verdict::Untracked
+        );
     }
 
     #[test]

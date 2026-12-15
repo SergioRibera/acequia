@@ -37,6 +37,9 @@
 //! # "systemd-resolved", "network-manager", "openresolv",
 //! # "debian-resolvconf", "resolv-conf" (Linux), "macos", "nrpt" (Windows).
 //! backend = "auto"
+//! # Download pinned blocklists from non-public addresses too (loopback,
+//! # LAN, link-local, the mesh); by default only public ones are contacted.
+//! blocklists_from_private = false
 //!
 //! [peers]
 //! # Peers this node accepts in its netmap ahead of time; a node that may
@@ -61,6 +64,8 @@
 //! # Forward the internet traffic of the devices the coordinator lists as
 //! # this node's exit users (they also need an approved advertisement:
 //! # `acequia-cli exit advertise`). Turns on IP forwarding and source NAT.
+//! # Linux and macOS only: Windows has no guard keeping forwarded traffic
+//! # to the tunnel, so the service refuses to start with it.
 //! enabled = false
 //! # Non-public destinations exit users may still reach through this node,
 //! # such as its LAN; by default only public addresses are forwarded.
@@ -84,6 +89,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use acequia_core::{CoordinatorKey, DeviceName, DnsNameError};
+use acequia_dns::Destinations;
 use acequia_ipc::CoordinatorTarget;
 use confex::{
     CliSource, ConfigLoader, ConfigSchema, ConfigValue, EnvSource, FileSource, LoadError,
@@ -264,6 +270,8 @@ pub struct DnsConfig {
     pub default_route: Option<bool>,
     /// System resolver backend. Default: detected.
     pub backend: Option<DnsBackendChoice>,
+    /// Download blocklists from non-public addresses too. Default off.
+    pub blocklists_from_private: Option<bool>,
 }
 
 /// `[ipc]` section.
@@ -336,6 +344,14 @@ pub enum ConfigError {
     /// `coordinator.key` is not 64 hex digits.
     #[error("coordinator.key is not a coordinator key (64 hex digits)")]
     CoordinatorKey,
+    /// A setting this platform cannot honour safely.
+    #[error("{key} is not supported on this platform: {reason}")]
+    Unsupported {
+        /// The key.
+        key: &'static str,
+        /// Why.
+        reason: &'static str,
+    },
     /// A value is out of range.
     #[error("{key} must be {expected}")]
     OutOfRange {
@@ -402,6 +418,8 @@ pub struct DnsSettings {
     pub default_route: bool,
     /// System resolver backend.
     pub backend: DnsBackendChoice,
+    /// Addresses blocklists may be downloaded from.
+    pub blocklist_destinations: Destinations,
 }
 
 /// Exit nodes.
@@ -562,6 +580,11 @@ impl Config {
                 system: self.dns.system.unwrap_or(true),
                 default_route: self.dns.default_route.unwrap_or(false),
                 backend: self.dns.backend.unwrap_or_default(),
+                blocklist_destinations: if self.dns.blocklists_from_private == Some(true) {
+                    Destinations::Any
+                } else {
+                    Destinations::Public
+                },
             },
             ipc_directory: self.ipc.directory,
             session: SessionTuning::default(),
@@ -611,8 +634,24 @@ impl DataPlaneConfig {
     }
 }
 
+/// Whether this platform keeps forwarded exit traffic confined to the
+/// tunnel: istmo's `Forwarding` installs a host guard (nftables, pf) on
+/// Linux and macOS; on Windows it only turns on routing, which would
+/// forward between every interface of the host.
+const EXIT_FORWARDING_GUARDED: bool = !cfg!(windows);
+
 impl ExitConfig {
     fn resolve(self) -> Result<ExitSettings, ConfigError> {
+        self.resolve_on(EXIT_FORWARDING_GUARDED)
+    }
+
+    fn resolve_on(self, forwarding_guarded: bool) -> Result<ExitSettings, ConfigError> {
+        if self.enabled == Some(true) && !forwarding_guarded {
+            return Err(ConfigError::Unsupported {
+                key: "exit.enabled",
+                reason: "serving as an exit node needs a forwarding guard this platform lacks",
+            });
+        }
         let allowed = self
             .allowed_private
             .unwrap_or_default()
@@ -658,6 +697,23 @@ mod tests {
     }
 
     #[test]
+    fn exit_nodes_need_a_forwarding_guard() {
+        let enabled = ExitConfig {
+            enabled: Some(true),
+            ..ExitConfig::default()
+        };
+        assert!(matches!(
+            enabled.clone().resolve_on(false),
+            Err(ConfigError::Unsupported {
+                key: "exit.enabled",
+                ..
+            })
+        ));
+        assert!(enabled.resolve_on(true).unwrap().enabled);
+        assert!(!ExitConfig::default().resolve_on(false).unwrap().enabled);
+    }
+
+    #[test]
     fn defaults_live_in_the_platform_directories() {
         let root = Path::new("/srv");
         let settings = Config::default().resolve(&paths(root)).unwrap();
@@ -674,6 +730,7 @@ mod tests {
         assert!(settings.dns.system);
         assert!(!settings.dns.default_route);
         assert_eq!(settings.dns.backend, DnsBackendChoice::Auto);
+        assert_eq!(settings.dns.blocklist_destinations, Destinations::Public);
         assert_eq!(settings.ipc_directory, None);
         assert_eq!(
             settings.outbound_budget,
@@ -692,7 +749,7 @@ mod tests {
                 "log = \"debug\"\ndevice_name = \"Laptop\"\n\
                  [coordinator]\naddress = \"192.0.2.1:7447\"\nkey = \"{key}\"\n\
                  [tunnel]\nname = \"aq0\"\nmtu = 1400\nqueues = 2\nqdisc = \"system\"\n\
-                 [dns]\ndefault_route = true\nbackend = \"resolv-conf\"\n\
+                 [dns]\ndefault_route = true\nbackend = \"resolv-conf\"\nblocklists_from_private = true\n\
                  [peers]\noutbound_budget = 0\n"
             ),
         )
@@ -722,6 +779,7 @@ mod tests {
         assert!(settings.dns.default_route);
         assert!(settings.dns.system);
         assert_eq!(settings.dns.backend, DnsBackendChoice::ResolvConf);
+        assert_eq!(settings.dns.blocklist_destinations, Destinations::Any);
         assert_eq!(settings.outbound_budget, 0);
     }
 

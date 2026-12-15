@@ -31,8 +31,16 @@ pub struct ForwardConfig {
     /// Attempts per upstream before failing over to the next one.
     pub attempts: NonZeroU8,
     /// EDNS UDP payload size advertised upstream. 1232 avoids IP
-    /// fragmentation on any path (DNS Flag Day 2020).
+    /// fragmentation on any path (DNS Flag Day 2020). A UDP answer larger
+    /// than this is treated as truncated and asked again over TCP.
     pub udp_payload: u16,
+    /// Largest answer accepted over TCP, bytes; a longer one fails the
+    /// query.
+    pub max_tcp_answer: u16,
+    /// Most records (all sections) an answer may carry; checked in the
+    /// header before the answer is parsed, so parsed answers in flight
+    /// stay bounded. A larger one fails the query.
+    pub max_answer_records: u16,
 }
 
 impl Default for ForwardConfig {
@@ -41,7 +49,32 @@ impl Default for ForwardConfig {
             timeout: Duration::from_secs(2),
             attempts: NonZeroU8::MIN.saturating_add(1),
             udp_payload: 1232,
+            max_tcp_answer: 16_384,
+            max_answer_records: 256,
         }
+    }
+}
+
+impl ForwardConfig {
+    /// Limits for memory-constrained resolvers (phones, exit nodes).
+    #[must_use]
+    pub fn compact() -> Self {
+        Self {
+            max_tcp_answer: 8_192,
+            max_answer_records: 128,
+            ..Self::default()
+        }
+    }
+
+    /// Whether an answer's header announces more records than allowed.
+    fn too_many_records(self, answer: &[u8]) -> bool {
+        let count = |at: usize| {
+            answer
+                .get(at..at + 2)
+                .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
+                .map_or(0, |bytes| u32::from(u16::from_be_bytes(bytes)))
+        };
+        count(6) + count(8) + count(10) > u32::from(self.max_answer_records)
     }
 }
 
@@ -96,6 +129,8 @@ pub(crate) enum ForwardError {
     NoUpstreams,
     #[error("no upstream resolver answered")]
     AllFailed,
+    #[error("the upstream answer exceeds the configured size")]
+    TooLarge,
 }
 
 /// Why one exchange with one upstream failed.
@@ -111,6 +146,8 @@ enum ExchangeError {
     Random(getrandom::Error),
     #[error("TCP answer does not match the query")]
     Mismatch,
+    #[error("answer larger than the configured limits")]
+    TooLarge,
 }
 
 /// EDNS options that only concern one hop and are never relayed.
@@ -195,6 +232,10 @@ impl Forwarder {
                         self.preferred.store(index, Ordering::Relaxed);
                         return Ok(answer);
                     }
+                    Err(ExchangeError::TooLarge) => {
+                        tracing::debug!(%upstream, "upstream answer too large");
+                        return Err(ForwardError::TooLarge);
+                    }
                     Err(error) => {
                         tracing::debug!(%upstream, attempt, %error, "upstream attempt failed");
                     }
@@ -215,13 +256,15 @@ impl Forwarder {
     ) -> Result<Message, ExchangeError> {
         let deadline = Instant::now() + self.config.timeout;
         let request = self.request(query, client_edns, checking_disabled)?;
-        let answer = udp_exchange(upstream, &request, deadline, counters).await?;
-        if !answer.metadata.truncation {
+        if let Some(answer) =
+            udp_exchange(upstream, &request, deadline, self.config, counters).await?
+            && !answer.metadata.truncation
+        {
             return Ok(answer);
         }
         Counters::bump(&counters.tcp_fallbacks);
         let request = self.request(query, client_edns, checking_disabled)?;
-        tcp_exchange(upstream, &request, deadline).await
+        tcp_exchange(upstream, &request, deadline, self.config).await
     }
 
     /// Upstream query with a fresh random id. EDNS is always sent so large
@@ -274,12 +317,15 @@ fn answers(request: &Message, answer: &Message) -> bool {
         && same_question
 }
 
+/// The UDP answer, or `None` when it is larger than the advertised
+/// payload (to be asked again over TCP).
 async fn udp_exchange(
     upstream: SocketAddr,
     request: &Message,
     deadline: Instant,
+    config: ForwardConfig,
     counters: &Counters,
-) -> Result<Message, ExchangeError> {
+) -> Result<Option<Message>, ExchangeError> {
     let local: SocketAddr = if upstream.is_ipv4() {
         (Ipv4Addr::UNSPECIFIED, 0).into()
     } else {
@@ -289,16 +335,26 @@ async fn udp_exchange(
     let socket = UdpSocket::bind(local).await?;
     socket.send_to(&request.to_vec()?, upstream).await?;
 
-    let mut buffer = vec![0u8; usize::from(u16::MAX)];
+    // One spare byte tells an answer larger than the advertised payload
+    // (cut by the kernel) from one of exactly that size.
+    let payload = usize::from(config.udp_payload.max(512));
+    let mut buffer = vec![0u8; payload + 1];
     loop {
         let (len, from) = timeout_at(deadline, socket.recv_from(&mut buffer))
             .await
             .map_err(|_| ExchangeError::Timeout)??;
-        let parsed = buffer
-            .get(..len)
-            .and_then(|bytes| Message::from_vec(bytes).ok());
+        let received = buffer.get(..len).unwrap_or_default();
+        if from == upstream && len > payload {
+            return Ok(None);
+        }
+        if from == upstream && config.too_many_records(received) {
+            return Err(ExchangeError::TooLarge);
+        }
+        let parsed = Message::from_vec(received).ok();
         match parsed {
-            Some(answer) if from == upstream && answers(request, &answer) => return Ok(answer),
+            Some(answer) if from == upstream && answers(request, &answer) => {
+                return Ok(Some(answer));
+            }
             _ => {
                 Counters::bump(&counters.rejected_responses);
                 tracing::debug!(%upstream, %from, "ignored a UDP packet that does not answer the query");
@@ -311,6 +367,7 @@ async fn tcp_exchange(
     upstream: SocketAddr,
     request: &Message,
     deadline: Instant,
+    config: ForwardConfig,
 ) -> Result<Message, ExchangeError> {
     let bytes = request.to_vec()?;
     let len = u16::try_from(bytes.len()).map_err(|_| {
@@ -323,13 +380,20 @@ async fn tcp_exchange(
         framed.extend_from_slice(&bytes);
         stream.write_all(&framed).await?;
         let answer_len = stream.read_u16().await?;
+        if answer_len > config.max_tcp_answer {
+            return Ok(None);
+        }
         let mut answer = vec![0u8; usize::from(answer_len)];
         stream.read_exact(&mut answer).await?;
-        Ok::<_, io::Error>(answer)
+        Ok::<_, io::Error>(Some(answer))
     };
     let answer = timeout_at(deadline, exchange)
         .await
-        .map_err(|_| ExchangeError::Timeout)??;
+        .map_err(|_| ExchangeError::Timeout)??
+        .ok_or(ExchangeError::TooLarge)?;
+    if config.too_many_records(&answer) {
+        return Err(ExchangeError::TooLarge);
+    }
     let answer = Message::from_vec(&answer).map_err(|_| ExchangeError::Mismatch)?;
     if answers(request, &answer) {
         Ok(answer)
@@ -427,5 +491,17 @@ mod tests {
         assert!(!answers(&request, &wrong_type));
 
         assert!(!answers(&request, &request));
+    }
+
+    #[test]
+    fn record_counts_are_read_from_the_header() {
+        let config = ForwardConfig::default();
+        let mut header = [0u8; 12];
+        header[6..8].copy_from_slice(&200u16.to_be_bytes());
+        header[10..12].copy_from_slice(&56u16.to_be_bytes());
+        assert!(!config.too_many_records(&header));
+        header[8..10].copy_from_slice(&1u16.to_be_bytes());
+        assert!(config.too_many_records(&header));
+        assert!(!config.too_many_records(&header[..4]));
     }
 }

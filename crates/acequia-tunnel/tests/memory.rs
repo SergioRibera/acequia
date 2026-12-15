@@ -186,6 +186,7 @@ fn per_part() {
                 node: company.device(0),
                 keypair: &kp,
                 coordinator: "127.0.0.1:9".parse().unwrap(),
+                socket_hook: None,
             })
             .await
             .unwrap();

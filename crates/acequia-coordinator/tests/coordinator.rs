@@ -29,7 +29,7 @@ use acequia_core::{
     BlocklistFormat, DeviceId, DeviceName, GroupId, InviteCode, LocalId, Netmap, NetmapVersion,
     OrgDomain, Transport,
 };
-use acequia_dns::{FetchConfig, Fetcher};
+use acequia_dns::{Destinations, FetchConfig, Fetcher};
 use incremental::{
     incremental_netmaps_match_full_recompute, large_change_sets_reload_in_full,
     pruned_log_reloads_in_full, replicas_apply_the_log_and_agree,
@@ -981,12 +981,21 @@ async fn replicas_agree(h: Harness) {
     assert_eq!(delta.removed, vec![b.id]);
 }
 
+/// A fetcher admitting any destination: the list server is on loopback.
+fn local_fetcher(h: &Harness) -> Fetcher {
+    Fetcher::new(FetchConfig {
+        destinations: Destinations::Any,
+        ..FetchConfig::new(h.dir.path().join("cache"))
+    })
+    .unwrap()
+}
+
 async fn blocklist_refresh(h: Harness) {
     let kids = group(&h, "kids").await;
     member(&h, "tim", &[kids]).await;
     let tablet = h.device("tablet", "tim").await;
     let server = ListServer::start(b"ads.example\ntracker.example\n").await;
-    let fetcher = Fetcher::new(FetchConfig::new(h.dir.path().join("cache"))).unwrap();
+    let fetcher = local_fetcher(&h);
 
     h.admin
         .assign_blocklist(kids, &server.url, BlocklistFormat::Domains, None)
@@ -1050,7 +1059,7 @@ async fn blocklist_refresh_keeps_pin_on_bad_content(h: Harness) {
     member(&h, "tim", &[kids]).await;
     let tablet = h.device("tablet", "tim").await;
     let server = ListServer::start(b"ads.example\n").await;
-    let fetcher = Fetcher::new(FetchConfig::new(h.dir.path().join("cache"))).unwrap();
+    let fetcher = local_fetcher(&h);
     h.admin
         .assign_blocklist(kids, &server.url, BlocklistFormat::Domains, None)
         .await
@@ -1108,7 +1117,7 @@ async fn blocklist_refresh_when_due(h: Harness) {
     member(&h, "tim", &[kids]).await;
     let tablet = h.device("tablet", "tim").await;
     let server = ListServer::start(b"ads.example\n").await;
-    let fetcher = Fetcher::new(FetchConfig::new(h.dir.path().join("cache"))).unwrap();
+    let fetcher = local_fetcher(&h);
     h.admin
         .assign_blocklist(kids, &server.url, BlocklistFormat::Domains, None)
         .await

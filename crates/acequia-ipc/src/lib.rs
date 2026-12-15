@@ -5,7 +5,8 @@
 //! `/run/istmo`, a protected named pipe on Windows), open to every local
 //! user; the daemon authorizes each request from the peer's OS credentials:
 //! reads ([`Access::Read`]) are allowed to everyone, changes
-//! ([`Access::Change`]) only to administrators and the operator account.
+//! ([`Access::Change`]) only to administrators and the operator account,
+//! and choosing the operator ([`Access::Admin`]) only to administrators.
 //! On Android and iOS the same messages travel between the app and the
 //! tunnel the OS runs ([`tunnel`]), through any [`transport::Transport`].
 //!

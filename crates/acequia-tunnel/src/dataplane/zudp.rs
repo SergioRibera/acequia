@@ -26,8 +26,9 @@
 //!
 //! Peers are reached by static key. The first packet to a peer without a
 //! session starts a dial (packets wait in a small bounded queue meanwhile):
-//! every endpoint the coordinator reported for it is tried directly at once
-//! (`connect_with_key`); when none answers, the coordinator's relay carries
+//! the endpoints the coordinator reported for it are tried directly
+//! (`connect_with_key`), the next one when the earlier ones failed or did
+//! not answer within `DIAL_STAGGER`; when none answers, the coordinator's relay carries
 //! the session (`connect_via`), and both ends approve hole punching so zudp
 //! moves it to a direct path when the NATs allow. Sessions a peer opens
 //! towards the node are used for replies as they are. Failed dials back
@@ -36,6 +37,14 @@
 //! Endpoints the node reports are its data-plane port on the address its
 //! routing table uses towards the coordinator; addresses behind NAT are
 //! found by the relay's introductions.
+//!
+//! # Underlay sockets
+//!
+//! The host's [`SocketHook`] (from [`Attach::socket_hook`]) runs on the
+//! data socket once it is bound, on every socket that replaces it after a
+//! network change, and again on the live one when the host asks
+//! ([`DataPlane::reapply_socket_hook`]): that is how a tunnel holding the
+//! default route keeps the data plane's datagrams out of itself.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -51,6 +60,7 @@ use ::zudp::{
 };
 use acequia_core::control::PeerEndpoints;
 use acequia_core::{DeviceId, DevicePublicKey};
+use acequia_session::SocketHook;
 use bytes::{Bytes, BytesMut};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinSet;
@@ -64,8 +74,14 @@ const PENDING_PER_PEER: usize = 32;
 /// Dial requests queued; a full queue drops the request (the next packet
 /// asks again).
 const DIAL_QUEUE: usize = 256;
-/// Endpoints of one peer tried directly at once.
+/// Endpoints of one peer tried directly.
 const MAX_DIRECT: usize = 8;
+/// Wait before trying a peer's next endpoint while earlier attempts are
+/// still unanswered. Handshakes with one key to several addresses at once
+/// leave the two ends holding different sessions (each new one replaces
+/// the last), so the next endpoint is tried only when the earlier ones are
+/// slow or failed.
+const DIAL_STAGGER: Duration = Duration::from_millis(250);
 /// Local endpoints reported, the most the coordinator keeps per device
 /// (interfaces are listed only on desktop).
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -78,6 +94,9 @@ const RETRY_MIN: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 /// Longest wait between attempts to reach the relay.
 const RELAY_RETRY_MAX: Duration = Duration::from_secs(30);
+/// How long [`DataPlane::reapply_socket_hook`] waits for the receive pump
+/// to run the hook on the live socket.
+const REAPPLY_WAIT: Duration = Duration::from_secs(1);
 
 /// Settings of the zudp data plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +203,19 @@ struct Table {
     unallowed: HashMap<DeviceId, Vec<SocketAddr>>,
 }
 
+impl Table {
+    /// Forgets that `key` authenticates `peer`; false (and nothing
+    /// changes) when it belongs to another device, whose sessions must
+    /// then be left alone.
+    fn release_key(&mut self, key: [u8; 32], peer: DeviceId) -> bool {
+        if self.by_key.get(&key) != Some(&peer) {
+            return false;
+        }
+        self.by_key.remove(&key);
+        true
+    }
+}
+
 /// What the tasks and the engine's pumps share.
 struct Shared {
     sender: ZudpSender,
@@ -200,6 +232,12 @@ struct Shared {
     dials: mpsc::Sender<DeviceId>,
     handshake_timeout: Duration,
     stats: Arc<ZudpStats>,
+    /// Runs on every underlay socket of the data plane.
+    socket_hook: Option<SocketHook>,
+    /// Asks the receive pump, which holds the socket, to run the hook on
+    /// it again; `reapplied` gets an answer each time it did.
+    reapply: Notify,
+    reapplied: Mutex<Vec<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -211,6 +249,24 @@ impl std::fmt::Debug for Shared {
 }
 
 impl Shared {
+    /// Runs the hook on `socket` and answers whoever asked.
+    fn reapply_on(&self, socket: &ZudpSocket<RawBytes>) {
+        if let Some(hook) = &self.socket_hook
+            && let Err(error) = socket.configure_socket(|handle| hook.apply_zudp(handle))
+        {
+            tracing::warn!(%error, "cannot set the host's options on the data socket");
+        }
+        let waiting = std::mem::take(
+            &mut *self
+                .reapplied
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for done in waiting {
+            let _gone = done.send(());
+        }
+    }
+
     fn read(&self) -> RwLockReadGuard<'_, Table> {
         self.table.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -288,8 +344,8 @@ impl Shared {
         }
     }
 
-    /// Opens a session with `peer`: directly at every endpoint at once,
-    /// then through the relay.
+    /// Opens a session with `peer`: directly at its endpoints, staggered
+    /// (`DIAL_STAGGER`), then through the relay.
     async fn dial(self: Arc<Self>, peer: DeviceId) {
         let Some((key, endpoints)) = self.read().peers.get(&peer).map(|slot| {
             let endpoints: Vec<SocketAddr> = slot
@@ -304,20 +360,37 @@ impl Shared {
             return;
         };
         let mut direct = JoinSet::new();
-        for endpoint in endpoints {
+        let mut queue = endpoints.into_iter();
+        let launch = |direct: &mut JoinSet<_>, endpoint: SocketAddr| {
             let sender = self.sender.clone();
             let wait = self.handshake_timeout;
             direct.spawn(async move {
                 tokio::time::timeout(wait, sender.connect_with_key(endpoint, key)).await
             });
+        };
+        if let Some(endpoint) = queue.next() {
+            launch(&mut direct, endpoint);
         }
-        while let Some(attempt) = direct.join_next().await {
-            if let Ok(Ok(Ok(route))) = attempt {
-                direct.abort_all();
-                self.stats.direct_dials.fetch_add(1, Ordering::Relaxed);
-                tracing::debug!(%peer, "direct data-plane session");
-                self.routed(peer, route).await;
-                return;
+        while !direct.is_empty() {
+            let more = queue.len() > 0;
+            tokio::select! {
+                Some(attempt) = direct.join_next() => {
+                    if let Ok(Ok(Ok(route))) = attempt {
+                        direct.abort_all();
+                        self.stats.direct_dials.fetch_add(1, Ordering::Relaxed);
+                        tracing::debug!(%peer, "direct data-plane session");
+                        self.routed(peer, route).await;
+                        return;
+                    }
+                    if let Some(endpoint) = queue.next() {
+                        launch(&mut direct, endpoint);
+                    }
+                }
+                () = tokio::time::sleep(DIAL_STAGGER), if more => {
+                    if let Some(endpoint) = queue.next() {
+                        launch(&mut direct, endpoint);
+                    }
+                }
             }
         }
         if let Some(relay) = self.relay_at() {
@@ -506,10 +579,17 @@ impl PacketIo for ZudpIo {
                 packets.clear();
                 *next = 0;
                 let limit = batch.free_slots().max(1);
-                socket
-                    .recv_many(packets, limit)
-                    .await
-                    .map_err(|_| PacketIoError::Closed)?;
+                // `recv_many` loses nothing when cancelled: it only waits
+                // on a channel and appends to `packets` once it returns.
+                tokio::select! {
+                    outcome = socket.recv_many(packets, limit) => {
+                        outcome.map_err(|_| PacketIoError::Closed)?;
+                    }
+                    () = self.shared.reapply.notified() => {
+                        self.shared.reapply_on(socket);
+                        continue;
+                    }
+                }
             }
             let mut appended = false;
             let mut unrouted: Vec<(DeviceId, PeerAddr)> = Vec::new();
@@ -669,7 +749,8 @@ impl DataPlane for ZudpDataPlane {
             private: *attach.keypair.secret(),
         };
         let coordinator = attach.coordinator;
-        async move { bind(settings, keypair, coordinator).await }
+        let socket_hook = attach.socket_hook.cloned();
+        async move { bind(settings, keypair, coordinator, socket_hook).await }
     }
 
     /// Every usable address of the host's interfaces in the socket's
@@ -687,7 +768,7 @@ impl DataPlane for ZudpDataPlane {
         if let Some(endpoints) = interface_endpoints(shared.bind, shared.port) {
             return endpoints;
         }
-        route_source(shared.coordinator)
+        route_source(shared.coordinator, shared.socket_hook.as_ref())
             .map(|ip| vec![SocketAddr::new(ip, shared.port)])
             .unwrap_or_default()
     }
@@ -714,6 +795,12 @@ impl DataPlane for ZudpDataPlane {
         let shared = &io.shared;
         let replaced = {
             let mut table = shared.write();
+            // A key authenticates one device: packets on its sessions are
+            // attributed to that device alone.
+            if table.by_key.get(&key).is_some_and(|owner| *owner != peer) {
+                tracing::warn!(%peer, "key already allowed for another device; not allowed again");
+                return;
+            }
             let endpoints = table.unallowed.remove(&peer).unwrap_or_default();
             let replaced = match table.peers.get_mut(&peer) {
                 Some(slot) if slot.key == key => return,
@@ -727,9 +814,7 @@ impl DataPlane for ZudpDataPlane {
                     None
                 }
             };
-            if let Some(old) = replaced {
-                table.by_key.remove(&old);
-            }
+            let replaced = replaced.filter(|old| table.release_key(*old, peer));
             table.by_key.insert(key, peer);
             replaced
         };
@@ -749,7 +834,9 @@ impl DataPlane for ZudpDataPlane {
             let Some(slot) = table.peers.remove(&peer) else {
                 return;
             };
-            table.by_key.remove(&slot.key);
+            if !table.release_key(slot.key, peer) {
+                return;
+            }
             slot.key
         };
         // Its sessions end now, on both sides.
@@ -776,17 +863,43 @@ impl DataPlane for ZudpDataPlane {
     fn network_changed(&self, io: &ZudpIo) {
         io.shared.relay_check.notify_one();
     }
+
+    /// Hands the request to the receive pump, which holds the socket, and
+    /// waits up to [`REAPPLY_WAIT`] for it.
+    async fn reapply_socket_hook(&self, io: &ZudpIo) {
+        let shared = &io.shared;
+        if shared.socket_hook.is_none() {
+            return;
+        }
+        let (done, ran) = tokio::sync::oneshot::channel();
+        shared
+            .reapplied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(done);
+        shared.reapply.notify_one();
+        if tokio::time::timeout(REAPPLY_WAIT, ran).await.is_err() {
+            tracing::warn!("the data socket did not take the host's options in time");
+        }
+    }
 }
 
 /// The source address the routing table picks towards `target` (no packet
-/// is sent).
-fn route_source(target: SocketAddr) -> Option<IpAddr> {
+/// is sent), for a socket the host's hook ran on like the data socket.
+fn route_source(target: SocketAddr, hook: Option<&SocketHook>) -> Option<IpAddr> {
     let any: IpAddr = if target.is_ipv4() {
         Ipv4Addr::UNSPECIFIED.into()
     } else {
         Ipv6Addr::UNSPECIFIED.into()
     };
     let probe = std::net::UdpSocket::bind(SocketAddr::new(any, 0)).ok()?;
+    if let Some(hook) = hook {
+        #[cfg(unix)]
+        let borrowed = std::os::fd::AsFd::as_fd(&probe);
+        #[cfg(windows)]
+        let borrowed = std::os::windows::io::AsSocket::as_socket(&probe);
+        hook.apply(borrowed).ok()?;
+    }
     probe.connect(target).ok()?;
     let ip = probe.local_addr().ok()?.ip();
     (!ip.is_unspecified()).then_some(ip)
@@ -796,6 +909,7 @@ async fn bind(
     settings: ZudpSettings,
     keypair: Keypair,
     coordinator: SocketAddr,
+    socket_hook: Option<SocketHook>,
 ) -> Result<ZudpIo, PacketIoError> {
     let bind: IpAddr = if coordinator.is_ipv4() {
         Ipv4Addr::UNSPECIFIED.into()
@@ -811,6 +925,9 @@ async fn bind(
         .handshake_timeout(settings.handshake_timeout)
         .keepalive_interval(settings.keepalive)
         .max_peers(settings.max_sessions);
+    if let Some(hook) = &socket_hook {
+        builder = hook.install(builder);
+    }
     if settings.compact {
         builder = builder.recv_buffers(RecvBufferSizes::compact());
     }
@@ -839,6 +956,9 @@ async fn bind(
         dials,
         handshake_timeout: settings.handshake_timeout,
         stats: Arc::default(),
+        socket_hook,
+        reapply: Notify::new(),
+        reapplied: Mutex::default(),
     });
     let tasks = vec![
         tokio::spawn(dialer(Arc::clone(&shared), requests)).abort_handle(),

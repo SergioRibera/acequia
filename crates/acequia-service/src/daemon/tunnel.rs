@@ -13,8 +13,9 @@
 //! Exit nodes: an exit node's tunnel also turns on forwarding with source
 //! NAT (istmo's [`Forwarding`], journaled too) and answers its users' DNS
 //! on its overlay address; a tunnel using an exit node
-//! ([`Tunnel::route_exit`]) takes the default routes, keeps the underlay
-//! endpoints out of them with bypass routes and sends DNS to the exit
+//! ([`Tunnel::route_exit`]) takes the default routes, keeps its own
+//! underlay sockets (control session, data plane) out of them by socket
+//! ([`UnderlayBypass`], never by destination) and sends DNS to the exit
 //! node.
 
 use std::net::{IpAddr, SocketAddr};
@@ -25,12 +26,13 @@ use acequia_dns::{MeshDomains, Resolver, ResolverConfig, Server, ServerConfig, U
 use acequia_ipc::{ExitServing, SystemDns as SystemDnsState};
 use istmo_vpn::desktop::{
     Enforcement, Forwarding, ForwardingConfig, Interface, IpPrefix, Journal, LinkError, LinkSetup,
-    NetworkMonitor, Recovered, SystemDns, TokioTunQueue, TokioTunReader, TokioTunWriter, Tun,
-    TunConfig, TunError,
+    NetworkMonitor, Recovered, SocketBypass, SystemDns, TokioTunQueue, TokioTunReader,
+    TokioTunWriter, Tun, TunConfig, TunError,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use super::bypass::UnderlayBypass;
 use crate::config::{ExitSettings, TunnelSettings};
 use crate::daemon::blocklists::error_chain;
 use crate::dataplane::PacketIo;
@@ -52,6 +54,9 @@ pub(crate) enum TunnelError {
     /// Configuring the interface failed.
     #[error("cannot configure the tunnel interface")]
     Link(#[source] LinkError),
+    /// The tunnel's own sockets cannot be kept out of its default routes.
+    #[error("cannot keep the tunnel's own sockets out of it")]
+    Bypass(#[source] LinkError),
     /// The DNS stub could not listen on the tunnel.
     #[error("cannot start the DNS stub")]
     Stub(#[source] acequia_dns::ServerError),
@@ -61,7 +66,8 @@ pub(crate) enum TunnelError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TunnelEvent {
     /// Links, addresses or routes of the host changed: re-check system DNS
-    /// and its upstreams, move bypass routes, re-report endpoints.
+    /// and its upstreams, follow the default gateway with the socket bypass,
+    /// re-report endpoints.
     Network,
     /// The system resolver configuration may have been rewritten by
     /// someone else (a DHCP client, `NetworkManager`): re-check it.
@@ -75,6 +81,7 @@ pub(crate) struct Journals {
     link: Journal,
     dns: Journal,
     forward: Journal,
+    bypass: Journal,
 }
 
 impl From<&std::path::Path> for Journals {
@@ -83,14 +90,15 @@ impl From<&std::path::Path> for Journals {
             link: Journal::at(state_dir.join("link.journal")),
             dns: Journal::at(state_dir.join("dns.journal")),
             forward: Journal::at(state_dir.join("forward.journal")),
+            bypass: Journal::at(state_dir.join("bypass.journal")),
         }
     }
 }
 
 impl Journals {
     /// Undoes what a previous run left: routes and addresses on an
-    /// interface that outlived it, bypass routes, the system resolver's
-    /// configuration.
+    /// interface that outlived it, bypass routes, the socket bypass's rules
+    /// and table, the system resolver's configuration.
     pub(crate) async fn recover(&self) {
         match LinkSetup::recover(&self.link).await {
             Ok(recovered) if recovered != Recovered::default() => tracing::info!(
@@ -103,6 +111,17 @@ impl Journals {
             Err(error) => tracing::warn!(
                 error = %error_chain(&error),
                 "cannot undo the previous run's link configuration"
+            ),
+        }
+        let had_bypass = self.bypass.path().exists();
+        match SocketBypass::recover(&self.bypass).await {
+            Ok(()) if had_bypass => {
+                tracing::info!("removed the socket bypass a previous run left");
+            }
+            Ok(()) => {}
+            Err(error) => tracing::warn!(
+                error = %error_chain(&error),
+                "cannot undo the previous run's socket bypass"
             ),
         }
         match Forwarding::recover(&self.forward).await {
@@ -143,9 +162,6 @@ pub(crate) struct ExitRoute {
     /// The tunnel takes the default routes (an exit node in use, or the
     /// kill switch holding traffic while it is gone).
     pub(crate) full_tunnel: bool,
-    /// Underlay addresses kept out of the tunnel: coordinator, relay and
-    /// peers' public endpoints.
-    pub(crate) bypass: Vec<IpAddr>,
     /// The resolver the stub forwards to instead of the system's.
     pub(crate) dns: Option<SocketAddr>,
 }
@@ -160,6 +176,9 @@ pub(crate) struct TunnelParams<'a> {
     /// Serving as an exit node.
     pub(crate) exit: &'a ExitSettings,
     pub(crate) journals: &'a Journals,
+    /// Keeps the node's own sockets out of the tunnel while it holds the
+    /// default routes.
+    pub(crate) bypass: &'a UnderlayBypass,
     /// The effective view: netmap plus on-demand pairs.
     pub(crate) netmap: &'a Netmap,
     pub(crate) aliases: &'a AliasTable,
@@ -200,6 +219,7 @@ struct Serving {
 pub(crate) struct Tunnel<I> {
     interface: Interface,
     journals: Journals,
+    bypass: UnderlayBypass,
     link: Option<LinkSetup>,
     link_config: LinkConfig,
     exit_route: ExitRoute,
@@ -261,6 +281,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         let mut tunnel = Self {
             interface,
             journals: params.journals.clone(),
+            bypass: params.bypass.clone(),
             link: Some(link),
             link_config,
             exit_route: ExitRoute::default(),
@@ -318,7 +339,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             None => config,
         };
         let resolver = Arc::new(Resolver::new(
-            ResolverConfig::default(),
+            ResolverConfig::compact(),
             Upstreams::from(Vec::new()),
         ));
         let mut serving = Serving {
@@ -346,7 +367,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             }
         }
         let own = SocketAddr::new(IpAddr::V6(OrgPrefix::device_address(netmap.node)), 53);
-        match Server::bind(own, Arc::clone(&serving.resolver), ServerConfig::default()).await {
+        match Server::bind(own, Arc::clone(&serving.resolver), exit_dns_limits()).await {
             Ok(server) => serving.dns = Some(server),
             Err(error) => tracing::warn!(
                 error = %error_chain(&error),
@@ -396,10 +417,29 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         serving.resolver.set_upstreams(Upstreams::from(upstreams));
     }
 
-    /// Sends the node's internet traffic as `route` says: bypass routes
-    /// first (so the control session and peers stay outside the tunnel),
-    /// then the default routes, then the engine and the stub's upstreams.
-    /// Leaving an exit node goes the other way round.
+    /// Starts keeping the node's own sockets out of the tunnel, before it
+    /// takes the default routes; true when it was not already, so the
+    /// caller runs the socket hook on the live sockets.
+    ///
+    /// # Errors
+    ///
+    /// [`TunnelError::Bypass`] when the bypass cannot be installed.
+    pub(crate) async fn bypass_sockets(&self) -> Result<bool, TunnelError> {
+        if self.bypass.is_active() {
+            return Ok(false);
+        }
+        self.bypass
+            .start(&self.interface, self.journals.bypass.clone())
+            .await
+            .map_err(TunnelError::Bypass)?;
+        Ok(true)
+    }
+
+    /// Sends the node's internet traffic as `route` says: the default
+    /// routes (the caller made the node's own sockets bypass them first,
+    /// [`Tunnel::bypass_sockets`]), then the engine and the stub's
+    /// upstreams. Leaving an exit node goes the other way round and ends
+    /// the socket bypass.
     ///
     /// # Errors
     ///
@@ -420,27 +460,21 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             Some(IpAddr::V4(STUB_ADDR)),
             route.full_tunnel,
         );
-        let previous = std::mem::replace(&mut self.exit_route, route);
-        if let Some(link) = &mut self.link {
-            if self.exit_route.full_tunnel {
-                link.set_bypass(&self.exit_route.bypass)
-                    .await
-                    .map_err(TunnelError::Link)?;
-            }
-            if config != self.link_config {
-                link.update(&config).await.map_err(TunnelError::Link)?;
-                self.link_config = config;
-            }
-            if !self.exit_route.full_tunnel && previous.full_tunnel {
-                link.set_bypass(&[]).await.map_err(TunnelError::Link)?;
-            }
+        self.exit_route = route;
+        if let Some(link) = &mut self.link
+            && config != self.link_config
+        {
+            link.update(&config).await.map_err(TunnelError::Link)?;
+            self.link_config = config;
+        }
+        if !self.exit_route.full_tunnel {
+            self.bypass.stop().await;
         }
         self.apply_exit_mode();
         self.apply_upstreams(netmap, resolver);
         tracing::info!(
             via = ?self.exit_route.via,
             full_tunnel = self.exit_route.full_tunnel,
-            bypass = self.exit_route.bypass.len(),
             "internet route changed"
         );
         Ok(())
@@ -565,13 +599,14 @@ impl<I: PacketIo + 'static> Tunnel<I> {
 
     /// The host changed: system DNS is checked again (and re-applied when
     /// something else rewrote it), the stub's upstreams follow the
-    /// system's, and bypass routes follow the default gateway.
+    /// system's, and the socket bypass follows the default gateway. True
+    /// when the node's live sockets must get the socket hook again.
     pub(crate) async fn host_changed(
         &mut self,
         event: TunnelEvent,
         netmap: &Netmap,
         resolver: &Resolver,
-    ) {
+    ) -> bool {
         if let Some(applied) = &mut self.dns {
             match applied.dns.enforce().await {
                 Ok(Enforcement::Intact) => {}
@@ -584,21 +619,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             self.system_upstreams = read_upstreams(&applied.dns).await;
         }
         self.apply_upstreams(netmap, resolver);
-        if event == TunnelEvent::Network
-            && let Some(link) = &mut self.link
-        {
-            // Exit nodes give the link the underlay endpoints to keep out
-            // of the tunnel (`LinkSetup::set_bypass`); until then there is
-            // nothing to move and this only reads the routing table.
-            match link.refresh_bypass().await {
-                Ok(true) => tracing::info!("bypass routes moved to the new default gateway"),
-                Ok(false) => {}
-                Err(error) => tracing::warn!(
-                    error = %error_chain(&error),
-                    "cannot move the bypass routes"
-                ),
-            }
-        }
+        event == TunnelEvent::Network && self.bypass.refresh().await
     }
 
     fn apply_upstreams(&mut self, netmap: &Netmap, resolver: &Resolver) {
@@ -656,6 +677,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
                 "cannot remove the tunnel's routes; the next start retries"
             );
         }
+        self.bypass.stop().await;
         self.tasks.abort_all();
         while self.tasks.join_next().await.is_some() {}
         tracing::info!(interface = %self.interface, "tunnel down");
@@ -664,6 +686,17 @@ impl<I: PacketIo + 'static> Tunnel<I> {
 
 fn count(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// Listener limits of the exit node's DNS forwarder: every exit user
+/// shares it, so fewer queries in flight than the local stub (each holds
+/// a parsed upstream answer).
+fn exit_dns_limits() -> ServerConfig {
+    ServerConfig {
+        max_inflight_udp: 128,
+        max_tcp_connections: 32,
+        ..ServerConfig::default()
+    }
 }
 
 /// The exit node's resolver for its users: its overlay address, port 53.
@@ -756,6 +789,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exit_dns_runs_on_tight_limits() {
+        let limits = exit_dns_limits();
+        assert!(limits.max_inflight_udp <= 128);
+        assert!(limits.rate_limit.is_some());
+        let resolver = ResolverConfig::compact();
+        assert!(resolver.cache.max_bytes <= 4 << 20);
+        assert!(resolver.forward.max_tcp_answer <= 8_192);
+    }
+
+    #[test]
     fn journals_live_in_the_state_directory() {
         let journals = Journals::from(std::path::Path::new("/var/lib/acequia-service"));
         assert_eq!(
@@ -765,6 +808,10 @@ mod tests {
         assert_eq!(
             journals.dns.path(),
             std::path::Path::new("/var/lib/acequia-service/dns.journal")
+        );
+        assert_eq!(
+            journals.bypass.path(),
+            std::path::Path::new("/var/lib/acequia-service/bypass.journal")
         );
     }
 }

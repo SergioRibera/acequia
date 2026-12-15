@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use acequia_core::{BlocklistFormat, GroupId};
-use acequia_dns::{Blocklist, FetchError, Fetcher, origin};
+use acequia_dns::{Blocklist, FetchError, Fetcher, UrlOrigin};
 
 use super::Coordinator;
 use crate::error::Error;
@@ -111,7 +111,7 @@ impl<C: Clock> Coordinator<C> {
             .find(|a| a.group == group && a.url == url)
             .ok_or_else(|| Error::UnknownGroup(group.to_string()))?;
         tx.commit().await?;
-        tracing::info!(%group, url = %origin(url), pinned = assignment.pin.is_some(), "blocklist assigned");
+        tracing::info!(%group, url = %UrlOrigin(url), pinned = assignment.pin.is_some(), "blocklist assigned");
         Ok(assignment)
     }
 
@@ -176,16 +176,16 @@ impl<C: Clock> Coordinator<C> {
             let outcome = self.refresh_source(fetcher, &url, format).await?;
             match &outcome {
                 RefreshOutcome::Failed(error) => {
-                    tracing::warn!(url = %origin(&url), %error, "blocklist source not refreshed");
+                    tracing::warn!(url = %UrlOrigin(&url), %error, "blocklist source not refreshed");
                 }
                 RefreshOutcome::Empty => {
-                    tracing::warn!(url = %origin(&url), ?format, "blocklist source has no rules; pin kept");
+                    tracing::warn!(url = %UrlOrigin(&url), ?format, "blocklist source has no rules; pin kept");
                 }
                 RefreshOutcome::Pinned { assignments, .. } => {
-                    tracing::info!(url = %origin(&url), assignments, "blocklist content changed; pinned");
+                    tracing::info!(url = %UrlOrigin(&url), assignments, "blocklist content changed; pinned");
                 }
                 RefreshOutcome::Unchanged => {
-                    tracing::debug!(url = %origin(&url), "blocklist unchanged");
+                    tracing::debug!(url = %UrlOrigin(&url), "blocklist unchanged");
                 }
             }
             report.sources.push(SourceRefresh {

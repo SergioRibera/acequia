@@ -97,9 +97,12 @@ pub fn contains(prefix: IpPrefix, addr: IpAddr) -> bool {
 }
 
 /// Whether `addr` is a public unicast address: not private, shared
-/// (`100.64.0.0/10`, the mesh), loopback, link-local, multicast,
-/// broadcast, unspecified, reserved or a ULA. Documentation ranges count
-/// as public (they route nowhere anyway).
+/// (`100.64.0.0/10`, the mesh), benchmarking (`198.18.0.0/15`), loopback,
+/// link-local, multicast, broadcast, unspecified, reserved or a ULA, and
+/// not one of the IPv6 ranges that carry IPv4 (NAT64 `64:ff9b::/96` and
+/// `64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo `2001::/32`), which would
+/// reach IPv4 destinations this check never sees. Documentation ranges
+/// count as public (they route nowhere anyway).
 #[must_use]
 pub fn is_public(addr: IpAddr) -> bool {
     match addr {
@@ -121,12 +124,14 @@ fn is_public_v4(addr: Ipv4Addr) -> bool {
         || (a == 100 && (b & 0xc0) == 64)
         // IETF protocol assignments.
         || (a == 192 && b == 0 && c == 0)
+        // Benchmarking (network devices under test, often internal).
+        || (a == 198 && (b & 0xfe) == 18)
         // Reserved for future use.
         || a >= 240)
 }
 
 fn is_public_v6(addr: Ipv6Addr) -> bool {
-    let first = addr.segments()[0];
+    let [first, second, ..] = addr.segments();
     if let Some(v4) = addr.to_ipv4_mapped() {
         return is_public_v4(v4);
     }
@@ -137,7 +142,13 @@ fn is_public_v6(addr: Ipv6Addr) -> bool {
         || (first & 0xfe00) == 0xfc00
         // Link-local and the deprecated site-local.
         || (first & 0xffc0) == 0xfe80
-        || (first & 0xffc0) == 0xfec0)
+        || (first & 0xffc0) == 0xfec0
+        // NAT64, well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48).
+        || (first == 0x64 && second == 0xff9b)
+        // 6to4.
+        || first == 0x2002
+        // Teredo.
+        || (first == 0x2001 && second == 0))
 }
 
 /// Why a forwarded packet was refused.
@@ -319,7 +330,9 @@ mod tests {
             "198.51.100.2",
             "2606:4700::1111",
             "2001:db8::1",
-            "64:ff9b::8.8.8.8",
+            "198.17.255.255",
+            "198.20.0.1",
+            "2001:4860::8888",
         ] {
             assert!(policy.admits(ip(public)), "{public}");
         }
@@ -345,9 +358,20 @@ mod tests {
             "fc00::1",
             "ff02::1",
             "::ffff:192.168.1.1",
+            "198.18.0.1",
+            "198.19.255.255",
+            "64:ff9b::8.8.8.8",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b:1::c0a8:101",
+            "2002:c0a8:101::1",
+            "2002:808:808::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
         ] {
             assert!(!policy.admits(ip(private)), "{private}");
         }
+        // An operator may still allow them explicitly.
+        let nat64 = DestinationPolicy::allowing(vec!["64:ff9b::/96".parse().unwrap()]);
+        assert!(nat64.admits(ip("64:ff9b::8.8.8.8")));
         let lan = DestinationPolicy::allowing(vec!["192.168.1.0/24".parse().unwrap()]);
         assert!(lan.admits(ip("192.168.1.20")));
         assert!(!lan.admits(ip("192.168.2.20")));

@@ -82,6 +82,14 @@ impl HttpServer {
     }
 }
 
+/// Defaults admitting any destination: the test server is on loopback.
+fn local(cache_dir: impl Into<std::path::PathBuf>) -> FetchConfig {
+    FetchConfig {
+        destinations: Destinations::Any,
+        ..FetchConfig::new(cache_dir)
+    }
+}
+
 fn reference(url: String, content: &[u8]) -> BlocklistRef {
     BlocklistRef {
         url,
@@ -94,7 +102,7 @@ fn reference(url: String, content: &[u8]) -> BlocklistRef {
 async fn downloads_verifies_and_caches() {
     let server = HttpServer::start().await;
     let cache = tempfile::tempdir().unwrap();
-    let fetcher = Fetcher::new(FetchConfig::new(cache.path())).unwrap();
+    let fetcher = Fetcher::new(local(cache.path())).unwrap();
     let pinned = reference(server.url("/list.txt"), LIST);
 
     let list = fetcher.load(&pinned).await.unwrap();
@@ -116,7 +124,7 @@ async fn corrupt_cache_is_downloaded_again() {
     let path = cache.path().join(blake3::hash(LIST).to_hex().as_str());
     std::fs::write(&path, b"tampered.example\n").unwrap();
 
-    let fetcher = Fetcher::new(FetchConfig::new(cache.path())).unwrap();
+    let fetcher = Fetcher::new(local(cache.path())).unwrap();
     let list = fetcher.load(&pinned).await.unwrap();
     assert_eq!(list.block_rules(), 2);
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);
@@ -127,7 +135,7 @@ async fn corrupt_cache_is_downloaded_again() {
 async fn content_not_matching_the_pin_is_rejected() {
     let server = HttpServer::start().await;
     let cache = tempfile::tempdir().unwrap();
-    let fetcher = Fetcher::new(FetchConfig::new(cache.path())).unwrap();
+    let fetcher = Fetcher::new(local(cache.path())).unwrap();
     let pinned = reference(server.url("/list.txt"), b"something else\n");
 
     let error = fetcher.load(&pinned).await.unwrap_err();
@@ -145,7 +153,7 @@ async fn limits_and_errors() {
     let cache = tempfile::tempdir().unwrap();
     let config = FetchConfig {
         max_bytes: 1024,
-        ..FetchConfig::new(cache.path())
+        ..local(cache.path())
     };
     let fetcher = Fetcher::new(config).unwrap();
 
@@ -172,7 +180,7 @@ async fn limits_and_errors() {
 async fn load_all_reports_failures_and_prune_keeps_pinned_lists() {
     let server = HttpServer::start().await;
     let cache = tempfile::tempdir().unwrap();
-    let fetcher = Fetcher::new(FetchConfig::new(cache.path())).unwrap();
+    let fetcher = Fetcher::new(local(cache.path())).unwrap();
     let good = reference(server.url("/list.txt"), LIST);
     let bad = reference(server.url("/missing.txt"), b"x");
 
@@ -187,22 +195,30 @@ async fn load_all_reports_failures_and_prune_keeps_pinned_lists() {
     assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 1);
 
     let empty = tempfile::tempdir().unwrap();
-    let missing_dir = Fetcher::new(FetchConfig::new(empty.path().join("absent"))).unwrap();
+    let missing_dir = Fetcher::new(local(empty.path().join("absent"))).unwrap();
     assert_eq!(missing_dir.prune(&BTreeSet::new()).await.unwrap(), 0);
 }
 
-/// A fetcher for public destinations never connects to loopback, whether
-/// the URL names the address or a name that resolves to it, and errors
-/// carry only the origin of the URL.
+#[tokio::test]
+async fn errors_name_the_host_only() {
+    let server = HttpServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let fetcher = Fetcher::new(local(cache.path())).unwrap();
+    let secret = reference(server.url("/missing.txt?token=s3cret"), b"x");
+    let error = fetcher.load(&secret).await.unwrap_err().to_string();
+    assert!(!error.contains("s3cret"), "{error}");
+    assert!(!error.contains("missing.txt"), "{error}");
+    assert!(error.contains(&server.addr.to_string()), "{error}");
+}
+
+/// The default fetcher never connects to loopback, whether the URL names
+/// the address or a name that resolves to it, and errors carry only the
+/// origin of the URL.
 #[tokio::test]
 async fn public_destinations_refuse_internal_addresses() {
     let server = HttpServer::start().await;
     let cache = tempfile::tempdir().unwrap();
-    let fetcher = Fetcher::new(FetchConfig {
-        destinations: Destinations::Public,
-        ..FetchConfig::new(cache.path())
-    })
-    .unwrap();
+    let fetcher = Fetcher::new(FetchConfig::new(cache.path())).unwrap();
 
     let literal = fetcher
         .download(&server.url("/list.txt?token=secret"))
@@ -220,4 +236,42 @@ async fn public_destinations_refuse_internal_addresses() {
     let chain = format!("{error:?}");
     assert!(!chain.contains("secret"), "{chain}");
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn nodes_refuse_non_public_destinations() {
+    let server = HttpServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let fetcher = Fetcher::new(FetchConfig::new(cache.path())).unwrap();
+    let literal = reference(server.url("/list.txt"), LIST);
+    assert!(matches!(
+        fetcher.load(&literal).await.unwrap_err(),
+        FetchError::RefusedDestination { .. }
+    ));
+    for url in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/list.txt",
+        "http://[fd00::1]/list.txt",
+        "http://[64:ff9b::a9fe:a9fe]/list.txt",
+        "http://[2002:7f00:1::1]/list.txt",
+    ] {
+        assert!(
+            matches!(
+                fetcher.download(url).await.unwrap_err(),
+                FetchError::RefusedDestination { .. }
+            ),
+            "{url}"
+        );
+    }
+    // A name resolving to loopback only is refused when it resolves.
+    let named = format!("http://localhost:{}/list.txt", server.addr.port());
+    assert!(matches!(
+        fetcher.download(&named).await.unwrap_err(),
+        FetchError::Request { .. }
+    ));
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+
+    // Opting out downloads from the same server.
+    let open = Fetcher::new(local(cache.path())).unwrap();
+    assert!(open.load(&literal).await.is_ok());
 }

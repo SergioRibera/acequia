@@ -15,11 +15,17 @@
 //! rule lets the client use it; the client reaches the internet namespace
 //! through it over IPv4 and IPv6 with the exit node's address as source
 //! (source NAT), and the public server sees the exit node instead of the
-//! client; DNS goes through the exit node; mesh traffic stays direct; bypass
-//! routes keep the control session up; a device without the rule cannot
-//! select the exit node; when the exit node withdraws, the client with the
-//! kill switch is cut off from the internet while still connected and the
-//! one without it goes direct; leaving the exit node restores the routes.
+//! client; DNS goes through the exit node; mesh traffic stays direct; the
+//! control session and the data plane bypass the tunnel by socket (a mark
+//! and policy rules, no host routes); a malicious peer that reports the
+//! public server's and the internet server's addresses as its endpoints
+//! gets no route for them outside the tunnel, and the client's traffic to
+//! them still leaves through the exit node; the bypass follows a change of
+//! the default gateway; the rules a crashed daemon left are removed on its
+//! next start; a device without the rule cannot select the exit node; when
+//! the exit node withdraws, the client with the kill switch is cut off from
+//! the internet while still connected and the one without it goes direct;
+//! leaving the exit node restores the routes and removes the rules.
 //! Measured: bulk TCP and UDP round trips through the exit node.
 //!
 //! Needs what `mesh_netns` needs (`just test-netns`) plus `nft` or
@@ -35,8 +41,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use acequia_core::DeviceId;
 use acequia_core::control::admin::Change;
+use acequia_core::{DeviceId, DeviceName, StaticKeypair};
 use acequia_ipc::{
     ClientError, ExitNode, ExitServing, ExitUse, IpcError, PreferencesUpdate, Reply, Request,
     SessionState,
@@ -49,6 +55,11 @@ use self::mesh::{
     COORDINATOR, Control, Node, PATIENCE, TCP_PORT, bulk, gbps, in_ns, in_ns_thread, median,
     on_ns_thread, permit, run,
 };
+
+/// The firewall mark and routing table of istmo's socket bypass (its
+/// defaults).
+const BYPASS_MARK: &str = "fwmark 0x69737670";
+const BYPASS_TABLE: &str = "26995";
 
 /// The echo servers' port: they answer with the source they saw.
 const ECHO_PORT: u16 = 7777;
@@ -221,6 +232,106 @@ fn routes(pid: u32, prefix: &str) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// `ip <args>` in `pid`'s namespace; its output.
+fn ip(pid: u32, args: &[&str]) -> String {
+    let pid = pid.to_string();
+    let output = Command::new("nsenter")
+        .args(["-t", &pid, "-n", "--", "ip"])
+        .args(args)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The socket bypass's IPv4 policy rules in `pid`'s namespace.
+fn bypass_rules(pid: u32) -> usize {
+    ip(pid, &["rule", "show"])
+        .lines()
+        .filter(|line| line.contains(BYPASS_MARK))
+        .count()
+}
+
+/// Waits until the socket bypass's table in `pid`'s namespace holds the
+/// default route through `gateway`.
+async fn bypass_table_until(node: &Node, gateway: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let table = ip(node.pid, &["route", "show", "table", BYPASS_TABLE]);
+        if table.contains(&format!("default via {gateway}")) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{}: bypass table never went through {gateway}: {table}\n{}",
+            node.name,
+            node.logs()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Pings `to` from `node` until it answers.
+async fn ping_until(node: &Node, to: IpAddr, what: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    while !node.ping(to).await {
+        assert!(
+            Instant::now() < deadline,
+            "{}: {what}\n{}",
+            node.name,
+            node.logs()
+        );
+    }
+}
+
+/// A device that reports other hosts' addresses as its endpoints, driven
+/// through `acequia-session` from this namespace.
+struct Malicious {
+    device: DeviceId,
+    session: acequia_session::Session,
+    drain: tokio::task::JoinHandle<()>,
+}
+
+impl Malicious {
+    async fn register(control: &Control) -> Self {
+        let code = control.invite().await.parse().unwrap();
+        let config = acequia_session::SessionConfig::new(
+            SocketAddr::new(COORDINATOR.into(), control.port),
+            control.key.coordinator_key(),
+            StaticKeypair::generate().unwrap(),
+        );
+        let (session, mut events) = acequia_session::Session::start(
+            config,
+            acequia_session::Credentials::Invite {
+                code,
+                name: DeviceName::try_from("evil").unwrap(),
+            },
+            None,
+        );
+        let device = tokio::time::timeout(PATIENCE, async {
+            loop {
+                if let Some(acequia_session::Event::Registered(registration)) = events.recv().await
+                {
+                    return registration.record.id();
+                }
+            }
+        })
+        .await
+        .expect("the malicious device registered");
+        // The session waits for its events to be taken.
+        let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+        Self {
+            device,
+            session,
+            drain,
+        }
+    }
+
+    async fn stop(self) {
+        self.session.shutdown().await;
+        self.drain.abort();
+    }
+}
+
 /// The internet namespace, wired to the exit node's namespace.
 struct Internet {
     holder: Child,
@@ -326,7 +437,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
     );
     std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
     let control = Control::start(dir.path()).await;
-    let client = Node::start_with("client", 4, &control, "[exit]\nkill_switch = true\n");
+    let mut client = Node::start_with("client", 4, &control, "[exit]\nkill_switch = true\n");
     let exit = Node::start_with(
         "exit",
         5,
@@ -338,6 +449,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
     let me_client = client.login(&control).await;
     let me_exit = exit.login(&control).await;
     let me_other = other.login(&control).await;
+    let evil = Malicious::register(&control).await;
     let stop = Arc::new(AtomicBool::new(false));
     let askers = Arc::new(Mutex::new(Vec::new()));
     let mut servers = vec![
@@ -358,16 +470,13 @@ async fn internet_traffic_goes_through_an_exit_node() {
     // The exit node offers itself; a network admin approves it; a rule
     // lets the client use it, and the client and the other device reach
     // each other (mesh traffic).
-    let status = exit.status().await;
-    assert!(
+    exit.status_until("forwarding", |status| {
         matches!(
             status.exit.serving,
             ExitServing::Forwarding { users: 0, .. }
-        ),
-        "{:?}\n{}",
-        status.exit,
-        exit.logs()
-    );
+        )
+    })
+    .await;
     assert_eq!(
         exit.cli(&["exit", "advertise", "--region", "fra"]).await,
         "advertised; a network admin has to approve it\n"
@@ -381,10 +490,11 @@ async fn internet_traffic_goes_through_an_exit_node() {
         .await
         .unwrap();
     let policy = format!(
-        "{}{}{}",
+        "{}{}{}{}",
         use_exit(me_client.id, me_exit.id),
         permit(me_client.id, me_other.id, ""),
         permit(me_other.id, me_exit.id, ""),
+        permit(me_client.id, evil.device, ""),
     );
     control.admin.set_policy(&policy).await.unwrap();
     let deadline = Instant::now() + PATIENCE;
@@ -468,11 +578,21 @@ async fn internet_traffic_goes_through_an_exit_node() {
         route.contains("aq"),
         "default halves through the tunnel: {route}"
     );
-    let bypass = routes(client.pid, &COORDINATOR.to_string());
-    assert!(
-        bypass.contains("via 10.4.0.1"),
-        "coordinator bypass: {bypass}"
+    // The client's own sockets bypass the tunnel by socket: no host route
+    // for the coordinator, rules for the mark and the physical default
+    // route in the bypass's table.
+    assert_eq!(
+        routes(client.pid, &COORDINATOR.to_string()),
+        "",
+        "no coordinator host route"
     );
+    assert_eq!(
+        bypass_rules(client.pid),
+        3,
+        "{}",
+        ip(client.pid, &["rule", "show"])
+    );
+    bypass_table_until(&client, "10.4.0.1").await;
 
     // DNS goes through the exit node to the internet's resolver.
     let answer = client.ask("example.test.", RecordType::A).await;
@@ -493,10 +613,132 @@ async fn internet_traffic_goes_through_an_exit_node() {
         "only the exit node asks the internet's resolver"
     );
 
+    // A malicious peer reports the public server's and the internet
+    // server's addresses as its endpoints: the client routes neither
+    // outside the tunnel, and its traffic to both still leaves through the
+    // exit node (kill switch on).
+    let lures = [
+        SocketAddr::new(PUBLIC.into(), ECHO_PORT),
+        SocketAddr::new(INTERNET4.into(), ECHO_PORT),
+    ];
+    evil.session.report_endpoints(lures.to_vec()).await.unwrap();
+    client
+        .peers_until("the malicious peer online", |peers| {
+            peers
+                .iter()
+                .any(|peer| peer.id == evil.device && peer.online)
+        })
+        .await;
+    // Time for whatever the report could trigger.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for lure in lures {
+        let target = lure.ip().to_string();
+        assert_eq!(
+            routes(client.pid, &target),
+            "",
+            "a route for a peer-reported endpoint"
+        );
+        let route = ip(client.pid, &["route", "get", &target]);
+        assert!(route.contains("dev aq"), "{target}: {route}");
+    }
+    for _ in 0..3 {
+        assert_eq!(
+            seen_from(&client, public, Duration::from_secs(2)).await,
+            Some(IpAddr::V4(Ipv4Addr::new(10, 5, 0, 2))),
+            "the public server must see the exit node\n{}",
+            client.logs()
+        );
+        assert_eq!(
+            seen_from(&client, internet4, Duration::from_secs(2)).await,
+            Some(IpAddr::V4(EXIT_UPLINK4)),
+            "the internet server must see the exit node\n{}",
+            client.logs()
+        );
+    }
+
+    // The physical default route moves to another gateway: the bypass
+    // follows it and the control session, the data plane and the exit
+    // node keep working.
+    in_ns(
+        client.pid,
+        &["ip", "addr", "add", "10.4.1.2/24", "dev", "v4n"],
+    );
+    in_ns(
+        client.pid,
+        &["ip", "route", "replace", "default", "via", "10.4.1.1"],
+    );
+    bypass_table_until(&client, "10.4.1.1").await;
+    let other_v6 = acequia_core::OrgPrefix::device_address(me_other.id);
+    ping_until(
+        &client,
+        IpAddr::V6(other_v6),
+        "mesh after the gateway moved",
+    )
+    .await;
+    seen_until(
+        &client,
+        public,
+        IpAddr::V4(Ipv4Addr::new(10, 5, 0, 2)),
+        "exit after the gateway moved",
+    )
+    .await;
+    client
+        .status_until("session after the gateway moved", |status| {
+            status.session == SessionState::Connected
+        })
+        .await;
+    assert_eq!(routes(client.pid, &COORDINATOR.to_string()), "");
+    in_ns(
+        client.pid,
+        &["ip", "route", "replace", "default", "via", "10.4.0.1"],
+    );
+    in_ns(
+        client.pid,
+        &["ip", "addr", "del", "10.4.1.2/24", "dev", "v4n"],
+    );
+    bypass_table_until(&client, "10.4.0.1").await;
+    ping_until(
+        &client,
+        IpAddr::V6(other_v6),
+        "mesh after the gateway came back",
+    )
+    .await;
+
+    // A crash leaves the rules behind; the next start removes them before
+    // the exit node, still selected, installs them once again.
+    client.crash();
+    assert_eq!(bypass_rules(client.pid), 3, "the crash left the rules");
+    client.restart();
+    exit_use_until(&client, "exit active after the restart", |using| {
+        *using == ExitUse::Active { exit: me_exit.id }
+    })
+    .await;
+    assert!(
+        client
+            .logs()
+            .contains("removed the socket bypass a previous run left"),
+        "{}",
+        client.logs()
+    );
+    assert_eq!(
+        bypass_rules(client.pid),
+        3,
+        "{}",
+        ip(client.pid, &["rule", "show"])
+    );
+    seen_until(
+        &client,
+        public,
+        IpAddr::V4(Ipv4Addr::new(10, 5, 0, 2)),
+        "exit after the restart",
+    )
+    .await;
+
     // Mesh traffic stays direct, the control session stays up.
     let forwarded = exit.status().await.traffic.forwarded;
     assert!(forwarded > 0);
-    let other_v6 = acequia_core::OrgPrefix::device_address(me_other.id);
+    ping_until(&client, IpAddr::V6(other_v6), "mesh through the bypass").await;
+    let forwarded = exit.status().await.traffic.forwarded;
     assert!(client.ping(IpAddr::V6(other_v6)).await, "{}", client.logs());
     assert_eq!(
         exit.status().await.traffic.forwarded,
@@ -607,7 +849,13 @@ async fn internet_traffic_goes_through_an_exit_node() {
     assert_eq!(
         routes(client.pid, &COORDINATOR.to_string()),
         "",
-        "bypass removed"
+        "no coordinator host route"
+    );
+    assert_eq!(bypass_rules(client.pid), 0, "bypass rules removed");
+    assert_eq!(
+        ip(client.pid, &["route", "show", "table", BYPASS_TABLE]),
+        "",
+        "bypass table emptied"
     );
     seen_until(
         &client,
@@ -631,6 +879,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
         "exit logged an underlay address"
     );
 
+    evil.stop().await;
     stop.store(true, Ordering::Relaxed);
     for server in servers {
         server.join().unwrap();

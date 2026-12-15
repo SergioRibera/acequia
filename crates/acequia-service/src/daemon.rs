@@ -24,13 +24,15 @@
 //! - **Host changes** ([`tunnel::TunnelEvent`]): while the tunnel is up,
 //!   istmo's network monitor and resolver watcher report changes of the
 //!   host; system DNS is re-applied when something else rewrote it, the
-//!   stub's upstreams follow the system's, bypass routes follow the
+//!   stub's upstreams follow the system's, the socket bypass follows the
 //!   default gateway and the data plane's endpoints are reported again.
 //! - **Exit nodes**: the selected exit node (`SetPreferences`, checked
 //!   against the netmap's `access.exits`) takes the node's internet
 //!   traffic while the netmap lists it and it is online: default routes
-//!   through the tunnel, bypass routes for the coordinator, the relay and
-//!   peers' public endpoints, the stub forwarding to the exit node's
+//!   through the tunnel, the session's and the data plane's sockets kept
+//!   out of them by socket ([`bypass`]: never host routes, which a peer
+//!   could aim at any destination by reporting it as its endpoint), the
+//!   stub forwarding to the exit node's
 //!   resolver and system DNS sending every name to the stub. When it goes
 //!   away, traffic goes directly or, with `[exit] kill_switch`, stays
 //!   blocked until it is back; users hear `ExitNodeDown` / `ExitNodeUp`.
@@ -50,12 +52,12 @@
 
 mod account;
 mod blocklists;
+mod bypass;
 mod on_demand;
 mod tunnel;
 mod view;
 
-use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -76,6 +78,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use self::blocklists::{Blocklists, error_chain};
+use self::bypass::UnderlayBypass;
 use self::tunnel::{
     ExitRoute, Journals, SystemDnsWanted, Tunnel, TunnelEvent, TunnelParams, exit_resolver,
 };
@@ -105,6 +108,10 @@ const PEER_REQUEST_QUEUE: usize = 256;
 /// Host change reports waiting for the daemon task; one pending report of
 /// each kind is enough, as each makes the task re-check everything.
 const TUNNEL_EVENT_QUEUE: usize = 2;
+/// How long the daemon waits for the session to run the socket hook on its
+/// live socket; a session that is not streaming answers at once or once it
+/// is.
+const REAPPLY_WAIT: Duration = Duration::from_secs(1);
 
 /// Why the daemon could not start.
 #[derive(Debug, thiserror::Error)]
@@ -213,7 +220,11 @@ impl Daemon {
             .map_err(DaemonError::Endpoint)?;
         shared.set_publisher(server.publisher());
 
-        let fetcher = Fetcher::new(FetchConfig::new(settings.cache_dir.join("blocklists")))
+        let fetch = FetchConfig {
+            destinations: settings.dns.blocklist_destinations,
+            ..FetchConfig::new(settings.cache_dir.join("blocklists"))
+        };
+        let fetcher = Fetcher::new(fetch)
             .inspect_err(|error| tracing::warn!(%error, "blocklists will not be downloaded"))
             .ok();
         let blocklists = Blocklists::start(fetcher, Arc::clone(&resolver), Arc::clone(&shared));
@@ -235,7 +246,7 @@ impl Daemon {
             identified: false,
             events: None,
             relay: None,
-            endpoints: HashMap::new(),
+            underlay: UnderlayBypass::default(),
             offline: HashSet::new(),
             tunnel: None,
             dirty: false,
@@ -419,9 +430,9 @@ struct Node<D: DataPlane> {
     events: Option<mpsc::Receiver<Event>>,
     /// The data-plane relay the coordinator offered last.
     relay: Option<std::net::SocketAddr>,
-    /// Peers' underlay endpoints, for the bypass routes an exit node in
-    /// use needs. Never logged.
-    endpoints: HashMap<DeviceId, Vec<SocketAddr>>,
+    /// Keeps the session's and the data plane's sockets out of the tunnel
+    /// while it holds the default routes.
+    underlay: UnderlayBypass,
     /// Peers whose last endpoint report was empty: offline.
     offline: HashSet<DeviceId>,
     tunnel: Option<Tunnel<D::Io>>,
@@ -638,9 +649,15 @@ impl<D: DataPlane> Node<D> {
                         .to_owned(),
                 )
             })?;
+        let keypair = self.keypair()?;
+        // Registering before the old session stops: subscribers waiting for
+        // the outcome must never see the state of the session it replaces.
+        self.shared.update(|core| {
+            core.login = LoginState::Registering;
+            core.last_error = None;
+        });
         // A login already in progress is replaced.
         self.disconnect().await;
-        let keypair = self.keypair()?;
         self.start_session(
             coordinator,
             keypair,
@@ -652,10 +669,6 @@ impl<D: DataPlane> Node<D> {
         );
         self.pending = Some(PendingLogin { coordinator });
         self.set_want_up(true)?;
-        self.shared.update(|core| {
-            core.login = LoginState::Registering;
-            core.last_error = None;
-        });
         tracing::info!(name = %name, coordinator = %coordinator.address, "registering with an invite code");
         Ok(())
     }
@@ -749,6 +762,7 @@ impl<D: DataPlane> Node<D> {
             backoff_initial: tuning.backoff_initial,
             backoff_max: tuning.backoff_max,
             outbound_budget: self.settings.outbound_budget,
+            socket_hook: Some(self.underlay.hook()),
             ..SessionConfig::new(coordinator.address, coordinator.key, keypair)
         };
         let (session, events) = Session::resume(config, credentials, held);
@@ -864,6 +878,7 @@ impl<D: DataPlane> Node<D> {
             }
             Event::PeerEndpoints(update) => {
                 self.peer_endpoints(&update);
+                // The exit node in use may have come or gone.
                 if self.prefs.exit_node.is_some() {
                     self.apply_exit().await;
                 }
@@ -872,7 +887,6 @@ impl<D: DataPlane> Node<D> {
             Event::Relay(address) => {
                 self.relay = Some(address);
                 self.offer_relay();
-                self.apply_exit().await;
                 return;
             }
             Event::Disconnected(reason) => {
@@ -958,10 +972,8 @@ impl<D: DataPlane> Node<D> {
     /// A peer's endpoints: to the data plane, and its online flag.
     fn peer_endpoints(&mut self, update: &PeerEndpoints) {
         if update.endpoints.is_empty() {
-            self.endpoints.remove(&update.peer);
             self.offline.insert(update.peer);
         } else {
-            self.endpoints.insert(update.peer, update.endpoints.clone());
             self.offline.remove(&update.peer);
         }
         if let Some(tunnel) = &self.tunnel {
@@ -1058,11 +1070,6 @@ impl<D: DataPlane> Node<D> {
         if !listed || self.offline.contains(&exit) {
             let route = ExitRoute {
                 full_tunnel: blocked,
-                bypass: if blocked {
-                    self.bypass_targets()
-                } else {
-                    Vec::new()
-                },
                 ..ExitRoute::default()
             };
             return (ExitUse::Unavailable { exit, blocked }, route);
@@ -1070,65 +1077,9 @@ impl<D: DataPlane> Node<D> {
         let route = ExitRoute {
             via: Some(exit),
             full_tunnel: true,
-            bypass: self.bypass_targets(),
             dns: Some(exit_resolver(exit)),
         };
         (ExitUse::Active { exit }, route)
-    }
-
-    /// The underlay addresses that must stay outside the tunnel when it
-    /// takes the default routes: the coordinator, the relay and every
-    /// peer's endpoints, private ones included (a routed private network
-    /// is reached through the default gateway too), except those on a link
-    /// of the host itself, whose connected route is already more specific.
-    fn bypass_targets(&self) -> Vec<IpAddr> {
-        let on_link: Vec<crate::exit::IpPrefix> = istmo_vpn::desktop::NetworkInterfaces::snapshot()
-            .map(|interfaces| {
-                interfaces
-                    .iter()
-                    .filter(|interface| !interface.is_istmo_tunnel() && !interface.is_loopback())
-                    .flat_map(|interface| {
-                        interface
-                            .addresses()
-                            .iter()
-                            .map(istmo_vpn::desktop::InterfaceAddress::prefix)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let needs_bypass = |ip: &IpAddr| {
-            !ip.is_loopback()
-                && !ip.is_unspecified()
-                && crate::translate::outside_mesh(*ip)
-                && !on_link
-                    .iter()
-                    .any(|prefix| crate::exit::contains(*prefix, *ip))
-        };
-        let coordinator = self
-            .identity
-            .as_ref()
-            .map(|identity| identity.coordinator.ip());
-        let relay = self.relay.map(|relay| relay.ip());
-        let view_endpoints = self
-            .mesh
-            .peers()
-            .view()
-            .into_iter()
-            .flat_map(|view| view.peers.values())
-            .flat_map(|peer| peer.endpoints.iter());
-        let mut targets: Vec<IpAddr> = coordinator
-            .into_iter()
-            .chain(relay)
-            .chain(
-                view_endpoints
-                    .chain(self.endpoints.values().flatten())
-                    .map(SocketAddr::ip)
-                    .filter(needs_bypass),
-            )
-            .collect();
-        targets.sort_unstable();
-        targets.dedup();
-        targets
     }
 
     /// Moves the tunnel's internet route to the current plan and tells
@@ -1139,7 +1090,18 @@ impl<D: DataPlane> Node<D> {
         let full_tunnel = route.full_tunnel;
         let mut failed = None;
         let mut dns_flipped = false;
-        if let (Some(tunnel), Some(view)) = (&mut self.tunnel, self.mesh.peers().view()) {
+        if full_tunnel && let Some(tunnel) = &self.tunnel {
+            // The session's and the data plane's sockets leave the tunnel
+            // before it takes the default routes.
+            match tunnel.bypass_sockets().await {
+                Ok(true) => self.reapply_socket_hooks().await,
+                Ok(false) => {}
+                Err(error) => failed = Some(error_chain(&error)),
+            }
+        }
+        if failed.is_none()
+            && let (Some(tunnel), Some(view)) = (&mut self.tunnel, self.mesh.peers().view())
+        {
             dns_flipped = tunnel.full_tunnel() != full_tunnel;
             if let Err(error) = tunnel
                 .route_exit(route, view, self.mesh.aliases(), self.mesh.resolver())
@@ -1237,6 +1199,21 @@ impl<D: DataPlane> Node<D> {
             .await;
     }
 
+    /// Runs the socket hook again on the live sockets of the session and
+    /// the data plane (each waits a bounded time for its owner to run it).
+    async fn reapply_socket_hooks(&self) {
+        if let Some(tunnel) = &self.tunnel {
+            self.data_plane.reapply_socket_hook(tunnel.io()).await;
+        }
+        if let Some(session) = &self.session
+            && tokio::time::timeout(REAPPLY_WAIT, session.reapply_socket_hook())
+                .await
+                .is_err()
+        {
+            tracing::warn!("the control socket did not take the host's options in time");
+        }
+    }
+
     /// Makes the data plane allow exactly the peers of the view.
     fn sync_allowed(&mut self) {
         if let Some(tunnel) = &self.tunnel {
@@ -1274,12 +1251,15 @@ impl<D: DataPlane> Node<D> {
         let (Some(tunnel), Some(view)) = (&mut self.tunnel, self.mesh.peers().view()) else {
             return;
         };
-        tunnel.host_changed(event, view, self.mesh.resolver()).await;
+        let reapply = tunnel.host_changed(event, view, self.mesh.resolver()).await;
         let (system, upstreams) = (tunnel.system_dns(), tunnel.upstreams());
         self.shared.update(|core| {
             core.dns.system = system;
             core.dns.upstreams = upstreams;
         });
+        if reapply {
+            self.reapply_socket_hooks().await;
+        }
         if event == TunnelEvent::Network {
             // The underlay addresses may have changed with the network.
             if let Some(tunnel) = &self.tunnel {
@@ -1306,6 +1286,7 @@ impl<D: DataPlane> Node<D> {
                     node: device,
                     keypair: &keypair,
                     coordinator: identity.coordinator,
+                    socket_hook: Some(&self.underlay.hook()),
                 })
                 .await
             {
@@ -1315,6 +1296,7 @@ impl<D: DataPlane> Node<D> {
                         settings: &self.settings.tunnel,
                         exit: &self.settings.exit,
                         journals: &self.journals,
+                        bypass: &self.underlay,
                         netmap: view,
                         aliases: self.mesh.aliases(),
                         domains: &domains,

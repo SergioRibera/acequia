@@ -2,6 +2,12 @@
 //! hash. A list is downloaded once per pinned hash: when the coordinator pins
 //! new content, the next load fetches it; otherwise the cached copy is
 //! verified and reused, also across restarts and when the list host is down.
+//!
+//! Logs and errors name a list by its origin only ([`UrlOrigin`]): paths and
+//! queries may carry access tokens. Downloads go to public addresses only
+//! unless configured otherwise ([`FetchConfig::destinations`]): a list URL,
+//! a redirect or a name resolving to loopback, the LAN, link-local cloud
+//! metadata or the mesh is refused.
 
 mod destinations;
 
@@ -16,7 +22,7 @@ use reqwest::{Client, Url, redirect};
 
 use crate::blocklist::{self, Blocklist, BlocklistError};
 use destinations::GuardedResolver;
-pub use destinations::{Destinations, origin};
+pub use destinations::{Destinations, UrlOrigin};
 
 /// Download limits and cache location.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -34,8 +40,8 @@ pub struct FetchConfig {
 }
 
 impl FetchConfig {
-    /// Defaults (64 MiB, 10 s to connect, 120 s per download, any
-    /// destination) caching in `cache_dir`.
+    /// Defaults (64 MiB, 10 s to connect, 120 s per download, public
+    /// destinations only) caching in `cache_dir`.
     #[must_use]
     pub fn new(cache_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -43,7 +49,7 @@ impl FetchConfig {
             max_bytes: 64 * 1024 * 1024,
             connect_timeout: Duration::from_secs(10),
             timeout: Duration::from_secs(120),
-            destinations: Destinations::Any,
+            destinations: Destinations::Public,
         }
     }
 }
@@ -57,19 +63,20 @@ pub enum FetchError {
     /// The URL is not an `http` or `https` URL.
     #[error("blocklist URL {url} is not http(s)")]
     UnsupportedUrl {
-        /// Origin of the rejected URL ([`origin`]).
+        /// Origin of the rejected URL ([`UrlOrigin`]).
         url: String,
     },
     /// The URL names an address [`FetchConfig::destinations`] refuses.
     #[error("blocklist URL {url} names an address downloads may not use")]
     RefusedDestination {
-        /// Origin of the URL ([`origin`]).
+        /// Origin of the URL ([`UrlOrigin`]).
         url: String,
     },
-    /// The request failed (connection, TLS, timeout, body).
+    /// The request failed (connection, TLS, timeout, body, a name that
+    /// resolves to no admitted address or a redirect to a refused one).
     #[error("downloading blocklist {url} failed")]
     Request {
-        /// Origin of the list URL ([`origin`]).
+        /// Origin of the list URL ([`UrlOrigin`]).
         url: String,
         /// Cause.
         #[source]
@@ -78,7 +85,7 @@ pub enum FetchError {
     /// The server answered with a non-success status.
     #[error("blocklist {url} answered HTTP {status}")]
     Status {
-        /// Origin of the list URL ([`origin`]).
+        /// Origin of the list URL ([`UrlOrigin`]).
         url: String,
         /// HTTP status code.
         status: u16,
@@ -86,7 +93,7 @@ pub enum FetchError {
     /// The list is larger than [`FetchConfig::max_bytes`].
     #[error("blocklist {url} exceeds {limit} bytes")]
     TooLarge {
-        /// Origin of the list URL ([`origin`]).
+        /// Origin of the list URL ([`UrlOrigin`]).
         url: String,
         /// Configured limit.
         limit: u64,
@@ -106,7 +113,7 @@ pub enum FetchError {
     /// The parsing thread panicked.
     #[error("parsing blocklist {url} failed")]
     Parse {
-        /// Origin of the list URL ([`origin`]).
+        /// Origin of the list URL ([`UrlOrigin`]).
         url: String,
         /// Cause.
         #[source]
@@ -157,6 +164,7 @@ impl Fetcher {
             .redirect(redirects)
             .user_agent(concat!("acequia-dns/", env!("CARGO_PKG_VERSION")));
         if destinations == Destinations::Public {
+            // A proxy would resolve and connect on the fetcher's behalf.
             builder = builder
                 .no_proxy()
                 .dns_resolver(Arc::new(GuardedResolver { destinations }));
@@ -185,7 +193,7 @@ impl Fetcher {
         tokio::task::spawn_blocking(move || Blocklist::load(&owned, &content))
             .await
             .map_err(|source| FetchError::Parse {
-                url: origin(&reference.url),
+                url: UrlOrigin(&reference.url).to_string(),
                 source,
             })?
             .map_err(FetchError::from)
@@ -202,7 +210,7 @@ impl Fetcher {
             match self.load(reference).await {
                 Ok(list) => loaded.lists.push(list),
                 Err(error) => {
-                    tracing::warn!(url = %origin(&reference.url), %error, "blocklist not loaded");
+                    tracing::warn!(url = %UrlOrigin(&reference.url), %error, "blocklist not loaded");
                     loaded.failures.push((reference.clone(), error));
                 }
             }
@@ -290,7 +298,7 @@ impl Fetcher {
     /// [`FetchError::Request`], [`FetchError::Status`] or
     /// [`FetchError::TooLarge`].
     pub async fn download(&self, url: &str) -> Result<Vec<u8>, FetchError> {
-        let shown = origin(url);
+        let shown = UrlOrigin(url).to_string();
         let parsed = Url::parse(url)
             .ok()
             .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))

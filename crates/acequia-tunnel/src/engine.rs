@@ -50,12 +50,12 @@ use acequia_core::{AliasTable, DeviceId, Netmap, OrgPrefix, OutboundMode};
 use tokio::sync::mpsc;
 
 use self::gate::{Decision, Gate, Released};
-pub use self::gate::{GateConfig, PeerRequest};
+pub use self::gate::{GateConfig, LARGE_FRAME, PeerRequest};
 pub use self::queue::{FrameFormat, QueueReader, QueueWriter};
 use crate::dataplane::{PacketIo, PacketIoError};
 use crate::dns::LocalQuery;
 use crate::exit::{ExitFlows, ExitMode, FlowTimeouts};
-use crate::filter::{Conntrack, ConntrackConfig, InboundFilter, Verdict};
+use crate::filter::{Conntrack, ConntrackConfig, FlowScope, InboundFilter, Verdict};
 use crate::packet::gro::MAX_IOV;
 use crate::packet::gso::{GsoKind, MAX_FRAME, VNET_HDR_LEN, complete_checksum, segment};
 use crate::packet::{Coalescer, IpHeader, PeerBatch, TransportOf as _, VirtioNetHdr};
@@ -470,10 +470,12 @@ impl Engine {
             Ok(peer) => {
                 let exit_pair = exit.via == Some(peer)
                     || (exit.serve.is_some() && state.exit_users.contains(&peer));
-                (peer, true, !exit_pair)
+                (peer, Some(FlowScope::Mesh), !exit_pair)
             }
             Err(Rejected::NoRoute) if outside_mesh(header.dst) => match exit.via {
-                Some(via) if state.addressing.from_node(&header) => (via, true, false),
+                Some(via) if state.addressing.from_node(&header) => {
+                    (via, Some(FlowScope::Internet), false)
+                }
                 _ => {
                     bump(&self.counters.unroutable);
                     return Route::Dropped;
@@ -486,7 +488,7 @@ impl Engine {
                     && state.exit_users.contains(&user) =>
             {
                 // A reply the kernel forwarded back to an exit user.
-                (user, false, false)
+                (user, None, false)
             }
             Err(_) => {
                 bump(&self.counters.unroutable);
@@ -502,8 +504,8 @@ impl Engine {
         let Some(packet) = frame.get_mut(offset..) else {
             return Route::Dropped;
         };
-        if track {
-            self.conntrack().outbound(peer, &header, packet, now);
+        if let Some(scope) = track {
+            self.conntrack().outbound(peer, scope, &header, packet, now);
         }
         if hdr.gso == GsoKind::None && complete_checksum(&hdr, packet).is_err() {
             bump(&self.counters.malformed);
@@ -549,6 +551,8 @@ impl Engine {
         let mut conntrack = self.conntrack();
         let mut gate = self.gate();
         let mut flows = exit.serve.as_ref().map(|_| self.exit_flows());
+        // Packets of one peer arrive together: record it once per run.
+        let mut last_touched = None;
         batch.retain_mut(|peer, packet, len| {
             let role = ExitRole {
                 is_exit: exit.via == Some(peer),
@@ -568,19 +572,19 @@ impl Engine {
             // Drop link-layer padding past the IP length.
             *len = header.total_len;
             let packet = &packet[..header.total_len];
-            let tracked = |conntrack: &mut Conntrack| {
-                conntrack.inbound(peer, &header, packet, now) == Verdict::Tracked
+            let tracked = |conntrack: &mut Conntrack, scope: FlowScope| {
+                conntrack.inbound(peer, scope, &header, packet, now) == Verdict::Tracked
             };
             let admitted = match delivery {
                 Delivery::Mesh => {
-                    tracked(&mut conntrack)
+                    tracked(&mut conntrack, FlowScope::Mesh)
                         || state.filter.admits(peer, header.transport(packet))
                         // An exit node answers its users' DNS queries.
                         || (role.forwards && is_dns(header.transport(packet)))
                 }
                 // Only replies to what the node opened come back through
                 // its exit node, whatever the exit node's own rules.
-                Delivery::Internet => tracked(&mut conntrack),
+                Delivery::Internet => tracked(&mut conntrack, FlowScope::Internet),
                 Delivery::Forward => {
                     let forwarded = match (&exit.serve, flows.as_mut()) {
                         (Some(policy), Some(flows)) => {
@@ -602,8 +606,11 @@ impl Engine {
             };
             if !admitted {
                 bump(&self.counters.filtered);
-            } else if let Some(gate) = gate.as_mut() {
+            } else if last_touched != Some(peer)
+                && let Some(gate) = gate.as_mut()
+            {
                 gate.touch(peer);
+                last_touched = Some(peer);
             }
             admitted
         });

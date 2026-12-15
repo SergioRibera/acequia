@@ -50,6 +50,19 @@ impl Default for ResolverConfig {
     }
 }
 
+impl ResolverConfig {
+    /// Small cache and tight answer limits, for phones and for the
+    /// forwarder an exit node runs for its users.
+    #[must_use]
+    pub fn compact() -> Self {
+        Self {
+            cache: CacheConfig::compact(),
+            forward: ForwardConfig::compact(),
+            ..Self::default()
+        }
+    }
+}
+
 /// How a request reached the stub; decides the response size limit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Transport {

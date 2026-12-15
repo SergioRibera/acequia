@@ -224,7 +224,11 @@ fn iptables_filters_input(rules: &str) -> bool {
 }
 
 /// Runs a tool and returns its output when it succeeds within
-/// [`COMMAND_TIMEOUT`].
+/// [`COMMAND_TIMEOUT`] and writes at most [`MAX_OUTPUT`] bytes.
+///
+/// Its output is read on another thread while this one waits: a tool
+/// writing more than the pipe buffer (64 KiB on Linux) blocks until
+/// someone reads.
 fn run(program: &str, args: &[&str]) -> Option<String> {
     let mut child = Command::new(program)
         .args(args)
@@ -233,6 +237,17 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let reader = child.stdout.take().and_then(|stdout| {
+        std::thread::Builder::new()
+            .name("posture-probe".into())
+            .spawn(move || read_capped(stdout))
+            .ok()
+    });
+    let Some(reader) = reader else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -242,19 +257,35 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
                 let _ = child.kill();
                 let _ = child.wait();
                 tracing::debug!(program, "posture probe timed out");
+                // The reader ends at end of file, now that the tool is
+                // gone; nothing waits for it.
                 return None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
-    let mut output = Vec::new();
-    let mut stdout = child.stdout.take()?;
-    std::io::Read::read_to_end(
-        &mut std::io::Read::take(&mut stdout, MAX_OUTPUT as u64),
-        &mut output,
-    )
-    .ok()?;
+    let Some(output) = reader.join().ok().flatten() else {
+        tracing::debug!(program, "posture probe output unreadable or too large");
+        return None;
+    };
     String::from_utf8(output).ok()
+}
+
+/// Everything `stdout` yields until end of file, or `None` past
+/// [`MAX_OUTPUT`] bytes (the rest is drained so the tool can finish).
+fn read_capped(mut stdout: impl std::io::Read) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+
+    let mut output = Vec::new();
+    (&mut stdout)
+        .take(MAX_OUTPUT as u64 + 1)
+        .read_to_end(&mut output)
+        .ok()?;
+    if output.len() > MAX_OUTPUT {
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+        return None;
+    }
+    Some(output)
 }
 
 #[cfg(test)]
@@ -262,6 +293,27 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+
+    #[test]
+    fn probes_with_output_beyond_the_pipe_buffer_finish() {
+        let started = Instant::now();
+        let output = run("sh", &["-c", "head -c 200000 /dev/zero"]).unwrap();
+        assert_eq!(output.len(), 200_000);
+        assert!(
+            started.elapsed() < COMMAND_TIMEOUT,
+            "{:?}",
+            started.elapsed()
+        );
+
+        let started = Instant::now();
+        let too_large = format!("head -c {} /dev/zero", MAX_OUTPUT + 1);
+        assert_eq!(run("sh", &["-c", &too_large]), None);
+        assert!(
+            started.elapsed() < COMMAND_TIMEOUT,
+            "{:?}",
+            started.elapsed()
+        );
+    }
 
     fn write(root: &Path, path: &str, content: &str) {
         let path = root.join(path);

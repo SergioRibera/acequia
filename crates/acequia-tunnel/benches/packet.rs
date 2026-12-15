@@ -11,9 +11,9 @@ use std::time::Instant;
 
 use acequia_core::{
     AliasTable, DeviceId, DeviceName, DevicePublicKey, DeviceRecord, GroupId, InboundRule, LocalId,
-    Netmap, OrgSigningKey, Peer, PortRange, Protocol, Subject, Transport, UserId,
+    Netmap, OrgPrefix, OrgSigningKey, Peer, PortRange, Protocol, Subject, Transport, UserId,
 };
-use acequia_tunnel::filter::{Conntrack, InboundFilter};
+use acequia_tunnel::filter::{Conntrack, FlowScope, InboundFilter};
 use acequia_tunnel::packet::checksum::Checksum;
 use acequia_tunnel::packet::gro::MAX_IOV;
 use acequia_tunnel::packet::gso::{GsoKind, segment};
@@ -304,6 +304,28 @@ fn translate_inbound_v4(bencher: divan::Bencher<'_, '_>) {
     });
 }
 
+/// Inbound IPv6 classification of a 1 280-byte TCP packet from a peer of
+/// a 10 000-peer netmap (source identity check, no rewrite).
+#[divan::bench]
+fn translate_inbound_v6(bencher: divan::Bencher<'_, '_>) {
+    let shape = shape(10_000, 100);
+    let addressing = Addressing::new(&shape.netmap, &shape.aliases);
+    let peer = shape.peers[3];
+    let packet = ipv6_tcp(
+        OrgPrefix::device_address(peer),
+        OrgPrefix::device_address(shape.netmap.node),
+        1,
+        &[0; 1220],
+    );
+    let mut work = packet.clone();
+    bencher.bench_local(|| {
+        addressing
+            .inbound(peer, black_box(&mut work))
+            .unwrap()
+            .total_len
+    });
+}
+
 /// Connection tracking of an inbound reply with 10 000 tracked flows.
 #[divan::bench]
 fn conntrack_reply_10k_flows(bencher: divan::Bencher<'_, '_>) {
@@ -314,11 +336,18 @@ fn conntrack_reply_10k_flows(bencher: divan::Bencher<'_, '_>) {
     for port in 0..10_000u16 {
         let mut p = ipv4_udp(us, them, b"q");
         p[20..22].copy_from_slice(&(20_000 + port).to_be_bytes());
-        conntrack.outbound(peer, &IpHeader::parse(&p).unwrap(), &p, now);
+        conntrack.outbound(
+            peer,
+            FlowScope::Mesh,
+            &IpHeader::parse(&p).unwrap(),
+            &p,
+            now,
+        );
     }
     let mut reply = ipv4_udp(them, us, b"a");
     reply[20..22].copy_from_slice(&53u16.to_be_bytes());
     reply[22..24].copy_from_slice(&25_000u16.to_be_bytes());
     let header = IpHeader::parse(&reply).unwrap();
-    bencher.bench_local(|| conntrack.inbound(peer, black_box(&header), &reply, now));
+    bencher
+        .bench_local(|| conntrack.inbound(peer, FlowScope::Mesh, black_box(&header), &reply, now));
 }
