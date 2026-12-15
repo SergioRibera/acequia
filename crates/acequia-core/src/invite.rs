@@ -12,6 +12,13 @@ use zeroize::Zeroize;
 
 use crate::{LocalId, bytes};
 
+mod link;
+
+pub use link::{
+    CoordinatorEndpoint, EndpointCountError, EndpointHost, HostName, InviteLink, LINK_SCHEME,
+    MAX_ENDPOINTS, MAX_LINK_LEN, ParseEndpointError, ParseLinkError,
+};
+
 /// Context string of [`InviteVerifier`] derivation.
 const VERIFIER_CONTEXT: &str = "acequia 2026-12-14 invite verifier";
 /// Context string of the typo-detecting checksum in the text form.
