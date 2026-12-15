@@ -227,8 +227,10 @@ impl Fixture {
                     format: BlocklistFormat::Domains,
                 }]),
                 upstream: Vec::new(),
+                allowed: std::collections::BTreeSet::new(),
             },
             outbound: OutboundMode::Ahead,
+            access: acequia_core::NodeAccess::default(),
         };
 
         let next = |change: &dyn Fn(&mut Netmap)| {

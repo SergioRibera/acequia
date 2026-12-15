@@ -6,6 +6,7 @@ use super::Coordinator;
 use super::netmap::PolicyReport;
 use crate::error::Error;
 use crate::model::{Clock, PolicyRevision};
+use crate::store::VersionMeta;
 
 impl<C: Clock> Coordinator<C> {
     /// Validates `source` and saves it as the next policy version.
@@ -17,7 +18,19 @@ impl<C: Clock> Coordinator<C> {
     pub async fn set_policy(&self, source: &str) -> Result<PolicyRevision, Error> {
         Policy::parse(source).map_err(Error::InvalidPolicy)?;
         let mut tx = self.directory_write().await?;
-        let revision = tx.insert_policy(self.org, source, self.now()).await?;
+        let now = self.now();
+        let revision = tx.insert_policy(self.org, source, now).await?;
+        // The new text's schedules are evaluated from now.
+        tx.set_schedule_epoch(self.org, now.0).await?;
+        let meta = VersionMeta {
+            note: "replaced with the coordinator CLI".to_owned(),
+            summary: "Replaced the whole policy.".to_owned(),
+            // Every pending rule request is stale against new text.
+            subject: Some("rules:*".to_owned()),
+            ..VersionMeta::default()
+        };
+        tx.insert_version_meta(self.org, revision.version, &meta)
+            .await?;
         tx.commit().await?;
         tracing::info!(version = revision.version, "policy saved");
         Ok(revision)

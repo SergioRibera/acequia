@@ -770,6 +770,7 @@ mod tests {
             rules: BTreeSet::new(),
             dns: NodeDns::default(),
             outbound: acequia_core::OutboundMode::Ahead,
+            access: acequia_core::NodeAccess::default(),
         };
         let mut aliases = AliasTable::default();
         aliases.sync_netmap(&netmap, Instant::now());

@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
+use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, AdminRequest, Notice};
 use acequia_core::control::{
     AuthResult, Authenticate, ChunkAck, ClientMessage, Connect, ConnectResult, ControlError,
     Forget, Incoming, Lookup, LookupAnswer, LookupKey, LookupResult, NetmapAck, NetmapChunk,
@@ -56,6 +57,10 @@ pub(crate) enum Action {
     Emit(Event),
     /// Answer the caller waiting on this request.
     Reply(RequestId, Reply),
+    /// Hand this to the notice subscribers.
+    Notice(Notice),
+    /// The coordinator changed which posture checks it wants.
+    PostureRequired(acequia_core::PostureRequired),
 }
 
 /// The answer to a request.
@@ -63,6 +68,7 @@ pub(crate) enum Action {
 pub(crate) enum Reply {
     Connect(ConnectReply),
     Lookup(Result<Option<Box<Peer>>, RequestError>),
+    Admin(Result<AdminReply, AdminError>),
 }
 
 /// How a lookup starts.
@@ -79,6 +85,7 @@ pub(crate) enum LookupStart {
 enum Pending {
     Connect,
     Lookup(LookupKey),
+    Admin,
 }
 
 /// Credentials, the netmap and on-demand pairs held, the transfer in
@@ -290,6 +297,9 @@ impl State {
             ServerMessage::LookupResult(result) => self.lookup_result(result, Instant::now()),
             ServerMessage::Incoming(incoming) => self.incoming(*incoming, Instant::now()),
             ServerMessage::OnDemand(changes) => self.on_demand(changes, Instant::now()),
+            ServerMessage::Admin(response) => Ok(self.admin_result(*response)),
+            ServerMessage::Notice(notice) => Ok(vec![Action::Notice(*notice)]),
+            ServerMessage::PostureRequired(required) => Ok(vec![Action::PostureRequired(required)]),
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
             ServerMessage::Auth(AuthResult::Rejected(reason)) => Err(Stop::Rejected(reason).into()),
@@ -357,6 +367,32 @@ impl State {
         ))
     }
 
+    /// Starts an admin call.
+    pub(crate) fn admin(
+        &mut self,
+        call: AdminCall,
+    ) -> Result<(RequestId, ClientMessage), RequestError> {
+        let id = self.request(Pending::Admin)?;
+        Ok((
+            id,
+            ClientMessage::Admin(Box::new(AdminRequest { id, call })),
+        ))
+    }
+
+    fn admin_result(
+        &mut self,
+        response: acequia_core::control::admin::AdminResponse,
+    ) -> Vec<Action> {
+        match self.pending.remove(&response.id) {
+            Some(Pending::Admin) => vec![Action::Reply(response.id, Reply::Admin(response.result))],
+            Some(pending) => {
+                self.pending.insert(response.id, pending);
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
+    }
+
     /// Gives up a request that will never be sent.
     pub(crate) fn cancel(&mut self, id: RequestId) {
         self.pending.remove(&id);
@@ -419,7 +455,7 @@ impl State {
                     endpoints: result.endpoints,
                 }),
             )],
-            Some(pending @ Pending::Lookup(_)) => {
+            Some(pending @ (Pending::Lookup(_) | Pending::Admin)) => {
                 // Not ours to answer: keep waiting for the right kind.
                 self.pending.insert(result.id, pending);
                 Vec::new()
@@ -431,7 +467,7 @@ impl State {
     fn lookup_result(&mut self, result: LookupResult, now: Instant) -> Result<Vec<Action>, End> {
         let key = match self.pending.remove(&result.id) {
             Some(Pending::Lookup(key)) => key,
-            Some(pending @ Pending::Connect) => {
+            Some(pending @ (Pending::Connect | Pending::Admin)) => {
                 self.pending.insert(result.id, pending);
                 return Ok(Vec::new());
             }
@@ -801,8 +837,10 @@ mod tests {
                 dns: NodeDns {
                     blocklists: BTreeSet::new(),
                     upstream: Vec::new(),
+                    allowed: std::collections::BTreeSet::new(),
                 },
                 outbound: acequia_core::OutboundMode::Ahead,
+                access: acequia_core::NodeAccess::default(),
             }
         }
 
@@ -836,7 +874,10 @@ mod tests {
             .iter()
             .filter_map(|action| match action {
                 Action::Send(message) => Some(message),
-                Action::Emit(_) | Action::Reply(..) => None,
+                Action::Emit(_)
+                | Action::Reply(..)
+                | Action::Notice(_)
+                | Action::PostureRequired(_) => None,
             })
             .collect()
     }
@@ -846,7 +887,11 @@ mod tests {
             .iter()
             .filter_map(|action| match action {
                 Action::Emit(Event::OnDemand(changes)) => Some(changes),
-                Action::Emit(_) | Action::Send(_) | Action::Reply(..) => None,
+                Action::Emit(_)
+                | Action::Send(_)
+                | Action::Reply(..)
+                | Action::Notice(_)
+                | Action::PostureRequired(_) => None,
             })
             .collect()
     }
@@ -1036,7 +1081,11 @@ mod tests {
     fn emitted_netmap(actions: &[Action]) -> Option<&Arc<Netmap>> {
         actions.iter().find_map(|action| match action {
             Action::Emit(Event::Netmap { netmap, .. }) => Some(netmap),
-            Action::Emit(_) | Action::Send(_) | Action::Reply(..) => None,
+            Action::Emit(_)
+            | Action::Send(_)
+            | Action::Reply(..)
+            | Action::Notice(_)
+            | Action::PostureRequired(_) => None,
         })
     }
 

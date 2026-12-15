@@ -41,4 +41,7 @@ pub struct NodeDns {
     /// Resolvers for names outside the mesh. Empty: the resolvers the
     /// operating system had before the stub took over.
     pub upstream: Vec<IpAddr>,
+    /// Names never blocked, with their subdomains: the allowed domains of
+    /// every group the node belongs to.
+    pub allowed: BTreeSet<String>,
 }

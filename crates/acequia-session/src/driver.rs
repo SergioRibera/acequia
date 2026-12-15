@@ -5,21 +5,22 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use acequia_core::OrgId;
+use acequia_core::control::admin::Notice;
 use acequia_core::control::{
     ClientHello, ClientMessage, EndpointReport, Envelope, Keepalive, ProtocolVersion, RequestId,
     ResyncReason, ServerMessage,
 };
+use acequia_core::{OrgId, PostureReport, PostureRequired};
 use bytes::Bytes;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
 use zudp::{Keypair, RawBytes, Zudp, ZudpConn};
 
 use crate::backoff::Backoff;
 use crate::state::{Action, End, LookupStart, Reply, State};
 use crate::{
-    Command, ConnectWaiter, Credentials, Disconnect, Event, Held, LookupWaiter, RequestError,
-    SessionConfig, Stop,
+    AdminWaiter, Command, ConnectWaiter, Credentials, Disconnect, Event, Held, LookupWaiter,
+    RequestError, SessionConfig, Stop,
 };
 
 /// Longest interval between sweeps of idle on-demand pairs.
@@ -33,12 +34,23 @@ pub(crate) struct Driver {
     commands: mpsc::Receiver<Command>,
     /// Callers waiting for answers of the current connection.
     waiting: HashMap<RequestId, Waiter>,
+    /// The last posture report, sent again after every reconnection.
+    posture: Option<PostureReport>,
+    notices: broadcast::Sender<Notice>,
+    required: watch::Sender<PostureRequired>,
+}
+
+/// Where the driver hands what is not an [`Event`].
+pub(crate) struct Outlets {
+    pub(crate) notices: broadcast::Sender<Notice>,
+    pub(crate) required: watch::Sender<PostureRequired>,
 }
 
 /// A caller waiting for an answer.
 enum Waiter {
     Connect(ConnectWaiter),
     Lookup(LookupWaiter),
+    Admin(AdminWaiter),
 }
 
 /// One connection to the coordinator.
@@ -58,6 +70,7 @@ impl Driver {
         held: Held,
         events: mpsc::Sender<Event>,
         commands: mpsc::Receiver<Command>,
+        outlets: Outlets,
     ) -> Self {
         let state = State::new(credentials, held, config.keypair.device_key(), &config);
         Self {
@@ -67,6 +80,9 @@ impl Driver {
             events,
             commands,
             waiting: HashMap::new(),
+            posture: None,
+            notices: outlets.notices,
+            required: outlets.required,
         }
     }
 
@@ -126,6 +142,15 @@ impl Driver {
                 let _gone = reply.send(Err(RequestError::Disconnected));
                 true
             }
+            Some(Command::Admin(_, reply)) => {
+                let _gone = reply.send(Err(RequestError::Disconnected));
+                true
+            }
+            Some(Command::Posture(report)) => {
+                // Sent once connected.
+                self.posture = Some(report);
+                true
+            }
             Some(Command::Lookup(key, reply)) => {
                 // Held peers and negative answers need no coordinator.
                 let answer = match self.state.lookup(key, std::time::Instant::now()) {
@@ -159,6 +184,9 @@ impl Driver {
                     let _gone = reply.send(Err(error));
                 }
                 Waiter::Lookup(reply) => {
+                    let _gone = reply.send(Err(error));
+                }
+                Waiter::Admin(reply) => {
                     let _gone = reply.send(Err(error));
                 }
             }
@@ -234,6 +262,13 @@ impl Driver {
             && let Err(end) = connection
                 .send(ClientMessage::Endpoints(EndpointReport { endpoints }))
                 .await
+        {
+            return end;
+        }
+        // A device re-reports its posture before anything else, so rules
+        // requiring it apply as soon as possible after waking up.
+        if let Some(report) = self.posture.clone()
+            && let Err(end) = connection.send(ClientMessage::Posture(report)).await
         {
             return end;
         }
@@ -330,6 +365,20 @@ impl Driver {
                 self.state.touch(&peers, now);
                 Ok(())
             }
+            Some(Command::Admin(call, reply)) => match self.state.admin(*call) {
+                Ok((id, message)) => {
+                    self.waiting.insert(id, Waiter::Admin(reply));
+                    connection.send(message).await
+                }
+                Err(error) => {
+                    let _gone = reply.send(Err(error));
+                    Ok(())
+                }
+            },
+            Some(Command::Posture(report)) => {
+                self.posture = Some(report.clone());
+                connection.send(ClientMessage::Posture(report)).await
+            }
         }
     }
 
@@ -352,6 +401,13 @@ impl Driver {
                 Action::Send(message) => connection.send(message).await?,
                 Action::Emit(event) => self.emit(event).await?,
                 Action::Reply(id, reply) => self.reply(id, reply),
+                Action::Notice(notice) => {
+                    // Nobody subscribed: nothing to tell.
+                    let _unheard = self.notices.send(notice);
+                }
+                Action::PostureRequired(required) => {
+                    self.required.send_replace(required);
+                }
             }
         }
         Ok(())
@@ -364,6 +420,9 @@ impl Driver {
             }
             (Some(Waiter::Lookup(waiter)), Reply::Lookup(answer)) => {
                 let _gone = waiter.send(answer);
+            }
+            (Some(Waiter::Admin(waiter)), Reply::Admin(answer)) => {
+                let _gone = waiter.send(Ok(answer));
             }
             (Some(waiter), _) => {
                 // The state matches kinds; keep the caller waiting.

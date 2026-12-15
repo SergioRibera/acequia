@@ -64,7 +64,9 @@ pub use router::measure_router;
 pub use router::{DeliverError, Router};
 
 use crate::model::Clock;
-use crate::{Affected, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, Coordinator, RefreshScope};
+use crate::{
+    Affected, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, Coordinator, Dispatch, RefreshScope,
+};
 use session::{Input, Session, SessionId};
 
 /// UDP port `serve` listens on by default.
@@ -124,6 +126,9 @@ pub struct ServerConfig {
     pub requests_per_sec: u32,
     /// Lookups and connects a session may make in a burst.
     pub request_burst: u32,
+    /// Interval between sweeps of expired requests and stale posture
+    /// reports. Schedule boundaries are checked every `revision_poll`.
+    pub sweep_interval: Duration,
 }
 
 impl Default for ServerConfig {
@@ -144,6 +149,7 @@ impl Default for ServerConfig {
             max_on_demand: 4_096,
             requests_per_sec: 20,
             request_burst: 100,
+            sweep_interval: Duration::from_secs(60),
         }
     }
 }
@@ -344,6 +350,7 @@ impl<C: Clock + 'static> Server<C> {
             stats: Arc::clone(&stats),
         });
         background.spawn(watch_revision(Arc::clone(&shared)));
+        background.spawn(maintain(Arc::clone(&shared)));
         let (dialed, mut dials) = mpsc::channel(16);
         if let Some(address) = advertised {
             background.spawn(heartbeat(Arc::clone(&shared), address, dialed));
@@ -669,6 +676,54 @@ async fn watch_revision<C: Clock + 'static>(shared: Arc<Shared<C>>) {
         let told = shared.router.netmap_changed(&affected);
         tracing::debug!(after, through, told, "directory revision moved");
         seen = Some(through.max(revision));
+    }
+}
+
+/// Moves the schedule epoch at each boundary (one replica wins it),
+/// expires change requests and turns stale posture reports into failing
+/// ones, pushing what people should hear.
+async fn maintain<C: Clock + 'static>(shared: Arc<Shared<C>>) {
+    let coordinator = &shared.coordinator;
+    let mut ticks = tokio::time::interval(shared.config.revision_poll);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_sweep = tokio::time::Instant::now();
+    loop {
+        ticks.tick().await;
+        if let Err(error) = coordinator.advance_schedule().await {
+            tracing::warn!(%error, "cannot advance the schedule epoch");
+        }
+        if last_sweep.elapsed() < shared.config.sweep_interval {
+            continue;
+        }
+        last_sweep = tokio::time::Instant::now();
+        match coordinator.expire_requests().await {
+            Ok(notices) => deliver_notices(&shared, notices).await,
+            Err(error) => tracing::warn!(%error, "cannot expire change requests"),
+        }
+        match coordinator.sweep_postures().await {
+            Ok(notices) => deliver_notices(&shared, notices).await,
+            Err(error) => tracing::warn!(%error, "cannot sweep posture reports"),
+        }
+    }
+}
+
+/// Pushes each notice to the devices of its audience, on whatever replica
+/// their sessions are. Devices without a session miss it: notices are not
+/// stored (the app reads requests and posture when it opens).
+async fn deliver_notices<C: Clock>(shared: &Shared<C>, notices: Vec<Dispatch>) {
+    for dispatch in notices {
+        let devices = match shared.coordinator.audience(&dispatch.audience).await {
+            Ok(devices) => devices,
+            Err(error) => {
+                tracing::warn!(%error, "cannot resolve who a notice is for");
+                continue;
+            }
+        };
+        for device in devices {
+            let message = ServerMessage::Notice(Box::new(dispatch.notice.clone()));
+            // Offline and overloaded sessions miss it.
+            let _missed = shared.router.deliver(device, message);
+        }
     }
 }
 

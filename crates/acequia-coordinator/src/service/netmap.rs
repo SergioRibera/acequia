@@ -30,10 +30,12 @@ use std::net::Ipv6Addr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use acequia_core::control::admin::ExitState;
 use acequia_core::control::{HeldPair, LookupKey, NetmapPayload, OnDemandPeer};
 use acequia_core::{
     BlocklistRef, DeviceId, DeviceName, DeviceRecord, GroupId, InboundRule, Netmap, NetmapDelta,
-    NetmapVersion, NodeDns, OrgId, OrgPrefix, OutboundMode, Peer, SignedDeviceRecord, UserId,
+    NetmapVersion, NodeAccess, NodeDns, OrgId, OrgPrefix, OutboundMode, Peer, PostureCheck,
+    SignedDeviceRecord, UserId,
 };
 use acequia_policy::{Change, Compiler, Directory, NodeView, Policy};
 
@@ -295,6 +297,52 @@ struct Delta {
     policy: Option<Policy>,
     /// Signed records of the changed live devices.
     records: BTreeMap<DeviceId, SignedDeviceRecord>,
+    /// Posture class and exit approval of the changed devices.
+    attributes: BTreeMap<DeviceId, DeviceAttributes>,
+    /// Allowed domains of the groups whose DNS settings changed.
+    allowed: BTreeMap<GroupId, BTreeSet<String>>,
+    /// The schedule epoch at the span's end.
+    epoch: i64,
+}
+
+/// What a device carries for the compiler besides its memberships.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DeviceAttributes {
+    /// Checks it satisfies, as the stored class says.
+    pub(super) posture: Vec<PostureCheck>,
+    /// An approved exit node.
+    pub(super) exit: bool,
+}
+
+impl DeviceAttributes {
+    /// Puts the attributes of `device` into `directory`.
+    fn install(&self, directory: &mut Directory, device: DeviceId) {
+        directory.set_compliance(device, super::convert::compliance(&self.posture));
+        directory.set_exit_node(device, self.exit);
+    }
+}
+
+/// Reads the posture class and exit approval of `devices` (all live
+/// devices when `None`).
+async fn read_attributes(
+    tx: &mut Tx,
+    org: OrgId,
+    devices: Option<&BTreeSet<DeviceId>>,
+) -> Result<BTreeMap<DeviceId, DeviceAttributes>, Error> {
+    let mut attributes: BTreeMap<DeviceId, DeviceAttributes> = BTreeMap::new();
+    for (device, class) in tx.posture_classes(org).await? {
+        if devices.is_none_or(|devices| devices.contains(&device)) {
+            attributes.entry(device).or_default().posture = super::convert::parse_class(&class);
+        }
+    }
+    for exit in tx.exit_nodes(org).await? {
+        if exit.state == ExitState::Approved
+            && devices.is_none_or(|devices| devices.contains(&exit.device))
+        {
+            attributes.entry(exit.device).or_default().exit = true;
+        }
+    }
+    Ok(attributes)
 }
 
 impl Delta {
@@ -343,6 +391,20 @@ impl Delta {
             .filter(|device| device.is_live())
             .map(|device| (device.id, sign(device.record())))
             .collect();
+        let changed_devices: BTreeSet<DeviceId> = devices.iter().map(|device| device.id).collect();
+        let attributes = if changed_devices.is_empty() {
+            BTreeMap::new()
+        } else {
+            read_attributes(tx, span.org, Some(&changed_devices)).await?
+        };
+        let mut allowed = BTreeMap::new();
+        for change in &changes {
+            if let Changed::Blocklist(group) = change {
+                let domains = tx.allowed_domains(span.org, Some(*group)).await?;
+                allowed.insert(*group, domains.get(group).cloned().unwrap_or_default());
+            }
+        }
+        let epoch = tx.schedule_epoch(span.org).await?;
         Ok(Self {
             span,
             changes,
@@ -352,6 +414,9 @@ impl Delta {
             blocklists,
             policy,
             records,
+            attributes,
+            allowed,
+            epoch,
         })
     }
 }
@@ -371,13 +436,19 @@ struct ViewCache {
 /// revision, with the netmap parts computed at it so far.
 pub(super) struct Snapshot {
     revision: u64,
-    directory: Directory,
-    compiler: Compiler,
+    pub(super) directory: Directory,
+    pub(super) compiler: Compiler,
     records: BTreeMap<DeviceId, SignedDeviceRecord>,
     /// Live devices by name and by overlay address, for lookups.
     names: HashMap<DeviceName, DeviceId>,
     addresses: HashMap<Ipv6Addr, DeviceId>,
     blocklists: BTreeMap<GroupId, BTreeSet<BlocklistRef>>,
+    /// Allowed domains per group.
+    allowed: BTreeMap<GroupId, BTreeSet<String>>,
+    /// Posture each device is held to satisfy, for its own netmap.
+    posture: HashMap<DeviceId, Vec<PostureCheck>>,
+    /// The schedule epoch the compiler's instant is at.
+    pub(super) epoch: i64,
     views: Mutex<ViewCache>,
 }
 
@@ -417,8 +488,19 @@ impl Snapshot {
                     .insert(pinned);
             }
         }
+        let mut posture = HashMap::new();
+        for (device, attributes) in read_attributes(tx, org, None).await? {
+            if directory.contains_device(device) {
+                attributes.install(&mut directory, device);
+                posture.insert(device, attributes.posture);
+            }
+        }
+        let allowed = tx.allowed_domains(org, None).await?;
+        let epoch = tx.schedule_epoch(org).await?;
         let policy = parse_policy(tx.policy(org).await?.as_ref())?;
-        let compiler = policy.compiler(&directory).map_err(Error::Compile)?;
+        let compiler = policy
+            .compiler_at(&directory, instant(epoch))
+            .map_err(Error::Compile)?;
         let Records {
             signed: records,
             names,
@@ -432,6 +514,9 @@ impl Snapshot {
             names,
             addresses,
             blocklists,
+            allowed,
+            posture,
+            epoch,
             views: Mutex::default(),
         })
     }
@@ -443,6 +528,10 @@ impl Snapshot {
     /// reports, the changed devices and the members of groups whose
     /// blocklists changed. On error the snapshot is half updated and must
     /// be dropped.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per kind of change, applied in log order"
+    )]
     fn apply(&mut self, delta: Delta) -> Result<BTreeSet<DeviceId>, Error> {
         let Delta {
             span,
@@ -453,6 +542,9 @@ impl Snapshot {
             blocklists,
             policy,
             mut records,
+            attributes,
+            allowed,
+            epoch,
         } = delta;
         let mut devices: HashMap<DeviceId, Device> = devices
             .into_iter()
@@ -464,12 +556,15 @@ impl Snapshot {
         for &change in &changes {
             match change {
                 Changed::Device(id) => {
-                    match devices.remove(&id).filter(Device::is_live) {
-                        Some(device) => {
-                            self.directory
-                                .add_device(id, Some(device.owner), device.groups);
-                        }
-                        None => self.directory.remove_device(id),
+                    if let Some(device) = devices.remove(&id).filter(Device::is_live) {
+                        self.directory
+                            .add_device(id, Some(device.owner), device.groups);
+                        let attributes = attributes.get(&id).cloned().unwrap_or_default();
+                        attributes.install(&mut self.directory, id);
+                        self.posture.insert(id, attributes.posture);
+                    } else {
+                        self.directory.remove_device(id);
+                        self.posture.remove(&id);
                     }
                     self.forget_record(id);
                     if let Some(record) = records.remove(&id) {
@@ -503,16 +598,33 @@ impl Snapshot {
                     } else {
                         self.blocklists.insert(group, pinned);
                     }
+                    match allowed.get(&group) {
+                        Some(domains) if !domains.is_empty() => {
+                            self.allowed.insert(group, domains.clone());
+                        }
+                        Some(_) | None => {
+                            self.allowed.remove(&group);
+                        }
+                    }
                     regrouped.push(group);
                 }
                 Changed::Policy => compiled.push(Change::Policy),
             }
         }
         let policy = policy.unwrap_or_else(|| self.compiler.policy().clone());
-        let by_direction = self
+        let mut by_direction = self
             .compiler
             .update_by_direction(&policy, &self.directory, &compiled)
             .map_err(Error::Compile)?;
+        if epoch != self.epoch {
+            for (device, side) in self.compiler.set_instant(instant(epoch)) {
+                by_direction
+                    .entry(device)
+                    .and_modify(|known| *known = known.union(side))
+                    .or_insert(side);
+            }
+            self.epoch = epoch;
+        }
         let views = self.views.get_mut().unwrap_or_else(PoisonError::into_inner);
         for (device, side) in &by_direction {
             if side.outbound() {
@@ -663,6 +775,30 @@ impl Snapshot {
             .cloned()
             .collect();
         let rules = self.group_rules(node)?;
+        let exits = self.compiler.exit_nodes(node).map_err(Error::Compile)?;
+        let mut peers: BTreeMap<DeviceId, Peer> = peers;
+        // Exit nodes travel as peers whatever the outbound mode: the node
+        // tunnels its internet traffic to them.
+        for &exit in &exits {
+            if !peers.contains_key(&exit)
+                && let Some(entry) = self.entry(exit)
+            {
+                peers.insert(exit, entry);
+            }
+        }
+        let exit_users = if self.directory.is_exit_node(node) {
+            self.compiler.exit_users(node).map_err(Error::Compile)?
+        } else {
+            BTreeSet::new()
+        };
+        let allowed = self
+            .directory
+            .groups_of(node)
+            .iter()
+            .filter_map(|group| self.allowed.get(group))
+            .flatten()
+            .cloned()
+            .collect();
         Ok(Built {
             netmap: Netmap {
                 node,
@@ -672,8 +808,14 @@ impl Snapshot {
                 dns: NodeDns {
                     blocklists,
                     upstream: Vec::new(),
+                    allowed,
                 },
                 outbound,
+                access: NodeAccess {
+                    exits,
+                    exit_users,
+                    own_posture: self.posture.get(&node).cloned().unwrap_or_default(),
+                },
             },
             peers: peers_out,
         })
@@ -727,6 +869,11 @@ impl Records {
         self.addresses.insert(OrgPrefix::device_address(id), id);
         self.signed.insert(id, record);
     }
+}
+
+/// The compiler instant of a schedule epoch.
+pub(super) const fn instant(epoch: i64) -> acequia_policy::Timestamp {
+    acequia_policy::Timestamp::from_unix_seconds(epoch)
 }
 
 /// The stored policy, or the empty one (no device reaches another).
@@ -999,7 +1146,10 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// Runs `read` on a snapshot at the current revision or newer.
-    async fn on_snapshot<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> Result<T, Error> {
+    pub(super) async fn on_snapshot<T>(
+        &self,
+        read: impl FnOnce(&Snapshot) -> T,
+    ) -> Result<T, Error> {
         let mut tx = self.store.read().await?;
         let answer = self.with_snapshot(&mut tx, read).await?;
         tx.commit().await?;

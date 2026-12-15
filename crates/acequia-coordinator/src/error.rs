@@ -123,6 +123,9 @@ pub enum Error {
     /// A blocklist was given without a valid URL or hash.
     #[error("invalid blocklist: {0}")]
     InvalidBlocklist(&'static str),
+    /// A posture report breaks the protocol's bounds.
+    #[error("invalid posture report: {0}")]
+    InvalidPosture(&'static str),
 }
 
 impl Error {
@@ -134,7 +137,9 @@ impl Error {
             Self::InviteRejected(reason) => ControlError::InviteRejected(*reason),
             Self::DeviceNameTaken(name) => ControlError::DeviceNameTaken { name: name.clone() },
             Self::DeviceKeyTaken => ControlError::DeviceKeyTaken,
-            Self::UnknownNetmapVersion { .. } => ControlError::UnexpectedMessage,
+            Self::UnknownNetmapVersion { .. } | Self::InvalidPosture(_) => {
+                ControlError::UnexpectedMessage
+            }
             Self::DeviceRevoked(_) => ControlError::NotAuthenticated,
             Self::Store(_)
             | Self::Key(_)

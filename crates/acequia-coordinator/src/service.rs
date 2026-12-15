@@ -4,7 +4,9 @@
 //! keyed by the directory revision), so any number of replicas can serve the
 //! same organization.
 
+mod admin;
 mod blocklists;
+mod convert;
 mod devices;
 mod groups;
 mod invites;
@@ -17,6 +19,10 @@ use acequia_core::{
     DeviceRecord, OrgDomain, OrgId, OrgPublicKey, OrgSigningKey, SignedDeviceRecord,
 };
 
+pub use admin::{
+    AdminOutcome, Audience, Caller, Dispatch, MAX_PENDING_PER_AUTHOR, PEER_CAP,
+    POSTURE_INTERVAL_SECS,
+};
 pub use blocklists::{
     BLOCKLIST_REFRESH_INTERVAL, RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh,
 };
