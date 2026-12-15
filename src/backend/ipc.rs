@@ -1,34 +1,52 @@
-//! Member side over the client service IPC (`acequia-ipc`); admin calls go
-//! to the in-memory admin backend until the coordinator admin API exists.
+//! The real backend on desktop: the client service over its IPC endpoint
+//! (`acequia-ipc`).
+//!
+//! Member screens read the service's state; admin screens
+//! and the member views of the coordinator (account, own devices, posture,
+//! why something is unreachable) go through the coordinator's admin API,
+//! which the service relays over the device's control session ([`admin`]).
+//! Coordinator notices arrive on a subscription and become OS notifications
+//! or snackbars ([`notices`]).
 
-use std::sync::{Arc, Mutex, PoisonError};
+mod admin;
+mod convert;
+mod notices;
+mod state;
+
+use std::sync::Arc;
 use std::time::Duration;
 
+use acequia_core::control::admin::{AdminCall, AdminReply, Notice as CoreNotice, RequestBox};
 use acequia_ipc::{
     Client, ClientError, Event, IpcError, Login, LoginState, PeerInfo, PreferencesUpdate, Reply,
     Request, SessionState, Topics, TunnelState,
 };
-use futures_channel::mpsc::unbounded;
+use futures_channel::mpsc::{UnboundedSender, unbounded};
 
-use super::mock::MockBackend;
+use self::admin::Admin;
+use self::notices::PostureShown;
+use self::state::Context;
 use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
     Account, AdminOverview, Ago, Change, ChangeRequest, Connection, CoordinatorInfo,
     DeviceApproval, DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsAdmin, DnsGroup, DnsInfo,
     Enrollment, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, GroupDetail,
-    GroupId, GroupSummary, HistoryFilter, IdentitySettings, Infrastructure, Invite, Mailbox,
-    Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Peer, PeerDetail, PeerPath, PickScope,
-    PolicyVersion, Preview, RequestDetail, RequestId, Role, RoleDetail, RoleSummary, Rule,
-    RuleFilter, RuleId, RuleList, SearchResults, SelfExplanation, Share, Status, Submitted,
+    GroupId, GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure, Invite,
+    Mailbox, Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Peer, PeerDetail, PeerPath,
+    PickScope, PolicyVersion, Preview, RequestDetail, RequestId, Role, RoleDetail, RoleSummary,
+    Rule, RuleFilter, RuleId, RuleList, SearchResults, SelfExplanation, Share, Status, Submitted,
     TargetKind, UserDetail, UserId, UserSummary,
 };
 
-/// Real member backend for desktop builds.
+/// How long the notice relay waits before subscribing again after the
+/// service refused (not the operator) or went away.
+const NOTICE_RETRY: Duration = Duration::from_secs(30);
+
+/// Real backend for desktop builds.
 #[derive(Clone)]
 pub struct IpcBackend {
     client: Client,
-    ids: Arc<Mutex<Vec<acequia_core::DeviceId>>>,
-    admin: MockBackend,
+    ctx: Arc<Context>,
 }
 
 impl std::fmt::Debug for IpcBackend {
@@ -43,13 +61,27 @@ impl Default for IpcBackend {
     }
 }
 
+fn unavailable<T: 'static>() -> Pending<T> {
+    Box::pin(async { Err(BackendError::Unavailable) })
+}
+
+fn unexpected() -> BackendError {
+    BackendError::Refused("respuesta inesperada del servicio".into())
+}
+
 impl IpcBackend {
     #[must_use]
     pub fn new(client: Client) -> Self {
         Self {
             client,
-            ids: Arc::new(Mutex::new(Vec::new())),
-            admin: MockBackend::default(),
+            ctx: Arc::default(),
+        }
+    }
+
+    fn admin(&self) -> Admin {
+        Admin {
+            client: self.client.clone(),
+            ctx: Arc::clone(&self.ctx),
         }
     }
 
@@ -78,30 +110,15 @@ fn map_error(err: ClientError) -> BackendError {
     }
 }
 
-fn local_id(ids: &Mutex<Vec<acequia_core::DeviceId>>, id: acequia_core::DeviceId) -> DeviceId {
-    let index = {
-        let mut ids = ids.lock().unwrap_or_else(PoisonError::into_inner);
-        ids.iter()
-            .position(|known| *known == id)
-            .unwrap_or_else(|| {
-                ids.push(id);
-                ids.len() - 1
-            })
-    };
-    DeviceId(u32::try_from(index).unwrap_or(u32::MAX))
+fn local_id(ctx: &Context, id: acequia_core::DeviceId) -> DeviceId {
+    ctx.ids().device(id)
 }
 
-fn remote_id(
-    ids: &Mutex<Vec<acequia_core::DeviceId>>,
-    id: DeviceId,
-) -> Option<acequia_core::DeviceId> {
-    ids.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(id.0 as usize)
-        .copied()
+fn remote_id(ctx: &Context, id: DeviceId) -> Option<acequia_core::DeviceId> {
+    ctx.ids().devices.remote(id.0)
 }
 
-fn map_status(status: &acequia_ipc::Status, ids: &Mutex<Vec<acequia_core::DeviceId>>) -> Status {
+fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
     let (enrollment, org, device, ipv6) = match &status.login {
         LoginState::LoggedOut => (
             Enrollment::None,
@@ -125,6 +142,7 @@ fn map_status(status: &acequia_ipc::Status, ids: &Mutex<Vec<acequia_core::Device
             me.ipv6.to_string(),
         ),
     };
+    ctx.set_domain(org.clone());
     let peers = status.netmap.as_ref().map_or(0, |n| n.peers);
     let connection = match (&status.session, &status.tunnel, status.want_up) {
         (_, TunnelState::Failed { .. }, _) => Connection::ServiceDown { retry_in: 5 },
@@ -134,6 +152,10 @@ fn map_status(status: &acequia_ipc::Status, ids: &Mutex<Vec<acequia_core::Device
         (SessionState::Disconnected { .. }, TunnelState::Up { .. }, true) => Connection::Degraded,
         _ => Connection::Connecting { peers },
     };
+    let (admin, approvals) = {
+        let account = ctx.account();
+        (account.roles(), account.approvals)
+    };
     Status {
         enrollment,
         connection,
@@ -142,22 +164,28 @@ fn map_status(status: &acequia_ipc::Status, ids: &Mutex<Vec<acequia_core::Device
         device,
         ipv6,
         exit_node: status.preferences.exit_node.map(|id| ExitChoice {
-            id: local_id(ids, id),
+            id: local_id(ctx, id),
             name: String::new(),
             region: String::new(),
             path: PeerPath::Connecting,
         }),
         dns_blocked_today: 0,
         dns_active: status.preferences.accept_dns,
-        admin: None,
-        pending_approvals: 0,
+        admin,
+        pending_approvals: if admin.is_some() { approvals } else { 0 },
         version: status.version.clone(),
     }
 }
 
-fn map_peer(info: &PeerInfo, ids: &Mutex<Vec<acequia_core::DeviceId>>) -> Peer {
+/// Whether the coordinator can be asked about the owner now.
+const fn connected(status: &acequia_ipc::Status) -> bool {
+    matches!(status.login, LoginState::LoggedIn(_))
+        && matches!(status.session, SessionState::Connected)
+}
+
+fn map_peer(info: &PeerInfo, ctx: &Context) -> Peer {
     Peer {
-        id: local_id(ids, info.id),
+        id: local_id(ctx, info.id),
         name: info.name.to_string(),
         kind: DeviceKind::Laptop,
         owner: info.fqdn.clone().unwrap_or_default(),
@@ -171,10 +199,7 @@ fn map_peer(info: &PeerInfo, ids: &Mutex<Vec<acequia_core::DeviceId>>) -> Peer {
     }
 }
 
-async fn all_peers(
-    client: Client,
-    ids: Arc<Mutex<Vec<acequia_core::DeviceId>>>,
-) -> Result<Vec<PeerInfo>, BackendError> {
+async fn all_peers(client: Client, ctx: Arc<Context>) -> Result<Vec<PeerInfo>, BackendError> {
     let mut out = Vec::new();
     loop {
         let offset = u32::try_from(out.len()).unwrap_or(u32::MAX);
@@ -186,18 +211,114 @@ async fn all_peers(
             .await
             .map_err(map_error)?;
         let Reply::Peers(page) = reply else {
-            return Err(BackendError::Refused(
-                "respuesta inesperada del servicio".into(),
-            ));
+            return Err(unexpected());
         };
         let done = page.peers.is_empty()
             || offset + u32::try_from(page.peers.len()).unwrap_or(0) >= page.total;
         out.extend(page.peers);
         if done {
             for peer in &out {
-                local_id(&ids, peer.id);
+                local_id(&ctx, peer.id);
             }
             return Ok(out);
+        }
+    }
+}
+
+/// Reads the owner's roles and pending approvals again (blocking, from an
+/// event thread); `true` when they changed.
+fn refresh_account(client: &Client, ctx: &Context) -> bool {
+    let before = {
+        let account = ctx.account();
+        (account.roles(), account.approvals)
+    };
+    let Ok(AdminReply::WhoAmI(me)) = client.admin(AdminCall::WhoAmI) else {
+        // Not the operator, or no coordinator: no roles for a while rather
+        // than asking again on every state event.
+        ctx.forget_account();
+        return before.0.is_some();
+    };
+    let approvals = if me.roles.is_empty() {
+        0
+    } else {
+        match client.admin(AdminCall::Requests {
+            mailbox: RequestBox::ToApprove,
+        }) {
+            Ok(AdminReply::Requests(requests)) => u32::try_from(
+                requests
+                    .iter()
+                    .filter(|r| {
+                        matches!(
+                            r.status,
+                            acequia_core::control::admin::RequestStatus::Pending
+                                | acequia_core::control::admin::RequestStatus::Stale
+                        )
+                    })
+                    .count(),
+            )
+            .unwrap_or(u32::MAX),
+            _ => 0,
+        }
+    };
+    let mut account = ctx.account();
+    account.me = Some(me);
+    account.approvals = approvals;
+    account.loaded = Some(std::time::Instant::now());
+    (account.roles(), account.approvals) != before
+}
+
+/// Relays coordinator notices until the app closes: shows them and keeps
+/// the approvals badge and cached lists current.
+fn relay_notices(client: &Client, ctx: &Context, tx: &UnboundedSender<BackendEvent>) {
+    let mut shown = PostureShown::default();
+    loop {
+        if tx.is_closed() {
+            return;
+        }
+        let stream = match client.subscribe(Topics {
+            notices: true,
+            ..Topics::default()
+        }) {
+            Ok(stream) => stream,
+            Err(err) => {
+                log::debug!("coordinator notices unavailable: {err}");
+                std::thread::sleep(NOTICE_RETRY);
+                continue;
+            }
+        };
+        loop {
+            match stream.recv_timeout(Duration::from_secs(30)) {
+                Ok(Some(Event::Notice(notice))) => {
+                    ctx.invalidate();
+                    if let Some(shown) = {
+                        let dir = ctx.directory();
+                        let mut ids = ctx.ids();
+                        notices::describe(&notice, &dir, &mut ids, &mut shown, convert::now())
+                    } && tx.unbounded_send(BackendEvent::Notice(shown)).is_err()
+                    {
+                        return;
+                    }
+                    let refreshes = matches!(
+                        *notice,
+                        CoreNotice::PolicyChanged { .. } | CoreNotice::Admin(_)
+                    );
+                    if refreshes && refresh_account(client, ctx) {
+                        let approvals = ctx.account().approvals;
+                        if tx
+                            .unbounded_send(BackendEvent::Approvals(approvals))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                Ok(Some(_) | None) => {
+                    if tx.is_closed() {
+                        return;
+                    }
+                }
+                Err(_) => break,
+            }
         }
     }
 }
@@ -206,14 +327,17 @@ impl Backend for IpcBackend {
     fn events(&self) -> Events {
         let (tx, rx) = unbounded();
         let client = self.client.clone();
-        let ids = Arc::clone(&self.ids);
+        let ctx = Arc::clone(&self.ctx);
+        let state_tx = tx.clone();
         let spawned = std::thread::Builder::new()
             .name("acequia-ipc-events".into())
             .spawn(move || {
+                let tx = state_tx;
                 loop {
                     let stream = match client.subscribe(Topics {
                         state: true,
                         peers: true,
+                        ..Topics::default()
                     }) {
                         Ok(stream) => stream,
                         Err(err) => {
@@ -241,13 +365,16 @@ impl Backend for IpcBackend {
                     {
                         let mapped = match event {
                             Ok(Event::State(status)) => {
-                                BackendEvent::Status(map_status(&status, &ids))
+                                if connected(&status) && !ctx.account().fresh() {
+                                    refresh_account(&client, &ctx);
+                                }
+                                BackendEvent::Status(map_status(&status, &ctx))
                             }
-                            Ok(Event::Peers { .. }) => match pollster_peers(&client, &ids) {
+                            Ok(Event::Peers { .. }) => match pollster_peers(&client, &ctx) {
                                 Some(peers) => BackendEvent::Peers(peers),
                                 None => continue,
                             },
-                            Err(_) => continue,
+                            Ok(Event::Notice(_) | Event::Posture(_)) | Err(_) => continue,
                         };
                         if tx.unbounded_send(mapped).is_err() {
                             return;
@@ -258,18 +385,31 @@ impl Backend for IpcBackend {
         if let Err(err) = spawned {
             log::error!("cannot watch the acequia service: {err}");
         }
+        let client = self.client.clone();
+        let ctx = Arc::clone(&self.ctx);
+        let spawned = std::thread::Builder::new()
+            .name("acequia-ipc-notices".into())
+            .spawn(move || relay_notices(&client, &ctx, &tx));
+        if let Err(err) = spawned {
+            log::error!("cannot relay coordinator notices: {err}");
+        }
         rx
     }
 
     fn status(&self) -> Pending<Status> {
         let call = self.call(Request::Status);
-        let ids = Arc::clone(&self.ids);
+        let admin = self.admin();
         Box::pin(async move {
             match call.await {
-                Ok(Reply::Status(status)) => Ok(map_status(&status, &ids)),
-                Ok(_) => Err(BackendError::Refused(
-                    "respuesta inesperada del servicio".into(),
-                )),
+                Ok(Reply::Status(status)) => {
+                    if connected(&status) && !admin.ctx.account().fresh() {
+                        // Roles decide whether the Admin tab shows; a member
+                        // or a user who is not the operator has none.
+                        let _ = admin.me().await;
+                    }
+                    Ok(map_status(&status, &admin.ctx))
+                }
+                Ok(_) => Err(unexpected()),
                 Err(BackendError::ServiceDown) => Ok(Status {
                     enrollment: Enrollment::ServiceMissing,
                     connection: Connection::ServiceDown { retry_in: 5 },
@@ -291,25 +431,32 @@ impl Backend for IpcBackend {
 
     fn peers(&self) -> Pending<Vec<Peer>> {
         let client = self.client.clone();
-        let ids = Arc::clone(&self.ids);
+        let ctx = Arc::clone(&self.ctx);
         Box::pin(async move {
-            let peers = all_peers(client, Arc::clone(&ids)).await?;
-            Ok(peers.iter().map(|p| map_peer(p, &ids)).collect())
+            let peers = all_peers(client, Arc::clone(&ctx)).await?;
+            Ok(peers.iter().map(|p| map_peer(p, &ctx)).collect())
         })
     }
 
     fn peer(&self, id: DeviceId) -> Pending<PeerDetail> {
         let client = self.client.clone();
-        let ids = Arc::clone(&self.ids);
+        let admin = self.admin();
         Box::pin(async move {
-            let peers = all_peers(client, Arc::clone(&ids)).await?;
-            let wanted = remote_id(&ids, id).ok_or(BackendError::Unavailable)?;
+            let ctx = Arc::clone(&admin.ctx);
+            let peers = all_peers(client, Arc::clone(&ctx)).await?;
+            let wanted = remote_id(&ctx, id).ok_or(BackendError::Unavailable)?;
             let info = peers
                 .iter()
                 .find(|p| p.id == wanted)
                 .ok_or(BackendError::Unavailable)?;
+            // Only the operator may ask the coordinator; anyone else sees
+            // the peer without the explanation.
+            let posture_block = admin::explain_self_remote(&admin, wanted, info.name.to_string())
+                .await
+                .ok()
+                .flatten();
             Ok(PeerDetail {
-                peer: map_peer(info, &ids),
+                peer: map_peer(info, &ctx),
                 os: String::new(),
                 seen: Ago(0),
                 fqdn: info.fqdn.clone().unwrap_or_default(),
@@ -317,7 +464,7 @@ impl Backend for IpcBackend {
                 ipv4: info.ipv4.map(|v| v.to_string()),
                 access: None,
                 my_groups: vec![],
-                posture_block: None,
+                posture_block,
             })
         })
     }
@@ -345,9 +492,9 @@ impl Backend for IpcBackend {
     fn set_exit_node(&self, exit: Option<DeviceId>) -> Pending<()> {
         let exit_node = match exit {
             None => acequia_ipc::ExitNode::None,
-            Some(id) => match remote_id(&self.ids, id) {
+            Some(id) => match remote_id(&self.ctx, id) {
                 Some(remote) => acequia_ipc::ExitNode::Device(remote),
-                None => return Box::pin(async { Err(BackendError::Unavailable) }),
+                None => return unavailable(),
             },
         };
         self.done(Request::SetPreferences(PreferencesUpdate {
@@ -357,7 +504,7 @@ impl Backend for IpcBackend {
     }
 
     fn set_local_network(&self, _allowed: bool) -> Pending<()> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+        unavailable()
     }
 
     fn dns(&self) -> Pending<DnsInfo> {
@@ -365,9 +512,7 @@ impl Backend for IpcBackend {
         let status = self.call(Request::Status);
         Box::pin(async move {
             let Reply::Dns(dns) = call.await? else {
-                return Err(BackendError::Refused(
-                    "respuesta inesperada del servicio".into(),
-                ));
+                return Err(unexpected());
             };
             let enabled = matches!(status.await?, Reply::Status(s) if s.preferences.accept_dns);
             Ok(DnsInfo {
@@ -377,6 +522,7 @@ impl Backend for IpcBackend {
                 lists: u32::try_from(dns.blocklists.len()).unwrap_or(u32::MAX),
                 blocked_today: u32::try_from(dns.stats.blocked).unwrap_or(u32::MAX),
                 queries_today: u32::try_from(dns.stats.queries).unwrap_or(u32::MAX),
+                // The service keeps no query history (names stay at DEBUG).
                 recent: vec![],
             })
         })
@@ -390,19 +536,30 @@ impl Backend for IpcBackend {
     }
 
     fn request_unblock(&self, _domain: String) -> Pending<()> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+        unavailable()
     }
 
     fn request_access(&self, _peer: DeviceId) -> Pending<()> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+        unavailable()
     }
 
     fn account(&self) -> Pending<Account> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+        admin::account(&self.admin())
     }
 
     fn my_devices(&self) -> Pending<Vec<MyDevice>> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+        let status = self.call(Request::Status);
+        let admin = self.admin();
+        Box::pin(async move {
+            let name = match status.await? {
+                Reply::Status(status) => match &status.login {
+                    LoginState::LoggedIn(me) => me.name.to_string(),
+                    LoginState::LoggedOut | LoginState::Registering => String::new(),
+                },
+                _ => String::new(),
+            };
+            admin::my_devices(&admin, name).await
+        })
     }
 
     fn networks(&self) -> Pending<Vec<NetworkEntry>> {
@@ -419,16 +576,14 @@ impl Backend for IpcBackend {
     }
 
     fn switch_network(&self, _domain: String) -> Pending<()> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+        unavailable()
     }
 
     fn diagnostics(&self) -> Pending<Diagnostics> {
         let call = self.call(Request::Status);
         Box::pin(async move {
             let Reply::Status(status) = call.await? else {
-                return Err(BackendError::Refused(
-                    "respuesta inesperada del servicio".into(),
-                ));
+                return Err(unexpected());
             };
             let coordinator = match &status.login {
                 LoginState::LoggedIn(me) => me.coordinator.to_string(),
@@ -458,9 +613,7 @@ impl Backend for IpcBackend {
         Box::pin(async move {
             match call.await? {
                 Reply::Logs(lines) => Ok(lines.join("\n")),
-                _ => Err(BackendError::Refused(
-                    "respuesta inesperada del servicio".into(),
-                )),
+                _ => Err(unexpected()),
             }
         })
     }
@@ -473,12 +626,30 @@ impl Backend for IpcBackend {
         self.done(Request::Logout)
     }
 
-    fn explain_self(&self, _target: DeviceId) -> Pending<SelfExplanation> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+    fn explain_self(&self, target: DeviceId) -> Pending<SelfExplanation> {
+        let peers = self.peers();
+        let admin = self.admin();
+        Box::pin(async move {
+            let name = peers
+                .await
+                .ok()
+                .and_then(|peers| peers.into_iter().find(|p| p.id == target))
+                .map(|p| p.name)
+                .unwrap_or_default();
+            admin::explain_self(&admin, target, name).await
+        })
     }
 
     fn check_posture(&self) -> Pending<SelfExplanation> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+        let call = self.call(Request::Posture);
+        let admin = self.admin();
+        Box::pin(async move {
+            let required = match call.await? {
+                Reply::Posture(state) => state.required.checks,
+                _ => return Err(unexpected()),
+            };
+            admin::check_posture(&admin, required).await
+        })
     }
 
     fn probe_coordinator(&self, address: String) -> Pending<CoordinatorInfo> {
@@ -492,7 +663,7 @@ impl Backend for IpcBackend {
     }
 
     fn sign_in(&self, _provider: String) -> Pending<Enrollment> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+        unavailable()
     }
 
     fn redeem_invite(&self, code: String) -> Pending<Enrollment> {
@@ -518,81 +689,106 @@ impl Backend for IpcBackend {
     }
 
     fn install_service(&self) -> Pending<()> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+        unavailable()
     }
 
     fn link_account(&self, _provider: String) -> Pending<()> {
-        Box::pin(async { Err(BackendError::Unavailable) })
+        unavailable()
     }
 
     fn admin_overview(&self) -> Pending<AdminOverview> {
-        self.admin.admin_overview()
+        admin::admin_overview(&self.admin())
     }
+    /// New devices register straight from their invitation: there is no
+    /// approval queue in the coordinator.
     fn approvals(&self) -> Pending<Vec<DeviceApproval>> {
-        self.admin.approvals()
+        Box::pin(async { Ok(Vec::new()) })
     }
-    fn decide_approval(&self, device: DeviceId, approve: bool) -> Pending<()> {
-        self.admin.decide_approval(device, approve)
+    fn decide_approval(&self, _device: DeviceId, _approve: bool) -> Pending<()> {
+        unavailable()
     }
-    fn set_approve_members(&self, on: bool) -> Pending<()> {
-        self.admin.set_approve_members(on)
+    fn set_approve_members(&self, _on: bool) -> Pending<()> {
+        unavailable()
     }
     fn invites(&self) -> Pending<Vec<Invite>> {
-        self.admin.invites()
+        admin::invites(&self.admin())
     }
     fn create_invite(&self, invite: NewInvite) -> Pending<Invite> {
-        self.admin.create_invite(invite)
+        admin::create_invite(&self.admin(), invite)
     }
     fn users(&self, query: String) -> Pending<Vec<UserSummary>> {
-        self.admin.users(query)
+        admin::users(&self.admin(), query)
     }
     fn user(&self, id: UserId) -> Pending<UserDetail> {
-        self.admin.user(id)
+        admin::user(&self.admin(), id)
     }
     fn set_user_admin(&self, id: UserId, admin: bool) -> Pending<()> {
-        self.admin.set_user_admin(id, admin)
+        admin::set_user_admin(&self.admin(), id, admin)
     }
-    fn suspend_user(&self, id: UserId, suspended: bool) -> Pending<()> {
-        self.admin.suspend_user(id, suspended)
+    fn suspend_user(&self, _id: UserId, _suspended: bool) -> Pending<()> {
+        unavailable()
     }
     fn delete_user(&self, id: UserId) -> Pending<()> {
-        self.admin.delete_user(id)
+        admin::delete_user(&self.admin(), id)
     }
     fn rename_user(&self, id: UserId, name: String) -> Pending<()> {
-        self.admin.rename_user(id, name)
+        admin::rename_user(&self.admin(), id, name)
     }
     fn groups(&self) -> Pending<Vec<GroupSummary>> {
-        self.admin.groups()
+        admin::groups(&self.admin())
     }
     fn group(&self, id: GroupId) -> Pending<GroupDetail> {
-        self.admin.group(id)
+        admin::group(&self.admin(), id)
     }
     fn delete_group(&self, id: GroupId) -> Pending<()> {
-        self.admin.delete_group(id)
+        admin::delete_group(&self.admin(), id)
     }
     fn infrastructure(&self) -> Pending<Infrastructure> {
-        self.admin.infrastructure()
+        let call = self.call(Request::Status);
+        Box::pin(async move {
+            let Reply::Status(status) = call.await? else {
+                return Err(unexpected());
+            };
+            let coordinators = match &status.login {
+                LoginState::LoggedIn(me) => vec![InfraNode {
+                    name: me.coordinator.to_string(),
+                    detail: "Coordinador".into(),
+                    path: if matches!(status.session, SessionState::Connected) {
+                        PeerPath::Direct { latency_ms: 0 }
+                    } else {
+                        PeerPath::Connecting
+                    },
+                    exit: false,
+                }],
+                LoginState::LoggedOut | LoginState::Registering => Vec::new(),
+            };
+            Ok(Infrastructure {
+                coordinators,
+                relays: Vec::new(),
+                warning: None,
+            })
+        })
     }
     fn identity(&self) -> Pending<IdentitySettings> {
-        self.admin.identity()
+        unavailable()
     }
-    fn save_provider(&self, provider: NewProvider) -> Pending<()> {
-        self.admin.save_provider(provider)
+    fn save_provider(&self, _provider: NewProvider) -> Pending<()> {
+        unavailable()
     }
     fn federations(&self) -> Pending<Vec<Federation>> {
-        self.admin.federations()
+        Box::pin(async { Ok(Vec::new()) })
     }
-    fn preview_federation(&self, code: String) -> Pending<FederationPreview> {
-        self.admin.preview_federation(code)
+    fn preview_federation(&self, _code: String) -> Pending<FederationPreview> {
+        unavailable()
     }
-    fn confirm_federation(&self, code: String, shared: Vec<GroupId>) -> Pending<()> {
-        self.admin.confirm_federation(code, shared)
+    fn confirm_federation(&self, _code: String, _shared: Vec<GroupId>) -> Pending<()> {
+        unavailable()
     }
     fn rules_list(&self, filter: RuleFilter, query: String) -> Pending<RuleList> {
-        self.admin.rules_list(filter, query)
+        admin::rules_list(&self.admin(), filter, query)
     }
     fn rule(&self, id: RuleId) -> Pending<Rule> {
-        self.admin.rule(id)
+        admin::rule(&self.admin(), id)
     }
     fn directory_search(
         &self,
@@ -600,31 +796,33 @@ impl Backend for IpcBackend {
         kind: TargetKind,
         scope: PickScope,
     ) -> Pending<SearchResults> {
-        self.admin.directory_search(query, kind, scope)
+        admin::directory_search(&self.admin(), query, kind, scope)
     }
     fn changes_preview(&self, change: Change) -> Pending<Preview> {
-        self.admin.changes_preview(change)
+        admin::changes_preview(&self.admin(), change)
     }
     fn changes_submit(&self, change: Change, note: String) -> Pending<Submitted> {
-        self.admin.changes_submit(change, note)
+        admin::changes_submit(&self.admin(), change, note)
     }
     fn requests_list(&self, mailbox: Mailbox) -> Pending<Vec<ChangeRequest>> {
-        self.admin.requests_list(mailbox)
+        admin::requests_list(&self.admin(), mailbox)
     }
     fn request(&self, id: RequestId) -> Pending<RequestDetail> {
-        self.admin.request(id)
+        admin::request(&self.admin(), id)
     }
     fn approve_request(&self, id: RequestId) -> Pending<u64> {
-        self.admin.approve_request(id)
+        admin::approve_request(&self.admin(), id)
     }
     fn reject_request(&self, id: RequestId, reason: String) -> Pending<()> {
-        self.admin.reject_request(id, reason)
+        admin::reject_request(&self.admin(), id, reason)
     }
     fn withdraw_request(&self, id: RequestId) -> Pending<()> {
-        self.admin.withdraw_request(id)
+        admin::withdraw_request(&self.admin(), id)
     }
-    fn ask_update(&self, id: RequestId) -> Pending<()> {
-        self.admin.ask_update(id)
+    /// The coordinator has no call to ask an author for an update; the
+    /// author is told when their request goes stale.
+    fn ask_update(&self, _id: RequestId) -> Pending<()> {
+        unavailable()
     }
     fn explain(
         &self,
@@ -633,42 +831,42 @@ impl Backend for IpcBackend {
         port: Option<u16>,
         at: Moment,
     ) -> Pending<Explanation> {
-        self.admin.explain(from, to, port, at)
+        admin::explain(&self.admin(), from, to, port, at)
     }
     fn history(&self, filter: HistoryFilter) -> Pending<Vec<PolicyVersion>> {
-        self.admin.history(filter)
+        admin::history(&self.admin(), filter)
     }
     fn version(&self, version: u64) -> Pending<PolicyVersion> {
-        self.admin.version(version)
+        admin::version(&self.admin(), version)
     }
     fn roles(&self) -> Pending<Vec<RoleSummary>> {
-        self.admin.roles()
+        admin::roles(&self.admin())
     }
     fn role(&self, role: Role) -> Pending<RoleDetail> {
-        self.admin.role(role)
+        admin::role(&self.admin(), role)
     }
     fn set_role_member(&self, role: Role, user: UserId, member: bool) -> Pending<()> {
-        self.admin.set_role_member(role, user, member)
+        admin::set_role_member(&self.admin(), role, user, member)
     }
     fn exit_node_admin(&self) -> Pending<Vec<ExitNodeAdmin>> {
-        self.admin.exit_node_admin()
+        admin::exit_node_admin(&self.admin())
     }
     fn shares(&self) -> Pending<Vec<Share>> {
-        self.admin.shares()
+        admin::shares(&self.admin())
     }
     fn dns_profiles(&self) -> Pending<DnsAdmin> {
-        self.admin.dns_profiles()
+        admin::dns_profiles(&self.admin())
     }
     fn dns_group(&self, group: GroupId) -> Pending<DnsGroup> {
-        self.admin.dns_group(group)
+        admin::dns_group(&self.admin(), group)
     }
     fn posture(&self, device: DeviceId) -> Pending<DevicePosture> {
-        self.admin.posture(device)
+        admin::posture(&self.admin(), device)
     }
 }
 
 /// Blocking fetch of the whole peer list from the event thread.
-fn pollster_peers(client: &Client, ids: &Mutex<Vec<acequia_core::DeviceId>>) -> Option<Vec<Peer>> {
+fn pollster_peers(client: &Client, ctx: &Context) -> Option<Vec<Peer>> {
     let mut out = Vec::new();
     loop {
         let offset = u32::try_from(out.len()).unwrap_or(u32::MAX);
@@ -680,7 +878,7 @@ fn pollster_peers(client: &Client, ids: &Mutex<Vec<acequia_core::DeviceId>>) -> 
         };
         let done = page.peers.is_empty()
             || offset + u32::try_from(page.peers.len()).unwrap_or(0) >= page.total;
-        out.extend(page.peers.iter().map(|p| map_peer(p, ids)));
+        out.extend(page.peers.iter().map(|p| map_peer(p, ctx)));
         if done {
             return Some(out);
         }

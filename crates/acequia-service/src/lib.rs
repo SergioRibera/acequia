@@ -21,7 +21,8 @@
 //! Around them, the daemon ([`Daemon`]): configuration ([`config`]),
 //! persistent state ([`state`]), the control session (`acequia-session`),
 //! the IPC endpoint the app and the CLI use ([`ipc`], `acequia-ipc`) and
-//! the recent log lines it serves ([`logs`]).
+//! the recent log lines it serves ([`logs`]), and the device posture it
+//! reports to the coordinator ([`posture`]).
 
 pub mod config;
 mod daemon;
@@ -33,6 +34,7 @@ pub mod ipc;
 pub mod logs;
 pub mod netconf;
 pub mod packet;
+pub mod posture;
 pub mod state;
 #[cfg(test)]
 mod test_support;

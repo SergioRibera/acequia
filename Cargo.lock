@@ -150,6 +150,7 @@ dependencies = [
  "istmo-tray",
  "log",
  "qrcode",
+ "tempfile",
  "thiserror 2.0.21",
  "winit",
 ]

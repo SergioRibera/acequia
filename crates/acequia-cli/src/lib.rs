@@ -4,11 +4,15 @@
 //! (`acequia-ipc`); this crate links nothing privileged and runs as the
 //! invoking user. Reads (`status`, `peers`, `dns status`, `logs`) work for
 //! every local user; changes need an administrator or the operator
-//! (`set operator`).
+//! (`set operator`). `admin …` relays the coordinator's admin API through
+//! the service ([`admin`]): it acts as the device's owner, so it also needs
+//! an administrator or the operator, and the coordinator then decides by
+//! that person's roles.
 //!
 //! The app can offer the same commands (`acequia <command>`) by calling
 //! [`run`] with its arguments.
 
+pub mod admin;
 mod format;
 
 use std::io::{self, BufRead as _, Write};
@@ -96,6 +100,13 @@ pub enum Command {
         #[arg(short = 'n', long, default_value_t = 50)]
         lines: u16,
     },
+    /// Administer the organization: access rules, change requests, access
+    /// checks and roles, as this device's owner.
+    Admin {
+        /// The admin command.
+        #[command(subcommand)]
+        command: admin::AdminCommand,
+    },
 }
 
 /// DNS commands.
@@ -162,6 +173,9 @@ pub enum CliError {
     /// The command needs a part that is not built yet.
     #[error("{0}")]
     Unavailable(&'static str),
+    /// The coordinator refused an admin command.
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// Runs `cli`, writing its output to `out` (blocking).
@@ -233,6 +247,7 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             }
             _ => Err(CliError::UnexpectedReply),
         },
+        Command::Admin { command } => write(out, &admin::run(&client, command)?),
     }
 }
 
@@ -347,6 +362,7 @@ fn login_and_wait(
         Some(_) => Some(client.subscribe(Topics {
             state: true,
             peers: false,
+            ..Topics::default()
         })?),
         None => None,
     };

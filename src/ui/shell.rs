@@ -6,7 +6,7 @@ use std::time::Duration;
 use freya::prelude::*;
 use futures_util::StreamExt;
 
-use crate::backend::{BackendEvent, BackendHandle, Enrollment, Notice};
+use crate::backend::{BackendEvent, BackendHandle, Enrollment, Notice, NoticeChannel};
 use crate::ui::kit::{Action, OnSelect, SnackView, TabBar};
 use crate::ui::nav::{Nav, Route, Tab};
 use crate::ui::screens;
@@ -278,9 +278,15 @@ impl Component for Root {
     }
 }
 
-/// OS notification when the app is in the background, snackbar otherwise.
+/// OS notification or snackbar, per the notice's channel: adaptive
+/// notices go to the OS when the app is in the background.
 fn deliver(platform: &PlatformHandle, store: Store, notice: Notice) {
-    if !platform.foreground() && store.settings.peek().notifications {
+    let os = match notice.channel {
+        NoticeChannel::Os => true,
+        NoticeChannel::Adaptive => !platform.foreground(),
+        NoticeChannel::Snackbar => false,
+    };
+    if os && store.settings.peek().notifications {
         platform.notify(&notice);
         return;
     }

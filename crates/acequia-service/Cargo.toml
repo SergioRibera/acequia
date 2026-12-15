@@ -57,7 +57,7 @@ divan.workspace               = true
 hickory-proto.workspace       = true
 proptest.workspace            = true
 tempfile.workspace            = true
-tokio              = { workspace = true, features = ["rt-multi-thread"] }
+tokio              = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 futures-util.workspace = true

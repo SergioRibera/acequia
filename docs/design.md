@@ -245,6 +245,14 @@ checks its own grant before forwarding.
   `NEPacketTunnelProvider`. To be added to istmo.
 - **Service install/supervision** on each desktop OS (systemd unit, Windows
   service, launchd daemon), likely next to `istmo-autostart`.
+- **Device posture.** No istmo plugin reads disk encryption (FileVault,
+  BitLocker, LUKS), the firewall, screen lock or update history on any
+  desktop OS; `acequia-service` probes Linux itself and reports only the
+  client version on macOS and Windows. To be added to istmo.
+- **Sleep and wake for system services.** The service re-reports posture
+  after a reconnection or a network change instead of on resume; istmo has
+  no suspend/resume notification for a system daemon (logind
+  `PrepareForSleep`, `IOPMrootDomain`, `PBT_APMRESUMEAUTOMATIC`).
 
 ## Organizations and federation
 

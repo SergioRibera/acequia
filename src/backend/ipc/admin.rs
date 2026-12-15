@@ -1,0 +1,1791 @@
+//! The admin side of the interface over the coordinator's admin API,
+//! relayed by the client service (design/policy-editor.md section 9).
+//!
+//! Every call acts as the device's owner; the coordinator decides by their
+//! roles. Screens hold small ids ([`super::state::Ids`]) and names
+//! ([`super::state::Directory`], read page by page and reused for a few
+//! seconds); this module turns them into the coordinator's ids and back.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use acequia_core::control::admin::{
+    self as core, AdminCall, AdminReply, PAGE_MAX, RequestBox, Role as CoreRole, WhoAmI,
+};
+use acequia_ipc::{Client, ClientError, IpcError};
+
+use super::convert::{self, Names, ago, app_check, app_kind, initials, now};
+use super::state::{Context, Directory, RuleSlot};
+use crate::backend::mock::describe_ports;
+use crate::backend::types::{
+    self as app, AdminOverview, BlockList, ChangeRequest, DevicePosture, DnsAdmin, DnsGroup,
+    DnsProfile, ExitNodeAdmin, Explanation, GroupDetail, GroupSummary, HistoryFilter, Invite,
+    InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, PickScope, PolicyVersion,
+    PostureCheck, PostureItem, Preview, RequestDetail, RequestStatus, Role, RoleDetail, RoleMember,
+    RoleSummary, Rule, RuleFilter, RuleList, SearchHit, SearchResults, SelfExplanation, Share,
+    StaleInfo, Submitted, Target, TargetKind, UserDetail, UserState, UserSummary,
+};
+use crate::backend::{BackendError, Pending};
+
+/// Pages of a directory listing read at most (50 entries each).
+const MAX_PAGES: usize = 40;
+
+/// The interface's words for a failed relay.
+pub(super) fn client_error(error: ClientError) -> BackendError {
+    match error {
+        ClientError::Endpoint(_) | ClientError::Codec(_) => BackendError::ServiceDown,
+        ClientError::Service(IpcError::Denied) => BackendError::Denied,
+        ClientError::Service(IpcError::Offline) => BackendError::CoordinatorUnreachable,
+        ClientError::Service(IpcError::Timeout) => BackendError::Refused(
+            "El coordinador no respondió a tiempo. Revisá si el cambio se aplicó.".into(),
+        ),
+        ClientError::Service(IpcError::Admin(error)) => convert::refusal(&error),
+        ClientError::Service(other) => BackendError::Refused(other.to_string()),
+    }
+}
+
+fn unexpected() -> BackendError {
+    BackendError::Refused("respuesta inesperada del coordinador".into())
+}
+
+fn unknown() -> BackendError {
+    BackendError::Refused("Ya no existe.".into())
+}
+
+const fn core_role(role: Role) -> CoreRole {
+    match role {
+        Role::Owner => CoreRole::Owner,
+        Role::NetworkAdmin => CoreRole::NetworkAdmin,
+        Role::PeopleAdmin => CoreRole::PeopleAdmin,
+        Role::Auditor => CoreRole::Auditor,
+    }
+}
+
+const fn app_role(role: CoreRole) -> Role {
+    match role {
+        CoreRole::Owner => Role::Owner,
+        CoreRole::NetworkAdmin => Role::NetworkAdmin,
+        CoreRole::PeopleAdmin => Role::PeopleAdmin,
+        CoreRole::Auditor => Role::Auditor,
+    }
+}
+
+/// Relays admin calls; cheap to clone into each future.
+#[derive(Clone)]
+pub(super) struct Admin {
+    pub(super) client: Client,
+    pub(super) ctx: Arc<Context>,
+}
+
+impl Admin {
+    /// Wraps `work` for the interface's executor.
+    fn run<T: 'static>(
+        &self,
+        work: impl AsyncFnOnce(Self) -> Result<T, BackendError> + 'static,
+    ) -> Pending<T> {
+        let this = self.clone();
+        Box::pin(async move { work(this).await })
+    }
+
+    async fn call(&self, call: AdminCall) -> Result<AdminReply, BackendError> {
+        self.client.admin_async(call).await.map_err(client_error)
+    }
+
+    async fn done(&self, call: AdminCall) -> Result<(), BackendError> {
+        match self.call(call).await? {
+            AdminReply::Done => {
+                self.ctx.invalidate();
+                Ok(())
+            }
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Who the device's owner is (reused for a minute).
+    pub(super) async fn me(&self) -> Result<WhoAmI, BackendError> {
+        {
+            let account = self.ctx.account();
+            if account.fresh()
+                && let Some(me) = account.me.clone()
+            {
+                return Ok(me);
+            }
+        }
+        let me = match self.call(AdminCall::WhoAmI).await {
+            Ok(AdminReply::WhoAmI(me)) => me,
+            Ok(_) => return Err(unexpected()),
+            Err(error) => {
+                // Not the operator, or no coordinator: no roles for a while
+                // rather than asking again on every status.
+                self.ctx.forget_account();
+                return Err(error);
+            }
+        };
+        let approvals = if me.roles.is_empty() {
+            0
+        } else {
+            match self
+                .call(AdminCall::Requests {
+                    mailbox: RequestBox::ToApprove,
+                })
+                .await?
+            {
+                AdminReply::Requests(requests) => u32::try_from(
+                    requests
+                        .iter()
+                        .filter(|r| {
+                            matches!(
+                                r.status,
+                                core::RequestStatus::Pending | core::RequestStatus::Stale
+                            )
+                        })
+                        .count(),
+                )
+                .unwrap_or(u32::MAX),
+                _ => 0,
+            }
+        };
+        let mut account = self.ctx.account();
+        account.me = Some(me.clone());
+        account.approvals = approvals;
+        account.loaded = Some(Instant::now());
+        drop(account);
+        Ok(me)
+    }
+
+    /// Reads the directory unless it is fresh. Members may read none of
+    /// it: names then fall back to short ids.
+    pub(super) async fn directory(&self) -> Result<(), BackendError> {
+        if self.ctx.directory().fresh() {
+            return Ok(());
+        }
+        let mut dir = Directory {
+            complete: true,
+            ..Directory::default()
+        };
+        let mut cursor = None;
+        for page in 0.. {
+            match self
+                .call(AdminCall::Users {
+                    query: String::new(),
+                    cursor,
+                })
+                .await
+            {
+                Ok(AdminReply::Users(users)) => {
+                    let full = users.len() >= PAGE_MAX;
+                    cursor = users.last().map(|u| u.id);
+                    dir.users.extend(users.into_iter().map(|u| (u.id, u)));
+                    if !full {
+                        break;
+                    }
+                    if page + 1 >= MAX_PAGES {
+                        dir.complete = false;
+                        break;
+                    }
+                }
+                Ok(_) => return Err(unexpected()),
+                Err(BackendError::Denied) => {
+                    dir.complete = false;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let mut cursor = None;
+        for page in 0.. {
+            match self
+                .call(AdminCall::Groups {
+                    query: String::new(),
+                    cursor,
+                })
+                .await
+            {
+                Ok(AdminReply::Groups(groups)) => {
+                    let full = groups.len() >= PAGE_MAX;
+                    cursor = groups.last().map(|g| g.id);
+                    dir.groups.extend(groups.into_iter().map(|g| (g.id, g)));
+                    if !full {
+                        break;
+                    }
+                    if page + 1 >= MAX_PAGES {
+                        dir.complete = false;
+                        break;
+                    }
+                }
+                Ok(_) => return Err(unexpected()),
+                Err(BackendError::Denied) => {
+                    dir.complete = false;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let mut cursor = None;
+        for page in 0.. {
+            match self
+                .call(AdminCall::Devices {
+                    query: String::new(),
+                    cursor,
+                })
+                .await
+            {
+                Ok(AdminReply::Devices(devices)) => {
+                    let full = devices.len() >= PAGE_MAX;
+                    cursor = devices.last().map(|d| d.id);
+                    dir.devices.extend(devices.into_iter().map(|d| (d.id, d)));
+                    if !full {
+                        break;
+                    }
+                    if page + 1 >= MAX_PAGES {
+                        dir.complete = false;
+                        break;
+                    }
+                }
+                Ok(_) => return Err(unexpected()),
+                Err(BackendError::Denied) => {
+                    dir.complete = false;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        match self.call(AdminCall::ExitNodes).await {
+            Ok(AdminReply::ExitNodes(exits)) => {
+                dir.exits = exits.into_iter().map(|e| (e.device, e)).collect();
+            }
+            Ok(_) => return Err(unexpected()),
+            Err(BackendError::Denied) => {}
+            Err(error) => return Err(error),
+        }
+        if let AdminReply::Roles(roles) = self.call(AdminCall::Roles).await? {
+            dir.roles = roles;
+        }
+        dir.loaded = Some(Instant::now());
+        *self.ctx.directory() = dir;
+        Ok(())
+    }
+
+    /// Converts with the directory and the small ids.
+    fn names<R>(&self, org: Option<acequia_core::OrgId>, f: impl FnOnce(&mut Names<'_>) -> R) -> R {
+        let domain = self.ctx.domain();
+        let dir = self.ctx.directory();
+        let mut ids = self.ctx.ids();
+        f(&mut Names {
+            dir: &dir,
+            ids: &mut ids,
+            domain: &domain,
+            org,
+        })
+    }
+
+    /// Every rule, page by page, with the policy version.
+    async fn all_rules(
+        &self,
+        filter: core::RuleFilter,
+        query: &str,
+    ) -> Result<(Vec<core::RuleSummary>, u64), BackendError> {
+        let mut rules = Vec::new();
+        let mut version = 0;
+        for _ in 0..MAX_PAGES {
+            let AdminReply::Rules {
+                rules: page,
+                version: at,
+            } = self
+                .call(AdminCall::Rules {
+                    filter,
+                    query: query.to_owned(),
+                    cursor: u32::try_from(rules.len()).unwrap_or(u32::MAX),
+                })
+                .await?
+            else {
+                return Err(unexpected());
+            };
+            version = at;
+            let full = page.len() >= PAGE_MAX;
+            rules.extend(page);
+            if !full {
+                break;
+            }
+        }
+        Ok((rules, version))
+    }
+
+    fn remote_device(&self, id: app::DeviceId) -> Result<acequia_core::DeviceId, BackendError> {
+        self.ctx.ids().devices.remote(id.0).ok_or_else(unknown)
+    }
+
+    fn remote_user(&self, id: app::UserId) -> Result<acequia_core::UserId, BackendError> {
+        self.ctx.ids().users.remote(id.0).ok_or_else(unknown)
+    }
+
+    fn remote_group(&self, id: app::GroupId) -> Result<acequia_core::GroupId, BackendError> {
+        self.ctx.ids().groups.remote(id.0).ok_or_else(unknown)
+    }
+
+    fn remote_request(
+        &self,
+        id: app::RequestId,
+    ) -> Result<acequia_core::ChangeRequestId, BackendError> {
+        self.ctx.ids().requests.remote(id.0).ok_or_else(unknown)
+    }
+
+    fn remote_rule(&self, id: app::RuleId) -> Result<acequia_core::RuleId, BackendError> {
+        let slot = self.ctx.ids().rules.remote(id.0);
+        match slot {
+            Some(RuleSlot::Id(id)) => Ok(id),
+            Some(RuleSlot::Unassigned(_)) | None => Err(unknown()),
+        }
+    }
+
+    /// The role a change of rules is made as: network admin when held,
+    /// owner otherwise.
+    fn acting_role(me: &WhoAmI) -> CoreRole {
+        if me.roles.contains(&CoreRole::NetworkAdmin) {
+            CoreRole::NetworkAdmin
+        } else {
+            CoreRole::Owner
+        }
+    }
+
+    /// Applies or requests one change of the coordinator's form.
+    async fn submit_core(
+        &self,
+        change: core::Change,
+        note: String,
+    ) -> Result<core::Submitted, BackendError> {
+        let base_version = self.me().await?.policy_version;
+        let reply = self
+            .call(AdminCall::Submit {
+                change,
+                base_version,
+                note,
+            })
+            .await;
+        self.ctx.invalidate();
+        match reply? {
+            AdminReply::Submitted(submitted) => Ok(submitted),
+            _ => Err(unexpected()),
+        }
+    }
+}
+
+// ----------------------------------------------------------------- directory
+
+pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let rules = match a
+            .call(AdminCall::Rules {
+                filter: core::RuleFilter::All,
+                query: String::new(),
+                cursor: 0,
+            })
+            .await
+        {
+            Ok(AdminReply::Rules { rules, .. }) => rules.len(),
+            _ => 0,
+        };
+        let invites = match a.call(AdminCall::Invites).await {
+            Ok(AdminReply::Invites(invites)) => invites
+                .iter()
+                .filter(|i| i.status == core::InviteStatus::Active)
+                .count(),
+            _ => 0,
+        };
+        let shares = match a.call(AdminCall::Shares).await {
+            Ok(AdminReply::Shares(shares)) => shares.len(),
+            _ => 0,
+        };
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let dir = a.ctx.directory();
+        let approvals = a.ctx.account().approvals;
+        Ok(AdminOverview {
+            approvals: 0,
+            active_invites: count(invites),
+            users: count(dir.users.len()),
+            groups: count(dir.groups.len()),
+            rules: count(rules),
+            requests: if me.roles.is_empty() { 0 } else { approvals },
+            dns_lists: 0,
+            infra_warnings: 0,
+            providers: 0,
+            federations: 0,
+            exit_nodes: count(dir.exits.len()),
+            shares: count(shares),
+        })
+    })
+}
+
+pub(super) fn invites(admin: &Admin) -> Pending<Vec<Invite>> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let AdminReply::Invites(invites) = a.call(AdminCall::Invites).await? else {
+            return Err(unexpected());
+        };
+        Ok(a.names(None, |n| {
+            invites
+                .iter()
+                .map(|invite| invite_view(n, invite, String::new()))
+                .collect()
+        }))
+    })
+}
+
+fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> Invite {
+    Invite {
+        id: n.ids.invite(invite.id),
+        code,
+        target: invite
+            .user
+            .map_or_else(|| "Invitado".to_owned(), |u| n.dir.user_name(u)),
+        groups: Vec::new(),
+        used: invite.uses,
+        uses: match invite.max_uses {
+            None => InviteUses::Unlimited,
+            Some(1) => InviteUses::One,
+            Some(n) => InviteUses::Many(n),
+        },
+        expires_days: i32::try_from(invite.expires_at.saturating_sub(now()) / 86_400)
+            .unwrap_or(i32::MAX),
+        state: match invite.status {
+            core::InviteStatus::Active => InviteState::Active,
+            core::InviteStatus::Exhausted => InviteState::Used,
+            core::InviteStatus::Expired | core::InviteStatus::Revoked => InviteState::Expired,
+        },
+        needs_approval: false,
+    }
+}
+
+pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite> {
+    admin.run(async move |a| {
+        let name = invite.name.trim().to_owned();
+        let target = if name.is_empty() {
+            core::InviteTargetSpec::Guest
+        } else {
+            core::InviteTargetSpec::Placeholder(name)
+        };
+        let max_uses = match invite.uses {
+            InviteUses::One => Some(1),
+            InviteUses::Many(n) => Some(n),
+            InviteUses::Unlimited => None,
+        };
+        let AdminReply::Invite { invite: view, code } = a
+            .call(AdminCall::InviteCreate {
+                target,
+                max_uses,
+                ttl_secs: invite.expires_days.saturating_mul(86_400),
+            })
+            .await?
+        else {
+            return Err(unexpected());
+        };
+        a.ctx.invalidate();
+        a.directory().await?;
+        Ok(a.names(None, |n| invite_view(n, &view, code.to_string())))
+    })
+}
+
+fn user_summary(n: &mut Names<'_>, user: &core::UserView) -> UserSummary {
+    UserSummary {
+        id: n.ids.user(user.id),
+        name: user.name.clone(),
+        email: None,
+        initials: initials(&user.name),
+        devices: user.devices,
+        admin: !user.roles.is_empty(),
+        groups: user.groups.iter().map(|g| n.dir.group_name(*g)).collect(),
+        state: if user.placeholder {
+            UserState::Guest
+        } else {
+            UserState::Active
+        },
+    }
+}
+
+pub(super) fn users(admin: &Admin, query: String) -> Pending<Vec<UserSummary>> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let AdminReply::Users(users) = a
+            .call(AdminCall::Users {
+                query,
+                cursor: None,
+            })
+            .await?
+        else {
+            return Err(unexpected());
+        };
+        Ok(a.names(None, |n| users.iter().map(|u| user_summary(n, u)).collect()))
+    })
+}
+
+fn my_device(
+    n: &mut Names<'_>,
+    device: &core::DeviceView,
+    this: Option<acequia_core::DeviceId>,
+) -> MyDevice {
+    MyDevice {
+        id: n.ids.device(device.id),
+        name: device.name.to_string(),
+        kind: app::DeviceKind::Laptop,
+        os: device
+            .revoked_at
+            .map_or_else(String::new, |_| "Revocado".to_owned()),
+        this_device: this == Some(device.id),
+        key_expires_days: None,
+        path: app::PeerPath::Connecting,
+    }
+}
+
+pub(super) fn user(admin: &Admin, id: app::UserId) -> Pending<UserDetail> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let remote = a.remote_user(id)?;
+        let this = a.me().await.ok().map(|me| me.device);
+        a.names(None, |n| {
+            let view = n.dir.users.get(&remote).cloned().ok_or_else(unknown)?;
+            let devices: Vec<core::DeviceView> = n
+                .dir
+                .devices
+                .values()
+                .filter(|d| d.owner == remote && d.revoked_at.is_none())
+                .cloned()
+                .collect();
+            let joined = devices
+                .iter()
+                .map(|d| d.created_at)
+                .min()
+                .unwrap_or_else(now);
+            Ok(UserDetail {
+                summary: user_summary(n, &view),
+                provider: None,
+                since: String::new(),
+                invite: None,
+                joined: ago(joined),
+                devices: devices.iter().map(|d| my_device(n, d, this)).collect(),
+            })
+        })
+    })
+}
+
+pub(super) fn set_user_admin(admin: &Admin, id: app::UserId, on: bool) -> Pending<()> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let user = a.remote_user(id)?;
+        let held: Vec<CoreRole> = a
+            .ctx
+            .directory()
+            .roles
+            .iter()
+            .filter(|m| m.user == user)
+            .map(|m| m.role)
+            .collect();
+        let changes: Vec<(CoreRole, bool)> = if on {
+            if held.is_empty() {
+                vec![(CoreRole::NetworkAdmin, true)]
+            } else {
+                Vec::new()
+            }
+        } else {
+            held.into_iter().map(|role| (role, false)).collect()
+        };
+        for (role, member) in changes {
+            a.submit_core(core::Change::RoleSet { user, role, member }, String::new())
+                .await?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn delete_user(admin: &Admin, id: app::UserId) -> Pending<()> {
+    admin.run(async move |a| {
+        let user = a.remote_user(id)?;
+        a.done(AdminCall::UserDelete { user }).await
+    })
+}
+
+pub(super) fn rename_user(admin: &Admin, id: app::UserId, name: String) -> Pending<()> {
+    admin.run(async move |a| {
+        let user = a.remote_user(id)?;
+        match a.call(AdminCall::UserRename { user, name }).await? {
+            AdminReply::User(_) => {
+                a.ctx.invalidate();
+                Ok(())
+            }
+            _ => Err(unexpected()),
+        }
+    })
+}
+
+fn group_summary(n: &mut Names<'_>, group: &core::GroupView, rules: u32) -> GroupSummary {
+    GroupSummary {
+        id: n.ids.group(group.id),
+        name: group.name.clone(),
+        people: n.dir.people_in(group.id),
+        devices: group.devices,
+        rules,
+        dns_profile: None,
+    }
+}
+
+/// How many rules name each group.
+fn rules_per_group(rules: &[core::RuleSummary]) -> HashMap<acequia_core::GroupId, u32> {
+    let mut counts = HashMap::new();
+    for summary in rules {
+        if let core::RuleView::Visual { rule, .. } = &summary.rule {
+            let mut named: Vec<acequia_core::GroupId> = rule
+                .who
+                .any_of
+                .iter()
+                .chain(&rule.who.except)
+                .chain(&rule.reaches.any_of)
+                .filter_map(|t| match t {
+                    core::Target::Group(g) => Some(*g),
+                    _ => None,
+                })
+                .collect();
+            named.sort_unstable();
+            named.dedup();
+            for group in named {
+                *counts.entry(group).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+}
+
+pub(super) fn groups(admin: &Admin) -> Pending<Vec<GroupSummary>> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let (rules, _) = a.all_rules(core::RuleFilter::All, "").await?;
+        let counts = rules_per_group(&rules);
+        let mut groups: Vec<core::GroupView> = a.ctx.directory().groups.values().cloned().collect();
+        groups.sort_by(|x, y| x.name.cmp(&y.name));
+        Ok(a.names(None, |n| {
+            groups
+                .iter()
+                .map(|g| group_summary(n, g, counts.get(&g.id).copied().unwrap_or(0)))
+                .collect()
+        }))
+    })
+}
+
+pub(super) fn group(admin: &Admin, id: app::GroupId) -> Pending<GroupDetail> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let remote = a.remote_group(id)?;
+        let (rules, _) = a.all_rules(core::RuleFilter::All, "").await?;
+        let me = a.me().await.ok();
+        let org = me.as_ref().map(|m| m.device.org());
+        a.names(org, |n| {
+            let view = n.dir.groups.get(&remote).cloned().ok_or_else(unknown)?;
+            let naming: Vec<&core::RuleSummary> = rules
+                .iter()
+                .filter(|summary| match &summary.rule {
+                    core::RuleView::Visual { rule, .. } => rule
+                        .who
+                        .any_of
+                        .iter()
+                        .chain(&rule.reaches.any_of)
+                        .any(|t| *t == core::Target::Group(remote)),
+                    core::RuleView::Advanced { .. } => false,
+                })
+                .collect();
+            let mut members: Vec<String> = n
+                .dir
+                .users
+                .values()
+                .filter(|u| u.groups.contains(&remote))
+                .map(|u| u.name.clone())
+                .collect();
+            members.extend(
+                n.dir
+                    .devices
+                    .values()
+                    .filter(|d| d.groups.contains(&remote) && d.revoked_at.is_none())
+                    .map(|d| d.name.to_string()),
+            );
+            members.sort();
+            let summary = group_summary(n, &view, u32::try_from(naming.len()).unwrap_or(0));
+            Ok(GroupDetail {
+                summary,
+                zone: String::new(),
+                members,
+                rules: naming.into_iter().map(|r| n.rule(r)).collect(),
+            })
+        })
+    })
+}
+
+pub(super) fn delete_group(admin: &Admin, id: app::GroupId) -> Pending<()> {
+    admin.run(async move |a| {
+        let group = a.remote_group(id)?;
+        a.done(AdminCall::GroupDelete { group }).await
+    })
+}
+
+// ---------------------------------------------------------------- rules
+
+pub(super) fn rules_list(admin: &Admin, filter: RuleFilter, query: String) -> Pending<RuleList> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let filter = match filter {
+            RuleFilter::All => core::RuleFilter::All,
+            RuleFilter::Blocks => core::RuleFilter::Blocks,
+            RuleFilter::Errors => core::RuleFilter::Errors,
+            RuleFilter::Pending => core::RuleFilter::Pending,
+        };
+        let (rules, _) = a.all_rules(filter, &query).await?;
+        let approvals = a.ctx.account().approvals;
+        let role = Admin::acting_role(&me);
+        let role_members = a.ctx.directory().members_of(role).count();
+        Ok(RuleList {
+            rules: a.names(Some(me.device.org()), |n| {
+                rules.iter().map(|r| n.rule(r)).collect()
+            }),
+            requests_to_approve: approvals,
+            read_only: !(me.roles.contains(&CoreRole::Owner)
+                || me.roles.contains(&CoreRole::NetworkAdmin)),
+            single_admin: role_members < 2,
+        })
+    })
+}
+
+pub(super) fn rule(admin: &Admin, id: app::RuleId) -> Pending<Rule> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let remote = a.remote_rule(id)?;
+        let me = a.me().await?;
+        let AdminReply::Rule(summary) = a.call(AdminCall::Rule { id: remote }).await? else {
+            return Err(unexpected());
+        };
+        Ok(a.names(Some(me.device.org()), |n| n.rule(&summary)))
+    })
+}
+
+pub(super) fn directory_search(
+    admin: &Admin,
+    query: String,
+    kind: TargetKind,
+    scope: PickScope,
+) -> Pending<SearchResults> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let AdminReply::Search { hits, total } = a
+            .call(AdminCall::Search {
+                query,
+                scope: match scope {
+                    PickScope::Who => core::SearchScope::Who,
+                    PickScope::Reaches => core::SearchScope::Reaches,
+                },
+                limit: u8::try_from(core::SEARCH_MAX).unwrap_or(20),
+            })
+            .await?
+        else {
+            return Err(unexpected());
+        };
+        Ok(a.names(Some(me.device.org()), |n| {
+            let mut results = SearchResults {
+                hits: Vec::new(),
+                total,
+                shortcuts: Vec::new(),
+                exits: Vec::new(),
+                partners: Vec::new(),
+            };
+            for hit in &hits {
+                let detail = match (hit.devices, hit.people) {
+                    (d, 0) => format!("{d} dispositivos"),
+                    (d, p) => format!("{p} personas, {d} dispositivos"),
+                };
+                let detail = hit
+                    .partner_domain
+                    .as_ref()
+                    .map_or(detail, |partner| format!("Compartido por {partner}"));
+                let mut target = n.target(&hit.target);
+                // The hit's own name is authoritative.
+                match &mut target {
+                    Target::Group { name, .. }
+                    | Target::User { name, .. }
+                    | Target::Device { name, .. }
+                    | Target::Internet { name, .. }
+                    | Target::Shared { name, .. } => name.clone_from(&hit.name),
+                    Target::Org { .. } | Target::OwnDevices | Target::Missing { .. } => {}
+                }
+                let found = SearchHit { target, detail };
+                match hit.target {
+                    core::Target::Org(_) | core::Target::OwnDevices => {
+                        results.shortcuts.push(found);
+                    }
+                    core::Target::Internet { .. } => results.exits.push(found),
+                    core::Target::Shared { .. } => results.partners.push(found),
+                    core::Target::Group(_) | core::Target::User(_) | core::Target::Device(_) => {
+                        if kind == TargetKind::All || found.target.kind() == kind {
+                            results.hits.push(found);
+                        }
+                    }
+                }
+            }
+            if !results
+                .shortcuts
+                .iter()
+                .any(|h| matches!(h.target, Target::Org { .. }))
+            {
+                let org = n.target(&core::Target::Org(me.device.org()));
+                results.shortcuts.push(SearchHit {
+                    detail: n.domain.to_owned(),
+                    target: org,
+                });
+            }
+            if scope == PickScope::Reaches
+                && !results
+                    .shortcuts
+                    .iter()
+                    .any(|h| h.target == Target::OwnDevices)
+            {
+                results.shortcuts.insert(
+                    0,
+                    SearchHit {
+                        target: Target::OwnDevices,
+                        detail: "Cada persona llega a los dispositivos que son suyos".into(),
+                    },
+                );
+            }
+            results
+        }))
+    })
+}
+
+/// Checks a change before asking: a rule must pass the editor's checks.
+fn local_errors(change: &app::Change) -> Vec<app::FieldError> {
+    match change {
+        app::Change::RuleCreate(rule) | app::Change::RuleUpdate { after: rule, .. } => {
+            convert::validate(rule)
+        }
+        app::Change::RuleDelete(_)
+        | app::Change::RuleEnable { .. }
+        | app::Change::Undo { .. }
+        | app::Change::Restore { .. } => Vec::new(),
+    }
+}
+
+pub(super) fn changes_preview(admin: &Admin, change: app::Change) -> Pending<Preview> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let base_version = me.policy_version;
+        let role = Admin::acting_role(&me);
+        let (approvers, role_members) = {
+            let dir = a.ctx.directory();
+            let members: Vec<acequia_core::UserId> = dir.members_of(role).collect();
+            let mut approvers: Vec<acequia_core::UserId> = members
+                .iter()
+                .copied()
+                .chain(dir.members_of(CoreRole::Owner))
+                .filter(|u| *u != me.user)
+                .collect();
+            approvers.sort();
+            approvers.dedup();
+            let approvers: Vec<(String, String)> = approvers
+                .into_iter()
+                .map(|u| {
+                    let name = dir.user_name(u);
+                    let initials = initials(&name);
+                    (name, initials)
+                })
+                .collect();
+            drop(dir);
+            (approvers, u32::try_from(members.len()).unwrap_or(u32::MAX))
+        };
+        let diff = convert::diff(&change, base_version);
+        let mut preview = Preview {
+            impact: app::Impact::default(),
+            errors: local_errors(&change),
+            diff,
+            needs_approval: role_members > 1,
+            approvers,
+            role: app_role(role).label().to_owned(),
+            role_members,
+            base_version,
+        };
+        if !preview.errors.is_empty() {
+            return Ok(preview);
+        }
+        let Some(core_change) = a.names(Some(me.device.org()), |n| n.change_back(&change)) else {
+            return Err(unknown());
+        };
+        match a
+            .call(AdminCall::Preview {
+                change: core_change,
+                base_version,
+            })
+            .await
+        {
+            Ok(AdminReply::Preview(found)) => {
+                preview.impact = a.names(None, |n| n.impact(&found.impact));
+                preview.needs_approval = found.needs_approval;
+                Ok(preview)
+            }
+            Ok(_) => Err(unexpected()),
+            Err(BackendError::Invalid(errors)) => {
+                preview.errors = errors;
+                Ok(preview)
+            }
+            Err(error) => Err(error),
+        }
+    })
+}
+
+pub(super) fn changes_submit(
+    admin: &Admin,
+    change: app::Change,
+    note: String,
+) -> Pending<Submitted> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let errors = local_errors(&change);
+        if !errors.is_empty() {
+            return Err(BackendError::Invalid(errors));
+        }
+        let me = a.me().await?;
+        let Some(core_change) = a.names(Some(me.device.org()), |n| n.change_back(&change)) else {
+            return Err(unknown());
+        };
+        let role = Admin::acting_role(&me);
+        match a.submit_core(core_change, note).await? {
+            core::Submitted::Applied { version } => Ok(Submitted::Applied { version }),
+            core::Submitted::Requested { id, .. } => {
+                let approver = {
+                    let dir = a.ctx.directory();
+                    dir.members_of(role)
+                        .chain(dir.members_of(CoreRole::Owner))
+                        .find(|u| *u != me.user)
+                        .map(|u| {
+                            let name = dir.user_name(u);
+                            name.split_whitespace().next().unwrap_or("").to_owned()
+                        })
+                        .unwrap_or_default()
+                };
+                Ok(Submitted::Requested {
+                    id: a.ctx.ids().request(id),
+                    approver,
+                })
+            }
+        }
+    })
+}
+
+// ------------------------------------------------------------- requests
+
+const fn request_status(status: core::RequestStatus) -> RequestStatus {
+    match status {
+        core::RequestStatus::Pending => RequestStatus::Pending,
+        core::RequestStatus::Approved => RequestStatus::Approved,
+        core::RequestStatus::Rejected => RequestStatus::Rejected,
+        core::RequestStatus::Withdrawn => RequestStatus::Withdrawn,
+        core::RequestStatus::Expired => RequestStatus::Expired,
+        core::RequestStatus::Stale => RequestStatus::Stale,
+    }
+}
+
+fn change_request(
+    n: &mut Names<'_>,
+    request: &core::ChangeRequestView,
+    me: acequia_core::UserId,
+) -> ChangeRequest {
+    let author = n.dir.user_name(request.author);
+    ChangeRequest {
+        id: n.ids.request(request.id),
+        author_initials: initials(&author),
+        author,
+        when: ago(request.created_at),
+        summary: request.summary.clone(),
+        status: request_status(request.status),
+        gain: request.impact_at_submit.gain_devices,
+        lose: request.impact_at_submit.lose_devices,
+        mine: request.author == me,
+    }
+}
+
+pub(super) fn requests_list(admin: &Admin, mailbox: Mailbox) -> Pending<Vec<ChangeRequest>> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let AdminReply::Requests(requests) = a
+            .call(AdminCall::Requests {
+                mailbox: match mailbox {
+                    Mailbox::ToApprove => RequestBox::ToApprove,
+                    Mailbox::Mine => RequestBox::Mine,
+                    Mailbox::Closed => RequestBox::Closed,
+                },
+            })
+            .await?
+        else {
+            return Err(unexpected());
+        };
+        Ok(a.names(None, |n| {
+            requests
+                .iter()
+                .map(|r| change_request(n, r, me.user))
+                .collect()
+        }))
+    })
+}
+
+/// A change of the coordinator's form as the review card shows it.
+async fn app_change(
+    a: &Admin,
+    change: &core::Change,
+    summary: &str,
+    org: acequia_core::OrgId,
+) -> Result<app::Change, BackendError> {
+    let current = async |id: acequia_core::RuleId| -> Result<Rule, BackendError> {
+        match a.call(AdminCall::Rule { id }).await {
+            Ok(AdminReply::Rule(summary)) => Ok(a.names(Some(org), |n| n.rule(&summary))),
+            Ok(_) => Err(unexpected()),
+            Err(error) => Err(error),
+        }
+    };
+    let placeholder = |name: &str| {
+        let mut rule = convert::finding_rule(&core::Finding {
+            rule: core::RuleKey::Policy(String::new()),
+            name: Some(name.to_owned()),
+            block: false,
+            grant: Vec::new(),
+            principal_path: Vec::new(),
+            resource_path: Vec::new(),
+            owner: None,
+            schedule: None,
+            requirements: Vec::new(),
+        });
+        rule.kind = app::RuleKind::Visual;
+        rule
+    };
+    Ok(match change {
+        core::Change::RuleCreate(spec) => {
+            app::Change::RuleCreate(Box::new(a.names(Some(org), |n| n.spec(None, spec))))
+        }
+        core::Change::RuleUpdate { id, rule } => {
+            let after = a.names(Some(org), |n| n.spec(Some(*id), rule));
+            let before = current(*id)
+                .await
+                .unwrap_or_else(|_| placeholder(&rule.name));
+            app::Change::RuleUpdate {
+                before: Box::new(before),
+                after: Box::new(after),
+            }
+        }
+        core::Change::RuleDelete { id } => app::Change::RuleDelete(Box::new(
+            current(*id).await.unwrap_or_else(|_| placeholder(summary)),
+        )),
+        core::Change::RuleEnable { id, enabled } => app::Change::RuleEnable {
+            rule: Box::new(current(*id).await.unwrap_or_else(|_| placeholder(summary))),
+            enabled: *enabled,
+        },
+        core::Change::Undo { version } => app::Change::Undo { version: *version },
+        core::Change::Restore { version } => app::Change::Restore { version: *version },
+        // Changes that are not rules show as a card named by their summary.
+        core::Change::DnsProfileAssign { .. }
+        | core::Change::DnsAllowedDomains { .. }
+        | core::Change::ExitNodeApprove { .. }
+        | core::Change::ShareCreate(_)
+        | core::Change::ShareUpdate { .. }
+        | core::Change::ShareEnable { .. }
+        | core::Change::ShareDelete { .. }
+        | core::Change::RoleSet { .. }
+        | core::Change::Membership { .. } => {
+            app::Change::RuleCreate(Box::new(placeholder(summary)))
+        }
+    })
+}
+
+pub(super) fn request(admin: &Admin, id: app::RequestId) -> Pending<RequestDetail> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let remote = a.remote_request(id)?;
+        let AdminReply::Request(detail) = a.call(AdminCall::Request { id: remote }).await? else {
+            return Err(unexpected());
+        };
+        let org = me.device.org();
+        let change = app_change(&a, &detail.request.change, &detail.request.summary, org).await?;
+        let current_version = me.policy_version;
+        let diff = convert::diff(&change, current_version);
+        Ok(a.names(Some(org), |n| {
+            let impact = n.impact(
+                detail
+                    .impact_now
+                    .as_ref()
+                    .unwrap_or(&detail.request.impact_at_submit),
+            );
+            let stale = match detail.rebase {
+                core::Rebase::Stale { changed_in } => Some(StaleInfo {
+                    by: String::new(),
+                    version: changed_in,
+                    today: diff.first().cloned().unwrap_or_else(|| app::DiffRow {
+                        field: "Regla".into(),
+                        before: String::new(),
+                        after: String::new(),
+                    }),
+                }),
+                core::Rebase::Current | core::Rebase::Rebased => None,
+            };
+            RequestDetail {
+                request: change_request(n, &detail.request, me.user),
+                note: detail.request.note.clone(),
+                change,
+                diff,
+                impact,
+                current_version,
+                stale,
+                decided_by: detail.request.decided_by.map(|u| n.dir.user_name(u)),
+                reason: (!detail.request.reason.is_empty()).then(|| detail.request.reason.clone()),
+            }
+        }))
+    })
+}
+
+pub(super) fn approve_request(admin: &Admin, id: app::RequestId) -> Pending<u64> {
+    admin.run(async move |a| {
+        let remote = a.remote_request(id)?;
+        let reply = a.call(AdminCall::Approve { id: remote }).await;
+        a.ctx.invalidate();
+        match reply? {
+            AdminReply::Approved { version } => Ok(version),
+            _ => Err(unexpected()),
+        }
+    })
+}
+
+pub(super) fn reject_request(admin: &Admin, id: app::RequestId, reason: String) -> Pending<()> {
+    admin.run(async move |a| {
+        let id = a.remote_request(id)?;
+        a.done(AdminCall::Reject { id, reason }).await
+    })
+}
+
+pub(super) fn withdraw_request(admin: &Admin, id: app::RequestId) -> Pending<()> {
+    admin.run(async move |a| {
+        let id = a.remote_request(id)?;
+        a.done(AdminCall::Withdraw { id }).await
+    })
+}
+
+// --------------------------------------------------------------- access
+
+pub(super) fn explain(
+    admin: &Admin,
+    from: app::DeviceId,
+    to: app::DeviceId,
+    port: Option<u16>,
+    at: Moment,
+) -> Pending<Explanation> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let from = a.remote_device(from)?;
+        let to = a.remote_device(to)?;
+        let AdminReply::Explanation(explanation) = a
+            .call(AdminCall::Explain {
+                from,
+                to,
+                port: port.map(|p| (acequia_core::Protocol::Tcp, p)),
+                at: None,
+            })
+            .await?
+        else {
+            return Err(unexpected());
+        };
+        let (rules, _) = a.all_rules(core::RuleFilter::All, "").await?;
+        let by_id: HashMap<acequia_core::RuleId, core::RuleSummary> = rules
+            .into_iter()
+            .filter_map(|summary| {
+                let id = match &summary.rule {
+                    core::RuleView::Visual { id, .. } => Some(*id),
+                    core::RuleView::Advanced { id, .. } => *id,
+                };
+                id.map(|id| (id, summary))
+            })
+            .collect();
+        let label = match at {
+            Moment::Now => "Ahora".to_owned(),
+            Moment::At(label) => label,
+        };
+        Ok(a.names(Some(me.device.org()), |n| {
+            n.explanation(
+                &explanation,
+                |n, finding| match &finding.rule {
+                    core::RuleKey::Rule(id) => by_id
+                        .get(id)
+                        .map_or_else(|| convert::finding_rule(finding), |summary| n.rule(summary)),
+                    core::RuleKey::Policy(_) => convert::finding_rule(finding),
+                },
+                label,
+            )
+        }))
+    })
+}
+
+fn version_view(n: &mut Names<'_>, view: &core::VersionView, latest: u64) -> PolicyVersion {
+    let author = view
+        .author
+        .map_or_else(|| "Coordinador".to_owned(), |u| n.dir.user_name(u));
+    let when = ago(view.created_at).to_string();
+    let rule = match &view.change {
+        Some(core::Change::RuleCreate(spec)) => Some(n.spec(None, spec)),
+        Some(core::Change::RuleUpdate { id, rule }) => Some(n.spec(Some(*id), rule)),
+        _ => None,
+    };
+    PolicyVersion {
+        version: view.version,
+        requested_at: format!("{author}, {when}"),
+        author,
+        when: when.clone(),
+        summary: view.summary.clone(),
+        approver: view.approver.map(|u| n.dir.user_name(u)),
+        note: (!view.note.is_empty()).then(|| view.note.clone()),
+        lose: view.impact.as_ref().map_or(0, |i| i.lose_devices),
+        gain: view.impact.as_ref().map_or(0, |i| i.gain_devices),
+        current: view.version == latest,
+        rule,
+        approved_at: view.approver.map(|_| when),
+    }
+}
+
+pub(super) fn history(admin: &Admin, filter: HistoryFilter) -> Pending<Vec<PolicyVersion>> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let (rule, author) = match filter {
+            HistoryFilter::All => (None, None),
+            HistoryFilter::Mine => (None, Some(me.user)),
+            HistoryFilter::Rule(id) => (Some(a.remote_rule(id)?), None),
+        };
+        let AdminReply::History(versions) = a
+            .call(AdminCall::History {
+                before: None,
+                rule,
+                author,
+            })
+            .await?
+        else {
+            return Err(unexpected());
+        };
+        Ok(a.names(Some(me.device.org()), |n| {
+            versions
+                .iter()
+                .map(|v| version_view(n, v, me.policy_version))
+                .collect()
+        }))
+    })
+}
+
+pub(super) fn version(admin: &Admin, version: u64) -> Pending<PolicyVersion> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let AdminReply::Version { version, .. } = a.call(AdminCall::Version { version }).await?
+        else {
+            return Err(unexpected());
+        };
+        Ok(a.names(Some(me.device.org()), |n| {
+            version_view(n, &version, me.policy_version)
+        }))
+    })
+}
+
+const fn role_description(role: Role) -> &'static str {
+    match role {
+        Role::Owner => "Todo, incluidos los roles y la organización",
+        Role::NetworkAdmin => "Reglas, exit nodes, compartidos y filtro DNS",
+        Role::PeopleAdmin => "Usuarios, grupos, invitaciones y dispositivos",
+        Role::Auditor => "Ve todo y prueba acceso; no cambia nada",
+    }
+}
+
+fn permissions(role: Role) -> Vec<String> {
+    let list: &[&str] = match role {
+        Role::Owner => &[
+            "Todo lo de los demás roles",
+            "Asignar roles",
+            "Configurar la organización",
+        ],
+        Role::NetworkAdmin => &[
+            "Crear, editar, activar y desactivar reglas",
+            "Exit nodes y compartidos con otras organizaciones",
+            "Filtro DNS de los grupos",
+            "Aprobar cambios de otros admins de red",
+        ],
+        Role::PeopleAdmin => &[
+            "Usuarios y grupos",
+            "Invitaciones",
+            "Dispositivos de la organización",
+        ],
+        Role::Auditor => &["Ver todo", "Probar acceso", "Leer el historial"],
+    };
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+pub(super) fn roles(admin: &Admin) -> Pending<Vec<RoleSummary>> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let dir = a.ctx.directory();
+        Ok(Role::ALL
+            .into_iter()
+            .map(|role| RoleSummary {
+                role,
+                description: role_description(role).to_owned(),
+                members: u32::try_from(dir.members_of(core_role(role)).count()).unwrap_or(u32::MAX),
+            })
+            .collect())
+    })
+}
+
+pub(super) fn role(admin: &Admin, role: Role) -> Pending<RoleDetail> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        Ok(a.names(None, |n| {
+            let members = n
+                .dir
+                .roles
+                .iter()
+                .filter(|m| m.role == core_role(role))
+                .map(|m| {
+                    let name = n.dir.user_name(m.user);
+                    RoleMember {
+                        user: n.ids.user(m.user),
+                        initials: initials(&name),
+                        name,
+                        detail: format!("Desde {}", ago(m.since)),
+                    }
+                })
+                .collect();
+            RoleDetail {
+                role,
+                members,
+                permissions: permissions(role),
+                can_assign: me.roles.contains(&CoreRole::Owner),
+            }
+        }))
+    })
+}
+
+pub(super) fn set_role_member(
+    admin: &Admin,
+    role: Role,
+    user: app::UserId,
+    member: bool,
+) -> Pending<()> {
+    admin.run(async move |a| {
+        let user = a.remote_user(user)?;
+        a.submit_core(
+            core::Change::RoleSet {
+                user,
+                role: core_role(role),
+                member,
+            },
+            String::new(),
+        )
+        .await
+        .map(|_| ())
+    })
+}
+
+pub(super) fn exit_node_admin(admin: &Admin) -> Pending<Vec<ExitNodeAdmin>> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let AdminReply::ExitNodes(exits) = a.call(AdminCall::ExitNodes).await? else {
+            return Err(unexpected());
+        };
+        Ok(a.names(None, |n| {
+            exits
+                .iter()
+                .map(|exit| {
+                    let pending = exit.state == core::ExitState::Pending;
+                    ExitNodeAdmin {
+                        device: n.ids.device(exit.device),
+                        name: exit.name.to_string(),
+                        detail: if pending {
+                            format!("Lo ofrece {}, {}", exit.name, ago(exit.advertised_at))
+                        } else {
+                            exit.region.clone()
+                        },
+                        pending,
+                        online: exit.online,
+                        latency_ms: None,
+                        users_now: 0,
+                        rules: u32::try_from(exit.rules.len()).unwrap_or(u32::MAX),
+                    }
+                })
+                .collect()
+        }))
+    })
+}
+
+pub(super) fn shares(admin: &Admin) -> Pending<Vec<Share>> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let AdminReply::Shares(shares) = a.call(AdminCall::Shares).await? else {
+            return Err(unexpected());
+        };
+        Ok(a.names(None, |n| {
+            shares
+                .iter()
+                .map(|share| {
+                    let ports: Vec<app::PortRange> = share
+                        .share
+                        .ports
+                        .iter()
+                        .map(|p| match p {
+                            core::PortRule::Tcp(r) | core::PortRule::Udp(r) => {
+                                let (from, to) = <(u16, u16)>::from(*r);
+                                app::PortRange {
+                                    protocol: if matches!(p, core::PortRule::Tcp(_)) {
+                                        app::Protocol::Tcp
+                                    } else {
+                                        app::Protocol::Udp
+                                    },
+                                    from: u32::from(from),
+                                    to: u32::from(to),
+                                }
+                            }
+                            core::PortRule::Icmp => app::PortRange {
+                                protocol: app::Protocol::Icmp,
+                                from: 0,
+                                to: 0,
+                            },
+                        })
+                        .collect();
+                    Share {
+                        id: n.ids.share(share.id),
+                        group: n.dir.group_name(share.share.group),
+                        partner: share.share.partner_domain.clone(),
+                        ports: describe_ports(&ports),
+                        enabled: share.share.enabled,
+                        pending: false,
+                        offered: share.direction == core::ShareDirection::Offered,
+                        devices: n
+                            .dir
+                            .groups
+                            .get(&share.share.group)
+                            .map_or(0, |g| g.devices),
+                        used_by: String::new(),
+                    }
+                })
+                .collect()
+        }))
+    })
+}
+
+fn list_name(url: &str) -> String {
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or(url);
+    host.to_owned()
+}
+
+pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let AdminReply::DnsProfiles(profiles) = a.call(AdminCall::DnsProfiles).await? else {
+            return Err(unexpected());
+        };
+        let groups: Vec<acequia_core::GroupId> = a.ctx.directory().groups.keys().copied().collect();
+        let mut assigned: HashMap<acequia_core::DnsProfileId, Vec<acequia_core::GroupId>> =
+            HashMap::new();
+        let mut allowed = 0u32;
+        for group in groups.into_iter().take(PAGE_MAX) {
+            if let Ok(AdminReply::DnsGroup(view)) = a.call(AdminCall::DnsGroup { group }).await {
+                allowed =
+                    allowed.saturating_add(u32::try_from(view.allowed_domains.len()).unwrap_or(0));
+                if let Some(profile) = view.profile {
+                    assigned.entry(profile).or_default().push(group);
+                }
+            }
+        }
+        Ok(a.names(None, |n| DnsAdmin {
+            profiles: profiles
+                .iter()
+                .map(|profile| DnsProfile {
+                    name: profile.profile.name.clone(),
+                    summary: profile
+                        .profile
+                        .lists
+                        .iter()
+                        .map(|l| list_name(&l.url))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    groups: assigned
+                        .get(&profile.id)
+                        .map(|groups| {
+                            groups
+                                .iter()
+                                .map(|g| (n.ids.group(*g), n.dir.group_name(*g)))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            allowed_domains: allowed,
+            unblock_requests: 0,
+            enforced: false,
+        }))
+    })
+}
+
+pub(super) fn dns_group(admin: &Admin, group: app::GroupId) -> Pending<DnsGroup> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let remote = a.remote_group(group)?;
+        let AdminReply::DnsGroup(view) = a.call(AdminCall::DnsGroup { group: remote }).await?
+        else {
+            return Err(unexpected());
+        };
+        let profile = match view.profile {
+            Some(id) => match a.call(AdminCall::DnsProfiles).await? {
+                AdminReply::DnsProfiles(profiles) => profiles
+                    .into_iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.profile.name),
+                _ => None,
+            },
+            None => None,
+        };
+        let dir = a.ctx.directory();
+        let lists: Vec<BlockList> = view
+            .lists
+            .iter()
+            .map(|state| BlockList {
+                name: list_name(&state.list.url),
+                detail: state.pinned_at.map_or_else(
+                    || "Sin descargar todavía".to_owned(),
+                    |at| format!("Actualizada {}", ago(at)),
+                ),
+                tone: if state.list.url.contains("doh") {
+                    app::ListTone::Doh
+                } else if state.list.url.contains("malware") {
+                    app::ListTone::Malware
+                } else {
+                    app::ListTone::Ads
+                },
+            })
+            .collect();
+        Ok(DnsGroup {
+            group: dir.group_name(remote),
+            devices: dir.groups.get(&remote).map_or(0, |g| g.devices),
+            enabled: view.profile.is_some() || !view.lists.is_empty(),
+            profile: profile.unwrap_or_else(|| "Sin filtro".to_owned()),
+            summary: lists
+                .iter()
+                .map(|l| l.name.clone())
+                .collect::<Vec<_>>()
+                .join(", "),
+            lists,
+            allowed: u32::try_from(view.allowed_domains.len()).unwrap_or(u32::MAX),
+        })
+    })
+}
+
+fn posture_items(view: &core::PostureView) -> Vec<PostureItem> {
+    acequia_core::CheckKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let value = view.values.iter().find(|v| v.kind() == kind);
+            let meets = view.satisfied.iter().any(|c| c.kind() == kind) && !view.stale;
+            let detail = match value {
+                None => "Sin informar".to_owned(),
+                Some(acequia_core::PostureValue::ClientVersion(v)) => v.to_string(),
+                Some(
+                    acequia_core::PostureValue::OsCurrent(on)
+                    | acequia_core::PostureValue::DiskEncrypted(on)
+                    | acequia_core::PostureValue::ScreenLock(on)
+                    | acequia_core::PostureValue::Firewall(on),
+                ) => if *on { "Sí" } else { "No" }.to_owned(),
+            };
+            PostureItem {
+                check: app_kind(kind),
+                detail,
+                meets,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn posture(admin: &Admin, device: app::DeviceId) -> Pending<DevicePosture> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let remote = a.remote_device(device)?;
+        let AdminReply::Posture(view) = a.call(AdminCall::Posture { device: remote }).await? else {
+            return Err(unexpected());
+        };
+        Ok(DevicePosture {
+            device: a.ctx.directory().device_name(remote),
+            items: posture_items(&view),
+            reported: app::Ago(u64::try_from(view.age.unwrap_or(0)).unwrap_or(0)),
+            rules_affected: 0,
+        })
+    })
+}
+
+// --------------------------------------------------------------- member
+
+pub(super) fn account(admin: &Admin) -> Pending<app::Account> {
+    admin.run(async |a| {
+        let me = a.me().await?;
+        let _ = a.directory().await;
+        let dir = a.ctx.directory();
+        let devices = dir
+            .devices
+            .values()
+            .filter(|d| d.owner == me.user && d.revoked_at.is_none())
+            .count()
+            .max(1);
+        Ok(app::Account {
+            initials: initials(&me.name),
+            guest: dir.users.get(&me.user).is_some_and(|u| u.placeholder),
+            name: me.name.clone(),
+            email: None,
+            provider: None,
+            devices: u32::try_from(devices).unwrap_or(u32::MAX),
+            providers: Vec::new(),
+        })
+    })
+}
+
+pub(super) fn my_devices(admin: &Admin, this_name: String) -> Pending<Vec<MyDevice>> {
+    admin.run(async move |a| {
+        let me = a.me().await?;
+        let _ = a.directory().await;
+        Ok(a.names(None, |n| {
+            let mut mine: Vec<core::DeviceView> = n
+                .dir
+                .devices
+                .values()
+                .filter(|d| d.owner == me.user && d.revoked_at.is_none())
+                .cloned()
+                .collect();
+            mine.sort_by(|x, y| x.name.as_str().cmp(y.name.as_str()));
+            if mine.is_empty() {
+                return vec![MyDevice {
+                    id: n.ids.device(me.device),
+                    name: this_name,
+                    kind: app::DeviceKind::Laptop,
+                    os: String::new(),
+                    this_device: true,
+                    key_expires_days: None,
+                    path: app::PeerPath::Direct { latency_ms: 0 },
+                }];
+            }
+            mine.iter()
+                .map(|d| my_device(n, d, Some(me.device)))
+                .collect()
+        }))
+    })
+}
+
+fn how_to(unmet: &[PostureCheck]) -> String {
+    let steps: Vec<&str> = unmet
+        .iter()
+        .map(|check| match check {
+            PostureCheck::OsCurrent => "Instalá las actualizaciones pendientes del sistema.",
+            PostureCheck::DiskEncrypted => {
+                "Cifrá el disco del sistema (LUKS, FileVault o BitLocker)."
+            }
+            PostureCheck::ScreenLock => "Activá el bloqueo de pantalla con contraseña o PIN.",
+            PostureCheck::Firewall => "Encendé el firewall del sistema.",
+            PostureCheck::ClientVersion => "Actualizá acequia.",
+        })
+        .collect();
+    steps.join(" ")
+}
+
+fn self_explanation(target: String, access: &core::SelfAccess) -> SelfExplanation {
+    let (unmet, schedule) = match access {
+        core::SelfAccess::Allowed | core::SelfAccess::NoAccess => (Vec::new(), None),
+        core::SelfAccess::Unmet { checks, schedule } => (
+            checks.iter().map(|c| app_check(*c)).collect::<Vec<_>>(),
+            schedule.as_ref().map(|state| {
+                if state.active {
+                    "La regla está en horario ahora".to_owned()
+                } else {
+                    "La regla funciona solo en su horario".to_owned()
+                }
+            }),
+        ),
+    };
+    SelfExplanation {
+        target,
+        how_to: how_to(&unmet),
+        unmet,
+        settings_label: "Abrir configuración".to_owned(),
+        schedule,
+    }
+}
+
+/// Why this device cannot reach `target`; `None` when nothing is unmet.
+pub(super) async fn explain_self_remote(
+    a: &Admin,
+    target: acequia_core::DeviceId,
+    name: String,
+) -> Result<Option<SelfExplanation>, BackendError> {
+    let AdminReply::SelfAccess(access) = a
+        .call(AdminCall::ExplainSelf {
+            target: core::SelfTarget::Device(target),
+        })
+        .await?
+    else {
+        return Err(unexpected());
+    };
+    Ok(matches!(access, core::SelfAccess::Unmet { .. }).then(|| self_explanation(name, &access)))
+}
+
+pub(super) fn explain_self(
+    admin: &Admin,
+    target: app::DeviceId,
+    name: String,
+) -> Pending<SelfExplanation> {
+    admin.run(async move |a| {
+        let remote = a.remote_device(target)?;
+        let AdminReply::SelfAccess(access) = a
+            .call(AdminCall::ExplainSelf {
+                target: core::SelfTarget::Device(remote),
+            })
+            .await?
+        else {
+            return Err(unexpected());
+        };
+        Ok(self_explanation(name, &access))
+    })
+}
+
+/// What this device lacks of what the coordinator asks for.
+pub(super) fn check_posture(
+    admin: &Admin,
+    required: Vec<acequia_core::CheckKind>,
+) -> Pending<SelfExplanation> {
+    admin.run(async move |a| {
+        let AdminReply::Posture(view) = a.call(AdminCall::MyPosture).await? else {
+            return Err(unexpected());
+        };
+        let unmet: Vec<PostureCheck> = required
+            .iter()
+            .filter(|kind| view.stale || !view.satisfied.iter().any(|c| c.kind() == **kind))
+            .map(|kind| app_kind(*kind))
+            .collect();
+        Ok(SelfExplanation {
+            target: "este dispositivo".to_owned(),
+            how_to: how_to(&unmet),
+            unmet,
+            settings_label: "Abrir configuración".to_owned(),
+            schedule: None,
+        })
+    })
+}

@@ -3,7 +3,11 @@
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use acequia_core::{CoordinatorKey, DeviceId, DeviceName, InviteCode, OrgDomain, OutboundMode};
+use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
+use acequia_core::{
+    CoordinatorKey, DeviceId, DeviceName, InviteCode, OrgDomain, OutboundMode, PostureReport,
+    PostureRequired,
+};
 use serde::{Deserialize, Serialize};
 
 /// What a request does, which decides who may send it.
@@ -13,6 +17,11 @@ pub enum Access {
     Read,
     /// Changes state: administrators and the operator.
     Change,
+    /// Acts as the device's owner towards the coordinator (admin calls) or
+    /// reads what the coordinator tells that person (notices, posture):
+    /// administrators and the operator. The coordinator then authorizes
+    /// admin calls by the device owner's roles.
+    Account,
 }
 
 /// A request to the service.
@@ -50,6 +59,12 @@ pub enum Request {
     },
     /// Change preferences; fields left `None` keep their value.
     SetPreferences(PreferencesUpdate),
+    /// One call of the coordinator's admin API, made over the device's
+    /// control session as the device's owner ([`Reply::Admin`]).
+    Admin(Box<AdminCall>),
+    /// The posture checks the coordinator asks for and the last report
+    /// sent ([`Reply::Posture`]).
+    Posture,
 }
 
 impl Request {
@@ -64,6 +79,16 @@ impl Request {
             | Self::Logout
             | Self::SetOperator { .. }
             | Self::SetPreferences(_) => Access::Change,
+            Self::Admin(_) | Self::Posture => Access::Account,
+        }
+    }
+
+    /// Largest encoding of this request the service accepts.
+    #[must_use]
+    pub const fn max_len(&self) -> usize {
+        match self {
+            Self::Admin(_) => crate::MAX_ADMIN_REQUEST_BYTES,
+            _ => crate::MAX_REQUEST_BYTES,
         }
     }
 
@@ -81,6 +106,8 @@ impl Request {
             Self::Logout => "logout",
             Self::SetOperator { .. } => "set-operator",
             Self::SetPreferences(_) => "set-preferences",
+            Self::Admin(_) => "admin",
+            Self::Posture => "posture",
         }
     }
 }
@@ -207,6 +234,21 @@ pub enum Reply {
     Logs(Vec<String>),
     /// A change was accepted.
     Done,
+    /// For [`Request::Admin`]: what the coordinator answered.
+    Admin(Box<AdminReply>),
+    /// For [`Request::Posture`].
+    Posture(Box<PostureState>),
+}
+
+/// Posture reporting as the service does it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostureState {
+    /// What the coordinator asks this device to report (empty when no
+    /// rule could require anything, or no session).
+    pub required: PostureRequired,
+    /// The last report the service sent, if any. Checks it could not
+    /// determine on this system are left out (they count as unmet).
+    pub reported: Option<PostureReport>,
 }
 
 /// Why the service refused a request.
@@ -242,6 +284,20 @@ pub enum IpcError {
     /// The change failed.
     #[error("{0}")]
     Failed(String),
+    /// The coordinator refused an admin call.
+    #[error("the coordinator refused: {0}")]
+    Admin(AdminError),
+    /// No control session is identified with the coordinator right now
+    /// (down, logged out or reconnecting); nothing was sent.
+    #[error("not connected to the coordinator")]
+    Offline,
+    /// The coordinator did not answer in time; the call may or may not
+    /// have been applied.
+    #[error("the coordinator did not answer in time")]
+    Timeout,
+    /// The answer does not fit in one IPC message.
+    #[error("the answer is too large")]
+    ReplyTooLarge,
 }
 
 /// The node's state.
@@ -475,16 +531,44 @@ pub struct DnsStats {
 }
 
 /// Event topics a subscriber asks for.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent topics a subscriber may combine freely"
+)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Topics {
     /// [`Event::State`] on every state change.
     pub state: bool,
     /// [`Event::Peers`] when the peers or their online state change.
     pub peers: bool,
+    /// [`Event::Notice`] for every coordinator notice ([`Access::Account`]).
+    pub notices: bool,
+    /// [`Event::Posture`] when what the coordinator asks for or what was
+    /// reported changes ([`Access::Account`]).
+    pub posture: bool,
+}
+
+impl Topics {
+    /// Who may subscribe to these topics.
+    #[must_use]
+    pub const fn access(self) -> Access {
+        if self.notices || self.posture {
+            Access::Account
+        } else {
+            Access::Read
+        }
+    }
+
+    /// Whether any topic is asked for.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.state || self.peers || self.notices || self.posture
+    }
 }
 
 /// What subscribers receive. The subscription's snapshot is the first event
-/// of each topic asked for, in the order state, peers.
+/// of each topic asked for, in the order state, peers, posture (notices have
+/// no snapshot: the app reads requests and posture when it opens).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     /// The node's state changed.
@@ -498,6 +582,10 @@ pub enum Event {
         /// Peers online.
         online: u32,
     },
+    /// The coordinator pushed a notice to this device.
+    Notice(Box<Notice>),
+    /// Posture reporting changed.
+    Posture(Box<PostureState>),
 }
 
 #[cfg(test)]
@@ -539,6 +627,48 @@ mod tests {
         assert_eq!(
             Request::SetPreferences(PreferencesUpdate::default()).access(),
             Access::Change
+        );
+        assert_eq!(
+            Request::Admin(Box::new(AdminCall::WhoAmI)).access(),
+            Access::Account
+        );
+        assert_eq!(Request::Posture.access(), Access::Account);
+        let state = Topics {
+            state: true,
+            peers: true,
+            ..Topics::default()
+        };
+        assert_eq!(state.access(), Access::Read);
+        for topics in [
+            Topics {
+                notices: true,
+                ..state
+            },
+            Topics {
+                posture: true,
+                ..Topics::default()
+            },
+        ] {
+            assert_eq!(topics.access(), Access::Account);
+        }
+    }
+
+    #[test]
+    fn admin_requests_have_a_larger_bound() {
+        assert_eq!(Request::Status.max_len(), crate::MAX_REQUEST_BYTES);
+        assert_eq!(
+            Request::Admin(Box::new(AdminCall::Roles)).max_len(),
+            crate::MAX_ADMIN_REQUEST_BYTES
+        );
+        let request = Request::Admin(Box::new(AdminCall::Rules {
+            filter: acequia_core::control::admin::RuleFilter::All,
+            query: "web".to_owned(),
+            cursor: 0,
+        }));
+        let bytes = crate::codec::encode(&request).unwrap();
+        assert_eq!(
+            crate::codec::decode::<Request>(&bytes, crate::MAX_ADMIN_REQUEST_BYTES).unwrap(),
+            request
         );
     }
 }

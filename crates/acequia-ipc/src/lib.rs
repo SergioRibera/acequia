@@ -13,8 +13,18 @@
 //! validates every field through the `acequia-core` types (`DeviceName`,
 //! `InviteCode`, `CoordinatorKey`, …) and [`OperatorName`].
 //!
-//! Nothing secret crosses this API: no private key, no invite secret in a
-//! reply, no peer underlay endpoint (only whether a peer is online).
+//! Nothing secret crosses this API: no private key, no peer underlay
+//! endpoint (only whether a peer is online). The one secret a reply carries
+//! is the code of an invitation an authorized caller just created through
+//! [`Request::Admin`], answered to that caller only (never in events or
+//! logs; `InviteCode`'s `Debug` hides it).
+//!
+//! Admin calls ([`Request::Admin`]) are relayed over the device's control
+//! session and act as the device's owner, so only administrators and the
+//! operator may make them ([`Access::Account`]); the coordinator then
+//! authorizes each call by that person's roles. The same rule applies to
+//! reading what the coordinator tells that person ([`Topics::notices`],
+//! [`Request::Posture`]).
 
 mod client;
 pub mod codec;
@@ -29,8 +39,8 @@ pub use codec::{CodecError, PROTOCOL_VERSION};
 pub use types::{
     Access, BlocklistStatus, CoordinatorTarget, DnsStats, DnsStatus, Event, ExitNode, IpcError,
     Login, LoginState, NetmapInfo, OperatorName, OperatorNameError, PeerInfo, PeerPage,
-    Preferences, PreferencesUpdate, Reply, Request, Response, SelfDevice, SessionState, Status,
-    SystemDns, Topics, Traffic, TunnelState,
+    PostureState, Preferences, PreferencesUpdate, Reply, Request, Response, SelfDevice,
+    SessionState, Status, SystemDns, Topics, Traffic, TunnelState,
 };
 
 /// Name of the service's system endpoint.
@@ -39,6 +49,20 @@ pub const ENDPOINT_NAME: &str = "acequia.service";
 /// Largest request the service decodes, in bytes. Requests are small (the
 /// largest is a login with an invite code and a device name).
 pub const MAX_REQUEST_BYTES: usize = 4096;
+
+/// Largest admin request the service decodes, in bytes: a rule edit with
+/// every selector full, or a group's allowed domains (up to
+/// [`acequia_core::control::admin::DOMAINS_MAX`] names).
+pub const MAX_ADMIN_REQUEST_BYTES: usize = 256 * 1024;
+
+/// How long the service waits for the coordinator to answer an admin call
+/// before answering [`IpcError::Timeout`]; below [`REPLY_WAIT`] so the
+/// requester gets that answer instead of a dropped connection.
+pub const ADMIN_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Admin calls the service relays at once; more are answered
+/// [`IpcError::Busy`].
+pub const MAX_ADMIN_IN_FLIGHT: usize = 8;
 
 /// Largest message either end accepts: replies and events. A status, a page
 /// of peers or a log tail stays well below it.

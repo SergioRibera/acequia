@@ -1,0 +1,338 @@
+//! A stand-in for the client service: the real istmo endpoint in a private
+//! directory, answering the IPC requests the app sends with a small
+//! organization held in memory, and relaying admin calls to a fake
+//! coordinator that applies changes as a sole administrator would.
+
+use std::net::Ipv6Addr;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use acequia_core::control::admin::{
+    AdminCall, AdminError, AdminReply, Change, DeviceView, Effect, Explanation, Finding, GroupView,
+    Impact, Notice, PortRule, Preview, Role, RoleMember, RuleKey, RuleSpec, RuleSummary, RuleView,
+    ScheduleSpec, SearchHit, Selector, Submitted, Target, UserView, Verdict, VersionView, WhoAmI,
+};
+use acequia_core::{
+    DeviceId, DeviceName, GroupId, LocalId, OrgDomain, OrgId, PortRange, RuleId, UserId,
+};
+use acequia_ipc::{
+    Event, IpcError, LoginState, Preferences, Reply, Request, Response, SelfDevice, SessionState,
+    Status, Topics, Traffic, TunnelState, codec,
+};
+use istmo_plugins::{AccessPolicy, PeerCredentials, Service, SystemServer};
+
+fn id<K: acequia_core::IdKind>(n: u8) -> acequia_core::Id<K> {
+    acequia_core::Id::new(OrgId::from([7; 32]), LocalId::from([n; 16]))
+}
+
+/// The organization the fake coordinator holds.
+#[derive(Debug)]
+pub struct World {
+    pub version: u64,
+    pub rule: RuleSpec,
+    /// Every change submitted, in order.
+    pub submitted: Vec<Change>,
+}
+
+pub fn alice() -> UserId {
+    id(1)
+}
+pub fn laptop() -> DeviceId {
+    id(2)
+}
+pub fn db() -> DeviceId {
+    id(3)
+}
+pub fn devs() -> GroupId {
+    id(4)
+}
+pub fn rule_id() -> RuleId {
+    id(5)
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self {
+            version: 16,
+            rule: RuleSpec {
+                name: "devs a db".to_owned(),
+                description: String::new(),
+                effect: Effect::Allow,
+                enabled: true,
+                who: Selector {
+                    any_of: vec![Target::Group(devs())],
+                    except: Vec::new(),
+                },
+                reaches: Selector {
+                    any_of: vec![Target::Device(db())],
+                    except: Vec::new(),
+                },
+                ports: vec![
+                    PortRule::Tcp(PortRange::single(22)),
+                    PortRule::Tcp(PortRange::single(443)),
+                ],
+                schedule: Some(ScheduleSpec {
+                    days: 0b001_1111,
+                    from: 8 * 60,
+                    to: 20 * 60,
+                    zone: "America/Argentina/Buenos_Aires".to_owned(),
+                }),
+                requires: Vec::new(),
+            },
+            submitted: Vec::new(),
+        }
+    }
+}
+
+impl World {
+    fn summary(&self) -> RuleSummary {
+        RuleSummary {
+            rule: RuleView::Visual {
+                id: rule_id(),
+                rule: self.rule.clone(),
+            },
+            sentence: "devs can access db".to_owned(),
+            created_by: Some(alice()),
+            updated_at: Some(0),
+            version: Some(self.version),
+            pending: None,
+            who_devices: 1,
+            reaches_devices: 1,
+            compliant: 1,
+            broken: false,
+        }
+    }
+
+    fn admin(&mut self, call: AdminCall) -> Result<AdminReply, AdminError> {
+        Ok(match call {
+            AdminCall::WhoAmI => AdminReply::WhoAmI(WhoAmI {
+                user: alice(),
+                name: "Alice".to_owned(),
+                roles: vec![Role::Owner, Role::NetworkAdmin],
+                device: laptop(),
+                policy_version: self.version,
+            }),
+            AdminCall::Requests { .. } => AdminReply::Requests(Vec::new()),
+            AdminCall::Users { cursor: None, .. } => AdminReply::Users(vec![UserView {
+                id: alice(),
+                name: "Alice".to_owned(),
+                placeholder: false,
+                roles: vec![Role::Owner, Role::NetworkAdmin],
+                groups: vec![devs()],
+                devices: 1,
+            }]),
+            AdminCall::Groups { cursor: None, .. } => AdminReply::Groups(vec![GroupView {
+                id: devs(),
+                name: "devs".to_owned(),
+                parents: Vec::new(),
+                devices: 1,
+            }]),
+            AdminCall::Devices { cursor: None, .. } => AdminReply::Devices(
+                [(laptop(), "laptop"), (db(), "db")]
+                    .into_iter()
+                    .map(|(id, name)| DeviceView {
+                        id,
+                        name: DeviceName::try_from(name).unwrap(),
+                        owner: alice(),
+                        groups: if id == laptop() { vec![devs()] } else { vec![] },
+                        created_at: 0,
+                        revoked_at: None,
+                        exit: None,
+                    })
+                    .collect(),
+            ),
+            AdminCall::Users { .. } => AdminReply::Users(Vec::new()),
+            AdminCall::Groups { .. } => AdminReply::Groups(Vec::new()),
+            AdminCall::Devices { .. } => AdminReply::Devices(Vec::new()),
+            AdminCall::ExitNodes => AdminReply::ExitNodes(Vec::new()),
+            AdminCall::Roles => AdminReply::Roles(
+                [Role::Owner, Role::NetworkAdmin]
+                    .into_iter()
+                    .map(|role| RoleMember {
+                        role,
+                        user: alice(),
+                        since: 0,
+                    })
+                    .collect(),
+            ),
+            AdminCall::Rules { cursor: 0, .. } => AdminReply::Rules {
+                rules: vec![self.summary()],
+                version: self.version,
+            },
+            AdminCall::Rules { .. } => AdminReply::Rules {
+                rules: Vec::new(),
+                version: self.version,
+            },
+            AdminCall::Rule { id } if id == rule_id() => AdminReply::Rule(Box::new(self.summary())),
+            AdminCall::Search { .. } => AdminReply::Search {
+                hits: vec![SearchHit {
+                    target: Target::Group(devs()),
+                    name: "devs".to_owned(),
+                    devices: 1,
+                    people: 1,
+                    partner_domain: None,
+                }],
+                total: 1,
+            },
+            AdminCall::Preview { base_version, .. } => {
+                if base_version != self.version {
+                    return Err(AdminError::StaleBase {
+                        current: self.version,
+                    });
+                }
+                AdminReply::Preview(Box::new(Preview {
+                    impact: Impact {
+                        gain_devices: 1,
+                        updated_nodes: 2,
+                        ..Impact::default()
+                    },
+                    summary: "devs can access db".to_owned(),
+                    needs_approval: false,
+                    pending_conflict: None,
+                }))
+            }
+            AdminCall::Submit {
+                change,
+                base_version,
+                ..
+            } => {
+                if base_version != self.version {
+                    return Err(AdminError::StaleBase {
+                        current: self.version,
+                    });
+                }
+                if let Change::RuleUpdate { rule, .. } = &change {
+                    self.rule = rule.clone();
+                }
+                self.submitted.push(change);
+                self.version += 1;
+                AdminReply::Submitted(Submitted::Applied {
+                    version: self.version,
+                })
+            }
+            AdminCall::History { .. } => AdminReply::History(vec![VersionView {
+                version: self.version,
+                author: Some(alice()),
+                approver: None,
+                request: None,
+                summary: "Edited devs a db".to_owned(),
+                note: String::new(),
+                impact: None,
+                change: self.submitted.last().cloned(),
+                created_at: 0,
+            }]),
+            AdminCall::Explain { .. } => AdminReply::Explanation(Box::new(Explanation {
+                verdict: Verdict::Allowed,
+                deciding: vec![Finding {
+                    rule: RuleKey::Rule(rule_id()),
+                    name: Some(self.rule.name.clone()),
+                    block: false,
+                    grant: Vec::new(),
+                    principal_path: Vec::new(),
+                    resource_path: Vec::new(),
+                    owner: None,
+                    schedule: None,
+                    requirements: Vec::new(),
+                }],
+                overridden: Vec::new(),
+                unmet: Vec::new(),
+                other_ports: Vec::new(),
+                posture_age: None,
+            })),
+            _ => return Err(AdminError::Forbidden),
+        })
+    }
+}
+
+fn status() -> Status {
+    Status {
+        version: "0.1.0".to_owned(),
+        login: LoginState::LoggedIn(Box::new(SelfDevice {
+            id: laptop(),
+            name: DeviceName::try_from("laptop").unwrap(),
+            domain: OrgDomain::try_from("acme.example").unwrap(),
+            ipv6: Ipv6Addr::LOCALHOST,
+            ipv4: None,
+            coordinator: "127.0.0.1:7447".parse().unwrap(),
+        })),
+        want_up: true,
+        session: SessionState::Connected,
+        tunnel: TunnelState::Up {
+            interface: "acequia0".to_owned(),
+        },
+        netmap: None,
+        traffic: Traffic::default(),
+        preferences: Preferences {
+            accept_dns: true,
+            exit_node: None,
+        },
+        operator: None,
+        last_error: None,
+    }
+}
+
+struct Fake(Arc<Mutex<World>>);
+
+impl Service for Fake {
+    fn request(&self, _peer: &PeerCredentials, request: Vec<u8>) -> Option<Vec<u8>> {
+        let request =
+            codec::decode::<Request>(&request, acequia_ipc::MAX_ADMIN_REQUEST_BYTES).ok()?;
+        let response: Response = match request {
+            Request::Status => Ok(Reply::Status(Box::new(status()))),
+            Request::Peers { offset, .. } => Ok(Reply::Peers(acequia_ipc::PeerPage {
+                netmap_version: 1,
+                total: 0,
+                offset,
+                peers: Vec::new(),
+            })),
+            Request::Admin(call) => self
+                .0
+                .lock()
+                .unwrap()
+                .admin(*call)
+                .map(|reply| Reply::Admin(Box::new(reply)))
+                .map_err(IpcError::Admin),
+            _ => Err(IpcError::Invalid("not in the fake".to_owned())),
+        };
+        codec::encode(&response).ok()
+    }
+
+    fn subscribe(&self, _peer: &PeerCredentials, topics: &[u8]) -> Option<Vec<u8>> {
+        let topics = codec::decode::<Topics>(topics, 64).ok()?;
+        let mut snapshot = Vec::new();
+        if topics.state {
+            snapshot.push(Event::State(Box::new(status())));
+        }
+        if topics.peers {
+            snapshot.push(Event::Peers {
+                netmap_version: 1,
+                total: 0,
+                online: 0,
+            });
+        }
+        codec::encode(&snapshot).ok()
+    }
+}
+
+/// The fake service, serving in `dir` until dropped.
+pub struct FakeService {
+    pub world: Arc<Mutex<World>>,
+    server: SystemServer,
+}
+
+impl FakeService {
+    pub fn start(dir: &Path) -> Self {
+        let world = Arc::new(Mutex::new(World::default()));
+        let server = acequia_ipc::endpoint()
+            .with_directory(dir)
+            .serve_service(AccessPolicy::AnyUser, Fake(Arc::clone(&world)))
+            .unwrap();
+        Self { world, server }
+    }
+
+    /// Pushes a coordinator notice to the subscribers.
+    pub fn notify(&self, notice: Notice) {
+        let bytes = codec::encode(&Event::Notice(Box::new(notice))).unwrap();
+        self.server.publisher().publish(&bytes).unwrap();
+    }
+}

@@ -5,18 +5,23 @@
 //! request is authorized from the peer's OS credentials ([`Caller`]):
 //! reads are allowed to everyone, changes only to administrators (root,
 //! elevated Windows administrators, `LocalSystem`) and the operator account
-//! set with `SetOperator`. Requests are capped at
-//! [`acequia_ipc::MAX_REQUEST_BYTES`] before decoding; refusals are logged
-//! with the caller's account and the request's name only, at most a few
-//! times a minute.
+//! set with `SetOperator`. Admin calls, coordinator notices and posture act
+//! as (or read about) the device's owner and follow the rule of changes
+//! ([`Access::Account`]): the coordinator then authorizes each admin call
+//! by that person's roles. Requests are capped at
+//! [`acequia_ipc::MAX_ADMIN_REQUEST_BYTES`] before decoding and at
+//! [`acequia_ipc::MAX_REQUEST_BYTES`] for everything but admin calls;
+//! refusals are logged with the caller's account and the request's name
+//! only, at most a few times a minute.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use acequia_core::control::admin::AdminCall;
 use acequia_ipc::{
-    Access, IpcError, MAX_LOG_LINES, MAX_PEERS_PAGE, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Reply,
-    Request, Response, Topics, codec,
+    ADMIN_TIMEOUT, Access, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES, MAX_MESSAGE_BYTES,
+    MAX_PEERS_PAGE, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Reply, Request, Response, Topics, codec,
 };
 use istmo_plugins::{AccessPolicy, PeerCredentials, Service, UserId};
 use tokio::runtime::Handle;
@@ -28,6 +33,9 @@ use crate::daemon::{Change, Command, Shared};
 const MAX_TOPICS_BYTES: usize = 64;
 /// How long a change waits for the daemon task to take and answer it.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long an admin call waits for the daemon task to relay and answer
+/// it: the daemon's own coordinator timeout plus the time to hand it over.
+const ADMIN_WAIT: Duration = ADMIN_TIMEOUT.saturating_add(Duration::from_secs(1));
 /// Refusals logged at `WARN` per minute; the rest go to `DEBUG`.
 const DENIALS_LOGGED_PER_MINUTE: u64 = 10;
 
@@ -51,7 +59,7 @@ impl Caller {
     pub fn may(&self, access: Access, operator: Option<&UserId>) -> bool {
         match access {
             Access::Read => true,
-            Access::Change => self.admin || operator == Some(&self.user),
+            Access::Change | Access::Account => self.admin || operator == Some(&self.user),
         }
     }
 }
@@ -112,26 +120,36 @@ impl IpcHandler {
     #[must_use]
     pub fn handle(&self, caller: &Caller, request: &[u8]) -> Vec<u8> {
         let response = self.respond(caller, request);
-        codec::encode(&response).unwrap_or_else(|error| {
-            tracing::error!(%error, "cannot encode an IPC reply");
-            codec::encode(&Response::Err(IpcError::Failed(
-                "internal error".to_owned(),
-            )))
-            .unwrap_or_default()
-        })
+        let encoded = match codec::encode(&response) {
+            Ok(encoded) if encoded.len() <= MAX_MESSAGE_BYTES as usize => Ok(encoded),
+            Ok(_) => Err(IpcError::ReplyTooLarge),
+            Err(error) => {
+                tracing::error!(%error, "cannot encode an IPC reply");
+                Err(IpcError::Failed("internal error".to_owned()))
+            }
+        };
+        encoded.unwrap_or_else(|error| codec::encode(&Response::Err(error)).unwrap_or_default())
     }
 
     fn respond(&self, caller: &Caller, bytes: &[u8]) -> Response {
-        let request = codec::decode::<Request>(bytes, MAX_REQUEST_BYTES).map_err(|error| {
-            tracing::debug!(%error, "undecodable IPC request");
-            match error {
-                codec::CodecError::TooLarge { .. } => IpcError::TooLarge,
-                codec::CodecError::UnsupportedVersion { .. } => IpcError::UnsupportedVersion {
-                    supported: PROTOCOL_VERSION,
-                },
-                codec::CodecError::Malformed | codec::CodecError::Encode => IpcError::Malformed,
-            }
-        })?;
+        let request =
+            codec::decode::<Request>(bytes, MAX_ADMIN_REQUEST_BYTES).map_err(|error| {
+                tracing::debug!(%error, "undecodable IPC request");
+                match error {
+                    codec::CodecError::TooLarge { .. } => IpcError::TooLarge,
+                    // Only admin calls may be this long.
+                    codec::CodecError::Malformed if bytes.len() > MAX_REQUEST_BYTES => {
+                        IpcError::TooLarge
+                    }
+                    codec::CodecError::UnsupportedVersion { .. } => IpcError::UnsupportedVersion {
+                        supported: PROTOCOL_VERSION,
+                    },
+                    codec::CodecError::Malformed | codec::CodecError::Encode => IpcError::Malformed,
+                }
+            })?;
+        if bytes.len() > request.max_len() {
+            return Err(IpcError::TooLarge);
+        }
         let operator = self.shared.operator();
         if !caller.may(request.access(), operator.as_ref()) {
             self.denials.log(caller, request.name());
@@ -162,7 +180,30 @@ impl IpcHandler {
             Request::Logout => self.change(Change::Logout),
             Request::SetOperator { user } => self.change(Change::SetOperator(user)),
             Request::SetPreferences(update) => self.change(Change::SetPreferences(update)),
+            Request::Admin(call) => self.admin(call),
+            Request::Posture => Ok(Reply::Posture(Box::new(self.shared.posture()))),
         }
+    }
+
+    /// Relays an admin call through the daemon task, which owns the
+    /// control session.
+    fn admin(&self, call: Box<AdminCall>) -> Response {
+        let (reply, answer) = oneshot::channel();
+        let commands = self.commands.clone();
+        self.runtime.block_on(async move {
+            tokio::time::timeout(ADMIN_WAIT, async {
+                commands
+                    .send(Command::Admin(call, reply))
+                    .await
+                    .map_err(|_| IpcError::Failed("the service is stopping".to_owned()))?;
+                answer
+                    .await
+                    .map_err(|_| IpcError::Failed("the service is stopping".to_owned()))?
+            })
+            .await
+            .map_err(|_| IpcError::Timeout)?
+            .map(|reply| Reply::Admin(Box::new(reply)))
+        })
     }
 
     fn change(&self, change: Change) -> Response {
@@ -184,10 +225,15 @@ impl IpcHandler {
         })
     }
 
-    /// Answers a subscription: everyone may follow state and peers.
-    fn subscribe(&self, topics_bytes: &[u8]) -> Option<Vec<u8>> {
+    /// Answers a subscription: everyone may follow state and peers;
+    /// notices and posture need [`Access::Account`].
+    fn subscribe(&self, caller: &Caller, topics_bytes: &[u8]) -> Option<Vec<u8>> {
         let topics = topics(topics_bytes)?;
-        if !topics.state && !topics.peers {
+        if !topics.any() {
+            return None;
+        }
+        if !caller.may(topics.access(), self.shared.operator().as_ref()) {
+            self.denials.log(caller, "subscribe");
             return None;
         }
         codec::encode(&self.shared.snapshot(topics)).ok()
@@ -202,8 +248,8 @@ impl Service for IpcService {
         Some(self.0.handle(&Caller::from(peer), &request))
     }
 
-    fn subscribe(&self, _peer: &PeerCredentials, topics: &[u8]) -> Option<Vec<u8>> {
-        self.0.subscribe(topics)
+    fn subscribe(&self, peer: &PeerCredentials, topics: &[u8]) -> Option<Vec<u8>> {
+        self.0.subscribe(&Caller::from(peer), topics)
     }
 }
 
@@ -260,22 +306,22 @@ mod tests {
         );
         assert!(!other.may(Access::Change, Some(&op)));
         assert!(!other.may(Access::Change, None));
+        // Admin calls, notices and posture: the same rule.
+        assert!(root.may(Access::Account, None));
+        assert!(operator.may(Access::Account, Some(&op)));
+        assert!(!operator.may(Access::Account, None));
+        assert!(!other.may(Access::Account, Some(&op)));
     }
 
     #[test]
     fn topics_are_bounded() {
-        let bytes = codec::encode(&Topics {
+        let asked = Topics {
             state: true,
-            peers: false,
-        })
-        .unwrap();
-        assert_eq!(
-            topics(&bytes),
-            Some(Topics {
-                state: true,
-                peers: false
-            })
-        );
+            notices: true,
+            ..Topics::default()
+        };
+        let bytes = codec::encode(&asked).unwrap();
+        assert_eq!(topics(&bytes), Some(asked));
         assert_eq!(topics(&[0u8; MAX_TOPICS_BYTES + 1]), None);
         assert_eq!(topics(b"state"), None);
     }

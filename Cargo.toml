@@ -195,6 +195,8 @@ option_if_let_else = "allow"
 
 [dev-dependencies]
 freya-testing = "0.5"
+# The real-backend flow serves a stand-in service in a temporary directory.
+tempfile.workspace = true
 
 # istmo from git until its next release: the desktop module of `istmo-vpn`
 # (tunnel device, link setup, system DNS, network monitor) is only on

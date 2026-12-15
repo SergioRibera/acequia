@@ -6,7 +6,7 @@ mod common;
 use std::time::Duration;
 
 use acequia::backend::mock::{Fault, MockConfig, Scenario};
-use acequia::backend::{Connection, Notice};
+use acequia::backend::{Connection, Notice, NoticeChannel};
 use acequia::ui::nav::{Route, Tab};
 use common::{Harness, Opts};
 use freya::prelude::{Key, NamedKey};
@@ -177,6 +177,7 @@ fn notices_go_to_snackbar_or_os() {
         body: "Sergio pide activar una regla".into(),
         action: Some("Revisar".into()),
         link: "acequia://requests/1".into(),
+        channel: NoticeChannel::Adaptive,
     };
     h.backend.notify(notice.clone());
     h.settle();
@@ -411,4 +412,73 @@ fn auditor_cannot_change_rules() {
     assert!(!h.has("Solicitudes (2)"));
     h.click("Probar acceso");
     assert!(h.has("Probar acceso"));
+}
+
+/// The admin flow on the real backend: the app's IPC client against a
+/// stand-in for the service (the real istmo endpoint) whose admin calls
+/// reach a fake coordinator.
+#[cfg(unix)]
+#[test]
+fn edit_rule_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use acequia_core::control::admin::{
+        AdminEvent, Change as CoreChange, Notice as CoreNotice, PortRule,
+    };
+    use common::service::{FakeService, alice};
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::Rules))),
+        backend,
+    );
+
+    h.wait_for("Lunes a viernes, 8:00 a 20:00");
+    h.click("Lunes a viernes, 8:00 a 20:00");
+    h.wait_for("TCP 22 (SSH) y 443 (HTTPS)");
+    h.click("TCP 22 (SSH) y 443 (HTTPS)");
+    h.click("RDP 3389");
+    h.click("Listo");
+    h.click("Revisar cambios");
+    h.wait_for("Aplicar");
+    assert!(
+        h.has_part("Sos la única persona con el rol Admin de red"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("Aplicar");
+    h.wait_for("Regla aplicada como v17");
+    {
+        let submitted = service.world.lock().unwrap().submitted.clone();
+        let [CoreChange::RuleUpdate { rule, .. }] = submitted.as_slice() else {
+            panic!("{submitted:?}")
+        };
+        assert!(
+            rule.ports
+                .contains(&PortRule::Tcp(acequia_core::PortRange::single(3389))),
+            "{:?}",
+            rule.ports
+        );
+        assert_eq!(rule.name, "devs a db");
+    }
+
+    // A request awaiting approval goes to the OS even with the app open.
+    service.notify(CoreNotice::Admin(AdminEvent::RequestCreated {
+        id: acequia_core::ChangeRequestId::new(alice().org(), acequia_core::LocalId::from([9; 16])),
+        author: alice(),
+        summary: "enable a rule".to_owned(),
+    }));
+    for _ in 0..250 {
+        if !h.platform.notified.borrow().is_empty() {
+            break;
+        }
+        h.wait(20);
+    }
+    let notified = h.platform.notified.borrow();
+    assert_eq!(notified.len(), 1, "{notified:?}");
+    assert_eq!(notified[0].title, "Solicitud de cambio");
+    assert_eq!(notified[0].channel, NoticeChannel::Os);
 }
