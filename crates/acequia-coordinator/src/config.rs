@@ -126,7 +126,7 @@ pub struct InviteConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ServeConfig {
     /// UDP address of the zudp control listener. Default: `[::]:7447`
-    /// ([`DEFAULT_PORT`] on every address, IPv4 included where the system
+    /// ([`crate::server::DEFAULT_PORT`] on every address, IPv4 included where the system
     /// maps it into IPv6).
     pub listen: Option<SocketAddr>,
     /// The coordinator's transport key (X25519), the key nodes pin.
