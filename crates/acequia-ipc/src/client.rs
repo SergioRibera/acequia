@@ -1,0 +1,156 @@
+//! The requester side: what the app and the CLI use.
+
+use std::time::Duration;
+
+use istmo_plugins::{EndpointError, Subscription, SystemEndpoint};
+
+use crate::codec::{self, CodecError};
+use crate::types::{Event, IpcError, Reply, Request, Response, Topics};
+use crate::{MAX_MESSAGE_BYTES, endpoint};
+
+/// Why a request did not get a reply.
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    /// The service could not be reached (not running, busy, or not the
+    /// account the endpoint trusts).
+    #[error("cannot reach the acequia service")]
+    Endpoint(#[source] EndpointError),
+    /// The reply did not decode.
+    #[error("unreadable reply from the acequia service")]
+    Codec(#[source] CodecError),
+    /// The service refused the request.
+    #[error(transparent)]
+    Service(IpcError),
+}
+
+/// Client of the service's endpoint.
+#[derive(Debug, Clone)]
+pub struct Client {
+    endpoint: SystemEndpoint,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self {
+            endpoint: endpoint(),
+        }
+    }
+}
+
+impl From<SystemEndpoint> for Client {
+    /// A client of `endpoint`, e.g. [`endpoint`] with another directory
+    /// (tests, a non-default service setup).
+    fn from(endpoint: SystemEndpoint) -> Self {
+        Self { endpoint }
+    }
+}
+
+impl Client {
+    /// Sends `request` and waits for the reply (blocking).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] when the service is unreachable, refuses the request
+    /// or answers something unreadable.
+    pub fn request(&self, request: &Request) -> Result<Reply, ClientError> {
+        let body = codec::encode(request).map_err(ClientError::Codec)?;
+        let reply = self
+            .endpoint
+            .request(&body)
+            .map_err(ClientError::Endpoint)?;
+        decode_response(&reply)
+    }
+
+    /// [`Self::request`] for async code, on any executor.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::request`].
+    pub async fn request_async(&self, request: &Request) -> Result<Reply, ClientError> {
+        let body = codec::encode(request).map_err(ClientError::Codec)?;
+        let reply = self
+            .endpoint
+            .request_async(&body)
+            .await
+            .map_err(ClientError::Endpoint)?;
+        decode_response(&reply)
+    }
+
+    /// Subscribes to `topics`. The returned stream starts with the snapshot
+    /// events ([`EventStream::snapshot`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] when the service is unreachable or refuses.
+    pub fn subscribe(&self, topics: Topics) -> Result<EventStream, ClientError> {
+        let body = codec::encode(&topics).map_err(ClientError::Codec)?;
+        let subscription = self
+            .endpoint
+            .subscribe(&body)
+            .map_err(ClientError::Endpoint)?;
+        EventStream::new(subscription)
+    }
+}
+
+fn decode_response(bytes: &[u8]) -> Result<Reply, ClientError> {
+    codec::decode::<Response>(bytes, MAX_MESSAGE_BYTES as usize)
+        .map_err(ClientError::Codec)?
+        .map_err(ClientError::Service)
+}
+
+/// Events of a subscription.
+#[derive(Debug)]
+pub struct EventStream {
+    subscription: Subscription,
+    snapshot: Vec<Event>,
+}
+
+impl EventStream {
+    fn new(subscription: Subscription) -> Result<Self, ClientError> {
+        let snapshot =
+            codec::decode::<Vec<Event>>(subscription.snapshot(), MAX_MESSAGE_BYTES as usize)
+                .map_err(ClientError::Codec)?;
+        Ok(Self {
+            subscription,
+            snapshot,
+        })
+    }
+
+    /// The state when the subscription started: one event per topic.
+    #[must_use]
+    pub fn snapshot(&self) -> &[Event] {
+        &self.snapshot
+    }
+
+    /// The next event (blocking); `None` after `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Endpoint`] once the subscription ended (the service
+    /// stopped or dropped a subscriber that fell behind: subscribe again).
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<Option<Event>, ClientError> {
+        self.subscription
+            .recv_timeout(timeout)
+            .map_err(ClientError::Endpoint)?
+            .map(|bytes| decode_event(&bytes))
+            .transpose()
+    }
+
+    /// The next event, for async code on any executor.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::recv_timeout`].
+    pub async fn recv_async(&self) -> Result<Event, ClientError> {
+        let bytes = self
+            .subscription
+            .recv_async()
+            .await
+            .map_err(ClientError::Endpoint)?;
+        decode_event(&bytes)
+    }
+}
+
+fn decode_event(bytes: &[u8]) -> Result<Event, ClientError> {
+    codec::decode::<Event>(bytes, MAX_MESSAGE_BYTES as usize).map_err(ClientError::Codec)
+}

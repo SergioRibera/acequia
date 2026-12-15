@@ -72,6 +72,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "acequia-ipc"
+version = "0.1.0"
+dependencies = [
+ "acequia-core",
+ "istmo-plugins",
+ "postcard",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "acequia-policy"
 version = "0.1.0"
 dependencies = [
