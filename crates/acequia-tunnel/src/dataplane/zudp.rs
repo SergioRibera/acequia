@@ -66,7 +66,9 @@ const PENDING_PER_PEER: usize = 32;
 const DIAL_QUEUE: usize = 256;
 /// Endpoints of one peer tried directly at once.
 const MAX_DIRECT: usize = 8;
-/// Local endpoints reported, the most the coordinator keeps per device.
+/// Local endpoints reported, the most the coordinator keeps per device
+/// (interfaces are listed only on desktop).
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 const MAX_LOCAL_ENDPOINTS: usize = 16;
 /// Endpoints kept for peers the daemon has not allowed yet.
 const MAX_UNALLOWED_ENDPOINTS: usize = 4096;

@@ -12,6 +12,16 @@
 //! hello. The scope lives in a thread-local set only for the duration of one
 //! synchronous encode or decode call, so it never leaks across calls.
 
+// The `HOME` initializer is `const`; clippy still reports it on targets
+// with emulated thread locals (Android), where the macro expands otherwise.
+#![cfg_attr(
+    target_os = "android",
+    allow(
+        clippy::missing_const_for_thread_local,
+        reason = "false positive on emulated thread locals"
+    )
+)]
+
 use std::cell::Cell;
 
 use serde::de::Error as _;
