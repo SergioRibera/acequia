@@ -361,7 +361,7 @@
           })
         );
       in
-      {
+      rec {
         packages = {
           default = products.client.wrapped;
           acequia = products.client.wrapped;
@@ -429,6 +429,59 @@
             ]
           );
         };
+
+        # Android: the default shell plus the SDK (platform 34, its
+        # android.jar, which the build script of Freya's `mundy` reads), the
+        # NDK, a JDK and Gradle, so `just build-android` and the Android
+        # clippy run without Android Studio. The SDK is unfree; its license
+        # is accepted here for this shell only.
+        devShells.android =
+          let
+            androidPkgs = import nixpkgs {
+              inherit system;
+              config = {
+                allowUnfree = true;
+                android_sdk.accept_license = true;
+              };
+            };
+            android = androidPkgs.androidenv.composeAndroidPackages {
+              platformVersions = [ "34" ];
+              buildToolsVersions = [ "34.0.0" ];
+              includeNDK = true;
+              abiVersions = [
+                "arm64-v8a"
+                "x86_64"
+              ];
+            };
+            sdk = "${android.androidsdk}/libexec/android-sdk";
+            # The NDK's clang for the C/C++ that build scripts compile
+            # (GameActivity, ring, blake3), at the app's minSdk.
+            llvm = "${sdk}/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64/bin";
+          in
+          pkgs.mkShell {
+            inputsFrom = [ devShells.default ];
+            packages = [
+              android.androidsdk
+              pkgs.jdk17
+              pkgs.gradle
+            ];
+            ANDROID_HOME = sdk;
+            ANDROID_SDK_ROOT = sdk;
+            ANDROID_NDK_ROOT = "${sdk}/ndk-bundle";
+            ANDROID_JAR = "${sdk}/platforms/android-34/android.jar";
+            JAVA_HOME = pkgs.jdk17.home;
+            CC_aarch64_linux_android = "${llvm}/aarch64-linux-android26-clang";
+            CXX_aarch64_linux_android = "${llvm}/aarch64-linux-android26-clang++";
+            AR_aarch64_linux_android = "${llvm}/llvm-ar";
+            CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = "${llvm}/aarch64-linux-android26-clang";
+            CC_x86_64_linux_android = "${llvm}/x86_64-linux-android26-clang";
+            CXX_x86_64_linux_android = "${llvm}/x86_64-linux-android26-clang++";
+            AR_x86_64_linux_android = "${llvm}/llvm-ar";
+            CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER = "${llvm}/x86_64-linux-android26-clang";
+            # aapt2 from Maven is a dynamically linked binary that cannot
+            # run on NixOS; use the SDK's.
+            GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdk}/build-tools/34.0.0/aapt2";
+          };
 
         formatter = pkgs.nixfmt-rfc-style;
       }

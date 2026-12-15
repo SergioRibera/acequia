@@ -15,13 +15,14 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
 
 # Android debug APK. The `io.github.sergioribera.istmo` Gradle plugin runs
-# cargo for every ABI; `./gradlew istmoDoctor` checks the toolchain.
+# cargo for every ABI; `gradle istmoDoctor` checks the toolchain. Run it in
+# `nix develop .#android` (SDK, NDK, JDK and Gradle).
 build-android:
-    cd android && ./gradlew assembleDebug
+    cd android && gradle assembleDebug
 
 # Play Store release bundle. Requires the ANDROID_RELEASE_* env vars.
 release-android:
-    cd android && ./gradlew bundleRelease
+    cd android && gradle bundleRelease
 
 # iOS simulator build. `cargo check` writes the xcodegen fragment
 # (`istmo-plugins.yml`) before the project is generated; Xcode's pre-build
@@ -114,9 +115,11 @@ clippy-cross crates="acequia-service" targets=cross_targets args="":
     done
 
 # Clippy for Android and iOS the same way (`clippy-cross`): the tunnel
-# core with the OS tunnel (`mobile`), the iOS packet tunnel extension and
-# the shared crates it links (`acequia-dns` without blocklist downloads,
-# as the tunnel links it).
+# core with the OS tunnel (`mobile`), the iOS packet tunnel extension, the
+# shared crates it links (`acequia-dns` without blocklist downloads, as
+# the tunnel links it) and the app. The app's Android build scripts need
+# the Android SDK and NDK (Freya's `mundy` reads android.jar, GameActivity
+# compiles C++): run it in `nix develop .#android`.
 
 mobile_targets := "aarch64-linux-android x86_64-linux-android aarch64-apple-ios aarch64-apple-ios-sim"
 
@@ -124,3 +127,4 @@ clippy-mobile targets=mobile_targets:
     just clippy-cross "acequia-tunnel acequia-ios-tunnel" "{{targets}}" "--features acequia-tunnel/mobile"
     just clippy-cross "acequia-core acequia-ipc acequia-session" "{{targets}}"
     just clippy-cross acequia-dns "{{targets}}" --no-default-features
+    just clippy-cross acequia "{{targets}}"
