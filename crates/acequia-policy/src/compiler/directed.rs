@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use acequia_core::{DeviceId, InboundRule, Subject};
 
-use super::{Compiler, Direction, Scratch, SharedAnswers, rules};
+use super::{Action, Compiler, Direction, Scratch, SharedAnswers, rules};
 use crate::policy::CompileError;
 
 /// What a node's netmap carries ahead of time.
@@ -31,6 +31,8 @@ pub struct NetmapView {
     /// matching devices the node knows (outbound peers and devices that
     /// connected to it).
     pub group_rules: BTreeSet<InboundRule>,
+    /// Exit nodes the node may send its internet traffic through.
+    pub exits: BTreeSet<DeviceId>,
 }
 
 /// A node's view split by direction.
@@ -42,6 +44,8 @@ pub struct DirectedView {
     /// that admits it, naming the device: what [`Compiler::allows`] gives
     /// for each pair, served when the device connects.
     pub inbound: BTreeMap<DeviceId, BTreeSet<InboundRule>>,
+    /// Devices that may use the node as exit node.
+    pub exit_users: BTreeSet<DeviceId>,
 }
 
 /// Whether the outbound pass ran for the node and marked its peers.
@@ -76,19 +80,10 @@ impl Compiler {
         if source == target {
             return Ok(None);
         }
-        let index = &self.index;
-        let permits: Vec<usize> = (0..)
-            .zip(&self.permits)
-            .filter(|(_, permit)| permit.scoped.principal.contains(index, source))
-            .map(|(position, _)| position)
-            .collect();
-        let forbids: Vec<usize> = (0..)
-            .zip(&self.forbids)
-            .filter(|(_, forbid)| forbid.principal.contains(index, source))
-            .map(|(position, _)| position)
-            .collect();
+        let (permits, forbids) = self.principal_policies(Action::Connect, source);
         let mut matched = Vec::new();
         self.decide_with(
+            Action::Connect,
             source,
             target,
             Direction::Outbound,
@@ -189,8 +184,8 @@ impl Compiler {
 
     /// Marks and lists in `scratch.peers` the devices `node` may connect to.
     /// The node's policies must be selected in the current epoch.
-    fn outbound_at(&self, node: u32, scratch: &mut Scratch) {
-        let index = &self.index;
+    pub(super) fn outbound_at(&self, node: u32, scratch: &mut Scratch) {
+        let index = &*self.index;
         let Scratch {
             epoch,
             seen_outbound,
@@ -205,7 +200,11 @@ impl Compiler {
         let epoch = *epoch;
         candidates.clear();
         for &permit in outbound_permits.iter() {
-            for &target in self.permits[permit].scoped.resource.members(index) {
+            let others =
+                self.connect.permits[permit]
+                    .scoped
+                    .others(index, node, Direction::Outbound);
+            for &target in others {
                 let at = target as usize;
                 if target != node && seen_outbound[at] != epoch {
                     seen_outbound[at] = epoch;
@@ -230,18 +229,18 @@ impl Compiler {
     }
 
     fn outbound_len_at(&self, node: u32, cap: usize, scratch: &mut Scratch) -> usize {
-        let index = &self.index;
+        let index = &*self.index;
         scratch.clear_lists();
         self.select_policies(node, scratch);
         let decides = !scratch.outbound_forbids.is_empty()
-            || scratch
-                .outbound_permits
-                .iter()
-                .any(|&permit| self.permits[permit].scoped.conditional);
+            || scratch.outbound_permits.iter().any(|&permit| {
+                let scoped = &self.connect.permits[permit].scoped;
+                scoped.conditional || scoped.same_owner
+            });
         if let [permit] = scratch.outbound_permits[..]
             && !decides
         {
-            let members = self.permits[permit].scoped.resource.members(index);
+            let members = self.connect.permits[permit].scoped.resource.members(index);
             let len = members.len() - usize::from(members.binary_search(&node).is_ok());
             return len.min(cap);
         }
@@ -255,7 +254,11 @@ impl Compiler {
         } = scratch;
         let mut len = 0;
         for &permit in outbound_permits.iter() {
-            for &target in self.permits[permit].scoped.resource.members(index) {
+            let others =
+                self.connect.permits[permit]
+                    .scoped
+                    .others(index, node, Direction::Outbound);
+            for &target in others {
                 if len >= cap {
                     return cap;
                 }
@@ -296,6 +299,7 @@ impl Compiler {
                 .map(|&device| self.index.device(device))
                 .collect(),
             group_rules,
+            exits: self.exits_at(node, &mut scratch.decision.exit_cache),
         }
     }
 
@@ -310,14 +314,14 @@ impl Compiler {
         outbound: OutboundPeers,
         out: &mut BTreeSet<InboundRule>,
     ) {
-        let index = &self.index;
+        let index = &*self.index;
         scratch.grouped.clear();
         scratch.grouped.extend(
             scratch
                 .inbound_permits
                 .iter()
                 .copied()
-                .filter(|&permit| self.permits[permit].subject.is_some()),
+                .filter(|&permit| self.connect.permits[permit].subject.is_some()),
         );
         if scratch.grouped.is_empty() {
             return;
@@ -338,7 +342,7 @@ impl Compiler {
             ..
         } = scratch;
         let epoch = *epoch;
-        let principal = |permit: usize| self.permits[permit].scoped.principal;
+        let principal = |permit: usize| self.connect.permits[permit].scoped.principal;
         denied.clear();
         known_denied.clear();
         for &sender in candidates.iter() {
@@ -395,7 +399,7 @@ impl Compiler {
     /// `forbid`, or of a conditional permit (Cedar may refuse to evaluate).
     /// Walks whichever side is smaller.
     fn collect_suspects(&self, node: u32, scratch: &mut Scratch) {
-        let index = &self.index;
+        let index = &*self.index;
         let Scratch {
             epoch,
             seen_inbound,
@@ -407,17 +411,17 @@ impl Compiler {
             ..
         } = scratch;
         let epoch = *epoch;
-        let principal = |permit: usize| self.permits[permit].scoped.principal;
+        let principal = |permit: usize| self.connect.permits[permit].scoped.principal;
         suspects.clear();
         suspects.extend(
             inbound_forbids
                 .iter()
-                .map(|&forbid| self.forbids[forbid].principal),
+                .map(|&forbid| self.connect.forbids[forbid].principal),
         );
         suspects.extend(
             inbound_permits
                 .iter()
-                .filter(|&&permit| self.permits[permit].scoped.conditional)
+                .filter(|&&permit| self.connect.permits[permit].scoped.conditional)
                 .map(|&permit| principal(permit)),
         );
         candidates.clear();
@@ -461,7 +465,7 @@ impl Compiler {
     }
 
     fn directed_view_at(&self, node: u32, scratch: &mut Scratch) -> DirectedView {
-        let index = &self.index;
+        let index = &*self.index;
         let epoch = scratch.begin(index.slot_count());
         self.select_policies(node, scratch);
         self.outbound_at(node, scratch);
@@ -481,7 +485,11 @@ impl Compiler {
 
         candidates.clear();
         for &permit in inbound_permits.iter() {
-            for &sender in self.permits[permit].scoped.principal.members(index) {
+            let others =
+                self.connect.permits[permit]
+                    .scoped
+                    .others(index, node, Direction::Inbound);
+            for &sender in others {
                 let at = sender as usize;
                 if sender != node && seen_inbound[at] != epoch {
                     seen_inbound[at] = epoch;
@@ -525,12 +533,16 @@ impl Compiler {
         for &permit in grouped.iter() {
             self.add_group_rules(permit, node, &mut group_rules);
         }
+        let outbound = peers.iter().map(|&device| index.device(device)).collect();
+        let exits = self.exits_at(node, &mut decision.exit_cache);
         DirectedView {
             netmap: NetmapView {
-                outbound: peers.iter().map(|&device| index.device(device)).collect(),
+                outbound,
                 group_rules,
+                exits,
             },
             inbound,
+            exit_users: self.exit_users_at(node, &mut decision.exit_cache),
         }
     }
 }

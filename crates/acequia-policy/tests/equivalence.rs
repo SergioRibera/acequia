@@ -1,8 +1,11 @@
 //! The indexed compiler against the exhaustive Cedar evaluation, over random
 //! directories and policies: nested groups, owners, cross-organization
 //! membership, `forbid`, `is` / `is in`, conditional policies and several
-//! organizations; and compilers updated in place against compilers built
-//! from scratch, over random sequences of changes.
+//! organizations, "own devices" (native and hand-written), exceptions,
+//! `use_exit`, `@enabled`, `@schedule` and `@requires`; compilers updated
+//! in place against compilers built from scratch, over random sequences of
+//! changes; explanations against Cedar's determining policies; and impact
+//! against the diff of full views.
 
 #![expect(
     clippy::unwrap_used,
@@ -16,7 +19,10 @@ use acequia_core::{
     DeviceId, DeviceName, DevicePublicKey, DeviceRecord, GroupId, Id, IdKind, LocalId, Netmap,
     OrgId, OrgSigningKey, Peer, Subject, Transport, UserId,
 };
-use acequia_policy::{Change, Compiler, Directory, NodeView, Policy};
+use acequia_policy::{
+    Action, Change, ClientVersion, Compiler, Compliance, Directory, ImpactOptions, NodeView,
+    Policy, PostureCheck, Reference, Timestamp, Verdict,
+};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree as _;
 
@@ -42,6 +48,39 @@ struct DeviceSpec {
     org: u8,
     owner: Option<u8>,
     groups: Vec<u8>,
+    /// Posture bits, see [`compliance`].
+    posture: u8,
+}
+
+/// Monday 2026-12-14 00:00 UTC.
+const MONDAY: i64 = 1_797_206_400;
+
+/// A device's compliance from generated bits: the four yes/no checks, then
+/// a client version (none, 1.3.0, 1.4.0 or 2.0.0).
+fn compliance(bits: u8) -> Compliance {
+    let mut compliance = Compliance::default();
+    for (bit, check) in [
+        PostureCheck::OsCurrent,
+        PostureCheck::DiskEncrypted,
+        PostureCheck::ScreenLock,
+        PostureCheck::Firewall,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if bits & (1 << bit) != 0 {
+            compliance = compliance.with(check);
+        }
+    }
+    let version = match (bits >> 4) & 3 {
+        0 => None,
+        1 => Some(ClientVersion::new(1, 3, 0)),
+        2 => Some(ClientVersion::new(1, 4, 0)),
+        _ => Some(ClientVersion::new(2, 0, 0)),
+    };
+    version.map_or(compliance, |version| {
+        compliance.with(PostureCheck::ClientVersion(version))
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +98,16 @@ enum ConditionSpec {
     UnlessResourceIn(u8),
     LiteralIn(u8, u8),
     Either(u8, u8),
+    /// The rule editor's "own devices" clause, natively evaluated.
+    OwnDevices,
+    /// The same relation written differently, so Cedar evaluates it.
+    OwnSwapped,
+    /// The resource's owner is in an entity.
+    OwnerIn(u8),
+    /// The rule editor's exceptions, natively evaluated.
+    Except(u8, u8),
+    /// Own devices with exceptions.
+    OwnExcept(u8),
 }
 
 #[derive(Clone, Debug)]
@@ -69,10 +118,15 @@ struct PolicySpec {
     action: u8,
     condition: Option<ConditionSpec>,
     grant: u8,
+    enabled: bool,
+    schedule: Option<u8>,
+    requires: Option<u8>,
 }
 
 #[derive(Clone, Debug)]
 struct Spec {
+    /// Minutes after [`MONDAY`] the compilers evaluate schedules at.
+    at: u16,
     orgs: u8,
     groups: Vec<GroupSpec>,
     users: Vec<UserSpec>,
@@ -100,6 +154,18 @@ fn pick<T: Copy>(items: &[T], n: u8) -> Option<T> {
 }
 
 impl Spec {
+    fn at(&self) -> Timestamp {
+        Timestamp::from_unix_seconds(MONDAY + i64::from(self.at) * 60)
+    }
+
+    fn compiler(&self, policy: &Policy, directory: &Directory) -> Compiler {
+        policy.compiler_at(directory, self.at()).unwrap()
+    }
+
+    fn reference(&self, policy: &Policy, directory: &Directory) -> Reference {
+        policy.reference_at(directory, self.at()).unwrap()
+    }
+
     /// Reduces every membership pick to the index it names, so entities
     /// appended later do not change what existing picks refer to.
     fn normalize(mut self) -> Self {
@@ -174,6 +240,9 @@ impl Spec {
                 .and_then(|n| pick(&users, n))
                 .map(|user| self.user(user));
             directory.add_device(self.device(at), owner, self.group_ids(&device.groups));
+            directory.set_compliance(self.device(at), compliance(device.posture));
+            // The top bit marks approved exit nodes.
+            directory.set_exit_node(self.device(at), device.posture & 0x80 != 0);
         }
         directory
     }
@@ -222,6 +291,29 @@ impl PolicySpec {
             ScopeSpec::IsDevice => format!("{var} is Acequia::Device"),
             ScopeSpec::IsDeviceIn(n) => format!("{var} is Acequia::Device in {}", entity(n)),
         };
+        if !self.enabled {
+            src.push_str("@enabled(\"false\")\n");
+        }
+        if let Some(schedule) = self.schedule {
+            src.push_str(match schedule % 3 {
+                0 => "@schedule(\"mon-fri 08:00-20:00 UTC\")\n",
+                1 => "@schedule(\"sat,sun 22:00-06:00 Europe/Madrid\")\n",
+                _ => "@schedule(\"mon,wed,fri 00:00-12:00 America/Argentina/Buenos_Aires\")\n",
+            });
+        }
+        if let (Some(requires), false) = (self.requires, self.forbid) {
+            src.push_str(match requires % 3 {
+                0 => "@requires(\"os-current\")\n",
+                1 => "@requires(\"disk-encrypted, screen-lock\")\n",
+                _ => "@requires(\"client-version(1.4.0)\")\n",
+            });
+        }
+        if matches!(
+            self.condition,
+            Some(ConditionSpec::OwnDevices | ConditionSpec::OwnExcept(_))
+        ) {
+            src.push_str("@target(\"own-devices\")\n");
+        }
         if !self.forbid {
             src.push_str(match self.grant % 5 {
                 0 => "",
@@ -231,11 +323,14 @@ impl PolicySpec {
                 _ => "@protocol(\"tcp\") @ports(\"80-443\")\n",
             });
         }
-        let action = match self.action % 3 {
+        let action = match self.action % 5 {
             0 => "action",
             1 => "action == Acequia::Action::\"connect\"",
-            _ => "action in [Acequia::Action::\"connect\"]",
+            2 => "action in [Acequia::Action::\"connect\"]",
+            3 => "action == Acequia::Action::\"use_exit\"",
+            _ => "action in [Acequia::Action::\"connect\", Acequia::Action::\"use_exit\"]",
         };
+        let own = "principal has owner && resource has owner && resource.owner == principal.owner";
         let effect = if self.forbid { "forbid" } else { "permit" };
         let condition = match self.condition {
             None => String::new(),
@@ -253,6 +348,24 @@ impl PolicySpec {
                 entity(a),
                 entity(b)
             ),
+            Some(ConditionSpec::OwnDevices) => format!(" when {{ {own} }}"),
+            Some(ConditionSpec::OwnSwapped) => " when { principal has owner && resource has owner \
+                 && principal.owner == resource.owner }"
+                .to_owned(),
+            Some(ConditionSpec::OwnerIn(n)) => {
+                format!(
+                    " when {{ resource has owner && resource.owner in {} }}",
+                    entity(n)
+                )
+            }
+            Some(ConditionSpec::Except(a, b)) => format!(
+                " unless {{ principal in {} || principal in {} }}",
+                entity(a),
+                entity(b)
+            ),
+            Some(ConditionSpec::OwnExcept(n)) => {
+                format!(" when {{ {own} }} unless {{ principal in {} }}", entity(n))
+            }
         };
         writeln!(
             src,
@@ -281,6 +394,11 @@ fn condition_spec() -> impl Strategy<Value = Option<ConditionSpec>> {
         1 => any::<u8>().prop_map(|n| Some(ConditionSpec::UnlessResourceIn(n))),
         1 => any::<(u8, u8)>().prop_map(|(d, n)| Some(ConditionSpec::LiteralIn(d, n))),
         1 => any::<(u8, u8)>().prop_map(|(a, b)| Some(ConditionSpec::Either(a, b))),
+        2 => Just(Some(ConditionSpec::OwnDevices)),
+        1 => Just(Some(ConditionSpec::OwnSwapped)),
+        1 => any::<u8>().prop_map(|n| Some(ConditionSpec::OwnerIn(n))),
+        2 => any::<(u8, u8)>().prop_map(|(a, b)| Some(ConditionSpec::Except(a, b))),
+        1 => any::<u8>().prop_map(|n| Some(ConditionSpec::OwnExcept(n))),
     ]
 }
 
@@ -292,15 +410,33 @@ fn policy_spec() -> impl Strategy<Value = PolicySpec> {
         any::<u8>(),
         condition_spec(),
         any::<u8>(),
+        prop::bool::weighted(0.85),
+        prop::option::weighted(0.3, any::<u8>()),
+        prop::option::weighted(0.3, any::<u8>()),
     )
         .prop_map(
-            |(forbid, principal, resource, action, condition, grant)| PolicySpec {
+            |(
                 forbid,
                 principal,
                 resource,
                 action,
                 condition,
                 grant,
+                enabled,
+                schedule,
+                requires,
+            )| {
+                PolicySpec {
+                    forbid,
+                    principal,
+                    resource,
+                    action,
+                    condition,
+                    grant,
+                    enabled,
+                    schedule,
+                    requires,
+                }
             },
         )
 }
@@ -313,17 +449,23 @@ fn spec() -> impl Strategy<Value = Spec> {
     (1u8..=3).prop_flat_map(|orgs| {
         let org = 0..orgs;
         (
-            Just(orgs),
+            (Just(orgs), 0u16..7 * 24 * 60),
             prop::collection::vec((org.clone(), picks()), 0..6),
             prop::collection::vec((org.clone(), picks()), 0..6),
             prop::collection::vec(
-                (org, prop::option::weighted(0.8, any::<u8>()), picks()),
+                (
+                    org,
+                    prop::option::weighted(0.8, any::<u8>()),
+                    picks(),
+                    any::<u8>(),
+                ),
                 1..12,
             ),
             prop::collection::vec(policy_spec(), 1..6),
         )
-            .prop_map(|(orgs, groups, users, devices, policies)| {
+            .prop_map(|((orgs, at), groups, users, devices, policies)| {
                 Spec {
+                    at,
                     orgs,
                     groups: (0..)
                         .zip(groups)
@@ -335,11 +477,12 @@ fn spec() -> impl Strategy<Value = Spec> {
                         .collect(),
                     devices: (0..)
                         .zip(devices)
-                        .map(|(id, (org, owner, groups))| DeviceSpec {
+                        .map(|(id, (org, owner, groups, posture))| DeviceSpec {
                             id,
                             org,
                             owner,
                             groups,
+                            posture,
                         })
                         .collect(),
                     policies,
@@ -406,8 +549,8 @@ proptest! {
         prop_assume!(policy.is_ok(), "rejected: {}", src);
         let policy = policy.unwrap();
         let directory = spec.directory();
-        let compiler = policy.compiler(&directory).unwrap();
-        let oracle = policy.reference(&directory).unwrap();
+        let compiler = spec.compiler(&policy, &directory);
+        let oracle = spec.reference(&policy, &directory);
         let views = compiler.views();
         let peers: BTreeMap<DeviceId, Peer> = directory
             .devices()
@@ -452,8 +595,8 @@ proptest! {
         prop_assume!(policy.is_ok(), "rejected: {}", src);
         let policy = policy.unwrap();
         let directory = spec.directory();
-        let compiler = policy.compiler(&directory).unwrap();
-        let oracle = policy.reference(&directory).unwrap();
+        let compiler = spec.compiler(&policy, &directory);
+        let oracle = spec.reference(&policy, &directory);
         let views = compiler.views();
         let netmap_views = compiler.netmap_views();
         let devices: Vec<DeviceId> = directory.devices().collect();
@@ -494,6 +637,26 @@ proptest! {
             prop_assert_eq!(&netmap_views[&node], &directed.netmap);
             prop_assert_eq!(&compiler.netmap_view(node).unwrap(), &directed.netmap);
             prop_assert_eq!(&compiler.group_rules(node).unwrap(), &group_rules);
+            let exits: BTreeSet<DeviceId> = devices
+                .iter()
+                .copied()
+                .filter(|&exit| directory.is_exit_node(exit) && oracle.allows_exit(node, exit).unwrap())
+                .collect();
+            prop_assert_eq!(&directed.netmap.exits, &exits, "exits of {:?}\n{}", node, src);
+            prop_assert_eq!(&compiler.exit_nodes(node).unwrap(), &exits);
+            let exit_users: BTreeSet<DeviceId> = devices
+                .iter()
+                .copied()
+                .filter(|&from| directory.is_exit_node(node) && oracle.allows_exit(from, node).unwrap())
+                .collect();
+            prop_assert_eq!(&directed.exit_users, &exit_users, "exit users of {:?}\n{}", node, src);
+            prop_assert_eq!(&compiler.exit_users(node).unwrap(), &exit_users);
+            for &to in &devices {
+                prop_assert_eq!(
+                    compiler.may_use_exit(node, to).unwrap(),
+                    oracle.allows_exit(node, to).unwrap()
+                );
+            }
             let len = outbound.len();
             for cap in [0, 1, len / 2, len, len + 1, usize::MAX] {
                 prop_assert_eq!(compiler.outbound_len(node, cap).unwrap(), len.min(cap));
@@ -534,6 +697,54 @@ proptest! {
         }
     }
 
+    /// Explanations decide exactly as Cedar does over the policies active at
+    /// the asked instant, minus the permits the principal's posture fails:
+    /// the deciding policies are Cedar's determining policies.
+    #[test]
+    fn explanations_match_determining_policies(spec in spec(), moment in 0u16..7 * 24 * 60) {
+        let src = spec.policy_source();
+        let policy = Policy::parse(&src);
+        prop_assume!(policy.is_ok(), "rejected: {}", src);
+        let policy = policy.unwrap();
+        let directory = spec.directory();
+        let compiler = spec.compiler(&policy, &directory);
+        let elsewhen = Spec { at: moment, ..spec.clone() };
+        let devices: Vec<DeviceId> = directory.devices().collect();
+        for (at, oracle) in [
+            (None, spec.reference(&policy, &directory)),
+            (Some(elsewhen.at()), elsewhen.reference(&policy, &directory)),
+        ] {
+            for &from in &devices {
+                for &to in devices.iter().filter(|&&to| to != from) {
+                    for action in [Action::Connect, Action::UseExit] {
+                        let explanation = match action {
+                            Action::Connect => compiler.explain(from, to, None, at).unwrap(),
+                            Action::UseExit => compiler.explain_exit(from, to, at).unwrap(),
+                        };
+                        let (allowed, reasons) = oracle.determining(action, from, to).unwrap();
+                        let deciding: BTreeSet<String> = explanation
+                            .deciding
+                            .iter()
+                            .map(|finding| finding.policy.clone())
+                            .collect();
+                        prop_assert_eq!(&deciding, &reasons, "{:?} {:?} -> {:?} at {:?}\n{}", action, from, to, at, src);
+                        prop_assert_eq!(explanation.verdict == Verdict::Allowed, allowed);
+                        prop_assert_eq!(
+                            explanation.verdict == Verdict::BlockedByRule,
+                            !allowed && !reasons.is_empty()
+                        );
+                        if explanation.verdict == Verdict::NotNow {
+                            prop_assert!(!explanation.unmet.is_empty());
+                        }
+                        if action == Action::Connect && at.is_none() {
+                            prop_assert_eq!(allowed, compiler.allows(from, to).unwrap().is_some());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Recomputing only the affected nodes gives the full recomputation.
     #[test]
     fn affected_nodes_cover_every_changed_view(spec in spec(), mutation in mutation()) {
@@ -548,8 +759,8 @@ proptest! {
 
         let before_directory = spec.directory();
         let after_directory = after_spec.directory();
-        let before = before_policy.compiler(&before_directory).unwrap();
-        let after = after_policy.compiler(&after_directory).unwrap();
+        let before = spec.compiler(&before_policy, &before_directory);
+        let after = after_spec.compiler(&after_policy, &after_directory);
         let affected = after.affected_since(&before, &changes);
         let old = before.views();
         let new = after.views();
@@ -602,6 +813,48 @@ proptest! {
             }
         }
 
+        // Impact equals the diff of every outbound view.
+        let impact = Compiler::impact(&before, &after, &changes, ImpactOptions {
+            online: Some(&|device: DeviceId| device.local().as_bytes()[2].is_multiple_of(2)),
+            peer_cap: Some(1),
+            examples: 3,
+        });
+        let (old_netmaps, new_netmaps) = (before.netmap_views(), after.netmap_views());
+        let mut gains = BTreeMap::new();
+        let mut losses = BTreeMap::new();
+        let mut exit_gains = BTreeSet::new();
+        let mut exit_losses = BTreeSet::new();
+        for (node, view) in &new_netmaps {
+            let empty = acequia_policy::NetmapView::default();
+            let old = old_netmaps.get(node).unwrap_or(&empty);
+            let gained = view.outbound.difference(&old.outbound).count();
+            let lost = old.outbound.difference(&view.outbound).count();
+            if gained > 0 {
+                gains.insert(*node, gained);
+            }
+            if lost > 0 {
+                losses.insert(*node, lost);
+            }
+            exit_gains.extend(view.exits.difference(&old.exits).map(|exit| (*node, *exit)));
+            exit_losses.extend(old.exits.difference(&view.exits).map(|exit| (*node, *exit)));
+        }
+        prop_assert_eq!(&impact.gains, &gains, "gains under {:?}\n{}\n=>\n{}", changes, before_src, after_src);
+        prop_assert_eq!(&impact.losses, &losses, "losses under {:?}\n{}\n=>\n{}", changes, before_src, after_src);
+        prop_assert_eq!(impact.gained_pairs, gains.values().sum::<usize>() as u64);
+        prop_assert_eq!(impact.lost_pairs, losses.values().sum::<usize>() as u64);
+        prop_assert_eq!(&impact.exit_gains, &exit_gains);
+        prop_assert_eq!(&impact.exit_losses, &exit_losses);
+        prop_assert_eq!(&impact.updated, &directions);
+        prop_assert!(impact.connected_losing.iter().all(|device| losses.contains_key(device)));
+        prop_assert!(impact.examples.len() <= 3);
+        for example in &impact.examples {
+            let (old, new) = (
+                old_netmaps.get(&example.from).is_some_and(|view| view.outbound.contains(&example.to)),
+                new_netmaps[&example.from].outbound.contains(&example.to),
+            );
+            prop_assert_eq!((old, new), (!example.gained, example.gained));
+        }
+
         // Incremental recomputation: keep the old views of unaffected nodes
         // still present, recompute the affected ones.
         let mut incremental: BTreeMap<DeviceId, NodeView> = old
@@ -627,12 +880,31 @@ proptest! {
         let mut policy = policy.unwrap();
         let (mut spec, mut src) = (spec, src);
         let mut directory = spec.directory();
-        let mut updated = policy.compiler(&directory).unwrap();
-        let mut before = policy.compiler(&directory).unwrap();
+        let mut updated = spec.compiler(&policy, &directory);
+        let mut before = spec.compiler(&policy, &directory);
         let mut pending = Vec::new();
         let last = mutations.len() - 1;
+        // The policy and directory `updated` reflects.
+        let (mut applied_policy, mut applied_directory) = (policy.clone(), directory.clone());
 
         for (step, mutation) in mutations.iter().enumerate() {
+            if let Mutation::SetInstant(minutes) = mutation {
+                // A moved instant applies on its own, to the state the
+                // compiler holds.
+                spec.at = *minutes % (7 * 24 * 60);
+                let fresh = spec.compiler(&applied_policy, &applied_directory);
+                let directions = updated.set_instant(spec.at());
+                prop_assert_eq!(
+                    &directions,
+                    &fresh.affected_by_direction_since(&before, &[]),
+                    "moved to {}\n{}", spec.at, src
+                );
+                prop_assert_eq!(updated.views(), fresh.views());
+                prop_assert_eq!(updated.netmap_views(), fresh.netmap_views());
+                same_pairs(&updated, &fresh, &applied_directory)?;
+                before = fresh;
+                continue;
+            }
             let (next_spec, next_src, changes) = mutation.apply(&spec, &src);
             if let Ok(next_policy) = Policy::parse(&next_src) {
                 (spec, src, policy) = (next_spec, next_src, next_policy);
@@ -642,7 +914,7 @@ proptest! {
             if (step + 1) % batch != 0 && step != last {
                 continue;
             }
-            let fresh = policy.compiler(&directory).unwrap();
+            let fresh = spec.compiler(&policy, &directory);
             let directions = updated.update_by_direction(&policy, &directory, &pending).unwrap();
             prop_assert_eq!(
                 &directions.keys().copied().collect::<BTreeSet<_>>(),
@@ -671,6 +943,7 @@ proptest! {
             }
             pending.clear();
             before = fresh;
+            (applied_policy, applied_directory) = (policy.clone(), directory.clone());
         }
     }
 }
@@ -716,6 +989,10 @@ enum Mutation {
     AddPolicy(PolicySpec),
     RemovePolicy(u8),
     ReplacePolicy(u8, PolicySpec),
+    /// A device reports a new posture.
+    SetPosture(u8, u8),
+    /// The compilers move to another instant (minutes after Monday).
+    SetInstant(u16),
 }
 
 fn mutation() -> impl Strategy<Value = Mutation> {
@@ -735,6 +1012,8 @@ fn mutation() -> impl Strategy<Value = Mutation> {
         policy_spec().prop_map(Mutation::AddPolicy),
         any::<u8>().prop_map(Mutation::RemovePolicy),
         (any::<u8>(), policy_spec()).prop_map(|(at, policy)| Mutation::ReplacePolicy(at, policy)),
+        (any::<u8>(), any::<u8>()).prop_map(|(at, posture)| Mutation::SetPosture(at, posture)),
+        any::<u16>().prop_map(Mutation::SetInstant),
     ]
 }
 
@@ -757,6 +1036,7 @@ impl Mutation {
                     org: org % spec.orgs,
                     owner: *owner,
                     groups: groups.clone(),
+                    posture: 0,
                 });
             }
             Self::RemoveDevice(n) if spec.devices.len() > 1 => {
@@ -770,6 +1050,10 @@ impl Mutation {
             Self::ChangeOwner(n, owner) => {
                 next.devices[at(*n, spec.devices.len())].owner = *owner;
             }
+            Self::SetPosture(n, posture) => {
+                next.devices[at(*n, spec.devices.len())].posture = *posture;
+            }
+            Self::SetInstant(minutes) => next.at = *minutes % (7 * 24 * 60),
             Self::AddUser(org, groups) => {
                 let id = next_id(&mut spec.users.iter().map(|user| user.id));
                 next.users.push(UserSpec {
@@ -836,7 +1120,7 @@ impl Mutation {
 struct Entries {
     groups: BTreeMap<GroupId, BTreeSet<GroupId>>,
     users: BTreeMap<UserId, BTreeSet<GroupId>>,
-    devices: BTreeMap<DeviceId, (Option<UserId>, BTreeSet<GroupId>)>,
+    devices: BTreeMap<DeviceId, (Option<UserId>, BTreeSet<GroupId>, u8)>,
 }
 
 impl Entries {
@@ -895,7 +1179,9 @@ impl Spec {
                 .and_then(|n| pick(&users, n))
                 .map(|user| self.user(user));
             let groups = self.group_ids(&device.groups).into_iter().collect();
-            entries.devices.insert(self.device(at), (owner, groups));
+            entries
+                .devices
+                .insert(self.device(at), (owner, groups, device.posture));
         }
         entries
     }
@@ -935,6 +1221,7 @@ fn generated_policies_mostly_validate() {
 #[test]
 fn views_cover_every_device() {
     let spec = Spec {
+        at: 0,
         orgs: 1,
         groups: Vec::new(),
         users: Vec::new(),
@@ -944,6 +1231,7 @@ fn views_cover_every_device() {
                 org: 0,
                 owner: None,
                 groups: Vec::new(),
+                posture: 0,
             })
             .collect(),
         policies: Vec::new(),

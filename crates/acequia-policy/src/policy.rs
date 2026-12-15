@@ -1,7 +1,10 @@
 //! Parsing, validation and the directory-independent analysis of the Cedar
 //! policy set.
 
+mod form;
+
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
@@ -13,7 +16,11 @@ use cedar_policy::{
 
 use crate::compiler::Compiler;
 use crate::directory::{Directory, DirectoryError, Types};
+use crate::posture::Requirements;
 use crate::reference::Reference;
+use crate::rules::RuleId;
+use crate::schedule::{Schedule, Timestamp};
+use form::Form;
 
 const SCHEMA: &str = include_str!("schema.cedarschema");
 
@@ -30,13 +37,12 @@ pub struct Policy {
 /// The parsed policies behind a [`Policy`].
 pub(crate) struct Rules {
     pub(crate) set: PolicySet,
-    /// Only the policies with `when` / `unless` clauses: the compiler decides
-    /// the others from their scopes and asks Cedar about these alone.
-    pub(crate) conditional: PolicySet,
     pub(crate) schema: Schema,
+    /// One per policy of `set`, in the same order.
     pub(crate) shapes: Vec<Shape>,
     pub(crate) types: Types,
     pub(crate) connect: EntityUid,
+    pub(crate) use_exit: EntityUid,
 }
 
 impl std::fmt::Debug for Policy {
@@ -81,22 +87,73 @@ impl From<ResourceConstraint> for ScopeConstraint {
     }
 }
 
+/// The actions a policy's action scope admits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Actions {
+    pub(crate) connect: bool,
+    pub(crate) use_exit: bool,
+}
+
+/// A per-policy marker of the rule editor's special targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetMark {
+    /// `@target("own-devices")`.
+    OwnDevices,
+    /// `@target("shared")`: the resource is a partner's shared group.
+    Shared,
+}
+
+/// The acequia annotations of a policy, besides protocol and ports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Meta {
+    /// `@rule`: the rule the policy belongs to.
+    pub(crate) rule: Option<RuleId>,
+    pub(crate) name: Option<String>,
+    pub(crate) description: Option<String>,
+    /// `@enabled("false")` turns the policy off.
+    pub(crate) enabled: bool,
+    /// `@schedule`: the policy applies only inside the window.
+    pub(crate) schedule: Option<Schedule>,
+    /// `@requires`: posture the principal must meet.
+    pub(crate) requires: Requirements,
+    pub(crate) target: Option<TargetMark>,
+}
+
+impl Meta {
+    /// Whether the policy applies at `at`: enabled, and inside its schedule
+    /// if it has one. Without an instant, scheduled policies are inactive.
+    pub(crate) fn active_at(&self, at: Option<Timestamp>) -> bool {
+        self.enabled
+            && self
+                .schedule
+                .as_ref()
+                .is_none_or(|schedule| at.is_some_and(|at| schedule.is_active(at)))
+    }
+}
+
 /// One policy as the compiler sees it, independent of any directory.
 #[derive(Debug)]
 pub(crate) struct Shape {
     pub(crate) id: PolicyId,
     pub(crate) effect: Effect,
-    /// Has a `when` or `unless` clause, so only Cedar can decide it.
+    /// Has `when` / `unless` clauses the compiler does not evaluate itself,
+    /// so only Cedar can decide it.
     pub(crate) conditional: bool,
-    /// Its action scope admits `connect`; otherwise it never applies.
-    pub(crate) connects: bool,
+    pub(crate) actions: Actions,
     pub(crate) principal: ScopeConstraint,
     pub(crate) resource: ScopeConstraint,
+    /// Native `unless { principal in E || ... }`.
+    pub(crate) exceptions: Vec<EntityUid>,
+    /// Native "own devices" clause.
+    pub(crate) same_owner: bool,
+    /// A Cedar-evaluated clause reads the `owner` attribute.
+    pub(crate) reads_owner: bool,
     /// Entity literals of a conditional policy: its decisions may depend on
     /// their memberships too.
     pub(crate) literals: Vec<EntityUid>,
     /// Empty for `forbid`.
     pub(crate) grant: Grant,
+    pub(crate) meta: Meta,
     /// Annotations and source, to tell changed policies apart.
     pub(crate) text: String,
 }
@@ -131,6 +188,13 @@ pub enum PolicyError {
     /// `forbid` policies block a pair entirely and take no protocol or ports.
     #[error("policy {policy}: forbid policies take no @protocol or @ports")]
     ScopedForbid {
+        /// Offending policy.
+        policy: PolicyId,
+    },
+    /// `forbid` policies apply to every device and take no posture
+    /// requirements.
+    #[error("policy {policy}: forbid policies take no @requires")]
+    ForbidRequirements {
         /// Offending policy.
         policy: PolicyId,
     },
@@ -183,25 +247,22 @@ impl Policy {
             return Err(PolicyError::Validation { errors });
         }
 
-        let connect = EntityUid::from_str(r#"Acequia::Action::"connect""#)
-            .expect("invariant: the connect action uid is valid");
+        let action = |name: &str| {
+            EntityUid::from_str(&format!("Acequia::Action::\"{name}\""))
+                .expect("invariant: the action uids of the schema are valid")
+        };
+        let (connect, use_exit) = (action("connect"), action("use_exit"));
         let shapes = set
             .policies()
-            .map(|policy| shape(policy, &connect))
+            .map(|policy| shape(policy, &connect, &use_exit))
             .collect::<Result<_, _>>()?;
-        let conditional = PolicySet::from_policies(
-            set.policies()
-                .filter(|policy| policy.has_non_scope_constraint())
-                .cloned(),
-        )
-        .expect("invariant: policies of one set have distinct ids");
         let rules = Rules {
             set,
-            conditional,
             schema,
             shapes,
             types: Types::default(),
             connect,
+            use_exit,
         };
         Ok(Self {
             rules: Arc::new(rules),
@@ -212,25 +273,66 @@ impl Policy {
         &self.rules
     }
 
-    /// Indexes `directory` for this policy. Reuse the [`Compiler`] for every
-    /// node of the same directory, and [`Compiler::update`] it as the
-    /// directory changes.
+    /// The policies as Cedar text, in order.
+    #[must_use]
+    pub fn source(&self) -> String {
+        self.rules
+            .set
+            .policies()
+            .fold(String::new(), |mut out, policy| {
+                let _ = writeln!(out, "{policy}");
+                out
+            })
+    }
+
+    /// Indexes `directory` for this policy, with no instant: policies with a
+    /// `@schedule` are inactive. Reuse the [`Compiler`] for every node of
+    /// the same directory, and [`Compiler::update`] it as the directory
+    /// changes.
     ///
     /// # Errors
     ///
     /// [`CompileError`] when the directory is inconsistent.
     pub fn compiler(&self, directory: &Directory) -> Result<Compiler, CompileError> {
-        Compiler::new(self.clone(), directory)
+        Compiler::new(self.clone(), directory, None)
     }
 
-    /// Prepares the exhaustive evaluation of this policy over `directory`:
-    /// the reference compiled views are checked against.
+    /// [`Policy::compiler`] evaluating schedules at `at`: the instant of the
+    /// revision the views are computed for.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError`] when the directory is inconsistent.
+    pub fn compiler_at(
+        &self,
+        directory: &Directory,
+        at: Timestamp,
+    ) -> Result<Compiler, CompileError> {
+        Compiler::new(self.clone(), directory, Some(at))
+    }
+
+    /// Prepares the exhaustive evaluation of this policy over `directory`,
+    /// with no instant (scheduled policies inactive): the reference
+    /// compiled views are checked against.
     ///
     /// # Errors
     ///
     /// [`CompileError`] when the directory is inconsistent.
     pub fn reference(&self, directory: &Directory) -> Result<Reference, CompileError> {
-        Reference::new(self.clone(), directory)
+        Reference::new(self.clone(), directory, None)
+    }
+
+    /// [`Policy::reference`] evaluating schedules at `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError`] when the directory is inconsistent.
+    pub fn reference_at(
+        &self,
+        directory: &Directory,
+        at: Timestamp,
+    ) -> Result<Reference, CompileError> {
+        Reference::new(self.clone(), directory, Some(at))
     }
 
     /// Computes the view of every device in `directory` at once.
@@ -256,31 +358,61 @@ impl Policy {
         }
         self.compiler(directory)?.view(node)
     }
+
+    /// The first instant after `after` at which an enabled policy's
+    /// schedule opens or closes: when the coordinator must bump the
+    /// revision so netmaps follow the windows. `None` without schedules.
+    #[must_use]
+    pub fn next_boundary(&self, after: Timestamp) -> Option<Timestamp> {
+        self.rules
+            .shapes
+            .iter()
+            .filter(|shape| shape.meta.enabled)
+            .filter_map(|shape| shape.meta.schedule.as_ref())
+            .filter_map(|schedule| schedule.next_change(after))
+            .min()
+    }
 }
 
-fn shape(policy: &cedar_policy::Policy, connect: &EntityUid) -> Result<Shape, PolicyError> {
+fn shape(
+    policy: &cedar_policy::Policy,
+    connect: &EntityUid,
+    use_exit: &EntityUid,
+) -> Result<Shape, PolicyError> {
     let grant = grant(policy)?;
+    let meta = meta(policy)?;
     let effect = policy.effect();
     if effect == Effect::Forbid && !is_unannotated(policy) {
         return Err(PolicyError::ScopedForbid {
             policy: policy.id().clone(),
         });
     }
-    let conditional = policy.has_non_scope_constraint();
-    let connects = match policy.action_constraint() {
+    if effect == Effect::Forbid && !meta.requires.is_empty() {
+        return Err(PolicyError::ForbidRequirements {
+            policy: policy.id().clone(),
+        });
+    }
+    let admits = |action: &EntityUid| match policy.action_constraint() {
         ActionConstraint::Any => true,
-        ActionConstraint::Eq(action) => action == *connect,
-        ActionConstraint::In(actions) => actions.contains(connect),
+        ActionConstraint::Eq(uid) => uid == *action,
+        ActionConstraint::In(actions) => actions.contains(action),
     };
+    let form = Form::of(policy);
     let annotations: Vec<(&str, &str)> = policy.annotations().collect();
     Ok(Shape {
         id: policy.id().clone(),
         effect,
-        conditional,
-        connects,
+        conditional: form.conditional,
+        actions: Actions {
+            connect: admits(connect),
+            use_exit: admits(use_exit),
+        },
         principal: policy.principal_constraint().into(),
         resource: policy.resource_constraint().into(),
-        literals: if conditional {
+        exceptions: form.exceptions,
+        same_owner: form.same_owner,
+        reads_owner: form.reads_owner,
+        literals: if form.conditional {
             policy.entity_literals()
         } else {
             Vec::new()
@@ -289,6 +421,7 @@ fn shape(policy: &cedar_policy::Policy, connect: &EntityUid) -> Result<Shape, Po
             Effect::Permit => grant,
             Effect::Forbid => Vec::new(),
         },
+        meta,
         text: format!("{annotations:?}\n{policy}"),
     })
 }
@@ -301,6 +434,65 @@ fn schema() -> Schema {
 
 fn is_unannotated(policy: &cedar_policy::Policy) -> bool {
     policy.annotation("protocol").is_none() && policy.annotation("ports").is_none()
+}
+
+/// The rule-editor annotations of a policy.
+fn meta(policy: &cedar_policy::Policy) -> Result<Meta, PolicyError> {
+    let invalid = |key, value: &str, reason| PolicyError::Annotation {
+        policy: policy.id().clone(),
+        key,
+        value: value.to_owned(),
+        reason,
+    };
+    let rule = policy
+        .annotation("rule")
+        .map(|value| {
+            value
+                .parse::<RuleId>()
+                .map_err(|_| invalid("rule", value, "expected a rule id `<org hex>/<local hex>`"))
+        })
+        .transpose()?;
+    let enabled = match policy.annotation("enabled") {
+        None | Some("true") => true,
+        Some("false") => false,
+        Some(other) => return Err(invalid("enabled", other, "expected true or false")),
+    };
+    let schedule = policy
+        .annotation("schedule")
+        .map(|value| {
+            value
+                .parse::<Schedule>()
+                .map_err(|error| invalid("schedule", value, error.reason()))
+        })
+        .transpose()?;
+    let requires = policy
+        .annotation("requires")
+        .map(|value| {
+            value.parse::<Requirements>().map_err(|_| {
+                invalid(
+                    "requires",
+                    value,
+                    "expected checks like os-current, disk-encrypted, client-version(1.4.0)",
+                )
+            })
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let target = match policy.annotation("target") {
+        None => None,
+        Some("own-devices") => Some(TargetMark::OwnDevices),
+        Some("shared") => Some(TargetMark::Shared),
+        Some(other) => return Err(invalid("target", other, "expected own-devices or shared")),
+    };
+    Ok(Meta {
+        rule,
+        name: policy.annotation("name").map(str::to_owned),
+        description: policy.annotation("description").map(str::to_owned),
+        enabled,
+        schedule,
+        requires,
+        target,
+    })
 }
 
 /// What a policy's annotations grant. No annotation: any protocol and port.
@@ -344,7 +536,7 @@ fn grant(policy: &cedar_policy::Policy) -> Result<Grant, PolicyError> {
         .collect()
 }
 
-fn parse_range(item: &str) -> Option<PortRange> {
+pub(crate) fn parse_range(item: &str) -> Option<PortRange> {
     match item.split_once('-') {
         Some((first, last)) => {
             PortRange::try_from((first.trim().parse().ok()?, last.trim().parse().ok()?)).ok()

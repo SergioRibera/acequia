@@ -16,6 +16,7 @@ use cedar_policy::EntityUid;
 use rayon::prelude::*;
 
 use super::{Directory, DirectoryError, Types, unknown};
+use crate::posture::Compliance;
 
 /// What a position names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -48,8 +49,14 @@ impl EntityRef {
 
 /// One entity and what the index keeps about it, besides its ancestor and
 /// member rows.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Slot {
+    /// For a device: its owner's position.
+    owner: Option<u32>,
+    /// For a device: the posture checks it satisfies.
+    compliance: Compliance,
+    /// For a device: an approved exit node.
+    exit_node: bool,
     /// Position of the entity's own organization (itself for one).
     org: u32,
     /// Direct parents: the owner and groups of a device, the groups of a
@@ -66,7 +73,7 @@ struct Slot {
 }
 
 /// Ancestors and members of every entity of a [`Directory`].
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Index {
     /// Per position: what it names, `None` while free. Apart from [`Slot`]:
     /// every peer of every view is looked up here.
@@ -82,6 +89,8 @@ pub(crate) struct Index {
     free: Vec<u32>,
     /// Live device positions, sorted.
     devices: Vec<u32>,
+    /// Approved exit nodes among them, sorted.
+    exit_nodes: Vec<u32>,
     device_at: HashMap<DeviceId, u32>,
     user_at: HashMap<UserId, u32>,
     group_at: HashMap<GroupId, u32>,
@@ -147,6 +156,20 @@ impl Index {
         for &at in &present {
             let parents = self.direct_parents(directory, at);
             self.set_parents(at, parents);
+            if let EntityRef::Device(id) = self.entity(at) {
+                let owner = directory
+                    .owner(id)
+                    .and_then(|owner| self.user_position(owner));
+                let slot = self.slot_mut(at);
+                slot.owner = owner;
+                slot.compliance = directory.compliance(id);
+                slot.exit_node = directory.is_exit_node(id);
+                if directory.is_exit_node(id) {
+                    insert_sorted(&mut self.exit_nodes, at);
+                } else {
+                    remove_sorted(&mut self.exit_nodes, at);
+                }
+            }
         }
         for &at in &removed {
             self.set_parents(at, Vec::new());
@@ -198,6 +221,53 @@ impl Index {
     /// Whether `device` is transitively `in` `entity` (or is it).
     pub(crate) fn is_in(&self, device: u32, entity: u32) -> bool {
         self.ancestors(device).binary_search(&entity).is_ok()
+    }
+
+    /// Owner of the device at `device`.
+    pub(crate) fn owner(&self, device: u32) -> Option<u32> {
+        self.slot(device).owner
+    }
+
+    /// Whether two devices have the same owner (and have one).
+    pub(crate) fn same_owner(&self, a: u32, b: u32) -> bool {
+        let owner = self.owner(a);
+        owner.is_some() && owner == self.owner(b)
+    }
+
+    /// Approved exit nodes, sorted.
+    pub(crate) fn exit_nodes(&self) -> &[u32] {
+        &self.exit_nodes
+    }
+
+    /// Whether the device at `device` is an approved exit node.
+    pub(crate) fn is_exit_node(&self, device: u32) -> bool {
+        self.slot(device).exit_node
+    }
+
+    /// Posture checks the device at `device` satisfies.
+    pub(crate) fn compliance(&self, device: u32) -> &Compliance {
+        &self.slot(device).compliance
+    }
+
+    /// A chain of direct memberships from `entity` up to `ancestor`, both
+    /// included; `None` when `entity` is not in `ancestor`.
+    pub(crate) fn path(&self, entity: u32, ancestor: u32) -> Option<Vec<u32>> {
+        if self.ancestors(entity).binary_search(&ancestor).is_err() {
+            return None;
+        }
+        let mut path = vec![entity];
+        let mut at = entity;
+        while at != ancestor {
+            let slot = self.slot(at);
+            at = slot
+                .parents
+                .iter()
+                .copied()
+                .find(|&parent| self.ancestors(parent).binary_search(&ancestor).is_ok())
+                .unwrap_or(slot.org);
+            path.push(at);
+        }
+        Some(path)
     }
 
     /// Whether every member device belongs to the entity's own organization.
@@ -391,6 +461,7 @@ impl Index {
                 }
                 self.device_at.remove(&id);
                 remove_sorted(&mut self.devices, at);
+                remove_sorted(&mut self.exit_nodes, at);
                 self.slot_mut(slot.org).own_devices -= 1;
             }
             Some(EntityRef::User(id)) => {

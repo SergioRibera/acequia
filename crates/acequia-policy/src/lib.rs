@@ -30,13 +30,31 @@
 //! decide. They hold the same peers and admit the same traffic as evaluating
 //! every pair ([`Policy::reference`]); inbound rules name a whole group or
 //! organization where that is exact.
+//!
+//! On top of Cedar, the rule editor's annotations: `@rule`, `@name`,
+//! `@description` (metadata), `@enabled("false")` (left out),
+//! `@schedule("mon-fri 08:00-20:00 Europe/Madrid")` (active only inside
+//! the window at the compiler's instant), `@requires("disk-encrypted")`
+//! (only principals whose [`Compliance`] meets it) and `@target`. Devices
+//! carry an optional `owner`; the action `use_exit` grants exit nodes. The
+//! [`rules`] module turns rules into canonical Cedar and back;
+//! [`Compiler::explain`] and [`Compiler::impact`] serve the check-access
+//! and review screens.
 
 mod compiler;
 mod directory;
 mod policy;
+mod posture;
 mod reference;
+pub mod rules;
+mod schedule;
 
-pub use compiler::{Affected, Change, Compiler, DirectedView, NetmapView};
-pub use directory::{Directory, DirectoryError};
+pub use compiler::{
+    Action, Affected, Change, Compiler, DirectedView, Explanation, Finding, Impact, ImpactOptions,
+    NetmapView, OutboundSize, PairChange, ScheduleState, Verdict,
+};
+pub use directory::{Directory, DirectoryError, Entity};
 pub use policy::{CompileError, NodeView, Policy, PolicyError};
+pub use posture::{ClientVersion, Compliance, PostureCheck, PostureError, Requirements};
 pub use reference::Reference;
+pub use schedule::{Schedule, ScheduleError, TimeOfDay, Timestamp, Weekday, WeekdaySet, Zone};

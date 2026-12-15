@@ -2,14 +2,41 @@
 
 mod index;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::str::FromStr as _;
 
 use acequia_core::{DeviceId, GroupId, Id, IdKind, OrgId, UserId};
 use cedar_policy::entities_errors::EntitiesError;
-use cedar_policy::{Entities, Entity, EntityId, EntityTypeName, EntityUid};
+use cedar_policy::{Entities, EntityId, EntityTypeName, EntityUid, RestrictedExpression};
 
 pub(crate) use index::{EntityRef, Index};
+
+use crate::posture::Compliance;
+
+/// An entity of the directory: what scopes, exceptions and membership
+/// paths name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Entity {
+    /// An organization.
+    Org(OrgId),
+    /// A group.
+    Group(GroupId),
+    /// A user.
+    User(UserId),
+    /// A device.
+    Device(DeviceId),
+}
+
+impl From<EntityRef> for Entity {
+    fn from(entity: EntityRef) -> Self {
+        match entity {
+            EntityRef::Org(id) => Self::Org(id),
+            EntityRef::Group(id) => Self::Group(id),
+            EntityRef::User(id) => Self::User(id),
+            EntityRef::Device(id) => Self::Device(id),
+        }
+    }
+}
 
 /// Entity type names of the schema.
 #[derive(Debug)]
@@ -57,6 +84,24 @@ impl Types {
     pub(crate) fn is_device(&self, kind: &EntityTypeName) -> bool {
         *kind == self.device
     }
+
+    /// The entity `uid` names, if it is one of the schema's entity types
+    /// with a well-formed id.
+    pub(crate) fn entity(&self, uid: &EntityUid) -> Option<Entity> {
+        let kind = uid.type_name();
+        let id = uid.id().unescaped();
+        if *kind == self.org {
+            id.parse().ok().map(Entity::Org)
+        } else if *kind == self.group {
+            id.parse().ok().map(Entity::Group)
+        } else if *kind == self.user {
+            id.parse().ok().map(Entity::User)
+        } else if *kind == self.device {
+            id.parse().ok().map(Entity::Device)
+        } else {
+            None
+        }
+    }
 }
 
 fn uid(kind: &EntityTypeName, id: &str) -> EntityUid {
@@ -86,6 +131,9 @@ fn push_hex(text: &mut String, bytes: &[u8]) {
 struct DeviceEntry {
     owner: Option<UserId>,
     groups: BTreeSet<GroupId>,
+    compliance: Compliance,
+    /// An approved exit node.
+    exit_node: bool,
 }
 
 /// Users, groups and devices with their memberships. The coordinator builds
@@ -128,7 +176,10 @@ impl Directory {
     }
 
     /// Adds a device owned by `owner` (`None` for foreign devices) that also
-    /// belongs to `groups` directly, or replaces its owner and groups.
+    /// belongs to `groups` directly, or replaces its owner and groups. A new
+    /// device satisfies no posture check until [`Directory::set_compliance`]
+    /// and is no exit node until [`Directory::set_exit_node`]; a replaced
+    /// one keeps both.
     pub fn add_device(
         &mut self,
         id: DeviceId,
@@ -136,7 +187,58 @@ impl Directory {
         groups: impl IntoIterator<Item = GroupId>,
     ) {
         let groups = groups.into_iter().collect();
-        self.devices.insert(id, DeviceEntry { owner, groups });
+        let (compliance, exit_node) = self
+            .devices
+            .get(&id)
+            .map(|entry| (entry.compliance, entry.exit_node))
+            .unwrap_or_default();
+        self.devices.insert(
+            id,
+            DeviceEntry {
+                owner,
+                groups,
+                compliance,
+                exit_node,
+            },
+        );
+    }
+
+    /// Marks `device` as an approved exit node or not; returns whether the
+    /// directory holds the device. Netmaps list only approved exit nodes
+    /// ([`NetmapView::exits`](crate::NetmapView::exits)). A change is
+    /// reported to the compiler as [`Change::Device`](crate::Change::Device).
+    pub fn set_exit_node(&mut self, device: DeviceId, approved: bool) -> bool {
+        self.devices
+            .get_mut(&device)
+            .map(|entry| entry.exit_node = approved)
+            .is_some()
+    }
+
+    /// Whether `device` is an approved exit node.
+    #[must_use]
+    pub fn is_exit_node(&self, device: DeviceId) -> bool {
+        self.devices
+            .get(&device)
+            .is_some_and(|entry| entry.exit_node)
+    }
+
+    /// Sets the posture checks `device` currently satisfies; returns whether
+    /// the directory holds the device. A change is reported to the compiler
+    /// as [`Change::Device`](crate::Change::Device).
+    pub fn set_compliance(&mut self, device: DeviceId, compliance: Compliance) -> bool {
+        self.devices
+            .get_mut(&device)
+            .map(|entry| entry.compliance = compliance)
+            .is_some()
+    }
+
+    /// The posture checks `device` satisfies; nothing for unknown devices.
+    #[must_use]
+    pub fn compliance(&self, device: DeviceId) -> Compliance {
+        self.devices
+            .get(&device)
+            .map(|entry| entry.compliance)
+            .unwrap_or_default()
     }
 
     /// Removes a group; memberships naming it stay until their entries are
@@ -228,30 +330,52 @@ impl Directory {
         // `groups` and `users` hold the same keys, in the same order, as
         // the directory's maps.
         for ((&id, parents), uid) in self.groups.iter().zip(groups.values()) {
-            entities.push(Entity::new_no_attrs(
+            entities.push(cedar_policy::Entity::new_no_attrs(
                 uid.clone(),
                 uids.parents(id, parents)?,
             ));
         }
         for ((&id, member_of), uid) in self.users.iter().zip(users.values()) {
-            entities.push(Entity::new_no_attrs(
+            entities.push(cedar_policy::Entity::new_no_attrs(
                 uid.clone(),
                 uids.parents(id, member_of)?,
             ));
         }
         for (&id, entry) in &self.devices {
             let mut parents = uids.parents(id, &entry.groups)?;
-            if let Some(owner) = entry.owner {
-                let owner = users.get(&owner).ok_or_else(|| unknown(id, owner))?;
+            let owner = entry
+                .owner
+                .map(|owner| users.get(&owner).ok_or_else(|| unknown(id, owner)))
+                .transpose()?;
+            if let Some(owner) = owner {
                 parents.insert(owner.clone());
             }
-            entities.push(Entity::new_no_attrs(types.device(id), parents));
+            entities.push(device_entity(types.device(id), owner.cloned(), parents));
         }
-        entities.extend(orgs.into_values().map(Entity::with_uid));
+        entities.extend(orgs.into_values().map(cedar_policy::Entity::with_uid));
 
         Entities::from_entities(entities, None)
             .map_err(|error| DirectoryError::Entities(Box::new(error)))
     }
+}
+
+/// A device entity, with its `owner` attribute when it has one.
+pub(crate) fn device_entity(
+    uid: EntityUid,
+    owner: Option<EntityUid>,
+    parents: HashSet<EntityUid>,
+) -> cedar_policy::Entity {
+    let attrs: HashMap<String, RestrictedExpression> = owner
+        .map(|owner| {
+            (
+                "owner".to_owned(),
+                RestrictedExpression::new_entity_uid(owner),
+            )
+        })
+        .into_iter()
+        .collect();
+    cedar_policy::Entity::new(uid, attrs, parents)
+        .expect("invariant: an entity uid attribute always evaluates")
 }
 
 /// Uids of a directory's organizations and groups, formatted once.
