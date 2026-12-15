@@ -110,6 +110,12 @@ impl<C: Clock> Coordinator<C> {
 
     /// Registers a device with an invite code and returns its signed record.
     ///
+    /// The caller must have checked that the node proved possession of
+    /// `request.public_key`. Redeeming a valid code again with the key and name
+    /// of a live device returns that device's registration without taking a
+    /// use, so a node that lost the answer can
+    /// retry.
+    ///
     /// # Errors
     ///
     /// [`Error::InviteRejected`] (unknown ids and wrong secrets alike are
@@ -128,6 +134,23 @@ impl<C: Clock> Coordinator<C> {
         if verifier != request.code.secret().verifier() {
             tracing::warn!(invite = %id, "redemption with a wrong invite secret");
             return Err(invalid);
+        }
+        // A node that lost the answer to its redemption retries with the same
+        // code, key and name: hand it the registration it already has instead
+        // of taking another use (a single-use invite is exhausted by then).
+        // The caller has checked the transport proved possession of the key.
+        if let Some(device) = tx.live_device_by_key(self.org, &request.public_key).await? {
+            if device.name != request.name {
+                return Err(Error::DeviceKeyTaken);
+            }
+            tx.commit().await?;
+            tracing::info!(invite = %id, device = %device.id, "repeated redemption answered with the existing registration");
+            return Ok(Registration {
+                record: self.sign(device.record()),
+                owner: device.owner,
+                org_key: self.org_key(),
+                domain: self.domain.clone(),
+            });
         }
         let now = self.now();
         let rejection = match invite.status(now) {
@@ -149,13 +172,6 @@ impl<C: Clock> Coordinator<C> {
             .is_some()
         {
             return Err(Error::DeviceNameTaken(request.name.clone()));
-        }
-        if tx
-            .live_device_by_key(self.org, &request.public_key)
-            .await?
-            .is_some()
-        {
-            return Err(Error::DeviceKeyTaken);
         }
         let owner = match invite.target {
             InviteTarget::User(user) => user,

@@ -176,9 +176,10 @@ async fn invite_lifecycle(h: Harness) {
         name: DeviceName::try_from(name).unwrap(),
         public_key: key,
     };
+    let laptop_key = h.fresh_key();
     let registration = h
         .admin
-        .redeem(&request("laptop", h.fresh_key()))
+        .redeem(&request("laptop", laptop_key))
         .await
         .unwrap();
     assert_eq!(registration.owner, bob.id);
@@ -194,6 +195,19 @@ async fn invite_lifecycle(h: Harness) {
     assert!(matches!(
         h.admin.redeem(&request("tablet", h.fresh_key())).await,
         Err(Error::InviteRejected(InviteRejection::Exhausted))
+    ));
+    // A node that lost the answer retries with the same key and name and
+    // gets its registration back, even though the invite is exhausted.
+    let retried = h
+        .admin
+        .redeem(&request("laptop", laptop_key))
+        .await
+        .unwrap();
+    assert_eq!(retried.record.id(), registration.record.id());
+    assert_eq!(retried.owner, bob.id);
+    assert!(matches!(
+        h.admin.redeem(&request("desktop", laptop_key)).await,
+        Err(Error::DeviceKeyTaken)
     ));
     let listed = &h.admin.invites().await.unwrap()[0];
     assert_eq!(listed.uses, 2);
