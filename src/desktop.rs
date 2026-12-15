@@ -277,6 +277,7 @@ fn watch_service(handle: istmo_tray::TrayHandle<TrayAction>) {
                 match client.subscribe(Topics {
                     state: true,
                     peers: false,
+                    ..Topics::default()
                 }) {
                     Ok(stream) => loop {
                         match stream.recv_timeout(Duration::from_secs(30)) {

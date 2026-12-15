@@ -347,6 +347,7 @@ fn login_and_wait(
         Some(_) => Some(client.subscribe(Topics {
             state: true,
             peers: false,
+            ..Topics::default()
         })?),
         None => None,
     };

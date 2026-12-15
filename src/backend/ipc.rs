@@ -214,6 +214,7 @@ impl Backend for IpcBackend {
                     let stream = match client.subscribe(Topics {
                         state: true,
                         peers: true,
+                        ..Topics::default()
                     }) {
                         Ok(stream) => stream,
                         Err(err) => {

@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use istmo_plugins::{EndpointError, Subscription, SystemEndpoint};
 
+use acequia_core::control::admin::{AdminCall, AdminReply};
+
 use crate::codec::{self, CodecError};
 use crate::types::{Event, IpcError, Reply, Request, Response, Topics};
 use crate::{MAX_MESSAGE_BYTES, endpoint};
@@ -76,6 +78,25 @@ impl Client {
         decode_response(&reply)
     }
 
+    /// Relays one admin call to the coordinator (blocking).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::request`]; a refusal of the coordinator is
+    /// `ClientError::Service(IpcError::Admin(..))`.
+    pub fn admin(&self, call: AdminCall) -> Result<AdminReply, ClientError> {
+        admin_reply(self.request(&Request::Admin(Box::new(call)))?)
+    }
+
+    /// [`Self::admin`] for async code, on any executor.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::admin`].
+    pub async fn admin_async(&self, call: AdminCall) -> Result<AdminReply, ClientError> {
+        admin_reply(self.request_async(&Request::Admin(Box::new(call))).await?)
+    }
+
     /// Subscribes to `topics`. The returned stream starts with the snapshot
     /// events ([`EventStream::snapshot`]).
     ///
@@ -89,6 +110,13 @@ impl Client {
             .subscribe(&body)
             .map_err(ClientError::Endpoint)?;
         EventStream::new(subscription)
+    }
+}
+
+fn admin_reply(reply: Reply) -> Result<AdminReply, ClientError> {
+    match reply {
+        Reply::Admin(reply) => Ok(*reply),
+        _ => Err(ClientError::Codec(CodecError::Malformed)),
     }
 }
 
