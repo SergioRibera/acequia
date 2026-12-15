@@ -24,6 +24,8 @@
 //! the recent log lines it serves ([`logs`]), and the device posture it
 //! reports to the coordinator ([`posture`]).
 
+#![forbid(unsafe_code)]
+
 pub mod config;
 mod daemon;
 pub mod dataplane;

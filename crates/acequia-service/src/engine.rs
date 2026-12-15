@@ -2,8 +2,9 @@
 //! plane.
 //!
 //! One outbound pump per queue reads its [`QueueReader`] (istmo's
-//! [`TunReader`](istmo_vpn::desktop::TunReader)), one inbound pump writes
-//! through its [`QueueWriter`] ([`TunWriter`](istmo_vpn::desktop::TunWriter)).
+//! [`TokioTunReader`](istmo_vpn::desktop::TokioTunReader)), one inbound
+//! pump writes through its [`QueueWriter`]
+//! ([`TokioTunWriter`](istmo_vpn::desktop::TokioTunWriter)).
 //! Frames are bare IP packets or, with Linux offloads, a virtio-net header
 //! plus a packet that may be a GSO super-packet ([`FrameFormat`]).
 //!
@@ -43,8 +44,6 @@ use tokio::sync::mpsc;
 
 use self::gate::{Decision, Gate, Released};
 pub use self::gate::{GateConfig, PeerRequest};
-#[cfg(unix)]
-pub use self::queue::TokioReader;
 pub use self::queue::{QueueReader, QueueWriter};
 use crate::dataplane::{PacketIo, PacketIoError};
 use crate::filter::{Conntrack, ConntrackConfig, InboundFilter, Verdict};

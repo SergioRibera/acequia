@@ -9,10 +9,10 @@ repository.workspace = true
 authors.workspace = true
 publish = false
 
-# The workspace lints, except `unsafe_code`: registering a TUN descriptor
-# with tokio's reactor is `unsafe`, and the netns tests hold one open with
-# `dup` across a simulated crash, so it is `deny` here (overridable per item
-# with a reason) instead of the workspace's `forbid`. Keep the rest in sync
+# The workspace lints, except `unsafe_code`: the netns tests hold TUN
+# descriptors open with `dup` across a simulated crash, so it is `deny` here
+# (overridable per item with a reason) instead of the workspace's `forbid`;
+# the library and the binary `forbid` it themselves. Keep the rest in sync
 # with `[workspace.lints]`.
 [lints.rust]
 unsafe_code = "deny"
@@ -42,7 +42,8 @@ getrandom.workspace          = true
 istmo-core.workspace         = true
 istmo-macros.workspace       = true
 istmo-plugins.workspace      = true
-istmo-vpn.workspace          = true
+# `tokio`: TUN queues wait on the runtime that polls the pumps.
+istmo-vpn                    = { workspace = true, features = ["tokio"] }
 postcard.workspace           = true
 serde.workspace              = true
 thiserror.workspace          = true

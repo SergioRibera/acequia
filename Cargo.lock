@@ -3779,6 +3779,7 @@ dependencies = [
  "netlink-packet-route",
  "netlink-sys",
  "system-configuration",
+ "tokio",
  "tracing",
  "windows-sys 0.61.2",
  "zbus 5.19.0",
