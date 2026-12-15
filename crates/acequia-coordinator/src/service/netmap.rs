@@ -776,21 +776,34 @@ impl Snapshot {
             .collect();
         let rules = self.group_rules(node)?;
         let exits = self.compiler.exit_nodes(node).map_err(Error::Compile)?;
-        let mut peers: BTreeMap<DeviceId, Peer> = peers;
-        // Exit nodes travel as peers whatever the outbound mode: the node
-        // tunnels its internet traffic to them.
-        for &exit in &exits {
-            if !peers.contains_key(&exit)
-                && let Some(entry) = self.entry(exit)
-            {
-                peers.insert(exit, entry);
-            }
-        }
         let exit_users = if self.directory.is_exit_node(node) {
             self.compiler.exit_users(node).map_err(Error::Compile)?
         } else {
             BTreeSet::new()
         };
+        let mut peers: BTreeMap<DeviceId, Peer> = peers;
+        // Exit nodes travel as peers whatever the outbound mode (the node
+        // tunnels its internet traffic to them), and an exit node holds its
+        // users (it admits their sessions and forwards their traffic). Both
+        // are watched like outbound peers, so their endpoints reach each
+        // other and the relay carries them.
+        let mut watched: Vec<DeviceId> = peers_out.to_vec();
+        for &device in exits.iter().chain(&exit_users) {
+            if device == node {
+                continue;
+            }
+            if !peers.contains_key(&device)
+                && let Some(entry) = self.entry(device)
+            {
+                peers.insert(device, entry);
+            }
+            if peers.contains_key(&device) {
+                watched.push(device);
+            }
+        }
+        watched.sort_unstable();
+        watched.dedup();
+        let peers_out: Arc<[DeviceId]> = Arc::from(watched);
         let allowed = self
             .directory
             .groups_of(node)
