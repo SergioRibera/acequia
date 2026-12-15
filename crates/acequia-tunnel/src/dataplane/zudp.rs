@@ -203,6 +203,19 @@ struct Table {
     unallowed: HashMap<DeviceId, Vec<SocketAddr>>,
 }
 
+impl Table {
+    /// Forgets that `key` authenticates `peer`; false (and nothing
+    /// changes) when it belongs to another device, whose sessions must
+    /// then be left alone.
+    fn release_key(&mut self, key: [u8; 32], peer: DeviceId) -> bool {
+        if self.by_key.get(&key) != Some(&peer) {
+            return false;
+        }
+        self.by_key.remove(&key);
+        true
+    }
+}
+
 /// What the tasks and the engine's pumps share.
 struct Shared {
     sender: ZudpSender,
@@ -782,6 +795,12 @@ impl DataPlane for ZudpDataPlane {
         let shared = &io.shared;
         let replaced = {
             let mut table = shared.write();
+            // A key authenticates one device: packets on its sessions are
+            // attributed to that device alone.
+            if table.by_key.get(&key).is_some_and(|owner| *owner != peer) {
+                tracing::warn!(%peer, "key already allowed for another device; not allowed again");
+                return;
+            }
             let endpoints = table.unallowed.remove(&peer).unwrap_or_default();
             let replaced = match table.peers.get_mut(&peer) {
                 Some(slot) if slot.key == key => return,
@@ -795,9 +814,7 @@ impl DataPlane for ZudpDataPlane {
                     None
                 }
             };
-            if let Some(old) = replaced {
-                table.by_key.remove(&old);
-            }
+            let replaced = replaced.filter(|old| table.release_key(*old, peer));
             table.by_key.insert(key, peer);
             replaced
         };
@@ -817,7 +834,9 @@ impl DataPlane for ZudpDataPlane {
             let Some(slot) = table.peers.remove(&peer) else {
                 return;
             };
-            table.by_key.remove(&slot.key);
+            if !table.release_key(slot.key, peer) {
+                return;
+            }
             slot.key
         };
         // Its sessions end now, on both sides.

@@ -235,6 +235,35 @@ async fn the_host_hook_runs_on_the_data_socket_and_again_on_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_belongs_to_one_device() {
+    let plane = plane();
+    let a = node(&plane, 1).await;
+    let b = node(&plane, 2).await;
+    allow(&plane, &a, &b);
+    allow(&plane, &b, &a);
+    endpoints(&plane, &b, &a);
+    assert_eq!(
+        deliver(&b, &a, b"from b").await,
+        vec![(b.id, b"from b".to_vec())]
+    );
+
+    // Another device claiming b's key is refused: b's packets stay b's, and
+    // revoking that device leaves b's session alone.
+    let impostor = device(9);
+    plane.allow_peer(&a.io, impostor, b.keypair.device_key());
+    assert_eq!(
+        deliver(&b, &a, b"still b").await,
+        vec![(b.id, b"still b".to_vec())]
+    );
+    plane.revoke_peer(&a.io, impostor);
+    send(&b, a.id, b"after the impostor left").await;
+    assert_eq!(
+        receive(&a, PATIENCE).await,
+        Some(vec![(b.id, b"after the impostor left".to_vec())])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn keys_never_allowed_get_no_session() {
     let plane = plane();
     let a = node(&plane, 1).await;
