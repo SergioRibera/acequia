@@ -60,6 +60,113 @@ document describes the architecture and lists what is still open.
 - Each device generates its own static key pair; the coordinator distributes
   public keys, which enables a 1-RTT handshake on the data plane.
 
+### Peers on demand
+
+Status: proposal, not implemented. Protocol v1 has not shipped, so its
+messages change in place.
+
+**Problem.** Today a node's netmap holds every device it may reach *or that
+may reach it*. A service every device may reach (a git server, the
+coordinators themselves) and an admin laptop that may reach everything each
+carry the whole organization. One peer entry is about 350 bytes (signed record
+~160, owner 48, groups ~150), so 100k devices is ~35 MB per such node, every
+registration anywhere is a delta to all of them, and the coordinator caches
+those views (64.6 M peer entries for one department move at 100k, see
+`AGENTS.md`). The iOS packet tunnel extension has a ~50 MB memory limit.
+
+**Split by direction.**
+
+1. **Inbound peers are never sent ahead.** A node needs to know a device that
+   connects to it only when it connects. The netmap keeps only the inbound
+   rules whose subject is a group or an organization (compact, already
+   produced by the compiler); everything per device arrives with the
+   connection.
+2. **Outbound peers are sent ahead up to a budget.** The devices a node may
+   reach stay in the versioned netmap (names resolve, aliases exist, no added
+   latency) while there are at most `budget` of them. Above the budget the
+   node runs in *lazy outbound* mode: the netmap carries no outbound peers and
+   the node looks them up when it needs one. All or nothing, so which peers a
+   node holds never depends on history. The node declares its budget at
+   authentication (mobile ~2 000, desktop and servers ~20 000); the
+   coordinator caps it from configuration.
+
+**Connecting goes through the coordinator.** Hole punching already needs both
+sides to send at the same time, so the coordinator mediates every new pair:
+
+1. A wants B (B is in A's netmap, or A looked it up). A sends
+   `Connect { peer: B, endpoints }`.
+2. The coordinator checks the pair against the current compiled policy (B in
+   A's outbound view) and forwards `Incoming { peer: A's entry, rules: A's
+   per-device inbound rules on B, endpoints }` to B's session, on whichever
+   replica holds it.
+3. B admits A's static key with those rules (plus its group/org rules), starts
+   punching towards A's endpoints and answers; A gets
+   `ConnectResult { Delivered | Offline | Denied }` and B's endpoints. Relayed
+   paths start at the same time, as today.
+
+Cost: one control round trip on the first packet of a new pair, which hole
+punching pays anyway. Nothing about inbound peers is in any netmap or in the
+coordinator's view cache.
+
+**Lazy lookups.** In lazy outbound mode the node resolves an unknown peer by
+name or address: the DNS stub asks the service for `<name>.<org domain>`, the
+tunnel holds the first packet to an unknown address of an organization prefix,
+and the service sends `Lookup { id, by: Name | Address | Device }`. The
+coordinator answers `LookupResult { id, peer }` only for devices in the node's
+outbound view, so a lookup never reveals more than an eager netmap would.
+Addresses are resolved through an in-memory index from derived IPv6 to device.
+Negative answers are cached on the node for 30 s; lookups are rate limited
+per session.
+
+**Session state, not netmap.** Peers that arrived on demand (inbound peers
+admitted through `Incoming`, outbound peers from `Lookup`) are session state
+like endpoints: the coordinator keeps each session's set in memory only and
+never writes it, so the database holds no record of who talks to whom. The
+node holds its set and re-declares it in `Authenticate`; the coordinator
+revalidates it before anything else. On every directory revision the
+coordinator rechecks the on-demand pairs of the nodes `Compiler::update`
+reports as affected (or whose on-demand peers changed) and pushes
+`OnDemand { upserts, removed }`; the node tears a removed pair down at once,
+exactly like a peer removed by a netmap delta. A node drops pairs idle for
+30 minutes and tells the coordinator with `Forget { peers }`, which bounds
+both sides. On-demand pairs survive control outages like the netmap does.
+
+**DNS.** Mesh names of on-demand peers resolve from the node's set: a peer
+that connected in or was looked up has its name and PTR, like a netmap peer.
+In lazy outbound mode, a name the stub does not know is looked up before the
+stub answers NXDOMAIN.
+
+**Compiler.** Views split into `outbound` (peers to send) and `inbound`
+(group/org rules for the netmap, per-device rules served with `Incoming`).
+Two new queries: `allows(a, b) -> Option<rules>` for `Connect`, and the
+outbound view size for the budget. `affected_since` reports which direction
+changed.
+
+**Federation.** A foreign device connects the same way, one hop longer:
+A → A's coordinator → coordinator link → B's coordinator → B. B's coordinator
+checks its own grant before forwarding.
+
+**Rejected alternatives.**
+
+- *Signed membership credentials presented in the handshake* (B admits A
+  offline from an org-signed list of A's groups): removing someone from a
+  group needs short expiries or revocation lists pushed to every node with a
+  rule on that group, and hole punching needs the coordinator anyway.
+- *Coordinator-chosen subsets of outbound peers* (recently used peers):
+  needs contact history on the coordinator.
+- *Lazy everything*: a round trip before the first packet to every peer, even
+  for a laptop that reaches five servers.
+
+**Needs.**
+
+- The coordinator replicas must forward `Incoming` to the replica holding B's
+  session: the same inter-replica channel as peer endpoints.
+- zudp: a run-time key allowlist on the data-plane socket (keys added and
+  removed as netmap peers and `Incoming` admissions come and go), refusing
+  every other key during the handshake and closing the sessions of removed
+  keys. Today keys are pinned only on the builder (`pin_remote_key`), and
+  without pins any key is accepted.
+
 ### Data plane
 
 - zudp unreliable encrypted datagrams carry IP packets between peers.
