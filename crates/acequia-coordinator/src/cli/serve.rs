@@ -13,7 +13,11 @@ use acequia_coordinator::web::WebServer;
 use istmo_core::{Runtime, RuntimeConfig, RuntimeInit};
 use istmo_plugins::{Readiness, ServiceContext, ServiceHost};
 
-use super::{CliError, enrollment, fetcher, invite_links, open};
+use acequia_coordinator::keys::create_private_dir;
+use acequia_coordinator::model::SystemClock;
+use acequia_coordinator::setup::initialize_if_empty;
+
+use super::{CliError, connect, enrollment, fetcher, invite_links, open};
 
 /// The name service managers know the coordinator by: systemd unit, launchd
 /// label and Windows service name.
@@ -88,6 +92,22 @@ pub(super) fn run(settings: Settings) -> Result<(), CliError> {
 }
 
 async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError> {
+    // First start of a packaged coordinator: no `init` was run.
+    {
+        // SQLite creates the database file, not its directory.
+        create_private_dir(&settings.state_dir)?;
+        let store = connect(settings).await?;
+        let setup = initialize_if_empty(&store, settings, SystemClock).await;
+        store.close().await;
+        if let Some(setup) = setup? {
+            // The invite is a bearer secret: it stays in the owner-only
+            // file, never in logs (journald is readable beyond root).
+            tracing::info!(
+                file = %setup.path.display(),
+                "first owner invite written; run `acequia-coordinator setup-link` as root to show it"
+            );
+        }
+    }
     let key = settings.transport_key_file.load()?;
     let admin = open(settings).await?;
     let admin = match invite_links(settings, &key) {

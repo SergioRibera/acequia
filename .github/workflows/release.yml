@@ -12,11 +12,32 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}-${{ inputs.tag }}
   cancel-in-progress: false
+
+# Every product and format comes from Nix and nix-bundle-app
+# (nix/targets.nix). Optional secrets; without them the step that needs
+# each is skipped and the artifacts ship unsigned:
+#
+#   ANDROID_KEYSTORE_B64, ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+#       Release keystore (base64 .jks) for the APKs and the .aab. Without
+#       it they are signed with a throwaway debug key: they install, but a
+#       later release signed with the real key will not update them.
+#   APPLE_CERTIFICATE_P12_BASE64, APPLE_CERTIFICATE_PASSWORD
+#       Developer ID Application identity: signs the .app inside each .pkg.
+#   APPLE_INSTALLER_CERTIFICATE_P12_BASE64, APPLE_INSTALLER_CERTIFICATE_PASSWORD
+#       Developer ID Installer identity: signs the .pkg (needs the above).
+#   APPLE_API_ISSUER_ID, APPLE_API_KEY_ID, APPLE_API_KEY_P8_BASE64
+#       App Store Connect API key: notarizes and staples the .pkg.
+#   WINDOWS_CERTIFICATE_PFX_BASE64, WINDOWS_CERTIFICATE_PASSWORD
+#       Authenticode certificate: signs the MSIs and NSIS installers.
+#   ATTIC_TOKEN
+#       Pushes what the release built to cache.sergioribera.rs (main:main).
+#   GPG_PRIVATE_KEY, GPG_PASSPHRASE
+#       Armored private key: signs SHA256SUMS (SHA256SUMS.asc).
 
 jobs:
   # Resolves what is being built and fans the matrix out of nix/targets.nix
@@ -27,7 +48,7 @@ jobs:
     outputs:
       ref: ${{ steps.r.outputs.ref }}
       tag: ${{ steps.r.outputs.tag }}
-      version: ${{ steps.r.outputs.version }}
+      version: ${{ steps.v.outputs.version }}
       publish: ${{ steps.r.outputs.publish }}
       matrix: ${{ steps.m.outputs.matrix }}
     steps:
@@ -43,7 +64,6 @@ jobs:
             {
               echo "ref=refs/tags/$tag"
               echo "tag=$tag"
-              echo "version=${tag#v}"
               echo "publish=true"
             } >> "$GITHUB_OUTPUT"
           else
@@ -53,22 +73,24 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           ref: ${{ steps.r.outputs.ref }}
 
-      - name: Cargo.toml version matches the tag
-        if: steps.r.outputs.publish == 'true'
+      # The version every bundle carries: the one nix/package.nix reads.
+      - id: v
+        name: version (must match the tag)
         env:
-          VERSION: ${{ steps.r.outputs.version }}
+          TAG: ${{ steps.r.outputs.tag }}
         run: |
-          crate=$(awk -F\" '/^version = /{print $2; exit}' Cargo.toml)
-          if [ "$crate" != "$VERSION" ]; then
-            echo "::error::Cargo.toml version ($crate) does not match tag ($VERSION)"
+          version=$(awk -F\" '/^version = /{print $2; exit}' Cargo.toml)
+          if [ -n "$TAG" ] && [ "$version" != "${TAG#v}" ]; then
+            echo "::error::Cargo.toml version ($version) does not match tag ($TAG)"
             exit 1
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - uses: cachix/install-nix-action@v31
+      - uses: ./.github/actions/setup-nix
 
       - id: m
         name: matrix
@@ -77,113 +99,192 @@ jobs:
           echo "$matrix" | jq .
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
+  # Linux and macOS: every product's installers for the runner's system.
   desktop:
     name: desktop (${{ matrix.system }})
     needs: plan
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix).nix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.ref }}
-      - uses: cachix/install-nix-action@v31
+
+      - id: nix
+        uses: ./.github/actions/setup-nix
+        with:
+          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          watch-store: "true"
+
       - name: bundles
         run: nix build -L .#bundles -o result-bundles
+
       - name: stage
-        run: bash .github/scripts/stage-bundles.sh result-bundles dist ${{ matrix.system }}
-      - uses: actions/upload-artifact@v7
+        run: bash .github/scripts/stage-bundles.sh result-bundles dist
+
+      - id: signing
+        name: signing available
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_INSTALLER_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_INSTALLER_CERTIFICATE_P12_BASE64 }}
+        run: |
+          if [ "$RUNNER_OS" = macOS ] && [ -n "$APPLE_CERTIFICATE_P12_BASE64" ] && [ -n "$APPLE_INSTALLER_CERTIFICATE_P12_BASE64" ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          elif [ "$RUNNER_OS" = macOS ]; then
+            echo "::warning::no Apple identities: the .pkg installers ship unsigned"
+          fi
+
+      - name: sign and notarize (macOS)
+        if: steps.signing.outputs.macos == 'true'
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_INSTALLER_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_INSTALLER_CERTIFICATE_P12_BASE64 }}
+          APPLE_INSTALLER_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERTIFICATE_PASSWORD }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: bash .github/scripts/sign-macos.sh dist
+
+      - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.system }}
           path: dist/
           if-no-files-found: error
           retention-days: 7
 
-  # Cross-built from Linux (nix/windows.nix), packaged by nix-bundle-app.
+      - name: push closures to attic
+        if: always()
+        uses: ./.github/actions/attic-push
+        with:
+          push-enabled: ${{ steps.nix.outputs.push-enabled }}
+          paths: result-bundles
+          closure-of: .#bundles
+
+  # Cross-built from Linux (nix/windows.nix): LLVM links the MSVC target
+  # against the xwin SDK, then nix-bundle-app packages it. No Windows runner.
   windows:
     name: windows (${{ matrix.system }})
     needs: plan
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix).cross }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.ref }}
-      - uses: cachix/install-nix-action@v31
+
+      - id: nix
+        uses: ./.github/actions/setup-nix
+        with:
+          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          watch-store: "true"
+
       - name: bundles
         run: nix build -L .#windows-bundles -o result-bundles
+
       - name: stage
-        run: bash .github/scripts/stage-bundles.sh result-bundles dist ${{ matrix.system }}
-      - uses: actions/upload-artifact@v7
+        run: bash .github/scripts/stage-bundles.sh result-bundles dist
+
+      - name: sign (Authenticode)
+        env:
+          WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$WINDOWS_CERTIFICATE_PFX_BASE64" ]; then
+            echo "::warning::no WINDOWS_CERTIFICATE_PFX_BASE64: the Windows installers ship unsigned"
+            exit 0
+          fi
+          bash .github/scripts/sign-windows.sh dist
+
+      - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.system }}
           path: dist/
           if-no-files-found: error
           retention-days: 7
 
-  # One APK per ABI in nix/targets.nix plus a universal one. Signed when
-  # the ANDROID_KEYSTORE_B64 secret exists.
+      - name: push closures to attic
+        if: always()
+        uses: ./.github/actions/attic-push
+        with:
+          push-enabled: ${{ steps.nix.outputs.push-enabled }}
+          paths: result-bundles
+          closure-of: .#windows-bundles
+
+  # One APK per ABI in nix/targets.nix plus a universal one, and the Play
+  # Store bundle, built in the Android dev shell (`nix develop .#android`).
   android:
     name: android
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.ref }}
-      - uses: actions/setup-java@v6
-        with: { distribution: temurin, java-version: '17' }
-      - uses: android-actions/setup-android@v4
-        with:
-          packages: 'platforms;android-34 build-tools;34.0.0 ndk;26.3.11579264'
-      - uses: gradle/actions/setup-gradle@v6
-        with: { gradle-version: '8.7' }
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: 'aarch64-linux-android,x86_64-linux-android' }
-      - uses: Swatinem/rust-cache@v2
 
-      - name: release keystore
+      - uses: ./.github/actions/setup-nix
+        with:
+          attic-token: ${{ secrets.ATTIC_TOKEN }}
+
+      - name: keystores
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$HOME/release.jks"
-            echo "ANDROID_RELEASE_KEYSTORE=$HOME/release.jks" >> "$GITHUB_ENV"
-          else
-            echo "::warning::no ANDROID_KEYSTORE_B64 secret: the release APKs are unsigned"
+          set -euo pipefail
+          # The debug signing config (the fallback for release builds)
+          # reads ~/.android/debug.keystore, which a fresh runner lacks.
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            nix develop .#android -c keytool -genkeypair -noprompt \
+              -keystore "$HOME/.android/debug.keystore" -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::warning::no ANDROID_KEYSTORE_B64 secret: the release APKs and bundle are signed with a throwaway debug key"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
+          # Secrets pasted with a trailing newline would never match.
+          {
+            echo "ANDROID_RELEASE_KEYSTORE=$RUNNER_TEMP/release.jks"
+            echo "ANDROID_RELEASE_STORE_PASSWORD=$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')"
+            echo "ANDROID_RELEASE_KEY_ALIAS=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')"
+            echo "ANDROID_RELEASE_KEY_PASSWORD=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')"
+          } >> "$GITHUB_ENV"
 
-      - name: assemble release APKs
+      - name: release APKs and bundle
         working-directory: android
-        run: gradle assembleRelease "-Pistmo.abis=${{ fromJSON(needs.plan.outputs.matrix).android.abis }}"
         env:
-          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/26.3.11579264
+          ABIS: ${{ fromJSON(needs.plan.outputs.matrix).android.abis }}
+        run: nix develop ..#android -c gradle --console=plain assembleRelease bundleRelease "-Pistmo.abis=$ABIS"
 
       - name: stage
         env:
-          VERSION: ${{ needs.plan.outputs.version || github.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p dist
-          for apk in android/app/build/outputs/apk/release/app-*-release*.apk; do
-            variant=$(basename "$apk" .apk)
-            variant=${variant#app-}
-            variant=${variant%-release*}
-            cp "$apk" "dist/acequia-${VERSION}-android-${variant}.apk"
+          for apk in android/app/build/outputs/apk/release/app-*-release.apk; do
+            variant=$(basename "$apk" -release.apk)
+            cp "$apk" "dist/acequia-${VERSION}-android-${variant#app-}.apk"
           done
+          cp android/app/build/outputs/bundle/release/app-release.aab "dist/acequia-${VERSION}-android.aab"
           ls -la dist
-      - uses: actions/upload-artifact@v7
+
+      - uses: actions/upload-artifact@v4
         with:
           name: android
           path: dist/
@@ -195,17 +296,39 @@ jobs:
     needs: [plan, desktop, windows, android]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       # Full history: git-cliff needs the previous tag to cut the range.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.ref }}
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v4
         with:
+          pattern: "{desktop-*,android}"
           path: dist
           merge-multiple: true
+
+      - uses: ./.github/actions/setup-nix
+
+      # install.sh / install.ps1 name every artifact above by the file
+      # name its bundle has in the flake, for every system.
+      - name: install scripts
+        run: |
+          set -euo pipefail
+          nix build .#install-scripts -o result-install
+          install -m755 result-install/install.sh dist/install.sh
+          install -m644 result-install/install.ps1 dist/install.ps1
+          missing=0
+          for file in $(sh dist/install.sh --list | awk '/->/ {print $NF}'); do
+            if [ ! -f "dist/$file" ]; then
+              echo "::error::install.sh names $file, which no job built"
+              missing=1
+            fi
+          done
+          exit "$missing"
 
       # This release's feat / fix / perf commits; a hand-written
       # `release-notes/<tag>.md` replaces them.
@@ -223,39 +346,72 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
         run: cp "release-notes/$TAG.md" CHANGES.md
 
-      # Update manifest (latest.json): every file with platform, arch, kind,
-      # size and sha256, for an in-app update check.
+      # Update manifest (latest.json): every file with product, platform,
+      # arch, kind, size and sha256, for an in-app update check.
       - name: latest.json
         env:
           TAG: ${{ needs.plan.outputs.tag }}
-        run: bash .github/scripts/latest-manifest.sh dist "$TAG" CHANGES.md > dist/latest.json && jq '.assets |= length' dist/latest.json
+        run: bash .github/scripts/latest-manifest.sh dist "$TAG" CHANGES.md > "$RUNNER_TEMP/latest.json" && mv "$RUNNER_TEMP/latest.json" dist/latest.json && jq '.assets |= length' dist/latest.json
 
       - name: SHA256SUMS
         working-directory: dist
         run: |
-          find . -type f ! -name SHA256SUMS -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum -- > SHA256SUMS
+          find . -type f ! -name SHA256SUMS -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum -- > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
           cat SHA256SUMS
+
+      - name: sign SHA256SUMS (GPG)
+        working-directory: dist
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          if [ -z "$GPG_PRIVATE_KEY" ]; then
+            echo "No GPG_PRIVATE_KEY: SHA256SUMS ships unsigned."
+            exit 0
+          fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --import <<<"$GPG_PRIVATE_KEY"
+          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS <<<"${GPG_PASSPHRASE:-}"
+          gpg --batch --verify SHA256SUMS.asc SHA256SUMS
+          rm -rf "$GNUPGHOME"
 
       - name: release notes
         env:
           TAG: ${{ needs.plan.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
           {
             cat CHANGES.md
-            cat <<EON
+            cat <<EOF
 
           ## Install
 
-          - **Android**: \`acequia-*-android-universal.apk\` works everywhere; the per-ABI APKs are smaller.
-          - **Linux**: AppImage, \`.deb\`, \`.rpm\` or \`.tar.gz\`.
-          - **macOS** (Apple silicon): \`.dmg\` or the zipped \`.app\`, unsigned: right-click the app and choose Open the first time.
-          - **Windows**: \`-setup.exe\` or \`.msi\`.
-          - **Nix**: \`nix run github:SergioRibera/acequia/$TAG\`
-          EON
+          One command picks the package for your system, checks it against \`SHA256SUMS\` and installs it; the services start on their own:
+
+          \`\`\`sh
+          curl -fsSL https://github.com/$REPO/releases/download/$TAG/install.sh | sh                    # desktop client (app + service)
+          curl -fsSL https://github.com/$REPO/releases/download/$TAG/install.sh | sh -s -- node        # headless node for servers
+          curl -fsSL https://github.com/$REPO/releases/download/$TAG/install.sh | sh -s -- coordinator # coordinator
+          \`\`\`
+
+          Windows (PowerShell): \`iwr https://github.com/$REPO/releases/download/$TAG/install.ps1 -OutFile install.ps1; .\install.ps1 client\` (or \`node\`, \`coordinator\`).
+
+          - **Linux** (x86_64, aarch64): \`.deb\`, \`.rpm\` and Arch \`.pkg.tar.zst\` for \`acequia\` (client), \`acequia-node\` and \`acequia-coordinator\`.
+          - **macOS** (Apple silicon): \`.pkg\` for each product.
+          - **Windows** (x86_64): \`.msi\` and \`-setup.exe\` for each product.
+          - **Android**: \`acequia-*-android-universal.apk\` works everywhere; the per-ABI APKs are smaller; the \`.aab\` is for the Play Store.
+
+          A new coordinator creates its organization on first start; \`sudo cat /var/lib/acequia-coordinator/setup-link\` (or \`acequia-coordinator setup-link\` with the service's environment) shows the first owner's invite. A node then joins with \`acequia-cli login '<link>'\`.
+
+          \`SHA256SUMS\` lists every file's checksum (\`sha256sum -c SHA256SUMS --ignore-missing\`).
+          EOF
           } > NOTES.md
           cat NOTES.md
 
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
           name: acequia ${{ needs.plan.outputs.tag }}
@@ -264,4 +420,3 @@ jobs:
           body_path: NOTES.md
           fail_on_unmatched_files: true
           files: dist/*
-
