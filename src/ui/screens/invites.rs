@@ -60,11 +60,11 @@ impl Default for InviteDraft {
 impl InviteDraft {
     /// A draft with no generated name yet (the store's initial value).
     #[must_use]
-    pub fn blank() -> Self {
+    pub const fn blank() -> Self {
         Self::fixed()
     }
 
-    fn fixed() -> Self {
+    const fn fixed() -> Self {
         Self {
             who: Who::NewPerson,
             name: String::new(),
