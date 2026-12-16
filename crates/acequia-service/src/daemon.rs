@@ -118,6 +118,8 @@ const TUNNEL_EVENT_QUEUE: usize = 2;
 /// live socket; a session that is not streaming answers at once or once it
 /// is.
 const REAPPLY_WAIT: Duration = Duration::from_secs(1);
+/// How long stopping the control session waits for its task.
+const SESSION_STOP_WAIT: Duration = Duration::from_secs(1);
 
 /// Why the daemon could not start.
 #[derive(Debug, thiserror::Error)]
@@ -1196,7 +1198,14 @@ impl<D: DataPlane> Node<D> {
         // Every request task is gone, so the handle is no longer shared;
         // were it still, dropping it would end the session anyway.
         if let Some(session) = self.session.take().and_then(|s| Arc::try_unwrap(s).ok()) {
-            session.shutdown().await;
+            // A session still dialing takes the stop only once its dial
+            // ends; it is not waited for that long.
+            if tokio::time::timeout(SESSION_STOP_WAIT, session.shutdown())
+                .await
+                .is_err()
+            {
+                tracing::debug!("the control session stops once its dial ends");
+            }
         }
     }
 
@@ -1694,7 +1703,20 @@ impl<D: DataPlane> Node<D> {
             core.dns.upstreams = upstreams;
         });
         if reapply {
-            self.reapply_socket_hooks().await;
+            if self.switch.is_some() && !self.identified && self.session.is_some() {
+                // A switch's session dialing while the bypass was refreshed
+                // (the interface's addresses moved) may have bound its
+                // socket without the hook and cannot take it until its dial
+                // times out: it starts over on a hooked socket instead.
+                tracing::debug!("restarting the switch's session on a hooked socket");
+                if let Some(tunnel) = &self.tunnel {
+                    self.data_plane.reapply_socket_hook(tunnel.io()).await;
+                }
+                self.stop_session().await;
+                self.connect();
+            } else {
+                self.reapply_socket_hooks().await;
+            }
         }
         if event == TunnelEvent::Network {
             // The underlay addresses may have changed with the network.

@@ -146,6 +146,22 @@ impl<D: DataPlane> Node<D> {
             .set_networks(saved::view(&self.store, &self.saved, self.active));
     }
 
+    /// The saved networks changed: the stub holds back the names of every
+    /// one and the system resolver sends them to it.
+    async fn refresh_domains(&mut self) {
+        let (Some(identity), Some(domains)) = (self.identity.clone(), self.domains()) else {
+            return;
+        };
+        if let Some(names) = self.mesh.rezone(&identity.name, &domains) {
+            let names = u32::try_from(names).unwrap_or(u32::MAX);
+            self.shared.update(|core| core.dns.names = names);
+        }
+        let wanted = self.system_dns_wanted();
+        if let Some(tunnel) = &mut self.tunnel {
+            tunnel.route_dns(&domains, wanted).await;
+        }
+    }
+
     /// Records where the device stands with `id`.
     pub(super) fn set_standing(&mut self, id: OrgId, standing: Standing) {
         if let Ok(network) = self.saved_mut(id)
@@ -390,6 +406,7 @@ impl<D: DataPlane> Node<D> {
             return;
         }
         tracing::info!(network = %org, pending = aside.pending, "network added");
+        self.refresh_domains().await;
         if adding.activate && !aside.pending {
             if let Err(error) = self.run_switch(org).await {
                 tracing::warn!(%error, "cannot switch to the added network");
@@ -740,6 +757,7 @@ impl<D: DataPlane> Node<D> {
         self.save_index()?;
         removed.map_err(|error| failed(&error))?;
         tracing::info!(network = %id, leave, "network removed");
+        self.refresh_domains().await;
         if leave && let (Some(identity), Some(keypair)) = (identity, keypair) {
             let coordinator = CoordinatorTarget {
                 address: identity.coordinator,

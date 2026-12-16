@@ -589,7 +589,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
 
     /// Points the system resolver's split domains at the stub for
     /// `domains`, in place.
-    async fn route_dns(&mut self, domains: &MeshDomains, wanted: SystemDnsWanted) {
+    pub(crate) async fn route_dns(&mut self, domains: &MeshDomains, wanted: SystemDnsWanted) {
         let failed = match (&mut self.dns, &self.stub) {
             (Some(applied), Some(stub)) => {
                 let routing = DnsRouting::mesh(stub.local_addr(), domains, wanted.default_route);
@@ -628,7 +628,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
     /// [`TunnelError`] when the interface cannot be reconfigured or no
     /// queue is left; the tunnel should then be closed.
     pub(crate) async fn retarget(&mut self, io: I, to: Retarget<'_>) -> Result<(), TunnelError> {
-        let _ = self.stop_pumps.send(true);
+        self.stop_pumps.send_replace(true);
         let mut readers = std::collections::BTreeMap::new();
         let mut writers = std::collections::BTreeMap::new();
         while let Some(done) = self.pumps.join_next().await {
@@ -650,7 +650,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         if queues.is_empty() {
             return Err(TunnelError::NoQueue);
         }
-        let _ = self.stop_pumps.send(false);
+        self.stop_pumps.send_replace(false);
         self.engine = Arc::new(
             Engine::new(
                 to.netmap,
@@ -674,6 +674,30 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         if config != self.link_config
             && let Some(link) = &mut self.link
         {
+            if config.addresses() != self.link_config.addresses() {
+                // The stub's address leaves first and comes back after
+                // the new alias, so the node's own alias comes first on the
+                // interface again: the source of its traffic. The old alias
+                // stays meanwhile, as Linux drops a device's IPv4 routes
+                // when its last IPv4 address goes.
+                let stub = IpAddr::V4(STUB_ADDR);
+                let bare = self
+                    .link_config
+                    .addresses()
+                    .iter()
+                    .filter(|prefix| !prefix.is_ipv6() && prefix.addr() != stub)
+                    .fold(
+                        LinkConfig::for_node(
+                            to.netmap,
+                            to.aliases,
+                            None,
+                            self.exit_route.full_tunnel,
+                        ),
+                        |bare, kept| bare.address(*kept),
+                    );
+                link.update(&bare).await.map_err(TunnelError::Link)?;
+                self.link_config = bare;
+            }
             link.update(&config).await.map_err(TunnelError::Link)?;
             self.link_config = config;
         }
