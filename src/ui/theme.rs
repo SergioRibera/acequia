@@ -64,6 +64,9 @@ pub struct Palette {
     pub shadow: Color,
     /// Scrim behind dialogs and sheets.
     pub scrim: Color,
+    /// Fill and letter of a saved network's initial tile, by hue: green,
+    /// blue, ambar, arcilla and teal (`NetworkHue`).
+    pub tiles: [(Color, Color); 5],
 }
 
 #[expect(
@@ -111,6 +114,13 @@ impl Palette {
         toast_danger: hex(0xF37765),
         shadow: hex(0x0F1F1B),
         scrim: Color::from_argb(0x66, 0x0F, 0x1F, 0x1B),
+        tiles: [
+            (hex(0xDDEFE9), hex(0x074B3C)),
+            (hex(0xE1EEFF), hex(0x174071)),
+            (hex(0xFEE9D2), hex(0x5A3701)),
+            (hex(0xFFE7E2), hex(0x77130A)),
+            (hex(0xD2F6EE), hex(0x034B42)),
+        ],
     };
 
     pub const DARK: Self = Self {
@@ -153,6 +163,13 @@ impl Palette {
         toast_danger: hex(0xF37765),
         shadow: hex(0x000000),
         scrim: Color::from_argb(0x99, 0x00, 0x00, 0x00),
+        tiles: [
+            (hex(0x0B362B), hex(0xAAE8DB)),
+            (hex(0x192A3F), hex(0xC0DCFF)),
+            (hex(0x3B2302), hex(0xFAD1A3)),
+            (hex(0x421C16), hex(0xFECBC2)),
+            (hex(0x03302A), hex(0xAAE8DB)),
+        ],
     };
 
     /// Shadow used by popovers, dialogs and the snackbar.

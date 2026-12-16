@@ -34,7 +34,6 @@ of each board next to it, to compare with the Penpot file.
 | `M17-ajustes.png` | 03 | M17 Ajustes |
 | `M18-cuenta-invitado.png` | 03 | M18 Cuenta - invitado |
 | `M19-mis-dispositivos.png` | 03 | M19 Mis dispositivos |
-| `M20-redes.png` | 03 | M20 Redes |
 | `M21-diagnostico.png` | 03 | M21 Diagnóstico |
 | `M22-confirmar-exit-node.png` | 03 | M22 Confirmar exit node |
 | `M23-toast-direccion-copiada.png` | 03 | M23 Toast - dirección copiada |
@@ -68,6 +67,27 @@ of each board next to it, to compare with the Penpot file.
 | `E01-invitacion-vencida.png` to `E08-version-de-enlace-nueva.png` | 08 | E01 to E08, one per `JoinProblem` |
 | `I01-para-quien-persona-nueva.png`, `I02-para-quien-alguien-de-la-red.png`, `I03-grupos-de-la-invitacion.png` | 08 | I01 to I03 invite pickers |
 | `MJ01-*.png`, `MJ03-*.png`, `MJ04-*.png`, `MJ05-*.png` | 08 | MJ01, MJ03 to MJ05 (MJ02 is the system scanner istmo opens, not drawn by the app) |
+| `N01-red-selector-de-red-en-el-encabezado.png` | 09 Redes - cambio rapido | N01 Red - selector de red en el encabezado |
+| `N02-selector-de-redes-abierto.png` | 09 | N02 Selector de redes abierto |
+| `N03-cambiando-de-red.png` | 09 | N03 Cambiando de red (held at "Verificando") |
+| `N04-cambio-listo-deshacer.png` | 09 | N04 Cambio listo - deshacer |
+| `N05-cambiar-con-exit-node-y-bloqueo-sin-vpn.png` | 09 | N05 Cambiar con exit node y bloqueo sin VPN |
+| `N06-red-elegida-sin-contacto.png` | 09 | N06 Red elegida sin contacto |
+| `N07-selector-todos-los-estados.png` | 09 | N07 Selector - todos los estados |
+| `N08-red-guardada-detalle.png` | 09 | N08 Red guardada - detalle |
+| `N09-renombrar-red.png` | 09 | N09 Renombrar red |
+| `N10-quitar-red-confirmar.png` | 09 | N10 Quitar red - confirmar |
+| `N11-agregar-red-elegir-como.png` | 09 | N11 Agregar red - elegir cómo |
+| `N12-pendiente-en-una-red-no-activa.png` | 09 | N12 Pendiente en una red no activa |
+| `N13-red-que-pide-iniciar-sesion.png` | 09 | N13 Red que pide iniciar sesión |
+| `N14-red-dada-de-baja.png` | 09 | N14 Red dada de baja |
+| `N15-unirse-listo-red-activa-nueva.png`, `N16-unirse-listo-sin-cambiar.png` | 09 | N15, N16 end of joining another network |
+| `N17-admin-sigue-a-la-red-activa.png` | 09 | N17 Admin sigue a la red activa |
+| `N18-una-sola-red-selector.png` | 09 | N18 Una sola red - selector |
+| `N19-ajustes-redes.png` | 09 | N19 Ajustes - Redes (replaces M20 Redes of page 03) |
+| `N20-limite-de-redes-guardadas.png` | 09 | N20 Límite de redes guardadas |
+| `MN01-*.png` to `MN08-*.png` | 09 | MN01 to MN08 mobile (MN02 the bottom sheet) |
+| `DN01-*.png` to `DN07-*.png` | 09 | DN01 to DN07 dark |
 
 Phone screenshots leave the status bar and home indicator areas empty: the
 OS draws them (the boards show a mock of them).
@@ -90,3 +110,10 @@ Known differences with the boards, all from data rather than layout:
 - Lists show the mock's peers, users and groups; the boards crop them.
 - Page 07 boards (P, MP) keep the texts of the access-rules design where
   the mock data differs (people, ports and dates of the samples).
+- Page 09: every root header is the `NetworkSwitcher` plus the avatar
+  (the logo is gone, as on the boards), so M, A, D and Mo boards were
+  rendered again. N12 shows Estudio (the mock's pending network) where the
+  board shows Cliente; N05 names the exit node but not the target's own
+  exit node choice, which the service does not report; N20 is reached from
+  an invite link and keeps it in memory, removing a network reads the link
+  again (E05 asks again before J01 while another network is active).

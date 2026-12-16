@@ -18,6 +18,7 @@
 
 pub mod admin;
 mod format;
+pub mod network;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod sign_in;
 
@@ -91,6 +92,10 @@ pub enum Command {
         /// the registration.
         #[arg(long)]
         no_wait: bool,
+        /// Save the new network without switching to it when another one
+        /// is active.
+        #[arg(long)]
+        no_switch: bool,
     },
     /// Sign in with one of the organization's identity providers: registers
     /// this device under your account, or makes this device's guest
@@ -118,8 +123,16 @@ pub enum Command {
         #[arg(long)]
         no_wait: bool,
     },
-    /// Forget this device's identity, key and netmap.
+    /// Forget the active network: its key, identity and netmap (the
+    /// organization still lists this device; `network remove` asks it to
+    /// remove it).
     Logout,
+    /// The saved networks: list, switch, remove, rename, check.
+    Network {
+        /// The network command.
+        #[command(subcommand)]
+        command: network::NetworkCommand,
+    },
     /// DNS.
     Dns {
         /// The DNS command.
@@ -287,8 +300,9 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             coordinator,
             coordinator_key,
             no_wait,
+            no_switch,
         } => {
-            let login = login_request(&code, name, coordinator, coordinator_key)?;
+            let login = login_request(&code, name, coordinator, coordinator_key, !no_switch)?;
             if let Request::Join(join) = &login {
                 inspect(&client, &join.link, out)?;
             }
@@ -350,6 +364,7 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             _ => Err(CliError::UnexpectedReply),
         },
         Command::Admin { command } => write(out, &admin::run(&client, command)?),
+        Command::Network { command } => write(out, &network::run(&client, command)?),
         Command::Exit { command } => write(out, &exit(&client, command)?),
     }
 }
@@ -492,6 +507,7 @@ fn login_request(
     name: Option<String>,
     coordinator: Option<SocketAddr>,
     coordinator_key: Option<String>,
+    activate: bool,
 ) -> Result<Request, CliError> {
     let invite = if invite == "-" {
         let mut line = String::new();
@@ -527,7 +543,11 @@ fn login_request(
                 reason: error.to_string(),
             })?;
         return Ok(match link {
-            JoinLink::Invite(link) => Request::Join(Box::new(Join { link, name })),
+            JoinLink::Invite(link) => Request::Join(Box::new(Join {
+                link,
+                name,
+                activate,
+            })),
             JoinLink::Open(link) => Request::Enroll(Box::new(EnrollRequest {
                 target: EnrollTarget {
                     link: Some(link),
@@ -535,6 +555,7 @@ fn login_request(
                 },
                 via: EnrollVia::Open,
                 name,
+                activate,
             })),
         });
     }
@@ -544,7 +565,7 @@ fn login_request(
             what: "invite code",
             reason: error.to_string(),
         })?;
-    login_code(code, name, coordinator, coordinator_key)
+    login_code(code, name, coordinator, coordinator_key, activate)
 }
 
 /// The arguments of `sign-in`.
@@ -625,6 +646,7 @@ fn login_code(
     name: Option<DeviceName>,
     coordinator: Option<SocketAddr>,
     coordinator_key: Option<String>,
+    activate: bool,
 ) -> Result<Request, CliError> {
     let coordinator = match (coordinator, coordinator_key) {
         (Some(address), Some(key)) => Some(CoordinatorTarget {
@@ -644,6 +666,7 @@ fn login_code(
         name,
         coordinator,
         org_key: None,
+        activate,
     })))
 }
 
@@ -679,6 +702,14 @@ pub(crate) fn login_and_wait(
             .write_all(b"login: code accepted; registering\n")
             .map_err(CliError::Output);
     };
+    // With a network active, the new one registers aside: it shows up in
+    // the saved networks, or the state says why it failed.
+    let adding = match events.snapshot().first() {
+        Some(Event::State(status)) if matches!(status.login, LoginState::LoggedIn(_)) => {
+            Some(networks_saved(client)?)
+        }
+        _ => None,
+    };
     let deadline = Instant::now() + wait;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -687,7 +718,43 @@ pub(crate) fn login_and_wait(
                 "the coordinator did not answer in time; see `acequia-cli status`".to_owned(),
             ));
         }
-        let Some(Event::State(status)) = events.recv_timeout(left)? else {
+        let event = events.recv_timeout(left)?;
+        if let Some(before) = &adding {
+            match event {
+                Some(Event::NetworksChanged(networks)) => {
+                    if let Some(added) = networks
+                        .networks
+                        .iter()
+                        .find(|network| !before.contains(&network.id))
+                    {
+                        let pending = if added.state == acequia_ipc::NetworkState::Pending {
+                            "; waiting for an admin's approval"
+                        } else {
+                            ""
+                        };
+                        let text = format!(
+                            "added {} ({}) as {}{pending}\n",
+                            added.label, added.domain, added.device_name
+                        );
+                        return out.write_all(text.as_bytes()).map_err(CliError::Output);
+                    }
+                }
+                Some(Event::State(status)) => {
+                    let failure = status
+                        .join_error
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .or_else(|| status.enroll_error.as_ref().map(ToString::to_string))
+                        .or_else(|| status.last_error.clone());
+                    if let Some(failure) = failure {
+                        return Err(CliError::Login(failure));
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let Some(Event::State(status)) = event else {
             continue;
         };
         match &status.login {
@@ -711,6 +778,14 @@ pub(crate) fn login_and_wait(
             }
             LoginState::Registering => {}
         }
+    }
+}
+
+/// The organizations of the saved networks.
+fn networks_saved(client: &Client) -> Result<Vec<acequia_core::OrgId>, CliError> {
+    match client.request(&Request::Networks)? {
+        Reply::Networks(networks) => Ok(networks.networks.iter().map(|n| n.id).collect()),
+        _ => Err(CliError::UnexpectedReply),
     }
 }
 
@@ -810,14 +885,14 @@ mod tests {
     #[test]
     fn invalid_arguments_are_refused_before_any_request() {
         assert!(matches!(
-            login_request("not-a-code", None, None, None),
+            login_request("not-a-code", None, None, None, true),
             Err(CliError::Argument {
                 what: "invite code",
                 ..
             })
         ));
         assert!(matches!(
-            login_request("acequia://join?v=1&p=AAAA", None, None, None),
+            login_request("acequia://join?v=1&p=AAAA", None, None, None, true),
             Err(CliError::Argument {
                 what: "invite link",
                 ..
@@ -828,7 +903,8 @@ mod tests {
                 "acequia://join?v=1&p=AAAA",
                 None,
                 Some("192.0.2.1:7447".parse().unwrap()),
-                Some("00".repeat(32))
+                Some("00".repeat(32)),
+                true
             ),
             Err(CliError::Argument {
                 what: "coordinator",

@@ -100,6 +100,17 @@ impl Mesh {
         Some(names)
     }
 
+    /// Rebuilds the stub's records for `domains` without a change of the
+    /// view (the domains the node holds back changed). Returns how many
+    /// names the stub serves, or `None` without a view.
+    pub fn rezone(&mut self, name: &DeviceName, domains: &MeshDomains) -> Option<usize> {
+        let view = self.peers.view()?;
+        let zones = MeshZones::build(view, Some(name), domains, &self.aliases);
+        let names = zones.len();
+        self.resolver.set_zones(zones);
+        Some(names)
+    }
+
     /// Makes `plane` allow exactly the peers of the view on `io` (a new
     /// data plane, or after a snapshot).
     pub fn sync_allowed<D: DataPlane>(&mut self, plane: &D, io: &D::Io) {

@@ -28,6 +28,7 @@ use acequia_ipc::tunnel::StartOptions;
 use acequia_tunnel::dataplane::{ZudpDataPlane, ZudpSettings};
 use acequia_tunnel::logs::LogRing;
 use acequia_tunnel::node::{NodeConfig, TunnelNode};
+use acequia_tunnel::state::networks::{NetworkStore, SavedNetwork, Standing};
 use acequia_tunnel::state::{Identity, StateDir};
 use acequia_tunnel::testing::company::Company;
 use acequia_tunnel::testing::flow::{MemoryHost, PacketFlow};
@@ -55,7 +56,23 @@ fn a_mobile_node_at_its_outbound_budget_fits_the_ios_share() {
     let dir = tempfile::tempdir().unwrap();
     let company = Company::default();
     let netmap = company.netmap(PEERS);
-    let state = StateDir::from(dir.path().join("state"));
+    // The phone's only saved network, active.
+    let store = NetworkStore::of(&StateDir::from(dir.path().join("state")));
+    let org = company.org_key().org_id();
+    store
+        .save_index(&[SavedNetwork {
+            id: org,
+            label: acequia_ipc::NetworkLabel::try_from("Acme").unwrap(),
+            org_name: None,
+            added_at: 0,
+            last_active_at: None,
+            standing: Standing::Ready,
+            checked_at: None,
+            account: None,
+        }])
+        .unwrap();
+    store.set_active(Some(org)).unwrap();
+    let state = store.network(org);
     state.create().unwrap();
     state
         .device_key()
@@ -73,7 +90,7 @@ fn a_mobile_node_at_its_outbound_budget_fits_the_ios_share() {
         })
         .unwrap();
     state.save_netmap(&netmap).unwrap();
-    let file = std::fs::metadata(dir.path().join("state").join("netmap"))
+    let file = std::fs::metadata(state.path().join("netmap"))
         .unwrap()
         .len();
     drop(netmap);
@@ -220,6 +237,8 @@ fn per_part() {
                 blocklists: Vec::new(),
             },
             exit: acequia_ipc::ExitStatus::default(),
+            networks: acequia_ipc::Networks::default(),
+            switch: None,
         },
         Arc::clone(&resolver),
         Arc::new(LogRing::with_capacity(10)),

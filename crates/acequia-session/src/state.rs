@@ -9,11 +9,11 @@ use std::time::Instant;
 
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, AdminRequest, Notice};
 use acequia_core::control::{
-    AuthResult, Authenticate, ChunkAck, ClientMessage, Connect, ConnectResult, ControlError,
-    Enroll, Forget, Incoming, LoginCall, LoginRejection, LoginReply, LoginRequest, LoginResponse,
-    Lookup, LookupAnswer, LookupKey, LookupResult, NetmapAck, NetmapChunk, NetmapPayload, OnDemand,
-    OnDemandPeer, ProtocolVersion, RedeemInvite, Registration, RequestId, ResyncReason,
-    ResyncRequest, ServerHello, ServerMessage,
+    AuthRejection, AuthResult, Authenticate, ChunkAck, ClientMessage, Connect, ConnectResult,
+    ControlError, Enroll, Forget, Incoming, LoginCall, LoginRejection, LoginReply, LoginRequest,
+    LoginResponse, Lookup, LookupAnswer, LookupKey, LookupResult, NetmapAck, NetmapChunk,
+    NetmapPayload, OnDemand, OnDemandPeer, ProtocolVersion, RedeemInvite, Registration, RequestId,
+    ResyncReason, ResyncRequest, ServerHello, ServerMessage,
 };
 use acequia_core::{
     DeviceId, DevicePublicKey, Netmap, NetmapDelta, OrgId, OrgPublicKey, Peer, TrustedOrgs,
@@ -346,6 +346,8 @@ impl State {
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
             ServerMessage::Auth(AuthResult::Rejected(reason)) => Err(Stop::Rejected(reason).into()),
+            // Only a leave asks for it; the device is revoked either way.
+            ServerMessage::Left => Err(Stop::Rejected(AuthRejection::Revoked).into()),
             ServerMessage::Error(error) => Err(refusal(error)),
             ServerMessage::Hello(_) | ServerMessage::Registered(_) | ServerMessage::Auth(_) => {
                 Err(Disconnect::Protocol("unexpected message while streaming").into())

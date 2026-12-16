@@ -47,10 +47,12 @@ pub use codec::{CodecError, PROTOCOL_VERSION};
 pub use types::{
     Access, BlocklistStatus, CoordinatorTarget, DnsStats, DnsStatus, EnrollRequest, EnrollTarget,
     EnrollmentView, Event, ExitNode, ExitNodeInfo, ExitServing, ExitStatus, ExitUse, InvitePreview,
-    IpcError, Join, JoinError, Login, LoginStartRequest, LoginState, Membership, NetmapInfo,
+    IpcError, Join, JoinError, Login, LoginStartRequest, LoginState, MAX_NETWORKS, Membership,
+    NetmapInfo, NetworkError, NetworkInfo, NetworkLabel, NetworkLabelError, NetworkState, Networks,
     OperatorName, OperatorNameError, PeerInfo, PeerPage, PinMismatch, PostureState, Preferences,
-    PreferencesUpdate, Reply, Request, Response, SelfDevice, SessionState, Status, SystemDns,
-    Topics, Traffic, TunnelState,
+    PreferencesUpdate, Reply, Request, Response, SelfDevice, SessionState, Status,
+    SwitchConfirmation, SwitchProgress, SwitchStep, SystemDns, Topics, Traffic, TunnelState,
+    UNREACHABLE_AFTER_SECS,
 };
 
 /// Name of the service's system endpoint.

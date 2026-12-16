@@ -17,8 +17,14 @@
 //!
 //! `identity`, `prefs`, `netmap` and `on-demand` are a magic line followed
 //! by postcard, written to a temporary file and renamed into place.
+//!
+//! A node keeps several networks ([`networks`]): the state directory holds
+//! what the device shares across them (its `prefs`, the host's) and
+//! `networks/`, whose every network directory is a [`StateDir`] of its own
+//! with the files above.
 
 mod keyfile;
+pub mod networks;
 
 use std::fs;
 use std::io::{self, Write as _};

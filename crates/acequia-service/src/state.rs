@@ -1,35 +1,42 @@
-//! The service's state directory: the tunnel core's files (device key,
-//! identity, netmap, on-demand pairs; [`acequia_tunnel::state`]) plus what
-//! the operator chose ([`Prefs`]), kept in its `prefs` file.
+//! The service's state directory: what the device shares across its saved
+//! networks ([`Prefs`], in the root's `prefs` file) and the saved networks
+//! themselves ([`acequia_tunnel::state::networks`]), each with the tunnel
+//! core's files (device key, identity, netmap, on-demand pairs) and what
+//! was chosen for that network ([`NetworkPrefs`], in its `prefs` file).
 
 use std::fmt;
 
 use acequia_core::DeviceId;
 use acequia_ipc::OperatorName;
+pub use acequia_tunnel::state::networks::{NetworkStore, SavedNetwork, Standing};
 pub use acequia_tunnel::state::{DeviceKeyFile, Identity, StateDir, StateError};
 use istmo_plugins::UserId;
 use serde::{Deserialize, Serialize};
 
-/// What the operator chose.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What the device's operator chose for every network.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prefs {
-    /// Connect at start.
+    /// Connect at start (the active network).
     pub want_up: bool,
-    /// Point the system resolver at the stub.
-    pub accept_dns: bool,
-    /// Selected exit node.
-    pub exit_node: Option<DeviceId>,
-    /// The non-administrator account allowed to change state.
+    /// The non-administrator account allowed to change state, shared by
+    /// every saved network.
     pub operator: Option<Operator>,
 }
 
-impl Default for Prefs {
+/// What was chosen for one network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkPrefs {
+    /// Point the system resolver at the stub.
+    pub accept_dns: bool,
+    /// Selected exit node, a device of that network.
+    pub exit_node: Option<DeviceId>,
+}
+
+impl Default for NetworkPrefs {
     fn default() -> Self {
         Self {
-            want_up: false,
             accept_dns: true,
             exit_node: None,
-            operator: None,
         }
     }
 }
@@ -97,7 +104,6 @@ mod tests {
         let joined = Prefs {
             want_up: true,
             operator: Some(Operator::Joined(AccountId::from(&user()))),
-            ..Prefs::default()
         };
         state.save_prefs(&joined).unwrap();
         assert_eq!(state.prefs::<Prefs>().unwrap(), joined);

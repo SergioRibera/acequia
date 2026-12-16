@@ -309,7 +309,7 @@ impl PickKind {
         match self {
             Self::Group => (IconName::Users, p.accent_subtle, p.accent_ink),
             Self::Person => (IconName::User, p.info_subtle, p.info),
-            Self::Guest => (IconName::User, p.warning_subtle, p.warning),
+            Self::Guest => (IconName::Ticket, p.warning_subtle, p.warning),
             Self::Device => (IconName::Laptop, p.sunken, p.ink_muted),
             Self::Org => (IconName::Building, p.accent_subtle, p.accent_ink),
         }

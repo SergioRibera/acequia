@@ -105,6 +105,26 @@ impl<C: Clock> Coordinator<C> {
         Ok(current)
     }
 
+    /// The device leaves the organization by itself ("Dar de baja este
+    /// equipo"): revoked like an admin revocation, audited as
+    /// `device.leave` with its owner as the actor.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownDevice`], [`Error::DeviceRevoked`] when already
+    /// revoked, [`Error::Store`].
+    pub async fn leave(&self, device: DeviceId) -> Result<(), Error> {
+        let mut tx = self.directory_write().await?;
+        let current = self.load_live_device(&mut tx, device).await?;
+        let now = self.now();
+        tx.revoke_device(device, now).await?;
+        tx.audit(current.owner, "device.leave", &device.to_string(), now)
+            .await?;
+        tx.commit().await?;
+        tracing::info!(%device, "device left");
+        Ok(())
+    }
+
     /// Checks that `device` may resume a session whose transport
     /// authenticated `key`.
     ///

@@ -851,6 +851,12 @@ impl InviteInfo {
                 acequia_ipc::Membership::Other { domain } => InviteMembership::Other {
                     domain: domain.to_string(),
                 },
+                acequia_ipc::Membership::TooManyNetworks { saved, limit } => {
+                    InviteMembership::TooMany {
+                        saved: u32::from(*saved),
+                        limit: u32::from(*limit),
+                    }
+                }
             },
         }
     }
@@ -883,6 +889,10 @@ impl From<&acequia_ipc::JoinError> for JoinProblem {
             },
             JoinError::Damaged => Self::Damaged,
             JoinError::NewerVersion => Self::NewerVersion,
+            JoinError::TooManyNetworks { saved, limit } => Self::TooManyNetworks {
+                saved: u32::from(*saved),
+                limit: u32::from(*limit),
+            },
         }
     }
 }

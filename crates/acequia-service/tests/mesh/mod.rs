@@ -116,13 +116,19 @@ pub(crate) struct Control {
 
 impl Control {
     pub(crate) async fn start(dir: &Path) -> Self {
+        Self::start_at(dir, COORDINATOR, "acme.example").await
+    }
+
+    /// A coordinator of an organization of its own (`domain`), listening
+    /// on `address` (which must be local to this namespace).
+    pub(crate) async fn start_at(dir: &Path, address: Ipv4Addr, domain: &str) -> Self {
         let store = Store::connect("sqlite::memory:", 1).await.unwrap();
         store.migrate().await.unwrap();
-        let key_file = OrgKeyFile::from(dir.join("coordinator").join("org.key"));
+        let key_file = OrgKeyFile::from(dir.join(format!("coordinator-{domain}")).join("org.key"));
         let admin = Arc::new(
             Coordinator::init(
                 store,
-                OrgDomain::try_from("acme.example").unwrap(),
+                OrgDomain::try_from(domain).unwrap(),
                 &key_file,
                 SystemClock,
             )
@@ -134,7 +140,7 @@ impl Control {
             Arc::clone(&admin),
             &key,
             ServerConfig {
-                listen: SocketAddr::new(COORDINATOR.into(), 0),
+                listen: SocketAddr::new(address.into(), 0),
                 revision_poll: Duration::from_millis(50),
                 linger: Duration::from_millis(300),
                 relay: Some(0),

@@ -68,7 +68,9 @@ const COMMAND_QUEUE: usize = 16;
 /// How the node runs.
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
-    /// Device key, identity, preferences, held netmap and pairs.
+    /// The device's preferences and its saved networks (`networks/`:
+    /// per network a device key, identity, preferences, held netmap and
+    /// pairs).
     pub state_dir: PathBuf,
     /// Outbound peers accepted ahead of time
     /// ([`acequia_session::SessionConfig::outbound_budget`]).
@@ -311,6 +313,10 @@ impl TunnelNode {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per request of the API, each short"
+    )]
     async fn request(&self, request: Request) -> Response {
         match request {
             Request::Status => Ok(Reply::Status(Box::new(self.shared.status()))),
@@ -336,21 +342,35 @@ impl TunnelNode {
             Request::InspectInvite(link) => Ok(Reply::Invite(Box::new(InvitePreview::new(
                 &link,
                 &self.shared.status().login,
+                &self.shared.networks(),
             )))),
+            Request::Networks => Ok(Reply::Networks(Box::new(self.shared.networks()))),
             Request::Join(join) => {
-                InvitePreview::new(&join.link, &self.shared.status().login)
-                    .membership
-                    .admits_join()
-                    .map_err(IpcError::Join)?;
+                InvitePreview::new(
+                    &join.link,
+                    &self.shared.status().login,
+                    &self.shared.networks(),
+                )
+                .membership
+                .admits_join()
+                .map_err(IpcError::Join)?;
                 let address = CoordinatorResolver::default()
                     .resolve(join.link.coordinators())
                     .await
                     .map_err(|error| IpcError::Failed(crate::error_chain(&error)))?;
-                let login = Request::Login(Box::new(join.login(address)));
+                let name = join.link.name().cloned();
+                let login = Box::new(join.login(address));
                 let (reply, answer) = oneshot::channel();
-                self.ask(Command::Request(login, reply), answer, CHANGE_WAIT)
+                self.ask(Command::Join(login, name, reply), answer, CHANGE_WAIT)
                     .await
                     .map(|()| Reply::Done)
+            }
+            Request::SwitchNetwork { .. } => {
+                // Phones use no exit node: nothing to confirm.
+                let (reply, answer) = oneshot::channel();
+                self.ask(Command::Request(request, reply), answer, CHANGE_WAIT)
+                    .await
+                    .map(|()| Reply::Switching)
             }
             Request::SetOperator { .. } => Err(IpcError::Invalid(
                 "a phone has no operator account: the app is the device's owner".to_owned(),
@@ -390,7 +410,11 @@ impl TunnelNode {
             | Request::Down
             | Request::Login(_)
             | Request::Logout
-            | Request::SetPreferences(_) => {
+            | Request::SetPreferences(_)
+            | Request::CancelSwitch
+            | Request::RenameNetwork { .. }
+            | Request::RemoveNetwork { .. }
+            | Request::CheckNetwork { .. } => {
                 let (reply, answer) = oneshot::channel();
                 self.ask(Command::Request(request, reply), answer, CHANGE_WAIT)
                     .await

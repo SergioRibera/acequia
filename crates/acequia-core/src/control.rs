@@ -142,6 +142,11 @@ pub enum ClientMessage {
     /// Registers this device without an invite: open enrollment or a
     /// finished provider login ([`ServerMessage::Registered`]).
     Enroll(Box<Enroll>),
+    /// The device leaves the organization: the coordinator revokes it
+    /// (the session's transport key proved it is this device), answers
+    /// [`ServerMessage::Left`] and ends the session. Sent only on an
+    /// identified session.
+    Leave,
 }
 
 /// Messages the coordinator sends to a node.
@@ -198,6 +203,9 @@ pub enum ServerMessage {
     Approval(Approval),
     /// Answers [`ClientMessage::Login`].
     Login(Box<LoginResponse>),
+    /// Answers [`ClientMessage::Leave`]: the device is revoked; the
+    /// session ends.
+    Left,
 }
 
 /// Whether an admin admitted the device ([`ServerMessage::Approval`]).

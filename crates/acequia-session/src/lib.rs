@@ -58,6 +58,7 @@
 
 mod admin;
 mod backoff;
+pub mod dormant;
 mod driver;
 pub mod enroll;
 mod on_demand;

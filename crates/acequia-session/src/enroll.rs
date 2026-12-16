@@ -18,7 +18,7 @@
 
 use acequia_core::control::{
     ClientHello, ClientMessage, ControlError, LoginCall, LoginRejection, LoginReply, LoginRequest,
-    ProtocolVersion, RequestId, ServerMessage,
+    ProtocolVersion, RequestId, ServerHello, ServerMessage,
 };
 use acequia_core::{OrgDomain, OrgPublicKey};
 
@@ -98,12 +98,14 @@ pub async fn ask(
     answer
 }
 
-async fn exchange(
+/// Exchanges hellos on a fresh connection: the coordinator's must pick a
+/// version this node speaks and, when `org_key` pins one, present that
+/// organization key.
+pub(crate) async fn greet(
     connection: &mut Connection,
     config: &SessionConfig,
     org_key: Option<OrgPublicKey>,
-    call: LoginCall,
-) -> Result<Answer, AskError> {
+) -> Result<Box<ServerHello>, AskError> {
     connection
         .send(ClientMessage::Hello(ClientHello {
             versions: ProtocolVersion::SUPPORTED,
@@ -129,6 +131,16 @@ async fn exchange(
         });
     }
     connection.speak(hello.version, hello.org_key.org_id());
+    Ok(hello)
+}
+
+async fn exchange(
+    connection: &mut Connection,
+    config: &SessionConfig,
+    org_key: Option<OrgPublicKey>,
+    call: LoginCall,
+) -> Result<Answer, AskError> {
+    let hello = greet(connection, config, org_key).await?;
     let id = RequestId(1);
     connection
         .send(ClientMessage::Login(Box::new(LoginRequest { id, call })))

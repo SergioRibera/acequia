@@ -31,6 +31,11 @@ pub struct Invitation {
     /// The link as received (a secret: never shown whole or logged).
     pub link: String,
     pub info: InviteInfo,
+    /// The network active when the link was opened (label, domain): the
+    /// new one is added next to it (E05, N15, N16).
+    pub previous: Option<(String, String)>,
+    /// Switch to the new network once it is saved ("Agregar y cambiar").
+    pub activate: bool,
 }
 
 impl Invitation {
@@ -71,6 +76,9 @@ pub enum JoinStep {
     Connecting(Invitation, String, bool),
     /// J04 (MJ04).
     Done(Invitation),
+    /// N15 / MN06 (switched to the new network) or N16 (saved, the
+    /// active one stays).
+    Added(Invitation),
     /// E01 to E08; the invitation when it was read.
     Failed(Option<Invitation>, JoinProblem),
 }
@@ -133,6 +141,7 @@ impl Component for JoinFlow {
             }
             .into_element(),
             Some(JoinStep::Done(invite)) => Done { invite }.into_element(),
+            Some(JoinStep::Added(invite)) => Added { invite }.into_element(),
             Some(JoinStep::Failed(invite, problem)) => Failed { invite, problem }.into_element(),
         }
     }
@@ -156,7 +165,16 @@ impl Component for Opening {
             spawn(async move {
                 let step = match future.await {
                     Ok(info) => {
-                        let invite = Invitation { link, info };
+                        let previous =
+                            store.networks.peek().as_ref().and_then(|n| {
+                                n.active().map(|a| (a.label.clone(), a.domain.clone()))
+                            });
+                        let invite = Invitation {
+                            link,
+                            info,
+                            previous,
+                            activate: true,
+                        };
                         match invite.info.membership.clone() {
                             InviteMembership::None => JoinStep::Confirm(invite),
                             InviteMembership::Registering => {
@@ -173,6 +191,15 @@ impl Component for Opening {
                             ),
                             InviteMembership::Other { domain } => {
                                 JoinStep::Failed(Some(invite), JoinProblem::OtherNetwork { domain })
+                            }
+                            InviteMembership::TooMany { .. } => {
+                                close(store).call();
+                                super::networks::hold_for_limit(
+                                    store,
+                                    invite.link.clone(),
+                                    invite.org(),
+                                );
+                                return;
                             }
                         }
                     }
@@ -327,7 +354,7 @@ impl Component for PasteInvite {
                         .on_press(on_scan),
                 )
             });
-        let address = NavRow::new(IconName::User, "Conectarme por dirección del coordinador")
+        let address = NavRow::new(IconName::Globe, "Conectarme por dirección del coordinador")
             .on_press(move || {
                 close(store).call();
                 let mut nav = store.nav;
@@ -533,12 +560,20 @@ fn start_join(
         store,
         JoinStep::Connecting(invite.clone(), name.clone(), false),
     );
-    let future = backend.join(invite.link.clone(), name.clone());
+    let future = backend.join(invite.link.clone(), name.clone(), invite.activate);
     spawn(async move {
         match future.await {
+            // Another network stays active or a switch follows: N15, N16.
+            Ok(Enrollment::Enrolled) if invite.previous.is_some() => {
+                replace(store, JoinStep::Added(invite));
+            }
             Ok(Enrollment::Enrolled) => replace(store, JoinStep::Connecting(invite, name, true)),
             // Waiting for approval (O6) and the rest are the root's screens.
             Ok(_) => close(store).call(),
+            Err(BackendError::Join(JoinProblem::TooManyNetworks { .. })) => {
+                close(store).call();
+                super::networks::hold_for_limit(store, invite.link.clone(), invite.org());
+            }
             Err(BackendError::Join(problem)) => {
                 replace(store, JoinStep::Failed(Some(invite), problem));
             }
@@ -989,6 +1024,143 @@ impl Component for Done {
     }
 }
 
+/// N15 / MN06 (the new network is active) and N16 (saved; the active one
+/// stays, also when the new one waits for approval).
+#[derive(Clone, PartialEq, Eq)]
+struct Added {
+    invite: Invitation,
+}
+
+impl Component for Added {
+    fn render(&self) -> impl IntoElement {
+        let look = use_look();
+        let p = look.palette;
+        let store = use_store();
+        let backend = use_backend();
+        let org = self.invite.org();
+        let domain = self.invite.info.domain.clone();
+        let (previous, previous_domain) = self
+            .invite
+            .previous
+            .clone()
+            .unwrap_or_else(|| (String::new(), String::new()));
+        let networks = store.networks.read().clone().unwrap_or_default();
+        let saved = networks.list.iter().find(|n| n.domain == domain).cloned();
+        let pending = saved
+            .as_ref()
+            .is_some_and(|n| n.state == crate::backend::NetworkState::Pending);
+        let switched = self.invite.activate && !pending;
+        let status = store.status.read().clone();
+        let device = saved.as_ref().map_or_else(
+            || {
+                status
+                    .as_ref()
+                    .map(|s| s.device.clone())
+                    .unwrap_or_default()
+            },
+            |n| n.device.clone(),
+        );
+        let row_height = if look.form.is_phone() { 52. } else { 48. };
+        let (title, body, details) = if switched {
+            let address = status.as_ref().map(|s| s.ipv6.clone()).unwrap_or_default();
+            (
+                format!("Ya estás en {org}"),
+                format!(
+                    "{org} es tu red activa. {previous} quedó guardada: volvé a ella desde el selector de redes, arriba de todo."
+                ),
+                vec![
+                    DetailRow::text("Red activa", format!("{org}, {domain}")),
+                    DetailRow::text("Guardada", format!("{previous}, {previous_domain}")),
+                    DetailRow::text("Este equipo", device),
+                    DetailRow::text("Dirección", address),
+                ],
+            )
+        } else {
+            (
+                format!("{org} quedó guardada"),
+                if pending {
+                    format!(
+                        "Seguís en {previous}. Cuando un admin de {domain} apruebe este equipo aparece un aviso en el selector de redes."
+                    )
+                } else {
+                    format!(
+                        "Seguís en {previous}. Cambiá a {org} cuando la necesites, desde el selector de redes."
+                    )
+                },
+                vec![
+                    DetailRow::text("Red activa", format!("{previous}, {previous_domain}")),
+                    DetailRow::text("Guardada", format!("{org}, {domain}")),
+                    DetailRow::text(format!("Este equipo en {org}"), device),
+                ],
+            )
+        };
+        let details = details
+            .into_iter()
+            .map(|row| row.height(row_height).into_element())
+            .collect();
+        let done = close(store);
+        let buttons = if switched {
+            vec![
+                Btn::new("Ver la red")
+                    .fill()
+                    .on_press(move || {
+                        done.call();
+                        store.open(Tab::Network, Route::Network);
+                    })
+                    .into_element(),
+            ]
+        } else {
+            let target = saved.as_ref().map(|n| n.id.clone());
+            let mut out = vec![
+                Btn::new("Listo")
+                    .fill()
+                    .on_press({
+                        let done = done.clone();
+                        move || done.call()
+                    })
+                    .into_element(),
+            ];
+            if let Some(id) = target.filter(|_| !pending) {
+                out.push(
+                    Btn::new(format!("Cambiar a {org} ahora"))
+                        .secondary()
+                        .fill()
+                        .on_press(move || {
+                            done.call();
+                            super::networks::request_switch(store, &backend, id.clone(), false);
+                        })
+                        .into_element(),
+                );
+            }
+            out
+        };
+        page(
+            StackHeader::closing("Unirse con invitación", close(store)),
+            vec![
+                super::hero(
+                    Some(
+                        rect()
+                            .width(Size::px(56.))
+                            .height(Size::px(56.))
+                            .corner_radius(28.)
+                            .background(p.success_subtle)
+                            .center()
+                            .child(Icon::new(IconName::CircleCheck, 26., p.accent_ink))
+                            .into_element(),
+                    ),
+                    &title,
+                    &body,
+                    p,
+                )
+                .padding((24., 8., 0., 8.))
+                .into_element(),
+                rows(p, details).into_element(),
+            ],
+            Some(stack_bar(buttons, p).into_element()),
+        )
+    }
+}
+
 /// Look of an error board: the mark's icon and its two colours.
 const fn mark(problem: &JoinProblem, p: Palette) -> (IconName, Color, Color) {
     match problem {
@@ -1000,6 +1172,7 @@ const fn mark(problem: &JoinProblem, p: Palette) -> (IconName, Color, Color) {
         JoinProblem::AlreadyMember { .. } => (IconName::CircleCheck, p.info_subtle, p.info),
         JoinProblem::Damaged => (IconName::Link, p.warning_subtle, p.warning),
         JoinProblem::NewerVersion => (IconName::Download, p.info_subtle, p.info),
+        JoinProblem::TooManyNetworks { .. } => (IconName::Alert, p.warning_subtle, p.warning),
     }
 }
 
@@ -1157,26 +1330,35 @@ impl Component for Failed {
                         ],
                     )
                 }
-                JoinProblem::OtherNetwork { domain: active } => {
-                    let unsupported = move || {
-                        store.snack(Snack::error(
-                            "join",
-                            "Este servicio mantiene una sola red; salí de la actual en Ajustes para unirte a otra",
-                        ));
+                JoinProblem::OtherNetwork {
+                    domain: active_domain,
+                } => {
+                    let (active, active_domain) = self
+                        .invite
+                        .as_ref()
+                        .and_then(|i| i.previous.clone())
+                        .unwrap_or_else(|| (active_domain.clone(), active_domain.clone()));
+                    let next = |activate: bool| {
+                        let invite = self.invite.clone();
+                        move || {
+                            if let Some(mut invite) = invite.clone() {
+                                invite.activate = activate;
+                                push(store, JoinStep::Confirm(invite));
+                            }
+                        }
                     };
-                    let unsupported2 = unsupported;
                     (
                         format!("Este equipo ya está en {active}"),
                         emphasis(
                             "El enlace es para ",
                             &org,
                             &format!(
-                                " ({domain}). acequia mantiene una red activa a la vez: podés agregarla y cambiar desde Redes."
+                                " ({domain}). acequia guarda varias redes y usa una a la vez."
                             ),
                             p,
                         ),
                         vec![
-                            DetailRow::text("Red activa", active.clone())
+                            DetailRow::text("Red activa", format!("{active}, {active_domain}"))
                                 .height(40.)
                                 .into_element(),
                             DetailRow::text("Red del enlace", format!("{org}, {domain}"))
@@ -1184,14 +1366,14 @@ impl Component for Failed {
                                 .into_element(),
                         ],
                         vec![
-                            Btn::new(format!("Agregar y cambiar a {org}"))
+                            Btn::new("Agregar y cambiar")
                                 .fill()
-                                .on_press(unsupported)
+                                .on_press(next(true))
                                 .into_element(),
                             Btn::new("Agregar sin cambiar")
                                 .secondary()
                                 .fill()
-                                .on_press(unsupported2)
+                                .on_press(next(false))
                                 .into_element(),
                             Btn::new("Cancelar")
                                 .ghost()
@@ -1232,6 +1414,24 @@ impl Component for Failed {
                         Btn::new("Pegar de nuevo")
                             .fill()
                             .on_press(to_paste)
+                            .into_element(),
+                        close_btn(),
+                    ],
+                ),
+                JoinProblem::TooManyNetworks { limit, .. } => (
+                    format!("Ya guardaste {limit} redes"),
+                    plain(
+                        "Quitá una red que ya no uses desde Ajustes, Redes, y abrí el enlace de nuevo.",
+                        p,
+                    ),
+                    vec![],
+                    vec![
+                        Btn::new("Ver las redes")
+                            .fill()
+                            .on_press(move || {
+                                close(store).call();
+                                store.open(Tab::Settings, Route::Networks);
+                            })
                             .into_element(),
                         close_btn(),
                     ],
@@ -1280,6 +1480,22 @@ impl Component for Failed {
         ];
         if !details.is_empty() {
             body_els.push(rows(p, details).into_element());
+        }
+        if let (JoinProblem::OtherNetwork { domain }, previous) = (
+            &self.problem,
+            self.invite.as_ref().and_then(|i| i.previous.clone()),
+        ) {
+            let active = previous.map_or_else(|| domain.clone(), |(label, _)| label);
+            body_els.push(
+                text(
+                    format!("Si cambiás, este equipo sale de {active} hasta que vuelvas desde el selector de redes. El siguiente paso muestra la red nueva antes de unirte."),
+                    12.,
+                    400,
+                    p.ink_subtle,
+                )
+                .width(Size::fill())
+                .into_element(),
+            );
         }
         page(
             StackHeader::closing("Unirse con invitación", close(store)),

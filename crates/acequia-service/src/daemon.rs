@@ -53,23 +53,25 @@
 mod account;
 mod blocklists;
 mod bypass;
+mod networks;
 mod on_demand;
 mod tunnel;
 mod view;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
 use acequia_core::control::{Approval, PeerEndpoints};
-use acequia_core::{DeviceId, DeviceName, Netmap, StaticKeypair};
+use acequia_core::{DeviceId, DeviceName, Netmap, OrgId, StaticKeypair};
 use acequia_dns::{
     FetchConfig, Fetcher, MeshDomains, MeshLookup, Resolver, ResolverConfig, Upstreams,
 };
 use acequia_ipc::{
-    Access, CoordinatorTarget, ExitNode, ExitStatus, ExitUse, IpcError, JoinError, Login,
-    LoginState, OperatorName, Preferences, PreferencesUpdate, SessionState, SystemDns, TunnelState,
+    Access, CoordinatorTarget, ExitNode, ExitStatus, ExitUse, IpcError, Login, LoginState,
+    NetworkLabel, OperatorName, Preferences, PreferencesUpdate, SessionState, SystemDns,
+    TunnelState,
 };
 use acequia_session::{Credentials, Event, Held, Session, SessionConfig, Stop};
 use istmo_plugins::{EndpointError, SystemServer, UserId};
@@ -90,7 +92,10 @@ use crate::engine::PeerRequest;
 use crate::ipc::{Caller, Gate, IpcHandler, IpcService, access_policy};
 use crate::logs::LogRing;
 use crate::posture::{HostPosture, PostureProbe};
-use crate::state::{AccountId, Identity, Operator, Prefs, StateDir, StateError};
+use crate::state::{
+    AccountId, Identity, NetworkPrefs, NetworkStore, Operator, Prefs, SavedNetwork, StateDir,
+    StateError,
+};
 use acequia_tunnel::account::PendingJoin;
 use acequia_tunnel::mesh::Mesh;
 use acequia_tunnel::requests::{Answer, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
@@ -113,6 +118,8 @@ const TUNNEL_EVENT_QUEUE: usize = 2;
 /// live socket; a session that is not streaming answers at once or once it
 /// is.
 const REAPPLY_WAIT: Duration = Duration::from_secs(1);
+/// How long stopping the control session waits for its task.
+const SESSION_STOP_WAIT: Duration = Duration::from_secs(1);
 
 /// Why the daemon could not start.
 #[derive(Debug, thiserror::Error)]
@@ -132,8 +139,9 @@ pub(crate) enum Change {
     Up,
     Down,
     /// Registers the device; the caller is checked again here, where
-    /// logins are taken one at a time, and may become the operator.
-    Login(Box<Login>, Caller),
+    /// logins are taken one at a time, and may become the operator. The
+    /// name is the organization's from the invite link, if it had one.
+    Login(Box<Login>, Caller, Option<acequia_core::OrgName>),
     /// Registers without an invite, under the same rule as `Login`.
     Enroll(Box<acequia_ipc::EnrollRequest>, Caller),
     Logout,
@@ -154,7 +162,19 @@ pub(crate) enum Command {
         Box<acequia_tunnel::account::LoginCommand>,
         oneshot::Sender<Result<acequia_ipc::Reply, IpcError>>,
     ),
+    /// A saved-network request.
+    Network(NetworkChange, oneshot::Sender<acequia_ipc::Response>),
     Shutdown(oneshot::Sender<()>),
+}
+
+/// A saved-network request ([`networks`]).
+#[derive(Debug)]
+pub(crate) enum NetworkChange {
+    Switch { id: OrgId, confirmed: bool },
+    Cancel,
+    Rename { id: OrgId, label: NetworkLabel },
+    Remove { id: OrgId, leave: bool },
+    Check { id: OrgId },
 }
 
 /// The running daemon.
@@ -195,43 +215,34 @@ impl Daemon {
         logs: Arc<LogRing>,
         posture: Arc<dyn PostureProbe>,
     ) -> Result<Self, DaemonError> {
-        let state = StateDir::from(settings.state_dir.clone());
-        state.create()?;
+        let root = StateDir::from(settings.state_dir.clone());
+        root.create()?;
         let journals = Journals::from(settings.state_dir.as_path());
         journals.recover().await;
-        let identity = state.identity()?;
-        let prefs = load_prefs(&state, identity.as_ref())?;
+        let store = NetworkStore::of(&root);
+        let Loaded {
+            saved,
+            active,
+            identity,
+            state,
+            net,
+        } = load_networks(&store)?;
+        let prefs = load_prefs(&root, !saved.is_empty())?;
         let (held, held_pairs) = held_view(&state, identity.as_ref());
         let operator = resolve_operator(prefs.operator.as_ref());
 
         let (resolver, names) = stub_resolver();
-        let core = initial_core(identity.as_ref(), &prefs);
-        let gate = gate_of(&prefs, operator.as_ref(), identity.is_some());
+        let mut core = initial_core(identity.as_ref(), &prefs, &net);
+        core.networks = acequia_tunnel::saved::view(&store, &saved, active);
+        let gate = gate_of(&prefs, operator.as_ref(), !saved.is_empty());
         let shared = Arc::new(Shared::new(core, gate, Arc::clone(&resolver), logs));
 
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let runtime = Handle::current();
         let handler = IpcHandler::new(Arc::clone(&shared), commands.clone(), runtime.clone());
-        let endpoint = acequia_ipc::endpoint();
-        // A socket directory; Windows names pipes instead.
-        #[cfg(unix)]
-        let endpoint = match &settings.ipc_directory {
-            Some(directory) => endpoint.with_directory(directory),
-            None => endpoint,
-        };
-        let server = endpoint
-            .serve_service(access_policy(), IpcService(handler))
-            .map_err(DaemonError::Endpoint)?;
+        let server = serve_ipc(&settings, handler)?;
         shared.set_publisher(server.publisher());
-
-        let fetch = FetchConfig {
-            destinations: settings.dns.blocklist_destinations,
-            ..FetchConfig::new(settings.cache_dir.join("blocklists"))
-        };
-        let fetcher = Fetcher::new(fetch)
-            .inspect_err(|error| tracing::warn!(%error, "blocklists will not be downloaded"))
-            .ok();
-        let blocklists = Blocklists::start(fetcher, Arc::clone(&resolver), Arc::clone(&shared));
+        let blocklists = start_blocklists(&settings, &resolver, &shared);
         let (failures_tx, failures) = mpsc::channel(8);
         let (peer_requests_tx, peer_requests) = mpsc::channel(PEER_REQUEST_QUEUE);
         let (tunnel_events_tx, tunnel_events) = mpsc::channel(TUNNEL_EVENT_QUEUE);
@@ -239,6 +250,11 @@ impl Daemon {
             // Before `settings` moves in.
             underlay: UnderlayBypass::new(settings.exit.socket_bypass()),
             settings,
+            root,
+            store,
+            saved,
+            active,
+            net,
             state,
             journals,
             data_plane,
@@ -268,6 +284,13 @@ impl Daemon {
             admin_calls: JoinSet::new(),
             posture,
             posture_wake: Arc::new(Notify::new()),
+            joining_name: None,
+            adding: None,
+            asides: JoinSet::new(),
+            checks: JoinSet::new(),
+            checked: HashMap::new(),
+            leaves: JoinSet::new(),
+            switch: None,
         };
         if !held_pairs.is_empty() {
             node.mesh.peers_mut().upsert_pairs(held_pairs);
@@ -333,6 +356,80 @@ impl Daemon {
     }
 }
 
+/// Serves the IPC endpoint (in `[ipc] directory` when configured).
+fn serve_ipc(settings: &Settings, handler: IpcHandler) -> Result<SystemServer, DaemonError> {
+    let endpoint = acequia_ipc::endpoint();
+    // A socket directory; Windows names pipes instead.
+    #[cfg(unix)]
+    let endpoint = match &settings.ipc_directory {
+        Some(directory) => endpoint.with_directory(directory),
+        None => endpoint,
+    };
+    #[cfg(not(unix))]
+    let _ = settings;
+    endpoint
+        .serve_service(access_policy(), IpcService(handler))
+        .map_err(DaemonError::Endpoint)
+}
+
+/// The blocklist loader, downloading into the cache directory.
+fn start_blocklists(
+    settings: &Settings,
+    resolver: &Arc<Resolver>,
+    shared: &Arc<Shared>,
+) -> Blocklists {
+    let fetch = FetchConfig {
+        destinations: settings.dns.blocklist_destinations,
+        ..FetchConfig::new(settings.cache_dir.join("blocklists"))
+    };
+    let fetcher = Fetcher::new(fetch)
+        .inspect_err(|error| tracing::warn!(%error, "blocklists will not be downloaded"))
+        .ok();
+    Blocklists::start(fetcher, Arc::clone(resolver), Arc::clone(shared))
+}
+
+/// The saved networks as the daemon starts from them.
+struct Loaded {
+    saved: Vec<SavedNetwork>,
+    active: Option<OrgId>,
+    identity: Option<Identity>,
+    /// The active network's directory, or the registration's.
+    state: StateDir,
+    net: NetworkPrefs,
+}
+
+/// Reads the saved networks and the active one; a registration under way
+/// when the daemon stopped is abandoned.
+fn load_networks(store: &NetworkStore) -> Result<Loaded, StateError> {
+    store.create()?;
+    store.discard_joining()?;
+    let saved = store.index()?;
+    let mut active = store
+        .active()?
+        .filter(|id| saved.iter().any(|network| network.id == *id));
+    let mut identity = None;
+    if let Some(id) = active {
+        identity = store.network(id).identity()?;
+        if identity.is_none() {
+            tracing::warn!(network = %id, "the active network has no identity; none is active");
+            active = None;
+        }
+    }
+    let state = active.map_or_else(|| store.joining(), |id| store.network(id));
+    let net = if identity.is_some() {
+        state.prefs()?
+    } else {
+        NetworkPrefs::default()
+    };
+    Ok(Loaded {
+        saved,
+        active,
+        identity,
+        state,
+        net,
+    })
+}
+
 /// The netmap and on-demand pairs the registered node held when it last
 /// stopped; unreadable ones are ignored.
 fn held_view(
@@ -368,12 +465,13 @@ fn stub_resolver() -> (Arc<Resolver>, mpsc::Receiver<NameQuery>) {
 }
 
 /// The preferences; an operator made by a registration that was under
-/// way when the daemon stopped goes with that registration.
-fn load_prefs(state: &StateDir, identity: Option<&Identity>) -> Result<Prefs, StateError> {
-    let mut prefs: Prefs = state.prefs()?;
-    if identity.is_none() && matches!(prefs.operator, Some(Operator::Joined(_))) {
+/// way when the daemon stopped goes with that registration when no
+/// network is saved.
+fn load_prefs(root: &StateDir, any_saved: bool) -> Result<Prefs, StateError> {
+    let mut prefs: Prefs = root.prefs()?;
+    if !any_saved && matches!(prefs.operator, Some(Operator::Joined(_))) {
         prefs.operator = None;
-        state.save_prefs(&prefs)?;
+        root.save_prefs(&prefs)?;
     }
     Ok(prefs)
 }
@@ -392,8 +490,9 @@ fn resolve_operator(operator: Option<&Operator>) -> Option<AccountId> {
 }
 
 /// Who may change state: the operator resolved as `operator`, and every
-/// local user for registering while the device is not `held` (registered
-/// or registering) and no administrator designated an operator.
+/// local user for registering while the device is not `held` (a saved
+/// network, or a registration under way) and no administrator designated
+/// an operator.
 fn gate_of(prefs: &Prefs, operator: Option<&AccountId>, held: bool) -> Gate {
     Gate {
         operator: operator.cloned(),
@@ -402,7 +501,7 @@ fn gate_of(prefs: &Prefs, operator: Option<&AccountId>, held: bool) -> Gate {
 }
 
 /// The read model at start.
-fn initial_core(identity: Option<&Identity>, prefs: &Prefs) -> Core {
+fn initial_core(identity: Option<&Identity>, prefs: &Prefs, net: &NetworkPrefs) -> Core {
     Core {
         login: identity.map_or(LoginState::LoggedOut, |identity| {
             LoginState::LoggedIn(Box::new(self_device(identity)))
@@ -410,7 +509,7 @@ fn initial_core(identity: Option<&Identity>, prefs: &Prefs) -> Core {
         want_up: prefs.want_up,
         session: SessionState::Idle,
         tunnel: TunnelState::Down,
-        preferences: preferences(prefs),
+        preferences: preferences(net),
         operator: prefs.operator.as_ref().map(ToString::to_string),
         last_error: None,
         join_error: None,
@@ -424,13 +523,15 @@ fn initial_core(identity: Option<&Identity>, prefs: &Prefs) -> Core {
             blocklists: Vec::new(),
         },
         exit: ExitStatus::default(),
+        networks: acequia_ipc::Networks::default(),
+        switch: None,
     }
 }
 
-fn preferences(prefs: &Prefs) -> Preferences {
+fn preferences(net: &NetworkPrefs) -> Preferences {
     Preferences {
-        accept_dns: prefs.accept_dns,
-        exit_node: prefs.exit_node,
+        accept_dns: net.accept_dns,
+        exit_node: net.exit_node,
     }
 }
 
@@ -445,11 +546,31 @@ enum Wake {
     Answer(Option<Answer>),
     Save,
     Sweep,
+    /// A registration aside ended.
+    Aside(Box<networks::AsideDone>),
+    /// A check of a dormant network ended.
+    Checked(Box<networks::CheckDone>),
+    /// The switch under way is not identified in time.
+    SwitchDeadline,
+    /// Time to check the networks waiting for approval.
+    PendingChecks,
 }
 
 /// The daemon task's state.
 struct Node<D: DataPlane> {
     settings: Settings,
+    /// The state directory: what every network shares.
+    root: StateDir,
+    /// The saved networks on disk.
+    store: NetworkStore,
+    /// The saved networks, as in `networks/index`.
+    saved: Vec<SavedNetwork>,
+    /// The active network.
+    active: Option<OrgId>,
+    /// What was chosen for the active network.
+    net: NetworkPrefs,
+    /// The active network's directory, or the registration's while none
+    /// is active (its key is what a registration binds to).
     state: StateDir,
     journals: Journals,
     data_plane: D,
@@ -496,6 +617,20 @@ struct Node<D: DataPlane> {
     posture: Arc<dyn PostureProbe>,
     /// Makes the posture reporter collect and report again now.
     posture_wake: Arc<Notify>,
+    /// The organization name of the invite link the first network is
+    /// registering with.
+    joining_name: Option<acequia_core::OrgName>,
+    /// A network registering aside while another one is active.
+    adding: Option<networks::Adding>,
+    asides: JoinSet<networks::AsideDone>,
+    /// Checks of dormant networks waiting for approval.
+    checks: JoinSet<networks::CheckDone>,
+    /// When each network was last checked.
+    checked: HashMap<OrgId, tokio::time::Instant>,
+    /// Devices leaving their organization after their network was removed.
+    leaves: JoinSet<()>,
+    /// The switch under way.
+    switch: Option<networks::SwitchRun>,
 }
 
 impl<D: DataPlane> Node<D> {
@@ -504,8 +639,25 @@ impl<D: DataPlane> Node<D> {
         save.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut pending_checks = tokio::time::interval_at(
+            tokio::time::Instant::now() + acequia_tunnel::saved::PENDING_CHECK_INTERVAL,
+            acequia_tunnel::saved::PENDING_CHECK_INTERVAL,
+        );
+        pending_checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            let deadline = self.switch.as_ref().and_then(networks::SwitchRun::deadline);
             let wake = tokio::select! {
+                Some(done) = self.asides.join_next(), if !self.asides.is_empty() => match done {
+                    Ok(done) => Wake::Aside(Box::new(done)),
+                    Err(_) => continue,
+                },
+                Some(done) = self.checks.join_next(), if !self.checks.is_empty() => match done {
+                    Ok(done) => Wake::Checked(Box::new(done)),
+                    Err(_) => continue,
+                },
+                Some(_) = self.leaves.join_next(), if !self.leaves.is_empty() => continue,
+                () = until(deadline) => Wake::SwitchDeadline,
+                _ = pending_checks.tick() => Wake::PendingChecks,
                 command = commands.recv() => Wake::Command(command),
                 event = next_event(&mut self.events) => Wake::Session(event),
                 failure = self.failures.recv() => Wake::TunnelFailed(failure),
@@ -534,6 +686,13 @@ impl<D: DataPlane> Node<D> {
                     let _ = reply.send(result);
                     self.shared.publish_state();
                 }
+                Wake::Command(Some(Command::Network(change, reply))) => {
+                    let _ = reply.send(self.network(change).await);
+                }
+                Wake::Aside(done) => self.aside_done(*done).await,
+                Wake::Checked(done) => self.check_done(*done),
+                Wake::SwitchDeadline => self.switch_overdue(),
+                Wake::PendingChecks => self.check_pending(),
                 Wake::Command(Some(Command::Admin(call, reply))) => self.admin(call, reply),
                 Wake::Command(Some(Command::Login(command, reply))) => {
                     self.login_command(*command, reply);
@@ -588,17 +747,21 @@ impl<D: DataPlane> Node<D> {
             Change::Down => {
                 self.set_want_up(false)?;
                 self.disconnect().await;
-                if self.pending.take().is_some() {
-                    self.shared
-                        .update(|core| core.login = LoginState::LoggedOut);
-                    self.forget_joined_operator();
+                if self.pending.is_some() {
+                    self.cancel_registration().await;
                 }
+                self.end_switch();
                 Ok(())
             }
-            Change::Login(login, caller) => {
+            Change::Login(login, caller, name) => {
                 if !caller.may(Access::Register, &self.gate()) {
                     return Err(IpcError::Denied);
                 }
+                self.check_room(login.org_key.map(|key| key.org_id()))?;
+                if self.identity.is_some() {
+                    return self.add_with_invite(*login, name).await;
+                }
+                self.joining_name = name;
                 self.login(*login).await?;
                 self.take_operator(&caller);
                 Ok(())
@@ -607,15 +770,16 @@ impl<D: DataPlane> Node<D> {
                 if !caller.may(Access::Register, &self.gate()) {
                     return Err(IpcError::Denied);
                 }
+                self.check_room(request.target.org_key.map(|key| key.org_id()))?;
+                if self.identity.is_some() {
+                    return self.add_enrolled(*request).await;
+                }
+                self.joining_name = None;
                 self.enroll(*request).await?;
                 self.take_operator(&caller);
                 Ok(())
             }
-            Change::Logout => {
-                self.logout().await?;
-                self.forget_joined_operator();
-                Ok(())
-            }
+            Change::Logout => self.logout().await,
             Change::SetOperator(name) => {
                 if let Some(name) = &name {
                     UserId::lookup(name.as_str())
@@ -625,9 +789,12 @@ impl<D: DataPlane> Node<D> {
                 Ok(())
             }
             Change::SetPreferences(update) => {
+                if self.identity.is_none() {
+                    return Err(IpcError::NotLoggedIn);
+                }
                 let exit_changed = update.exit_node.is_some();
                 if let Some(exit_node) = update.exit_node {
-                    self.prefs.exit_node = match exit_node {
+                    self.net.exit_node = match exit_node {
                         ExitNode::None => None,
                         ExitNode::Device(device) => {
                             if !self.shared.may_use_exit(device) {
@@ -641,12 +808,12 @@ impl<D: DataPlane> Node<D> {
                 }
                 let dns_changed = update
                     .accept_dns
-                    .is_some_and(|accept| accept != self.prefs.accept_dns);
+                    .is_some_and(|accept| accept != self.net.accept_dns);
                 if let Some(accept) = update.accept_dns {
-                    self.prefs.accept_dns = accept;
+                    self.net.accept_dns = accept;
                 }
-                self.save_prefs()?;
-                let prefs = preferences(&self.prefs);
+                self.save_network_prefs()?;
+                let prefs = preferences(&self.net);
                 self.shared.update(|core| core.preferences = prefs);
                 if dns_changed {
                     self.refresh_system_dns().await;
@@ -696,7 +863,16 @@ impl<D: DataPlane> Node<D> {
         command: acequia_tunnel::account::LoginCommand,
         reply: oneshot::Sender<Result<acequia_ipc::Reply, IpcError>>,
     ) {
-        if let Some(identity) = &self.identity {
+        // A target naming another organization or coordinator is a network
+        // to add: asked on a connection of its own, with the key the new
+        // registration will use.
+        let elsewhere = command.target().is_some_and(|target| {
+            target.coordinator.is_some()
+                || target
+                    .org_key
+                    .is_some_and(|key| Some(key.org_id()) != self.active)
+        });
+        if let Some(identity) = self.identity.as_ref().filter(|_| !elsewhere) {
             let session = match &self.session {
                 Some(session) if self.identified => Arc::clone(session),
                 _ => {
@@ -730,7 +906,7 @@ impl<D: DataPlane> Node<D> {
             return;
         };
         let org_key = target.org_key;
-        let keypair = match self.keypair() {
+        let keypair = match self.registration_keypair() {
             Ok(keypair) => keypair,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -759,19 +935,6 @@ impl<D: DataPlane> Node<D> {
     /// Registers without an invite: open enrollment or a finished provider
     /// login.
     async fn enroll(&mut self, request: acequia_ipc::EnrollRequest) -> Result<(), IpcError> {
-        if let Some(identity) = &self.identity {
-            return Err(match request.target.org_key {
-                Some(org_key) if org_key != identity.org_key => {
-                    IpcError::Join(JoinError::OtherNetwork {
-                        domain: identity.domain.clone(),
-                    })
-                }
-                Some(_) => IpcError::Join(JoinError::AlreadyMember {
-                    name: identity.name.clone(),
-                }),
-                None => IpcError::AlreadyLoggedIn,
-            });
-        }
         let coordinator = request
             .target
             .coordinator
@@ -821,19 +984,6 @@ impl<D: DataPlane> Node<D> {
     }
 
     async fn login(&mut self, login: Login) -> Result<(), IpcError> {
-        if let Some(identity) = &self.identity {
-            return Err(match login.org_key {
-                Some(org_key) if org_key != identity.org_key => {
-                    IpcError::Join(JoinError::OtherNetwork {
-                        domain: identity.domain.clone(),
-                    })
-                }
-                Some(_) => IpcError::Join(JoinError::AlreadyMember {
-                    name: identity.name.clone(),
-                }),
-                None => IpcError::AlreadyLoggedIn,
-            });
-        }
         let coordinator = login
             .coordinator
             .or(self.settings.coordinator)
@@ -888,7 +1038,7 @@ impl<D: DataPlane> Node<D> {
         gate_of(
             &self.prefs,
             self.operator.as_ref(),
-            self.identity.is_some() || self.pending.is_some(),
+            !self.saved.is_empty() || self.pending.is_some() || self.adding.is_some(),
         )
     }
 
@@ -919,35 +1069,14 @@ impl<D: DataPlane> Node<D> {
         }
     }
 
-    /// The registration is gone: so is the operator it made.
+    /// The last registration is gone: so is the operator it made.
     fn forget_joined_operator(&mut self) {
-        if !matches!(self.prefs.operator, Some(Operator::Joined(_))) {
+        if !self.saved.is_empty() || !matches!(self.prefs.operator, Some(Operator::Joined(_))) {
             return;
         }
         if let Err(error) = self.set_operator(None) {
             tracing::warn!(%error, "the operator's removal is not saved");
         }
-    }
-
-    async fn logout(&mut self) -> Result<(), IpcError> {
-        self.disconnect().await;
-        self.pending = None;
-        self.state.forget().map_err(|error| failed(&error))?;
-        self.identity = None;
-        self.mesh.clear();
-        self.dirty = false;
-        self.blocklists.pin(&std::collections::BTreeSet::new());
-        self.set_want_up(false)?;
-        self.shared.clear_netmap();
-        self.shared.update(|core| {
-            core.login = LoginState::LoggedOut;
-            core.last_error = None;
-            core.dns.domain = None;
-            core.dns.names = 0;
-        });
-        self.shared.publish_peers();
-        tracing::info!("logged out; device identity removed");
-        Ok(())
     }
 
     fn set_want_up(&mut self, up: bool) -> Result<(), IpcError> {
@@ -959,14 +1088,34 @@ impl<D: DataPlane> Node<D> {
         Ok(())
     }
 
+    /// Saves what the device shares across networks.
     fn save_prefs(&self) -> Result<(), IpcError> {
-        self.state
+        self.root
             .save_prefs(&self.prefs)
             .map_err(|error| failed(&error))
     }
 
+    /// Saves what was chosen for the active network.
+    fn save_network_prefs(&self) -> Result<(), IpcError> {
+        self.state
+            .save_prefs(&self.net)
+            .map_err(|error| failed(&error))
+    }
+
+    /// The active network's key, or the registration's while none is
+    /// active.
     fn keypair(&self) -> Result<StaticKeypair, IpcError> {
         self.state
+            .device_key()
+            .load_or_create()
+            .map_err(|error| failed(&error))
+    }
+
+    /// The key a new registration binds to (created now if missing): a
+    /// new one for every network.
+    fn registration_keypair(&self) -> Result<StaticKeypair, IpcError> {
+        self.store
+            .joining()
             .device_key()
             .load_or_create()
             .map_err(|error| failed(&error))
@@ -1011,16 +1160,7 @@ impl<D: DataPlane> Node<D> {
         credentials: Credentials,
         held: Held,
     ) {
-        let tuning = self.settings.session;
-        let config = SessionConfig {
-            keepalive: tuning.keepalive,
-            timeout: tuning.timeout,
-            backoff_initial: tuning.backoff_initial,
-            backoff_max: tuning.backoff_max,
-            outbound_budget: self.settings.outbound_budget,
-            socket_hook: Some(self.underlay.hook()),
-            ..SessionConfig::new(coordinator.address, coordinator.key, keypair)
-        };
+        let config = self.session_config(coordinator, keypair);
         let (session, events) = Session::resume(config, credentials, held);
         let session = Arc::new(session);
         let shared = Arc::clone(&self.shared);
@@ -1040,6 +1180,25 @@ impl<D: DataPlane> Node<D> {
         self.events = Some(events);
         self.shared
             .update(|core| core.session = SessionState::Connecting);
+    }
+
+    /// A session with `coordinator` as `keypair`, tuned by the
+    /// configuration.
+    fn session_config(
+        &self,
+        coordinator: CoordinatorTarget,
+        keypair: StaticKeypair,
+    ) -> SessionConfig {
+        let tuning = self.settings.session;
+        SessionConfig {
+            keepalive: tuning.keepalive,
+            timeout: tuning.timeout,
+            backoff_initial: tuning.backoff_initial,
+            backoff_max: tuning.backoff_max,
+            outbound_budget: self.settings.outbound_budget,
+            socket_hook: Some(self.underlay.hook()),
+            ..SessionConfig::new(coordinator.address, coordinator.key, keypair)
+        }
     }
 
     /// Stops the session and takes the tunnel down.
@@ -1066,7 +1225,14 @@ impl<D: DataPlane> Node<D> {
         // Every request task is gone, so the handle is no longer shared;
         // were it still, dropping it would end the session anyway.
         if let Some(session) = self.session.take().and_then(|s| Arc::try_unwrap(s).ok()) {
-            session.shutdown().await;
+            // A session still dialing takes the stop only once its dial
+            // ends; it is not waited for that long.
+            if tokio::time::timeout(SESSION_STOP_WAIT, session.shutdown())
+                .await
+                .is_err()
+            {
+                tracing::debug!("the control session stops once its dial ends");
+            }
         }
     }
 
@@ -1086,25 +1252,22 @@ impl<D: DataPlane> Node<D> {
                     tracing::warn!("registration without a pending login ignored");
                     return;
                 };
-                let identity = Identity {
-                    coordinator: pending.coordinator.address,
-                    coordinator_key: pending.coordinator.key,
-                    device: registration.record.id(),
-                    org_key: registration.org_key,
-                    domain: registration.domain.clone(),
-                    name: registration.record.unverified().name.clone(),
-                };
-                if let Err(error) = self.state.save_identity(&identity) {
-                    tracing::error!(error = %error_chain(&error), "cannot save the device identity");
+                if let Err(reason) = self.adopt_first(&pending, &registration) {
+                    tracing::warn!(%reason, "registration not kept");
+                    self.stop_session().await;
+                    self.forget_joined_operator();
+                    self.shared.update(|core| {
+                        core.login = LoginState::LoggedOut;
+                        core.session = SessionState::Idle;
+                        core.last_error = Some(reason.to_string());
+                        core.join_error = match reason {
+                            IpcError::Join(error) => Some(error),
+                            _ => None,
+                        };
+                    });
+                    self.shared.publish_state();
+                    return;
                 }
-                tracing::info!(device = %identity.device, name = %identity.name, domain = %identity.domain, "device registered");
-                let device = self_device(&identity);
-                let domain = identity.domain.clone();
-                self.identity = Some(identity);
-                self.shared.update(|core| {
-                    core.login = LoginState::LoggedIn(Box::new(device));
-                    core.dns.domain = Some(domain);
-                });
             }
             Event::Connected { record, .. } => {
                 let name = record.unverified().name.clone();
@@ -1112,6 +1275,7 @@ impl<D: DataPlane> Node<D> {
                 self.identified = true;
                 self.shared
                     .update(|core| core.session = SessionState::Connected);
+                self.switch_up().await;
                 // A device that comes back (from sleep or a lost network) is
                 // judged on fresh values.
                 self.posture_wake.notify_one();
@@ -1144,7 +1308,7 @@ impl<D: DataPlane> Node<D> {
             Event::PeerEndpoints(update) => {
                 self.peer_endpoints(&update);
                 // The exit node in use may have come or gone.
-                if self.prefs.exit_node.is_some() {
+                if self.net.exit_node.is_some() {
                     self.apply_exit().await;
                 }
                 return;
@@ -1158,6 +1322,7 @@ impl<D: DataPlane> Node<D> {
                 let reason = error_chain(&reason);
                 tracing::info!(%reason, "control session disconnected; reconnecting");
                 self.identified = false;
+                self.switch_retrying();
                 self.shared
                     .update(|core| core.session = SessionState::Disconnected { reason });
             }
@@ -1176,6 +1341,9 @@ impl<D: DataPlane> Node<D> {
         if let Some(pending) = self.pending.take() {
             tracing::warn!(%reason, "login failed");
             let _ = self.set_want_up(false);
+            if let Err(error) = self.store.discard_joining() {
+                tracing::warn!(error = %error_chain(&error), "the failed registration's key is not removed");
+            }
             self.forget_joined_operator();
             self.shared.update(|core| {
                 core.login = LoginState::LoggedOut;
@@ -1187,6 +1355,10 @@ impl<D: DataPlane> Node<D> {
             return;
         }
         tracing::error!(%reason, "the coordinator refused this device; the tunnel is down");
+        if let (Stop::Rejected(rejection), Some(active)) = (stop, self.active) {
+            self.set_standing(active, acequia_tunnel::saved::refused(*rejection));
+        }
+        self.end_switch();
         self.close_tunnel().await;
         self.shared.update(|core| {
             core.session = SessionState::Stopped {
@@ -1255,10 +1427,25 @@ impl<D: DataPlane> Node<D> {
         }
     }
 
+    /// The domains the stub answers for: the active network's, served
+    /// from its netmap, and every other saved network's, which get no
+    /// records (NXDOMAIN) so their names never reach a public resolver.
     fn domains(&self) -> Option<MeshDomains> {
-        self.identity
-            .as_ref()
-            .map(|identity| MeshDomains::new(identity.device.org(), identity.domain.clone()))
+        let identity = self.identity.as_ref()?;
+        let mut domains = MeshDomains::new(identity.device.org(), identity.domain.clone());
+        for network in self
+            .saved
+            .iter()
+            .filter(|network| network.id != identity.device.org())
+        {
+            let Ok(Some(dormant)) = self.store.network(network.id).identity() else {
+                continue;
+            };
+            if let Err(error) = domains.insert(network.id, dormant.domain) {
+                tracing::debug!(%error, "a saved network's domain is not held back");
+            }
+        }
+        Some(domains)
     }
 
     /// Applies a netmap from the session (or the held one at start).
@@ -1328,8 +1515,15 @@ impl<D: DataPlane> Node<D> {
 
     /// Where the node's internet traffic goes now, and the route for it.
     fn exit_plan(&self) -> (ExitUse, ExitRoute) {
-        let Some(exit) = self.prefs.exit_node else {
-            return (ExitUse::Direct, ExitRoute::default());
+        // A switch that left an exit node with the kill switch on keeps
+        // internet blocked until its target is up.
+        let hold = self.switch.as_ref().is_some_and(|switch| switch.hold);
+        let Some(exit) = self.net.exit_node else {
+            let route = ExitRoute {
+                full_tunnel: hold,
+                ..ExitRoute::default()
+            };
+            return (ExitUse::Direct, route);
         };
         let listed = self.mesh.peers().view().is_some_and(|view| {
             view.access.exits.contains(&exit) && view.peers.contains_key(&exit)
@@ -1432,6 +1626,16 @@ impl<D: DataPlane> Node<D> {
 
     /// Hands the view to the running tunnel: engine, routes, allowlist.
     async fn update_tunnel(&mut self, changes: &ViewChanges, domains: &MeshDomains) {
+        let moved = match (&self.tunnel, &self.identity) {
+            (Some(tunnel), Some(identity)) => tunnel.node() != identity.device,
+            _ => false,
+        };
+        if moved {
+            // Another network: same interface, its addresses, routes,
+            // engine and data plane.
+            self.retarget_tunnel(domains).await;
+            return;
+        }
         let wanted = self.system_dns_wanted();
         let (Some(tunnel), Some(view)) = (&mut self.tunnel, self.mesh.peers().view()) else {
             return;
@@ -1507,7 +1711,7 @@ impl<D: DataPlane> Node<D> {
         // resolvers.
         let full_tunnel = self.tunnel.as_ref().is_some_and(Tunnel::full_tunnel);
         SystemDnsWanted {
-            configure: self.settings.dns.system && self.prefs.accept_dns,
+            configure: self.settings.dns.system && self.net.accept_dns,
             default_route: self.settings.dns.default_route || full_tunnel,
             backend: self.settings.dns.backend,
         }
@@ -1526,7 +1730,20 @@ impl<D: DataPlane> Node<D> {
             core.dns.upstreams = upstreams;
         });
         if reapply {
-            self.reapply_socket_hooks().await;
+            if self.switch.is_some() && !self.identified && self.session.is_some() {
+                // A switch's session dialing while the bypass was refreshed
+                // (the interface's addresses moved) may have bound its
+                // socket without the hook and cannot take it until its dial
+                // times out: it starts over on a hooked socket instead.
+                tracing::debug!("restarting the switch's session on a hooked socket");
+                if let Some(tunnel) = &self.tunnel {
+                    self.data_plane.reapply_socket_hook(tunnel.io()).await;
+                }
+                self.stop_session().await;
+                self.connect();
+            } else {
+                self.reapply_socket_hooks().await;
+            }
         }
         if event == TunnelEvent::Network {
             // The underlay addresses may have changed with the network.
@@ -1675,6 +1892,14 @@ impl<D: DataPlane> Node<D> {
         self.stop_session().await;
         self.close_tunnel().await;
         tracing::info!("daemon stopped");
+    }
+}
+
+/// Waits until `deadline`, or forever without one.
+async fn until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 
