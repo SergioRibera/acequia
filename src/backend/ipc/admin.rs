@@ -1219,9 +1219,8 @@ async fn app_change(
         | core::Change::ShareEnable { .. }
         | core::Change::ShareDelete { .. }
         | core::Change::RoleSet { .. }
-        | core::Change::Membership { .. } => {
-            app::Change::RuleCreate(Box::new(placeholder(summary)))
-        }
+        | core::Change::Membership { .. }
+        | core::Change::TokenCreate(_) => app::Change::RuleCreate(Box::new(placeholder(summary))),
     })
 }
 

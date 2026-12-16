@@ -24,9 +24,9 @@ use serde::{Deserialize, Serialize};
 
 use super::RequestId;
 use crate::{
-    BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsProfileId, GroupId, HostName,
-    InviteCode, InviteId, InviteLink, OrgId, PortRange, PostureCheck, PostureSource, PostureValue,
-    Protocol, RuleId, ShareId, UserId,
+    ApiToken, BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsProfileId, GroupId,
+    HostName, InviteCode, InviteId, InviteLink, IpNetwork, OrgId, PortRange, PostureCheck,
+    PostureSource, PostureValue, Protocol, RuleId, ShareId, TokenId, UserId,
 };
 
 /// Notes, reasons and descriptions are at most this many characters.
@@ -430,6 +430,56 @@ pub enum AdminCall {
         /// The device.
         device: DeviceId,
     },
+
+    // --- API tokens ---
+    /// API tokens, newest first, [`PAGE_MAX`] per page; tokens waiting
+    /// for approval are requests ([`AdminCall::Requests`]). Owner, auditor.
+    Tokens {
+        /// Only tokens in this state.
+        state: Option<TokenState>,
+        /// Continue after this token.
+        cursor: Option<TokenId>,
+    },
+    /// One API token. Owner, auditor.
+    Token {
+        /// The token.
+        id: TokenId,
+    },
+    /// Calls made with a token, newest first, [`PAGE_MAX`] per page.
+    /// Owner, auditor.
+    TokenActivity {
+        /// The token.
+        id: TokenId,
+        /// Calls before this instant (Unix seconds); the newest when
+        /// `None`.
+        before: Option<i64>,
+    },
+    /// Roles the caller may delegate to a token, each with the scopes it
+    /// allows. Owner.
+    TokenDelegable,
+    /// Creates a token ([`Change::TokenCreate`]): applied at once when
+    /// the caller is the only owner, its secret returned once; a request
+    /// other owners approve otherwise, claimed by its author with
+    /// [`AdminCall::TokenClaim`]. Owner.
+    TokenCreate {
+        /// The token.
+        spec: TokenSpec,
+        /// For the approver, up to [`NOTE_MAX`] characters.
+        note: String,
+    },
+    /// Generates and returns the secret of an approved token, once, before
+    /// its claim deadline. Its author.
+    TokenClaim {
+        /// The token.
+        id: TokenId,
+    },
+    /// Revokes a token at once. Owner.
+    TokenRevoke {
+        /// The token.
+        id: TokenId,
+        /// Why, up to [`NOTE_MAX`] characters.
+        reason: String,
+    },
 }
 
 /// Groups one invitation may name.
@@ -720,6 +770,9 @@ pub enum Change {
         /// Join or leave.
         join: bool,
     },
+    /// An API token created. Owners; applying it leaves the token waiting
+    /// for its author to claim the secret ([`AdminCall::TokenClaim`]).
+    TokenCreate(TokenSpec),
 }
 
 /// A member of a group.
@@ -1207,6 +1260,10 @@ pub struct InviteView {
     pub groups: Vec<GroupId>,
     /// Registered devices wait for approval.
     pub approval: bool,
+    /// Name of the API token that created it, when one did.
+    pub created_by_token: Option<String>,
+    /// Reference the creating system gave it (an HR ticket, say).
+    pub external_ref: Option<String>,
 }
 
 /// A device's last posture report.
@@ -1367,6 +1424,9 @@ pub struct OrgSettings {
     pub posture_stale_secs: u32,
     /// Change requests expire after this long (seconds).
     pub request_expiry_secs: u32,
+    /// People admins may create API tokens of their own role (with the
+    /// approval rules of their role). Off by default.
+    pub people_admins_create_tokens: bool,
 }
 
 /// The session's user.
@@ -1489,6 +1549,24 @@ pub enum AdminReply {
     Settings(OrgSettings),
     /// Devices waiting for approval, oldest first.
     PendingDevices(Vec<PendingDeviceView>),
+    /// A page of API tokens.
+    Tokens(Vec<TokenView>),
+    /// One API token.
+    Token(Box<TokenView>),
+    /// Calls made with a token.
+    TokenActivity(Vec<TokenActivityView>),
+    /// Roles a token may be given and the scopes of each.
+    TokenDelegable(Vec<DelegableRole>),
+    /// A token created: its secret, shown once, when applied at once; the
+    /// request otherwise.
+    TokenCreated(TokenCreated),
+    /// A claimed token and its secret, shown once.
+    TokenClaimed {
+        /// The token.
+        token: Box<TokenView>,
+        /// The secret.
+        secret: ApiToken,
+    },
 }
 
 /// Why a call failed.
@@ -1630,6 +1708,15 @@ pub enum AdminEvent {
         /// Its owner.
         owner: UserId,
     },
+    /// An API token that never expires was created (owners hear it).
+    TokenWithoutExpiry {
+        /// The token.
+        token: TokenId,
+        /// Its name.
+        name: String,
+        /// Who created it.
+        by: UserId,
+    },
 }
 
 /// Events about the receiver's own access.
@@ -1660,4 +1747,323 @@ pub enum AccessEvent {
     DeviceApproved,
     /// An admin turned the receiving device away: it is revoked.
     DeviceRejected,
+}
+
+/// What an API token may do: one action on one kind of resource, written
+/// `resource:action`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Scope {
+    /// `invites:read`: list and read invitations (never links).
+    InvitesRead,
+    /// `invites:create`: create invitations, receiving the link once.
+    InvitesCreate,
+    /// `invites:revoke`: revoke invitations.
+    InvitesRevoke,
+    /// `users:read`: people, placeholders, their groups and devices.
+    UsersRead,
+    /// `users:write`: create placeholders, set contact emails, suspend and
+    /// reactivate people.
+    UsersWrite,
+    /// `groups:read`: groups and their members.
+    GroupsRead,
+    /// `groups:write`: change the members of groups.
+    GroupsWrite,
+    /// `devices:read`: devices and their state.
+    DevicesRead,
+    /// `devices:approve`: approve or reject pending devices.
+    DevicesApprove,
+    /// `devices:revoke`: revoke devices.
+    DevicesRevoke,
+    /// `rules:read`: rules, history, requests and access checks.
+    RulesRead,
+    /// `rules:write`: submit rule changes.
+    RulesWrite,
+    /// `dns:write`: submit DNS filtering changes.
+    DnsWrite,
+    /// `audit:read`: integration activity and the admin audit log.
+    AuditRead,
+}
+
+impl Scope {
+    /// Every scope.
+    pub const ALL: [Self; 14] = [
+        Self::InvitesRead,
+        Self::InvitesCreate,
+        Self::InvitesRevoke,
+        Self::UsersRead,
+        Self::UsersWrite,
+        Self::GroupsRead,
+        Self::GroupsWrite,
+        Self::DevicesRead,
+        Self::DevicesApprove,
+        Self::DevicesRevoke,
+        Self::RulesRead,
+        Self::RulesWrite,
+        Self::DnsWrite,
+        Self::AuditRead,
+    ];
+
+    /// The `resource:action` text.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvitesRead => "invites:read",
+            Self::InvitesCreate => "invites:create",
+            Self::InvitesRevoke => "invites:revoke",
+            Self::UsersRead => "users:read",
+            Self::UsersWrite => "users:write",
+            Self::GroupsRead => "groups:read",
+            Self::GroupsWrite => "groups:write",
+            Self::DevicesRead => "devices:read",
+            Self::DevicesApprove => "devices:approve",
+            Self::DevicesRevoke => "devices:revoke",
+            Self::RulesRead => "rules:read",
+            Self::RulesWrite => "rules:write",
+            Self::DnsWrite => "dns:write",
+            Self::AuditRead => "audit:read",
+        }
+    }
+
+    /// Whether a token of `role` may hold this scope (the role's ceiling).
+    /// Nothing is within [`Role::Owner`]: tokens are never owners.
+    #[must_use]
+    pub const fn within(self, role: Role) -> bool {
+        match role {
+            Role::Owner => false,
+            Role::PeopleAdmin => {
+                !matches!(self, Self::RulesWrite | Self::DnsWrite | Self::AuditRead)
+            }
+            Role::NetworkAdmin => matches!(
+                self,
+                Self::UsersRead
+                    | Self::GroupsRead
+                    | Self::DevicesRead
+                    | Self::RulesRead
+                    | Self::RulesWrite
+                    | Self::DnsWrite
+            ),
+            Role::Auditor => matches!(
+                self,
+                Self::InvitesRead
+                    | Self::UsersRead
+                    | Self::GroupsRead
+                    | Self::DevicesRead
+                    | Self::RulesRead
+                    | Self::AuditRead
+            ),
+        }
+    }
+
+    /// The scopes within `role`.
+    #[must_use]
+    pub fn of_role(role: Role) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|scope| scope.within(role))
+            .collect()
+    }
+}
+
+impl std::str::FromStr for Scope {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|scope| scope.as_str() == text)
+            .ok_or_else(|| format!("unknown scope `{text}`"))
+    }
+}
+
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Scopes one token holds at most.
+pub const TOKEN_SCOPES_MAX: usize = 32;
+/// Networks one token's allowlist holds at most.
+pub const TOKEN_NETWORKS_MAX: usize = 16;
+/// Characters of a token name.
+pub const TOKEN_NAME_MAX: usize = 64;
+
+/// How long a token lives after it is claimed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TokenLifetime {
+    /// 30 days.
+    Days30,
+    /// 90 days.
+    #[default]
+    Days90,
+    /// 365 days, the longest an expiring token lives.
+    Days365,
+    /// Until revoked. Asked for with
+    /// [`TokenSpec::acknowledge_no_expiry`]; owners are told.
+    Never,
+}
+
+impl TokenLifetime {
+    /// Days; `None` for a token that never expires.
+    #[must_use]
+    pub const fn days(self) -> Option<u32> {
+        match self {
+            Self::Days30 => Some(30),
+            Self::Days90 => Some(90),
+            Self::Days365 => Some(365),
+            Self::Never => None,
+        }
+    }
+
+    /// The lifetime of `days` (0 for never), if it is one of those
+    /// offered.
+    #[must_use]
+    pub const fn from_days(days: u32) -> Option<Self> {
+        match days {
+            0 => Some(Self::Never),
+            30 => Some(Self::Days30),
+            90 => Some(Self::Days90),
+            365 => Some(Self::Days365),
+            _ => None,
+        }
+    }
+}
+
+/// A token to create.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TokenSpec {
+    /// 1 to [`TOKEN_NAME_MAX`] characters of `[a-z0-9-]`, unique among the
+    /// organization's tokens.
+    pub name: String,
+    /// The role it acts as: never [`Role::Owner`].
+    pub role: Role,
+    /// 1 to [`TOKEN_SCOPES_MAX`] scopes within the role
+    /// ([`Scope::within`]).
+    pub scopes: std::collections::BTreeSet<Scope>,
+    /// Client networks it may be used from, at most
+    /// [`TOKEN_NETWORKS_MAX`]; empty for any.
+    pub ip_allow: Vec<IpNetwork>,
+    /// How long it lives once claimed.
+    pub lifetime: TokenLifetime,
+    /// The creator acknowledges a token that never expires: required with
+    /// [`TokenLifetime::Never`].
+    pub acknowledge_no_expiry: bool,
+}
+
+/// Where a token stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TokenState {
+    /// Approved, its secret not generated yet: its author claims it before
+    /// the claim deadline.
+    Unclaimed,
+    /// Usable.
+    Active,
+    /// Past its expiry.
+    Expired,
+    /// Revoked, or never claimed in time.
+    Revoked,
+}
+
+impl TokenState {
+    /// Stable lowercase name (`unclaimed`, `active`, ...).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unclaimed => "unclaimed",
+            Self::Active => "active",
+            Self::Expired => "expired",
+            Self::Revoked => "revoked",
+        }
+    }
+}
+
+/// An API token, without its secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenView {
+    /// Id.
+    pub id: TokenId,
+    /// Name.
+    pub name: String,
+    /// The role it acts as.
+    pub role: Role,
+    /// Its scopes.
+    pub scopes: Vec<Scope>,
+    /// Client networks it may be used from; empty for any.
+    pub ip_allow: Vec<IpNetwork>,
+    /// How long it lives once claimed.
+    pub lifetime: TokenLifetime,
+    /// Who asked for it (its changes are made on their behalf).
+    pub created_by: UserId,
+    /// When it was created (Unix seconds).
+    pub created_at: i64,
+    /// The request it was approved through.
+    pub request: Option<ChangeRequestId>,
+    /// Who approved it.
+    pub approved_by: Option<UserId>,
+    /// The latest instant its author may claim it.
+    pub claim_deadline: i64,
+    /// When it was claimed (its secret generated); `None` until then.
+    pub claimed_at: Option<i64>,
+    /// When it expires; `None` until claimed, and for tokens that never
+    /// expire ([`TokenLifetime::Never`]).
+    pub expires_at: Option<i64>,
+    /// Where it stands now.
+    pub state: TokenState,
+    /// Who revoked it; `None` for the operator or an unclaimed token.
+    pub revoked_by: Option<UserId>,
+    /// When.
+    pub revoked_at: Option<i64>,
+    /// Why.
+    pub reason: String,
+    /// The last call made with it (Unix seconds, at most a minute stale).
+    pub last_used_at: Option<i64>,
+    /// The client address of that call.
+    pub last_used_from: Option<std::net::IpAddr>,
+}
+
+/// One call made with a token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenActivityView {
+    /// When (Unix seconds).
+    pub at: i64,
+    /// HTTP method.
+    pub method: String,
+    /// The route template (`/api/v1/invites/{id}`), never the query.
+    pub route: String,
+    /// HTTP status answered.
+    pub status: u16,
+    /// The problem code of a failure.
+    pub error_code: Option<String>,
+    /// What it touched (`invite:<id>`).
+    pub object: Option<String>,
+    /// The client address.
+    pub from: std::net::IpAddr,
+    /// The request id answered in `x-request-id`.
+    pub request_id: String,
+}
+
+/// A role a token may be given, with the scopes it allows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegableRole {
+    /// The role.
+    pub role: Role,
+    /// Scopes within it.
+    pub scopes: Vec<Scope>,
+}
+
+/// What [`AdminCall::TokenCreate`] did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TokenCreated {
+    /// Applied: the token and its secret, shown once.
+    Active {
+        /// The token.
+        token: Box<TokenView>,
+        /// The secret.
+        secret: ApiToken,
+    },
+    /// Waiting for another owner's approval.
+    Requested {
+        /// The request.
+        id: ChangeRequestId,
+    },
 }
