@@ -13,7 +13,7 @@ use freya::engine::prelude::{
     TypefaceFontProvider, Weight, Width,
 };
 
-use crate::ui::theme::{FONT_FAMILY, FONTS};
+use crate::ui::theme::{FONT_FAMILY, FONTS, MONO_FAMILY};
 
 thread_local! {
     static COLLECTION: FontCollection = collection();
@@ -23,11 +23,11 @@ thread_local! {
 fn collection() -> FontCollection {
     let mut provider = TypefaceFontProvider::new();
     let manager = FontMgr::default();
-    for (_, bytes) in FONTS {
+    for (name, bytes) in FONTS {
         if let Some(typeface) =
             manager.new_from_data(freya::engine::prelude::SkData::new_copy(bytes), None)
         {
-            provider.register_typeface(typeface, Some(FONT_FAMILY));
+            provider.register_typeface(typeface, Some(name));
         }
     }
     let mut collection = FontCollection::new();
@@ -38,14 +38,25 @@ fn collection() -> FontCollection {
 /// Width in logical pixels of `text` set at `size` and `weight`.
 #[must_use]
 pub fn text_width(text: &str, size: f32, weight: i32) -> f32 {
-    let key = (text.to_owned(), size.to_bits(), weight);
+    width_in(FONT_FAMILY, text, size, weight)
+}
+
+/// Width of `text` in the monospaced face (links and keys laid out at
+/// their natural width and cut by their box).
+#[must_use]
+pub fn mono_width(text: &str, size: f32) -> f32 {
+    width_in(MONO_FAMILY, text, size, 400)
+}
+
+fn width_in(family: &str, text: &str, size: f32, weight: i32) -> f32 {
+    let key = (format!("{family}\u{0}{text}"), size.to_bits(), weight);
     if let Some(width) = CACHE.with(|c| c.borrow().get(&key).copied()) {
         return width;
     }
     let width = COLLECTION.with(|collection| {
         let mut style = TextStyle::new();
         style.set_font_size(size);
-        style.set_font_families(&[FONT_FAMILY]);
+        style.set_font_families(&[family]);
         style.set_font_style(FontStyle::new(
             Weight::from(weight),
             Width::NORMAL,

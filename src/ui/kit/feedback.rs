@@ -350,6 +350,9 @@ pub enum SnackTone {
     Success,
     Error,
     Info,
+    Warning,
+    /// Work in progress: a spinner and a verb ("Creando invitación").
+    Loading,
 }
 
 /// One snackbar message.
@@ -383,6 +386,18 @@ impl Snack {
             ..Self::success(subject, message)
         }
     }
+    pub fn warning(subject: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            tone: SnackTone::Warning,
+            ..Self::success(subject, message)
+        }
+    }
+    pub fn loading(subject: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            tone: SnackTone::Loading,
+            ..Self::success(subject, message)
+        }
+    }
     #[must_use]
     pub fn action(mut self, label: impl Into<String>, action: impl FnMut() + 'static) -> Self {
         self.action = Some((label.into(), Action::new(action)));
@@ -407,6 +422,13 @@ impl Component for SnackView {
             SnackTone::Success => (IconName::Check, p.toast_accent),
             SnackTone::Error => (IconName::Alert, p.toast_danger),
             SnackTone::Info => (IconName::Info, p.toast_accent),
+            SnackTone::Warning => (IconName::Alert, Palette::DARK.warning),
+            SnackTone::Loading => (IconName::Loader, p.toast_accent),
+        };
+        let lead: Element = if self.snack.tone == SnackTone::Loading {
+            super::Spinner::new(16., tint).into_element()
+        } else {
+            Icon::new(icon, 16., tint).into_element()
         };
         let dismiss = self.on_dismiss.clone();
         rect()
@@ -435,11 +457,10 @@ impl Component for SnackView {
                     dismiss.call();
                 }
             })
-            .child(Icon::new(icon, 16., tint))
+            .child(lead)
             .child(
                 text(self.snack.message.clone(), 13., 500, p.toast_ink)
                     .max_lines(2)
-                    .text_overflow(TextOverflow::Ellipsis)
                     .width(Size::flex(1.)),
             )
             .maybe_child(

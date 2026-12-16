@@ -188,17 +188,43 @@ pub const fn device_icon(kind: DeviceKind) -> IconName {
     }
 }
 
-/// Right-hand text of a peer row: "directo, 3 ms", "relay sa-east, 41 ms".
+/// Path word of a peer row ("Directo", "Relay", "Visto hace 2 h") and its
+/// latency, which goes in its own right-aligned column.
+#[must_use]
+pub fn path_label(path: &PeerPath) -> (String, Option<String>) {
+    match path {
+        PeerPath::Direct { latency_ms } => ("Directo".into(), Some(format!("{latency_ms} ms"))),
+        PeerPath::Relay { latency_ms, .. } => ("Relay".into(), Some(format!("{latency_ms} ms"))),
+        PeerPath::Connecting => ("Conectando".into(), None),
+        PeerPath::Offline { since } => (format!("Visto {since}"), None),
+        PeerPath::Blocked => ("Bloqueado".into(), None),
+    }
+}
+
+/// The path as one phrase ("Directo, 3 ms"), where there is no column.
 #[must_use]
 pub fn path_parts(path: &PeerPath) -> Vec<String> {
-    match path {
-        PeerPath::Direct { latency_ms } => vec!["directo".into(), format!("{latency_ms} ms")],
-        PeerPath::Relay { region, latency_ms } => {
-            vec![format!("relay {region}"), format!("{latency_ms} ms")]
-        }
-        PeerPath::Connecting => vec!["conectando".into()],
-        PeerPath::Offline { since } => vec![since.to_string()],
-        PeerPath::Blocked => vec!["bloqueado".into()],
+    let (word, latency) = path_label(path);
+    std::iter::once(word).chain(latency).collect()
+}
+
+/// Who owns a peer and where it sits, as the boards phrase it: "De sergio,
+/// en devs", "Este dispositivo, en devs", "En oficina".
+#[must_use]
+pub fn owner_phrase(peer: &Peer) -> String {
+    let groups = peer.groups.join(", ");
+    let who = if peer.this_device {
+        Some("Este dispositivo".to_owned())
+    } else if peer.owner.is_empty() {
+        None
+    } else {
+        Some(format!("De {}", peer.owner))
+    };
+    match (who, groups.is_empty()) {
+        (Some(who), true) => who,
+        (Some(who), false) => format!("{who}, en {groups}"),
+        (None, false) => format!("En {groups}"),
+        (None, true) => String::new(),
     }
 }
 
@@ -252,13 +278,14 @@ impl Component for PeerRow {
         let state = use_interaction();
         let hovered = *state.hovered.read();
         let peer = &self.peer;
-        let mut owner = vec![peer.owner.clone()];
-        owner.extend(peer.groups.iter().cloned());
-        let subtitle = self.subtitle.clone().unwrap_or(owner);
-        let path = self
+        let subtitle = self
+            .subtitle
+            .as_deref()
+            .map_or_else(|| owner_phrase(peer), super::sentence);
+        let (path, latency) = self
             .path_override
-            .clone()
-            .unwrap_or_else(|| path_parts(&peer.path));
+            .as_deref()
+            .map_or_else(|| path_label(&peer.path), |o| (super::sentence(o), None));
         let path_color = if peer.path == PeerPath::Blocked {
             p.danger
         } else {
@@ -280,16 +307,32 @@ impl Component for PeerRow {
             .height(Size::px(52.))
             .padding((0., 8., 0., 12.))
             .background(bg)
-            .a11y_alt(format!("{}, {}", peer.name, path.join(" ")))
+            .a11y_alt(format!(
+                "{}, {path}{}",
+                peer.name,
+                latency
+                    .as_deref()
+                    .map(|l| format!(", {l}"))
+                    .unwrap_or_default()
+            ))
             .child(status_mark(&peer.path, p))
             .child(Icon::new(device_icon(peer.kind), 18., p.ink_muted))
             .child(
                 rect()
                     .width(Size::flex(1.))
                     .child(line(peer.name.clone(), look.form.body(), 600, p.ink))
-                    .child(meta(&subtitle, 12., p.ink_subtle)),
+                    .maybe(!subtitle.is_empty(), |r| {
+                        r.child(line(subtitle.clone(), 12., 400, p.ink_subtle))
+                    }),
             )
-            .child(meta(&path, 12., path_color))
+            .child(line(path, 12., 400, path_color))
+            .map(latency, |r, l| {
+                r.child(
+                    line(l, 12., 500, p.ink_muted)
+                        .width(Size::px(36.))
+                        .text_align(TextAlign::End),
+                )
+            })
             .child(Icon::new(IconName::ChevronRight, 16., p.ink_subtle));
         if state.keyboard_focused() {
             el = el.shadow(Shadow::new().inset().spread(2.).color(p.focus));
@@ -547,6 +590,9 @@ impl Component for ResultRow {
 pub struct ConnectionCard {
     pub connection: Connection,
     pub subtitle: Vec<String>,
+    /// The device's address on its own line, with a copy button.
+    pub address: Option<String>,
+    pub on_copy: Option<Action>,
     pub on_toggle: Option<Action>,
 }
 
@@ -624,12 +670,24 @@ impl Component for ConnectionCard {
                     .width(Size::flex(1.))
                     .spacing(2.)
                     .child(line(title, 16., 600, p.ink))
-                    .child(if subtitle.len() > 1 {
-                        meta(&subtitle, 13., p.ink_muted)
-                    } else {
-                        text(subtitle.join(""), 13., 400, p.ink_muted)
-                            .width(Size::fill())
-                            .into_element()
+                    .child(
+                        text(super::sentence(&subtitle), 13., 400, p.ink_muted).width(Size::fill()),
+                    )
+                    .map(self.address.clone(), |r, address| {
+                        let copy = self.on_copy.clone();
+                        r.child(
+                            rect()
+                                .horizontal()
+                                .cross_align(Alignment::center())
+                                .spacing(4.)
+                                .child(line(address, 12., 400, p.ink_subtle))
+                                .maybe_child(copy.map(|action| {
+                                    super::IconButton::new(IconName::Copy, "Copiar dirección")
+                                        .icon_size(12.)
+                                        .compact()
+                                        .on_press(move || action.call())
+                                })),
+                        )
                     }),
             )
             .child(

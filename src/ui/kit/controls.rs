@@ -88,6 +88,10 @@ pub enum ButtonKind {
 }
 
 /// Btn of the library: 4 kinds by default/hover/pressed/focus/disabled/loading.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent builder options of one control"
+)]
 #[derive(Clone, PartialEq)]
 pub struct Btn {
     label: String,
@@ -96,6 +100,7 @@ pub struct Btn {
     loading: bool,
     enabled: bool,
     fill: bool,
+    small: bool,
     on_press: Option<Action>,
 }
 
@@ -108,8 +113,15 @@ impl Btn {
             loading: false,
             enabled: true,
             fill: false,
+            small: false,
             on_press: None,
         }
+    }
+    /// 32 high with a 13 px label (inline actions such as "Pegar").
+    #[must_use]
+    pub const fn small(mut self) -> Self {
+        self.small = true;
+        self
     }
     #[must_use]
     pub const fn kind(mut self, kind: ButtonKind) -> Self {
@@ -201,13 +213,26 @@ impl Component for Btn {
                 None,
             ),
         };
-        let height = if look.form.is_phone() { 44. } else { 36. };
+        let height = match (look.form.is_phone(), self.small) {
+            (true, _) => 48.,
+            (false, true) => 32.,
+            (false, false) => 36.,
+        };
         let mut el = rect()
             .horizontal()
             .center()
-            .spacing(8.)
+            .spacing(if self.small { 6. } else { 8. })
             .height(Size::px(height))
-            .padding((0., if self.fill { 8. } else { 16. }))
+            .padding((
+                0.,
+                if self.fill {
+                    8.
+                } else if self.small {
+                    12.
+                } else {
+                    16.
+                },
+            ))
             .corner_radius(8.)
             .background(bg)
             .maybe(self.fill, |r| r.width(Size::fill()))
@@ -237,7 +262,12 @@ impl Component for Btn {
             .map(self.icon.filter(|_| !self.loading), |r, icon| {
                 r.child(Icon::new(icon, 16., ink))
             })
-            .child(line(self.label.clone(), 14., 600, ink));
+            .child(line(
+                self.label.clone(),
+                if self.small { 13. } else { 14. },
+                600,
+                ink,
+            ));
         interactive(
             el,
             state,
@@ -284,6 +314,8 @@ pub struct IconButton {
     label: String,
     color: Option<Color>,
     size: f32,
+    compact: bool,
+    enabled: bool,
     on_press: Option<Action>,
 }
 
@@ -294,8 +326,21 @@ impl IconButton {
             label: label.into(),
             color: None,
             size: 18.,
+            compact: false,
+            enabled: true,
             on_press: None,
         }
+    }
+    /// Inline button the size of its icon (copy next to an address).
+    #[must_use]
+    pub const fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
     #[must_use]
     pub const fn icon_size(mut self, size: f32) -> Self {
@@ -319,14 +364,28 @@ impl Component for IconButton {
         let look = use_look();
         let p = look.palette;
         let state = use_interaction();
-        let active = *state.hovered.read() || *state.pressed.read();
-        let size = look.form.target().max(32.);
+        let enabled = self.enabled;
+        let bg = if !enabled {
+            Color::TRANSPARENT
+        } else if *state.pressed.read() {
+            p.border
+        } else if *state.hovered.read() {
+            p.sunken
+        } else {
+            Color::TRANSPARENT
+        };
+        let size = if self.compact {
+            self.size + 4.
+        } else {
+            look.form.target().max(32.)
+        };
         let mut el = rect()
             .width(Size::px(size))
             .height(Size::px(size))
-            .corner_radius(8.)
+            .corner_radius(if self.compact { 4. } else { 8. })
             .center()
-            .background(if active { p.sunken } else { Color::TRANSPARENT })
+            .opacity(if enabled { 1. } else { 0.4 })
+            .background(bg)
             .a11y_alt(self.label.clone())
             .child(Icon::new(
                 self.icon,
@@ -339,7 +398,7 @@ impl Component for IconButton {
         interactive(
             el,
             state,
-            true,
+            enabled,
             AccessibilityRole::Button,
             self.on_press.clone(),
         )
@@ -347,6 +406,10 @@ impl Component for IconButton {
 }
 
 /// Switch: 36 by 20, knob 16.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent builder options of one control"
+)]
 #[derive(Clone, PartialEq)]
 pub struct Toggle {
     on: bool,
@@ -354,6 +417,8 @@ pub struct Toggle {
     label: String,
     /// Muted "locked" look of a switch the organization enforces.
     locked: bool,
+    /// The change is being applied: a spinner in the knob, no presses.
+    loading: bool,
     on_change: Option<Action>,
 }
 
@@ -364,8 +429,14 @@ impl Toggle {
             enabled: true,
             label: label.into(),
             locked: false,
+            loading: false,
             on_change: None,
         }
+    }
+    #[must_use]
+    pub const fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
     }
     #[must_use]
     pub const fn enabled(mut self, enabled: bool) -> Self {
@@ -413,6 +484,8 @@ impl Component for Toggle {
             .offset_x(offset)
             .opacity(if self.locked && on {
                 0.45
+            } else if self.loading {
+                0.8
             } else if self.enabled {
                 1.
             } else {
@@ -431,7 +504,11 @@ impl Component for Toggle {
                     .width(Size::px(16.))
                     .height(Size::px(16.))
                     .corner_radius(8.)
-                    .background(knob_fill),
+                    .background(knob_fill)
+                    .center()
+                    .maybe(self.loading, |r| {
+                        r.child(Spinner::new(12., if on { p.accent } else { p.ink_subtle }))
+                    }),
             );
         if let Some(b) = border {
             el = el.border(
@@ -449,7 +526,7 @@ impl Component for Toggle {
         interactive(
             hit,
             state,
-            self.enabled && !self.locked,
+            self.enabled && !self.locked && !self.loading,
             AccessibilityRole::Switch,
             self.on_change.clone(),
         )
@@ -474,6 +551,10 @@ pub enum ChipTone {
     Partner,
     /// Exception: red outline.
     Except,
+    /// Something chosen in a picker field: removable with the trailing x.
+    Input,
+    /// A chosen value that is no longer valid: red, still removable.
+    InputError,
 }
 
 /// `ChipItem`, 26 high, radius 13.
@@ -482,6 +563,7 @@ pub struct ChipItem {
     label: String,
     tone: ChipTone,
     icon: Option<IconName>,
+    no_icon: bool,
     on_press: Option<Action>,
 }
 
@@ -491,6 +573,7 @@ impl ChipItem {
             label: label.into(),
             tone: ChipTone::Outline,
             icon: None,
+            no_icon: false,
             on_press: None,
         }
     }
@@ -502,6 +585,13 @@ impl ChipItem {
     #[must_use]
     pub const fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+    /// Drops the leading icon a tone draws by default (the check of a
+    /// selected filter), for chosen values shown without a filter.
+    #[must_use]
+    pub const fn icon_none(mut self) -> Self {
+        self.no_icon = true;
         self
     }
     #[must_use]
@@ -516,7 +606,20 @@ impl Component for ChipItem {
         let p = use_look().palette;
         let state = use_interaction();
         let hovered = *state.hovered.read() && self.on_press.is_some();
+        let pressed = *state.pressed.read() && self.on_press.is_some();
         let (bg, ink, border) = match self.tone {
+            ChipTone::Input => (
+                if pressed {
+                    p.chip_pressed
+                } else if hovered {
+                    p.chip_hover
+                } else {
+                    p.accent_subtle
+                },
+                p.accent_ink,
+                None,
+            ),
+            ChipTone::InputError => (p.danger_subtle, p.danger, Some(p.danger)),
             ChipTone::Outline => (
                 if hovered { p.sunken } else { p.surface },
                 p.ink_muted,
@@ -529,29 +632,48 @@ impl Component for ChipItem {
             ChipTone::Danger => (p.danger_subtle, p.danger, None),
             ChipTone::Except => (p.surface, p.danger, Some(p.danger)),
         };
-        let icon = self.icon.or(match self.tone {
-            ChipTone::Selected => Some(IconName::Check),
-            _ => None,
-        });
+        let icon = self
+            .icon
+            .or(match self.tone {
+                ChipTone::Selected => Some(IconName::Check),
+                ChipTone::InputError => Some(IconName::Alert),
+                _ => None,
+            })
+            .filter(|_| !self.no_icon);
+        let removable = matches!(self.tone, ChipTone::Input | ChipTone::InputError);
         let icon_size = if matches!(self.tone, ChipTone::Exit | ChipTone::Partner) {
             12.
         } else {
             14.
         };
         let width = crate::ui::measure::text_width(&self.label, 12., 500)
-            + 20.
-            + icon.map_or(0., |_| icon_size + 2.);
+            + if removable { 16. } else { 20. }
+            + icon.map_or(0., |_| icon_size + 4.)
+            + if removable { 18. } else { 0. };
         let mut el = rect()
             .horizontal()
             .cross_align(Alignment::center())
             .spacing(4.)
             .width(Size::px(width))
             .height(Size::px(26.))
-            .padding((0., 10., 0., if icon.is_some() { 8. } else { 10. }))
+            .padding((
+                0.,
+                if removable { 6. } else { 10. },
+                0.,
+                if icon.is_some() && !removable {
+                    8.
+                } else {
+                    10.
+                },
+            ))
             .corner_radius(13.)
             .background(bg)
             .map(icon, |r, i| r.child(Icon::new(i, icon_size, ink)))
-            .child(text(self.label.clone(), 12., 500, ink).max_lines(1));
+            .child(text(self.label.clone(), 12., 500, ink).max_lines(1))
+            .maybe(removable, |r| r.child(Icon::new(IconName::X, 14., ink)));
+        if removable {
+            el = el.a11y_alt(format!("Quitar {}", self.label));
+        }
         if let Some(b) = border {
             el = el.border(
                 Border::new()
@@ -706,6 +828,10 @@ impl Component for Segment {
 }
 
 /// Labelled text input with helper and error, built on Freya's `Input`.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent builder options of one control"
+)]
 #[derive(Clone, PartialEq)]
 pub struct TextField {
     label: Option<String>,
@@ -716,6 +842,9 @@ pub struct TextField {
     enabled: bool,
     password: bool,
     auto_focus: bool,
+    read_only: bool,
+    loading: bool,
+    mono: bool,
     on_submit: Option<Action>,
 }
 
@@ -731,8 +860,29 @@ impl TextField {
             enabled: true,
             password: false,
             auto_focus: false,
+            read_only: false,
+            loading: false,
+            mono: false,
             on_submit: None,
         }
+    }
+    /// Shown but fixed by someone else (the helper says who).
+    #[must_use]
+    pub const fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+    /// Checking the value ("Comprobando el coordinador").
+    #[must_use]
+    pub const fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+    /// Monospaced value (links, codes).
+    #[must_use]
+    pub const fn mono(mut self) -> Self {
+        self.mono = true;
+        self
     }
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
@@ -780,22 +930,43 @@ impl Component for TextField {
     fn render(&self) -> impl IntoElement {
         let look = use_look();
         let p = look.palette;
+        let mut hovered = use_state(|| false);
         let has_error = self.error.is_some();
-        let border = if has_error { p.danger } else { p.border_strong };
+        let editable = self.enabled && !self.read_only;
+        let border = if has_error {
+            p.danger
+        } else if self.read_only {
+            Color::TRANSPARENT
+        } else if *hovered.read() && editable {
+            p.ink_muted
+        } else {
+            p.border_strong
+        };
         let focus_border = if has_error { p.danger } else { p.focus };
         let height = if look.form.is_phone() { 44. } else { 36. };
         let on_submit = self.on_submit.clone();
+        let trailing: Option<Element> = if self.loading {
+            Some(Spinner::new(16., p.focus).into_element())
+        } else if self.read_only {
+            Some(Icon::new(IconName::Lock, 16., p.ink_subtle).into_element())
+        } else {
+            None
+        };
         let mut input = Input::new(self.value)
             .placeholder(self.placeholder.clone())
-            .enabled(self.enabled)
+            .enabled(editable)
             .auto_focus(self.auto_focus)
             .width(Size::fill())
             .height(Size::px(height))
-            .background(if self.enabled { p.surface } else { p.sunken })
-            .focus_background(p.surface)
+            .background(if editable { p.surface } else { p.sunken })
+            .focus_background(if editable { p.surface } else { p.sunken })
             .border_fill(border)
-            .focus_border_fill(focus_border)
-            .color(p.ink)
+            .focus_border_fill(if self.read_only {
+                Color::TRANSPARENT
+            } else {
+                focus_border
+            })
+            .color(if self.read_only { p.ink_muted } else { p.ink })
             .placeholder_color(p.ink_subtle)
             .corner_radius(CornerRadius::new_all(8.))
             .padding(Gaps::new(
@@ -812,9 +983,15 @@ impl Component for TextField {
         if self.password {
             input = input.mode(InputMode::new_password());
         }
+        if let Some(t) = trailing {
+            input = input.trailing(t);
+        }
         let field = rect()
             .width(Size::fill())
-            .font_size(look.form.body())
+            .font_size(if self.mono { 12. } else { look.form.body() })
+            .maybe(self.mono, |r| r.font_family(crate::ui::theme::MONO_FAMILY))
+            .on_pointer_enter(move |_| hovered.set(true))
+            .on_pointer_leave(move |_| hovered.set(false))
             .maybe(has_error, |r| {
                 r.border(
                     Border::new()
@@ -878,6 +1055,8 @@ pub struct SearchField {
     value: State<String>,
     placeholder: String,
     auto_focus: bool,
+    loading: bool,
+    enabled: bool,
 }
 
 impl SearchField {
@@ -886,7 +1065,20 @@ impl SearchField {
             value,
             placeholder: placeholder.into(),
             auto_focus: false,
+            loading: false,
+            enabled: true,
         }
+    }
+    /// Results are on their way: a spinner after the clear button.
+    #[must_use]
+    pub const fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
     #[must_use]
     pub const fn auto_focus(mut self) -> Self {
@@ -900,16 +1092,23 @@ impl Component for SearchField {
         let look = use_look();
         let p = look.palette;
         let value = self.value;
+        let mut hovered = use_state(|| false);
         let filled = !value.read().is_empty();
+        let loading = self.loading;
         let height = if look.form.is_phone() { 44. } else { 36. };
         let input = Input::new(value)
             .placeholder(self.placeholder.clone())
             .auto_focus(self.auto_focus)
+            .enabled(self.enabled)
             .width(Size::fill())
             .height(Size::px(height))
             .background(p.sunken)
             .focus_background(p.sunken)
-            .border_fill(Color::TRANSPARENT)
+            .border_fill(if *hovered.read() && self.enabled {
+                p.border
+            } else {
+                Color::TRANSPARENT
+            })
             .focus_border_fill(p.focus)
             .color(p.ink)
             .placeholder_color(p.ink_subtle)
@@ -925,20 +1124,32 @@ impl Component for SearchField {
                 16.,
                 p.ink_subtle,
             )))
-            .maybe(filled, |i| {
+            .maybe(filled || loading, |i| {
                 i.trailing(
-                    IconButton::new(IconName::X, "Borrar búsqueda")
-                        .icon_size(16.)
-                        .color(p.ink_muted)
-                        .on_press(move || {
-                            let mut value = value;
-                            value.set(String::new());
-                        }),
+                    rect()
+                        .horizontal()
+                        .cross_align(Alignment::center())
+                        .spacing(4.)
+                        .maybe(filled, |r| {
+                            r.child(
+                                IconButton::new(IconName::X, "Borrar búsqueda")
+                                    .icon_size(16.)
+                                    .color(p.ink_muted)
+                                    .on_press(move || {
+                                        let mut value = value;
+                                        value.set(String::new());
+                                    }),
+                            )
+                        })
+                        .maybe(loading, |r| r.child(Spinner::new(16., p.focus))),
                 )
             });
         rect()
             .width(Size::fill())
             .font_size(look.form.body())
+            .opacity(if self.enabled { 1. } else { 0.45 })
+            .on_pointer_enter(move |_| hovered.set(true))
+            .on_pointer_leave(move |_| hovered.set(false))
             .child(input)
     }
 }

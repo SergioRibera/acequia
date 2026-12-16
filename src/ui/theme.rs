@@ -35,6 +35,9 @@ pub struct Palette {
     pub accent_ink: Color,
     pub focus: Color,
     pub selection: Color,
+    /// Removable chip under the pointer and pressed (green 200 and 300).
+    pub chip_hover: Color,
+    pub chip_pressed: Color,
     pub status_connected: Color,
     pub status_connecting: Color,
     pub status_disconnected: Color,
@@ -86,6 +89,8 @@ impl Palette {
         accent_ink: hex(0x074B3C),
         focus: hex(0x007D6F),
         selection: hex(0xDDEFE9),
+        chip_hover: hex(0xB5E6D5),
+        chip_pressed: hex(0x84CFB8),
         status_connected: hex(0x007D6F),
         status_connecting: hex(0xB77614),
         status_disconnected: hex(0x7E8985),
@@ -126,6 +131,8 @@ impl Palette {
         accent_ink: hex(0xAAE8DB),
         focus: hex(0x2DD4BF),
         selection: hex(0x0A4235),
+        chip_hover: hex(0x0A4235),
+        chip_pressed: hex(0x074B3C),
         status_connected: hex(0x2DD4BF),
         status_connecting: hex(0xD8902D),
         status_disconnected: hex(0x7E8985),
@@ -260,8 +267,18 @@ pub fn use_palette() -> Palette {
 /// Typeface bundled with the app.
 pub const FONT_FAMILY: &str = "Inter";
 
-/// The four weights of Inter Display, the cut the Penpot file renders.
-pub const FONTS: [(&str, &[u8]); 4] = [
+/// Monospaced face for keys, fingerprints, codes, links and addresses
+/// (the boards' `JetBrains` Mono, in the cut without ligatures so `&&` or
+/// `==` in a link stay two characters).
+pub const MONO_FAMILY: &str = "JetBrains Mono";
+
+/// The four weights of Inter Display, the cut the Penpot file renders,
+/// and the monospaced face.
+pub const FONTS: [(&str, &[u8]); 5] = [
+    (
+        MONO_FAMILY,
+        include_bytes!("../../assets/fonts/JetBrainsMonoNL-Regular.ttf"),
+    ),
     (
         "Inter",
         include_bytes!("../../assets/fonts/InterDisplay-Regular.ttf"),

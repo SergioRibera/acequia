@@ -1,15 +1,19 @@
 //! Component library, mirroring page "01 · Componentes" of the Penpot file
 //! plus the additions of page 07 (rule cards, pickers, review blocks).
 
+mod choice;
 mod chrome;
 mod controls;
 mod feedback;
+mod invite;
 mod rows;
 mod rules;
 
+pub use choice::*;
 pub use chrome::*;
 pub use controls::*;
 pub use feedback::*;
+pub use invite::*;
 pub use rows::*;
 pub use rules::*;
 
@@ -30,35 +34,18 @@ pub fn text(content: impl Into<String>, size: f32, weight: i32, color: Color) ->
         .line_height(1.35)
 }
 
-/// Single-line text truncated at the end.
+/// Single-line text, cut by its box (never an ellipsis character).
 pub fn line(content: impl Into<String>, size: f32, weight: i32, color: Color) -> Label {
     text(content, size, weight, color)
         .max_lines(1)
-        .text_overflow(TextOverflow::Ellipsis)
+        .text_overflow(TextOverflow::Clip)
 }
 
-/// Pieces of metadata separated by a small dot drawn as a shape.
+/// Pieces of metadata as one phrase joined by commas ("De sergio, en
+/// devs"); the boards never separate metadata with dots.
 #[must_use]
 pub fn meta(parts: &[String], size: f32, color: Color) -> Element {
-    let mut row = rect()
-        .horizontal()
-        .cross_align(Alignment::center())
-        .spacing(3.5);
-    let mut first = true;
-    for part in parts.iter().filter(|p| !p.is_empty()) {
-        if !first {
-            row = row.child(
-                rect()
-                    .width(Size::px(2.))
-                    .height(Size::px(2.))
-                    .corner_radius(1.)
-                    .background(color),
-            );
-        }
-        first = false;
-        row = row.child(line(part.clone(), size, 400, color));
-    }
-    row.into_element()
+    line(sentence(parts), size, 400, color).into_element()
 }
 
 /// Wrapping variant of [`meta`] for long descriptions: words joined by commas.

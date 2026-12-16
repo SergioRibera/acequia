@@ -119,6 +119,15 @@ impl StackHeader {
             action: None,
         }
     }
+    /// Header of a flow that starts here: the title and a close button at
+    /// the right instead of back (J01, J03, E01 to E08).
+    pub fn closing(title: impl Into<String>, on_close: Action) -> Self {
+        Self {
+            title: title.into(),
+            on_back: None,
+            action: Some((IconName::X, "Cerrar".into(), on_close)),
+        }
+    }
     #[must_use]
     pub fn action(
         mut self,
@@ -142,7 +151,11 @@ impl Component for StackHeader {
             .spacing(8.)
             .width(Size::fill())
             .height(Size::px(56.))
-            .padding((0., 12., 0., 8.))
+            .padding(if back.is_some() {
+                (0., 12., 0., 8.)
+            } else {
+                (0., 8., 0., 16.)
+            })
             .background(p.ground)
             .maybe_child(back.map(|b| {
                 IconButton::new(IconName::ChevronLeft, "Volver").on_press(move || b.call())
@@ -276,6 +289,29 @@ impl Component for TabItem {
             Some(self.on_press.clone()),
         )
     }
+}
+
+/// Sticky bar of full-width buttons stacked top to bottom (flows and
+/// their error screens: primary, then secondary, then ghost).
+#[must_use]
+pub fn stack_bar(buttons: Vec<Element>, p: crate::ui::theme::Palette) -> Rect {
+    let mut column = rect()
+        .width(Size::fill())
+        .padding((12., 16.))
+        .spacing(8.)
+        .background(p.ground);
+    for b in buttons {
+        column = column.child(b);
+    }
+    rect()
+        .width(Size::fill())
+        .child(
+            rect()
+                .width(Size::fill())
+                .height(Size::px(1.))
+                .background(p.border),
+        )
+        .child(column)
 }
 
 /// Sticky action bar of editors, pickers and reviews.
