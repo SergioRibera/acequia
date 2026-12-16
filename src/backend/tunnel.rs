@@ -223,10 +223,7 @@ impl TunnelTransport {
                 // state says it was turned off.
                 Request::Status if self.resumes() => {
                     match self.start(&StartOptions::default()).await {
-                        Ok(()) => self
-                            .send(&message)
-                            .await
-                            .map_err(TransportError::new)?,
+                        Ok(()) => self.send(&message).await.map_err(TransportError::new)?,
                         Err(error) => {
                             log::warn!("resuming the tunnel failed: {error}");
                             encode(&self.offline(&request))?

@@ -53,12 +53,12 @@ pub mod desktop;
 use istmo::plugins::AppLifecycle;
 #[cfg(feature = "gui")]
 use istmo::plugins::DeepLinks;
-#[cfg(feature = "gui")]
-use istmo::plugins::{DeviceInfoClient, ThemePreferenceClient};
-#[cfg(all(feature = "gui", target_os = "android"))]
-use istmo::plugins::SafeArea;
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 use istmo::plugins::Documents;
+#[cfg(all(feature = "gui", target_os = "android"))]
+use istmo::plugins::SafeArea;
+#[cfg(feature = "gui")]
+use istmo::plugins::{DeviceInfoClient, ThemePreferenceClient};
 
 // Plugin crates (`istmo-data-store`, `istmo-vpn`, …) are wired
 // automatically from their manifests; built-in `istmo::plugins` clients
