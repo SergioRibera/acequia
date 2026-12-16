@@ -7,7 +7,7 @@ use acequia_core::control::admin::{AccessEvent, AdminEvent, INVITE_GROUPS_MAX, N
 use acequia_core::control::{InviteRejection, RedeemInvite, Registration};
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, GroupId, HostName, InviteCode, InviteId,
-    InviteLink, MAX_QR_LEN, OrgName, UserId,
+    InviteLink, MAX_QR_LEN, OpenLink, OrgName, UserId,
 };
 
 use super::admin::{Audience, Dispatch};
@@ -119,6 +119,28 @@ impl<C> Coordinator<C> {
             );
         }
         Some(link)
+    }
+
+    /// The public link to join without an invite (no secret in it); `None`
+    /// without public endpoints. Useful only when the enrollment mode lets
+    /// devices join without an invite.
+    #[must_use]
+    pub fn open_link(&self) -> Option<OpenLink> {
+        self.open_link_with(self.links.as_ref()?)
+    }
+
+    /// The open link carrying `links`; `None` when they list no endpoint
+    /// or too many.
+    #[must_use]
+    pub fn open_link_with(&self, links: &InviteLinks) -> Option<OpenLink> {
+        OpenLink::new(
+            links.name.clone(),
+            self.domain.clone(),
+            self.key.public_key(),
+            links.endpoints.clone(),
+            links.coordinator_key,
+        )
+        .ok()
     }
 
     /// Host of the page that passes links on to the app, if configured.

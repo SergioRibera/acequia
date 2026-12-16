@@ -77,6 +77,13 @@ enum Command {
 enum AdminCommand {
     /// Show the organization.
     Org,
+    /// Print the public link to join without an invite (open enrollment
+    /// or a provider login), with the pinned keys and no secret.
+    JoinLink {
+        /// Also draw the https spelling as a QR code.
+        #[arg(long)]
+        qr: bool,
+    },
     /// Manage invite codes.
     #[command(subcommand)]
     Invite(InviteCommand),
@@ -680,6 +687,24 @@ impl AdminCommand {
     async fn run(self, admin: &Admin, settings: &Settings) -> Result<(), CliError> {
         match self {
             Self::Org => output::org(&admin.org().await?, settings),
+            Self::JoinLink { qr } => {
+                let key = settings.transport_key_file.load()?;
+                let links = invite_links(settings, &key);
+                match links.as_ref().and_then(|links| admin.open_link_with(links)) {
+                    Some(link) => {
+                        let web_host = links.and_then(|links| links.web_host);
+                        output::join_link(&link, web_host.as_ref(), qr);
+                    }
+                    None => eprintln!(
+                        "no join link: list the coordinator's public endpoints in invite.endpoints"
+                    ),
+                }
+                if settings.enrollment.mode == acequia_core::control::EnrollmentMode::Invite {
+                    eprintln!(
+                        "enrollment.mode is \"invite\": devices joining with this link still need an invite or an existing account"
+                    );
+                }
+            }
 
             Self::Invite(command) => command.run(admin, settings).await?,
             Self::User(command) => command.run(admin).await?,

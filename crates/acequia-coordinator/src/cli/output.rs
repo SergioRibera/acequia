@@ -466,3 +466,26 @@ fn hex(bytes: &[u8]) -> String {
         out
     })
 }
+
+/// Prints an open join link, its https spelling and, with `qr`, a QR code
+/// of the latter (else of the custom spelling).
+pub(super) fn join_link(link: &acequia_core::OpenLink, web_host: Option<&HostName>, qr: bool) {
+    println!("{link}");
+    let web = web_host.map(|host| link.web_uri(host));
+    if let Some(web) = &web {
+        println!("{web}");
+    }
+    if qr {
+        let text = web.unwrap_or_else(|| link.to_string());
+        match QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M) {
+            Ok(code) => eprintln!(
+                "{}",
+                code.render::<Dense1x2>()
+                    .dark_color(Dense1x2::Light)
+                    .light_color(Dense1x2::Dark)
+                    .build()
+            ),
+            Err(error) => eprintln!("cannot draw the link as a QR code: {error}"),
+        }
+    }
+}
