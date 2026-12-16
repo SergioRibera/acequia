@@ -45,8 +45,13 @@ one-use invite for the first owner, also logged once:
 ```sh
 sudo cat /var/lib/acequia-coordinator/setup-link
 # or, with the service's paths:
-sudo env XDG_CONFIG_HOME=/etc XDG_STATE_HOME=/var/lib acequia-coordinator setup-link [--new]
+sudo env XDG_CONFIG_HOME=/etc XDG_STATE_HOME=/var/lib acequia-coordinator setup-link
 ```
+
+`setup-link --new` issues a fresh owner invite when the first one
+expired; it writes the database, so run it as the service runs, not as
+root against the SQLite file:
+`sudo systemd-run --pty --wait -p DynamicUser=yes -p StateDirectory=acequia-coordinator -E XDG_CONFIG_HOME=/etc -E XDG_STATE_HOME=/var/lib /usr/bin/acequia-coordinator setup-link --new`.
 
 List the coordinator's public address in `invite.endpoints` to get a
 link; without it the file holds the code, the coordinator key and the
