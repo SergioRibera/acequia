@@ -107,7 +107,11 @@ impl TunnelTransport {
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
                     .map_or(LoginState::LoggedOut, |status| status.login.clone());
-                Ok(Reply::Invite(Box::new(InvitePreview::new(link, &login))))
+                Ok(Reply::Invite(Box::new(InvitePreview::new(
+                    link,
+                    &login,
+                    &acequia_ipc::Networks::default(),
+                ))))
             }
             _ => Err(IpcError::Offline),
         }

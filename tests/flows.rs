@@ -964,7 +964,11 @@ fn join_an_open_network_through_the_service() {
 
     let dir = tempfile::tempdir().unwrap();
     let service = FakeService::start(dir.path());
-    service.world.lock().unwrap().logged_out = true;
+    {
+        let mut world = service.world.lock().unwrap();
+        world.logged_out = true;
+        world.networks = acequia_ipc::Networks::default();
+    }
     let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
     let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
     let mut h = Harness::with_backend(opts(Scenario::Onboarding, None), backend);
