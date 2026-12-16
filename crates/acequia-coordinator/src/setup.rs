@@ -317,11 +317,7 @@ mod tests {
             .unwrap();
         assert_eq!(setup.path, settings.state_dir.join(SETUP_FILE));
         assert!(setup.text.contains("acequia.internal"), "{}", setup.text);
-        assert!(
-            setup.text.contains("acequia login aq-"),
-            "{}",
-            setup.text
-        );
+        assert!(setup.text.contains("acequia login aq-"), "{}", setup.text);
         assert_eq!(read_setup(&settings).unwrap(), setup.text);
         #[cfg(unix)]
         {
