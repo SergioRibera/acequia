@@ -45,29 +45,35 @@ acequia://join?v=1&n=Acme&d=acme.example&ok=klzcmzngbqjnfciylwkq52ebgyerm33lce6r
 or a chat opens it even where the custom scheme is not clickable):
 
 ```text
-https://join.acequia.dev/#v=1&n=Acme&d=acme.example&ok=...&c=...&ck=...&i=...
+https://join.acequia.dev/invite#v=1&n=Acme&d=acme.example&ok=...&c=...&ck=...&i=...
 ```
 
+- The host is the coordinator's `[invite] web_host` (each deployment
+  chooses it; it is not fixed in the app) and the path is always `/invite`.
+  Without `web_host`, invites carry only the custom-scheme spelling. Parsers
+  accept exactly `https://<host>[:port]/invite#…`; any other path is E07.
 - The payload goes in the **fragment**, so the web server never receives the
   secret and it never reaches access logs or `Referer` headers.
 - With the app installed, iOS universal links and Android App Links open the
-  app directly; that needs a domain the app publisher controls
-  (`apple-app-site-association` and `assetlinks.json`), so it has to be a
-  project domain such as `join.acequia.dev`, not each organisation's domain.
-- Without the app, the domain serves one static page: no third-party
+  app directly; that needs the domain listed in the app's entitlements
+  (`apple-app-site-association` and `assetlinks.json`), so only links on a
+  domain the app publisher lists open the app without the page; links on
+  an organisation's own `web_host` go through its page.
+- Without the app, the web host serves one static page at `/invite`: no third-party
   scripts, `Referrer-Policy: no-referrer`, reads the fragment in the browser
   only, offers "Abrir en acequia" (the custom-scheme spelling) and the
   download links, and shows the `aq-` code for the paste flow. It removes the
   fragment from history (`history.replaceState`) once it has handed off.
-- An organisation that does not want to depend on the project domain uses
-  the custom scheme only; the QR then works only from the in-app scanner.
+- An organisation without such a page leaves `web_host` unset and uses the
+  custom scheme only; the QR then works only from the in-app scanner.
 
 The app accepts both spellings, and also a bare `aq-` code (section 5).
 
 ## 3. QR
 
 - Content: the HTTPS spelling, byte mode, error correction level M.
-- The example above is 281 bytes: QR version 12, 65 by 65 modules. Keep the
+- The example above is 287 bytes with the 16-character host
+  `join.acequia.dev`: QR version 12, 65 by 65 modules. Keep the
   link at or under **360 bytes** (version 14 at level M, 73 modules); with
   two coordinators of 30 characters it stays near 300.
 - Drawn dark on white in both themes, with a quiet zone of 4 modules; at
@@ -151,10 +157,14 @@ presented and asks to compare it with the admin's (trust on first use).
 6. A link for another organisation never replaces the active network
    silently (E05); one for the current organisation does not spend a use
    (E06).
-7. On desktop the unprivileged app receives the link; joining changes the
-   daemon's state, which the daemon allows only to OS administrators or the
-   configured operator (decision 2026-12-14). Other users see J01 with the
-   action asking for an administrator (open question 4).
+7. On desktop the unprivileged app receives the link and any local user may
+   join while nobody holds the device (not registered, no registration
+   under way, no operator reserved by an administrator); that user becomes
+   the device's operator. Once the device is held, only that operator and
+   OS administrators change it (leave included); other users still read its
+   state, and an OS administrator can always log it out or name another
+   operator (decision 2026-12-16). A user who is refused sees why: another
+   account of the computer holds the device.
 
 ## 7. Platform support (istmo)
 
@@ -173,16 +183,16 @@ the app:
 
 ## 8. Open questions
 
-1. Project domain for the HTTPS spelling (`join.acequia.dev` is a
-   placeholder) and who hosts the fallback page.
+1. Who hosts the fallback page at each `web_host`, and which project domain
+   the app lists for universal links and App Links.
 2. Should J01 show expiry and remaining uses? The link does not carry them;
    it would need an `InvitePreview` control message answered without
    spending a use, which also tells an attacker probing selectors whether
    one exists.
 3. How a node learns replicas beyond the two in the link (part of the
    netmap, or a coordinator list in `ServerHello`).
-4. Desktop joins by non-administrators: elevate per join, or let the
-   operator user join, or allow joining but not leaving.
+4. ~~Desktop joins by non-administrators~~: settled 2026-12-16, the first
+   local user to join becomes the operator (see section 6, point 7).
 5. Should the organisation sign the link (64 more bytes, about 103 base32
    characters, version 15 to 16)? It adds nothing against a malicious link
    (the attacker signs with their own key) and the pinned keys already
