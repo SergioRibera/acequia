@@ -89,6 +89,11 @@ fn pause(row: &WebhookRow) -> Option<WebhookPause> {
     })
 }
 
+/// `scheme://host[:port]` of a webhook URL; empty when it does not parse.
+fn url_origin(url: &str) -> String {
+    url::Url::parse(url).map_or_else(|_| String::new(), |url| url.origin().ascii_serialization())
+}
+
 fn view(row: &WebhookRow, counts: DeliveryCounts, now: Timestamp) -> WebhookView {
     WebhookView {
         id: row.id,
@@ -412,6 +417,20 @@ impl<C: Clock> Coordinator<C> {
         Ok(view(row, counts, now))
     }
 
+    /// The view a reader gets: owners see the URL, everyone else its
+    /// origin, since receiver paths and queries often hold credentials.
+    async fn webhook_view_for(
+        &self,
+        caller: &Caller,
+        row: &WebhookRow,
+    ) -> Result<WebhookView, AdminError> {
+        let mut view = self.webhook_view(row).await?;
+        if !caller.holds(Role::Owner) {
+            view.url = url_origin(&view.url);
+        }
+        Ok(view)
+    }
+
     pub(super) async fn webhook_views(&self, caller: &Caller) -> Result<AdminReply, AdminError> {
         Self::require_webhook_reader(caller)?;
         let mut tx = self.store.read().await?;
@@ -419,7 +438,7 @@ impl<C: Clock> Coordinator<C> {
         tx.commit().await?;
         let mut views = Vec::with_capacity(rows.len());
         for row in &rows {
-            views.push(self.webhook_view(row).await?);
+            views.push(self.webhook_view_for(caller, row).await?);
         }
         Ok(AdminReply::Webhooks(views))
     }
@@ -432,7 +451,7 @@ impl<C: Clock> Coordinator<C> {
         Self::require_webhook_reader(caller)?;
         let row = self.load_webhook(id).await?;
         Ok(AdminReply::Webhook(Box::new(
-            self.webhook_view(&row).await?,
+            self.webhook_view_for(caller, &row).await?,
         )))
     }
 

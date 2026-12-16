@@ -1003,6 +1003,32 @@ async fn owners_manage_admins_and_auditors_read(h: Harness) {
             assert!(reader.call(&hooks, call.clone()).await.is_ok(), "{call:?}");
         }
     }
+    // Receiver paths often carry credentials: owners see the URL, network
+    // admins and auditors its origin only.
+    let origin = url::Url::parse(&receiver.url)
+        .unwrap()
+        .origin()
+        .ascii_serialization();
+    for (reader, full) in [(&olga, true), (&nico, false), (&aida, false)] {
+        let AdminReply::Webhook(view) = reader
+            .call(&hooks, AdminCall::Webhook { id: webhook.id })
+            .await
+            .unwrap()
+        else {
+            panic!("expected a webhook");
+        };
+        let AdminReply::Webhooks(all) = reader.call(&hooks, AdminCall::Webhooks).await.unwrap()
+        else {
+            panic!("expected webhooks");
+        };
+        let expected = if full {
+            receiver.url.clone()
+        } else {
+            origin.clone()
+        };
+        assert_eq!(view.url, expected);
+        assert!(all.iter().all(|v| v.id != webhook.id || v.url == expected));
+    }
     let manage = [
         AdminCall::WebhookCreate {
             spec: spec("other", "http://127.0.0.1:9/x", WebhookContent::Identifiers),
