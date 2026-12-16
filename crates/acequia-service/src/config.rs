@@ -63,7 +63,7 @@
 //! [exit]
 //! # Forward the internet traffic of the devices the coordinator lists as
 //! # this node's exit users (they also need an approved advertisement:
-//! # `acequia-cli exit advertise`). Turns on IP forwarding and source NAT.
+//! # `acequia exit advertise`). Turns on IP forwarding and source NAT.
 //! # Linux and macOS only: Windows has no guard keeping forwarded traffic
 //! # to the tunnel, so the service refuses to start with it.
 //! enabled = false

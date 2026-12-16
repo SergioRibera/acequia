@@ -53,7 +53,8 @@ tracing.workspace            = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-acequia-cli.workspace         = true
+# The command line, driven in process.
+acequia                      = { workspace = true, features = ["cli"] }
 # `testing`: the fake identity provider and scripted browser.
 acequia-coordinator           = { workspace = true, features = ["testing"] }
 acequia-tunnel                = { workspace = true, features = ["test-support"] }

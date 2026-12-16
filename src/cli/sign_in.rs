@@ -26,7 +26,7 @@ use istmo_web_auth::{
     CallbackSpec, SignInOptions, WebAuthClient, WebAuthClientExt as _, WebAuthHost,
 };
 
-use crate::{CliError, login_and_wait, status};
+use super::{CliError, login_and_wait, status};
 
 pub use istmo_web_auth::WebAuthError;
 /// Shows the sign-in page: takes its URL ([`browser`] for the real one).

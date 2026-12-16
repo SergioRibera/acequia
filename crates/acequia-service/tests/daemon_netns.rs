@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use acequia_cli::Cli;
+use acequia::cli::Cli;
 use acequia_coordinator::keys::OrgKeyFile;
 use acequia_coordinator::model::{SystemClock, UserName};
 use acequia_coordinator::server::{Server, ServerConfig};
@@ -243,16 +243,16 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 /// Runs the CLI with `args` against the daemon's socket; its output.
-async fn cli(run_dir: &Path, args: &[&str]) -> Result<String, acequia_cli::CliError> {
+async fn cli(run_dir: &Path, args: &[&str]) -> Result<String, acequia::cli::CliError> {
     let mut command_line = vec![
-        "acequia-cli".to_owned(),
+        "acequia".to_owned(),
         "--socket-dir".to_owned(),
         run_dir.display().to_string(),
     ];
     command_line.extend(args.iter().map(|arg| (*arg).to_owned()));
     blocking(move || {
         let mut out = Vec::new();
-        acequia_cli::run(Cli::parse_from(command_line), &mut out)
+        acequia::cli::run(Cli::parse_from(command_line), &mut out)
             .map(|()| String::from_utf8(out).unwrap())
     })
     .await
@@ -481,7 +481,7 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, acequia_cli::CliError::Login(reason) if reason.contains("key")),
+        matches!(&error, acequia::cli::CliError::Login(reason) if reason.contains("key")),
         "{error}"
     );
     assert_eq!(
@@ -498,7 +498,7 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, acequia_cli::CliError::Login(reason) if reason.contains("organization")),
+        matches!(&error, acequia::cli::CliError::Login(reason) if reason.contains("organization")),
         "{error}"
     );
     let status = fetch_status(&client).await;
@@ -538,7 +538,7 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
     assert!(
         matches!(
             &error,
-            acequia_cli::CliError::Client(acequia_ipc::ClientError::Service(IpcError::Join(
+            acequia::cli::CliError::Client(acequia_ipc::ClientError::Service(IpcError::Join(
                 JoinError::AlreadyMember { name }
             ))) if name.as_str() == "laptop"
         ),
@@ -561,7 +561,7 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, acequia_cli::CliError::Login(reason) if reason.contains("organization")),
+        matches!(&error, acequia::cli::CliError::Login(reason) if reason.contains("organization")),
         "{error}"
     );
     let status = fetch_status(&client).await;

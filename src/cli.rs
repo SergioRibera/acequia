@@ -1,7 +1,8 @@
-//! `acequia-cli`: the command line of the acequia client service.
+//! The command line of the acequia client service (feature `cli`, desktop
+//! only): `acequia <command>`.
 //!
 //! Every command is one or a few IPC requests to the service
-//! (`acequia-ipc`); this crate links nothing privileged and runs as the
+//! (`acequia-ipc`); this module links nothing privileged and runs as the
 //! invoking user. Reads (`status`, `peers`, `dns status`, `logs`) work for
 //! every local user. `login` and `sign-in` register the device for every
 //! local user while nobody holds it (not registered, not registering, no
@@ -13,8 +14,9 @@
 //! administrator or the operator, and the coordinator then decides by that
 //! person's roles.
 //!
-//! The app can offer the same commands (`acequia <command>`) by calling
-//! [`run`] with its arguments.
+//! [`main`] is the command line's entry point; [`is_command_line`] tells
+//! the `acequia` binary whether its arguments are a command or a launch of
+//! the app (`acequia acequia://join?…`).
 
 pub mod admin;
 mod format;
@@ -22,10 +24,12 @@ pub mod network;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod sign_in;
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::{self, BufRead as _, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use acequia_core::control::EnrollVia;
@@ -36,7 +40,7 @@ use acequia_ipc::{
     ExitNodeInfo, InvitePreview, IpcError, Join, Login, LoginState, MAX_PEERS_PAGE, OperatorName,
     PeerInfo, PreferencesUpdate, Reply, Request, Status, Topics,
 };
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, Parser, Subcommand};
 
 pub use format::{dns_status, exit_nodes_table, peers_table, status_report};
 
@@ -45,7 +49,7 @@ const LOGIN_WAIT: Duration = Duration::from_secs(30);
 
 /// acequia command line.
 #[derive(Debug, Parser)]
-#[command(name = "acequia-cli", version, about)]
+#[command(name = "acequia", version, about, arg_required_else_help = true)]
 pub struct Cli {
     /// Directory of the service's socket, when it is not istmo's default.
     #[arg(long, global = true)]
@@ -53,6 +57,48 @@ pub struct Cli {
     /// The command.
     #[command(subcommand)]
     pub command: Command,
+}
+
+/// Runs the command line on the process arguments: parses them (help,
+/// version and usage errors exit through clap), runs the command and
+/// reports a failure with its causes on standard error.
+pub fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let mut out = io::stdout().lock();
+    match run(cli, &mut out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let mut message = error.to_string();
+            let mut source = std::error::Error::source(&error);
+            while let Some(cause) = source {
+                message.push_str(": ");
+                message.push_str(&cause.to_string());
+                source = cause.source();
+            }
+            eprintln!("acequia: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Whether arguments starting with `first` are a command line.
+///
+/// They are when `first` is a flag (`--help`, `--version`,
+/// `--socket-dir`) or a command name. Anything else (an `acequia://` link,
+/// a document path) is a launch of the app, which reads its arguments
+/// itself.
+#[must_use]
+pub fn is_command_line(first: &OsStr) -> bool {
+    let Some(first) = first.to_str() else {
+        return false;
+    };
+    if first.starts_with('-') {
+        return true;
+    }
+    let mut command = Cli::command();
+    // Building adds clap's own `help` command.
+    command.build();
+    command.find_subcommand(first).is_some()
 }
 
 /// Commands.
@@ -426,7 +472,7 @@ fn exit_admin(client: &Client, call: AdminCall) -> Result<(), CliError> {
     }
 }
 
-fn expect_done(reply: &Reply) -> Result<(), CliError> {
+const fn expect_done(reply: &Reply) -> Result<(), CliError> {
     match reply {
         Reply::Done => Ok(()),
         _ => Err(CliError::UnexpectedReply),
@@ -691,7 +737,7 @@ pub(crate) fn login_and_wait(
         Err(ClientError::Service(IpcError::Denied)) => {
             return Err(CliError::Login(
                 "another account holds this device (registered, registering or reserved by an administrator); \
-                 its operator or an administrator must log it out first, see `acequia-cli status`"
+                 its operator or an administrator must log it out first, see `acequia status`"
                     .to_owned(),
             ));
         }
@@ -715,7 +761,7 @@ pub(crate) fn login_and_wait(
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(CliError::Login(
-                "the coordinator did not answer in time; see `acequia-cli status`".to_owned(),
+                "the coordinator did not answer in time; see `acequia status`".to_owned(),
             ));
         }
         let event = events.recv_timeout(left)?;
@@ -837,8 +883,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tells_commands_from_app_launches() {
+        for first in ["status", "login", "help", "--help", "-V", "--socket-dir"] {
+            assert!(is_command_line(OsStr::new(first)), "{first}");
+        }
+        for first in [
+            "acequia://join?v=1&p=AAAA",
+            "https://example.org/invite#x",
+            "stat",
+        ] {
+            assert!(!is_command_line(OsStr::new(first)), "{first}");
+        }
+    }
+
+    #[test]
     fn parses_commands() {
-        let cli = Cli::parse_from(["acequia-cli", "set", "operator", "alice"]);
+        let cli = Cli::parse_from(["acequia", "set", "operator", "alice"]);
         assert!(matches!(
             setting_request(match cli.command {
                 Command::Set { setting } => setting,
@@ -847,7 +907,7 @@ mod tests {
             .unwrap(),
             Request::SetOperator { user: Some(name) } if name.as_str() == "alice"
         ));
-        let cli = Cli::parse_from(["acequia-cli", "set", "operator", "--clear"]);
+        let cli = Cli::parse_from(["acequia", "set", "operator", "--clear"]);
         let Command::Set { setting } = cli.command else {
             panic!()
         };
@@ -855,7 +915,7 @@ mod tests {
             setting_request(setting).unwrap(),
             Request::SetOperator { user: None }
         );
-        let cli = Cli::parse_from(["acequia-cli", "set", "accept-dns", "false"]);
+        let cli = Cli::parse_from(["acequia", "set", "accept-dns", "false"]);
         let Command::Set { setting } = cli.command else {
             panic!()
         };
@@ -866,20 +926,19 @@ mod tests {
                 ..
             })
         ));
-        assert!(Cli::try_parse_from(["acequia-cli", "set", "operator", "-rf"]).is_err());
+        assert!(Cli::try_parse_from(["acequia", "set", "operator", "-rf"]).is_err());
         assert!(
-            Cli::try_parse_from(["acequia-cli", "login", "x", "--coordinator", "1.2.3.4:5"])
-                .is_err(),
+            Cli::try_parse_from(["acequia", "login", "x", "--coordinator", "1.2.3.4:5"]).is_err(),
             "address and key go together"
         );
-        let cli = Cli::parse_from(["acequia-cli", "exit", "use", "exit-fra"]);
+        let cli = Cli::parse_from(["acequia", "exit", "use", "exit-fra"]);
         assert!(matches!(
             cli.command,
             Command::Exit {
                 command: ExitCommand::Use { exit }
             } if exit == "exit-fra"
         ));
-        assert!(Cli::try_parse_from(["acequia-cli", "exit", "advertise"]).is_err());
+        assert!(Cli::try_parse_from(["acequia", "exit", "advertise"]).is_err());
     }
 
     #[test]

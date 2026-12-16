@@ -34,6 +34,30 @@ pub struct Desktop {
     _launches: Option<DocumentsPublisher>,
 }
 
+/// Runs the desktop app: logs to stderr (`RUST_LOG`), starts the runtime
+/// and opens the tray and popover until the app quits. The launch
+/// arguments (`acequia://` links) are read by [`start`].
+pub fn main() -> std::process::ExitCode {
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,freya_core=warn,zbus=warn,tracing=warn"),
+    )
+    .init();
+    match start() {
+        Ok(Some(desktop)) => {
+            // `istmo::app_icon!()` holds the `[app.icon]` PNG for the window icon.
+            App::new(Arc::clone(&desktop.runtime)).run_desktop();
+            drop(desktop);
+            std::process::ExitCode::SUCCESS
+        }
+        // A running instance took this launch's links.
+        Ok(None) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            log::error!("cannot start the app: {err}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 /// Start the desktop runtime: register the Rust hosts and answer every
 /// other outbound call on a background thread.
 ///

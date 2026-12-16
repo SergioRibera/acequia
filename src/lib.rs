@@ -1,31 +1,59 @@
 //! `acequia` — Self-hosted, open source mesh VPN with policy-driven access and DNS filtering
 //!
-//! One crate, three shells:
+//! One crate, two features and three shells:
 //!
-//! - Desktop binary — `src/main.rs`, on an in-process runtime (`src/desktop.rs`).
-//! - Android `cdylib`, loaded by `IstmoGameActivity` — `mobile_main` below.
-//! - iOS `staticlib`, linked into the Xcode app — same `mobile_main`.
+//! - `gui`: the Freya app. Desktop binary (`src/main.rs`, and
+//!   `src/bin/acequia-app.rs` for Windows) on an in-process runtime
+//!   (`src/desktop.rs`); Android `cdylib`, loaded by `IstmoGameActivity`,
+//!   and iOS `staticlib`, linked into the Xcode app — both `mobile_main`
+//!   below.
+//! - `cli`: the command line of the client service ([`cli`]), desktop only.
+//!
+//! Desktop builds enable both (the defaults); servers and headless
+//! machines build `--no-default-features --features cli`, which links no
+//! graphics stack; phones build `gui` alone.
 
+#[cfg(all(
+    feature = "cli",
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "visionos",
+    ))
+))]
+pub mod cli;
+
+#[cfg(feature = "gui")]
 pub mod app;
+#[cfg(feature = "gui")]
 pub mod backend;
+#[cfg(feature = "gui")]
 pub mod platform;
+#[cfg(feature = "gui")]
 pub mod ui;
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(all(feature = "gui", any(target_os = "android", target_os = "ios")))]
 mod mobile;
 
-#[cfg(not(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "watchos",
-    target_os = "visionos",
-)))]
+#[cfg(all(
+    feature = "gui",
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "visionos",
+    ))
+))]
 pub mod desktop;
 
+#[cfg(feature = "gui")]
 use istmo::plugins::AppLifecycle;
+#[cfg(feature = "gui")]
 use istmo::plugins::DeepLinks;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "gui", not(target_os = "android")))]
 use istmo::plugins::Documents;
 
 // Plugin crates (`istmo-data-store`, `istmo-vpn`, …) are wired
@@ -35,7 +63,7 @@ use istmo::plugins::Documents;
 // extension (`crates/acequia-ios-tunnel`) hosts it.
 // `Documents`: the desktop shell's launch arguments and single-instance
 // forwarding, through which `acequia://` invite links arrive.
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "gui", not(target_os = "android")))]
 istmo::runtime!(
     plugins: [
         AppLifecycle,
@@ -44,7 +72,7 @@ istmo::runtime!(
     ],
 );
 
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "gui", target_os = "android"))]
 istmo::runtime!(
     plugins: [
         AppLifecycle,
@@ -55,12 +83,15 @@ istmo::runtime!(
     ],
 );
 
-#[cfg(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "watchos",
-    target_os = "visionos",
+#[cfg(all(
+    feature = "gui",
+    any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "visionos",
+    )
 ))]
 #[istmo::mobile_app]
 fn mobile_main() {
