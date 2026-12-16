@@ -23,10 +23,14 @@ use istmo_core::{Runtime, RuntimeConfig};
 use istmo_opener::{DesktopOpener, Opener as _, SchemePolicy};
 use istmo_web_auth::desktop::{DesktopWebAuth, LaunchFn};
 use istmo_web_auth::{
-    CallbackSpec, SignInOptions, WebAuthClient, WebAuthClientExt as _, WebAuthError, WebAuthHost,
+    CallbackSpec, SignInOptions, WebAuthClient, WebAuthClientExt as _, WebAuthHost,
 };
 
 use crate::{CliError, login_and_wait, status};
+
+pub use istmo_web_auth::WebAuthError;
+/// Shows the sign-in page: takes its URL ([`browser`] for the real one).
+pub use istmo_web_auth::desktop::LaunchFn as Browser;
 
 /// Path of the loopback callback.
 const CALLBACK_PATH: &str = "/acequia/callback";
