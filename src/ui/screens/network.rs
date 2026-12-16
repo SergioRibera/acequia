@@ -264,7 +264,11 @@ impl Component for NetworkScreen {
             }
             _ => {
                 let mut groups: Vec<String> = Vec::new();
-                for g in peers.iter().flat_map(|peer| peer.groups.iter()) {
+                for g in peers
+                    .iter()
+                    .filter(|peer| peer.path != PeerPath::Blocked)
+                    .flat_map(|peer| peer.groups.iter())
+                {
                     if !groups.contains(g) {
                         groups.push(g.clone());
                     }

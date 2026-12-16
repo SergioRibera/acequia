@@ -51,8 +51,23 @@ pub struct InviteDraft {
 impl Default for InviteDraft {
     fn default() -> Self {
         Self {
-            who: Who::NewPerson,
             name: guest_name(),
+            ..Self::fixed()
+        }
+    }
+}
+
+impl InviteDraft {
+    /// A draft with no generated name yet (the store's initial value).
+    #[must_use]
+    pub fn blank() -> Self {
+        Self::fixed()
+    }
+
+    fn fixed() -> Self {
+        Self {
+            who: Who::NewPerson,
+            name: String::new(),
             user: None,
             groups: Vec::new(),
             uses: 0,
@@ -60,9 +75,7 @@ impl Default for InviteDraft {
             approval: true,
         }
     }
-}
 
-impl InviteDraft {
     /// What the "Para quién" row shows.
     fn target_label(&self) -> String {
         match self.who {

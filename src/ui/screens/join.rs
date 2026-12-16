@@ -1115,11 +1115,11 @@ impl Component for Failed {
                     (
                         "El coordinador no es el del enlace".into(),
                         emphasis(
-                            "",
-                            &host,
                             &format!(
-                                " respondió con otra clave. Puede ser un error de configuración o alguien haciéndose pasar por {org}. No te uniste y no se envió nada."
+                                "{host} respondió con otra clave. Puede ser un error de configuración o alguien haciéndose pasar por {org}. "
                             ),
+                            "No te uniste",
+                            " y no se envió nada.",
                             p,
                         ),
                         vec![

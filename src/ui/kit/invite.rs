@@ -459,8 +459,12 @@ impl Component for DetailRow {
                 } else {
                     (v.clone(), p.ink)
                 };
-                line(shown, 13., 500, color)
-                    .text_align(TextAlign::End)
+                let width = crate::ui::measure::text_width(&shown, 13., 500);
+                rect()
+                    .width(Size::px(width))
+                    .max_width(Size::percent(65.))
+                    .overflow(Overflow::Clip)
+                    .child(line(shown, 13., 500, color).width(Size::px(width)))
                     .into_element()
             }
             DetailValue::Mono(v) | DetailValue::Copy(v) => {

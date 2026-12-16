@@ -173,7 +173,7 @@ impl Component for Root {
                 settings: State::create(LocalSettings::default()),
                 revision: State::create(0),
                 join: State::create(Vec::new()),
-                invite: State::create(screens::invites::InviteDraft::default()),
+                invite: State::create(screens::invites::InviteDraft::blank()),
             }
         });
         let initial_dark = config.system_dark;
