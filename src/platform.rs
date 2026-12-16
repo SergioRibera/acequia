@@ -3,7 +3,9 @@
 //!
 //! The clipboard is the one service istmo does not cover yet; it goes
 //! through Freya's own clipboard, which is the UI toolkit's and not a
-//! per-OS shim.
+//! per-OS shim. Neither can mark an entry as sensitive (Android 13
+//! `EXTRA_IS_SENSITIVE`, a local-only iOS pasteboard item with expiry), so
+//! copied invite links are plain clipboard text until istmo offers it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -98,6 +100,12 @@ impl Platform for IstmoPlatform {
         if let Err(e) = Clipboard::set(text.to_owned()) {
             log::warn!("clipboard unavailable: {e:?}");
         }
+    }
+
+    fn paste(&self) -> Option<String> {
+        Clipboard::get()
+            .inspect_err(|e| log::warn!("clipboard unavailable: {e:?}"))
+            .ok()
     }
 
     fn open(&self, url: &str) {

@@ -21,6 +21,18 @@ pub trait Platform {
     fn notify(&self, notice: &Notice);
     /// Copies text to the clipboard.
     fn copy(&self, text: &str);
+    /// Copies a secret (an invite link) to the clipboard, marked sensitive
+    /// where the OS supports it so clipboard history and previews skip it.
+    fn copy_secret(&self, text: &str) {
+        self.copy(text);
+    }
+    /// Text on the clipboard, for "Pegar".
+    fn paste(&self) -> Option<String>;
+    /// Opens the camera QR scanner (MJ02) and returns the invite link it
+    /// read; `Ok(None)` when the person backed out.
+    fn scan_invite(&self) -> ScanFuture {
+        Box::pin(crate::backend::links::scan_invite())
+    }
     /// Opens a URL or a system settings page.
     fn open(&self, url: &str);
     /// Shares text through the system share sheet.
@@ -32,6 +44,18 @@ pub trait Platform {
     /// Hides the tray popover (Escape at a root screen, focus lost).
     fn dismiss(&self);
 }
+
+/// What [`Platform::scan_invite`] resolves to.
+pub type ScanFuture = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    Option<crate::backend::IncomingInvite>,
+                    crate::backend::links::ScanProblem,
+                >,
+            >,
+    >,
+>;
 
 /// Shared handle to the [`Platform`].
 #[derive(Clone)]
@@ -148,6 +172,8 @@ impl Component for Root {
                 theme: State::create(config.theme),
                 settings: State::create(LocalSettings::default()),
                 revision: State::create(0),
+                join: State::create(Vec::new()),
+                invite: State::create(screens::invites::InviteDraft::default()),
             }
         });
         let initial_dark = config.system_dark;
@@ -235,7 +261,9 @@ impl Component for Root {
 
         let p = look.read().palette;
         let status = store.status.read().clone();
+        let joining = !store.join.read().is_empty();
         let body: Element = match status.as_ref().map(|s| &s.enrollment) {
+            _ if joining => screens::join::JoinFlow.into_element(),
             None => crate::ui::kit::loading(p).into_element(),
             Some(Enrollment::None) => screens::onboarding::Onboarding.into_element(),
             Some(Enrollment::Pending { device, code }) => screens::onboarding::Waiting {

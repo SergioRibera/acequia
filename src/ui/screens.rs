@@ -2,6 +2,8 @@
 
 pub mod admin;
 pub mod dns;
+pub mod invites;
+pub mod join;
 pub mod network;
 pub mod onboarding;
 pub mod rules;
@@ -36,9 +38,12 @@ pub fn screen(route: &Route) -> Element {
         | Route::VpnPermission => onboarding::step(route).into_element(),
         Route::Admin => admin::AdminHome.into_element(),
         Route::Approvals => admin::ApprovalsScreen.into_element(),
-        Route::Invites => admin::InvitesScreen.into_element(),
-        Route::NewInvite => admin::NewInviteScreen.into_element(),
-        Route::InviteCreated(invite) => admin::InviteCreatedScreen { invite }.into_element(),
+        Route::Invites => invites::InvitesScreen.into_element(),
+        Route::NewInvite => invites::NewInviteScreen.into_element(),
+        Route::PickInviteTarget => invites::PickTargetScreen.into_element(),
+        Route::PickInviteGroups => invites::PickGroupsScreen.into_element(),
+        Route::PickInviteExpiry => invites::PickExpiryScreen.into_element(),
+        Route::InviteCreated(invite) => invites::InviteCreatedScreen { invite }.into_element(),
         Route::Users => admin::UsersScreen.into_element(),
         Route::User(id) => admin::UserScreen { id }.into_element(),
         Route::Groups => admin::GroupsScreen.into_element(),
@@ -78,8 +83,23 @@ pub fn screen(route: &Route) -> Element {
     }
 }
 
-/// Opens an `acequia://` link from a notification or a snackbar.
+/// Opens an `acequia://` link from a notification, a snackbar or the OS.
+/// Invite links (either spelling) open the join flow, which reads them
+/// without contacting anyone and asks before joining.
 pub fn open_link(store: Store, link: &str) {
+    if let Some(invite) = crate::backend::IncomingInvite::from_uri(link.to_owned(), None) {
+        join::open(store, invite.link);
+        return;
+    }
+    // A damaged or newer invite link still opens the flow, which says
+    // what is wrong with it (E07, E08) instead of ignoring the tap.
+    let lower = link.trim().to_ascii_lowercase();
+    if lower.starts_with("acequia://join")
+        || (lower.starts_with("https://") && lower.contains("#v="))
+    {
+        join::open(store, link.trim().to_owned());
+        return;
+    }
     let path = link.trim_start_matches("acequia://");
     let mut parts = path.split('/');
     match (parts.next(), parts.next()) {

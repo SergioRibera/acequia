@@ -17,10 +17,10 @@ use crate::backend::types::{
     Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsInfo, DnsProfile, Effect, Enrollment,
     ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, Field,
     FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
-    InfraNode, Infrastructure, Invite, InviteId, InviteInfo, InviteMembership, InviteState,
-    InviteUses, JoinProblem, ListTone, Mailbox, Moment, MyDevice, NetworkEntry, NewInvite,
-    NewProvider, Notice, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction, PickScope,
-    PolicyVersion, PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider,
+    InfraNode, Infrastructure, Invite, InviteFor, InviteId, InviteInfo, InviteMembership,
+    InviteState, InviteUses, JoinProblem, ListTone, Mailbox, Moment, MyDevice, NetworkEntry,
+    NewInvite, NewProvider, Notice, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction,
+    PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider,
     RequestDetail, RequestId, RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule,
     RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit, SearchResults, Selector,
     SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, Target, TargetKind, UserDetail,
@@ -116,6 +116,8 @@ struct World {
     network_admins: Vec<RoleMember>,
     shares: Vec<Share>,
     next_id: u32,
+    /// What the next `join` answers instead of registering (E01 to E04).
+    join_failure: Option<JoinProblem>,
 }
 
 /// The mock backend.
@@ -471,8 +473,8 @@ impl World {
                 id: DeviceId(6),
                 name: "printer-3f".into(),
                 kind: DeviceKind::Server,
-                owner: "oficina".into(),
-                groups: vec![],
+                owner: String::new(),
+                groups: vec!["oficina".into()],
                 this_device: false,
                 path: PeerPath::Blocked,
             },
@@ -534,7 +536,7 @@ impl World {
             ExitChoice {
                 id: DeviceId(2),
                 name: "build-01".into(),
-                region: "São Paulo".into(),
+                region: "San Pablo".into(),
                 path: PeerPath::Relay {
                     region: "sa-east".into(),
                     latency_ms: 41,
@@ -765,6 +767,7 @@ impl World {
                 devices: 0,
                 rules: 4,
                 dns_profile: Some("Estricto".into()),
+                owner_only: false,
             },
             GroupSummary {
                 id: GroupId(11),
@@ -773,6 +776,7 @@ impl World {
                 devices: 5,
                 rules: 2,
                 dns_profile: None,
+                owner_only: false,
             },
             GroupSummary {
                 id: GroupId(15),
@@ -781,6 +785,7 @@ impl World {
                 devices: 0,
                 rules: 1,
                 dns_profile: Some("Familiar".into()),
+                owner_only: false,
             },
             GroupSummary {
                 id: GroupId(18),
@@ -789,6 +794,7 @@ impl World {
                 devices: 0,
                 rules: 0,
                 dns_profile: None,
+                owner_only: false,
             },
             GroupSummary {
                 id: GroupId(19),
@@ -797,6 +803,7 @@ impl World {
                 devices: 7,
                 rules: 1,
                 dns_profile: None,
+                owner_only: false,
             },
         ];
         for i in 0..config.scale.min(400) / 4 {
@@ -807,6 +814,7 @@ impl World {
                 devices: 0,
                 rules: 1,
                 dns_profile: None,
+                owner_only: false,
             });
         }
 
@@ -1031,7 +1039,7 @@ impl World {
                     device: DeviceId(401),
                     name: "ci-runner-04".into(),
                     kind: DeviceKind::Server,
-                    via: "invitación ACQ-7F3K".into(),
+                    via: "invitación aq-rs3bbeap".into(),
                     when: Ago(3_600),
                     code: "C0D9".into(),
                 },
@@ -1104,7 +1112,7 @@ impl World {
             invites: vec![
                 Invite {
                     id: InviteId(1),
-                    code: "ACQ-7F3K-92LD".into(),
+                    code: "aq-rs3bbeap".into(),
                     link: None,
                     target: "ci-runners".into(),
                     groups: vec!["build-servers".into()],
@@ -1116,7 +1124,7 @@ impl World {
                 },
                 Invite {
                     id: InviteId(2),
-                    code: "ACQ-PL4Q-11ZX".into(),
+                    code: "aq-pl4q11zx".into(),
                     link: None,
                     target: "invitado-ámbar-42".into(),
                     groups: vec!["hogar".into()],
@@ -1128,7 +1136,7 @@ impl World {
                 },
                 Invite {
                     id: InviteId(3),
-                    code: "ACQ-9KD2-AA03".into(),
+                    code: "aq-9kd2aa03".into(),
                     link: None,
                     target: "equipo QA".into(),
                     groups: vec!["qa".into()],
@@ -1182,6 +1190,7 @@ impl World {
                 },
             ],
             next_id: 10_000,
+            join_failure: None,
         }
     }
 
@@ -1858,21 +1867,35 @@ impl Backend for MockBackend {
                 &acequia_ipc::InvitePreview::new(&link, &acequia_ipc::LoginState::LoggedOut),
             );
             if w.status.enrollment == Enrollment::Enrolled {
-                info.membership = InviteMembership::Other {
-                    domain: w.status.org.clone(),
+                info.membership = if info.domain == w.status.org {
+                    InviteMembership::Member {
+                        device: w.status.device.clone(),
+                    }
+                } else {
+                    InviteMembership::Other {
+                        domain: w.status.org.clone(),
+                    }
                 };
             }
             Ok(info)
         })
     }
 
-    fn join(&self, link: String, _device_name: String) -> Pending<Enrollment> {
+    fn join(&self, link: String, device_name: String) -> Pending<Enrollment> {
         self.change(move |w| {
-            link.trim()
+            let parsed = link
+                .trim()
                 .parse::<acequia_core::InviteLink>()
-                .map_err(|_| {
-                    BackendError::Refused("El enlace de invitación no es válido.".into())
+                .map_err(|error| {
+                    BackendError::Join(JoinProblem::from(&acequia_ipc::JoinError::from(&error)))
                 })?;
+            if let Some(problem) = w.join_failure.take() {
+                return Err(BackendError::Join(problem));
+            }
+            if !device_name.trim().is_empty() {
+                device_name.trim().clone_into(&mut w.status.device);
+            }
+            w.status.org = parsed.domain().to_string();
             w.status.enrollment = Enrollment::Enrolled;
             w.status.connection = Connection::Connected;
             Ok(Enrollment::Enrolled)
@@ -1962,19 +1985,42 @@ impl Backend for MockBackend {
 
     fn create_invite(&self, invite: NewInvite) -> Pending<Invite> {
         self.change(move |w| {
-            if invite.name.trim().is_empty() {
-                return Err(BackendError::Invalid(vec![FieldError {
-                    field: Field::Name,
-                    message: "Poné un nombre para quien entra.".into(),
-                }]));
-            }
+            let target = match &invite.target {
+                InviteFor::NewPerson(name) if name.trim().is_empty() => {
+                    return Err(BackendError::Invalid(vec![FieldError {
+                        field: Field::Name,
+                        message: "Poné un nombre para quien entra.".into(),
+                    }]));
+                }
+                InviteFor::NewPerson(name) => name.trim().to_owned(),
+                InviteFor::Existing(user) => w
+                    .users
+                    .iter()
+                    .find(|u| u.id == *user)
+                    .map(|u| u.name.clone())
+                    .ok_or_else(|| {
+                        BackendError::Refused("Esa persona ya no está en la red.".into())
+                    })?,
+                InviteFor::Guest => "Invitado anónimo por uso".to_owned(),
+            };
+            let groups = invite
+                .groups
+                .iter()
+                .filter_map(|g| w.groups.iter().find(|x| x.id == *g))
+                .map(|g| g.name.clone())
+                .collect();
             let id = w.fresh_id();
+            let link = demo_invite_link(id.to_le_bytes()[0]);
+            let code = link
+                .parse::<acequia_core::InviteLink>()
+                .map(|l| l.code().to_string())
+                .unwrap_or_default();
             let created = Invite {
                 id: InviteId(id),
-                code: format!("ACQ-{:04X}-{:04X}", id % 0xFFFF, (id * 7919) % 0xFFFF),
-                link: None,
-                target: invite.name,
-                groups: invite.groups,
+                code,
+                link: Some(link),
+                target,
+                groups,
                 used: 0,
                 uses: invite.uses,
                 expires_days: i32::try_from(invite.expires_days).unwrap_or(i32::MAX),
@@ -2019,7 +2065,7 @@ impl Backend for MockBackend {
             Ok(UserDetail {
                 provider: (!guest).then(|| "GitHub".into()),
                 since: "desde marzo".into(),
-                invite: guest.then(|| "ACQ-PL4Q-11ZX".into()),
+                invite: guest.then(|| "aq-pl4q11zx".into()),
                 joined: Ago(172_800),
                 devices: vec![
                     MyDevice {
@@ -2140,7 +2186,7 @@ impl Backend for MockBackend {
                     exit: false,
                 },
                 InfraNode {
-                    name: "coord-2, São Paulo".into(),
+                    name: "coord-2, San Pablo".into(),
                     detail: "Sincronizando, 2 min de atraso".into(),
                     path: PeerPath::Connecting,
                     exit: false,
@@ -2865,6 +2911,14 @@ impl MockWorld<'_> {
     pub const fn connection(&mut self, connection: Connection) {
         self.0.status.connection = connection;
     }
+    /// The next join is refused with `problem` (E01 to E04).
+    /// The network this device is in (its domain).
+    pub fn org(&mut self, domain: &str) {
+        domain.clone_into(&mut self.0.status.org);
+    }
+    pub fn join_fails(&mut self, problem: JoinProblem) {
+        self.0.join_failure = Some(problem);
+    }
     pub fn enrollment(&mut self, enrollment: Enrollment) {
         self.0.status.enrollment = enrollment;
     }
@@ -2920,4 +2974,37 @@ impl MockWorld<'_> {
     pub const fn version(&self) -> u64 {
         self.0.version
     }
+}
+
+/// The invite link of the boards' organization (Acme, two coordinators,
+/// `join.acequia.dev`), for invite `seed`: the same seed always gives the
+/// same link and QR code.
+#[must_use]
+pub fn demo_invite_link(seed: u8) -> String {
+    use acequia_core::{
+        CoordinatorKey, HostName, InviteCode, InviteLink, LocalId, OrgDomain, OrgName,
+        OrgSigningKey,
+    };
+    let code = InviteCode::from_parts(LocalId::from([seed; 16]), [seed.wrapping_add(7); 20]);
+    let coordinators = ["coord-1.acme.example", "coord-2.acme.example"]
+        .iter()
+        .filter_map(|c| c.parse().ok())
+        .collect();
+    let (Ok(domain), Ok(name), Ok(host)) = (
+        OrgDomain::try_from("acme.example"),
+        OrgName::try_from("Acme".to_owned()),
+        HostName::try_from("join.acequia.dev"),
+    ) else {
+        return String::new();
+    };
+    InviteLink::new(
+        code,
+        Some(name),
+        domain,
+        OrgSigningKey::from_secret(&[3; 32]).public_key(),
+        coordinators,
+        CoordinatorKey::from([2; 32]),
+    )
+    .map(|link| link.web_uri(&host))
+    .unwrap_or_default()
 }

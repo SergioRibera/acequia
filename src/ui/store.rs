@@ -62,6 +62,19 @@ impl Snacks {
             });
         }
     }
+
+    /// Hides whatever snack talks about `subject` (a finished "Creando").
+    pub fn dismiss_subject(&mut self, subject: &str) {
+        self.queue.retain(|q| q.subject != subject);
+        if let Some(id) = self
+            .visible
+            .as_ref()
+            .filter(|(_, v)| v.subject == subject)
+            .map(|(id, _)| *id)
+        {
+            self.dismiss(id);
+        }
+    }
 }
 
 /// Everything shared between screens.
@@ -76,6 +89,10 @@ pub struct Store {
     pub settings: State<LocalSettings>,
     /// Bumped when an admin change lands, so lists reload.
     pub revision: State<u64>,
+    /// The invite-link flow over everything else; empty when closed.
+    pub join: State<Vec<crate::ui::screens::join::JoinStep>>,
+    /// The invitation being written (A06 and its pickers).
+    pub invite: State<crate::ui::screens::invites::InviteDraft>,
 }
 
 impl Store {

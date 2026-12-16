@@ -481,10 +481,23 @@ pub struct Invite {
     pub needs_approval: bool,
 }
 
+/// Whose devices an invite registers (I01 and I02).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum InviteFor {
+    /// A new placeholder user with this name; it keeps its devices when
+    /// the person later signs in.
+    NewPerson(String),
+    /// Someone already in the network.
+    Existing(UserId),
+    /// A fresh anonymous guest per use.
+    Guest,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NewInvite {
-    pub name: String,
-    pub groups: Vec<String>,
+    pub target: InviteFor,
+    /// Groups the registered devices join (I03).
+    pub groups: Vec<GroupId>,
     pub uses: InviteUses,
     pub expires_days: u32,
     pub needs_approval: bool,
@@ -527,6 +540,8 @@ pub struct GroupSummary {
     pub devices: u32,
     pub rules: u32,
     pub dns_profile: Option<String>,
+    /// Only an owner may hand this group out (it holds admin roles).
+    pub owner_only: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

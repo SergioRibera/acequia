@@ -94,7 +94,7 @@ impl Component for Welcome {
                 Logo { size: 48. }.into_element(),
                 hero(None, "Tu red privada, a tu manera", "Conectá tus dispositivos entre sí sin abrir puertos. Tu organización decide quién llega a qué.", p).into_element(),
                 Btn::new("Unirme a una red").fill().on_press(move || push(store, Route::JoinAddress)).into_element(),
-                Btn::new("Tengo un código de invitación").secondary().fill().on_press(move || push(store, Route::InviteCode)).into_element(),
+                Btn::new("Tengo un enlace o código de invitación").secondary().fill().on_press(move || super::join::paste(store)).into_element(),
                 text("¿Querés montar tu propia red? Instalá acequia-coordinator en un servidor.", 12., 400, p.ink_subtle).text_align(TextAlign::Center).width(Size::fill()).into_element(),
             ],
         )
@@ -232,16 +232,41 @@ impl Component for ChooseAccess {
                     .into_element(),
             );
         }
+        let pending = store.draft.read().pending_invite.clone();
         if self.info.invites_allowed {
+            let redeem = backend;
+            let mut busy = busy;
+            let label = if pending.is_some() {
+                "Usar la invitación"
+            } else {
+                "Usar un código de invitación"
+            };
             body.push(
                 rect()
                     .width(Size::fill())
                     .padding((0., 8.))
                     .child(
-                        Btn::new("Usar un código de invitación")
+                        Btn::new(label)
                             .ghost()
                             .fill()
-                            .on_press(move || push(store, Route::InviteCode)),
+                            .loading(busy.read().as_deref() == Some("invite"))
+                            .on_press(move || match pending.clone() {
+                                Some(code) => {
+                                    busy.set(Some("invite".into()));
+                                    let future = redeem.redeem_invite(code);
+                                    crate::ui::store::detach(async move {
+                                        let r = future.await;
+                                        busy.set(None);
+                                        if let Err(e) = r {
+                                            store.snack(Snack::error(
+                                                "invite",
+                                                format!("No se pudo usar la invitación: {e}"),
+                                            ));
+                                        }
+                                    });
+                                }
+                                None => push(store, Route::InviteCode),
+                            }),
                     )
                     .into_element(),
             );
@@ -271,6 +296,11 @@ impl Component for InviteCode {
         let submit = {
             let backend = backend;
             move || {
+                let entered = code.read().trim().to_owned();
+                if !entered.to_ascii_lowercase().starts_with("aq-") {
+                    super::join::open(store, entered);
+                    return;
+                }
                 if phone && !matches!(store.nav.peek().onboarding(), Route::VpnPermission) {
                     let mut draft = store.draft;
                     draft.write().pending_invite = Some(code.read().clone());
@@ -287,15 +317,16 @@ impl Component for InviteCode {
         };
         let s2 = submit.clone();
         let body = vec![
-            rect().width(Size::fill()).padding((8., 8., 0., 8.)).child(hero(None, "Pegá tu código", "Te lo pasa quien te invitó. No hace falta crear cuenta; podés vincular una después.", p)).into_element(),
+            rect().width(Size::fill()).padding((8., 8., 0., 8.)).child(hero(None, "Pegá el enlace o el código", "Te lo pasa quien te invitó. Si lo abrís desde el enlace, acequia lo completa solo.", p)).into_element(),
             rect()
                 .width(Size::fill())
                 .padding((0., 8.))
                 .child(
                     TextField::new(code)
-                        .label("Código")
-                        .placeholder("ACQ-XXXX-XXXX")
-                        .helper("Vale para los dispositivos y el tiempo que eligió quien te invitó")
+                        .label("Enlace o código de invitación")
+                        .placeholder("aq-rs3bbeap-ty2h7lui-nxdfa54v")
+                        .helper("Sirve el enlace completo o el código aq- de 8 grupos")
+                        .mono()
                         .error(error.read().clone())
                         .auto_focus()
                         .on_submit(submit),
@@ -304,14 +335,10 @@ impl Component for InviteCode {
             rect()
                 .width(Size::fill())
                 .padding((0., 8.))
-                .child(Btn::new("Entrar a la red").fill().loading(*busy.read()).enabled(code.read().trim().len() >= 6).on_press(s2))
+                .child(Btn::new("Continuar").fill().loading(*busy.read()).enabled(code.read().trim().len() >= 6).on_press(s2))
                 .into_element(),
         ];
-        page(
-            StackHeader::new("Código de invitación", back(store)),
-            body,
-            None,
-        )
+        page(StackHeader::new("Invitación", back(store)), body, None)
     }
 }
 

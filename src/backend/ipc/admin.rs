@@ -21,7 +21,7 @@ use crate::backend::mock::describe_ports;
 use crate::backend::types::{
     self as app, AdminOverview, BlockList, ChangeRequest, DevicePosture, DnsAdmin, DnsGroup,
     DnsProfile, ExitApproval, ExitNodeAdmin, Explanation, GroupDetail, GroupSummary, HistoryFilter,
-    Invite, InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, PickScope,
+    Invite, InviteFor, InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, PickScope,
     PolicyVersion, PostureCheck, PostureItem, Preview, RequestDetail, RequestStatus, Role,
     RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleList, SearchHit, SearchResults,
     SelfExplanation, Share, StaleInfo, Submitted, Target, TargetKind, UserDetail, UserState,
@@ -491,11 +491,24 @@ fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> In
 
 pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite> {
     admin.run(async move |a| {
-        let name = invite.name.trim().to_owned();
-        let target = if name.is_empty() {
-            core::InviteTargetSpec::Guest
-        } else {
-            core::InviteTargetSpec::Placeholder(name)
+        // The coordinator's invitations carry no groups: devices join the
+        // groups of the user they register under. Refusing here keeps the
+        // screen from promising access the invite would not give.
+        if !invite.groups.is_empty() {
+            return Err(BackendError::Refused(
+                "El coordinador todavía no asigna grupos a las invitaciones; elegí la persona y sumala a los grupos desde Usuarios.".into(),
+            ));
+        }
+        let target = match invite.target {
+            InviteFor::Guest => core::InviteTargetSpec::Guest,
+            InviteFor::NewPerson(name) if name.trim().is_empty() => core::InviteTargetSpec::Guest,
+            InviteFor::NewPerson(name) => core::InviteTargetSpec::Placeholder(name.trim().to_owned()),
+            InviteFor::Existing(user) => {
+                let Some(id) = a.ctx.ids().users.remote(user.0) else {
+                    return Err(BackendError::Refused("Esa persona ya no está en la red.".into()));
+                };
+                core::InviteTargetSpec::User(id)
+            }
         };
         let max_uses = match invite.uses {
             InviteUses::One => Some(1),
@@ -672,6 +685,7 @@ fn group_summary(n: &mut Names<'_>, group: &core::GroupView, rules: u32) -> Grou
         devices: group.devices,
         rules,
         dns_profile: None,
+        owner_only: false,
     }
 }
 

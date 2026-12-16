@@ -49,6 +49,11 @@ pub enum Route {
     Approvals,
     Invites,
     NewInvite,
+    /// I01 / I02.
+    PickInviteTarget,
+    /// I03.
+    PickInviteGroups,
+    PickInviteExpiry,
     InviteCreated(Invite),
     Users,
     User(UserId),
@@ -107,6 +112,9 @@ impl Route {
                 | Self::ChooseAccess(_)
                 | Self::InviteCode
                 | Self::VpnPermission
+                | Self::PickInviteTarget
+                | Self::PickInviteGroups
+                | Self::PickInviteExpiry
         )
     }
 }
