@@ -43,13 +43,16 @@ change it makes shows in the same history with the token as author.
 | Role | Integraciones row | Tokens | Webhooks | SCIM |
 |---|---|---|---|---|
 | Propietario | yes | see, create, approve, revoke | see, create, change, delete | connect, map, rotate, disconnect |
-| Admin de personas | yes, SCIM only (G03, S11) | no | no | see status, mapping and events |
+| Admin de personas | yes, SCIM only (G03, S11); tokens too when owners allow them | only when owners allow it (org setting, off by default): see, create and revoke their own Admin de personas tokens | no | see status, mapping and events |
 | Auditor | yes, all read-only | see, activity | see, deliveries | see status, mapping and events |
-| Admin de red | no | no | no | no |
+| Admin de red | yes, all read-only | see, activity | see, deliveries | see status |
 
 Tokens and webhooks stay with owners because a token is a delegation of a
-role and a webhook sends organisation data outside it. People admins see
-SCIM because its effects (new people, suspensions) are their daily work.
+role and a webhook sends organisation data outside it; owners may let
+people admins delegate their own role (decision 2 in section 8). People
+admins see SCIM because its effects (new people, suspensions) are their
+daily work; network admins read everything because exit and request
+webhooks concern them.
 
 ## 2. Screens (page 10)
 
@@ -86,7 +89,7 @@ SCIM because its effects (new people, suspensions) are their daily work.
 | W11 Webhook pausado por fallos | Paused after 3 days of failures; "Reactivar y reenviar 142" |
 | W12 Borrar webhook - confirmar | Destructive Dialog |
 | W13 Nuevo webhook - errores | Name taken, URL refused, error snackbar with Reintentar |
-| S01 SCIM - elegir proveedor | Okta, Microsoft Entra ID, Google Workspace, Authentik, other SCIM 2.0 |
+| S01 SCIM - elegir proveedor | Okta, Microsoft Entra ID, Authentik, other SCIM 2.0 (Google Workspace dropped for now, section 8) |
 | S02 SCIM - qué se sincroniza | Personas and Grupos switches; on deactivation: Suspender or Revocar dispositivos; roles never come from the IdP |
 | S03 SCIM - credenciales una vez | Base URL and bearer token with copy, token shown once |
 | S04 SCIM - esperando la primera llamada | Waiting state with what to check after 30 minutes |
@@ -121,8 +124,9 @@ token, revoke, group mapping, and phone token list and SCIM credentials.
   are a picker (W04); the IdP and the acequia group for each IdP group are
   pickers (S01, S07). Free text is left for names, URLs and networks.
 - **Delegation never widens.** The role picker lists only roles the creator
-  holds (owners: every role but Propietario); the scope picker lists the
-  role's scopes and locks the rest with the reason.
+  may delegate (owners: every role but Propietario; people admins, when
+  owners allow it: Admin de personas); the scope picker lists the role's
+  scopes and locks the rest with the reason.
 - **Expansions wait, reductions apply.** Creating a token, creating a
   webhook or changing its URL or events, connecting SCIM, changing the
   deactivation behaviour or mapping an IdP group to an existing acequia
@@ -205,14 +209,14 @@ Names are proposals; shapes and rules are the contract. Two surfaces:
 
 | Entity | Fields | Notes |
 |---|---|---|
-| ApiToken | `id` (TokenId, `(OrgId, LocalId)`), `name` (1 to 64, `[a-z0-9-]`, unique per organisation among tokens not deleted), `role` (`network_admin` / `people_admin` / `auditor`), `scopes: BTreeSet<Scope>` (1 to 32, subset of the role's ceiling), `ip_allow: Vec<IpNet>` (0 to 16; empty = any), `created_by: UserId`, `created_at`, `expires_at` (30, 90 or 365 days after activation; never more than 365), `request: Option<RequestId>`, `approved_by`, `approved_at`, `claim_deadline` (approval + 24 h), `state` (`pending` / `unclaimed` / `active` / `expired` / `revoked`), `revoked_by`, `revoked_at`, `reason` (0 to 280), `last_used_at`, `last_used_from: Option<IpAddr>`, `verifier` (32 bytes) | Secret never stored. `last_used_*` written at most once a minute per token. Deleted from lists 90 days after expiry or revocation; activity stays for its own retention |
+| ApiToken | `id` (TokenId, `(OrgId, LocalId)`), `name` (1 to 64, `[a-z0-9-]`, unique per organisation among tokens not deleted), `role` (`network_admin` / `people_admin` / `auditor`), `scopes: BTreeSet<Scope>` (1 to 32, subset of the role's ceiling), `ip_allow: Vec<IpNet>` (0 to 16; empty = any), `created_by: UserId`, `created_at`, `lifetime` (30, 90 or 365 days after activation, or never with `acknowledge_no_expiry`), `claimed_at`, `expires_at` (`null` for tokens that never expire), `request: Option<RequestId>`, `approved_by`, `approved_at`, `claim_deadline` (approval + 24 h), `state` (`pending` / `unclaimed` / `active` / `expired` / `revoked`), `revoked_by`, `revoked_at`, `reason` (0 to 280), `last_used_at`, `last_used_from: Option<IpAddr>`, `verifier` (32 bytes) | Secret never stored. `last_used_*` written at most once a minute per token. Deleted from lists 90 days after expiry or revocation; activity stays for its own retention |
 | Token string | `aqt_` + base32 (RFC 4648, lowercase, no padding) of selector (128-bit token id) + secret (160 bits) + 4-byte BLAKE3 checksum: 64 characters after the prefix | Verifier `derive_key("acequia 2026-12-16 api token verifier", secret)`, constant-time compare, unknown selector and wrong secret give the same `token_invalid`, as invites |
 | Scope | `resource:action` from the table in 5.2 | Unknown scopes rejected on write; new scopes never added to existing tokens |
 | TokenActivity | `token`, `at`, `method`, `route` (template, never the query), `status`, `error_code`, `object: Option<(kind, id)>`, `from: IpAddr`, `request_id` | Reads included. 90 days. Bodies and headers never stored |
 | Webhook | `id`, `name` (1 to 64, unique), `url` (absolute, at most 2 048 bytes, rules in 5.5), `events: BTreeSet<EventType>` (1 to 32) or `all`, `enabled`, `paused: Option<Pause>` (`manual` / `failing { since }` / `gone`), `secret`, `previous_secret` (valid 24 h after rotation), `secret_created_at`, `created_by`, `created_at`, `last_success_at`, `failing_since` | Secrets kept encrypted under `integrations.key` in the state directory (hardening of `org.key`), never in clear in the database or a dump; every replica needs the file |
 | Event | `id` (`evt_` + 128-bit random, base32), `type: EventType`, `org`, `occurred_at`, `revision: Option<u64>` (directory revision for directory events), `data` (typed per 5.4) | Written in the same transaction as the change that causes it (outbox) |
 | Delivery | `id` (= `webhook-id` header: `msg_` + event id hash per webhook), `webhook`, `event`, `attempt` (1 to 8), `state` (`pending` / `retrying` / `succeeded` / `failed` / `dropped`), `next_attempt_at`, `status: Option<u16>`, `duration_ms`, `error` (`timeout` / `connect` / `dns` / `tls` / `redirect` / `refused_address` / `body_too_large`), `response_excerpt` (first 1 KiB, text only, control characters stripped), `created_at` | 30 days |
-| ScimConnection | `id`, `provider` (`okta` / `entra` / `google` / `authentik` / `generic`, display only), `verifier`, `previous_verifier` (valid 1 h after rotation), `sync_users`, `sync_groups`, `on_deactivate` (`suspend` / `revoke`), `state` (`waiting` / `connected` / `failing` / `disconnected`), `created_by`, `created_at`, `last_call_at`, `last_success_at`, `last_error: Option<(status, code, at)>` | One per organisation in v1. Token `aqs_`, same encoding as `aqt_`, verifier context `"acequia 2026-12-16 scim token verifier"` |
+| ScimConnection | `id`, `provider` (`okta` / `entra` / `authentik` / `generic`, display only), `verifier`, `previous_verifier` (valid 1 h after rotation), `sync_users`, `sync_groups`, `on_deactivate` (`suspend` / `revoke`), `state` (`waiting` / `connected` / `failing` / `disconnected`), `created_by`, `created_at`, `last_call_at`, `last_success_at`, `last_error: Option<(status, code, at)>` | One per organisation in v1. Token `aqs_`, same encoding as `aqt_`, verifier context `"acequia 2026-12-16 scim token verifier"` |
 | ScimGroup | `connection`, `external_id`, `display_name`, `members` (IdP user ids), `target` (`unassigned` / `ignored` / `group(GroupId)`) | A group of acequia maps from at most one IdP group |
 | ScimEvent | `connection`, `at`, `kind` (`user_created` / `user_updated` / `user_suspended` / `user_reactivated` / `user_revoked` / `user_linked` / `group_members` / `group_unassigned` / `rejected`), `subject`, `detail`, `devices_affected` | 90 days |
 | User (added) | `external_id: Option<String>` (SCIM, 1 to 255), `managed_by: Option<ScimConnectionId>`, `suspended_at`, `contact_email: Option<String>` (placeholders only; set by an owner, a people admin or a token with `users:write` or `invites:create`) | A suspended user's devices are removed from every netmap and their sessions closed; records kept |
@@ -432,8 +436,9 @@ who can act, as in policy-editor 9.3.
 
 | Action | Owner | People admin | Network admin | Auditor | Token |
 |---|---|---|---|---|---|
-| See Integraciones | yes | SCIM only | no | yes | no |
-| Create, revoke tokens | yes | no | no | no | no |
+| See Integraciones | yes | SCIM only (and tokens when allowed) | read-only | yes | no |
+| Create, revoke tokens | yes | own role, when owners allow it | no | no | no |
+| See tokens and their activity | yes | when owners allow them to create | yes | yes | no |
 | Approve token or webhook requests | other owners | no | no | no | no |
 | Create, change, delete webhooks; test, retry | yes | no | no | no | no |
 | Connect, map, rotate, disconnect SCIM | yes | no | no | no | no |
@@ -444,8 +449,9 @@ who can act, as in policy-editor 9.3.
 
 - 50 tokens in `pending`, `unclaimed` or `active` per organisation; 20
   webhooks; 1 SCIM connection; 2 000 mapped IdP groups.
-- Token expiry 30, 90 (default) or 365 days; claim window 24 hours;
-  `token.expiring` 7 days before.
+- Token expiry 30, 90 (default) or 365 days, or never (acknowledged;
+  owners are notified); claim window 24 hours; `token.expiring` 7 days
+  before.
 - Webhook timeout 10 s, 8 attempts over about 27 hours, pause after 3 days,
   delivery log 30 days, response excerpt 1 KiB, payload at most 256 KiB.
 - SCIM: page size 200, rotation grace 1 hour, events 90 days.
@@ -481,35 +487,36 @@ New patterns on page 10 built from library pieces, candidates for page 01:
 - **Icon** glyphs `plug` (Integraciones) and `webhook`; the boards use
   `activity` and `bell` meanwhile.
 
-## 8. Open questions
+## 8. Decisions (2026-12-16; were open questions)
 
-1. Should `/api/v1` and `/scim/v2` be reachable from the internet through
-   the reverse proxy, or by default only over the mesh (the coordinator is
-   a mesh member), with public exposure opt-in? SaaS IdPs and HR systems
-   need public; internal platforms do not.
-2. Should owners be able to let Admin de personas create tokens (limited to
-   their own role)? Default proposed: off.
-3. Should Admin de red see Integraciones read-only (exit and request
-   webhooks concern them)?
-4. May SCIM suspend an owner who is not the last one, or should owners be
-   exempt from IdP deactivation?
-5. One SCIM connection per organisation in v1: enough, or do
-   organisations with two IdPs (acquisitions) need several?
-6. Google Workspace only provisions to apps in its own catalogue; a
-   custom app cannot use generic SCIM. Is listing acequia in the catalogue
-   realistic, or should Google sync use the Directory API instead?
-7. Claiming a placeholder by `contact_email` trusts whoever set it (an
-   owner, a people admin, or a people-admin token). Acceptable, or should
-   the link need confirmation in S08?
-8. Is a 24-hour claim window after approval right for tokens, or should the
-   approver's approval and the author's view happen together?
-9. Webhook payloads carry names and user ids. Should there be a per-webhook
-   "solo identificadores" option for systems outside the organisation's
-   data-processing scope?
-10. Dedicated `plug` and `webhook` icons, and a key-icon SecretField, before
-    handoff?
-11. Should tokens, webhooks and SCIM be fully manageable from phones, or
-    view-only there (a secret on a phone is easier to leak)? The boards
-    show full management.
-12. Is 365 days the right maximum lifetime, and should non-expiring tokens
-    stay impossible?
+1. **Exposure.** `/api/v1` and `/scim/v2` are off by default
+   (`[api] enabled`, `[scim] enabled`) and, when on, served on the `[web]`
+   endpoint behind the organisation's TLS proxy. Nothing is public unless
+   the proxy routes it; public exposure is the operator's choice, combined
+   with per-token IP allowlists (checked against the client address the
+   trusted proxies forward, `[web] trusted_proxies`).
+2. **People admins and tokens.** Owners may let people admins create
+   tokens: organisation setting `people_admins_create_tokens`, changed by
+   owners only, off by default. When on, people admins create tokens of
+   their own role only (scopes within Admin de personas, never above it),
+   with the approval rules of their role (a request when the role has two
+   or more members), see them and revoke the ones they created. Turning it
+   off ends the tokens people admins created.
+3. **Admin de red sees Integraciones read-only**: tokens (list, detail,
+   activity), webhooks (list, deliveries) and SCIM status; it creates,
+   changes and revokes nothing.
+4. Still open: whether SCIM may suspend an owner who is not the last one.
+5. **One SCIM connection (one IdP) per organisation** in v1.
+6. **Google Workspace is dropped for now**: nothing Google-specific is
+   built; S01 lists Okta, Microsoft Entra ID, Authentik and other SCIM 2.0.
+7. Still open: whether a `contact_email` link needs confirmation in S08.
+8. **Claim window**: 24 hours after approval, author only.
+9. Still open: a per-webhook "solo identificadores" option.
+10. Still open: dedicated `plug` and `webhook` icons, key-icon SecretField.
+11. Still open: full management or view-only on phones.
+12. **Lifetimes**: 30, 90 (default) or 365 days, the cap for expiring
+    tokens, or **never**. A token that never expires needs an explicit
+    acknowledgement in the create request (`acknowledge_no_expiry`), is
+    marked in lists, details and the history ("never expires"), can be
+    revoked at any time, and its creation notifies the owners
+    (`AdminEvent::TokenWithoutExpiry`).

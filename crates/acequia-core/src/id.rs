@@ -107,6 +107,8 @@ id_kinds! {
     DnsProfile => DnsProfileId;
     /// A share offered to or received from a partner organization.
     Share => ShareId;
+    /// An API token of the coordinator's HTTP admin API.
+    Token => TokenId;
 }
 
 /// Organization-scoped identifier of an entity of kind `K`.

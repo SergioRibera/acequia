@@ -349,6 +349,8 @@ impl World {
                     status: InviteStatus::Active,
                     groups: groups.clone(),
                     approval,
+                    created_by_token: None,
+                    external_ref: None,
                 };
                 self.invites.push(call.clone());
                 AdminReply::Invite {

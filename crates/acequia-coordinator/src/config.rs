@@ -67,6 +67,17 @@
 //! [web]
 //! listen = "127.0.0.1:7480"
 //! public_url = "https://join.acme.example"
+//! # Peers whose `Forwarded` / `X-Forwarded-For` name the client (the TLS
+//! # proxy); everyone else is the client itself.
+//! trusted_proxies = ["127.0.0.1/32", "::1/128"]
+//!
+//! # The HTTP admin API (`/api/v1`) on the web endpoint, for API tokens.
+//! # Off by default; when off, `/api/v1` answers 404.
+//! [api]
+//! enabled = true
+//! requests_per_minute = 600
+//! burst = 60
+//! failed_auth_per_minute = 30
 //!
 //! [[providers]]
 //! id = "google"
@@ -187,6 +198,9 @@ pub struct Config {
     /// The HTTP endpoint behind the TLS proxy.
     #[config(merge = "deep")]
     pub web: WebConfig,
+    /// The HTTP admin API on the web endpoint.
+    #[config(merge = "deep")]
+    pub api: ApiConfig,
     /// Identity providers, in the order sign-in buttons show them.
     pub providers: Option<Vec<ProviderConfig>>,
 }
@@ -237,6 +251,26 @@ pub struct WebConfig {
     /// (`<public_url>/invite`). Default: `https://<invite.web_host>`, the
     /// origin of the https links.
     pub public_url: Option<String>,
+    /// Networks (CIDR) of the proxies in front of the listener: only their
+    /// `Forwarded` / `X-Forwarded-For` headers name the client address the
+    /// API's allowlists, limits and logs use. Default: none (the peer is
+    /// the client).
+    pub trusted_proxies: Option<Vec<String>>,
+}
+
+/// `[api]` section: the HTTP admin API (`/api/v1`) on `[web] listen`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApiConfig {
+    /// Serve the API. Default: false (`/api/v1` answers 404).
+    pub enabled: Option<bool>,
+    /// Requests one token may make per minute, sustained. Default: 600.
+    pub requests_per_minute: Option<u32>,
+    /// Requests one token may make in a burst. Default: 60.
+    pub burst: Option<u32>,
+    /// Failed authentications one client address may make per minute
+    /// before it is answered 429. Default: 30.
+    pub failed_auth_per_minute: Option<u32>,
 }
 
 /// `providers.kind`.
@@ -535,6 +569,15 @@ pub enum ConfigError {
     /// `web.public_url` is not an `https` origin.
     #[error("web.public_url must be an https origin (http only on loopback)")]
     PublicUrl,
+    /// The API is on but nothing serves it.
+    #[error("api.enabled needs web.listen")]
+    ApiWithoutWeb,
+    /// An `api` limit is zero.
+    #[error("api.{0} must be at least 1")]
+    ApiZero(&'static str),
+    /// A trusted proxy is not a network.
+    #[error("web.trusted_proxies: `{0}` is not a network (address/prefix)")]
+    TrustedProxy(String),
     /// Providers are configured but nothing serves their callback.
     #[error("providers need web.listen and a public URL (web.public_url or invite.web_host)")]
     ProvidersWithoutWeb,
@@ -644,6 +687,8 @@ pub struct Settings {
     pub blocklist_destinations: Destinations,
     /// Enrollment without invites and identity providers.
     pub enrollment: EnrollmentSettings,
+    /// The HTTP admin API.
+    pub api: crate::api::ApiSettings,
 }
 
 /// Enrollment and sign-in settings with defaults applied.
@@ -745,6 +790,7 @@ impl Config {
             .unwrap_or_else(|| state_dir.join(TRANSPORT_KEY_FILE));
         let mut serve = self.serve.resolve()?;
         self.netmap.apply(&mut serve)?;
+        let api = resolve_api(&self.api, &self.web)?;
         let enrollment = resolve_enrollment(
             &self.enrollment,
             &self.web,
@@ -769,8 +815,49 @@ impl Config {
                 Destinations::Public
             },
             enrollment,
+            api,
         })
     }
+}
+
+fn resolve_api(
+    config: &ApiConfig,
+    web: &WebConfig,
+) -> Result<crate::api::ApiSettings, ConfigError> {
+    let defaults = crate::api::ApiSettings::default();
+    let positive = |value: Option<u32>, name, default| match value {
+        Some(0) => Err(ConfigError::ApiZero(name)),
+        Some(n) => Ok(n),
+        None => Ok(default),
+    };
+    let trusted_proxies = web
+        .trusted_proxies
+        .iter()
+        .flatten()
+        .map(|text| {
+            text.parse()
+                .map_err(|_| ConfigError::TrustedProxy(text.clone()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let enabled = config.enabled.unwrap_or(false);
+    if enabled && web.listen.is_none() {
+        return Err(ConfigError::ApiWithoutWeb);
+    }
+    Ok(crate::api::ApiSettings {
+        enabled,
+        trusted_proxies,
+        requests_per_minute: positive(
+            config.requests_per_minute,
+            "requests_per_minute",
+            defaults.requests_per_minute,
+        )?,
+        burst: positive(config.burst, "burst", defaults.burst)?,
+        failed_auth_per_minute: positive(
+            config.failed_auth_per_minute,
+            "failed_auth_per_minute",
+            defaults.failed_auth_per_minute,
+        )?,
+    })
 }
 
 fn resolve_enrollment(

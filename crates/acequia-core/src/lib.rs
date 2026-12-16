@@ -21,6 +21,7 @@ mod org;
 mod posture;
 mod public;
 mod static_key;
+mod token;
 mod wire;
 
 pub use addr::OrgPrefix;
@@ -32,7 +33,8 @@ pub use dns::{BlocklistFormat, BlocklistRef, NodeDns};
 pub use filter::{EmptyPortRange, InboundRule, PortRange, Protocol, Subject, Transport};
 pub use id::{
     ChangeRequest, ChangeRequestId, Device, DeviceId, DnsProfile, DnsProfileId, Group, GroupId, Id,
-    IdKind, Invite, InviteId, LocalId, ParseIdError, Rule, RuleId, Share, ShareId, User, UserId,
+    IdKind, Invite, InviteId, LocalId, ParseIdError, Rule, RuleId, Share, ShareId, Token, TokenId,
+    User, UserId,
 };
 pub use invite::{
     CoordinatorCountError, CoordinatorEndpoint, DEFAULT_COORDINATOR_PORT, EndpointHost, HostName,
@@ -50,3 +52,7 @@ pub use posture::{
 };
 pub use public::PublicUnicast;
 pub use static_key::{CoordinatorKey, ParseKeyError, StaticKeypair};
+pub use token::{
+    API_TOKEN_DIGITS, API_TOKEN_PREFIX, ApiToken, IpNetwork, ParseNetworkError, ParseTokenError,
+    TokenSecret, TokenVerifier,
+};

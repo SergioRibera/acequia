@@ -189,6 +189,17 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
                 NoticeChannel::Os,
             )
         }
+        AdminEvent::TokenWithoutExpiry { token, name, by } => {
+            let local = token.local();
+            notice(
+                format!("token:{local}"),
+                "Token sin vencimiento",
+                format!("{} creó {name}, que no vence nunca.", dir.user_name(*by)),
+                Some("Ver"),
+                format!("acequia://integrations/tokens/{local}"),
+                NoticeChannel::Os,
+            )
+        }
     }
 }
 

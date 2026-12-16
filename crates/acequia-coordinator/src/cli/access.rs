@@ -87,6 +87,9 @@ pub(super) enum SettingsCommand {
         /// Days after which a change request expires.
         #[arg(long)]
         request_expiry_days: Option<u32>,
+        /// Whether people admins may create API tokens of their own role.
+        #[arg(long)]
+        people_admins_create_tokens: Option<bool>,
     },
 }
 
@@ -186,6 +189,7 @@ impl SettingsCommand {
             Self::Set {
                 posture_stale_hours,
                 request_expiry_days,
+                people_admins_create_tokens,
             } => {
                 let settings = OrgSettings {
                     posture_stale_secs: posture_stale_hours
@@ -196,6 +200,8 @@ impl SettingsCommand {
                         .map_or(current.request_expiry_secs, |days| {
                             days.saturating_mul(86_400)
                         }),
+                    people_admins_create_tokens: people_admins_create_tokens
+                        .unwrap_or(current.people_admins_create_tokens),
                 };
                 let AdminReply::Settings(saved) = admin_
                     .operator_view(AdminCall::SettingsSet { settings })
@@ -214,6 +220,14 @@ impl SettingsCommand {
         println!(
             "change requests expire after {} days",
             shown.request_expiry_secs / 86_400
+        );
+        println!(
+            "people admins create API tokens: {}",
+            if shown.people_admins_create_tokens {
+                "yes"
+            } else {
+                "no"
+            }
         );
         Ok(())
     }

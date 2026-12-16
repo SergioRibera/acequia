@@ -494,6 +494,7 @@ async fn permissions_follow_the_contract(h: Harness) {
     let settings = OrgSettings {
         posture_stale_secs: 7_200,
         request_expiry_secs: 86_400,
+        people_admins_create_tokens: false,
     };
     assert_eq!(
         network

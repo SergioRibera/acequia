@@ -10,7 +10,7 @@ use acequia_core::{
     InviteLink, MAX_QR_LEN, OpenLink, OrgName, UserId,
 };
 
-use super::admin::{Audience, Dispatch};
+use super::admin::{Audience, Caller, Dispatch};
 use super::{Coordinator, Reach};
 use crate::error::Error;
 use crate::model::{Clock, Device, Invite, InviteApproval, InviteStatus, InviteTarget, UserName};
@@ -61,6 +61,17 @@ pub struct InviteLinks {
     pub coordinator_key: CoordinatorKey,
     /// Host of the page that passes links on to the app, if any.
     pub web_host: Option<HostName>,
+}
+
+/// Where an invite comes from besides its creator: the reference the
+/// system that asked for it gave it, and the contact address of the
+/// placeholder it creates.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct InviteOrigin {
+    /// Up to 128 printable ASCII characters.
+    pub(crate) external_ref: Option<String>,
+    /// The named placeholder's contact address.
+    pub(crate) contact_email: Option<String>,
 }
 
 /// Parameters of a new invite.
@@ -159,17 +170,19 @@ impl<C: Clock> Coordinator<C> {
     /// [`Error::UnknownUser`], [`Error::UserNameTaken`] when a named
     /// placeholder's name belongs to a member, [`Error::Store`].
     pub async fn create_invite(&self, new: NewInvite) -> Result<(Invite, InviteCode), Error> {
-        self.create_invite_as(new, None, Reach::Anyone).await
+        self.create_invite_as(new, None, &InviteOrigin::default())
+            .await
     }
 
     /// Creates an invite for `creator` (`None`: the server operator), for
-    /// a person within `reach`.
+    /// a person within the creator's reach, recording where it came from.
     pub(crate) async fn create_invite_as(
         &self,
         new: NewInvite,
-        creator: Option<UserId>,
-        reach: Reach,
+        creator: Option<&Caller>,
+        origin: &InviteOrigin,
     ) -> Result<(Invite, InviteCode), Error> {
+        let reach = creator.map_or(Reach::Anyone, Caller::reach);
         // A named placeholder changes the directory; plain invites do not,
         // but taking the revision lock keeps invite writes ordered too.
         let mut tx = self.directory_write().await?;
@@ -180,7 +193,13 @@ impl<C: Clock> Coordinator<C> {
                 InviteTarget::User(user)
             }
             NewInviteTarget::NamedPlaceholder(name) => {
-                InviteTarget::User(self.named_placeholder(&mut tx, name).await?.id)
+                let user = self.named_placeholder(&mut tx, name).await?.id;
+                let token = creator.and_then(Caller::token);
+                if token.is_some() || origin.contact_email.is_some() {
+                    tx.set_user_origin(user, token, origin.contact_email.as_deref())
+                        .await?;
+                }
+                InviteTarget::User(user)
             }
             NewInviteTarget::RandomPlaceholder => InviteTarget::RandomPlaceholder,
         };
@@ -206,8 +225,17 @@ impl<C: Clock> Coordinator<C> {
             revoked_at: None,
             created_at: now,
         };
-        tx.insert_invite(&invite, &code.secret().verifier(), creator)
-            .await?;
+        tx.insert_invite(
+            &invite,
+            &code.secret().verifier(),
+            creator.map(|caller| caller.user),
+        )
+        .await?;
+        let token = creator.and_then(Caller::token);
+        if token.is_some() || origin.external_ref.is_some() {
+            tx.set_invite_origin(invite.id, token, origin.external_ref.as_deref())
+                .await?;
+        }
         tx.commit().await?;
         tracing::info!(invite = %invite.id, expires_at = %invite.expires_at, "invite created");
         Ok((invite, code))
@@ -241,12 +269,12 @@ impl<C: Clock> Coordinator<C> {
     async fn needs_second_person(
         &self,
         tx: &mut Tx,
-        creator: Option<UserId>,
+        creator: Option<&Caller>,
     ) -> Result<bool, Error> {
         let Some(creator) = creator else {
             return Ok(false);
         };
-        let roles = tx.roles_of(creator).await?;
+        let roles = &creator.roles;
         let role = if roles.contains(&Role::PeopleAdmin) {
             Role::PeopleAdmin
         } else {
@@ -274,9 +302,22 @@ impl<C: Clock> Coordinator<C> {
             return Ok(0);
         }
         let creator = tx.invite_creator(invite).await?;
-        let reach = match creator {
-            None => Some(Reach::Anyone),
-            Some(creator) => {
+        let token = tx.invite_token(invite).await?;
+        let reach = match (creator, token) {
+            // An invite made with a token hands out what the token still
+            // may: nothing once it was revoked or expired.
+            (_, Some(token)) => match tx.token(token).await? {
+                Some(row)
+                    if row.revoked_at.is_none()
+                        && row.expires_at.is_some_and(|at| at > self.now())
+                        && row.role == Role::PeopleAdmin =>
+                {
+                    Some(Reach::Unprivileged)
+                }
+                Some(_) | None => None,
+            },
+            (None, None) => Some(Reach::Anyone),
+            (Some(creator), None) => {
                 let roles = tx.roles_of(creator).await?;
                 if roles.contains(&Role::Owner) {
                     Some(Reach::Anyone)

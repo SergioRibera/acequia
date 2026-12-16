@@ -5,6 +5,7 @@
 //! each device receives ([`Coordinator::sync`]). Replicas share nothing but
 //! the database and the organization key file ([`keys`]).
 
+pub mod api;
 pub mod config;
 mod error;
 pub mod keys;
@@ -18,10 +19,13 @@ pub mod web;
 
 pub use error::Error;
 pub use service::{
-    AdminOutcome, Admission, Affected, Audience, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED,
-    CallbackOutcome, CallbackQuery, Caller, ClaimTarget, Coordinator, DEFAULT_INCREMENTAL_LIMIT,
-    Dispatch, EXIT_NOTICE_COOLDOWN_SECS, Enrollment, GroupMembers, InviteLinks, LOGIN_TTL,
-    MAX_LOGINS_PER_KEY, MAX_PENDING_PER_AUTHOR, NetmapCacheStats, NetmapUpdate, NewInvite,
-    NewInviteTarget, PEER_CAP, POSTURE_INTERVAL_SECS, PolicyReport, RefreshOutcome, RefreshReport,
-    RefreshScope, SourceRefresh,
+    ACTIVITY_RETENTION_SECS, AdminOutcome, Admission, Affected, ApiCall, ApiCaller, ApiInvite,
+    ApiInviteTarget, ApiUserOrigin, Audience, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED,
+    CLAIM_WINDOW_SECS, CONTACT_EMAIL_MAX, CallbackOutcome, CallbackQuery, Caller, ClaimTarget,
+    Coordinator, DEFAULT_INCREMENTAL_LIMIT, Dispatch, EXIT_NOTICE_COOLDOWN_SECS, EXTERNAL_REF_MAX,
+    Enrollment, GroupMembers, InviteLinks, InviteMade, KEY_RETENTION_SECS, LOGIN_TTL,
+    MAX_LIVE_TOKENS, MAX_LOGINS_PER_KEY, MAX_PENDING_PER_AUTHOR, MemberChange, NetmapCacheStats,
+    NetmapUpdate, NewInvite, NewInviteTarget, PEER_CAP, POSTURE_INTERVAL_SECS, PolicyReport,
+    RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh, TOKEN_RETENTION_SECS, TokenRefusal,
+    UserFilter, Via,
 };

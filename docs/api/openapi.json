@@ -1,0 +1,2984 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "acequia coordinator admin API",
+    "description": "HTTP admin API for an organization's other systems. Every call carries an API token (`Authorization: Bearer aqt_...`) acting as one role on behalf of the owner who created it, limited to its scopes. Ids are 32 hexadecimal digits; times are RFC 3339 in UTC. Errors are RFC 9457 problems (`application/problem+json`) with a stable `code`: `401 token_missing | token_invalid | token_expired | token_revoked`, `403 ip_not_allowed | scope_missing | forbidden`, `404 not_found`, `409 name_taken | last_owner | idempotent_replay | stale_base | conflict`, `413 body_too_large`, `422 invalid`, `429 rate_limited` (with `Retry-After`), `503 unavailable`. Every answer carries `x-request-id` and `Cache-Control: no-store`.",
+    "contact": {
+      "name": "Sergio Ribera",
+      "email": "contact@sergioribera.rs"
+    },
+    "license": {
+      "name": "MIT OR Apache-2.0"
+    },
+    "version": "1"
+  },
+  "paths": {
+    "/api/v1/activity": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Integration activity. Needs `audit:read`.",
+        "operationId": "activity",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Calls before this instant (Unix seconds; the previous page's `next_cursor`)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Calls made with every token, newest first, 50 per page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Activity"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "The admin audit log. Needs `audit:read`.",
+        "operationId": "audit",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Entries before this instant (Unix seconds; the previous page's `next_cursor`)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Admin actions that are not policy versions, newest first, 50 per page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_AuditEntry"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/changes": {
+      "post": {
+        "tags": [
+          "rules"
+        ],
+        "summary": "Submits one change of access; approved by people like any other.",
+        "operationId": "submit_change",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSubmit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Applied as a policy version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeOutcome"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Waiting for approval as a change request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeOutcome"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`scope_missing` (`rules:write` for rules, `dns:write` for DNS filtering)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`stale_base`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Devices. Needs `devices:read`.",
+        "operationId": "list_devices",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Name substring",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's `next_cursor`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Devices by name, 50 per page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Device"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/pending": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Devices waiting for an admin's approval. Needs `devices:read`.",
+        "operationId": "pending_devices",
+        "responses": {
+          "200": {
+            "description": "Devices waiting for approval, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_PendingDevice"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/{id}": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "One device. Needs `devices:read`.",
+        "operationId": "get_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Device id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/{id}/approve": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Approves a pending device. Needs `devices:approve`.",
+        "operationId": "approve_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Device id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Admitted: it joins the network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: beyond the token's reach, or the invite's author approving its own",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/{id}/reject": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Rejects a pending device. Needs `devices:approve`.",
+        "operationId": "reject_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Device id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Turned away: it is revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/{id}/revoke": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Revokes a device. Needs `devices:revoke`.",
+        "operationId": "revoke_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Device id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/groups": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Groups and their members. Needs `groups:read`.",
+        "operationId": "list_groups",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's `next_cursor`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Groups by name with their direct members, 50 per page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Group"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/groups/{id}/members": {
+      "put": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Makes the given people the group's direct members. Needs\n`groups:write`.",
+        "operationId": "set_members",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Group id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Members"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One membership change per person who joined or left, each applied or waiting for approval as from the app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MembersChanged"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a person or group beyond the token's reach",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/history": {
+      "get": {
+        "tags": [
+          "rules"
+        ],
+        "summary": "Applied changes. Needs `rules:read`.",
+        "operationId": "history",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Versions older than this one (the previous page's `next_cursor`)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Policy versions, newest first, 50 per page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Version"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/invites": {
+      "get": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Invites, newest first. Needs `invites:read`.",
+        "operationId": "list_invites",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "`active`, `expired`, `exhausted` or `revoked`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's `next_cursor`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Invites, newest first, 50 per page (never their links)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Invite"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`scope_missing` (`invites:read`) or `forbidden`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Creates an invite (and the placeholder it names) and answers its link\nonce. Needs `invites:create`.",
+        "operationId": "create_invite",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Retries with the same key and body within 24 hours answer `409 idempotent_replay` with the invite id and no link",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The invite and its link, shown only in this answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteCreated"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`scope_missing` (`invites:create`) or `forbidden` (a group or person beyond the token's reach)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "A named user or group does not exist",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`idempotent_replay` or `name_taken`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/invites/{id}": {
+      "get": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "One invite. Needs `invites:read`.",
+        "operationId": "get_invite",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Invite id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The invite, without its link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invite"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such invite",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/invites/{id}/revoke": {
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Revokes an invite. Needs `invites:revoke`.",
+        "operationId": "revoke_invite",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Invite id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "404": {
+            "description": "No such invite",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Already revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/requests": {
+      "get": {
+        "tags": [
+          "rules"
+        ],
+        "summary": "Change requests. Needs `rules:read`.",
+        "operationId": "requests",
+        "parameters": [
+          {
+            "name": "mailbox",
+            "in": "query",
+            "description": "`mine` (default: the token creator's requests), `to_approve` or `closed`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Change requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Request"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rules": {
+      "get": {
+        "tags": [
+          "rules"
+        ],
+        "summary": "Rules and what they cover now. Needs `rules:read`.",
+        "operationId": "list_rules",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's `next_cursor`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rules, 50 per page; `next_cursor` counts rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Rule"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "People and placeholders. Needs `users:read`.",
+        "operationId": "list_users",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Name substring, case-insensitive",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
+            "in": "query",
+            "description": "A placeholder's contact address",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "Direct member of this group (id or name)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's `next_cursor`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "People by name, 50 per page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_User"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Creates a placeholder person with a contact address. Needs\n`users:write`.",
+        "operationId": "create_user",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Retries within 24 hours answer `409 idempotent_replay` with the id",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The placeholder (an existing placeholder of that name is reused)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`name_taken` by a person who signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{id}": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "One person. Needs `users:read`.",
+        "operationId": "get_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Person id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/whoami": {
+      "get": {
+        "tags": [
+          "token"
+        ],
+        "summary": "The calling token: its name, role, scopes and expiry. Any scope.",
+        "operationId": "whoami",
+        "responses": {
+          "200": {
+            "description": "The calling token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhoAmI"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Activity": {
+        "type": "object",
+        "description": "One call made with a token.",
+        "required": [
+          "token",
+          "at",
+          "method",
+          "route",
+          "status",
+          "client",
+          "request_id"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "description": "When."
+          },
+          "client": {
+            "type": "string",
+            "description": "Client address."
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The problem code of a failure."
+          },
+          "method": {
+            "type": "string",
+            "description": "HTTP method."
+          },
+          "object": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What it touched (`invite:<id>`)."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "The `x-request-id` answered."
+          },
+          "route": {
+            "type": "string",
+            "description": "The route template, never the query."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Status answered.",
+            "minimum": 0
+          },
+          "token": {
+            "type": "string",
+            "description": "The token."
+          }
+        }
+      },
+      "AuditEntry": {
+        "type": "object",
+        "description": "One admin action that is not a policy version.",
+        "required": [
+          "at",
+          "actor",
+          "action",
+          "subject"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "What (`invite.create`)."
+          },
+          "actor": {
+            "type": "string",
+            "description": "Who (for a token: its creator)."
+          },
+          "at": {
+            "type": "string",
+            "description": "When."
+          },
+          "subject": {
+            "type": "string",
+            "description": "On what."
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token it was made with."
+          }
+        }
+      },
+      "ChangeOutcome": {
+        "type": "object",
+        "description": "What a change did.",
+        "properties": {
+          "request": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The change request waiting for approval (`202`)."
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version it applied as (`201`).",
+            "minimum": 0
+          }
+        }
+      },
+      "ChangeSpec": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Turns a rule on or off.",
+            "required": [
+              "rule",
+              "enabled",
+              "kind"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "On or off."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "rule_enable"
+                ]
+              },
+              "rule": {
+                "type": "string",
+                "description": "The rule."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Deletes a rule.",
+            "required": [
+              "rule",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "rule_delete"
+                ]
+              },
+              "rule": {
+                "type": "string",
+                "description": "The rule."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Applies the inverse of a version.",
+            "required": [
+              "version",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "undo"
+                ]
+              },
+              "version": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The version.",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Sets a group's DNS filtering profile.",
+            "required": [
+              "group",
+              "kind"
+            ],
+            "properties": {
+              "group": {
+                "type": "string",
+                "description": "The group."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "dns_profile"
+                ]
+              },
+              "profile": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The profile id; `null` for no filtering."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Replaces a group's allowed domains.",
+            "required": [
+              "group",
+              "domains",
+              "kind"
+            ],
+            "properties": {
+              "domains": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Domains never blocked for its members."
+              },
+              "group": {
+                "type": "string",
+                "description": "The group."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "dns_allowed_domains"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The changes the API submits (`rules:write` for rules, `dns:write` for\nDNS filtering)."
+      },
+      "ChangeSubmit": {
+        "type": "object",
+        "description": "`POST /api/v1/changes`: one change of access, applied or requested\nlike a change from the app.",
+        "required": [
+          "change",
+          "base_version"
+        ],
+        "properties": {
+          "base_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The policy version it was edited against (`GET /api/v1/rules`\nanswers the current one); `409 stale_base` when the same subject\nchanged since.",
+            "minimum": 0
+          },
+          "change": {
+            "$ref": "#/components/schemas/ChangeSpec",
+            "description": "The change."
+          },
+          "note": {
+            "type": "string",
+            "description": "For the approver, up to 280 characters."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Device": {
+        "type": "object",
+        "description": "A device.",
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "groups",
+          "created_at",
+          "pending"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "description": "Registration."
+          },
+          "exit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exit-node state when advertised: `pending`, `approved`,\n`rejected`."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Groups joined directly."
+          },
+          "id": {
+            "type": "string",
+            "description": "Id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          },
+          "owner": {
+            "type": "string",
+            "description": "Owner."
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "Waiting for an admin's approval."
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Revocation."
+          }
+        }
+      },
+      "EmptyObject": {
+        "type": "object",
+        "description": "An empty JSON object.",
+        "additionalProperties": false
+      },
+      "FieldError": {
+        "type": "object",
+        "description": "One validation problem.",
+        "required": [
+          "field",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable code (`invalid`, `unknown`, `reused`)."
+          },
+          "field": {
+            "type": "string",
+            "description": "The field (`target`, `groups`, `body`)."
+          },
+          "message": {
+            "type": "string",
+            "description": "What is wrong (English)."
+          }
+        }
+      },
+      "Group": {
+        "type": "object",
+        "description": "A group.",
+        "required": [
+          "id",
+          "name",
+          "parents",
+          "members",
+          "devices",
+          "owner_only"
+        ],
+        "properties": {
+          "devices": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Devices in it, directly or not.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "Id."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "People in it directly."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          },
+          "owner_only": {
+            "type": "boolean",
+            "description": "It holds a role holder: only owners change it."
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Groups it is nested in."
+          }
+        }
+      },
+      "Invite": {
+        "type": "object",
+        "description": "An invite, without its secret.",
+        "required": [
+          "id",
+          "groups",
+          "uses",
+          "expires_at",
+          "state",
+          "requires_approval"
+        ],
+        "properties": {
+          "created_by_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token that created it, by name."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "Expiry."
+          },
+          "external_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The creating system's reference."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Groups the owner of each admitted device joins."
+          },
+          "id": {
+            "type": "string",
+            "description": "Id (also its code's selector)."
+          },
+          "max_uses": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Uses allowed; `null` for unlimited.",
+            "minimum": 0
+          },
+          "requires_approval": {
+            "type": "boolean",
+            "description": "Devices wait for approval."
+          },
+          "state": {
+            "type": "string",
+            "description": "`active`, `expired`, `exhausted` or `revoked`.",
+            "example": "active"
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Owner of its devices; `null` for a fresh guest per use."
+          },
+          "uses": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Uses so far.",
+            "minimum": 0
+          }
+        }
+      },
+      "InviteCreate": {
+        "type": "object",
+        "description": "`POST /api/v1/invites`.",
+        "required": [
+          "target"
+        ],
+        "properties": {
+          "expires_in_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days until it expires, 1 to 30. Default: 7.",
+            "default": 7,
+            "minimum": 0
+          },
+          "external_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The asking system's reference (0 to 128 printable ASCII)."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Groups (ids or names, at most 20) the owner of each admitted device\njoins."
+          },
+          "requires_approval": {
+            "type": "boolean",
+            "description": "Devices wait for an admin's approval."
+          },
+          "target": {
+            "$ref": "#/components/schemas/InviteTarget",
+            "description": "Who devices belong to."
+          },
+          "uses": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Uses, 1 to 1000; `null` for unlimited. Default: 1.",
+            "default": 1,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "InviteCreated": {
+        "type": "object",
+        "description": "A new invite: the only answer holding its link and code.",
+        "required": [
+          "id",
+          "selector",
+          "code",
+          "qr",
+          "qr_fits",
+          "expires_at",
+          "invite"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The invite code (`aq-...`)."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "When it expires."
+          },
+          "id": {
+            "type": "string",
+            "description": "Invite id."
+          },
+          "invite": {
+            "$ref": "#/components/schemas/Invite",
+            "description": "The invite."
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The link to hand over: the https spelling when the coordinator has\na web host, else `acequia://join?...`; `null` when the coordinator\nwrites no links (hand over `code`)."
+          },
+          "qr": {
+            "type": "string",
+            "description": "What a QR code for the invite encodes (the link, else the code)."
+          },
+          "qr_fits": {
+            "type": "boolean",
+            "description": "Whether `qr` fits a QR code readable from a screen."
+          },
+          "selector": {
+            "type": "string",
+            "description": "The selector of its code (the invite id)."
+          }
+        }
+      },
+      "InviteTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "An existing person, by id.",
+            "required": [
+              "user"
+            ],
+            "properties": {
+              "user": {
+                "type": "string",
+                "description": "An existing person, by id."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A placeholder created with the invite (or the existing placeholder\nof that name): named, or named after its contact address.",
+            "required": [
+              "placeholder"
+            ],
+            "properties": {
+              "placeholder": {
+                "$ref": "#/components/schemas/PlaceholderSpec",
+                "description": "A placeholder created with the invite (or the existing placeholder\nof that name): named, or named after its contact address."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A fresh guest for each use.",
+            "required": [
+              "guest"
+            ],
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/EmptyObject",
+                "description": "A fresh guest for each use."
+              }
+            }
+          }
+        ],
+        "description": "Who an invite's devices belong to."
+      },
+      "MemberChanged": {
+        "type": "object",
+        "description": "One membership change a member list made.",
+        "required": [
+          "user",
+          "joined"
+        ],
+        "properties": {
+          "joined": {
+            "type": "boolean",
+            "description": "Joined, otherwise left."
+          },
+          "request": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The change request waiting for approval, when it needs one."
+          },
+          "user": {
+            "type": "string",
+            "description": "The person."
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The policy version it applied as, when applied.",
+            "minimum": 0
+          }
+        }
+      },
+      "Members": {
+        "type": "object",
+        "description": "`PUT /api/v1/groups/{id}/members`: the people directly in the group.",
+        "required": [
+          "users"
+        ],
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Person ids."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MembersChanged": {
+        "type": "object",
+        "description": "What a member list changed.",
+        "required": [
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemberChanged"
+            },
+            "description": "One entry per person who joined or left."
+          }
+        }
+      },
+      "Page_Activity": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One call made with a token.",
+              "required": [
+                "token",
+                "at",
+                "method",
+                "route",
+                "status",
+                "client",
+                "request_id"
+              ],
+              "properties": {
+                "at": {
+                  "type": "string",
+                  "description": "When."
+                },
+                "client": {
+                  "type": "string",
+                  "description": "Client address."
+                },
+                "error_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The problem code of a failure."
+                },
+                "method": {
+                  "type": "string",
+                  "description": "HTTP method."
+                },
+                "object": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "What it touched (`invite:<id>`)."
+                },
+                "request_id": {
+                  "type": "string",
+                  "description": "The `x-request-id` answered."
+                },
+                "route": {
+                  "type": "string",
+                  "description": "The route template, never the query."
+                },
+                "status": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Status answered.",
+                  "minimum": 0
+                },
+                "token": {
+                  "type": "string",
+                  "description": "The token."
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_AuditEntry": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One admin action that is not a policy version.",
+              "required": [
+                "at",
+                "actor",
+                "action",
+                "subject"
+              ],
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "description": "What (`invite.create`)."
+                },
+                "actor": {
+                  "type": "string",
+                  "description": "Who (for a token: its creator)."
+                },
+                "at": {
+                  "type": "string",
+                  "description": "When."
+                },
+                "subject": {
+                  "type": "string",
+                  "description": "On what."
+                },
+                "token": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The token it was made with."
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_Device": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A device.",
+              "required": [
+                "id",
+                "name",
+                "owner",
+                "groups",
+                "created_at",
+                "pending"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string",
+                  "description": "Registration."
+                },
+                "exit": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Exit-node state when advertised: `pending`, `approved`,\n`rejected`."
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Groups joined directly."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "Id."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Name."
+                },
+                "owner": {
+                  "type": "string",
+                  "description": "Owner."
+                },
+                "pending": {
+                  "type": "boolean",
+                  "description": "Waiting for an admin's approval."
+                },
+                "revoked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Revocation."
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_Group": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A group.",
+              "required": [
+                "id",
+                "name",
+                "parents",
+                "members",
+                "devices",
+                "owner_only"
+              ],
+              "properties": {
+                "devices": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Devices in it, directly or not.",
+                  "minimum": 0
+                },
+                "id": {
+                  "type": "string",
+                  "description": "Id."
+                },
+                "members": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "People in it directly."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Name."
+                },
+                "owner_only": {
+                  "type": "boolean",
+                  "description": "It holds a role holder: only owners change it."
+                },
+                "parents": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Groups it is nested in."
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_Invite": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "An invite, without its secret.",
+              "required": [
+                "id",
+                "groups",
+                "uses",
+                "expires_at",
+                "state",
+                "requires_approval"
+              ],
+              "properties": {
+                "created_by_token": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The token that created it, by name."
+                },
+                "expires_at": {
+                  "type": "string",
+                  "description": "Expiry."
+                },
+                "external_ref": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The creating system's reference."
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Groups the owner of each admitted device joins."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "Id (also its code's selector)."
+                },
+                "max_uses": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32",
+                  "description": "Uses allowed; `null` for unlimited.",
+                  "minimum": 0
+                },
+                "requires_approval": {
+                  "type": "boolean",
+                  "description": "Devices wait for approval."
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`active`, `expired`, `exhausted` or `revoked`.",
+                  "example": "active"
+                },
+                "user": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Owner of its devices; `null` for a fresh guest per use."
+                },
+                "uses": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Uses so far.",
+                  "minimum": 0
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_PendingDevice": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A device waiting for approval.",
+              "required": [
+                "id",
+                "name",
+                "owner",
+                "groups",
+                "created_at",
+                "other_approver"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string",
+                  "description": "Registration."
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Groups its owner joins once approved."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "The device."
+                },
+                "invite": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The invite it registered with."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Its name."
+                },
+                "other_approver": {
+                  "type": "boolean",
+                  "description": "Only someone other than the invite's author may approve it."
+                },
+                "owner": {
+                  "type": "string",
+                  "description": "Its owner."
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_Request": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A change request.",
+              "required": [
+                "id",
+                "author",
+                "role",
+                "summary",
+                "note",
+                "status",
+                "created_at",
+                "expires_at"
+              ],
+              "properties": {
+                "applied_version": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "The version it applied as.",
+                  "minimum": 0
+                },
+                "author": {
+                  "type": "string",
+                  "description": "Who asked (for a token: its creator)."
+                },
+                "created_at": {
+                  "type": "string",
+                  "description": "When submitted."
+                },
+                "decided_by": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Who decided it."
+                },
+                "expires_at": {
+                  "type": "string",
+                  "description": "When it expires."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "Id."
+                },
+                "note": {
+                  "type": "string",
+                  "description": "The author's note."
+                },
+                "role": {
+                  "type": "string",
+                  "description": "The role they acted as."
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`pending`, `approved`, `rejected`, `withdrawn`, `expired`, `stale`."
+                },
+                "summary": {
+                  "type": "string",
+                  "description": "The change in one sentence."
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_Rule": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A rule.",
+              "required": [
+                "enabled",
+                "sentence",
+                "who_devices",
+                "reaches_devices",
+                "broken"
+              ],
+              "properties": {
+                "broken": {
+                  "type": "boolean",
+                  "description": "It names something that no longer exists."
+                },
+                "enabled": {
+                  "type": "boolean",
+                  "description": "On or off."
+                },
+                "id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Id; `null` for hand-written policies without one."
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Name."
+                },
+                "pending_request": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A pending change request on it."
+                },
+                "reaches_devices": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Devices \"can access\" covers now.",
+                  "minimum": 0
+                },
+                "sentence": {
+                  "type": "string",
+                  "description": "The rule in plain words (English)."
+                },
+                "version": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "The last version that changed it.",
+                  "minimum": 0
+                },
+                "who_devices": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Devices \"who\" covers now.",
+                  "minimum": 0
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_User": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A person.",
+              "required": [
+                "id",
+                "name",
+                "placeholder",
+                "roles",
+                "groups",
+                "devices"
+              ],
+              "properties": {
+                "contact_email": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A placeholder's contact address."
+                },
+                "created_by_token": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The token that created the placeholder, by name."
+                },
+                "devices": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Live devices owned.",
+                  "minimum": 0
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Groups joined directly."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "Id."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Name."
+                },
+                "placeholder": {
+                  "type": "boolean",
+                  "description": "A placeholder (created by an invite or the API) nobody signed in as\nyet."
+                },
+                "roles": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Roles held."
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_Version": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A policy version: one applied change.",
+              "required": [
+                "version",
+                "summary",
+                "note",
+                "created_at"
+              ],
+              "properties": {
+                "approver": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Who approved it."
+                },
+                "author": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Who made it; `null` for the operator."
+                },
+                "created_at": {
+                  "type": "string",
+                  "description": "When."
+                },
+                "note": {
+                  "type": "string",
+                  "description": "The note."
+                },
+                "request": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The request it came from."
+                },
+                "summary": {
+                  "type": "string",
+                  "description": "One sentence."
+                },
+                "version": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "The version.",
+                  "minimum": 0
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "PendingDevice": {
+        "type": "object",
+        "description": "A device waiting for approval.",
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "groups",
+          "created_at",
+          "other_approver"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "description": "Registration."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Groups its owner joins once approved."
+          },
+          "id": {
+            "type": "string",
+            "description": "The device."
+          },
+          "invite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The invite it registered with."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "other_approver": {
+            "type": "boolean",
+            "description": "Only someone other than the invite's author may approve it."
+          },
+          "owner": {
+            "type": "string",
+            "description": "Its owner."
+          }
+        }
+      },
+      "PlaceholderSpec": {
+        "type": "object",
+        "description": "A placeholder person.",
+        "properties": {
+          "contact_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the person is reached (shown to admins; never used to send\nanything)."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name; taken from the contact address when absent."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Problem": {
+        "type": "object",
+        "description": "An RFC 9457 problem.",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable machine-readable code (`scope_missing`, `token_expired`)."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What went wrong in this call."
+          },
+          "errors": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            },
+            "description": "Validation problems (`422 invalid`)."
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What an `idempotent_replay` created the first time, when known."
+          },
+          "scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The scope a `403 scope_missing` needs."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "HTTP status.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "Short summary."
+          },
+          "type": {
+            "type": "string",
+            "description": "URI of the problem type (`urn:acequia:problem:<code>`)."
+          }
+        }
+      },
+      "Request": {
+        "type": "object",
+        "description": "A change request.",
+        "required": [
+          "id",
+          "author",
+          "role",
+          "summary",
+          "note",
+          "status",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "applied_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version it applied as.",
+            "minimum": 0
+          },
+          "author": {
+            "type": "string",
+            "description": "Who asked (for a token: its creator)."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When submitted."
+          },
+          "decided_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who decided it."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "When it expires."
+          },
+          "id": {
+            "type": "string",
+            "description": "Id."
+          },
+          "note": {
+            "type": "string",
+            "description": "The author's note."
+          },
+          "role": {
+            "type": "string",
+            "description": "The role they acted as."
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending`, `approved`, `rejected`, `withdrawn`, `expired`, `stale`."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The change in one sentence."
+          }
+        }
+      },
+      "Rule": {
+        "type": "object",
+        "description": "A rule.",
+        "required": [
+          "enabled",
+          "sentence",
+          "who_devices",
+          "reaches_devices",
+          "broken"
+        ],
+        "properties": {
+          "broken": {
+            "type": "boolean",
+            "description": "It names something that no longer exists."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "On or off."
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Id; `null` for hand-written policies without one."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name."
+          },
+          "pending_request": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A pending change request on it."
+          },
+          "reaches_devices": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Devices \"can access\" covers now.",
+            "minimum": 0
+          },
+          "sentence": {
+            "type": "string",
+            "description": "The rule in plain words (English)."
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The last version that changed it.",
+            "minimum": 0
+          },
+          "who_devices": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Devices \"who\" covers now.",
+            "minimum": 0
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "description": "A person.",
+        "required": [
+          "id",
+          "name",
+          "placeholder",
+          "roles",
+          "groups",
+          "devices"
+        ],
+        "properties": {
+          "contact_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A placeholder's contact address."
+          },
+          "created_by_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token that created the placeholder, by name."
+          },
+          "devices": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Live devices owned.",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Groups joined directly."
+          },
+          "id": {
+            "type": "string",
+            "description": "Id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          },
+          "placeholder": {
+            "type": "boolean",
+            "description": "A placeholder (created by an invite or the API) nobody signed in as\nyet."
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Roles held."
+          }
+        }
+      },
+      "UserCreate": {
+        "type": "object",
+        "description": "`POST /api/v1/users`: a placeholder person.",
+        "properties": {
+          "contact_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the person is reached."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name; taken from the contact address when absent."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Version": {
+        "type": "object",
+        "description": "A policy version: one applied change.",
+        "required": [
+          "version",
+          "summary",
+          "note",
+          "created_at"
+        ],
+        "properties": {
+          "approver": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who approved it."
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who made it; `null` for the operator."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When."
+          },
+          "note": {
+            "type": "string",
+            "description": "The note."
+          },
+          "request": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The request it came from."
+          },
+          "summary": {
+            "type": "string",
+            "description": "One sentence."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The version.",
+            "minimum": 0
+          }
+        }
+      },
+      "WhoAmI": {
+        "type": "object",
+        "description": "The calling token.",
+        "required": [
+          "id",
+          "name",
+          "role",
+          "scopes",
+          "never_expires",
+          "ip_allow",
+          "created_by"
+        ],
+        "properties": {
+          "created_by": {
+            "type": "string",
+            "description": "The person it acts on behalf of."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it expires; `null` for a token that never expires."
+          },
+          "id": {
+            "type": "string",
+            "description": "Token id."
+          },
+          "ip_allow": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Client networks it may be used from; empty for any."
+          },
+          "name": {
+            "type": "string",
+            "description": "Token name."
+          },
+          "never_expires": {
+            "type": "boolean",
+            "description": "Whether it never expires."
+          },
+          "role": {
+            "type": "string",
+            "description": "The role it acts as.",
+            "example": "people_admin"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its scopes.",
+            "example": [
+              "invites:create",
+              "users:read"
+            ]
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "aqt_ token",
+        "description": "An API token (`aqt_` followed by 64 base32 digits), created by an owner in the app or with `acequia-coordinator token create`."
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "token",
+      "description": "The calling token"
+    },
+    {
+      "name": "invites",
+      "description": "Invitations (`invites:*`)"
+    },
+    {
+      "name": "users",
+      "description": "People and placeholders (`users:*`)"
+    },
+    {
+      "name": "groups",
+      "description": "Groups and memberships (`groups:*`)"
+    },
+    {
+      "name": "devices",
+      "description": "Devices and approvals (`devices:*`)"
+    },
+    {
+      "name": "rules",
+      "description": "Rules, history, requests and changes (`rules:*`, `dns:write`)"
+    },
+    {
+      "name": "audit",
+      "description": "Integration activity and the audit log (`audit:read`)"
+    }
+  ]
+}

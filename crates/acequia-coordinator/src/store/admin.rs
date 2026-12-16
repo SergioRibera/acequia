@@ -10,7 +10,7 @@ use acequia_core::control::admin::{
 use acequia_core::control::{decode_value, encode_value};
 use acequia_core::{
     BlocklistFormat, ChangeRequestId, DeviceId, DnsProfileId, GroupId, Id, IdKind, LocalId, OrgId,
-    PostureValue, RuleId, ShareId, UserId,
+    PostureValue, RuleId, ShareId, TokenId, UserId,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -24,6 +24,7 @@ use crate::model::Timestamp;
 pub(crate) struct Settings {
     pub(crate) posture_stale_secs: i64,
     pub(crate) request_expiry_secs: i64,
+    pub(crate) people_admins_create_tokens: bool,
 }
 
 /// What a policy version records besides its text.
@@ -39,6 +40,8 @@ pub(crate) struct VersionMeta {
     pub(crate) change: Option<Change>,
     pub(crate) inverse: Option<Change>,
     pub(crate) impact: Option<Impact>,
+    /// The API token the author made it with.
+    pub(crate) author_token: Option<TokenId>,
 }
 
 /// A stored policy version.
@@ -72,6 +75,8 @@ pub(crate) struct RequestRow {
     pub(crate) applied_version: Option<u64>,
     /// Moves with every update of the change by its author.
     pub(crate) revision: u64,
+    /// The API token the author made it with.
+    pub(crate) author_token: Option<TokenId>,
 }
 
 /// The last posture report of a device.
@@ -131,7 +136,7 @@ fn decode<T: DeserializeOwned>(
     decode_value(bytes, Some(org)).map_err(|error| StoreError::corrupt(what, error))
 }
 
-fn opt_id<K: IdKind>(
+pub(super) fn opt_id<K: IdKind>(
     row: &AnyRow,
     org: OrgId,
     column: &'static str,
@@ -153,7 +158,7 @@ fn signed(value: u64, what: &'static str) -> Result<i64, StoreError> {
     i64::try_from(value).map_err(|_| StoreError::corrupt(what, value))
 }
 
-fn role_from(text: &str) -> Result<Role, StoreError> {
+pub(super) fn role_from(text: &str) -> Result<Role, StoreError> {
     text.parse().map_err(|_| StoreError::corrupt("role", text))
 }
 
@@ -216,15 +221,18 @@ impl Tx {
     // --- Organization ---
 
     pub(crate) async fn settings(&mut self, org: OrgId) -> Result<Settings, StoreError> {
-        let row =
-            sqlx::query("SELECT posture_stale_secs, request_expiry_secs FROM orgs WHERE id = $1")
-                .bind(org_blob(org))
-                .fetch_one(&mut *self.inner)
-                .await
-                .map_err(StoreError::query("read the organization settings"))?;
+        let row = sqlx::query(
+            "SELECT posture_stale_secs, request_expiry_secs, people_admins_create_tokens \
+                 FROM orgs WHERE id = $1",
+        )
+        .bind(org_blob(org))
+        .fetch_one(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("read the organization settings"))?;
         Ok(Settings {
             posture_stale_secs: row.get_int("posture_stale_secs")?,
             request_expiry_secs: row.get_int("request_expiry_secs")?,
+            people_admins_create_tokens: row.get_flag("people_admins_create_tokens")?,
         })
     }
 
@@ -234,11 +242,13 @@ impl Tx {
         settings: Settings,
     ) -> Result<(), StoreError> {
         sqlx::query(
-            "UPDATE orgs SET posture_stale_secs = $2, request_expiry_secs = $3 WHERE id = $1",
+            "UPDATE orgs SET posture_stale_secs = $2, request_expiry_secs = $3, \
+             people_admins_create_tokens = $4 WHERE id = $1",
         )
         .bind(org_blob(org))
         .bind(settings.posture_stale_secs)
         .bind(settings.request_expiry_secs)
+        .bind(flag(settings.people_admins_create_tokens))
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("change the organization settings"))?;
@@ -351,6 +361,7 @@ impl Tx {
                 impact: blob("impact")?
                     .map(|bytes| decode(&bytes, org, "stored impact"))
                     .transpose()?,
+                author_token: opt_id(row, org, "author_token")?,
             },
         })
     }
@@ -367,7 +378,7 @@ impl Tx {
         let before = signed(before.unwrap_or(u64::MAX >> 1), "policy version")?;
         let rows = sqlx::query(
             "SELECT version, created_at, author, approver, request, note, summary, subject, \
-             rule, change, inverse, impact FROM policies \
+             rule, change, inverse, impact, author_token FROM policies \
              WHERE org = $1 AND version < $2 AND ($3 = 0 OR rule = $4) \
              AND ($5 = 0 OR author = $6) ORDER BY version DESC LIMIT $7",
         )
@@ -394,7 +405,7 @@ impl Tx {
     ) -> Result<Option<VersionRow>, StoreError> {
         let row = sqlx::query(
             "SELECT version, source, created_at, author, approver, request, note, summary, \
-             subject, rule, change, inverse, impact FROM policies \
+             subject, rule, change, inverse, impact, author_token FROM policies \
              WHERE org = $1 AND version = $2",
         )
         .bind(org_blob(org))
@@ -447,8 +458,8 @@ impl Tx {
         let blob = |value: Option<Vec<u8>>| value;
         sqlx::query(
             "UPDATE policies SET author = $3, approver = $4, request = $5, note = $6, \
-             summary = $7, subject = $8, rule = $9, change = $10, inverse = $11, impact = $12 \
-             WHERE org = $1 AND version = $2",
+             summary = $7, subject = $8, rule = $9, change = $10, inverse = $11, impact = $12, \
+             author_token = $13 WHERE org = $1 AND version = $2",
         )
         .bind(org_blob(org))
         .bind(signed(number, "policy version")?)
@@ -477,6 +488,7 @@ impl Tx {
                 .map(|impact| encode(impact, org, "impact"))
                 .transpose()?,
         ))
+        .bind(meta.author_token.map(local_blob))
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("describe a policy version"))?;
@@ -556,8 +568,8 @@ impl Tx {
         let org = row.id.org();
         sqlx::query(
             "INSERT INTO change_requests (org, id, author, role, base_version, subject, change, \
-             summary, note, status, impact, created_at, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+             summary, note, status, impact, created_at, expires_at, author_token) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(org_blob(org))
         .bind(local_blob(row.id))
@@ -572,6 +584,7 @@ impl Tx {
         .bind(encode(&row.impact, org, "impact")?)
         .bind(row.created_at.0)
         .bind(row.expires_at.0)
+        .bind(row.author_token.map(local_blob))
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("create a change request"))?;
@@ -600,12 +613,13 @@ impl Tx {
                 .map(version)
                 .transpose()?,
             revision: version(row.get_int("revision")?)?,
+            author_token: opt_id(row, org, "author_token")?,
         })
     }
 
     const REQUEST_COLUMNS: &'static str = "id, author, role, base_version, subject, change, \
         summary, note, status, impact, created_at, expires_at, decided_by, decided_at, reason, \
-        applied_version, revision";
+        applied_version, revision, author_token";
 
     pub(crate) async fn request(
         &mut self,

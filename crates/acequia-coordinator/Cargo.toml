@@ -47,6 +47,7 @@ tokio                        = { workspace = true, features = ["rt", "rt-multi-t
 tracing.workspace            = true
 tracing-subscriber.workspace = true
 url.workspace                = true
+utoipa.workspace             = true
 zeroize.workspace            = true
 # `relay`: the coordinator relays data-plane sessions between nodes behind NAT.
 zudp                         = { workspace = true, features = ["relay"] }

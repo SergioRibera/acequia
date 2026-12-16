@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use acequia_coordinator::api::Api;
 use acequia_coordinator::config::Settings;
 use acequia_coordinator::server::Server;
 use acequia_coordinator::web::WebServer;
@@ -122,6 +123,8 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
     let server = Server::bind(Arc::clone(&admin), &key, settings.serve.clone())
         .await?
         .with_blocklist_refresh(fetcher(settings)?);
+    let web =
+        web.map(|web| web.with_api(Api::from(settings.api.clone()).with_router(server.router())));
     tracing::info!(
         org = %admin.org_id(),
         domain = %admin.domain(),
@@ -132,7 +135,11 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
     let (web_stop, web_stopped) = tokio::sync::oneshot::channel::<()>();
     let web_task = match web {
         Some(web) => {
-            tracing::info!(listen = %web.local_addr()?, "web endpoint serving");
+            tracing::info!(
+                listen = %web.local_addr()?,
+                api = settings.api.enabled,
+                "web endpoint serving"
+            );
             Some(tokio::spawn(web.run(Arc::clone(&admin), async {
                 let _ = web_stopped.await;
             })))

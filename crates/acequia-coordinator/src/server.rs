@@ -975,6 +975,9 @@ async fn maintain<C: Clock + 'static>(shared: Arc<Shared<C>>) {
             Ok(notices) => deliver_notices(&shared, notices).await,
             Err(error) => tracing::warn!(%error, "cannot sweep posture reports"),
         }
+        if let Err(error) = coordinator.sweep_tokens().await {
+            tracing::warn!(%error, "cannot sweep API tokens");
+        }
     }
 }
 
