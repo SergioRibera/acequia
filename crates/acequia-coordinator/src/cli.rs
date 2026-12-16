@@ -61,6 +61,13 @@ enum Command {
         #[arg(long, value_name = "ADDR")]
         listen: Option<SocketAddr>,
     },
+    /// Print the first owner's invite that the first start wrote (or a new
+    /// one with --new).
+    SetupLink {
+        /// Issue a new one-use owner invite and replace the stored one.
+        #[arg(long)]
+        new: bool,
+    },
     /// Print the coordinator key nodes pin.
     CoordinatorKey {
         /// Create the key file first if it does not exist (copy the file to
@@ -510,6 +517,9 @@ pub(crate) enum CliError {
     /// The control server failed.
     #[error(transparent)]
     Serve(#[from] ServeError),
+    /// The first start could not prepare the organization.
+    #[error(transparent)]
+    Setup(#[from] acequia_coordinator::setup::SetupError),
     /// The service host failed.
     #[error("the service host failed")]
     ServiceHost(#[source] istmo_plugins::ServiceHostError),
@@ -578,6 +588,17 @@ impl Cli {
         let command = match self.command {
             Command::Init { domain } => return init(&settings, domain.as_deref()).await,
             Command::CoordinatorKey { create } => return coordinator_key(&settings, create),
+            Command::SetupLink { new: false } => {
+                print!("{}", acequia_coordinator::setup::read_setup(&settings)?);
+                return Ok(());
+            }
+            Command::SetupLink { new: true } => {
+                let admin = open(&settings).await?;
+                let setup = acequia_coordinator::setup::issue_owner_invite(&admin, &settings).await;
+                admin.store().close().await;
+                print!("{}", setup?.text);
+                return Ok(());
+            }
             // `main` runs `serve` outside any async runtime; see `Cli::serve`.
             Command::Serve { .. } => return serve::run(settings),
             Command::Admin(command) => command,

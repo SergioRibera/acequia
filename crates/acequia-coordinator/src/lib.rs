@@ -12,6 +12,7 @@ pub mod model;
 pub mod oidc;
 pub mod server;
 mod service;
+pub mod setup;
 pub mod store;
 pub mod web;
 
