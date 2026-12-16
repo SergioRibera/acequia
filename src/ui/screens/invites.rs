@@ -92,6 +92,10 @@ impl InviteDraft {
 
 /// Names offered for a new person: a word and a number, different on
 /// each new invite of the session.
+#[allow(
+    clippy::missing_const_for_thread_local,
+    reason = "the initializer is const; clippy for Android targets still flags the expansion"
+)]
 fn guest_name() -> String {
     const WORDS: [&str; 8] = [
         "ámbar",
