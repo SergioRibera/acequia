@@ -251,11 +251,13 @@ pub enum CliError {
 /// [`CliError`] when the service is unreachable, refuses or a command
 /// fails.
 pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
-    let mut endpoint = acequia_ipc::endpoint();
+    let endpoint = acequia_ipc::endpoint();
+    // Named pipes have no directory: the option only applies on Unix.
     #[cfg(unix)]
-    if let Some(dir) = &cli.socket_dir {
-        endpoint = endpoint.with_directory(dir);
-    }
+    let endpoint = match &cli.socket_dir {
+        Some(dir) => endpoint.with_directory(dir),
+        None => endpoint,
+    };
     let client = Client::from(endpoint);
     let write =
         |out: &mut dyn Write, text: &str| out.write_all(text.as_bytes()).map_err(CliError::Output);
