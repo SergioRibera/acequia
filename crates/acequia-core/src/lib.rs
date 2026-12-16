@@ -36,9 +36,9 @@ pub use id::{
 };
 pub use invite::{
     CoordinatorCountError, CoordinatorEndpoint, DEFAULT_COORDINATOR_PORT, EndpointHost, HostName,
-    InviteCode, InviteLink, InviteSecret, InviteVerifier, LINK_SCHEME, LinkKey, MAX_COORDINATORS,
-    MAX_LINK_LEN, MAX_QR_LEN, OrgName, OrgNameError, ParseEndpointError, ParseInviteError,
-    ParseLinkError,
+    InviteCode, InviteLink, InviteSecret, InviteVerifier, JoinLink, LINK_SCHEME, LinkKey,
+    MAX_COORDINATORS, MAX_LINK_LEN, MAX_QR_LEN, OpenLink, OrgName, OrgNameError,
+    ParseEndpointError, ParseInviteError, ParseLinkError,
 };
 pub use netmap::{
     ApplyError, Netmap, NetmapDelta, NetmapVersion, NodeAccess, OutboundMode, Peer, PeerChanges,

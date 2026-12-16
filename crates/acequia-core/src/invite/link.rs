@@ -511,31 +511,76 @@ impl InviteLink {
     }
 
     fn from_parameters(text: &str) -> Result<Self, ParseLinkError> {
+        let raw = Raw::parse(text)?;
+        // The code first: a damaged link is reported as such before
+        // anything else is read from it.
+        let code = format!(
+            "{PREFIX}{}",
+            raw.code.as_deref().ok_or(ParseLinkError::Parameters)?
+        )
+        .parse::<InviteCode>()
+        .map_err(ParseLinkError::Code)?;
+        let common = raw.common()?;
+        Ok(Self::new(
+            code,
+            common.name,
+            common.domain,
+            common.org_key,
+            common.coordinators,
+            common.coordinator_key,
+        )?)
+    }
+}
+
+/// The parameters of a link as text, each once (`c` up to the maximum
+/// plus one), the version checked.
+struct Raw {
+    name: Option<String>,
+    domain: Option<String>,
+    org_key: Option<String>,
+    coordinators: Vec<String>,
+    coordinator_key: Option<String>,
+    code: Option<String>,
+}
+
+/// What every join link carries besides an invite code.
+struct Common {
+    name: Option<OrgName>,
+    domain: OrgDomain,
+    org_key: OrgPublicKey,
+    coordinators: Vec<CoordinatorEndpoint>,
+    coordinator_key: CoordinatorKey,
+}
+
+impl Raw {
+    fn parse(text: &str) -> Result<Self, ParseLinkError> {
         let mut version = None;
-        let mut name = None;
-        let mut domain = None;
-        let mut org_key = None;
-        let mut coordinators = Vec::new();
-        let mut coordinator_key = None;
-        let mut code = None;
+        let mut raw = Self {
+            name: None,
+            domain: None,
+            org_key: None,
+            coordinators: Vec::new(),
+            coordinator_key: None,
+            code: None,
+        };
         for pair in text.split('&').filter(|pair| !pair.is_empty()) {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             let value = percent_decode(value).ok_or(ParseLinkError::Parameters)?;
             let slot = match key {
                 "v" => &mut version,
-                "n" => &mut name,
-                "d" => &mut domain,
-                "ok" => &mut org_key,
-                "ck" => &mut coordinator_key,
-                "i" => &mut code,
+                "n" => &mut raw.name,
+                "d" => &mut raw.domain,
+                "ok" => &mut raw.org_key,
+                "ck" => &mut raw.coordinator_key,
+                "i" => &mut raw.code,
                 "c" => {
-                    if coordinators.len() > MAX_COORDINATORS {
+                    if raw.coordinators.len() > MAX_COORDINATORS {
                         return Err(CoordinatorCountError {
-                            count: coordinators.len() + 1,
+                            count: raw.coordinators.len() + 1,
                         }
                         .into());
                     }
-                    coordinators.push(value);
+                    raw.coordinators.push(value);
                     continue;
                 }
                 // Optional fields of later revisions of version 1.
@@ -548,39 +593,302 @@ impl InviteLink {
         if version.ok_or(ParseLinkError::Parameters)? != VERSION {
             return Err(ParseLinkError::UnsupportedVersion);
         }
-        // The code first: a damaged link is reported as such before
-        // anything else is read from it.
-        let code = format!("{PREFIX}{}", code.ok_or(ParseLinkError::Parameters)?)
-            .parse::<InviteCode>()
-            .map_err(ParseLinkError::Code)?;
-        let name = name
+        Ok(raw)
+    }
+
+    fn common(self) -> Result<Common, ParseLinkError> {
+        let name = self
+            .name
             .map(OrgName::try_from)
             .transpose()
             .map_err(ParseLinkError::Name)?;
-        let domain = OrgDomain::try_from(domain.ok_or(ParseLinkError::Parameters)?)
+        let domain = OrgDomain::try_from(self.domain.ok_or(ParseLinkError::Parameters)?)
             .map_err(ParseLinkError::Domain)?;
-        let org_key = OrgPublicKey::try_from(key(org_key.as_deref(), LinkKey::Organization)?)
+        let org_key = OrgPublicKey::try_from(key(self.org_key.as_deref(), LinkKey::Organization)?)
             .map_err(|_| ParseLinkError::Key(LinkKey::Organization))?;
         let coordinator_key =
-            CoordinatorKey::from(key(coordinator_key.as_deref(), LinkKey::Coordinator)?);
-        if coordinators.is_empty() || coordinators.len() > MAX_COORDINATORS {
+            CoordinatorKey::from(key(self.coordinator_key.as_deref(), LinkKey::Coordinator)?);
+        if self.coordinators.is_empty() || self.coordinators.len() > MAX_COORDINATORS {
             return Err(CoordinatorCountError {
-                count: coordinators.len(),
+                count: self.coordinators.len(),
             }
             .into());
         }
-        let coordinators = coordinators
+        let coordinators = self
+            .coordinators
             .iter()
             .map(|text| text.parse().map_err(ParseLinkError::Coordinator))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self::new(
-            code,
+        Ok(Common {
             name,
             domain,
             org_key,
             coordinators,
             coordinator_key,
+        })
+    }
+}
+
+/// A public link to join an organization that lets devices join without
+/// an invite (open enrollment or a provider login): the parameters of an
+/// [`InviteLink`] without the code, so it is no secret. Its https spelling
+/// is `https://<host>/invite#v=1&…`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct OpenLink {
+    name: Option<OrgName>,
+    domain: OrgDomain,
+    org_key: OrgPublicKey,
+    coordinators: Vec<CoordinatorEndpoint>,
+    coordinator_key: CoordinatorKey,
+}
+
+impl OpenLink {
+    /// A link joining `domain` (named `name`) through `coordinators` and
+    /// pinning `org_key` and `coordinator_key`.
+    ///
+    /// # Errors
+    ///
+    /// [`CoordinatorCountError`] unless there are 1 to
+    /// [`MAX_COORDINATORS`] coordinators.
+    pub fn new(
+        name: Option<OrgName>,
+        domain: OrgDomain,
+        org_key: OrgPublicKey,
+        coordinators: Vec<CoordinatorEndpoint>,
+        coordinator_key: CoordinatorKey,
+    ) -> Result<Self, CoordinatorCountError> {
+        if coordinators.is_empty() || coordinators.len() > MAX_COORDINATORS {
+            return Err(CoordinatorCountError {
+                count: coordinators.len(),
+            });
+        }
+        Ok(Self {
+            name,
+            domain,
+            org_key,
+            coordinators,
+            coordinator_key,
+        })
+    }
+
+    /// The organization's display name, as the link claims it.
+    #[must_use]
+    pub const fn name(&self) -> Option<&OrgName> {
+        self.name.as_ref()
+    }
+
+    /// The organization domain, as the link claims it.
+    #[must_use]
+    pub const fn domain(&self) -> &OrgDomain {
+        &self.domain
+    }
+
+    /// The organization key to pin.
+    #[must_use]
+    pub const fn org_key(&self) -> OrgPublicKey {
+        self.org_key
+    }
+
+    /// The coordinators, in the order to try them.
+    #[must_use]
+    pub fn coordinators(&self) -> &[CoordinatorEndpoint] {
+        &self.coordinators
+    }
+
+    /// The coordinator transport key to pin.
+    #[must_use]
+    pub const fn coordinator_key(&self) -> CoordinatorKey {
+        self.coordinator_key
+    }
+
+    /// The https spelling, `https://<host>/invite#v=1&…`.
+    #[must_use]
+    pub fn web_uri(&self, host: &HostName) -> String {
+        format!("https://{host}/invite#{}", self.parameters())
+    }
+
+    fn parameters(&self) -> String {
+        let mut out = String::with_capacity(256);
+        let _ = write!(out, "v={VERSION}");
+        if let Some(name) = &self.name {
+            out.push_str("&n=");
+            percent_encode(&mut out, name.as_str());
+        }
+        let _ = write!(
+            out,
+            "&d={}&ok={}",
+            self.domain,
+            bytes::base32_encode(self.org_key.as_bytes())
+        );
+        for coordinator in &self.coordinators {
+            out.push_str("&c=");
+            coordinator.write_short(&mut out);
+        }
+        let _ = write!(
+            out,
+            "&ck={}",
+            bytes::base32_encode(self.coordinator_key.as_bytes())
+        );
+        out
+    }
+}
+
+impl fmt::Display for OpenLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{LINK_SCHEME}://join?{}", self.parameters())
+    }
+}
+
+impl fmt::Debug for OpenLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenLink")
+            .field("name", &self.name)
+            .field("domain", &self.domain)
+            .field("org_key", &self.org_key)
+            .field("coordinators", &self.coordinators)
+            .field("coordinator_key", &self.coordinator_key)
+            .finish()
+    }
+}
+
+impl FromStr for OpenLink {
+    type Err = ParseLinkError;
+
+    /// Reads both spellings; a link carrying an invite code is not an open
+    /// link ([`ParseLinkError::Shape`]).
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let raw = Raw::parse(link_parameters(text, &["", "invite"])?)?;
+        if raw.code.is_some() {
+            return Err(ParseLinkError::Shape);
+        }
+        let common = raw.common()?;
+        Ok(Self::new(
+            common.name,
+            common.domain,
+            common.org_key,
+            common.coordinators,
+            common.coordinator_key,
         )?)
+    }
+}
+
+impl TryFrom<String> for OpenLink {
+    type Error = ParseLinkError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+impl From<OpenLink> for String {
+    fn from(link: OpenLink) -> Self {
+        link.to_string()
+    }
+}
+
+/// An invite link or an open link, told apart by whether it carries a
+/// code.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum JoinLink {
+    /// With an invite code.
+    Invite(InviteLink),
+    /// Without one.
+    Open(OpenLink),
+}
+
+impl FromStr for JoinLink {
+    type Err = ParseLinkError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let raw = Raw::parse(link_parameters(text, &["", "invite"])?)?;
+        if raw.code.is_some() {
+            text.parse().map(Self::Invite)
+        } else {
+            text.parse().map(Self::Open)
+        }
+    }
+}
+
+/// The parameters of either spelling of a join link: the query of
+/// `acequia://join?…`, the fragment of `https://<host>/<path>#…` for a
+/// path in `paths`.
+fn link_parameters<'a>(text: &'a str, paths: &[&str]) -> Result<&'a str, ParseLinkError> {
+    let text = text.trim();
+    if text.len() > MAX_LINK_LEN {
+        return Err(ParseLinkError::TooLong);
+    }
+    let (scheme, rest) = text.split_once("://").ok_or(ParseLinkError::Scheme)?;
+    if scheme.eq_ignore_ascii_case(LINK_SCHEME) {
+        let (path, query) = rest.split_once('?').ok_or(ParseLinkError::Shape)?;
+        if !path.trim_end_matches('/').eq_ignore_ascii_case("join") || query.contains('#') {
+            return Err(ParseLinkError::Shape);
+        }
+        Ok(query)
+    } else if scheme.eq_ignore_ascii_case("https") {
+        let (before, fragment) = rest.split_once('#').ok_or(ParseLinkError::Shape)?;
+        let (authority, path) = before.split_once('/').unwrap_or((before, ""));
+        if !paths.contains(&path) {
+            return Err(ParseLinkError::Shape);
+        }
+        check_authority(authority)?;
+        Ok(fragment)
+    } else {
+        Err(ParseLinkError::Scheme)
+    }
+}
+
+/// Open links: both spellings round-trip, and a code makes a link an
+/// invite.
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+
+    #[test]
+    fn open_links_round_trip_and_differ_from_invites() {
+        let link = OpenLink::new(
+            Some(OrgName::try_from("Acme".to_owned()).unwrap()),
+            OrgDomain::try_from("acme.example").unwrap(),
+            crate::OrgSigningKey::generate().unwrap().public_key(),
+            vec!["vpn.acme.example".parse().unwrap()],
+            CoordinatorKey::from([7; 32]),
+        )
+        .unwrap();
+        let host = HostName::try_from("join.acme.example").unwrap();
+        let web = link.web_uri(&host);
+        assert!(
+            web.starts_with("https://join.acme.example/invite#v=1&n=Acme"),
+            "{web}"
+        );
+        assert!(!web.contains("&i="));
+        assert_eq!(web.parse::<OpenLink>().unwrap(), link);
+        assert_eq!(link.to_string().parse::<OpenLink>().unwrap(), link);
+        assert_eq!(
+            web.parse::<JoinLink>().unwrap(),
+            JoinLink::Open(link.clone())
+        );
+        // An invite link is not an open one.
+        let code = InviteCode {
+            id: crate::LocalId::from([3; 16]),
+            secret: super::super::InviteSecret([4; super::super::SECRET_LEN]),
+        };
+        let invite = InviteLink::new(
+            code,
+            None,
+            link.domain().clone(),
+            link.org_key(),
+            link.coordinators().to_vec(),
+            link.coordinator_key(),
+        )
+        .unwrap();
+        assert_eq!(
+            invite.to_string().parse::<OpenLink>(),
+            Err(ParseLinkError::Shape)
+        );
+        assert!(matches!(
+            invite.web_uri(&host).parse::<JoinLink>(),
+            Ok(JoinLink::Invite(_))
+        ));
     }
 }
 
@@ -648,29 +956,7 @@ impl FromStr for InviteLink {
     type Err = ParseLinkError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let text = text.trim();
-        if text.len() > MAX_LINK_LEN {
-            return Err(ParseLinkError::TooLong);
-        }
-        let (scheme, rest) = text.split_once("://").ok_or(ParseLinkError::Scheme)?;
-        let parameters = if scheme.eq_ignore_ascii_case(LINK_SCHEME) {
-            let (path, query) = rest.split_once('?').ok_or(ParseLinkError::Shape)?;
-            if !path.trim_end_matches('/').eq_ignore_ascii_case("join") || query.contains('#') {
-                return Err(ParseLinkError::Shape);
-            }
-            query
-        } else if scheme.eq_ignore_ascii_case("https") {
-            let (before, fragment) = rest.split_once('#').ok_or(ParseLinkError::Shape)?;
-            let (authority, path) = before.split_once('/').unwrap_or((before, ""));
-            if !path.is_empty() {
-                return Err(ParseLinkError::Shape);
-            }
-            check_authority(authority)?;
-            fragment
-        } else {
-            return Err(ParseLinkError::Scheme);
-        };
-        Self::from_parameters(parameters)
+        Self::from_parameters(link_parameters(text, &[""])?)
     }
 }
 
