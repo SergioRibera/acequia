@@ -66,7 +66,10 @@ pub const fn row_tile(network: &SavedNetwork) -> TileLook {
 
 /// The state word of a row, with its icon and colour (never colour alone).
 #[must_use]
-pub fn state_label(state: NetworkState, p: Palette) -> (Option<IconName>, &'static str, Color) {
+pub const fn state_label(
+    state: NetworkState,
+    p: Palette,
+) -> (Option<IconName>, &'static str, Color) {
     match state {
         NetworkState::Active => (Some(IconName::Check), "Activa", p.accent_ink),
         NetworkState::Dormant => (None, "Desconectada", p.ink_subtle),

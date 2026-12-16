@@ -354,7 +354,7 @@ impl Component for PasteInvite {
                         .on_press(on_scan),
                 )
             });
-        let address = NavRow::new(IconName::User, "Conectarme por dirección del coordinador")
+        let address = NavRow::new(IconName::Globe, "Conectarme por dirección del coordinador")
             .on_press(move || {
                 close(store).call();
                 let mut nav = store.nav;

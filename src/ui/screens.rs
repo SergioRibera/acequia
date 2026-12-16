@@ -127,6 +127,11 @@ pub fn open_link(store: Store, link: &str) {
         (Some("rules"), _) => store.open(Tab::Admin, Route::Rules),
         (Some("exit-node"), _) => store.open(Tab::Network, Route::ExitNode),
         (Some("settings"), _) => store.open(Tab::Settings, Route::Settings),
+        (Some("network"), Some(id)) => store.open(
+            Tab::Settings,
+            Route::NetworkDetail(crate::backend::NetworkId(id.to_owned())),
+        ),
+        (Some("networks"), _) => store.open(Tab::Settings, Route::Networks),
         (Some("dns"), _) => store.open(Tab::Dns, Route::Dns),
         (Some("peer"), Some(id)) => {
             if let Ok(id) = id.parse() {

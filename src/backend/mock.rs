@@ -100,6 +100,10 @@ pub enum Fault {
     CoordinatorUnreachable,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent knobs tests turn on one by one"
+)]
 #[derive(Debug)]
 struct World {
     status: Status,
@@ -1792,7 +1796,7 @@ impl Backend for MockBackend {
     }
 
     fn switch_network(&self, id: NetworkId, confirmed: bool) -> Pending<SwitchOutcome> {
-        self.deferred(move |this| this.switch_to(id, confirmed))
+        self.deferred(move |this| this.switch_to(&id, confirmed))
     }
 
     fn cancel_switch(&self) -> Pending<()> {
@@ -1839,18 +1843,16 @@ impl Backend for MockBackend {
     fn logout(&self) -> Pending<()> {
         self.deferred(|this| {
             let active = this.world.borrow().networks.active.clone();
-            match active {
-                Some(id) => this.remove(&id, false),
-                None => {
-                    {
-                        let mut w = this.world.borrow_mut();
-                        w.status.enrollment = Enrollment::None;
-                        w.status.connection = Connection::Disconnected;
-                    }
-                    this.after_change();
-                    Ok(())
-                }
+            if let Some(id) = active {
+                return this.remove(&id, false);
             }
+            {
+                let mut w = this.world.borrow_mut();
+                w.status.enrollment = Enrollment::None;
+                w.status.connection = Connection::Disconnected;
+            }
+            this.after_change();
+            Ok(())
         })
     }
 

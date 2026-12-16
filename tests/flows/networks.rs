@@ -180,6 +180,51 @@ fn the_limit_keeps_the_invite() {
     assert!(!h.has("Ya guardaste 10 redes"), "{:?}", h.texts());
 }
 
+/// The real IPC backend against the stand-in service: switching sends
+/// `SwitchNetwork`, its events move the header, and removing sends
+/// `RemoveNetwork` with "Dar de baja" on.
+#[test]
+fn switch_and_remove_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+
+    use super::common::service::{FakeService, cliente_org};
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    let backend = || {
+        let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+        BackendHandle(std::rc::Rc::new(IpcBackend::new(client)))
+    };
+    let mut h = Harness::with_backend(opts(Scenario::Member, None), backend());
+    h.wait_for("Acme");
+    h.click("Acme");
+    h.wait_for("Cliente");
+    h.click("Cliente");
+    h.wait_for("Ahora estás en Cliente");
+    assert_eq!(
+        service.world.lock().unwrap().switches,
+        vec![(cliente_org(), false)]
+    );
+
+    let id = NetworkId(cliente_org().to_string());
+    let mut h = Harness::with_backend(
+        opts(
+            Scenario::Member,
+            Some((Tab::Settings, Route::NetworkDetail(id))),
+        ),
+        backend(),
+    );
+    h.wait_for("Quitar red de este equipo");
+    h.click("Quitar red de este equipo");
+    h.click("Quitar red");
+    h.wait_for("Quitaste Cliente");
+    assert_eq!(
+        service.world.lock().unwrap().removed,
+        vec![(cliente_org(), true)]
+    );
+}
+
 /// N07: opening the switcher checks a pending network, which shows as
 /// approved with a badge.
 #[test]

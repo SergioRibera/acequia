@@ -398,17 +398,14 @@ impl MockBackend {
             } else {
                 None
             };
-            match step {
-                Some(step) => {
-                    if let Some(switch) = world.switch.as_mut() {
-                        switch.step = step;
-                    }
-                    (false, from)
+            if let Some(step) = step {
+                if let Some(switch) = world.switch.as_mut() {
+                    switch.step = step;
                 }
-                None => {
-                    world.switch = None;
-                    (true, from)
-                }
+                (false, from)
+            } else {
+                world.switch = None;
+                (true, from)
             }
         };
         self.after_change();
@@ -455,27 +452,26 @@ impl MockBackend {
         self.emit_networks();
     }
 
-    pub(super) fn switch_to(&self, id: NetworkId, confirmed: bool) -> SwitchResult {
+    pub(super) fn switch_to(&self, id: &NetworkId, confirmed: bool) -> SwitchResult {
         let world = self.world.borrow();
-        let Some(target) = world.networks.get(&id) else {
+        let Some(target) = world.networks.get(id) else {
             return Err(BackendError::Refused("Esa red ya no está guardada.".into()));
         };
         if !target.state.ready() {
             return Err(refusal(target.state));
         }
-        if world.networks.active.as_ref() == Some(&id) && world.switch.is_none() {
+        if world.networks.active.as_ref() == Some(id) && world.switch.is_none() {
             return Ok(SwitchOutcome::Started);
         }
         let exit = world.status.exit_node.as_ref().map(|e| e.name.clone());
-        if !confirmed && (exit.is_some() || (world.kill_switch && world.status.exit_node.is_some()))
-        {
+        if !confirmed && exit.is_some() {
             return Ok(SwitchOutcome::Confirm(SwitchConfirm {
                 exit_node: exit,
                 kill_switch_blocks: world.kill_switch,
             }));
         }
         drop(world);
-        self.begin_switch(&id);
+        self.begin_switch(id);
         Ok(SwitchOutcome::Started)
     }
 

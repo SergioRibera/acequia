@@ -1,7 +1,8 @@
-//! Several networks, one active (page 09, design/networks.md): the header
-//! switcher and its panel (N01, N02, N07, N18, MN02), switching (N03 to
-//! N06), the saved networks' screens (N08 to N14, N19), adding one (N11)
-//! and the limit (N20).
+//! Several networks, one active (page 09, design/networks.md).
+//!
+//! The header switcher and its panel (N01, N02, N07, N18, MN02), switching
+//! (N03 to N06), the saved networks' screens (N08 to N14, N19), adding one
+//! (N11) and the limit (N20).
 
 use freya::prelude::*;
 
@@ -271,7 +272,7 @@ impl Component for SwitcherPanel {
                 });
             }
         });
-        let list = networks.list.clone();
+        let list = networks.list;
         let single = list.len() <= 1;
         let mut items = Vec::new();
         for (i, network) in list.iter().enumerate() {
@@ -286,8 +287,6 @@ impl Component for SwitcherPanel {
             );
         }
         let keys = {
-            let backend = backend.clone();
-            let list = list.clone();
             move |e: Event<KeyboardEventData>| {
                 let len = list.len();
                 if len == 0 {
@@ -366,7 +365,7 @@ impl Component for SwitcherPanel {
                 .layer(Layer::Overlay)
                 .width(Size::window_percent(100.))
                 .height(Size::window_percent(100.))
-                .main_align(Alignment::end())
+                .content(Content::flex())
                 .on_key_down(keys)
                 .child(
                     rect()
@@ -485,7 +484,7 @@ impl Component for ConfirmSwitch {
                 ),
             ));
         }
-        let go = id.clone();
+        let go = id;
         let cancel_btn = cancel.clone();
         let body = rect()
             .width(Size::fill())
@@ -719,15 +718,12 @@ pub fn switching_body(
 
 /// The tile, name and state of a network atop its screens.
 fn identity(network: &SavedNetwork, p: Palette) -> Element {
-    let state = match network.state {
-        NetworkState::Active => "Activa".to_owned(),
-        _ => {
-            let word = crate::ui::kit::state_label(network.state, p).1;
-            match network.last_used {
-                Some(when) => format!("{word}, usada {}", ago(when)),
-                None => word.to_owned(),
-            }
+    let word = crate::ui::kit::state_label(network.state, p).1;
+    let state = match network.last_used {
+        Some(when) if network.state != NetworkState::Active => {
+            format!("{word}, usada {}", ago(when))
         }
+        _ => word.to_owned(),
     };
     rect()
         .horizontal()
@@ -1331,7 +1327,7 @@ impl Component for LoginScreen {
             format!("Continuar con {provider}")
         };
         page(
-            StackHeader::new(network.label.clone(), store.back_action()),
+            StackHeader::new(network.label, store.back_action()),
             body,
             Some(
                 stack_bar(
@@ -1416,7 +1412,7 @@ impl Component for RevokedScreen {
             });
         };
         page(
-            StackHeader::new(network.label.clone(), store.back_action()),
+            StackHeader::new(network.label, store.back_action()),
             body,
             Some(
                 stack_bar(
