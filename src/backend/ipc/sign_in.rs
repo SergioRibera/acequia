@@ -24,7 +24,7 @@ use istmo_web_auth::{
     CallbackSpec, SignInOptions, WebAuthClient, WebAuthClientExt as _, WebAuthError,
 };
 
-use super::{join_outcome, map_error, unexpected};
+use super::{join_outcome, join_refusal, map_error, unexpected};
 use crate::backend::types::{CoordinatorInfo, Enrollment};
 use crate::backend::{BackendError, Pending};
 
@@ -86,7 +86,8 @@ pub(super) fn probe(
         let reply = client
             .request_async(&Request::Enrollment(Box::new(target.clone())))
             .await
-            .map_err(map_error)?;
+            .map_err(map_error)
+            .map_err(join_refusal)?;
         let Reply::Enrollment(view) = reply else {
             return Err(unexpected());
         };
@@ -153,7 +154,8 @@ pub(super) fn sign_in(client: Client, state: JoiningState, name: String) -> Pend
             match client
                 .request_async(&Request::LinkLogin(Box::new(proof)))
                 .await
-                .map_err(map_error)?
+                .map_err(map_error)
+                .map_err(join_refusal)?
             {
                 Reply::Linked(_) => return Ok(Enrollment::Enrolled),
                 _ => return Err(unexpected()),
@@ -164,7 +166,12 @@ pub(super) fn sign_in(client: Client, state: JoiningState, name: String) -> Pend
             via: EnrollVia::Login(proof),
             name: None,
         }));
-        match client.request_async(&enroll).await.map_err(map_error)? {
+        match client
+            .request_async(&enroll)
+            .await
+            .map_err(map_error)
+            .map_err(join_refusal)?
+        {
             Reply::Done => join_outcome(&client).await,
             _ => Err(unexpected()),
         }
@@ -192,7 +199,12 @@ pub(super) fn join_open(
             via: EnrollVia::Open,
             name,
         }));
-        match client.request_async(&enroll).await.map_err(map_error)? {
+        match client
+            .request_async(&enroll)
+            .await
+            .map_err(map_error)
+            .map_err(join_refusal)?
+        {
             Reply::Done => join_outcome(&client).await,
             _ => Err(unexpected()),
         }
@@ -232,7 +244,8 @@ async fn browser_login(
             start,
         })))
         .await
-        .map_err(map_error)?;
+        .map_err(map_error)
+        .map_err(join_refusal)?;
     let Reply::LoginStarted(started) = reply else {
         return Err(unexpected());
     };
