@@ -135,6 +135,10 @@ pub const REDEEM_FAILURES: u32 = 10;
 /// Window of [`REDEEM_FAILURES`].
 pub const REDEEM_WINDOW: Duration = Duration::from_mins(10);
 
+/// Window of the per-source limits on registrations without an invite and
+/// on provider logins.
+pub const ENROLL_WINDOW: Duration = Duration::from_hours(1);
+
 /// Longest wait for the transport to take the `Close` notices at shutdown.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
@@ -206,6 +210,11 @@ pub struct ServerConfig {
     /// before network admins are told it is down (`ExitNodeDown`); it
     /// coming back after that is told as `ExitNodeUp`.
     pub exit_down_after: Duration,
+    /// Registrations without an invite (open joins and provider logins)
+    /// one source (IPv4 `/24`, IPv6 `/56`) may attempt per hour.
+    pub enrollments_per_source: u32,
+    /// Provider logins one source may start per hour.
+    pub logins_per_source: u32,
 }
 
 impl Default for ServerConfig {
@@ -232,6 +241,8 @@ impl Default for ServerConfig {
             sweep_interval: Duration::from_secs(60),
             relay: None,
             exit_down_after: Duration::from_secs(300),
+            enrollments_per_source: 10,
+            logins_per_source: 60,
         }
     }
 }
@@ -325,6 +336,10 @@ struct Shared<C> {
     exits_down: std::sync::Mutex<std::collections::HashSet<DeviceId>>,
     /// Failed redemptions per source.
     redemptions: sources::FailureLimit,
+    /// Registrations without an invite per source.
+    enrollments: sources::RateLimit,
+    /// Provider logins started per source.
+    logins: sources::RateLimit,
 }
 
 /// A bound control server.
@@ -497,6 +512,8 @@ impl<C: Clock + 'static> Server<C> {
         background.spawn(prune_changes(Arc::clone(&coordinator)));
 
         let mut events = socket.events();
+        let enrollments = sources::RateLimit::new(config.enrollments_per_source, ENROLL_WINDOW);
+        let logins = sources::RateLimit::new(config.logins_per_source, ENROLL_WINDOW);
         let shared = Arc::new(Shared {
             coordinator,
             router,
@@ -506,6 +523,8 @@ impl<C: Clock + 'static> Server<C> {
             relay: relay_clients,
             exits_down: std::sync::Mutex::default(),
             redemptions: sources::FailureLimit::new(REDEEM_FAILURES, REDEEM_WINDOW),
+            enrollments,
+            logins,
         });
         background.spawn(watch_revision(Arc::clone(&shared)));
         background.spawn(maintain(Arc::clone(&shared)));

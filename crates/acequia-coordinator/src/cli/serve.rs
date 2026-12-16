@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use acequia_coordinator::config::Settings;
 use acequia_coordinator::server::Server;
+use acequia_coordinator::web::WebServer;
 use istmo_core::{Runtime, RuntimeConfig, RuntimeInit};
 use istmo_plugins::{Readiness, ServiceContext, ServiceHost};
 
-use super::{CliError, fetcher, invite_links, open};
+use super::{CliError, enrollment, fetcher, invite_links, open};
 
 /// The name service managers know the coordinator by: systemd unit, launchd
 /// label and Windows service name.
@@ -89,10 +90,15 @@ pub(super) fn run(settings: Settings) -> Result<(), CliError> {
 async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError> {
     let key = settings.transport_key_file.load()?;
     let admin = open(settings).await?;
-    let admin = Arc::new(match invite_links(settings, &key) {
+    let admin = match invite_links(settings, &key) {
         Some(links) => admin.with_invite_links(links),
         None => admin,
-    });
+    };
+    let admin = Arc::new(admin.with_enrollment(enrollment(settings)?));
+    let web = match settings.enrollment.web_listen {
+        Some(addr) => Some(WebServer::bind(addr).await?),
+        None => None,
+    };
     let server = Server::bind(Arc::clone(&admin), &key, settings.serve.clone())
         .await?
         .with_blocklist_refresh(fetcher(settings)?);
@@ -103,6 +109,16 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
         listen = %server.local_addr()?,
         "coordinator serving"
     );
+    let (web_stop, web_stopped) = tokio::sync::oneshot::channel::<()>();
+    let web_task = match web {
+        Some(web) => {
+            tracing::info!(listen = %web.local_addr()?, "web endpoint serving");
+            Some(tokio::spawn(web.run(Arc::clone(&admin), async {
+                let _ = web_stopped.await;
+            })))
+        }
+        None => None,
+    };
     if let Err(error) = ctx.ready() {
         tracing::warn!(%error, "cannot report readiness to the service manager");
     }
@@ -113,6 +129,12 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
         result = server.run(ctx.stopped()) => result,
         never = watchdog(ctx) => match never {},
     };
+    let _ = web_stop.send(());
+    if let Some(task) = web_task
+        && let Err(error) = task.await
+    {
+        tracing::error!(%error, "web endpoint task failed");
+    }
     admin.store().close().await;
     Ok(result?)
 }

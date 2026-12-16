@@ -10,6 +10,7 @@ mod convert;
 mod devices;
 mod groups;
 mod invites;
+mod login;
 mod netmap;
 mod policy;
 mod replicas;
@@ -34,6 +35,7 @@ pub use blocklists::{
 };
 pub use groups::GroupMembers;
 pub use invites::{Admission, InviteLinks, NewInvite, NewInviteTarget};
+pub use login::{CallbackOutcome, CallbackQuery, Enrollment, LOGIN_TTL, MAX_LOGINS_PER_KEY};
 pub use netmap::{
     Affected, DEFAULT_INCREMENTAL_LIMIT, NetmapCacheStats, NetmapUpdate, PolicyReport,
 };
@@ -55,6 +57,8 @@ pub struct Coordinator<C = SystemClock> {
     netmaps: netmap::Cache,
     /// What invite links carry besides the code; `None`: no links.
     links: Option<InviteLinks>,
+    /// How devices join without an invite, and the identity providers.
+    enrollment: login::Enrollment,
     /// Impact measurements: one at a time, kept, budgeted per admin.
     previews: admin::Previews,
     /// When network admins last heard each kind of notice about each exit
@@ -135,6 +139,7 @@ impl<C: Clock> Coordinator<C> {
             clock,
             netmaps: netmap::Cache::default(),
             links: None,
+            enrollment: login::Enrollment::default(),
             previews: admin::Previews::default(),
             exit_notices: std::sync::Mutex::default(),
         }

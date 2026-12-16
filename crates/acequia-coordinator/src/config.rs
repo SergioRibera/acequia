@@ -52,6 +52,32 @@
 //!
 //! [blocklists]
 //! allow_private_destinations = false
+//!
+//! # Devices joining without an invite and identity providers.
+//! [enrollment]
+//! mode = "providers"            # "invite" (default), "providers" or "open"
+//! approval = false
+//! default_groups = ["staff"]
+//! max_devices_per_user = 10
+//! joins_per_source_per_hour = 10
+//! logins_per_source_per_hour = 60
+//!
+//! # Plain HTTP behind the TLS proxy serving the public URL: the
+//! # providers' callback and the join page.
+//! [web]
+//! listen = "127.0.0.1:7480"
+//! public_url = "https://join.acme.example"
+//!
+//! [[providers]]
+//! id = "google"
+//! name = "Google"
+//! issuer = "https://accounts.google.com"
+//! client_id = "1234.apps.googleusercontent.com"
+//! client_secret_file = "/etc/acequia-coordinator/google.secret"
+//! scopes = ["openid", "email", "profile"]
+//! allowed_domains = ["acme.example"]
+//! [providers.required_claims]
+//! hd = ["acme.example"]
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -62,6 +88,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use acequia_core::control::{EnrollmentMode, ProviderId, ProviderName};
 use acequia_core::{
     CoordinatorCountError, CoordinatorEndpoint, DnsNameError, HostName, MAX_COORDINATORS,
     OrgDomain, OrgName, OrgNameError,
@@ -74,6 +101,8 @@ use confex::{
 use serde::{Deserialize, Serialize};
 
 use crate::keys::{OrgKeyFile, TransportKeyFile};
+use crate::model::GroupName;
+use crate::oidc::{ClientSecret, ProviderSettings};
 use crate::server::ServerConfig;
 
 /// App id for istmo's paths: the directory name under each base directory.
@@ -119,6 +148,85 @@ pub struct Config {
     /// Downloads of blocklist sources.
     #[config(merge = "deep")]
     pub blocklists: BlocklistsConfig,
+    /// Devices joining without an invite.
+    #[config(merge = "deep")]
+    pub enrollment: EnrollmentConfig,
+    /// The HTTP endpoint behind the TLS proxy.
+    #[config(merge = "deep")]
+    pub web: WebConfig,
+    /// Identity providers, in the order sign-in buttons show them.
+    pub providers: Option<Vec<ProviderConfig>>,
+}
+
+/// `enrollment.mode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnrollmentModeConfig {
+    /// Only invites.
+    Invite,
+    /// Invites, and provider logins creating accounts.
+    Providers,
+    /// Anyone, as a guest; provider logins too.
+    Open,
+}
+
+/// `[enrollment]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EnrollmentConfig {
+    /// How devices may join. Default: `invite`.
+    pub mode: Option<EnrollmentModeConfig>,
+    /// Devices that join without an invite wait for an admin's approval.
+    /// Default: false.
+    pub approval: Option<bool>,
+    /// Groups accounts created by enrollment join (by name).
+    pub default_groups: Option<Vec<String>>,
+    /// Live devices an account may have before it can register more by
+    /// itself; 0 for no limit. Default: 0.
+    pub max_devices_per_user: Option<u32>,
+    /// Registrations without an invite one IPv4 `/24` or IPv6 `/56` may
+    /// attempt per hour. Default: 10.
+    pub joins_per_source_per_hour: Option<u32>,
+    /// Provider logins one source may start per hour. Default: 60.
+    pub logins_per_source_per_hour: Option<u32>,
+}
+
+/// `[web]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebConfig {
+    /// TCP address of the plain HTTP listener; without it nothing is
+    /// served. Put a TLS proxy in front of it.
+    pub listen: Option<SocketAddr>,
+    /// Public origin of the listener (`https://host[:port]`), where
+    /// providers redirect to (`<public_url>/auth/callback`, registered at
+    /// every provider). Default: `https://<invite.web_host>`.
+    pub public_url: Option<String>,
+}
+
+/// One `[[providers]]` entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderConfig {
+    /// Id nodes name it by (`[a-z0-9-]`, at most 32).
+    pub id: String,
+    /// Sign-in button text. Default: the id.
+    pub name: Option<String>,
+    /// Issuer URL, exactly as its ID tokens carry it.
+    pub issuer: String,
+    /// The coordinator's client id at the provider.
+    pub client_id: String,
+    /// The client secret; prefer `client_secret_file`.
+    pub client_secret: Option<String>,
+    /// File holding the client secret (one line; not readable by group or
+    /// others).
+    pub client_secret_file: Option<PathBuf>,
+    /// Scopes asked for. Default: `openid email profile`.
+    pub scopes: Option<Vec<String>>,
+    /// Admit only verified emails in these domains.
+    pub allowed_domains: Option<Vec<String>>,
+    /// Claims accounts must carry, each with the values accepted.
+    pub required_claims: Option<BTreeMap<String, Vec<String>>>,
 }
 
 /// `[blocklists]` section.
@@ -328,6 +436,37 @@ pub enum ConfigError {
     /// A `netmap` limit is zero.
     #[error("netmap.{0} must be at least 1")]
     NetmapZero(&'static str),
+    /// An `enrollment` limit is zero.
+    #[error("enrollment.{0} must be at least 1")]
+    EnrollmentZero(&'static str),
+    /// A default group name is not a group name.
+    #[error("enrollment.default_groups: `{0}` is not a group name")]
+    DefaultGroup(String),
+    /// `web.public_url` is not an `https` origin.
+    #[error("web.public_url must be an https origin (http only on loopback)")]
+    PublicUrl,
+    /// Providers are configured but nothing serves their callback.
+    #[error("providers need web.listen and a public URL (web.public_url or invite.web_host)")]
+    ProvidersWithoutWeb,
+    /// A provider entry is invalid.
+    #[error("provider `{id}`: {what}")]
+    Provider {
+        /// The entry's id.
+        id: String,
+        /// What is wrong.
+        what: String,
+    },
+    /// A provider's secret file cannot be read.
+    #[error("provider `{id}`: cannot read client_secret_file {path}")]
+    ProviderSecret {
+        /// The entry's id.
+        id: String,
+        /// The file.
+        path: PathBuf,
+        /// What the system said.
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// Platform directories, from istmo.
@@ -413,6 +552,27 @@ pub struct Settings {
     pub serve: ServerConfig,
     /// Addresses blocklist sources may be downloaded from.
     pub blocklist_destinations: Destinations,
+    /// Enrollment without invites and identity providers.
+    pub enrollment: EnrollmentSettings,
+}
+
+/// Enrollment and sign-in settings with defaults applied.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EnrollmentSettings {
+    /// The mode.
+    pub mode: EnrollmentMode,
+    /// Self-enrolled devices wait for approval.
+    pub approval: bool,
+    /// Groups new self-enrolled accounts join.
+    pub default_groups: Vec<GroupName>,
+    /// Live devices per account for self-service registration.
+    pub max_devices_per_user: Option<u32>,
+    /// The HTTP listener, if any.
+    pub web_listen: Option<SocketAddr>,
+    /// Public origin of the HTTP listener, if known.
+    pub public_url: Option<String>,
+    /// The providers.
+    pub providers: Vec<ProviderSettings>,
 }
 
 impl Config {
@@ -495,6 +655,13 @@ impl Config {
             .unwrap_or_else(|| state_dir.join(TRANSPORT_KEY_FILE));
         let mut serve = self.serve.resolve()?;
         self.netmap.apply(&mut serve)?;
+        let enrollment = resolve_enrollment(
+            &self.enrollment,
+            &self.web,
+            self.providers.as_deref().unwrap_or_default(),
+            invite_links.web_host.as_ref(),
+            &mut serve,
+        )?;
         Ok(Settings {
             log: self.log.unwrap_or_else(|| "info".to_owned()),
             state_dir,
@@ -511,8 +678,155 @@ impl Config {
             } else {
                 Destinations::Public
             },
+            enrollment,
         })
     }
+}
+
+fn resolve_enrollment(
+    config: &EnrollmentConfig,
+    web: &WebConfig,
+    providers: &[ProviderConfig],
+    web_host: Option<&HostName>,
+    serve: &mut ServerConfig,
+) -> Result<EnrollmentSettings, ConfigError> {
+    let positive = |value: Option<u32>, name| match value {
+        Some(0) => Err(ConfigError::EnrollmentZero(name)),
+        other => Ok(other),
+    };
+    if let Some(n) = positive(
+        config.joins_per_source_per_hour,
+        "joins_per_source_per_hour",
+    )? {
+        serve.enrollments_per_source = n;
+    }
+    if let Some(n) = positive(
+        config.logins_per_source_per_hour,
+        "logins_per_source_per_hour",
+    )? {
+        serve.logins_per_source = n;
+    }
+    let default_groups = config
+        .default_groups
+        .iter()
+        .flatten()
+        .map(|name| {
+            GroupName::try_from(name.as_str()).map_err(|_| ConfigError::DefaultGroup(name.clone()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let public_url = match (&web.public_url, web_host) {
+        (Some(url), _) => {
+            let trimmed = url.trim_end_matches('/');
+            let origin = url::Url::parse(trimmed).map_err(|_| ConfigError::PublicUrl)?;
+            if !crate::oidc::valid_issuer(trimmed) || origin.path() != "/" {
+                return Err(ConfigError::PublicUrl);
+            }
+            Some(trimmed.to_owned())
+        }
+        (None, Some(host)) => Some(format!("https://{host}")),
+        (None, None) => None,
+    };
+    let providers = providers
+        .iter()
+        .map(resolve_provider)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut seen = std::collections::BTreeSet::new();
+    for provider in &providers {
+        if !seen.insert(provider.id.clone()) {
+            return Err(ConfigError::Provider {
+                id: provider.id.to_string(),
+                what: "the id is used twice".to_owned(),
+            });
+        }
+    }
+    if !providers.is_empty() && (web.listen.is_none() || public_url.is_none()) {
+        return Err(ConfigError::ProvidersWithoutWeb);
+    }
+    Ok(EnrollmentSettings {
+        mode: match config.mode {
+            None | Some(EnrollmentModeConfig::Invite) => EnrollmentMode::Invite,
+            Some(EnrollmentModeConfig::Providers) => EnrollmentMode::Providers,
+            Some(EnrollmentModeConfig::Open) => EnrollmentMode::Open,
+        },
+        approval: config.approval.unwrap_or(false),
+        default_groups,
+        max_devices_per_user: config.max_devices_per_user.filter(|&max| max > 0),
+        web_listen: web.listen,
+        public_url,
+        providers,
+    })
+}
+
+fn resolve_provider(config: &ProviderConfig) -> Result<ProviderSettings, ConfigError> {
+    let invalid = |what: &str| ConfigError::Provider {
+        id: config.id.clone(),
+        what: what.to_owned(),
+    };
+    let id =
+        ProviderId::try_from(config.id.as_str()).map_err(|error| invalid(&error.to_string()))?;
+    let name = ProviderName::try_from(config.name.clone().unwrap_or_else(|| config.id.clone()))
+        .map_err(|error| invalid(&error.to_string()))?;
+    if !crate::oidc::valid_issuer(&config.issuer) {
+        return Err(invalid(
+            "issuer must be an https URL (http only on loopback)",
+        ));
+    }
+    if config.client_id.is_empty() {
+        return Err(invalid("client_id is empty"));
+    }
+    let secret = match (&config.client_secret, &config.client_secret_file) {
+        (Some(secret), None) => secret.clone(),
+        (None, Some(path)) => read_secret(&config.id, path)?,
+        (Some(_), Some(_)) => {
+            return Err(invalid("set client_secret or client_secret_file, not both"));
+        }
+        (None, None) => return Err(invalid("client_secret_file is missing")),
+    };
+    if secret.is_empty() {
+        return Err(invalid("the client secret is empty"));
+    }
+    Ok(ProviderSettings {
+        id,
+        name,
+        issuer: config.issuer.clone(),
+        client_id: config.client_id.clone(),
+        client_secret: ClientSecret::from(secret),
+        scopes: config.scopes.clone().unwrap_or_default(),
+        allowed_domains: config
+            .allowed_domains
+            .iter()
+            .flatten()
+            .map(|domain| domain.trim().to_ascii_lowercase())
+            .collect(),
+        required_claims: config.required_claims.clone().unwrap_or_default(),
+    })
+}
+
+fn read_secret(id: &str, path: &Path) -> Result<String, ConfigError> {
+    let failed = |source| ConfigError::ProviderSecret {
+        id: id.to_owned(),
+        path: path.to_owned(),
+        source,
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(path)
+            .map_err(failed)?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err(ConfigError::Provider {
+                id: id.to_owned(),
+                what: format!(
+                    "{} is readable by group or others; chmod 600 it",
+                    path.display()
+                ),
+            });
+        }
+    }
+    let text = zeroize::Zeroizing::new(std::fs::read_to_string(path).map_err(failed)?);
+    Ok(text.trim().to_owned())
 }
 
 impl NetmapConfig {
@@ -728,6 +1042,80 @@ mod tests {
         };
         let settings = config.resolve(&paths(root)).unwrap();
         assert_eq!(settings.blocklist_destinations, Destinations::Any);
+    }
+
+    #[test]
+    fn providers_and_enrollment_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        let secret = dir.path().join("idp.secret");
+        std::fs::write(&secret, "s3cret\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        std::fs::write(
+            &file,
+            format!(
+                "[enrollment]\nmode = \"open\"\napproval = true\ndefault_groups = [\"guests\"]\n\
+                 max_devices_per_user = 3\njoins_per_source_per_hour = 2\n\
+                 [web]\nlisten = \"127.0.0.1:7480\"\npublic_url = \"https://join.acme.example/\"\n\
+                 [[providers]]\nid = \"corp\"\nname = \"Corp SSO\"\n\
+                 issuer = \"https://idp.acme.example\"\nclient_id = \"acequia\"\n\
+                 client_secret_file = {secret:?}\nallowed_domains = [\"ACME.example\"]\n\
+                 [providers.required_claims]\ngroups = [\"vpn\"]\n"
+            ),
+        )
+        .unwrap();
+        let settings = Config::load(&file, true, Overrides::default())
+            .unwrap()
+            .resolve(&paths(dir.path()))
+            .unwrap();
+        let enrollment = &settings.enrollment;
+        assert_eq!(enrollment.mode, EnrollmentMode::Open);
+        assert!(enrollment.approval);
+        assert_eq!(enrollment.max_devices_per_user, Some(3));
+        assert_eq!(settings.serve.enrollments_per_source, 2);
+        assert_eq!(
+            enrollment.public_url.as_deref(),
+            Some("https://join.acme.example")
+        );
+        let provider = &enrollment.providers[0];
+        assert_eq!(provider.client_secret.expose(), "s3cret");
+        assert_eq!(provider.allowed_domains, ["acme.example"]);
+        assert_eq!(provider.required_claims["groups"], ["vpn"]);
+        assert!(!format!("{provider:?}").contains("s3cret"));
+
+        // Providers without a callback endpoint are refused.
+        let config = Config {
+            providers: Some(vec![ProviderConfig {
+                id: "corp".to_owned(),
+                issuer: "https://idp.acme.example".to_owned(),
+                client_id: "acequia".to_owned(),
+                client_secret: Some("x".to_owned()),
+                ..ProviderConfig::default()
+            }]),
+            ..Config::default()
+        };
+        assert!(matches!(
+            config.resolve(&paths(dir.path())),
+            Err(ConfigError::ProvidersWithoutWeb)
+        ));
+        let config = Config {
+            providers: Some(vec![ProviderConfig {
+                id: "corp".to_owned(),
+                issuer: "http://idp.acme.example".to_owned(),
+                client_id: "acequia".to_owned(),
+                client_secret: Some("x".to_owned()),
+                ..ProviderConfig::default()
+            }]),
+            ..Config::default()
+        };
+        assert!(matches!(
+            config.resolve(&paths(dir.path())),
+            Err(ConfigError::Provider { .. })
+        ));
     }
 
     #[test]

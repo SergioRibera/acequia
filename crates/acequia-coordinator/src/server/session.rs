@@ -21,10 +21,11 @@ use std::sync::atomic::Ordering;
 use acequia_core::control::admin::{AdminError, AdminRequest, AdminResponse};
 use acequia_core::control::{
     Approval, AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage,
-    Connect, ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Forget,
-    HeldPair, Incoming, InviteRejection, Lookup, LookupAnswer, LookupResult, NetmapAck,
-    NetmapChunk, NetmapPayload, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion,
-    RedeemInvite, RelayOffer, ServerHello, ServerMessage, TransferId, encode_value, split,
+    Connect, ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Enroll,
+    Forget, HeldPair, Incoming, InviteRejection, LoginCall, LoginRejection, LoginReply,
+    LoginRequest, LoginResponse, Lookup, LookupAnswer, LookupResult, NetmapAck, NetmapChunk,
+    NetmapPayload, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite,
+    RelayOffer, ServerHello, ServerMessage, TransferId, encode_value, split,
 };
 use acequia_core::{
     DeviceId, DevicePublicKey, NetmapVersion, OrgId, PostureReport, PostureRequired,
@@ -573,6 +574,8 @@ impl<C: Clock + 'static> Session<C> {
                 self.send(ServerMessage::Keepalive(probe)).await
             }
             (Phase::Identify, ClientMessage::Redeem(request)) => self.redeem(request).await,
+            (Phase::Identify, ClientMessage::Enroll(request)) => self.enroll(*request).await,
+            (_, ClientMessage::Login(request)) => self.login(*request).await,
             (Phase::Identify, ClientMessage::Authenticate(request)) => {
                 self.authenticate(request).await
             }
@@ -590,7 +593,9 @@ impl<C: Clock + 'static> Session<C> {
             ) => self.error(ControlError::NotAuthenticated).await,
             (
                 Phase::Streaming(_) | Phase::Waiting(_),
-                ClientMessage::Redeem(_) | ClientMessage::Authenticate(_),
+                ClientMessage::Redeem(_)
+                | ClientMessage::Authenticate(_)
+                | ClientMessage::Enroll(_),
             ) => self.error(ControlError::AlreadyAuthenticated).await,
             (Phase::Waiting(_), ClientMessage::Admin(request)) => {
                 let answer = AdminResponse {
@@ -655,6 +660,104 @@ impl<C: Clock + 'static> Session<C> {
                     .await
             }
             Err(error) => self.failed(&error).await,
+        }
+    }
+
+    /// Registers the device without an invite (open enrollment or a
+    /// finished provider login).
+    async fn enroll(&mut self, request: Enroll) -> Flow {
+        if request.public_key != self.key {
+            tracing::info!(session = %self.id, "enrollment with a key other than the session's");
+            return self.refuse(ControlError::KeyMismatch).await;
+        }
+        let source = Source::from(self.peer);
+        if !self.shared.enrollments.take(source) {
+            tracing::info!(session = %self.id, "too many enrollments from this source");
+            return self
+                .refuse(ControlError::EnrollRejected(LoginRejection::Limited))
+                .await;
+        }
+        let enrolled = self.shared.coordinator.enroll(&self.key, &request).await;
+        match enrolled {
+            Ok((registration, notice)) => {
+                let device = registration.record.id();
+                if self
+                    .send(ServerMessage::Registered(Box::new(registration)))
+                    .await
+                    != Flow::Continue
+                {
+                    return Flow::Close;
+                }
+                deliver_notices(&self.shared, notice.into_iter().collect()).await;
+                self.admit(device, request.outbound_budget, Vec::new())
+                    .await
+            }
+            Err(error) => self.failed(&error).await,
+        }
+    }
+
+    /// Answers a login call: before identification (a node about to
+    /// register), or for the identified device (linking an identity to its
+    /// owner).
+    async fn login(&mut self, request: LoginRequest) -> Flow {
+        let LoginRequest { id, call } = request;
+        let device = match &self.phase {
+            Phase::Streaming(streaming) => Some(streaming.device),
+            Phase::Hello | Phase::Identify | Phase::Waiting(_) => None,
+        };
+        let identified = matches!(self.phase, Phase::Streaming(_));
+        let result = match call {
+            LoginCall::Enrollment => Ok(LoginReply::Enrollment(
+                self.shared.coordinator.enrollment_info(),
+            )),
+            LoginCall::Start(start) => {
+                let source = Source::from(self.peer);
+                let allowed = if identified {
+                    self.allowed()
+                } else {
+                    self.shared.logins.take(source)
+                };
+                if allowed {
+                    self.shared
+                        .coordinator
+                        .start_login(&self.key, &start)
+                        .await
+                        .map(LoginReply::Started)
+                        .map_err(|error| self.login_rejection(&error))
+                } else {
+                    Err(LoginRejection::Limited)
+                }
+            }
+            LoginCall::Finish(proof) => match device {
+                Some(device) if self.allowed() => self
+                    .shared
+                    .coordinator
+                    .link_login(device, &self.key, &proof)
+                    .await
+                    .map(LoginReply::Linked)
+                    .map_err(|error| self.login_rejection(&error)),
+                Some(_) => Err(LoginRejection::Limited),
+                // Registering devices present their code in `Enroll`; a
+                // waiting device links nothing before it is admitted.
+                None => Err(LoginRejection::Closed),
+            },
+        };
+        let answer = LoginResponse { id, result };
+        self.send(ServerMessage::Login(Box::new(answer))).await
+    }
+
+    /// What a node is told when a login call failed.
+    fn login_rejection(&self, error: &Error) -> LoginRejection {
+        match error {
+            Error::Login(reason) => {
+                tracing::info!(session = %self.id, %reason, "login refused");
+                *reason
+            }
+            Error::DeviceRevoked(_) | Error::UnknownDevice(_) => LoginRejection::Invalid,
+            error => {
+                tracing::error!(session = %self.id, %error, "login failed");
+                LoginRejection::Internal
+            }
         }
     }
 

@@ -87,6 +87,17 @@ qrcode             = { version = "0.14", default-features = false }
 postcard           = { version = "1.2", default-features = false, features = ["use-std"] }
 # One storage layer over SQLite and Postgres through the `Any` driver.
 sqlx               = { version = "0.9", default-features = false, features = ["any", "sqlite-bundled", "postgres", "migrate", "macros", "runtime-tokio", "tls-rustls-ring-native-roots"] }
+# Coordinator sign-in (OIDC): ID token signatures (RS256/PS256/ES256/EdDSA)
+# and the PKCE S256 hash with the ring already in the tree through rustls.
+ring               = { version = "0.17", default-features = false, features = ["std"] }
+base64             = "0.22"
+# The coordinator's small HTTP endpoint (provider callback, join page):
+# hyper's HTTP/1 server, already in the tree through reqwest.
+hyper              = { version = "1.13", default-features = false, features = ["server", "http1"] }
+hyper-util         = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util     = "0.1"
+# Building and reading authorization and callback URLs.
+url                = "2.5"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi", "std"] }
 
 [workspace.lints.rust]

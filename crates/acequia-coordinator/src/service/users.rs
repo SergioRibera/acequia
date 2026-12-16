@@ -230,36 +230,46 @@ impl<C: Clock> Coordinator<C> {
         target: ClaimTarget,
     ) -> Result<User, Error> {
         let mut tx = self.directory_write().await?;
-        let mut current = self.load_user(&mut tx, placeholder).await?;
+        let survivor = self.claim_in(&mut tx, placeholder, target).await?;
+        tx.commit().await?;
+        tracing::info!(%placeholder, user = %survivor.id, "placeholder claimed");
+        Ok(survivor)
+    }
+
+    /// [`Self::claim_placeholder`] inside `tx`.
+    pub(super) async fn claim_in(
+        &self,
+        tx: &mut Tx,
+        placeholder: UserId,
+        target: ClaimTarget,
+    ) -> Result<User, Error> {
+        let mut current = self.load_user(tx, placeholder).await?;
         if current.kind != UserKind::Placeholder {
             return Err(Error::NotPlaceholder(placeholder));
         }
-        let survivor = match target {
+        match target {
             ClaimTarget::User(user) => {
-                let survivor = self.load_user(&mut tx, user).await?;
-                Self::absorb(&mut tx, placeholder, survivor).await?
+                let survivor = self.load_user(tx, user).await?;
+                Self::absorb(tx, placeholder, survivor).await
             }
             ClaimTarget::Identity { identity, name } => {
                 if let Some(survivor) = tx.user_by_identity(self.org, &identity).await? {
-                    Self::absorb(&mut tx, placeholder, survivor).await?
+                    Self::absorb(tx, placeholder, survivor).await
                 } else {
                     if let Some(name) = name
                         && name != current.name
                     {
-                        self.check_name_free(&mut tx, &name).await?;
+                        self.check_name_free(tx, &name).await?;
                         current.name = name;
                     }
                     current.kind = UserKind::Member {
                         identity: Some(identity),
                     };
                     tx.update_user(&current).await?;
-                    current
+                    Ok(current)
                 }
             }
-        };
-        tx.commit().await?;
-        tracing::info!(%placeholder, user = %survivor.id, "placeholder claimed");
-        Ok(survivor)
+        }
     }
 
     /// Moves everything of `placeholder` to the member `survivor` and
@@ -336,7 +346,7 @@ impl<C: Clock> Coordinator<C> {
             .ok_or_else(|| Error::UnknownUser(id.to_string()))
     }
 
-    async fn insert_user(
+    pub(super) async fn insert_user(
         &self,
         tx: &mut Tx,
         name: UserName,
@@ -354,6 +364,39 @@ impl<C: Clock> Coordinator<C> {
         };
         tx.insert_user(&user).await?;
         Ok(user)
+    }
+
+    /// `wanted` made into a user name nobody has: as is when free, else
+    /// with `-2` to `-9`, else with a random suffix; `None` when `wanted`
+    /// is not a name at all.
+    pub(super) async fn free_name(
+        &self,
+        tx: &mut Tx,
+        wanted: &str,
+    ) -> Result<Option<UserName>, Error> {
+        let base: String = wanted.trim().chars().take(56).collect();
+        let Ok(name) = UserName::try_from(base.as_str()) else {
+            return Ok(None);
+        };
+        if tx.user_by_name(self.org, &name).await?.is_none() {
+            return Ok(Some(name));
+        }
+        for n in 2..=9 {
+            let candidate = UserName::try_from(format!("{base}-{n}"))
+                .map_err(|_| Error::UserNameTaken(name.clone()))?;
+            if tx.user_by_name(self.org, &candidate).await?.is_none() {
+                return Ok(Some(candidate));
+            }
+        }
+        for _ in 0..RANDOM_NAME_ATTEMPTS {
+            let suffix = LocalId::random().map_err(Error::Randomness)?.to_string();
+            let candidate = UserName::try_from(format!("{base}-{}", &suffix[..6]))
+                .map_err(|_| Error::UserNameTaken(name.clone()))?;
+            if tx.user_by_name(self.org, &candidate).await?.is_none() {
+                return Ok(Some(candidate));
+            }
+        }
+        Err(Error::UserNameTaken(name))
     }
 
     async fn check_name_free(&self, tx: &mut Tx, name: &UserName) -> Result<(), Error> {

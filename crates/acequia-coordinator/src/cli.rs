@@ -447,6 +447,12 @@ pub(crate) enum CliError {
     /// The operation failed.
     #[error(transparent)]
     Coordinator(#[from] Error),
+    /// The identity providers could not be set up.
+    #[error(transparent)]
+    Oidc(#[from] acequia_coordinator::oidc::OidcError),
+    /// The HTTP endpoint could not start.
+    #[error(transparent)]
+    Web(#[from] acequia_coordinator::web::WebError),
     /// The log filter does not parse.
     #[error("invalid log filter `{filter}`")]
     LogFilter {
@@ -584,6 +590,28 @@ fn invite_links(settings: &Settings, key: &StaticKeypair) -> Option<InviteLinks>
         endpoints: links.endpoints.clone(),
         coordinator_key: key.coordinator_key(),
         web_host: links.web_host.clone(),
+    })
+}
+
+/// Enrollment and the identity providers as configured.
+fn enrollment(settings: &Settings) -> Result<acequia_coordinator::Enrollment, CliError> {
+    let config = &settings.enrollment;
+    let oidc = match &config.public_url {
+        Some(origin) if !config.providers.is_empty() => {
+            Some(std::sync::Arc::new(acequia_coordinator::oidc::Oidc::new(
+                config.providers.clone(),
+                format!("{origin}/auth/callback"),
+            )?))
+        }
+        Some(_) | None => None,
+    };
+    Ok(acequia_coordinator::Enrollment {
+        mode: config.mode,
+        approval: config.approval,
+        default_groups: config.default_groups.clone(),
+        max_devices_per_user: config.max_devices_per_user,
+        oidc,
+        origin: config.public_url.clone(),
     })
 }
 

@@ -90,6 +90,27 @@ impl FailureLimit {
     }
 }
 
+/// Attempts per source in a fixed window, successful or not: a source past
+/// `max` attempts is refused until its window ends.
+#[derive(Debug)]
+pub(super) struct RateLimit(FailureLimit);
+
+impl RateLimit {
+    pub(super) fn new(max: u32, window: Duration) -> Self {
+        Self(FailureLimit::new(max, window))
+    }
+
+    /// Counts an attempt of `source`; `false` (and not counted) when it
+    /// used up its window.
+    pub(super) fn take(&self, source: Source) -> bool {
+        if self.0.exhausted(source) {
+            return false;
+        }
+        self.0.failed(source);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +141,15 @@ mod tests {
         let expired = FailureLimit::new(1, Duration::ZERO);
         expired.failed(a);
         assert!(!expired.exhausted(a));
+    }
+
+    #[test]
+    fn rates_count_every_attempt() {
+        let limit = RateLimit::new(2, Duration::from_secs(60));
+        let a = Source::V4([192, 0, 2]);
+        assert!(limit.take(a));
+        assert!(limit.take(a));
+        assert!(!limit.take(a));
+        assert!(limit.take(Source::V4([192, 0, 3])));
     }
 }

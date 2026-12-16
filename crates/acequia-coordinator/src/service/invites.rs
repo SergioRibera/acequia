@@ -384,6 +384,10 @@ impl<C: Clock> Coordinator<C> {
             if let Some(invite) = found.invite {
                 self.apply_invite_groups(&mut tx, invite, found.owner)
                     .await?;
+            } else if tx.enrolled(device).await? == Some(true) {
+                // The device that created its account by enrolling: the
+                // account joins the default groups now, never before.
+                self.join_default_groups(&mut tx, found.owner).await?;
             }
         } else {
             found.revoked_at = Some(now);
@@ -677,7 +681,7 @@ impl<C: Clock> Coordinator<C> {
         Ok(self.registration(device))
     }
 
-    fn registration(&self, device: &Device) -> Registration {
+    pub(super) fn registration(&self, device: &Device) -> Registration {
         Registration {
             record: self.sign(device.record()),
             owner: device.owner,

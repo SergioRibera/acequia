@@ -14,31 +14,46 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# A fake OpenID provider and a scripted browser for tests
+# (`acequia_coordinator::oidc::testing`), here and in the client service's.
+testing = ["tokio/io-util"]
+
 [dependencies]
 acequia-core.workspace       = true
 acequia-dns.workspace        = true
 acequia-policy.workspace     = true
+base64.workspace             = true
 blake3.workspace             = true
 bytes.workspace              = true
 clap.workspace               = true
 confex.workspace             = true
 getrandom.workspace          = true
+http-body-util.workspace     = true
+hyper.workspace              = true
+hyper-util.workspace         = true
 istmo-core.workspace         = true
 istmo-macros.workspace       = true
 istmo-plugins.workspace      = true
 postcard.workspace           = true
 qrcode.workspace             = true
+reqwest.workspace            = true
+ring.workspace               = true
 serde.workspace              = true
+serde_json.workspace         = true
 sqlx.workspace               = true
 thiserror.workspace          = true
-tokio                        = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
+tokio                        = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net"] }
 tracing.workspace            = true
 tracing-subscriber.workspace = true
+url.workspace                = true
+zeroize.workspace            = true
 # `relay`: the coordinator relays data-plane sessions between nodes behind NAT.
 zudp                         = { workspace = true, features = ["relay"] }
-zeroize.workspace            = true
 
 [dev-dependencies]
+# The crate's own tests use the fake provider.
+acequia-coordinator       = { path = ".", features = ["testing"] }
 acequia-session.workspace = true
 divan.workspace           = true
 tempfile.workspace        = true

@@ -12,6 +12,7 @@ mod changes;
 mod devices;
 mod groups;
 mod invites;
+mod logins;
 mod netmaps;
 mod orgs;
 mod policies;
@@ -33,6 +34,7 @@ pub(crate) use admin::{
 };
 pub(crate) use changes::{Changed, Span};
 pub(crate) use devices::NewDevice;
+pub(crate) use logins::{LoginOutcome, LoginRow};
 pub(crate) use netmaps::Slot;
 
 static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");

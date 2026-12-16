@@ -1,6 +1,6 @@
 //! Errors of the coordinator's operations.
 
-use acequia_core::control::{ControlError, InviteRejection};
+use acequia_core::control::{ControlError, InviteRejection, LoginRejection};
 use acequia_core::{DeviceId, DeviceName, GroupId, InviteId, NetmapVersion, OrgDomain, UserId};
 use acequia_policy::{CompileError, PolicyError};
 
@@ -166,6 +166,9 @@ pub enum Error {
         /// The limit.
         max: usize,
     },
+    /// A provider login or a registration without an invite was refused.
+    #[error("login refused: {0}")]
+    Login(LoginRejection),
 }
 
 impl Error {
@@ -181,6 +184,7 @@ impl Error {
                 ControlError::UnexpectedMessage
             }
             Self::DeviceRevoked(_) => ControlError::NotAuthenticated,
+            Self::Login(reason) => ControlError::EnrollRejected(*reason),
             Self::Store(_)
             | Self::Key(_)
             | Self::Randomness(_)
