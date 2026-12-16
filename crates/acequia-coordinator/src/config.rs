@@ -187,7 +187,7 @@ pub struct InviteConfig {
     /// reach, not `serve.advertise` (which replicas use and may be
     /// private). Without any, invites have a code but no link.
     pub endpoints: Option<Vec<CoordinatorEndpoint>>,
-    /// Host of a web page at `https://<web_host>/join` that hands the
+    /// Host of a web page at `https://<web_host>/invite` that hands the
     /// link in its fragment to the app; invites then also get the https
     /// form, for places where `acequia://` links are not clickable.
     pub web_host: Option<HostName>,
