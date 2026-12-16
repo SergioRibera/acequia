@@ -9,10 +9,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::control::admin::AdminCall;
-use acequia_core::{CoordinatorKey, DeviceName, InviteCode, InviteLink, OrgDomain, OrgSigningKey};
+use acequia_core::control::{EnrollVia, LoginCode, LoginProof, PkceVerifier};
+use acequia_core::{
+    CoordinatorKey, DeviceName, InviteCode, InviteLink, OpenLink, OrgDomain, OrgSigningKey,
+};
 use acequia_ipc::{
-    Client, ClientError, CoordinatorTarget, Event, IpcError, Join, Login, LoginState, Membership,
-    OperatorName, PreferencesUpdate, Reply, Request, Response, Topics, codec,
+    Client, ClientError, CoordinatorTarget, EnrollRequest, EnrollTarget, Event, IpcError, Join,
+    Login, LoginState, Membership, OperatorName, PreferencesUpdate, Reply, Request, Response,
+    Topics, codec,
 };
 use acequia_service::Daemon;
 use acequia_service::config::{Config, Paths};
@@ -726,5 +730,128 @@ async fn a_designated_operator_reserves_registration() {
         ask(&daemon, &bob, unreachable_login()).await,
         Ok(Reply::Done)
     );
+    daemon.shutdown().await;
+}
+
+/// Enrolling as a guest from an open link naming an unreachable
+/// coordinator: accepted, then registering for as long as the test runs.
+fn open_enroll() -> Request {
+    let link = OpenLink::new(
+        None,
+        OrgDomain::try_from("acme.example").unwrap(),
+        OrgSigningKey::from_secret(&[6; 32]).public_key(),
+        vec!["127.0.0.1:9".parse().unwrap()],
+        CoordinatorKey::from([5; 32]),
+    )
+    .unwrap();
+    Request::Enroll(Box::new(EnrollRequest {
+        target: EnrollTarget {
+            link: Some(link),
+            ..EnrollTarget::default()
+        },
+        via: EnrollVia::Open,
+        name: Some(DeviceName::try_from("laptop").unwrap()),
+    }))
+}
+
+/// A finished provider login's proof (never redeemed here).
+fn login_proof() -> Request {
+    Request::LinkLogin(Box::new(LoginProof {
+        code: LoginCode::try_from("c".repeat(43)).unwrap(),
+        verifier: PkceVerifier::try_from("v".repeat(43)).unwrap(),
+    }))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_user_enrolls_from_an_open_link_and_becomes_its_operator() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let alice = Caller::new(&UserId::from_uid(4242), false);
+    let bob = Caller::new(&UserId::from_uid(4343), false);
+
+    assert_eq!(ask(&daemon, &alice, open_enroll()).await, Ok(Reply::Done));
+    let status = status_of(&daemon).await;
+    assert_eq!(status.login, LoginState::Registering);
+    assert_eq!(status.operator.as_deref(), Some("uid 4242"));
+
+    // The device is held now: another user neither enrolls it again nor
+    // starts a sign-in for it.
+    assert_eq!(
+        ask(&daemon, &bob, open_enroll()).await,
+        Err(IpcError::Denied)
+    );
+    assert_eq!(
+        ask(&daemon, &bob, Request::Enrollment(Box::default())).await,
+        Err(IpcError::Denied)
+    );
+
+    // Cancelling forgets the operator the enrollment made.
+    assert_eq!(ask(&daemon, &alice, Request::Down).await, Ok(Reply::Done));
+    assert_eq!(status_of(&daemon).await.operator, None);
+    assert_eq!(ask(&daemon, &bob, open_enroll()).await, Ok(Reply::Done));
+    assert_eq!(
+        status_of(&daemon).await.operator.as_deref(),
+        Some("uid 4343")
+    );
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_operator_links_a_sign_in_to_a_registered_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice = Caller::new(&UserId::from_uid(4242), false);
+    let bob = Caller::new(&UserId::from_uid(4343), false);
+    let root = Caller::new(&UserId::from_uid(0), true);
+    {
+        let state = StateDir::from(settings(dir.path()).state_dir);
+        state.create().unwrap();
+        let org_key = OrgSigningKey::from_secret(&[6; 32]).public_key();
+        state
+            .save_identity(&Identity {
+                coordinator: "127.0.0.1:9".parse().unwrap(),
+                coordinator_key: CoordinatorKey::from([5; 32]),
+                device: acequia_core::DeviceId::random(org_key.org_id()).unwrap(),
+                org_key,
+                domain: OrgDomain::try_from("acme.example").unwrap(),
+                name: DeviceName::try_from("laptop").unwrap(),
+            })
+            .unwrap();
+        state
+            .save_prefs(&Prefs {
+                operator: Some(Operator::Joined(alice.account().clone())),
+                ..Prefs::default()
+            })
+            .unwrap();
+    }
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        ask(&daemon, &bob, login_proof()).await,
+        Err(IpcError::Denied)
+    );
+    assert_eq!(
+        ask(&daemon, &bob, open_enroll()).await,
+        Err(IpcError::Denied)
+    );
+    // The operator and administrators get past authorization; the call
+    // then needs the session, which never comes up here.
+    for caller in [&alice, &root] {
+        assert_eq!(
+            ask(&daemon, caller, login_proof()).await,
+            Err(IpcError::Offline)
+        );
+    }
     daemon.shutdown().await;
 }
