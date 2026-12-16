@@ -241,7 +241,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = StateDir::from(dir.path().join("state"));
         let store = NetworkStore::of(&state);
-        assert!(store.index().unwrap().is_empty());
+        assert_eq!(store.index().unwrap().len(), 0);
         assert_eq!(store.active().unwrap(), None);
         let networks = vec![saved(1, "Trabajo"), saved(2, "Casa")];
         store.save_index(&networks).unwrap();

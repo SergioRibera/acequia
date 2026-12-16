@@ -220,27 +220,13 @@ impl Daemon {
         let journals = Journals::from(settings.state_dir.as_path());
         journals.recover().await;
         let store = NetworkStore::of(&root);
-        store.create()?;
-        // A registration under way when the daemon stopped is abandoned.
-        store.discard_joining()?;
-        let saved = store.index()?;
-        let mut active = store
-            .active()?
-            .filter(|id| saved.iter().any(|network| network.id == *id));
-        let mut identity = None;
-        if let Some(id) = active {
-            identity = store.network(id).identity()?;
-            if identity.is_none() {
-                tracing::warn!(network = %id, "the active network has no identity; none is active");
-                active = None;
-            }
-        }
-        let state = active.map_or_else(|| store.joining(), |id| store.network(id));
-        let net: NetworkPrefs = if identity.is_some() {
-            state.prefs()?
-        } else {
-            NetworkPrefs::default()
-        };
+        let Loaded {
+            saved,
+            active,
+            identity,
+            state,
+            net,
+        } = load_networks(&store)?;
         let prefs = load_prefs(&root, !saved.is_empty())?;
         let (held, held_pairs) = held_view(&state, identity.as_ref());
         let operator = resolve_operator(prefs.operator.as_ref());
@@ -254,26 +240,9 @@ impl Daemon {
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let runtime = Handle::current();
         let handler = IpcHandler::new(Arc::clone(&shared), commands.clone(), runtime.clone());
-        let endpoint = acequia_ipc::endpoint();
-        // A socket directory; Windows names pipes instead.
-        #[cfg(unix)]
-        let endpoint = match &settings.ipc_directory {
-            Some(directory) => endpoint.with_directory(directory),
-            None => endpoint,
-        };
-        let server = endpoint
-            .serve_service(access_policy(), IpcService(handler))
-            .map_err(DaemonError::Endpoint)?;
+        let server = serve_ipc(&settings, handler)?;
         shared.set_publisher(server.publisher());
-
-        let fetch = FetchConfig {
-            destinations: settings.dns.blocklist_destinations,
-            ..FetchConfig::new(settings.cache_dir.join("blocklists"))
-        };
-        let fetcher = Fetcher::new(fetch)
-            .inspect_err(|error| tracing::warn!(%error, "blocklists will not be downloaded"))
-            .ok();
-        let blocklists = Blocklists::start(fetcher, Arc::clone(&resolver), Arc::clone(&shared));
+        let blocklists = start_blocklists(&settings, &resolver, &shared);
         let (failures_tx, failures) = mpsc::channel(8);
         let (peer_requests_tx, peer_requests) = mpsc::channel(PEER_REQUEST_QUEUE);
         let (tunnel_events_tx, tunnel_events) = mpsc::channel(TUNNEL_EVENT_QUEUE);
@@ -385,6 +354,80 @@ impl Daemon {
         }
         drop(self.server);
     }
+}
+
+/// Serves the IPC endpoint (in `[ipc] directory` when configured).
+fn serve_ipc(settings: &Settings, handler: IpcHandler) -> Result<SystemServer, DaemonError> {
+    let endpoint = acequia_ipc::endpoint();
+    // A socket directory; Windows names pipes instead.
+    #[cfg(unix)]
+    let endpoint = match &settings.ipc_directory {
+        Some(directory) => endpoint.with_directory(directory),
+        None => endpoint,
+    };
+    #[cfg(not(unix))]
+    let _ = settings;
+    endpoint
+        .serve_service(access_policy(), IpcService(handler))
+        .map_err(DaemonError::Endpoint)
+}
+
+/// The blocklist loader, downloading into the cache directory.
+fn start_blocklists(
+    settings: &Settings,
+    resolver: &Arc<Resolver>,
+    shared: &Arc<Shared>,
+) -> Blocklists {
+    let fetch = FetchConfig {
+        destinations: settings.dns.blocklist_destinations,
+        ..FetchConfig::new(settings.cache_dir.join("blocklists"))
+    };
+    let fetcher = Fetcher::new(fetch)
+        .inspect_err(|error| tracing::warn!(%error, "blocklists will not be downloaded"))
+        .ok();
+    Blocklists::start(fetcher, Arc::clone(resolver), Arc::clone(shared))
+}
+
+/// The saved networks as the daemon starts from them.
+struct Loaded {
+    saved: Vec<SavedNetwork>,
+    active: Option<OrgId>,
+    identity: Option<Identity>,
+    /// The active network's directory, or the registration's.
+    state: StateDir,
+    net: NetworkPrefs,
+}
+
+/// Reads the saved networks and the active one; a registration under way
+/// when the daemon stopped is abandoned.
+fn load_networks(store: &NetworkStore) -> Result<Loaded, StateError> {
+    store.create()?;
+    store.discard_joining()?;
+    let saved = store.index()?;
+    let mut active = store
+        .active()?
+        .filter(|id| saved.iter().any(|network| network.id == *id));
+    let mut identity = None;
+    if let Some(id) = active {
+        identity = store.network(id).identity()?;
+        if identity.is_none() {
+            tracing::warn!(network = %id, "the active network has no identity; none is active");
+            active = None;
+        }
+    }
+    let state = active.map_or_else(|| store.joining(), |id| store.network(id));
+    let net = if identity.is_some() {
+        state.prefs()?
+    } else {
+        NetworkPrefs::default()
+    };
+    Ok(Loaded {
+        saved,
+        active,
+        identity,
+        state,
+        net,
+    })
 }
 
 /// The netmap and on-demand pairs the registered node held when it last
@@ -504,9 +547,9 @@ enum Wake {
     Save,
     Sweep,
     /// A registration aside ended.
-    Aside(networks::AsideDone),
+    Aside(Box<networks::AsideDone>),
     /// A check of a dormant network ended.
-    Checked(networks::CheckDone),
+    Checked(Box<networks::CheckDone>),
     /// The switch under way is not identified in time.
     SwitchDeadline,
     /// Time to check the networks waiting for approval.
@@ -605,11 +648,11 @@ impl<D: DataPlane> Node<D> {
             let deadline = self.switch.as_ref().and_then(networks::SwitchRun::deadline);
             let wake = tokio::select! {
                 Some(done) = self.asides.join_next(), if !self.asides.is_empty() => match done {
-                    Ok(done) => Wake::Aside(done),
+                    Ok(done) => Wake::Aside(Box::new(done)),
                     Err(_) => continue,
                 },
                 Some(done) = self.checks.join_next(), if !self.checks.is_empty() => match done {
-                    Ok(done) => Wake::Checked(done),
+                    Ok(done) => Wake::Checked(Box::new(done)),
                     Err(_) => continue,
                 },
                 Some(_) = self.leaves.join_next(), if !self.leaves.is_empty() => continue,
@@ -644,17 +687,10 @@ impl<D: DataPlane> Node<D> {
                     self.shared.publish_state();
                 }
                 Wake::Command(Some(Command::Network(change, reply))) => {
-                    let result = self.network(change).await;
-                    self.shared.set_gate(self.gate());
-                    let _ = reply.send(result);
-                    self.shared.publish_state();
+                    let _ = reply.send(self.network(change).await);
                 }
-                Wake::Aside(done) => {
-                    self.aside_done(done).await;
-                    self.shared.set_gate(self.gate());
-                    self.shared.publish_state();
-                }
-                Wake::Checked(done) => self.check_done(done),
+                Wake::Aside(done) => self.aside_done(*done).await,
+                Wake::Checked(done) => self.check_done(*done),
                 Wake::SwitchDeadline => self.switch_overdue(),
                 Wake::PendingChecks => self.check_pending(),
                 Wake::Command(Some(Command::Admin(call, reply))) => self.admin(call, reply),
@@ -743,16 +779,7 @@ impl<D: DataPlane> Node<D> {
                 self.take_operator(&caller);
                 Ok(())
             }
-            Change::Logout => {
-                let Some(active) = self.active else {
-                    if self.pending.is_some() {
-                        self.cancel_registration().await;
-                        return Ok(());
-                    }
-                    return Err(IpcError::NotLoggedIn);
-                };
-                self.remove_network(active, false).await
-            }
+            Change::Logout => self.logout().await,
             Change::SetOperator(name) => {
                 if let Some(name) = &name {
                     UserId::lookup(name.as_str())

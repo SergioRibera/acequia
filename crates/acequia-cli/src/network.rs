@@ -76,7 +76,7 @@ pub fn run(client: &Client, command: NetworkCommand) -> Result<String, CliError>
             switch(client, &target, yes, !no_wait)
         }
         NetworkCommand::Cancel => {
-            expect(client.request(&Request::CancelSwitch)?, "switching back")?;
+            expect(&client.request(&Request::CancelSwitch)?)?;
             Ok("switching back\n".to_owned())
         }
         NetworkCommand::Remove {
@@ -88,7 +88,7 @@ pub fn run(client: &Client, command: NetworkCommand) -> Result<String, CliError>
                 id: target.id,
                 leave: !keep_device,
             })?;
-            expect(reply, "removed")?;
+            expect(&reply)?;
             let how = if keep_device {
                 "; the organization still lists this device"
             } else {
@@ -102,27 +102,21 @@ pub fn run(client: &Client, command: NetworkCommand) -> Result<String, CliError>
                 what: "network name",
                 reason: error.to_string(),
             })?;
-            expect(
-                client.request(&Request::RenameNetwork {
-                    id: target.id,
-                    label: label.clone(),
-                })?,
-                "renamed",
-            )?;
+            expect(&client.request(&Request::RenameNetwork {
+                id: target.id,
+                label: label.clone(),
+            })?)?;
             Ok(format!("{} is now {label}\n", target.domain))
         }
         NetworkCommand::Check { network } => {
             let target = find(&networks(client)?, &network)?;
-            expect(
-                client.request(&Request::CheckNetwork { id: target.id })?,
-                "checking",
-            )?;
+            expect(&client.request(&Request::CheckNetwork { id: target.id })?)?;
             Ok(format!("checking {}; see `network list`\n", target.label))
         }
     }
 }
 
-fn expect(reply: Reply, _what: &str) -> Result<(), CliError> {
+fn expect(reply: &Reply) -> Result<(), CliError> {
     match reply {
         Reply::Done | Reply::Switching => Ok(()),
         _ => Err(CliError::UnexpectedReply),
@@ -285,10 +279,9 @@ pub fn networks_table(networks: &Networks) -> String {
 const fn state_word(state: NetworkState, attention: bool) -> &'static str {
     match state {
         NetworkState::Active => "active",
-        NetworkState::Dormant => "saved",
         NetworkState::Pending => "waiting for approval",
         NetworkState::Approved if attention => "approved",
-        NetworkState::Approved => "saved",
+        NetworkState::Dormant | NetworkState::Approved => "saved",
         NetworkState::NeedsLogin => "sign in again",
         NetworkState::Revoked => "removed by the organization",
     }

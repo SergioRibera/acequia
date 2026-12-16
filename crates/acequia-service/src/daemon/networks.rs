@@ -94,8 +94,15 @@ impl SwitchRun {
 }
 
 impl<D: DataPlane> Node<D> {
-    /// Answers a saved-network request.
+    /// Answers a saved-network request, then tells subscribers.
     pub(super) async fn network(&mut self, change: NetworkChange) -> Response {
+        let response = self.answer_network(change).await;
+        self.shared.set_gate(self.gate());
+        self.shared.publish_state();
+        response
+    }
+
+    async fn answer_network(&mut self, change: NetworkChange) -> Response {
         match change {
             NetworkChange::Switch { id, confirmed } => self.switch_network(id, confirmed).await,
             NetworkChange::Cancel => {
@@ -249,6 +256,19 @@ impl<D: DataPlane> Node<D> {
         self.save_index()
     }
 
+    /// Forgets the active network without asking its coordinator, or
+    /// abandons the first network's registration under way.
+    pub(super) async fn logout(&mut self) -> Result<(), IpcError> {
+        if let Some(active) = self.active {
+            return self.remove_network(active, false).await;
+        }
+        if self.pending.is_none() {
+            return Err(IpcError::NotLoggedIn);
+        }
+        self.cancel_registration().await;
+        Ok(())
+    }
+
     /// Abandons the first network's registration under way.
     pub(super) async fn cancel_registration(&mut self) {
         self.stop_session().await;
@@ -365,6 +385,12 @@ impl<D: DataPlane> Node<D> {
     /// Keeps a network registered aside, or says why it failed; switches
     /// to it when asked and it does not wait for approval.
     pub(super) async fn aside_done(&mut self, done: AsideDone) {
+        self.keep_or_report(done).await;
+        self.shared.set_gate(self.gate());
+        self.shared.publish_state();
+    }
+
+    async fn keep_or_report(&mut self, done: AsideDone) {
         self.adding = None;
         let AsideDone { adding, result } = done;
         let aside = match result {
@@ -407,10 +433,11 @@ impl<D: DataPlane> Node<D> {
         }
         tracing::info!(network = %org, pending = aside.pending, "network added");
         self.refresh_domains().await;
-        if adding.activate && !aside.pending {
-            if let Err(error) = self.run_switch(org).await {
-                tracing::warn!(%error, "cannot switch to the added network");
-            }
+        if adding.activate
+            && !aside.pending
+            && let Err(error) = self.run_switch(org).await
+        {
+            tracing::warn!(%error, "cannot switch to the added network");
         }
     }
 
@@ -449,9 +476,7 @@ impl<D: DataPlane> Node<D> {
     /// What switching to `to` would stop or block, if anything the person
     /// relies on.
     fn confirmation(&self, to: OrgId) -> Option<SwitchConfirmation> {
-        if self.tunnel.is_none() {
-            return None;
-        }
+        self.tunnel.as_ref()?;
         let using = self.shared.status().exit.using;
         let exit = match using {
             ExitUse::Active { exit } | ExitUse::Unavailable { exit, .. } => Some(exit),
@@ -521,15 +546,15 @@ impl<D: DataPlane> Node<D> {
             self.shared.status().exit.using,
             ExitUse::Active { .. } | ExitUse::Unavailable { .. }
         );
-        let hold = self.settings.exit.kill_switch
+        let blocks = self.settings.exit.kill_switch
             && self.tunnel.is_some()
             && (exit_in_use || net.exit_node.is_some() || self.switch.is_some_and(|run| run.hold));
         let from = self.switch.map_or(self.active, |run| run.from);
-        tracing::info!(network = %to, hold, "switching network");
+        tracing::info!(network = %to, hold = blocks, "switching network");
         self.switch = Some(SwitchRun {
             from,
             to,
-            hold,
+            hold: blocks,
             started: Instant::now(),
             retries: 0,
             overdue: false,

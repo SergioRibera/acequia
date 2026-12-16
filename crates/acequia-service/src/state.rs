@@ -104,7 +104,6 @@ mod tests {
         let joined = Prefs {
             want_up: true,
             operator: Some(Operator::Joined(AccountId::from(&user()))),
-            ..Prefs::default()
         };
         state.save_prefs(&joined).unwrap();
         assert_eq!(state.prefs::<Prefs>().unwrap(), joined);
