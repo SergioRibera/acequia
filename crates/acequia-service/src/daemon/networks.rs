@@ -513,6 +513,14 @@ impl<D: DataPlane> Node<D> {
             .find(|network| network.id == to)
             .ok_or(IpcError::Network(NetworkError::Unknown))?;
         if self.active == Some(to) {
+            // Asked again while its coordinator does not answer: try now
+            // instead of waiting for the session's backoff.
+            if self.switch.is_some_and(|run| run.to == to) && !self.identified && self.prefs.want_up
+            {
+                tracing::info!(network = %to, "retrying the network's coordinator now");
+                self.stop_session().await;
+                self.connect();
+            }
             return Ok(Reply::Switching);
         }
         let state = saved::info_state(network.standing);

@@ -924,9 +924,9 @@ async fn saved_networks_are_switched_renamed_and_removed_by_the_operator() {
     let Ok(Reply::Networks(networks)) = ask(&daemon, &bob, Request::Networks).await else {
         panic!("networks are readable by everyone");
     };
-    let states: Vec<_> = networks.networks.iter().map(|n| n.state).collect();
+    let shown: Vec<_> = networks.networks.iter().map(|n| n.state).collect();
     assert_eq!(
-        states,
+        shown,
         [
             NetworkState::Active,
             NetworkState::Dormant,

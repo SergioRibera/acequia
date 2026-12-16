@@ -71,20 +71,23 @@ async fn link(control: &Control, address: Ipv4Addr, name: &str) -> String {
 
 /// A UDP server in this namespace answering with the source it saw.
 fn echo_source(stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let socket = UdpSocket::bind((PUBLIC, ECHO_PORT)).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_millis(100)))
-            .unwrap();
-        let mut buf = [0u8; 2048];
-        while !stop.load(Ordering::Relaxed) {
-            if let Ok((len, from)) = socket.recv_from(&mut buf) {
-                let mut reply = format!("{}|", from.ip()).into_bytes();
-                reply.extend_from_slice(&buf[..len]);
-                let _ = socket.send_to(&reply, from);
+    std::thread::Builder::new()
+        .name("public-echo".to_owned())
+        .spawn(move || {
+            let socket = UdpSocket::bind((PUBLIC, ECHO_PORT)).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+            let mut buf = [0u8; 2048];
+            while !stop.load(Ordering::Relaxed) {
+                if let Ok((len, from)) = socket.recv_from(&mut buf) {
+                    let mut reply = format!("{}|", from.ip()).into_bytes();
+                    reply.extend_from_slice(&buf[..len]);
+                    let _ = socket.send_to(&reply, from);
+                }
             }
-        }
-    })
+        })
+        .unwrap()
 }
 
 /// What the public echo server saw as the source of one datagram from
