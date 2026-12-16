@@ -221,18 +221,27 @@ checks its own grant before forwarding.
   The device that redeems it is registered under a placeholder user, named by
   the admin or randomly generated. A later login with a configured provider
   replaces the placeholder with the real identity; its devices stay.
-- **Providers**: zero or more OIDC/OAuth providers configured by the admin
-  (Google, GitHub, any OIDC issuer). Accounts are never linked automatically
-  by email.
-- **Sign-in**: the coordinator is the OIDC client (authorization code with
-  PKCE, its client secret never leaves it) and serves the providers'
+- **Providers**: zero or more providers configured by the admin: OIDC
+  issuers (Google, Entra, Keycloak, any issuer: the ID token names the
+  account) and plain OAuth 2.0 servers without ID tokens (GitHub, GitLab,
+  Discord with presets, any server with a user endpoint: the coordinator
+  calls it with the access token, then drops the token). Accounts are never
+  linked automatically by email.
+- **Sign-in**: the coordinator is the confidential client (authorization
+  code with PKCE where the provider takes it, its client secret never
+  leaves it) and serves the providers'
   callback on its public web host behind the organization's TLS proxy. The
   device carries only the browser round trip through istmo's web-auth
   plugin: the coordinator sends the browser back to the app's loopback
   listener (desktop) or `acequia://auth/callback` (phones) with a one-time
   code that only the device key that started the login and the app's PKCE
-  verifier redeem. Identities map to accounts by issuer and subject; a
-  login on a device owned by a guest claims that guest account.
+  verifier redeem. Identities map to accounts by issuer and subject; for
+  OAuth 2.0 by the provider's namespace (`oauth2:` + the user endpoint's
+  origin unless configured) and its stable account id (GitHub's numeric
+  `id`), never by login name or email, which their owners change and others
+  can take over. Organization or team membership is checked with extra
+  requests made with the same token. A login on a device owned by a guest
+  claims that guest account.
 - **Enrollment mode**: `invite` (default: new accounts only through
   invites; provider sign-in for people the organization already knows),
   `providers` (a sign-in the provider's filters admit creates the account:
