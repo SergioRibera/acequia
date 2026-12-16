@@ -53,6 +53,12 @@
 //! [blocklists]
 //! allow_private_destinations = false
 //!
+//! # Webhook signing secrets are sealed under this key; every replica
+//! # needs the same file (created on the first start when missing).
+//! [webhooks]
+//! key_file = "/var/lib/acequia-coordinator/integrations.key"
+//! allow_private_destinations = false
+//!
 //! # Devices joining without an invite and identity providers.
 //! [enrollment]
 //! mode = "providers"            # "invite" (default), "providers" or "open"
@@ -146,7 +152,7 @@ use confex::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{OrgKeyFile, TransportKeyFile};
+use crate::keys::{IntegrationsKeyFile, OrgKeyFile, TransportKeyFile};
 use crate::model::GroupName;
 use crate::oidc::oauth2::{Check, FieldPath, OAuth2Settings, Preset, PresetDefaults};
 use crate::oidc::{ClientSecret, OidcIssuer, Protocol, ProviderSettings, TokenAuth};
@@ -164,6 +170,8 @@ pub const SQLITE_FILE: &str = "coordinator.db";
 pub const KEY_FILE: &str = "org.key";
 /// Name of the coordinator's transport key file in the state directory.
 pub const TRANSPORT_KEY_FILE: &str = "coordinator.key";
+/// File name of the integrations key in the state directory.
+pub const INTEGRATIONS_KEY_FILE: &str = "integrations.key";
 
 /// Configuration as written in the file and environment. Every field is
 /// optional; [`Config::resolve`] fills the defaults.
@@ -195,6 +203,9 @@ pub struct Config {
     /// Downloads of blocklist sources.
     #[config(merge = "deep")]
     pub blocklists: BlocklistsConfig,
+    /// Webhook deliveries.
+    #[config(merge = "deep")]
+    pub webhooks: WebhooksConfig,
     /// Devices joining without an invite.
     #[config(merge = "deep")]
     pub enrollment: EnrollmentConfig,
@@ -368,6 +379,21 @@ pub struct BlocklistsConfig {
     /// inside the network. Off, an administrator cannot make the
     /// coordinator reach internal services through a source URL.
     /// Default: false.
+    pub allow_private_destinations: Option<bool>,
+}
+
+/// `[webhooks]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebhooksConfig {
+    /// The key webhook secrets are sealed under. Default:
+    /// `integrations.key` in the state directory.
+    pub key_file: Option<PathBuf>,
+    /// Lets webhooks deliver to loopback, private, link-local, shared and
+    /// unique local addresses, and over plain `http://`, for receivers
+    /// inside the operator's network. Off, an owner cannot make the
+    /// coordinator reach internal services through a webhook URL (the
+    /// organization's mesh stays reachable). Default: false.
     pub allow_private_destinations: Option<bool>,
 }
 
@@ -691,6 +717,10 @@ pub struct Settings {
     pub serve: ServerConfig,
     /// Addresses blocklist sources may be downloaded from.
     pub blocklist_destinations: Destinations,
+    /// The key webhook secrets are sealed under.
+    pub integrations_key_file: IntegrationsKeyFile,
+    /// Where webhooks may deliver.
+    pub webhook_destinations: crate::WebhookDestinations,
     /// Enrollment without invites and identity providers.
     pub enrollment: EnrollmentSettings,
     /// The HTTP admin API.
@@ -804,6 +834,11 @@ impl Config {
             invite_links.web_host.as_ref(),
             &mut serve,
         )?;
+        let integrations_key_file = IntegrationsKeyFile::from(
+            self.webhooks
+                .key_file
+                .unwrap_or_else(|| state_dir.join(INTEGRATIONS_KEY_FILE)),
+        );
         Ok(Settings {
             log: self.log.unwrap_or_else(|| "info".to_owned()),
             state_dir,
@@ -819,6 +854,12 @@ impl Config {
                 Destinations::Any
             } else {
                 Destinations::Public
+            },
+            integrations_key_file,
+            webhook_destinations: if self.webhooks.allow_private_destinations == Some(true) {
+                crate::WebhookDestinations::Any
+            } else {
+                crate::WebhookDestinations::Public
             },
             enrollment,
             api,

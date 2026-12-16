@@ -512,7 +512,14 @@ New patterns on page 10 built from library pieces, candidates for page 01:
    built; S01 lists Okta, Microsoft Entra ID, Authentik and other SCIM 2.0.
 7. Still open: whether a `contact_email` link needs confirmation in S08.
 8. **Claim window**: 24 hours after approval, author only.
-9. Still open: a per-webhook "solo identificadores" option.
+9. **Per-webhook content** ("Contenido" in W03 and W06): **identifiers
+   only** (default, recommended): the event type, its time and ids
+   (device, user, request, invite, token, group), enumerated values,
+   counts and times, with no names, emails, summaries, regions or
+   references, the receiver reading details with an API token; or **full
+   details** (names included). Neither ever carries addresses, endpoints,
+   secrets or invite links. Changing it is a webhook change (a request
+   when owners need approval).
 10. Still open: dedicated `plug` and `webhook` icons, key-icon SecretField.
 11. Still open: full management or view-only on phones.
 12. **Lifetimes**: 30, 90 (default) or 365 days, the cap for expiring

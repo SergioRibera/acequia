@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use acequia_core::control::admin::{
-    AdminError, AdminEvent, AdminReply, Change, ChangeRequestView, Field, NOTE_MAX, Notice, Rebase,
-    RequestBox, RequestDetail, RequestStatus, Role,
+    AdminError, AdminEvent, AdminReply, Change, ChangeRequestView, EventType, Field, NOTE_MAX,
+    Notice, Rebase, RequestBox, RequestDetail, RequestStatus, Role,
 };
 use acequia_core::{ChangeRequestId, DeviceId, UserId};
 
@@ -224,6 +224,10 @@ impl<C: Clock> Coordinator<C> {
         let decided = tx
             .reject_request(id, caller.user, self.now(), reason, seen)
             .await?;
+        if decided {
+            let data = Self::request_event(&request, Some("rejected"), None);
+            self.emit(&mut tx, EventType::RequestDecided, data).await?;
+        }
         tx.commit().await?;
         if !decided {
             let now = self.load_request(id).await?;
@@ -268,6 +272,10 @@ impl<C: Clock> Coordinator<C> {
                 None,
             )
             .await?;
+        if decided {
+            let data = Self::request_event(&request, Some("withdrawn"), None);
+            self.emit(&mut tx, EventType::RequestDecided, data).await?;
+        }
         tx.commit().await?;
         if decided {
             Ok(AdminReply::Done)
@@ -362,6 +370,8 @@ impl<C: Clock> Coordinator<C> {
                     .decide_request(request.id, RequestStatus::Expired, None, now, "", None)
                     .await?
             {
+                let data = Self::request_event(&request, Some("expired"), None);
+                self.emit(&mut tx, EventType::RequestDecided, data).await?;
                 notices.push(Dispatch {
                     audience: Audience::Users(BTreeSet::from([request.author])),
                     notice: Notice::Admin(AdminEvent::RequestExpired { id: request.id }),

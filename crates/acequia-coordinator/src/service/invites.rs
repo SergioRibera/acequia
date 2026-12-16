@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use acequia_core::control::admin::{AccessEvent, AdminEvent, INVITE_GROUPS_MAX, Notice, Role};
+use acequia_core::control::admin::{
+    AccessEvent, AdminEvent, EventType, INVITE_GROUPS_MAX, Notice, Role,
+};
 use acequia_core::control::{InviteRejection, RedeemInvite, Registration};
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, GroupId, HostName, InviteCode, InviteId,
@@ -11,6 +13,7 @@ use acequia_core::{
 };
 
 use super::admin::{Audience, Caller, Dispatch};
+use super::webhooks::EventData;
 use super::{Coordinator, Reach};
 use crate::error::Error;
 use crate::model::{Clock, Device, Invite, InviteApproval, InviteStatus, InviteTarget, UserName};
@@ -236,6 +239,11 @@ impl<C: Clock> Coordinator<C> {
             tx.set_invite_origin(invite.id, token, origin.external_ref.as_deref())
                 .await?;
         }
+        let data = EventData {
+            invite: Some(self.invite_data(&mut tx, &invite).await?),
+            ..EventData::default()
+        };
+        self.emit(&mut tx, EventType::InviteCreated, data).await?;
         tx.commit().await?;
         tracing::info!(invite = %invite.id, expires_at = %invite.expires_at, "invite created");
         Ok((invite, code))
@@ -455,6 +463,13 @@ impl<C: Clock> Coordinator<C> {
         } else {
             found.revoked_at = Some(now);
         }
+        let data = self.device_event(&mut tx, &found).await?;
+        let kind = if approve {
+            EventType::DeviceApproved
+        } else {
+            EventType::DeviceRejected
+        };
+        self.emit(&mut tx, kind, data).await?;
         tx.commit().await?;
         tracing::info!(%device, approve, "pending device decided");
         let notice = if approve {
@@ -554,6 +569,11 @@ impl<C: Clock> Coordinator<C> {
         let now = self.now();
         tx.revoke_invite(invite, now).await?;
         current.revoked_at = Some(now);
+        let data = EventData {
+            invite: Some(self.invite_data(&mut tx, &current).await?),
+            ..EventData::default()
+        };
+        self.emit(&mut tx, EventType::InviteRevoked, data).await?;
         tx.commit().await?;
         tracing::info!(%invite, "invite revoked");
         Ok(current)
@@ -643,6 +663,14 @@ impl<C: Clock> Coordinator<C> {
             self.apply_invite_groups(&mut tx, id, owner).await?;
             None
         };
+        let mut data = self.device_event(&mut tx, &device).await?;
+        data.invite = Some(self.invite_data(&mut tx, &invite).await?);
+        self.emit(&mut tx, EventType::InviteUsed, data.clone())
+            .await?;
+        if device.pending {
+            self.emit(&mut tx, EventType::DevicePendingApproval, data)
+                .await?;
+        }
         tx.commit().await?;
         tracing::info!(
             invite = %id,

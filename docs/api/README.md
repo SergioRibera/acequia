@@ -139,6 +139,9 @@ acequia-coordinator token revoke rrhh-onboarding --reason "rotated"
 | `POST /api/v1/changes` | `rules:write` / `dns:write` | `201` applied, `202` requested |
 | `GET /api/v1/activity?before=` | `audit:read` | Calls of every token |
 | `GET /api/v1/audit?before=` | `audit:read` | Admin actions that are not policy versions |
+| `GET /api/v1/webhooks` | `audit:read` | Webhooks (URLs as their origin, never secrets) |
+| `GET /api/v1/webhooks/{id}` | `audit:read` | One webhook |
+| `GET /api/v1/webhooks/{id}/deliveries?state=&before=` | `audit:read` | Its delivery log, newest first (30 days) |
 
 Ids are the 32 hexadecimal digits of an entity's id; times are RFC 3339 in
 UTC. Listings answer `{ "items": [...], "next_cursor": "..." | null }`; pass
@@ -260,3 +263,163 @@ Offboarding without SCIM: with `devices:revoke`, HR revokes the person's
 devices (`GET /users/{id}` lists how many; `GET /devices` finds them,
 `POST /devices/{id}/revoke` revokes each). Suspending a person
 (`/users/{id}/suspend`) arrives with SCIM provisioning.
+
+## Webhooks
+
+Webhooks tell the organization's other systems what happens in the network
+as it happens: signed HTTP `POST`s following
+[Standard Webhooks](https://www.standardwebhooks.com/). Owners create,
+change, switch, test, rotate and delete them in the app (or with
+`acequia-coordinator webhook`); network admins and auditors read them;
+tokens read them and their deliveries with `audit:read`. Tokens never
+manage webhooks.
+
+### Configuration
+
+```toml
+[webhooks]
+# Signing secrets are sealed (ChaCha20-Poly1305) under this key in the
+# database. Created on the first start when missing; every replica needs
+# the same file (a replica with another key refuses to start).
+key_file = "/var/lib/acequia-coordinator/integrations.key"
+# Lets webhooks deliver to loopback and private addresses and over plain
+# http://, for receivers inside the operator's network. Off by default.
+allow_private_destinations = false
+```
+
+### URLs
+
+- `https://` to a host whose every resolved address is public unicast, or
+  `http(s)://` to a device of the organization's mesh
+  (`<device>.<org domain>` or an address of its `/48`; the coordinator's
+  host must be on the mesh to reach it).
+- Refused: loopback, link-local (`169.254.169.254` included), private
+  (RFC 1918), `100.64.0.0/10`, unique local addresses outside the
+  organization's `/48`, multicast, unspecified, user info, fragments, and a
+  URL another webhook of the organization uses. Names are resolved again
+  for every attempt and the connection goes to the addresses just checked.
+- Redirects are never followed (a `3xx` is a failed attempt); certificates
+  are always verified; no proxy is used.
+
+### Events
+
+| Type | `data` |
+|---|---|
+| `device.pending_approval` | `device`, `user`, `invite?` |
+| `device.approved`, `device.rejected` | `device`, `user`, `by` |
+| `device.revoked` | `device`, `user`, `by`, `reason` (`admin`, `token`, `left`) |
+| `invite.created`, `invite.revoked` | `invite { id, selector, target, groups, external_ref? }`, `by` |
+| `invite.used` | `invite`, `device`, `user` |
+| `user.created`, `user.linked` | `user`, `by` |
+| `request.created` | `request { id, author, role, summary }` |
+| `request.decided` | `request`, `decision` (`approved`, `rejected`, `withdrawn`, `expired`), `version?` |
+| `posture.failing`, `posture.ok` | `device`, `user`, `checks` |
+| `exit.down`, `exit.up` | `exit { device, name, region }`, `users_now` |
+| `token.expiring` | `token { id, name }`, `expires_at` (7 days before) |
+| `webhook.test` | empty; only from a test |
+
+A webhook subscribes to some types or to all (types added later
+included). Directory events carry `data.revision`, the directory revision
+they happened at. `exit.*` and `posture.*` are emitted by the replica that
+notices them, once per device and type within 5 minutes.
+
+Each webhook chooses what its payloads carry:
+
+- **Identifiers only** (`identifiers`, the default and the recommended
+  choice): the event type, its time and ids (device, user, invite, request,
+  token, group), enumerated values, counts and times. No names, emails,
+  summaries, regions or references: the receiver reads what it needs with
+  an API token (`GET /api/v1/users/{id}`, ...).
+- **Full details** (`full`): names, summaries and references too.
+
+No payload ever carries an underlay endpoint or any device address, a DNS
+query name, a secret, an invite code or link, or policy text.
+
+```http
+POST /hooks/acequia HTTP/1.1
+content-type: application/json
+user-agent: acequia-coordinator/0.1.0
+webhook-id: msg_4x7qk2m3l5n6p7q8r9s2t3u4v5
+webhook-timestamp: 1797240600
+webhook-signature: v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=
+
+{"id":"evt_7vgryjoqzjwxh5prx2b6h2a73e","type":"invite.used",
+ "timestamp":"2026-12-14T09:30:00Z","org":"acme.example",
+ "data":{"invite":{"id":"88b6034eea54eb71846b910eee62ad2e"},
+         "device":{"id":"5b0c1f7e0d2a4c6e8f1a3b5c7d9e1f20"},
+         "user":{"id":"82d806a9d7f5e237164df8235e339606"},"revision":7}}
+```
+
+### Delivery
+
+- At least once, unordered: deduplicate by `webhook-id` (the same on every
+  attempt of one event to one webhook) and order directory events by
+  `data.revision`.
+- Events are written in the same transaction as the change that causes
+  them: a change that fails emits nothing, a change that commits always
+  emits. Workers on every replica claim due deliveries under a 60-second
+  lease (`FOR UPDATE SKIP LOCKED` on Postgres), so two replicas never send
+  the same attempt; at most 4 in flight per webhook and 64 per replica.
+- Success is a `2xx` within 10 seconds. Attempts at 0 s, 5 s, 5 min,
+  30 min, 2 h, 5 h, 10 h and 10 h (8 attempts, about 27 hours).
+  `Retry-After` (seconds) on `429` and `503` waits longer, up to the next
+  slot. `410 Gone` pauses the webhook and queues nothing more.
+- No success for 3 days and at least 20 failed events pauses the webhook
+  for failures: events keep queuing (at most 10 000, and 3 days old at
+  most, oldest dropped first and counted) until an owner resumes it, which
+  sends what is queued and what failed meanwhile ("Reactivar y reenviar").
+  Owners hear when a webhook has failed for an hour and when it is paused.
+  A webhook switched off queues nothing.
+- The delivery log keeps, per delivery, the attempt, status code, duration,
+  error (`timeout`, `connect`, `dns`, `tls`, `redirect`, `refused_address`,
+  `body_too_large`) and the first KiB of the answer as text, for 30 days.
+  Payloads are at most 256 KiB.
+
+### Verifying a delivery
+
+The secret (`whsec_` and base64) is shown once: when the webhook is made,
+to its author after approval (within 24 hours), and on every rotation.
+During the 24 hours after a rotation, `webhook-signature` carries the
+signatures of both secrets, separated by a space; accept the delivery when
+any `v1` signature verifies. Reject timestamps far from now (5 minutes) to
+stop replays.
+
+```python
+import base64, hashlib, hmac, time
+
+def verify(secret: str, headers: dict, body: bytes) -> bool:
+    key = base64.b64decode(secret.removeprefix("whsec_"))
+    msg_id = headers["webhook-id"]
+    timestamp = headers["webhook-timestamp"]
+    if abs(time.time() - int(timestamp)) > 300:
+        return False
+    signed = f"{msg_id}.{timestamp}.".encode() + body
+    expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest())
+    return any(
+        hmac.compare_digest(expected, sig.removeprefix("v1,").encode())
+        for sig in headers["webhook-signature"].split()
+        if sig.startswith("v1,")
+    )
+```
+
+Verify the raw body as received, before parsing it. The official Standard
+Webhooks libraries (`standardwebhooks` for Python, JavaScript, Go, Rust and
+others) verify the same headers with the same secret.
+
+### Managing them
+
+In the app (Admin, Integraciones, Webhooks), or as the server operator:
+
+```sh
+acequia-coordinator webhook create hr-events https://hr.acme.example/hooks/acequia \
+    --as olga --event invite.used --event device.pending_approval
+# whsec_...  (shown once)
+acequia-coordinator webhook test hr-events
+acequia-coordinator webhook list
+acequia-coordinator webhook delete hr-events
+```
+
+`--full` asks for full details instead of identifiers only. With two or
+more owners, creating a webhook or changing its URL, events or content in
+the app is a change request another owner approves; switching it off,
+rotating its secret, testing, retrying and deleting apply at once.

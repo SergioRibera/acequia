@@ -1008,6 +1008,157 @@
         ]
       }
     },
+    "/api/v1/webhooks": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Webhooks, without secrets; URLs as their origin. Needs `audit:read`.",
+        "operationId": "list_webhooks",
+        "responses": {
+          "200": {
+            "description": "The organization's webhooks, by name (at most 20)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Webhook"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`scope_missing` (`audit:read`) or `forbidden`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks/{id}": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "One webhook. Needs `audit:read`.",
+        "operationId": "get_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Webhook id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The webhook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks/{id}/deliveries": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "A webhook's delivery log (30 days). Needs `audit:read`.",
+        "operationId": "webhook_deliveries",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Webhook id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "`pending`, `retrying`, `succeeded`, `failed` or `dropped`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Deliveries of events before this instant (Unix seconds; the previous page's `next_cursor`)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deliveries, newest first, 50 per page; never payloads",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Delivery"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/whoami": {
       "get": {
         "tags": [
@@ -1314,6 +1465,90 @@
           }
         },
         "additionalProperties": false
+      },
+      "Delivery": {
+        "type": "object",
+        "description": "One event's delivery to a webhook, as its last attempt left it. Never\nthe payload.",
+        "required": [
+          "id",
+          "event",
+          "type",
+          "attempt",
+          "state",
+          "response_excerpt",
+          "created_at"
+        ],
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Attempts made, 0 to 8.",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When the event happened."
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How long the last attempt took.",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`timeout`, `connect`, `dns`, `tls`, `redirect`, `refused_address` or\n`body_too_large`."
+          },
+          "event": {
+            "type": "string",
+            "description": "The event (`evt_...`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "The `webhook-id` header (`msg_...`), the same for every attempt."
+          },
+          "next_attempt_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the next attempt is due."
+          },
+          "response_excerpt": {
+            "type": "string",
+            "description": "The first KiB of the last answer, as text."
+          },
+          "state": {
+            "type": "string",
+            "description": "`pending`, `retrying`, `succeeded`, `failed` or `dropped`."
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "HTTP status of the last answer.",
+            "minimum": 0
+          },
+          "type": {
+            "type": "string",
+            "description": "Its type (`invite.used`)."
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the last attempt ended."
+          }
+        }
       },
       "Device": {
         "type": "object",
@@ -1848,6 +2083,110 @@
                     "null"
                   ],
                   "description": "The token it was made with."
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_Delivery": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One event's delivery to a webhook, as its last attempt left it. Never\nthe payload.",
+              "required": [
+                "id",
+                "event",
+                "type",
+                "attempt",
+                "state",
+                "response_excerpt",
+                "created_at"
+              ],
+              "properties": {
+                "attempt": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Attempts made, 0 to 8.",
+                  "minimum": 0
+                },
+                "created_at": {
+                  "type": "string",
+                  "description": "When the event happened."
+                },
+                "duration_ms": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32",
+                  "description": "How long the last attempt took.",
+                  "minimum": 0
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "`timeout`, `connect`, `dns`, `tls`, `redirect`, `refused_address` or\n`body_too_large`."
+                },
+                "event": {
+                  "type": "string",
+                  "description": "The event (`evt_...`)."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "The `webhook-id` header (`msg_...`), the same for every attempt."
+                },
+                "next_attempt_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "When the next attempt is due."
+                },
+                "response_excerpt": {
+                  "type": "string",
+                  "description": "The first KiB of the last answer, as text."
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`pending`, `retrying`, `succeeded`, `failed` or `dropped`."
+                },
+                "status": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32",
+                  "description": "HTTP status of the last answer.",
+                  "minimum": 0
+                },
+                "type": {
+                  "type": "string",
+                  "description": "Its type (`invite.used`)."
+                },
+                "updated_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "When the last attempt ended."
                 }
               }
             },
@@ -2880,6 +3219,111 @@
           }
         }
       },
+      "Webhook": {
+        "type": "object",
+        "description": "A webhook, without its secret. Its URL is shown as its origin\n(`scheme://host[:port]`): paths and queries of receiver URLs may hold\ncredentials.",
+        "required": [
+          "id",
+          "name",
+          "origin",
+          "all_events",
+          "events",
+          "content",
+          "enabled",
+          "created_by",
+          "created_at",
+          "queued",
+          "dropped",
+          "succeeded_24h",
+          "failed_24h"
+        ],
+        "properties": {
+          "all_events": {
+            "type": "boolean",
+            "description": "Every event type, those added later included."
+          },
+          "content": {
+            "type": "string",
+            "description": "`identifiers` (ids only) or `full` (names too)."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When."
+          },
+          "created_by": {
+            "type": "string",
+            "description": "Who created it."
+          },
+          "dropped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Events dropped while it was paused for failures.",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Delivering now."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The event types it is sent (every subscribable one when\n`all_events`)."
+          },
+          "failed_24h": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Attempts failed in the last 24 hours.",
+            "minimum": 0
+          },
+          "failing_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Since when its deliveries fail."
+          },
+          "id": {
+            "type": "string",
+            "description": "Id."
+          },
+          "last_success_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last delivery its receiver accepted."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          },
+          "origin": {
+            "type": "string",
+            "description": "`scheme://host[:port]` of its URL."
+          },
+          "paused": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`manual`, `failing` or `gone` while paused."
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Deliveries waiting to be sent or retried.",
+            "minimum": 0
+          },
+          "succeeded_24h": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Deliveries accepted in the last 24 hours.",
+            "minimum": 0
+          }
+        }
+      },
       "WhoAmI": {
         "type": "object",
         "description": "The calling token.",
@@ -2979,6 +3423,10 @@
     {
       "name": "audit",
       "description": "Integration activity and the audit log (`audit:read`)"
+    },
+    {
+      "name": "webhooks",
+      "description": "Webhooks and their deliveries, read only (`audit:read`); owners manage them in the app"
     }
   ]
 }

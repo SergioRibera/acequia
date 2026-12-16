@@ -363,6 +363,16 @@ impl<C: Clock> Coordinator<C> {
             created_at: self.now(),
         };
         tx.insert_user(&user).await?;
+        let data = super::webhooks::EventData {
+            user: Some(super::webhooks::Named::new(user.id, user.name.to_string())),
+            ..super::webhooks::EventData::default()
+        };
+        self.emit(
+            tx,
+            acequia_core::control::admin::EventType::UserCreated,
+            data,
+        )
+        .await?;
         Ok(user)
     }
 

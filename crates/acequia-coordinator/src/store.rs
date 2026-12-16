@@ -19,6 +19,7 @@ mod policies;
 mod replicas;
 mod tokens;
 mod users;
+mod webhooks;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
@@ -39,6 +40,9 @@ pub(crate) use logins::{LoginOutcome, LoginRow};
 pub(crate) use netmaps::Slot;
 pub(crate) use tokens::{ActivityRow, TokenRow};
 pub use tokens::{AuditRow, KeyUse};
+pub(crate) use webhooks::{
+    Attempted, Claimed, DeliveryCounts, DeliveryRow, EventRow, PauseKind, WebhookRow, base32,
+};
 
 static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
 static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
@@ -332,6 +336,14 @@ impl Tx {
             .await
             .map_err(StoreError::query(what))?;
         Ok(())
+    }
+
+    /// The revision this transaction bumped the directory to, if it did.
+    pub(crate) const fn bumped_revision(&self) -> Option<u64> {
+        match self.bumped {
+            Some((_, revision)) => Some(revision),
+            None => None,
+        }
     }
 
     /// Writes the recorded changes under the bumped revision, then commits.

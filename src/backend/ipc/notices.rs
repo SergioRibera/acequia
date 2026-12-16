@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use acequia_core::control::admin::{AccessEvent, AdminEvent, Notice as CoreNotice};
+use acequia_core::control::admin::{AccessEvent, AdminEvent, Notice as CoreNotice, WebhookPause};
 
 use super::state::{Directory, Ids};
 use crate::backend::types::{Notice, NoticeChannel};
@@ -197,6 +197,45 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
                 format!("{} creó {name}, que no vence nunca.", dir.user_name(*by)),
                 Some("Ver"),
                 format!("acequia://integrations/tokens/{local}"),
+                NoticeChannel::Os,
+            )
+        }
+        AdminEvent::WebhookFailing {
+            webhook,
+            name,
+            status,
+            ..
+        } => {
+            let local = webhook.local();
+            notice(
+                format!("webhook:{local}"),
+                &format!("{name} falla"),
+                match status {
+                    Some(status) => format!("Responde {status} desde hace 1 hora."),
+                    None => "No responde desde hace 1 hora.".to_owned(),
+                },
+                Some("Ver entregas"),
+                format!("acequia://integrations/webhooks/{local}"),
+                NoticeChannel::Os,
+            )
+        }
+        AdminEvent::WebhookPaused {
+            webhook,
+            name,
+            pause,
+        } => {
+            let local = webhook.local();
+            notice(
+                format!("webhook:{local}"),
+                &format!("{name} pausado"),
+                match pause {
+                    WebhookPause::Gone => "El receptor respondió 410: ya no existe.".to_owned(),
+                    WebhookPause::Failing { .. } | WebhookPause::Manual => {
+                        "Falló durante 3 días; los eventos se guardan.".to_owned()
+                    }
+                },
+                Some("Ver"),
+                format!("acequia://integrations/webhooks/{local}"),
                 NoticeChannel::Os,
             )
         }

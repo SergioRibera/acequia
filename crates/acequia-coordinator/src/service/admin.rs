@@ -19,6 +19,7 @@ mod previews;
 mod requests;
 mod tokens;
 mod views;
+mod webhooks;
 
 pub(super) use previews::Previews;
 
@@ -193,6 +194,7 @@ impl From<crate::store::StoreError> for AdminError {
 /// The audit entry of a call that changes something outside policy
 /// versions: action and subject. Reads and versioned changes have none
 /// (versions carry their author, approver and request).
+#[expect(clippy::too_many_lines, reason = "one arm per admin call")]
 fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
     Some(match call {
         AdminCall::ExitAdvertise { region } => ("exit.advertise", region.clone()),
@@ -248,6 +250,20 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::RequestUpdate { id, .. } => ("request.update", id.to_string()),
         AdminCall::DnsProfileCreate { profile } => ("dns.profile.create", profile.name.clone()),
         AdminCall::TokenClaim { id } => ("token.claim", id.to_string()),
+        AdminCall::WebhookClaimSecret { id } => ("webhook.claim", id.to_string()),
+        AdminCall::WebhookSetEnabled { id, enabled } => (
+            if *enabled {
+                "webhook.enable"
+            } else {
+                "webhook.pause"
+            },
+            id.to_string(),
+        ),
+        AdminCall::WebhookRotateSecret { id } => ("webhook.rotate", id.to_string()),
+        AdminCall::WebhookDelete { id } => ("webhook.delete", id.to_string()),
+        AdminCall::WebhookTest { id } => ("webhook.test", id.to_string()),
+        AdminCall::WebhookRetry { webhook, id } => ("webhook.retry", format!("{webhook} {id}")),
+        AdminCall::WebhookResume { id } => ("webhook.resume", id.to_string()),
         AdminCall::TokenRevoke { id, .. } => ("token.revoke", id.to_string()),
         AdminCall::SettingsSet { settings } => (
             "settings.set",
@@ -291,8 +307,14 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::Token { .. }
         | AdminCall::TokenActivity { .. }
         | AdminCall::TokenDelegable
+        | AdminCall::Webhooks
+        | AdminCall::Webhook { .. }
+        | AdminCall::WebhookDeliveries { .. }
+        | AdminCall::WebhookDelivery { .. }
         // Versioned: the version records it.
-        | AdminCall::TokenCreate { .. } => return None,
+        | AdminCall::TokenCreate { .. }
+        | AdminCall::WebhookCreate { .. }
+        | AdminCall::WebhookUpdate { .. } => return None,
     })
 }
 
@@ -320,6 +342,10 @@ fn refused(error: Error) -> AdminError {
         }
         Error::NotPending(_) => invalid(Field::Request, "the device is not waiting for approval"),
         Error::InviteAuthorApproval(_) => AdminError::SelfApproval,
+        Error::NoIntegrationsKey => invalid(
+            Field::Request,
+            "webhooks need integrations.key on the coordinator",
+        ),
         Error::TooManyInviteGroups { max } => invalid(
             Field::Request,
             &format!("an invitation names at most {max} groups"),
@@ -431,7 +457,20 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::TokenDelegable
             | AdminCall::TokenCreate { .. }
             | AdminCall::TokenClaim { .. }
-            | AdminCall::TokenRevoke { .. } => Err(AdminError::Forbidden),
+            | AdminCall::TokenRevoke { .. }
+            | AdminCall::Webhooks
+            | AdminCall::Webhook { .. }
+            | AdminCall::WebhookDeliveries { .. }
+            | AdminCall::WebhookDelivery { .. }
+            | AdminCall::WebhookCreate { .. }
+            | AdminCall::WebhookUpdate { .. }
+            | AdminCall::WebhookClaimSecret { .. }
+            | AdminCall::WebhookSetEnabled { .. }
+            | AdminCall::WebhookRotateSecret { .. }
+            | AdminCall::WebhookDelete { .. }
+            | AdminCall::WebhookTest { .. }
+            | AdminCall::WebhookRetry { .. }
+            | AdminCall::WebhookResume { .. } => Err(AdminError::Forbidden),
         }
     }
 
@@ -479,8 +518,16 @@ impl<C: Clock> Coordinator<C> {
     ) -> AdminOutcome {
         let mut notices = Vec::new();
         let audit = audited(&call);
+        let actor = match caller.via {
+            Via::Session(_) => crate::service::webhooks::Actor::User(caller.user),
+            Via::Token(token) => crate::service::webhooks::Actor::Token(token),
+        };
         // Boxed: one arm per call makes the future large.
-        let result = Box::pin(self.call(caller, call, online, &mut notices)).await;
+        let result = crate::service::webhooks::acting(
+            actor,
+            Box::pin(self.call(caller, call, online, &mut notices)),
+        )
+        .await;
         if let (Ok(_), Some((action, subject))) = (&result, audit)
             && let Err(error) = self.record_audit(caller, action, &subject).await
         {
@@ -733,6 +780,33 @@ impl<C: Clock> Coordinator<C> {
             }
             AdminCall::TokenClaim { id } => self.claim_token(caller, id).await,
             AdminCall::TokenRevoke { id, reason } => self.revoke_token(caller, id, &reason).await,
+            AdminCall::Webhooks => self.webhook_views(caller).await,
+            AdminCall::Webhook { id } => self.webhook_detail(caller, id).await,
+            AdminCall::WebhookDeliveries { id, state, before } => {
+                self.webhook_deliveries(caller, id, state, before).await
+            }
+            AdminCall::WebhookDelivery { webhook, id } => {
+                self.webhook_delivery(caller, webhook, &id).await
+            }
+            AdminCall::WebhookCreate { spec, note } => {
+                self.create_webhook(caller, spec, &note, online, notices)
+                    .await
+            }
+            AdminCall::WebhookUpdate { id, changes, note } => {
+                self.update_webhook_call(caller, id, changes, &note, online, notices)
+                    .await
+            }
+            AdminCall::WebhookClaimSecret { id } => self.claim_webhook_secret(caller, id).await,
+            AdminCall::WebhookSetEnabled { id, enabled } => {
+                self.set_webhook_enabled(caller, id, enabled).await
+            }
+            AdminCall::WebhookRotateSecret { id } => self.rotate_webhook_secret(caller, id).await,
+            AdminCall::WebhookDelete { id } => self.delete_webhook_call(caller, id).await,
+            AdminCall::WebhookTest { id } => self.test_webhook_call(caller, id).await,
+            AdminCall::WebhookRetry { webhook, id } => {
+                self.retry_webhook_delivery(caller, webhook, &id).await
+            }
+            AdminCall::WebhookResume { id } => self.resume_webhook(caller, id).await,
         }
     }
 

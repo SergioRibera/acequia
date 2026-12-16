@@ -29,3 +29,9 @@ pub use service::{
     RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh, TOKEN_RETENTION_SECS, TokenRefusal,
     UserFilter, Via,
 };
+pub use service::{
+    DELIVERY_RETENTION_SECS, DeliveryRound, FAILING_NOTICE_AFTER_SECS, HELD_MAX, LEASE_SECS,
+    MAX_ATTEMPTS, PAUSE_AFTER_EVENTS, PAUSE_AFTER_SECS, PAYLOAD_MAX, REPLICA_IN_FLIGHT,
+    RETRY_DELAYS, ROTATION_GRACE_SECS, RUNTIME_WINDOW_SECS, SECRET_CLAIM_SECS, WEBHOOK_IN_FLIGHT,
+    WebhookDestinations, next_delay, webhook_secret,
+};

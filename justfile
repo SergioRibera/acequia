@@ -78,7 +78,7 @@ test-postgres:
     initdb -D "$dir/data" -U postgres --auth=trust >/dev/null
     pg_ctl -D "$dir/data" -o "-k $dir -c listen_addresses=''" -l "$dir/log" -w start >/dev/null
     ACEQUIA_TEST_POSTGRES="postgres://postgres@localhost/postgres?host=$dir" \
-        cargo test -p acequia-coordinator --lib --test coordinator --test control --test admin --test admin_security --test login --test leave --test api -- --nocapture postgres::
+        cargo test -p acequia-coordinator --lib --test coordinator --test control --test admin --test admin_security --test login --test leave --test api --test webhooks -- --nocapture postgres::
 
 # Clippy for macOS and Windows from Linux, as istmo checks its desktop
 # backends: checking does not link, so the targets' standard libraries are

@@ -369,6 +369,10 @@ impl<C: Clock> Coordinator<C> {
     /// [`LoginRejection::TooManyDevices`], and the login's own refusals),
     /// [`Error::DeviceNameTaken`], [`Error::DeviceKeyTaken`],
     /// [`Error::Store`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one registration, its account, approval and events in one transaction"
+    )]
     pub async fn enroll(
         &self,
         key: &DevicePublicKey,
@@ -439,6 +443,13 @@ impl<C: Clock> Coordinator<C> {
         }
         tx.mark_enrolled(device.id, new_account).await?;
         let notice = if device.pending {
+            let data = self.device_event(&mut tx, &device).await?;
+            self.emit(
+                &mut tx,
+                acequia_core::control::admin::EventType::DevicePendingApproval,
+                data,
+            )
+            .await?;
             Some(self.enrolled_awaiting(&mut tx, &device).await?)
         } else {
             if new_account {
@@ -549,6 +560,22 @@ impl<C: Clock> Coordinator<C> {
             },
             &format!("{device} {} {}", vouched.provider, owner.id),
             self.now(),
+        )
+        .await?;
+        let user = self.user_named(&mut tx, linked.owner).await?;
+        let data = super::webhooks::EventData {
+            by: Some(super::webhooks::By {
+                kind: "user".to_owned(),
+                id: user.id.clone(),
+                name: user.name.clone(),
+            }),
+            user: Some(user),
+            ..super::webhooks::EventData::default()
+        };
+        self.emit(
+            &mut tx,
+            acequia_core::control::admin::EventType::UserLinked,
+            data,
         )
         .await?;
         tx.commit().await?;

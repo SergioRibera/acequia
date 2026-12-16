@@ -146,6 +146,8 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const BLOCKLIST_CHECK_INTERVAL: Duration = Duration::from_hours(1);
 /// How often the change log is pruned to [`CHANGES_RETAINED`] revisions.
 const PRUNE_INTERVAL: Duration = Duration::from_hours(24);
+/// How often a replica looks for due webhook deliveries.
+const WEBHOOK_POLL: Duration = Duration::from_secs(1);
 
 /// Limits and timers of the control server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -528,6 +530,7 @@ impl<C: Clock + 'static> Server<C> {
         });
         background.spawn(watch_revision(Arc::clone(&shared)));
         background.spawn(maintain(Arc::clone(&shared)));
+        background.spawn(deliver_webhooks(Arc::clone(&shared)));
         let (dialed, mut dials) = mpsc::channel(16);
         if let Some(address) = advertised {
             background.spawn(heartbeat(Arc::clone(&shared), address, dialed));
@@ -977,6 +980,24 @@ async fn maintain<C: Clock + 'static>(shared: Arc<Shared<C>>) {
         }
         if let Err(error) = coordinator.sweep_tokens().await {
             tracing::warn!(%error, "cannot sweep API tokens");
+        }
+        match coordinator.sweep_webhooks().await {
+            Ok(notices) => deliver_notices(&shared, notices).await,
+            Err(error) => tracing::warn!(%error, "cannot sweep webhooks"),
+        }
+    }
+}
+
+/// Attempts due webhook deliveries every second, on every replica: the
+/// claim decides which replica sends each one.
+async fn deliver_webhooks<C: Clock + 'static>(shared: Arc<Shared<C>>) {
+    let mut ticks = tokio::time::interval(WEBHOOK_POLL);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        match shared.coordinator.deliver_webhooks().await {
+            Ok(round) => deliver_notices(&shared, round.notices).await,
+            Err(error) => tracing::warn!(%error, "cannot deliver webhooks"),
         }
     }
 }

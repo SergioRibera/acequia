@@ -1220,7 +1220,11 @@ async fn app_change(
         | core::Change::ShareDelete { .. }
         | core::Change::RoleSet { .. }
         | core::Change::Membership { .. }
-        | core::Change::TokenCreate(_) => app::Change::RuleCreate(Box::new(placeholder(summary))),
+        | core::Change::TokenCreate(_)
+        | core::Change::WebhookCreate(_)
+        | core::Change::WebhookUpdate { .. } => {
+            app::Change::RuleCreate(Box::new(placeholder(summary)))
+        }
     })
 }
 

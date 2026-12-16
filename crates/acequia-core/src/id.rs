@@ -109,6 +109,8 @@ id_kinds! {
     Share => ShareId;
     /// An API token of the coordinator's HTTP admin API.
     Token => TokenId;
+    /// A webhook of the organization.
+    Webhook => WebhookId;
 }
 
 /// Organization-scoped identifier of an entity of kind `K`.

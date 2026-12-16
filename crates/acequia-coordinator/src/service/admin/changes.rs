@@ -105,6 +105,13 @@ pub(super) enum Effect {
     },
     /// An unclaimed API token.
     Token(Box<wire::TokenSpec>),
+    /// A new webhook with a fresh secret.
+    WebhookCreate(Box<wire::WebhookSpec>),
+    /// A webhook's name, URL, events or content.
+    WebhookUpdate {
+        id: acequia_core::WebhookId,
+        changes: Box<wire::WebhookChanges>,
+    },
 }
 
 /// A change ready to apply.
@@ -169,6 +176,11 @@ fn acting_role(caller: &Caller, change: &Change) -> Option<Role> {
         // Tokens never manage integrations. Owners create tokens as owners;
         // people admins (when owners allow it) as people admins, so the
         // approval rules of their role apply.
+        // Webhooks send organization data outside it: owners only, from
+        // the app.
+        Change::WebhookCreate(_) | Change::WebhookUpdate { .. } => {
+            return (caller.token().is_none() && caller.holds(Role::Owner)).then_some(Role::Owner);
+        }
         Change::TokenCreate(_) => {
             if caller.token().is_some() {
                 return None;
@@ -417,6 +429,16 @@ impl<C: Clock> Coordinator<C> {
                 }
             }
             Change::TokenCreate(spec) => self.prepare_token(&mut tx, spec, version).await?,
+            Change::WebhookCreate(spec) => {
+                self.prepare_webhook_create(&mut tx, spec, version).await?
+            }
+            Change::WebhookUpdate { id, changes } => {
+                if id.org() != self.org {
+                    return Err(AdminError::NotFound);
+                }
+                self.prepare_webhook_update(&mut tx, id, changes, version)
+                    .await?
+            }
             Change::Membership {
                 group,
                 member,
@@ -933,6 +955,14 @@ impl<C: Clock> Coordinator<C> {
                 self.insert_token(&mut tx, spec, &meta, now).await?;
                 (current_source, false)
             }
+            Effect::WebhookCreate(spec) => {
+                self.insert_webhook(&mut tx, spec, &meta, now).await?;
+                (current_source, false)
+            }
+            Effect::WebhookUpdate { id, changes } => {
+                self.change_webhook(&mut tx, *id, changes).await?;
+                (current_source, false)
+            }
         };
         let saved = tx
             .insert_policy_version(self.org, &source, now, changed)
@@ -977,6 +1007,9 @@ impl<C: Clock> Coordinator<C> {
                 Some(saved.version),
             )
             .await?;
+            let data = Self::request_event(&row, Some("approved"), Some(saved.version));
+            self.emit(&mut tx, wire::EventType::RequestDecided, data)
+                .await?;
         }
         tx.commit().await?;
         Ok(Some(saved.version))
@@ -1177,6 +1210,9 @@ impl<C: Clock> Coordinator<C> {
             });
         }
         tx.insert_request(&row).await?;
+        let data = Self::request_event(&row, None, None);
+        self.emit(&mut tx, wire::EventType::RequestCreated, data)
+            .await?;
         tx.commit().await?;
         tracing::info!(request = %row.id, subject = %row.subject, "change request created");
         notices.push(Dispatch {
@@ -1485,9 +1521,12 @@ impl Measurement {
                 }
                 Ok(Self::Done(Box::new(impact)))
             }
-            Effect::Share(_) | Effect::ShareDelete(_) | Effect::Role { .. } | Effect::Token(_) => {
-                Ok(Self::Done(Box::default()))
-            }
+            Effect::Share(_)
+            | Effect::ShareDelete(_)
+            | Effect::Role { .. }
+            | Effect::Token(_)
+            | Effect::WebhookCreate(_)
+            | Effect::WebhookUpdate { .. } => Ok(Self::Done(Box::default())),
         }
     }
 }

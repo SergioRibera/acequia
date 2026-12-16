@@ -3,8 +3,9 @@
 //! are RFC 3339 in UTC.
 
 use acequia_core::control::admin::{
-    DeviceView, ExitState, GroupView, InviteStatus, InviteView, RequestStatus, Role, Scope,
-    TokenActivityView, UserView, VersionView,
+    DeliveryView, DeviceView, EventSelection, EventType, ExitState, GroupView, InviteStatus,
+    InviteView, RequestStatus, Role, Scope, TokenActivityView, UserView, VersionView, WebhookPause,
+    WebhookView,
 };
 use acequia_core::{Id, IdKind};
 use serde::{Deserialize, Serialize};
@@ -626,4 +627,137 @@ pub(super) fn role(role: Role) -> String {
 /// Scope names as the API writes them.
 pub(super) fn scope(scope: Scope) -> String {
     scope.as_str().to_owned()
+}
+
+/// A webhook, without its secret. Its URL is shown as its origin
+/// (`scheme://host[:port]`): paths and queries of receiver URLs may hold
+/// credentials.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Webhook {
+    /// Id.
+    pub id: String,
+    /// Name.
+    pub name: String,
+    /// `scheme://host[:port]` of its URL.
+    pub origin: String,
+    /// Every event type, those added later included.
+    pub all_events: bool,
+    /// The event types it is sent (every subscribable one when
+    /// `all_events`).
+    pub events: Vec<String>,
+    /// `identifiers` (ids only) or `full` (names too).
+    pub content: String,
+    /// Delivering now.
+    pub enabled: bool,
+    /// `manual`, `failing` or `gone` while paused.
+    pub paused: Option<String>,
+    /// Who created it.
+    pub created_by: String,
+    /// When.
+    pub created_at: String,
+    /// The last delivery its receiver accepted.
+    pub last_success_at: Option<String>,
+    /// Since when its deliveries fail.
+    pub failing_since: Option<String>,
+    /// Deliveries waiting to be sent or retried.
+    pub queued: u32,
+    /// Events dropped while it was paused for failures.
+    pub dropped: u64,
+    /// Deliveries accepted in the last 24 hours.
+    pub succeeded_24h: u32,
+    /// Attempts failed in the last 24 hours.
+    pub failed_24h: u32,
+}
+
+impl From<WebhookView> for Webhook {
+    fn from(view: WebhookView) -> Self {
+        let events = match &view.events {
+            EventSelection::All => EventType::ALL
+                .into_iter()
+                .filter(|kind| kind.subscribable())
+                .map(|kind| kind.as_str().to_owned())
+                .collect(),
+            EventSelection::Only(kinds) => {
+                kinds.iter().map(|kind| kind.as_str().to_owned()).collect()
+            }
+        };
+        let origin = url::Url::parse(&view.url)
+            .map_or_else(|_| String::new(), |url| url.origin().ascii_serialization());
+        Self {
+            id: id(view.id),
+            name: view.name,
+            origin,
+            all_events: view.events == EventSelection::All,
+            events,
+            content: view.content.as_str().to_owned(),
+            enabled: view.enabled,
+            paused: view.paused.map(|pause| {
+                match pause {
+                    WebhookPause::Manual => "manual",
+                    WebhookPause::Failing { .. } => "failing",
+                    WebhookPause::Gone => "gone",
+                }
+                .to_owned()
+            }),
+            created_by: id(view.created_by),
+            created_at: time(view.created_at),
+            last_success_at: view.last_success_at.map(time),
+            failing_since: view.failing_since.map(time),
+            queued: view.queued,
+            dropped: view.dropped,
+            succeeded_24h: view.succeeded_24h,
+            failed_24h: view.failed_24h,
+        }
+    }
+}
+
+/// One event's delivery to a webhook, as its last attempt left it. Never
+/// the payload.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Delivery {
+    /// The `webhook-id` header (`msg_...`), the same for every attempt.
+    pub id: String,
+    /// The event (`evt_...`).
+    pub event: String,
+    /// Its type (`invite.used`).
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Attempts made, 0 to 8.
+    pub attempt: u8,
+    /// `pending`, `retrying`, `succeeded`, `failed` or `dropped`.
+    pub state: String,
+    /// When the next attempt is due.
+    pub next_attempt_at: Option<String>,
+    /// HTTP status of the last answer.
+    pub status: Option<u16>,
+    /// How long the last attempt took.
+    pub duration_ms: Option<u32>,
+    /// `timeout`, `connect`, `dns`, `tls`, `redirect`, `refused_address` or
+    /// `body_too_large`.
+    pub error: Option<String>,
+    /// The first KiB of the last answer, as text.
+    pub response_excerpt: String,
+    /// When the event happened.
+    pub created_at: String,
+    /// When the last attempt ended.
+    pub updated_at: Option<String>,
+}
+
+impl From<DeliveryView> for Delivery {
+    fn from(view: DeliveryView) -> Self {
+        Self {
+            id: view.id,
+            event: view.event,
+            kind: view.event_type.as_str().to_owned(),
+            attempt: view.attempt,
+            state: view.state.as_str().to_owned(),
+            next_attempt_at: view.next_attempt_at.map(time),
+            status: view.status,
+            duration_ms: view.duration_ms,
+            error: view.error.map(|error| error.as_str().to_owned()),
+            response_excerpt: view.response_excerpt,
+            created_at: time(view.created_at),
+            updated_at: view.updated_at.map(time),
+        }
+    }
 }

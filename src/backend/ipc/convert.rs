@@ -697,7 +697,9 @@ pub(super) fn problems(problems: &[core::Problem]) -> Vec<FieldError> {
                 core::Field::Name
                 | core::Field::Description
                 | core::Field::Note
-                | core::Field::Request => Field::Name,
+                | core::Field::Request
+                | core::Field::Url
+                | core::Field::Events => Field::Name,
             },
             message: problem.message.clone(),
         })

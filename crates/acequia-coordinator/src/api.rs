@@ -286,6 +286,8 @@ const fn field_name(field: Field) -> &'static str {
         Field::Schedule => "schedule",
         Field::Note => "note",
         Field::Request => "request",
+        Field::Url => "url",
+        Field::Events => "events",
     }
 }
 
