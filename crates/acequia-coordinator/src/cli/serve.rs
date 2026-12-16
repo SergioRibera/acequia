@@ -100,10 +100,11 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
         let setup = initialize_if_empty(&store, settings, SystemClock).await;
         store.close().await;
         if let Some(setup) = setup? {
+            // The invite is a bearer secret: it stays in the owner-only
+            // file, never in logs (journald is readable beyond root).
             tracing::info!(
                 file = %setup.path.display(),
-                "first owner invite (shown once here, kept in the file):\n{}",
-                setup.text
+                "first owner invite written; run `acequia-coordinator setup-link` as root to show it"
             );
         }
     }

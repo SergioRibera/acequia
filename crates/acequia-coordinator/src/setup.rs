@@ -68,13 +68,21 @@ pub enum SetupError {
     },
 }
 
-/// The first owner's invite, as written to [`SETUP_FILE`].
-#[derive(Debug)]
+/// The first owner's invite, as written to [`SETUP_FILE`]. The text holds a
+/// bearer secret: it is never logged, and `Debug` leaves it out.
 pub struct OwnerSetup {
     /// Where the text was written.
     pub path: PathBuf,
     /// What `acequia-coordinator setup-link` prints.
     pub text: String,
+}
+
+impl std::fmt::Debug for OwnerSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnerSetup")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Creates the organization when the database holds none: transport key,

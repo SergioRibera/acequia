@@ -40,7 +40,7 @@ Options: `--version vX.Y.Z`, `--format deb|rpm|archlinux|pkg|msi|nsis`,
 it starts (domain from `org.domain` in
 `/etc/acequia-coordinator/config.toml`, `acequia.internal` otherwise; its
 keys and SQLite database in `/var/lib/acequia-coordinator`) and writes a
-one-use invite for the first owner, also logged once:
+one-use invite for the first owner to an owner-only file (the log only says where; the invite is a secret and is never logged):
 
 ```sh
 sudo cat /var/lib/acequia-coordinator/setup-link
