@@ -29,7 +29,7 @@ use istmo_vpn::desktop::{
     NetworkMonitor, Recovered, SocketBypass, SystemDns, TokioTunQueue, TokioTunReader,
     TokioTunWriter, Tun, TunConfig, TunError,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use super::bypass::UnderlayBypass;
@@ -37,7 +37,7 @@ use crate::config::{ExitSettings, TunnelSettings};
 use crate::daemon::blocklists::error_chain;
 use crate::dataplane::PacketIo;
 use crate::dns::{DnsBackendChoice, DnsRouting, MeshRouting as _, STUB_ADDR, stub_socket};
-use crate::engine::{Engine, GateConfig, PeerRequest};
+use crate::engine::{Engine, FrameFormat, GateConfig, PeerRequest};
 use crate::exit::{ExitMode, ForwardPolicy};
 use crate::filter::ConntrackConfig;
 use crate::netconf::{LinkConfig, NodeLink as _};
@@ -60,6 +60,10 @@ pub(crate) enum TunnelError {
     /// The DNS stub could not listen on the tunnel.
     #[error("cannot start the DNS stub")]
     Stub(#[source] acequia_dns::ServerError),
+    /// Every packet pump had stopped: no TUN queue is left to move to
+    /// another network.
+    #[error("no TUN queue is left")]
+    NoQueue,
 }
 
 /// Something outside the daemon changed what the tunnel relies on.
@@ -214,9 +218,34 @@ struct Serving {
     state: ExitServing,
 }
 
+/// What a running tunnel moves to when the device switches network.
+pub(crate) struct Retarget<'a> {
+    /// The new network's effective view.
+    pub(crate) netmap: &'a Netmap,
+    pub(crate) aliases: &'a AliasTable,
+    pub(crate) domains: &'a MeshDomains,
+    pub(crate) resolver: &'a Resolver,
+    pub(crate) system_dns: SystemDnsWanted,
+}
+
+/// One half of a TUN queue handed back by a pump that was stopped.
+#[derive(Debug)]
+enum Half {
+    Reader(usize, TokioTunReader),
+    Writer(usize, TokioTunWriter),
+}
+
 /// A running tunnel.
 #[derive(Debug)]
 pub(crate) struct Tunnel<I> {
+    /// The device whose addresses the interface carries.
+    node: DeviceId,
+    frames: FrameFormat,
+    requests: mpsc::Sender<PeerRequest>,
+    failures: mpsc::Sender<String>,
+    /// The packet pumps; each hands its queue half back when stopped.
+    pumps: JoinSet<Option<Half>>,
+    stop_pumps: watch::Sender<bool>,
     interface: Interface,
     journals: Journals,
     bypass: UnderlayBypass,
@@ -248,7 +277,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             qdisc_replaced = tun.qdisc_replaced(),
             "TUN device created"
         );
-        let frames = tun.frame_format().into();
+        let frames: FrameFormat = tun.frame_format().into();
         let (interface, queues) = tun.into_parts();
         // Dropping the queues on failure removes the interface.
         let queues = queues
@@ -276,9 +305,24 @@ impl<I: PacketIo + 'static> Tunnel<I> {
         );
         let io = Arc::new(io);
         let mut tasks = JoinSet::new();
-        spawn_pumps(&mut tasks, queues, &engine, &io, &params.failures);
+        let mut pumps = JoinSet::new();
+        let (stop_pumps, _) = watch::channel(false);
+        spawn_pumps(
+            &mut pumps,
+            &stop_pumps,
+            queues.into_iter().enumerate().collect(),
+            &engine,
+            &io,
+            &params.failures,
+        );
         watch_network(&mut tasks, params.events.clone());
         let mut tunnel = Self {
+            node: params.netmap.node,
+            frames,
+            requests: params.requests.clone(),
+            failures: params.failures.clone(),
+            pumps,
+            stop_pumps,
             interface,
             journals: params.journals.clone(),
             bypass: params.bypass.clone(),
@@ -538,6 +582,14 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             link.update(&config).await.map_err(TunnelError::Link)?;
             self.link_config = config;
         }
+        self.route_dns(domains, wanted).await;
+        self.apply_upstreams(netmap, resolver);
+        Ok(())
+    }
+
+    /// Points the system resolver's split domains at the stub for
+    /// `domains`, in place.
+    async fn route_dns(&mut self, domains: &MeshDomains, wanted: SystemDnsWanted) {
         let failed = match (&mut self.dns, &self.stub) {
             (Some(applied), Some(stub)) => {
                 let routing = DnsRouting::mesh(stub.local_addr(), domains, wanted.default_route);
@@ -555,7 +607,106 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             self.revert_dns().await;
             self.system_dns = SystemDnsState::Unavailable { reason };
         }
-        self.apply_upstreams(netmap, resolver);
+    }
+
+    /// The device whose addresses the interface carries.
+    pub(crate) const fn node(&self) -> DeviceId {
+        self.node
+    }
+
+    /// Moves the running tunnel to another network of the device: the
+    /// interface, the stub and a held default route stay; the pumps hand
+    /// their queues to a new engine over `io` (the data plane with that
+    /// network's key), the addresses and routes become the new node's, the
+    /// system resolver's split domains follow and an exit node's DNS
+    /// forwarder moves to the new overlay address. No exit node is used
+    /// until the caller routes internet traffic again
+    /// ([`Tunnel::route_exit`]).
+    ///
+    /// # Errors
+    ///
+    /// [`TunnelError`] when the interface cannot be reconfigured or no
+    /// queue is left; the tunnel should then be closed.
+    pub(crate) async fn retarget(&mut self, io: I, to: Retarget<'_>) -> Result<(), TunnelError> {
+        let _ = self.stop_pumps.send(true);
+        let mut readers = std::collections::BTreeMap::new();
+        let mut writers = std::collections::BTreeMap::new();
+        while let Some(done) = self.pumps.join_next().await {
+            match done {
+                Ok(Some(Half::Reader(index, reader))) => {
+                    readers.insert(index, reader);
+                }
+                Ok(Some(Half::Writer(index, writer))) => {
+                    writers.insert(index, writer);
+                }
+                // A pump that stopped by itself took its half with it.
+                Ok(None) | Err(_) => {}
+            }
+        }
+        let queues: Vec<_> = readers
+            .into_iter()
+            .filter_map(|(index, reader)| writers.remove(&index).map(|w| (index, (reader, w))))
+            .collect();
+        if queues.is_empty() {
+            return Err(TunnelError::NoQueue);
+        }
+        let _ = self.stop_pumps.send(false);
+        self.engine = Arc::new(
+            Engine::new(
+                to.netmap,
+                to.aliases,
+                self.frames,
+                ConntrackConfig::default(),
+            )
+            .with_gate(GateConfig::default(), self.requests.clone()),
+        );
+        self.io = Arc::new(io);
+        self.node = to.netmap.node;
+        self.exit_route.via = None;
+        self.exit_route.dns = None;
+        self.apply_exit_mode();
+        let config = LinkConfig::for_node(
+            to.netmap,
+            to.aliases,
+            Some(IpAddr::V4(STUB_ADDR)),
+            self.exit_route.full_tunnel,
+        );
+        if config != self.link_config
+            && let Some(link) = &mut self.link
+        {
+            link.update(&config).await.map_err(TunnelError::Link)?;
+            self.link_config = config;
+        }
+        spawn_pumps(
+            &mut self.pumps,
+            &self.stop_pumps,
+            queues,
+            &self.engine,
+            &self.io,
+            &self.failures,
+        );
+        if let Some(serving) = &mut self.serving
+            && serving.forwarding.is_some()
+        {
+            if let Some(dns) = serving.dns.take() {
+                dns.shutdown().await;
+            }
+            let own = SocketAddr::new(IpAddr::V6(OrgPrefix::device_address(to.netmap.node)), 53);
+            match Server::bind(own, Arc::clone(&serving.resolver), exit_dns_limits()).await {
+                Ok(server) => serving.dns = Some(server),
+                Err(error) => tracing::warn!(
+                    error = %error_chain(&error),
+                    "exit users' DNS will not be answered"
+                ),
+            }
+            if let ExitServing::Forwarding { users, .. } = &mut serving.state {
+                *users = count(to.netmap.access.exit_users.len());
+            }
+        }
+        self.apply_exit_mode();
+        self.route_dns(to.domains, to.system_dns).await;
+        self.apply_upstreams(to.netmap, to.resolver);
+        tracing::info!(interface = %self.interface, "tunnel moved to another network");
         Ok(())
     }
 
@@ -678,6 +829,8 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             );
         }
         self.bypass.stop().await;
+        self.pumps.abort_all();
+        while self.pumps.join_next().await.is_some() {}
         self.tasks.abort_all();
         while self.tasks.join_next().await.is_some() {}
         tracing::info!(interface = %self.interface, "tunnel down");
@@ -712,29 +865,53 @@ async fn read_upstreams(dns: &SystemDns) -> Vec<SocketAddr> {
     })
 }
 
-/// One outbound and one inbound pump per queue; a pump that stops reports
-/// why on `failures`.
+/// One outbound and one inbound pump per queue; a pump that stops by
+/// itself reports why on `failures`, one stopped through `stop` hands its
+/// queue half back instead.
 fn spawn_pumps<I: PacketIo + 'static>(
-    tasks: &mut JoinSet<()>,
-    queues: Vec<(TokioTunReader, TokioTunWriter)>,
+    pumps: &mut JoinSet<Option<Half>>,
+    stop: &watch::Sender<bool>,
+    queues: Vec<(usize, (TokioTunReader, TokioTunWriter))>,
     engine: &Arc<Engine>,
     io: &Arc<I>,
     failures: &mpsc::Sender<String>,
 ) {
-    for (mut reader, writer) in queues {
+    for (index, (mut reader, writer)) in queues {
         let (e, i, report) = (Arc::clone(engine), Arc::clone(io), failures.clone());
-        tasks.spawn(async move {
-            if let Err(error) = e.run_outbound(&mut reader, &*i).await {
-                let _ = report.send(error_chain(&error)).await;
+        let mut stopped = stop.subscribe();
+        pumps.spawn(async move {
+            let ended = tokio::select! {
+                result = e.run_outbound(&mut reader, &*i) => Some(result),
+                _ = stopped.wait_for(|stop| *stop) => None,
+            };
+            match ended {
+                None => Some(Half::Reader(index, reader)),
+                Some(result) => {
+                    if let Err(error) = result {
+                        let _ = report.send(error_chain(&error)).await;
+                    }
+                    None
+                }
             }
         });
         let (e, i, report) = (Arc::clone(engine), Arc::clone(io), failures.clone());
-        tasks.spawn(async move {
-            let reason = match e.run_inbound(&writer, &*i).await {
-                Ok(()) => "the data plane closed".to_owned(),
-                Err(error) => error_chain(&error),
+        let mut stopped = stop.subscribe();
+        pumps.spawn(async move {
+            let ended = tokio::select! {
+                result = e.run_inbound(&writer, &*i) => Some(result),
+                _ = stopped.wait_for(|stop| *stop) => None,
             };
-            let _ = report.send(reason).await;
+            match ended {
+                None => Some(Half::Writer(index, writer)),
+                Some(result) => {
+                    let reason = match result {
+                        Ok(()) => "the data plane closed".to_owned(),
+                        Err(error) => error_chain(&error),
+                    };
+                    let _ = report.send(reason).await;
+                    None
+                }
+            }
         });
     }
 }

@@ -38,7 +38,7 @@ use istmo_plugins::{AccessPolicy, PeerCredentials, Service, UserId};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::daemon::{Change, Command, Shared};
+use crate::daemon::{Change, Command, NetworkChange, Shared};
 use crate::state::AccountId;
 
 /// Largest topics message a subscriber may send.
@@ -212,7 +212,7 @@ impl IpcHandler {
             }
             Request::Up => self.change(Change::Up),
             Request::Down => self.change(Change::Down),
-            Request::Login(login) => self.change(Change::Login(login, caller.clone())),
+            Request::Login(login) => self.change(Change::Login(login, caller.clone(), None)),
             Request::Logout => self.change(Change::Logout),
             Request::SetOperator { user } => self.change(Change::SetOperator(user)),
             Request::SetPreferences(update) => self.change(Change::SetPreferences(update)),
@@ -225,13 +225,17 @@ impl IpcHandler {
                 &self.shared.networks(),
             )))),
             Request::Networks => Ok(Reply::Networks(Box::new(self.shared.networks()))),
-            Request::SwitchNetwork { .. }
-            | Request::CancelSwitch
-            | Request::RenameNetwork { .. }
-            | Request::RemoveNetwork { .. }
-            | Request::CheckNetwork { .. } => Err(IpcError::Invalid(
-                "saved networks are not supported yet".to_owned(),
-            )),
+            Request::SwitchNetwork { id, confirmed } => {
+                self.network(NetworkChange::Switch { id, confirmed })
+            }
+            Request::CancelSwitch => self.network(NetworkChange::Cancel),
+            Request::RenameNetwork { id, label } => {
+                self.network(NetworkChange::Rename { id, label })
+            }
+            Request::RemoveNetwork { id, leave } => {
+                self.network(NetworkChange::Remove { id, leave })
+            }
+            Request::CheckNetwork { id } => self.network(NetworkChange::Check { id }),
             Request::Join(join) => self.join(*join, caller),
             Request::Enrollment(target) => {
                 let target = self.resolve(*target)?;
@@ -293,7 +297,31 @@ impl IpcHandler {
             .runtime
             .block_on(CoordinatorResolver::default().resolve(join.link.coordinators()))
             .map_err(|error| IpcError::Failed(acequia_tunnel::error_chain(&error)))?;
-        self.change(Change::Login(Box::new(join.login(address)), caller.clone()))
+        let name = join.link.name().cloned();
+        self.change(Change::Login(
+            Box::new(join.login(address)),
+            caller.clone(),
+            name,
+        ))
+    }
+
+    /// Hands a saved-network request to the daemon task.
+    fn network(&self, change: NetworkChange) -> Response {
+        let (reply, answer) = oneshot::channel();
+        let commands = self.commands.clone();
+        self.runtime.block_on(async move {
+            tokio::time::timeout(CHANGE_TIMEOUT, async {
+                commands
+                    .send(Command::Network(change, reply))
+                    .await
+                    .map_err(|_| IpcError::Failed("the service is stopping".to_owned()))?;
+                answer
+                    .await
+                    .map_err(|_| IpcError::Failed("the service is stopping".to_owned()))?
+            })
+            .await
+            .map_err(|_| IpcError::Busy)?
+        })
     }
 
     /// Relays an admin call through the daemon task, which owns the

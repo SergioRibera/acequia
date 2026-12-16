@@ -13,17 +13,20 @@ use acequia_core::control::{EnrollVia, LoginCode, LoginProof, PkceVerifier};
 use acequia_core::{
     CoordinatorKey, DeviceName, InviteCode, InviteLink, OpenLink, OrgDomain, OrgSigningKey,
 };
+use acequia_ipc::NetworkLabel;
 use acequia_ipc::{
     Client, ClientError, CoordinatorTarget, EnrollRequest, EnrollTarget, Event, IpcError, Join,
-    Login, LoginState, Membership, OperatorName, PreferencesUpdate, Reply, Request, Response,
-    Topics, codec,
+    JoinError, Login, LoginState, Membership, NetworkError, NetworkState, OperatorName,
+    PreferencesUpdate, Reply, Request, Response, Topics, codec,
 };
 use acequia_service::Daemon;
 use acequia_service::config::{Config, Paths};
 use acequia_service::dataplane::LoopbackHub;
 use acequia_service::ipc::Caller;
 use acequia_service::logs::LogRing;
-use acequia_service::state::{Identity, Operator, Prefs, StateDir};
+use acequia_service::state::{
+    Identity, NetworkStore, Operator, Prefs, SavedNetwork, Standing, StateDir,
+};
 use istmo_plugins::UserId;
 
 fn settings(root: &Path) -> acequia_service::config::Settings {
@@ -37,6 +40,79 @@ fn settings(root: &Path) -> acequia_service::config::Settings {
     std::fs::create_dir_all(&ipc).unwrap();
     settings.ipc_directory = Some(ipc);
     settings
+}
+
+/// Saves one registered network, active, as a daemon that registered it
+/// earlier left it; `operator` joined it.
+fn seed_network(root: &Path, operator: Option<&Caller>) {
+    let state = StateDir::from(settings(root).state_dir);
+    state.create().unwrap();
+    let store = NetworkStore::of(&state);
+    let org_key = OrgSigningKey::from_secret(&[6; 32]).public_key();
+    let org = org_key.org_id();
+    store
+        .network(org)
+        .save_identity(&Identity {
+            coordinator: "127.0.0.1:9".parse().unwrap(),
+            coordinator_key: CoordinatorKey::from([5; 32]),
+            device: acequia_core::DeviceId::random(org).unwrap(),
+            org_key,
+            domain: OrgDomain::try_from("acme.example").unwrap(),
+            name: DeviceName::try_from("laptop").unwrap(),
+        })
+        .unwrap();
+    store
+        .save_index(&[SavedNetwork {
+            id: org,
+            label: NetworkLabel::try_from("Acme").unwrap(),
+            org_name: None,
+            added_at: 1,
+            last_active_at: Some(1),
+            standing: Standing::Ready,
+            checked_at: None,
+            account: None,
+        }])
+        .unwrap();
+    store.set_active(Some(org)).unwrap();
+    state
+        .save_prefs(&Prefs {
+            operator: operator.map(|caller| Operator::Joined(caller.account().clone())),
+            ..Prefs::default()
+        })
+        .unwrap();
+}
+
+/// Adds a dormant saved network of the organization of `seed`.
+fn add_saved(root: &Path, seed: u8, standing: Standing) -> acequia_core::OrgId {
+    let state = StateDir::from(settings(root).state_dir);
+    let store = NetworkStore::of(&state);
+    let org_key = OrgSigningKey::from_secret(&[seed; 32]).public_key();
+    let org = org_key.org_id();
+    store
+        .network(org)
+        .save_identity(&Identity {
+            coordinator: "127.0.0.1:9".parse().unwrap(),
+            coordinator_key: CoordinatorKey::from([5; 32]),
+            device: acequia_core::DeviceId::random(org).unwrap(),
+            org_key,
+            domain: OrgDomain::try_from(format!("org{seed}.example").as_str()).unwrap(),
+            name: DeviceName::try_from("laptop").unwrap(),
+        })
+        .unwrap();
+    store.network(org).device_key().load_or_create().unwrap();
+    let mut index = store.index().unwrap();
+    index.push(SavedNetwork {
+        id: org,
+        label: NetworkLabel::try_from(format!("Red {seed}")).unwrap(),
+        org_name: None,
+        added_at: u64::from(seed),
+        last_active_at: None,
+        standing,
+        checked_at: None,
+        account: None,
+    });
+    store.save_index(&index).unwrap();
+    org
 }
 
 fn client(root: &Path) -> Client {
@@ -341,6 +417,7 @@ async fn malformed_and_oversized_requests_are_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscribers_get_a_snapshot_then_changes() {
     let dir = tempfile::tempdir().unwrap();
+    seed_network(dir.path(), None);
     let daemon = Daemon::start(
         settings(dir.path()),
         LoopbackHub::default(),
@@ -604,28 +681,8 @@ async fn a_registered_device_belongs_to_its_operator_and_administrators() {
     let alice = Caller::new(&UserId::from_uid(4242), false);
     let bob = Caller::new(&UserId::from_uid(4343), false);
     let root = Caller::new(&UserId::from_uid(0), true);
-    {
-        // Registered earlier by alice.
-        let state = StateDir::from(settings(dir.path()).state_dir);
-        state.create().unwrap();
-        let org_key = OrgSigningKey::from_secret(&[6; 32]).public_key();
-        state
-            .save_identity(&Identity {
-                coordinator: "127.0.0.1:9".parse().unwrap(),
-                coordinator_key: CoordinatorKey::from([5; 32]),
-                device: acequia_core::DeviceId::random(org_key.org_id()).unwrap(),
-                org_key,
-                domain: OrgDomain::try_from("acme.example").unwrap(),
-                name: DeviceName::try_from("laptop").unwrap(),
-            })
-            .unwrap();
-        state
-            .save_prefs(&Prefs {
-                operator: Some(Operator::Joined(alice.account().clone())),
-                ..Prefs::default()
-            })
-            .unwrap();
-    }
+    // Registered earlier by alice.
+    seed_network(dir.path(), Some(&alice));
     let daemon = Daemon::start(
         settings(dir.path()),
         LoopbackHub::default(),
@@ -650,15 +707,16 @@ async fn a_registered_device_belongs_to_its_operator_and_administrators() {
     }
     assert!(ask(&daemon, &bob, Request::Dns).await.is_ok());
 
-    // The operator changes it; joining again is refused for what it is.
+    // The operator changes it; everyone reads the saved networks.
     assert_eq!(
         ask(&daemon, &alice, accept_dns(false)).await,
         Ok(Reply::Done)
     );
-    assert_eq!(
-        ask(&daemon, &alice, unreachable_login()).await,
-        Err(IpcError::AlreadyLoggedIn)
-    );
+    let Ok(Reply::Networks(networks)) = ask(&daemon, &bob, Request::Networks).await else {
+        panic!("networks are readable by everyone");
+    };
+    assert_eq!(networks.networks.len(), 1);
+    assert_eq!(networks.active, Some(networks.networks[0].id));
 
     // An administrator takes over: logging the device out frees it.
     assert_eq!(ask(&daemon, &root, Request::Logout).await, Ok(Reply::Done));
@@ -812,27 +870,7 @@ async fn only_the_operator_links_a_sign_in_to_a_registered_device() {
     let alice = Caller::new(&UserId::from_uid(4242), false);
     let bob = Caller::new(&UserId::from_uid(4343), false);
     let root = Caller::new(&UserId::from_uid(0), true);
-    {
-        let state = StateDir::from(settings(dir.path()).state_dir);
-        state.create().unwrap();
-        let org_key = OrgSigningKey::from_secret(&[6; 32]).public_key();
-        state
-            .save_identity(&Identity {
-                coordinator: "127.0.0.1:9".parse().unwrap(),
-                coordinator_key: CoordinatorKey::from([5; 32]),
-                device: acequia_core::DeviceId::random(org_key.org_id()).unwrap(),
-                org_key,
-                domain: OrgDomain::try_from("acme.example").unwrap(),
-                name: DeviceName::try_from("laptop").unwrap(),
-            })
-            .unwrap();
-        state
-            .save_prefs(&Prefs {
-                operator: Some(Operator::Joined(alice.account().clone())),
-                ..Prefs::default()
-            })
-            .unwrap();
-    }
+    seed_network(dir.path(), Some(&alice));
     let daemon = Daemon::start(
         settings(dir.path()),
         LoopbackHub::default(),
@@ -857,5 +895,161 @@ async fn only_the_operator_links_a_sign_in_to_a_registered_device() {
             Err(IpcError::Offline)
         );
     }
+    daemon.shutdown().await;
+}
+
+fn switch(id: acequia_core::OrgId, confirmed: bool) -> Request {
+    Request::SwitchNetwork { id, confirmed }
+}
+
+fn remove(id: acequia_core::OrgId) -> Request {
+    Request::RemoveNetwork { id, leave: false }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_networks_are_switched_renamed_and_removed_by_the_operator() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice = Caller::new(&UserId::from_uid(4242), false);
+    let bob = Caller::new(&UserId::from_uid(4343), false);
+    seed_network(dir.path(), Some(&alice));
+    let home = add_saved(dir.path(), 7, Standing::Ready);
+    let waiting = add_saved(dir.path(), 8, Standing::Pending);
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let Ok(Reply::Networks(networks)) = ask(&daemon, &bob, Request::Networks).await else {
+        panic!("networks are readable by everyone");
+    };
+    let states: Vec<_> = networks.networks.iter().map(|n| n.state).collect();
+    assert_eq!(
+        states,
+        [
+            NetworkState::Active,
+            NetworkState::Dormant,
+            NetworkState::Pending
+        ]
+    );
+    let work = networks.active.unwrap();
+
+    // Others read but neither switch, rename nor remove.
+    let rename = |id| Request::RenameNetwork {
+        id,
+        label: NetworkLabel::try_from("Oficina").unwrap(),
+    };
+    for request in [
+        switch(home, true),
+        rename(home),
+        remove(home),
+        Request::CancelSwitch,
+    ] {
+        assert_eq!(ask(&daemon, &bob, request).await, Err(IpcError::Denied));
+    }
+    // Checking a waiting network is a read, rate limited.
+    let check = Request::CheckNetwork { id: waiting };
+    assert_eq!(ask(&daemon, &bob, check.clone()).await, Ok(Reply::Done));
+    assert_eq!(
+        ask(&daemon, &bob, check).await,
+        Err(IpcError::Network(NetworkError::TooSoon))
+    );
+
+    // Targets that are not ready are refused.
+    assert_eq!(
+        ask(&daemon, &alice, switch(waiting, true)).await,
+        Err(IpcError::Network(NetworkError::Pending))
+    );
+    let unknown = OrgSigningKey::from_secret(&[99; 32]).public_key().org_id();
+    assert_eq!(
+        ask(&daemon, &alice, switch(unknown, true)).await,
+        Err(IpcError::Network(NetworkError::Unknown))
+    );
+
+    // Down, a switch makes the target active and stays down.
+    assert_eq!(
+        ask(&daemon, &alice, switch(home, false)).await,
+        Ok(Reply::Switching)
+    );
+    let status = status_of(&daemon).await;
+    assert_eq!(status.network, Some(home));
+    assert_eq!(status.switch, None);
+    assert!(!status.want_up);
+    let LoginState::LoggedIn(device) = status.login else {
+        panic!("logged in to the target");
+    };
+    assert_eq!(device.domain.to_string(), "org7.example");
+
+    assert_eq!(ask(&daemon, &alice, rename(work)).await, Ok(Reply::Done));
+    // Removing a dormant network deletes its directory only.
+    assert_eq!(ask(&daemon, &alice, remove(work)).await, Ok(Reply::Done));
+    let state = StateDir::from(settings(dir.path()).state_dir);
+    assert!(!NetworkStore::of(&state).network(work).path().exists());
+    let Ok(Reply::Networks(networks)) = ask(&daemon, &bob, Request::Networks).await else {
+        panic!("networks are readable by everyone");
+    };
+    assert_eq!(networks.networks.len(), 2);
+    assert_eq!(networks.active, Some(home));
+
+    // Removing the active one leaves no network; the operator stays while
+    // a network is saved.
+    assert_eq!(ask(&daemon, &alice, remove(home)).await, Ok(Reply::Done));
+    let status = status_of(&daemon).await;
+    assert_eq!(status.login, LoginState::LoggedOut);
+    assert_eq!(status.network, None);
+    assert_eq!(status.operator.as_deref(), Some("uid 4242"));
+    // The last one goes, and with it the operator it made.
+    assert_eq!(ask(&daemon, &alice, remove(waiting)).await, Ok(Reply::Done));
+    assert_eq!(status_of(&daemon).await.operator, None);
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_eleventh_network_is_refused_before_anything_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice = Caller::new(&UserId::from_uid(4242), false);
+    seed_network(dir.path(), Some(&alice));
+    for seed in 10..19 {
+        add_saved(dir.path(), seed, Standing::Ready);
+    }
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let link = InviteLink::new(
+        InviteCode::generate(acequia_core::LocalId::random().unwrap()).unwrap(),
+        None,
+        OrgDomain::try_from("new.example").unwrap(),
+        OrgSigningKey::from_secret(&[30; 32]).public_key(),
+        vec!["127.0.0.1:9".parse().unwrap()],
+        CoordinatorKey::from([5; 32]),
+    )
+    .unwrap();
+    let inspect = Request::InspectInvite(Box::new(link.clone()));
+    let Ok(Reply::Invite(preview)) = ask(&daemon, &alice, inspect).await else {
+        panic!("anyone inspects a link");
+    };
+    assert_eq!(
+        preview.membership,
+        Membership::TooManyNetworks {
+            saved: 10,
+            limit: 10
+        }
+    );
+    let limit = Err(IpcError::Join(JoinError::TooManyNetworks {
+        saved: 10,
+        limit: 10,
+    }));
+    let join = Request::Join(Box::new(Join {
+        link,
+        name: None,
+        activate: true,
+    }));
+    assert_eq!(ask(&daemon, &alice, join).await, limit);
+    assert_eq!(ask(&daemon, &alice, unreachable_login()).await, limit);
     daemon.shutdown().await;
 }

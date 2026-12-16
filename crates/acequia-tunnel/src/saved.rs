@@ -64,16 +64,10 @@ pub fn view(
 /// One saved network as the API shows it.
 #[must_use]
 pub fn info(saved: &SavedNetwork, identity: &Identity, active: bool) -> NetworkInfo {
-    let state = if active {
-        NetworkState::Active
-    } else {
-        match saved.standing {
-            Standing::Ready => NetworkState::Dormant,
-            Standing::Pending => NetworkState::Pending,
-            Standing::Approved => NetworkState::Approved,
-            Standing::NeedsLogin => NetworkState::NeedsLogin,
-            Standing::Revoked => NetworkState::Revoked,
-        }
+    let state = match (active, saved.standing) {
+        (_, Standing::Revoked) => NetworkState::Revoked,
+        (true, _) => NetworkState::Active,
+        (false, standing) => info_state(standing),
     };
     NetworkInfo {
         id: saved.id,
@@ -85,6 +79,18 @@ pub fn info(saved: &SavedNetwork, identity: &Identity, active: bool) -> NetworkI
         state,
         last_active: saved.last_active_at,
         attention: saved.standing == Standing::Approved,
+    }
+}
+
+/// The API's state of a dormant network standing as `standing`.
+#[must_use]
+pub const fn info_state(standing: Standing) -> NetworkState {
+    match standing {
+        Standing::Ready => NetworkState::Dormant,
+        Standing::Pending => NetworkState::Pending,
+        Standing::Approved => NetworkState::Approved,
+        Standing::NeedsLogin => NetworkState::NeedsLogin,
+        Standing::Revoked => NetworkState::Revoked,
     }
 }
 
