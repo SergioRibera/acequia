@@ -181,6 +181,11 @@ impl Component for Root {
                 revision: State::create(0),
                 join: State::create(Vec::new()),
                 invite: State::create(screens::invites::InviteDraft::blank()),
+                networks: State::create(None),
+                switch: State::create(None),
+                switcher: State::create(false),
+                confirm_switch: State::create(None),
+                held_invite: State::create(None),
             }
         });
         let initial_dark = config.system_dark;
@@ -241,6 +246,9 @@ impl Component for Root {
             let mut peers = store.peers;
             let initial = backend.status();
             let initial_peers = backend.peers();
+            let initial_networks = backend.networks();
+            let mut networks = store.networks;
+            let mut switch = store.switch;
             spawn(async move {
                 if let Ok(s) = initial.await {
                     status.set(Some(s));
@@ -248,8 +256,12 @@ impl Component for Root {
                 if let Ok(p) = initial_peers.await {
                     peers.set(Some(p));
                 }
+                if let Ok(n) = initial_networks.await {
+                    networks.set(Some(n));
+                }
             });
             let mut events = backend.events();
+            let switcher_backend = backend.clone();
             spawn(async move {
                 while let Some(event) = events.next().await {
                     match event {
@@ -261,6 +273,11 @@ impl Component for Root {
                             }
                         }
                         BackendEvent::Notice(notice) => deliver(&platform, store, notice),
+                        BackendEvent::Networks(n) => networks.set(Some(n)),
+                        BackendEvent::Switch(progress) => switch.set(progress),
+                        BackendEvent::Switched { from, to } => {
+                            screens::networks::switched(store, &switcher_backend, from, to);
+                        }
                     }
                 }
             });
@@ -362,8 +379,14 @@ impl Component for Tabs {
             .content(Content::flex())
             .on_global_key_down({
                 let platform = crate::ui::shell::use_platform_peek();
+                let mut switcher = store.switcher;
                 move |e: Event<KeyboardEventData>| {
-                    if e.key == Key::Named(NamedKey::Escape) && !nav_state.write().back() {
+                    if e.key != Key::Named(NamedKey::Escape) {
+                        return;
+                    }
+                    if *switcher.peek() {
+                        switcher.set(false);
+                    } else if !nav_state.write().back() {
                         platform.dismiss();
                     }
                 }
@@ -383,6 +406,12 @@ impl Component for Tabs {
                     badge,
                     on_select: select,
                 })
+            })
+            .maybe(*store.switcher.read(), |r| {
+                r.child(screens::networks::SwitcherPanel)
+            })
+            .maybe(store.confirm_switch.read().is_some(), |r| {
+                r.child(screens::networks::ConfirmSwitch)
             })
     }
 }

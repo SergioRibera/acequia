@@ -11,6 +11,7 @@
 
 mod admin;
 mod convert;
+mod networks;
 mod notices;
 mod sign_in;
 mod state;
@@ -34,10 +35,11 @@ use crate::backend::types::{
     DeviceApproval, DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsAdmin, DnsGroup, DnsInfo,
     Enrollment, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, GroupDetail,
     GroupId, GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure, Invite,
-    InviteInfo, JoinProblem, Mailbox, Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Peer,
-    PeerDetail, PeerPath, PickScope, PolicyVersion, Preview, RequestDetail, RequestId, Role,
-    RoleDetail, RoleSummary, Rule, RuleFilter, RuleId, RuleList, SearchResults, SelfExplanation,
-    Share, Status, Submitted, TargetKind, UserDetail, UserId, UserSummary,
+    InviteInfo, JoinProblem, Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite,
+    NewProvider, Peer, PeerDetail, PeerPath, PickScope, PolicyVersion, Preview, RequestDetail,
+    RequestId, Role, RoleDetail, RoleSummary, Rule, RuleFilter, RuleId, RuleList, SearchResults,
+    SelfExplanation, Share, Status, Submitted, SwitchOutcome, TargetKind, UserDetail, UserId,
+    UserSummary,
 };
 
 /// How long the notice relay waits before subscribing again after the
@@ -159,6 +161,43 @@ async fn join_outcome(client: &Client) -> Result<Enrollment, BackendError> {
     Err(BackendError::CoordinatorUnreachable)
 }
 
+/// Follows a network added while another one is active: done once the
+/// service lists it (waiting for approval or not), refused when the
+/// registration failed.
+async fn additional_outcome(
+    client: &Client,
+    org: acequia_core::OrgId,
+) -> Result<Enrollment, BackendError> {
+    let deadline = std::time::Instant::now() + JOIN_WAIT;
+    while std::time::Instant::now() < deadline {
+        let Reply::Networks(list) = client
+            .request_async(&Request::Networks)
+            .await
+            .map_err(map_error)?
+        else {
+            return Err(unexpected());
+        };
+        if list.get(org).is_some() {
+            return Ok(Enrollment::Enrolled);
+        }
+        let Reply::Status(status) = client
+            .request_async(&Request::Status)
+            .await
+            .map_err(map_error)?
+        else {
+            return Err(unexpected());
+        };
+        if let Some(error) = &status.join_error {
+            return Err(BackendError::Join(JoinProblem::from(error)));
+        }
+        if let Some(reason) = status.enroll_error {
+            return Err(BackendError::Refused(sign_in::rejection(reason)));
+        }
+        async_io::Timer::after(JOIN_POLL).await;
+    }
+    Err(BackendError::CoordinatorUnreachable)
+}
+
 /// Any local user joins a device nobody holds; the service refuses only
 /// when another account of this computer holds it, which is not a matter
 /// of roles in the network.
@@ -184,6 +223,7 @@ fn map_error(err: ClientError) -> BackendError {
             BackendError::Refused(sign_in::rejection(reason))
         }
         ClientError::Service(IpcError::Offline) => BackendError::CoordinatorUnreachable,
+        ClientError::Service(IpcError::Network(error)) => networks::refusal(error),
         ClientError::Service(other) => BackendError::Refused(other.to_string()),
     }
 }
@@ -198,6 +238,14 @@ fn remote_id(ctx: &Context, id: DeviceId) -> Option<acequia_core::DeviceId> {
 
 fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
     let (enrollment, org, device, ipv6) = match &status.login {
+        // The active network was removed: the others stay, the switcher
+        // picks the next one.
+        LoginState::LoggedOut if ctx.saved() > 0 => (
+            Enrollment::Enrolled,
+            String::new(),
+            String::new(),
+            String::new(),
+        ),
         LoginState::LoggedOut => (
             Enrollment::None,
             String::new(),
@@ -466,14 +514,27 @@ impl Backend for IpcBackend {
                                 Some(peers) => BackendEvent::Peers(peers),
                                 None => continue,
                             },
-                            Ok(
-                                Event::Notice(_)
-                                | Event::Posture(_)
-                                | Event::NetworkSwitched { .. }
-                                | Event::SwitchProgress(_)
-                                | Event::NetworksChanged(_),
-                            )
-                            | Err(_) => continue,
+                            Ok(Event::NetworksChanged(list)) => {
+                                ctx.set_saved(list.networks.len());
+                                let owner = ctx.account().me.as_ref().map(|me| me.name.clone());
+                                BackendEvent::Networks(networks::networks(&list, owner.as_deref()))
+                            }
+                            Ok(Event::SwitchProgress(progress)) => {
+                                let progress = networks::progress(progress);
+                                BackendEvent::Switch(
+                                    (progress.step != crate::backend::types::SwitchStep::Up)
+                                        .then_some(progress),
+                                )
+                            }
+                            Ok(Event::NetworkSwitched { from, to }) => {
+                                // Another network: its owner and roles are read again.
+                                ctx.invalidate();
+                                BackendEvent::Switched {
+                                    from: from.map(networks::id),
+                                    to: to.map(networks::id),
+                                }
+                            }
+                            Ok(Event::Notice(_) | Event::Posture(_)) | Err(_) => continue,
                         };
                         if tx.unbounded_send(mapped).is_err() {
                             return;
@@ -498,9 +559,13 @@ impl Backend for IpcBackend {
     fn status(&self) -> Pending<Status> {
         let call = self.call(Request::Status);
         let admin = self.admin();
+        let saved = self.call(Request::Networks);
         Box::pin(async move {
             match call.await {
                 Ok(Reply::Status(status)) => {
+                    if let Ok(Reply::Networks(list)) = saved.await {
+                        admin.ctx.set_saved(list.networks.len());
+                    }
                     if connected(&status) && !admin.ctx.account().fresh() {
                         // Roles decide whether the Admin tab shows; a member
                         // or a user who is not the operator has none.
@@ -681,21 +746,28 @@ impl Backend for IpcBackend {
         })
     }
 
-    fn networks(&self) -> Pending<Vec<NetworkEntry>> {
-        let status = self.status();
-        Box::pin(async move {
-            let status = status.await?;
-            Ok(vec![NetworkEntry {
-                domain: status.org,
-                label: "Red".into(),
-                detail: "conectado".into(),
-                active: true,
-            }])
-        })
+    fn networks(&self) -> Pending<Networks> {
+        self.list_networks()
     }
 
-    fn switch_network(&self, _domain: String) -> Pending<()> {
-        unavailable()
+    fn switch_network(&self, id: NetworkId, confirmed: bool) -> Pending<SwitchOutcome> {
+        self.switch_to(&id, confirmed)
+    }
+
+    fn cancel_switch(&self) -> Pending<()> {
+        self.done(Request::CancelSwitch)
+    }
+
+    fn rename_network(&self, id: NetworkId, label: String) -> Pending<()> {
+        self.rename(&id, &label)
+    }
+
+    fn remove_network(&self, id: NetworkId, leave: bool) -> Pending<()> {
+        self.network_request(&id, |id| Request::RemoveNetwork { id, leave })
+    }
+
+    fn check_network(&self, id: NetworkId) -> Pending<()> {
+        self.network_request(&id, |id| Request::CheckNetwork { id })
     }
 
     fn diagnostics(&self) -> Pending<Diagnostics> {
@@ -817,7 +889,7 @@ impl Backend for IpcBackend {
         })
     }
 
-    fn join(&self, link: String, device_name: String) -> Pending<Enrollment> {
+    fn join(&self, link: String, device_name: String, activate: bool) -> Pending<Enrollment> {
         let link = match parse_link(&link) {
             Ok(link) => link,
             Err(error) => return Box::pin(async move { Err(error) }),
@@ -837,15 +909,25 @@ impl Backend for IpcBackend {
                 }
             }
         };
+        let org = link.org_key().org_id();
+        let before = self.call(Request::Status);
         let call = self.call(Request::Join(Box::new(Join {
             link,
             name,
-            activate: true,
+            activate,
         })));
         let client = self.client.clone();
         Box::pin(async move {
+            let additional = matches!(
+                before.await,
+                Ok(Reply::Status(status)) if matches!(status.login, LoginState::LoggedIn(_))
+            );
             call.await.map_err(join_refusal)?;
-            join_outcome(&client).await
+            if additional {
+                additional_outcome(&client, org).await
+            } else {
+                join_outcome(&client).await
+            }
         })
     }
 

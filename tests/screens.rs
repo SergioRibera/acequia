@@ -8,8 +8,12 @@
 )]
 
 mod common;
+#[path = "screens/networks.rs"]
+mod networks;
 
-use acequia::backend::mock::{MockBackend, MockConfig, Scenario, demo_invite_link};
+use acequia::backend::mock::{
+    DemoNetwork, MockBackend, MockConfig, Scenario, demo_invite_link, network_invite_link,
+};
 use acequia::backend::{
     Connection, DeviceId, GroupId, JoinProblem, PeerPath, PinnedKey, RequestId, Role, RuleId,
     UserId,
@@ -255,12 +259,6 @@ fn member_settings() {
         member(Some((Tab::Settings, Route::MyDevices))),
         |_| {},
         &["La clave de nas-casa vence pronto"],
-    );
-    shoot(
-        "M20-redes",
-        member(Some((Tab::Settings, Route::Networks))),
-        |_| {},
-        &["acme.example", "casa.sergio", "Unirme a otra red"],
     );
     shoot(
         "M21-diagnostico",
@@ -999,10 +997,14 @@ fn join_errors() {
     }
     shoot(
         "E05-ya-estas-en-otra-red",
-        link(member(None), &demo_invite_link(1)),
-        |b| b.with_world(|w| w.org("trabajo.example")),
+        link(
+            member(None),
+            &network_invite_link(4, "Cliente", "cliente.example"),
+        ),
+        |b| b.with_world(|w| w.networks(&[DemoNetwork::Trabajo], Some(DemoNetwork::Trabajo))),
         &[
-            "Este equipo ya está en trabajo.example",
+            "Este equipo ya está en Trabajo",
+            "Agregar y cambiar",
             "Agregar sin cambiar",
         ],
     );

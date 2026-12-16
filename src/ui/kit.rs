@@ -6,6 +6,7 @@ mod chrome;
 mod controls;
 mod feedback;
 mod invite;
+mod networks;
 mod rows;
 mod rules;
 
@@ -14,6 +15,7 @@ pub use chrome::*;
 pub use controls::*;
 pub use feedback::*;
 pub use invite::*;
+pub use networks::*;
 pub use rows::*;
 pub use rules::*;
 

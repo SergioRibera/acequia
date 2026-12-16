@@ -2,7 +2,9 @@
 
 use freya::prelude::*;
 
-use crate::backend::{CoordinatorInfo, DeviceId, GroupId, Invite, RequestId, Role, RuleId, UserId};
+use crate::backend::{
+    CoordinatorInfo, DeviceId, GroupId, Invite, NetworkId, RequestId, Role, RuleId, UserId,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Tab {
@@ -37,7 +39,22 @@ pub enum Route {
     PostureBlocked(DeviceId),
     Account,
     MyDevices,
+    /// N19 Ajustes, Redes.
     Networks,
+    /// N08 and its dialog N10.
+    NetworkDetail(NetworkId),
+    /// N09.
+    RenameNetwork(NetworkId),
+    /// N11 / MN04.
+    AddNetwork,
+    /// N12.
+    NetworkPending(NetworkId),
+    /// N13.
+    NetworkLogin(NetworkId),
+    /// N14.
+    NetworkRevoked(NetworkId),
+    /// N20 / MN08 / DN07.
+    NetworkLimit,
     Diagnostics,
     // Onboarding.
     Welcome,
@@ -115,6 +132,12 @@ impl Route {
                 | Self::PickInviteTarget
                 | Self::PickInviteGroups
                 | Self::PickInviteExpiry
+                | Self::NetworkDetail(_)
+                | Self::RenameNetwork(_)
+                | Self::NetworkPending(_)
+                | Self::NetworkLogin(_)
+                | Self::NetworkRevoked(_)
+                | Self::NetworkLimit
         )
     }
 }

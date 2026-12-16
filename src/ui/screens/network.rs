@@ -45,13 +45,10 @@ fn connection_subtitle(status: &Status, peers: usize) -> Vec<String> {
 pub fn root_header(store: crate::ui::store::Store) -> RootHeader {
     let status = store.status.read().clone();
     RootHeader {
-        org: status.as_ref().map_or_else(String::new, |s| s.org.clone()),
+        switcher: super::networks::switcher(store),
         initials: status
             .as_ref()
             .map_or_else(String::new, |s| s.initials.clone()),
-        on_network: Some(Action::new(move || {
-            store.open(Tab::Settings, Route::Networks);
-        })),
         on_avatar: Some(Action::new(move || {
             store.open(Tab::Settings, Route::Account);
         })),
@@ -89,6 +86,9 @@ impl Component for NetworkScreen {
         let Some(status) = store.status.read().clone() else {
             return page(root_header(store), vec![loading(p).into_element()], None);
         };
+        if let Some((body, bar)) = super::networks::switching_body(store, &backend, p) {
+            return page(root_header(store), body, Some(bar));
+        }
         let peers = store.peers.read().clone().unwrap_or_default();
         let others: Vec<&Peer> = peers.iter().filter(|peer| !peer.this_device).collect();
         let on = status.connection.wants_up();

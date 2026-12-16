@@ -5,7 +5,10 @@ use std::future::Future;
 
 use freya::prelude::*;
 
-use crate::backend::{BackendError, BackendHandle, Peer, Pending, Status};
+use crate::backend::{
+    BackendError, BackendHandle, NetworkId, Networks, Peer, Pending, Status, SwitchConfirm,
+    SwitchProgress,
+};
 use crate::ui::kit::{Action, Snack};
 use crate::ui::nav::{Nav, Route, Tab};
 use crate::ui::screens::rules::Draft;
@@ -93,6 +96,17 @@ pub struct Store {
     pub join: State<Vec<crate::ui::screens::join::JoinStep>>,
     /// The invitation being written (A06 and its pickers).
     pub invite: State<crate::ui::screens::invites::InviteDraft>,
+    /// Saved networks (page 09), as the backend listed them last.
+    pub networks: State<Option<Networks>>,
+    /// The switch under way.
+    pub switch: State<Option<SwitchProgress>>,
+    /// The switcher panel (N02) is open.
+    pub switcher: State<bool>,
+    /// N05: a switch that waits for the person to confirm it.
+    pub confirm_switch: State<Option<(NetworkId, SwitchConfirm)>>,
+    /// N20: the invite link (and the network it names) that waits until a
+    /// network is removed. Kept in memory only.
+    pub held_invite: State<Option<(String, String)>>,
 }
 
 impl Store {

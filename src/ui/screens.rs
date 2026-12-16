@@ -5,6 +5,7 @@ pub mod dns;
 pub mod invites;
 pub mod join;
 pub mod network;
+pub mod networks;
 pub mod onboarding;
 pub mod rules;
 pub mod settings;
@@ -29,7 +30,14 @@ pub fn screen(route: &Route) -> Element {
         Route::Settings => settings::SettingsScreen.into_element(),
         Route::Account => settings::AccountScreen.into_element(),
         Route::MyDevices => settings::MyDevicesScreen.into_element(),
-        Route::Networks => settings::NetworksScreen.into_element(),
+        Route::Networks => networks::NetworksScreen.into_element(),
+        Route::NetworkDetail(id) => networks::DetailScreen { id }.into_element(),
+        Route::RenameNetwork(id) => networks::RenameScreen { id }.into_element(),
+        Route::AddNetwork => networks::AddScreen.into_element(),
+        Route::NetworkPending(id) => networks::PendingScreen { id }.into_element(),
+        Route::NetworkLogin(id) => networks::LoginScreen { id }.into_element(),
+        Route::NetworkRevoked(id) => networks::RevokedScreen { id }.into_element(),
+        Route::NetworkLimit => networks::LimitScreen.into_element(),
         Route::Diagnostics => settings::DiagnosticsScreen.into_element(),
         Route::Welcome
         | Route::JoinAddress
@@ -119,6 +127,11 @@ pub fn open_link(store: Store, link: &str) {
         (Some("rules"), _) => store.open(Tab::Admin, Route::Rules),
         (Some("exit-node"), _) => store.open(Tab::Network, Route::ExitNode),
         (Some("settings"), _) => store.open(Tab::Settings, Route::Settings),
+        (Some("network"), Some(id)) => store.open(
+            Tab::Settings,
+            Route::NetworkDetail(crate::backend::NetworkId(id.to_owned())),
+        ),
+        (Some("networks"), _) => store.open(Tab::Settings, Route::Networks),
         (Some("dns"), _) => store.open(Tab::Dns, Route::Dns),
         (Some("peer"), Some(id)) => {
             if let Ok(id) = id.parse() {

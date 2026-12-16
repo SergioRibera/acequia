@@ -5,7 +5,7 @@
 
 use std::net::Ipv6Addr;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use acequia_core::control::admin::{
     AdminCall, AdminError, AdminReply, Change, DeviceView, Effect, Explanation, Finding, GroupView,
@@ -21,7 +21,7 @@ use acequia_ipc::{
     Event, IpcError, LoginState, Preferences, Reply, Request, Response, SelfDevice, SessionState,
     Status, Topics, Traffic, TunnelState, codec,
 };
-use istmo_plugins::{AccessPolicy, PeerCredentials, Service, SystemServer};
+use istmo_plugins::{AccessPolicy, EventPublisher, PeerCredentials, Service, SystemServer};
 
 fn id<K: acequia_core::IdKind>(n: u8) -> acequia_core::Id<K> {
     acequia_core::Id::new(OrgId::from([7; 32]), LocalId::from([n; 16]))
@@ -44,6 +44,48 @@ pub struct World {
     pub enrolled: Vec<acequia_ipc::EnrollRequest>,
     /// The device has no identity yet (onboarding).
     pub logged_out: bool,
+    /// Saved networks: Acme (active) and Cliente.
+    pub networks: acequia_ipc::Networks,
+    /// Switches asked for: the target and whether it was confirmed.
+    pub switches: Vec<(OrgId, bool)>,
+    /// Networks removed and whether the coordinator was asked first.
+    pub removed: Vec<(OrgId, bool)>,
+}
+
+/// The organization of the second saved network.
+pub fn cliente_org() -> OrgId {
+    OrgId::from([9; 32])
+}
+
+fn saved_networks() -> acequia_ipc::Networks {
+    let network = |id: OrgId, label: &str, domain: &str, state| acequia_ipc::NetworkInfo {
+        id,
+        label: acequia_ipc::NetworkLabel::try_from(label).unwrap(),
+        org_name: None,
+        domain: OrgDomain::try_from(domain).unwrap(),
+        account: None,
+        device_name: DeviceName::try_from("laptop").unwrap(),
+        state,
+        last_active: None,
+        attention: false,
+    };
+    acequia_ipc::Networks {
+        networks: vec![
+            network(
+                OrgId::from([7; 32]),
+                "Acme",
+                "acme.example",
+                acequia_ipc::NetworkState::Active,
+            ),
+            network(
+                cliente_org(),
+                "Cliente",
+                "cliente.example",
+                acequia_ipc::NetworkState::Dormant,
+            ),
+        ],
+        active: Some(OrgId::from([7; 32])),
+    }
 }
 
 pub fn alice() -> UserId {
@@ -113,6 +155,9 @@ impl Default for World {
                 other_approver: false,
             }],
             decided: Vec::new(),
+            networks: saved_networks(),
+            switches: Vec::new(),
+            removed: Vec::new(),
         }
     }
 }
@@ -378,7 +423,62 @@ fn status() -> Status {
     }
 }
 
-struct Fake(Arc<Mutex<World>>);
+struct Fake(Arc<Mutex<World>>, Arc<OnceLock<EventPublisher>>);
+
+impl Fake {
+    fn publish(&self, event: &Event) {
+        if let (Some(publisher), Ok(bytes)) = (self.1.get(), codec::encode(event)) {
+            let _ = publisher.publish(&bytes);
+        }
+    }
+
+    /// Switches at once, as a service whose target answers does.
+    fn switch(&self, id: OrgId, confirmed: bool) -> Response {
+        let (from, networks) = {
+            let mut world = self.0.lock().unwrap();
+            world.switches.push((id, confirmed));
+            if world.networks.get(id).is_none() {
+                return Err(IpcError::Network(acequia_ipc::NetworkError::Unknown));
+            }
+            let from = world.networks.active;
+            world.networks.active = Some(id);
+            for network in &mut world.networks.networks {
+                network.state = if network.id == id {
+                    acequia_ipc::NetworkState::Active
+                } else {
+                    acequia_ipc::NetworkState::Dormant
+                };
+            }
+            (from, world.networks.clone())
+        };
+        self.publish(&Event::NetworksChanged(Box::new(networks)));
+        self.publish(&Event::NetworkSwitched { from, to: Some(id) });
+        Ok(Reply::Switching)
+    }
+
+    fn remove(&self, id: OrgId, leave: bool) -> Reply {
+        let (was_active, networks) = {
+            let mut world = self.0.lock().unwrap();
+            world.removed.push((id, leave));
+            world.networks.networks.retain(|n| n.id != id);
+            let was_active = world.networks.active == Some(id);
+            if was_active {
+                world.networks.active = None;
+                world.logged_out = true;
+            }
+            (was_active, world.networks.clone())
+        };
+        self.publish(&Event::NetworksChanged(Box::new(networks)));
+        if was_active {
+            self.publish(&Event::State(Box::new(status_of(&self.0))));
+            self.publish(&Event::NetworkSwitched {
+                from: Some(id),
+                to: None,
+            });
+        }
+        Reply::Done
+    }
+}
 
 impl Service for Fake {
     fn request(&self, _peer: &PeerCredentials, request: Vec<u8>) -> Option<Vec<u8>> {
@@ -386,6 +486,11 @@ impl Service for Fake {
             codec::decode::<Request>(&request, acequia_ipc::MAX_ADMIN_REQUEST_BYTES).ok()?;
         let response: Response = match request {
             Request::Status => Ok(Reply::Status(Box::new(status_of(&self.0)))),
+            Request::Networks => Ok(Reply::Networks(Box::new(
+                self.0.lock().unwrap().networks.clone(),
+            ))),
+            Request::SwitchNetwork { id, confirmed } => self.switch(id, confirmed),
+            Request::RemoveNetwork { id, leave } => Ok(self.remove(id, leave)),
             Request::Peers { offset, .. } => Ok(Reply::Peers(acequia_ipc::PeerPage {
                 netmap_version: 1,
                 total: 0,
@@ -456,10 +561,15 @@ pub struct FakeService {
 impl FakeService {
     pub fn start(dir: &Path) -> Self {
         let world = Arc::new(Mutex::new(World::default()));
+        let publisher = Arc::new(OnceLock::new());
         let server = acequia_ipc::endpoint()
             .with_directory(dir)
-            .serve_service(AccessPolicy::AnyUser, Fake(Arc::clone(&world)))
+            .serve_service(
+                AccessPolicy::AnyUser,
+                Fake(Arc::clone(&world), Arc::clone(&publisher)),
+            )
             .unwrap();
+        let _ = publisher.set(server.publisher());
         Self { world, server }
     }
 
