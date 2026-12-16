@@ -20,7 +20,7 @@ pub fn thousands(n: u32) -> String {
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push('\u{202F}');
+            out.push(' ');
         }
         out.push(c);
     }
@@ -132,7 +132,7 @@ fn dns_body(
         .padding((12., 16.))
         .child(stat(thousands(info.blocked_today), "bloqueados hoy"))
         .child(stat(thousands(info.queries_today), "consultas"))
-        .child(stat(format!("{pct}\u{202F}%"), "filtrado"));
+        .child(stat(format!("{pct} %"), "filtrado"));
     let mut out = vec![header.into_element()];
     if enforced {
         let platform = platform.clone();

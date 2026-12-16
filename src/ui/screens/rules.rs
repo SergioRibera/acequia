@@ -255,7 +255,7 @@ impl Component for RulesScreen {
                     out.push(
                         EmptyState::new(
                             IconName::Search,
-                            format!("Nada coincide con «{}»", query.read()),
+                            format!("Nada coincide con {}", query.read()),
                             "Probá con un grupo, una persona o un dispositivo.",
                         )
                         .into_element(),

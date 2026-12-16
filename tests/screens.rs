@@ -9,8 +9,11 @@
 
 mod common;
 
-use acequia::backend::mock::{MockBackend, MockConfig, Scenario};
-use acequia::backend::{Connection, DeviceId, GroupId, PeerPath, RequestId, Role, RuleId, UserId};
+use acequia::backend::mock::{MockBackend, MockConfig, Scenario, demo_invite_link};
+use acequia::backend::{
+    Connection, DeviceId, GroupId, JoinProblem, PeerPath, PinnedKey, RequestId, Role, RuleId,
+    UserId,
+};
 use acequia::ui::nav::{Route, Tab};
 use acequia::ui::theme::FormFactor;
 use common::{Harness, Opts};
@@ -47,7 +50,7 @@ fn shoot(name: &str, o: Opts, setup: impl FnOnce(&MockBackend), expect: &[&str])
     for text in expect {
         assert!(
             h.has_part(text),
-            "{name}: «{text}» missing; on screen: {:?}",
+            "{name}: {text} missing; on screen: {:?}",
             h.texts()
         );
     }
@@ -128,7 +131,7 @@ fn member_search_without_results() {
     let mut h = Harness::new(member(None));
     h.click("Buscar dispositivos");
     h.type_text("impresora");
-    assert!(h.has("Nada coincide con «impresora»"), "{:?}", h.texts());
+    assert!(h.has("Nada coincide con impresora"), "{:?}", h.texts());
     assert!(h.has("0 de 12"));
     h.shot("M08-red-busqueda-sin-resultados");
 }
@@ -299,9 +302,14 @@ fn onboarding() {
     assert!(h.has("Entrá a acme.example"), "{:?}", h.texts());
     h.shot("O4-elegir-acceso");
     let mut h = Harness::new(opts(Scenario::Onboarding, None));
-    h.click("Tengo un código de invitación");
-    h.click("ACQ-XXXX-XXXX");
-    h.type_text("ACQ-7F3K-92LD");
+    h.click("Unirme a una red");
+    h.click("acequia.tu-dominio.com");
+    h.type_text("acequia.acme.example");
+    h.click("Continuar");
+    h.click("Usar un código de invitación");
+    h.click("aq-rs3bbeap-ty2h7lui-nxdfa54v");
+    h.type_text("aq-rs3bbeap-ty2h7lui-nxdfa54v");
+    assert!(h.has("Enlace o código de invitación"), "{:?}", h.texts());
     h.shot("O5-codigo-invitacion");
     shoot(
         "O6-esperando-aprobacion",
@@ -361,22 +369,31 @@ fn admin_home_and_directory() {
         "A05-invitaciones",
         admin(Route::Invites),
         |_| {},
-        &["ACQ-7F3K-92LD", "vencida", "Nueva invitación"],
+        &["aq-rs3bbeap", "Vencida", "Usada", "Nueva invitación"],
     );
-    shoot(
-        "A06-nueva-invitacion",
-        admin(Route::NewInvite),
-        |_| {},
-        &[
-            "Nombre para quien entra",
-            "1 dispositivo",
-            "Requiere aprobación",
-            "Crear invitación",
-        ],
-    );
-    let mut h = Harness::new(admin(Route::NewInvite));
+    let mut h = Harness::new(admin(Route::Invites));
+    h.click("Nueva invitación");
+    h.click("Elegir grupos");
+    h.click("hogar");
+    h.click("devs");
+    h.shot("I03-grupos-de-la-invitacion");
+    h.click("Listo, 2 elegidos");
+    assert!(h.has("2 elegidos"), "{:?}", h.texts());
+    h.shot("A06-nueva-invitacion");
+    h.click("Para quién");
+    assert!(h.has("Persona nueva con nombre"), "{:?}", h.texts());
+    h.shot("I01-para-quien-persona-nueva");
+    h.click("Alguien que ya está en la red");
+    h.click("Buscar personas");
+    h.type_text("luc");
+    h.click("Lucía Gómez");
+    assert!(h.has("Listo, Lucía Gómez"), "{:?}", h.texts());
+    h.shot("I02-para-quien-alguien-de-la-red");
+    let mut h = Harness::new(admin(Route::Invites));
+    h.click("Nueva invitación");
     h.click("Crear invitación");
     assert!(h.has("Invitación lista"), "{:?}", h.texts());
+    assert!(h.has("Copiar"), "{:?}", h.texts());
     h.shot("A07-invitacion-creada");
     shoot(
         "A08-usuarios",
@@ -733,10 +750,14 @@ fn mobile() {
         &["3 dispositivos esperan aprobación"],
     );
     let mut h = Harness::new(phone(opts(Scenario::Onboarding, None)));
-    h.click("Tengo un código de invitación");
-    h.click("ACQ-XXXX-XXXX");
-    h.type_text("ACQ-7F3K-92LD");
-    h.click("Entrar a la red");
+    h.click("Unirme a una red");
+    h.click("acequia.tu-dominio.com");
+    h.type_text("acequia.acme.example");
+    h.click("Continuar");
+    h.click("Usar un código de invitación");
+    h.click("aq-rs3bbeap-ty2h7lui-nxdfa54v");
+    h.type_text("aq-7f3k92ld");
+    h.click("Continuar");
     assert!(h.has("Permití la conexión VPN"), "{:?}", h.texts());
     h.shot("Mo03-permiso-vpn");
     shoot(
@@ -745,8 +766,12 @@ fn mobile() {
         |_| {},
         &["pixel-sergio"],
     );
-    let mut h = Harness::new(phone(admin(Route::NewInvite)));
+    let mut h = Harness::new(phone(admin(Route::Invites)));
+    h.click("Nueva invitación");
     h.click("Crear invitación");
+    h.click("Copiar");
+    assert!(h.has("Copiado"), "{:?}", h.texts());
+    assert!(h.has("Compartir"), "{:?}", h.texts());
     h.shot("Mo05-invitacion-creada");
     shoot(
         "Mo06-bienvenida",
@@ -853,4 +878,168 @@ fn dark_theme() {
         |_| {},
         &["Conectado"],
     );
+    shoot(
+        "D11-unirse-confirmar-red",
+        dark(link(opts(Scenario::Onboarding, None), &demo_invite_link(1))),
+        |_| {},
+        &["Unirse a una red", "Unirme a Acme"],
+    );
+}
+
+// ------------------------------------------------------- invite links
+
+fn link(mut o: Opts, link: &str) -> Opts {
+    o.links.push(link.to_owned());
+    o
+}
+
+fn joining() -> Opts {
+    link(opts(Scenario::Onboarding, None), &demo_invite_link(1))
+}
+
+/// Opens the demo link, confirms and names the device; returns on what
+/// the join answered.
+fn join_with(o: Opts, setup: impl FnOnce(&MockBackend)) -> Harness {
+    let mut h = Harness::with(o, setup);
+    h.click("Unirme a Acme");
+    h.click("Unirme");
+    h
+}
+
+#[test]
+fn join_flow() {
+    let h = shoot(
+        "J01-unirse-confirmar-red",
+        joining(),
+        |_| {},
+        &[
+            "Acme",
+            "acme.example",
+            "coord-1.acme.example",
+            "Huella del coordinador",
+            "QUÉ SIGNIFICA UNIRTE",
+            "Unite solo si esperabas esta invitación",
+            "No unirme",
+        ],
+    );
+    drop(h);
+    let mut h = Harness::new(joining());
+    h.click("Unirme a Acme");
+    assert!(h.has("Cómo se llama este equipo"), "{:?}", h.texts());
+    h.shot("J02-unirse-nombre-del-equipo");
+    let mut h = Harness::new(joining());
+    h.click("Unirme a Acme");
+    h.backend.set_latency(std::time::Duration::from_secs(30));
+    h.click("Unirme");
+    assert!(h.has("Uniéndote a Acme"), "{:?}", h.texts());
+    h.shot("J03-unirse-conectando");
+    let mut h = join_with(joining(), |_| {});
+    assert!(h.has("Ya estás en Acme"), "{:?}", h.texts());
+    assert!(h.has("Ver la red"), "{:?}", h.texts());
+    h.shot("J04-unirse-listo");
+    let mut h = Harness::new(opts(Scenario::Onboarding, None));
+    h.click("Tengo un enlace o código de invitación");
+    h.click("https://join.acequia.dev/#v=1&n=");
+    h.type_text("https://join.acequia.dev/#v=1&n=Acme&d=acme.example");
+    h.shot("J05-pegar-enlace-o-codigo");
+    let mut h = Harness::new(opts(Scenario::Onboarding, None));
+    h.click("Tengo un enlace o código de invitación");
+    h.click("https://join.acequia.dev/#v=1&n=");
+    h.type_text("aq-rs3bbeap-ty2h7lui-nxdfa54v");
+    h.click("Continuar");
+    assert!(
+        h.has("Le faltan partes al código: copialo completo, son 8 grupos"),
+        "{:?}",
+        h.texts()
+    );
+    h.shot("J06-pegar-codigo-incompleto");
+}
+
+#[test]
+fn join_errors() {
+    let cases = [
+        (
+            "E01-invitacion-vencida",
+            JoinProblem::Expired,
+            "Esta invitación venció",
+        ),
+        (
+            "E02-invitacion-sin-usos",
+            JoinProblem::UsedUp,
+            "Esta invitación ya se usó",
+        ),
+        (
+            "E03-invitacion-revocada",
+            JoinProblem::Revoked,
+            "La invitación fue revocada",
+        ),
+        (
+            "E04-coordinador-no-coincide",
+            JoinProblem::KeyMismatch {
+                key: PinnedKey::Organization,
+                expected: "3f9a 0c12 77de 41b0".into(),
+                received: Some("9b2c 4d1e 0a77 c3f8".into()),
+            },
+            "El coordinador no es el del enlace",
+        ),
+    ];
+    for (name, problem, title) in cases {
+        let mut h = join_with(joining(), move |b| b.with_world(|w| w.join_fails(problem)));
+        assert!(h.has(title), "{name}: {:?}", h.texts());
+        h.shot(name);
+    }
+    shoot(
+        "E05-ya-estas-en-otra-red",
+        link(member(None), &demo_invite_link(1)),
+        |b| b.with_world(|w| w.org("trabajo.example")),
+        &[
+            "Este equipo ya está en trabajo.example",
+            "Agregar sin cambiar",
+        ],
+    );
+    shoot(
+        "E06-ya-sos-parte-de-esta-red",
+        link(member(None), &demo_invite_link(1)),
+        |_| {},
+        &["Ya estás en Acme", "Abrir Acme"],
+    );
+    let damaged = demo_invite_link(1).replace("&i=", "&i=x");
+    shoot(
+        "E07-enlace-no-valido",
+        link(opts(Scenario::Onboarding, None), &damaged),
+        |_| {},
+        &["El enlace está incompleto", "Pegar de nuevo"],
+    );
+    let newer = demo_invite_link(1).replace("#v=1", "#v=9");
+    shoot(
+        "E08-version-de-enlace-nueva",
+        link(opts(Scenario::Onboarding, None), &newer),
+        |_| {},
+        &[
+            "Actualizá acequia para usar este enlace",
+            "Buscar actualización",
+        ],
+    );
+}
+
+#[test]
+fn join_on_phones() {
+    shoot(
+        "MJ01-unirse-confirmar-red-movil",
+        phone(joining()),
+        |_| {},
+        &["Unirme a Acme", "No unirme"],
+    );
+    let mut h = Harness::new(phone(joining()));
+    h.click("Unirme a Acme");
+    h.click("Continuar");
+    assert!(h.has("Falta un permiso del sistema"), "{:?}", h.texts());
+    h.shot("MJ03-permiso-de-vpn-explicacion-movil");
+    h.click("Continuar");
+    assert!(h.has("Ya estás en Acme"), "{:?}", h.texts());
+    h.shot("MJ04-unirse-listo-movil");
+    let mut h = Harness::new(phone(opts(Scenario::Onboarding, None)));
+    h.click("Tengo un enlace o código de invitación");
+    assert!(h.has("Escanear QR"), "{:?}", h.texts());
+    h.shot("MJ05-pegar-o-escanear-movil");
 }

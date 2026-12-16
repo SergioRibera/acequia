@@ -4,18 +4,15 @@ use freya::prelude::*;
 
 use super::network::root_header;
 use super::{loaded, page, pair};
-use crate::backend::{
-    GroupId, Invite, InviteState, InviteUses, NewInvite, NewProvider, UserId, UserState,
-};
+use crate::backend::{GroupId, NewProvider, UserId, UserState};
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
     Action, AddLink, Banner, Btn, CardMode, ChipItem, ChipTone, ConfirmDialog, EmptyState, NavRow,
-    ResultRow, RuleCard, SearchField, Segmented, Snack, StackHeader, TextField, TileTone, Tone,
-    Trailing, avatar, card, device_icon, hint, keyed, lead, line, meta, rows, section, sentence,
-    status_mark, text, tile,
+    ResultRow, RuleCard, SearchField, Snack, StackHeader, TextField, TileTone, Tone, Trailing,
+    avatar, card, device_icon, hint, keyed, lead, line, meta, rows, section, sentence, status_mark,
+    text, tile,
 };
 use crate::ui::nav::Route;
-use crate::ui::shell::use_platform;
 use crate::ui::store::{run, use_backend, use_load, use_store};
 use crate::ui::theme::use_look;
 
@@ -231,274 +228,6 @@ impl Component for ApprovalsScreen {
     }
 }
 
-/// A05 Invitaciones.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct InvitesScreen;
-
-impl Component for InvitesScreen {
-    fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
-        let store = use_store();
-        let invites = use_load(|b| b.invites());
-        let body = loaded(
-            &invites.state.read(),
-            p,
-            move || invites.reload(),
-            |list| {
-                let items = list
-                    .iter()
-                    .map(|i| {
-                        let uses = match i.uses {
-                            InviteUses::One => format!("{} de 1 uso", i.used),
-                            InviteUses::Many(n) => format!("{} de {n} usos", i.used),
-                            InviteUses::Unlimited => format!("{} usos", i.used),
-                        };
-                        let state = match i.state {
-                            InviteState::Active => format!("vence en {} días", i.expires_days),
-                            InviteState::Used => "usada".into(),
-                            InviteState::Expired => "vencida".into(),
-                        };
-                        let chip: Option<Element> = match i.state {
-                            InviteState::Active => None,
-                            InviteState::Used => {
-                                Some(ChipItem::new("usada").tone(ChipTone::Filled).into_element())
-                            }
-                            InviteState::Expired => Some(
-                                ChipItem::new("vencida")
-                                    .tone(ChipTone::Danger)
-                                    .icon(IconName::Ban)
-                                    .into_element(),
-                            ),
-                        };
-                        let invite = i.clone();
-                        let mut row = ResultRow::new(
-                            IconName::Ticket,
-                            i.code.clone(),
-                            sentence(&[format!("Para: {}", i.target), uses, state]),
-                        )
-                        .on_press(move || store.go(Route::InviteCreated(invite.clone())));
-                        if let Some(c) = chip {
-                            row = row.extra(rect().padding((4., 0., 0., 0.)).child(c));
-                        }
-                        row.into_element()
-                    })
-                    .collect();
-                vec![
-                    rows(p, items).into_element(),
-                    Btn::new("Nueva invitación")
-                        .fill()
-                        .on_press(move || store.go(Route::NewInvite))
-                        .into_element(),
-                ]
-            },
-        );
-        page(
-            StackHeader::new("Invitaciones", store.back_action()).action(
-                IconName::Plus,
-                "Nueva invitación",
-                move || store.go(Route::NewInvite),
-            ),
-            body,
-            None,
-        )
-    }
-}
-
-/// A06 Nueva invitación.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct NewInviteScreen;
-
-impl Component for NewInviteScreen {
-    fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
-        let store = use_store();
-        let backend = use_backend();
-        let name = use_state(|| "invitado-ámbar-42".to_owned());
-        let groups = use_state(|| "hogar, devs".to_owned());
-        let mut uses = use_state(|| 0_usize);
-        let mut days = use_state(|| 7_u32);
-        let mut approval = use_state(|| true);
-        let busy = use_state(|| false);
-        let error = use_state(|| None::<String>);
-        let create = move || {
-            let invite = NewInvite {
-                name: name.read().trim().to_owned(),
-                groups: groups
-                    .read()
-                    .split(',')
-                    .map(|g| g.trim().to_owned())
-                    .filter(|g| !g.is_empty())
-                    .collect(),
-                uses: match *uses.read() {
-                    0 => InviteUses::One,
-                    1 => InviteUses::Many(10),
-                    _ => InviteUses::Unlimited,
-                },
-                expires_days: *days.read(),
-                needs_approval: *approval.read(),
-            };
-            let future = backend.create_invite(invite);
-            let mut error = error;
-            run(busy, future, move |r| match r {
-                Ok(invite) => {
-                    let mut nav = store.nav;
-                    nav.write().back();
-                    nav.write().push(Route::InviteCreated(invite));
-                    store.bump();
-                }
-                Err(crate::backend::BackendError::Invalid(errs)) => {
-                    error.set(errs.first().map(|e| e.message.clone()));
-                }
-                Err(e) => store.snack(Snack::error("invite", format!("No se pudo crear: {e}"))),
-            });
-        };
-        let body = vec![
-            TextField::new(name)
-                .label("Nombre para quien entra")
-                .helper("Podés dejar el generado; se reemplaza si vincula una cuenta")
-                .error(error.read().clone())
-                .into_element(),
-            TextField::new(groups)
-                .label("Grupos")
-                .helper("Define qué ve y a qué llega")
-                .into_element(),
-            section("Usos", p).into_element(),
-            Segmented::new(&["1 dispositivo", "Varios", "Sin límite"], *uses.read())
-                .on_select(move |i| uses.set(i))
-                .into_element(),
-            rows(
-                p,
-                vec![
-                    NavRow::new(IconName::Info, "Vence")
-                        .value(format!("en {} días", *days.read()))
-                        .on_press(move || {
-                            let next = match *days.read() {
-                                1 => 7,
-                                7 => 30,
-                                _ => 1,
-                            };
-                            days.set(next);
-                        })
-                        .into_element(),
-                    NavRow::new(IconName::Check, "Requiere aprobación")
-                        .trailing(Trailing::Toggle {
-                            on: *approval.read(),
-                            locked: false,
-                        })
-                        .on_press(move || {
-                            let next = !*approval.read();
-                            approval.set(next);
-                        })
-                        .into_element(),
-                ],
-            )
-            .into_element(),
-            Btn::new("Crear invitación")
-                .fill()
-                .loading(*busy.read())
-                .on_press(create)
-                .into_element(),
-        ];
-        page(
-            StackHeader::new("Nueva invitación", store.back_action()),
-            body,
-            None,
-        )
-    }
-}
-
-/// A07 Invitación creada, with a real QR code of the link.
-#[derive(Clone, PartialEq, Eq)]
-pub struct InviteCreatedScreen {
-    pub invite: Invite,
-}
-
-impl Component for InviteCreatedScreen {
-    fn render(&self) -> impl IntoElement {
-        let look = use_look();
-        let p = look.palette;
-        let store = use_store();
-        let platform = use_platform();
-        let invite = &self.invite;
-        let link = format!("acequia://join?code={}", invite.code);
-        let uses = match invite.uses {
-            InviteUses::One => "1 uso".to_owned(),
-            InviteUses::Many(n) => format!("{n} usos"),
-            InviteUses::Unlimited => "sin límite".to_owned(),
-        };
-        let mut info = vec![invite.target.clone()];
-        if !invite.groups.is_empty() {
-            info.push(invite.groups.join(", "));
-        }
-        info.push(uses);
-        info.push(format!("vence en {} días", invite.expires_days.max(0)));
-        let copy_link = link.clone();
-        let copy_platform = platform.clone();
-        let body = vec![
-            rect()
-                .width(Size::fill())
-                .center()
-                .child(card(p).width(Size::px(168.)).height(Size::px(168.)).center().child(qr(&link, 136., p.ink)))
-                .into_element(),
-            text(invite.code.clone(), 22., 700, p.ink).text_align(TextAlign::Center).width(Size::fill()).letter_spacing(0.5).into_element(),
-            rect().width(Size::fill()).center().child(meta(&info, 12., p.ink_muted)).into_element(),
-            pair(
-                Btn::new("Copiar enlace").secondary().on_press(move || {
-                    copy_platform.copy(&copy_link);
-                    store.snack(Snack::success("copy", "Enlace copiado"));
-                }),
-                Btn::new("Compartir").on_press(move || platform.share(&link)),
-            )
-            .into_element(),
-            text("El enlace abre acequia y completa la dirección y el código. Cualquiera que lo tenga puede usarlo: compartilo en privado.", 12., 400, p.ink_subtle).text_align(TextAlign::Center).width(Size::fill()).into_element(),
-        ];
-        page(
-            StackHeader::new("Invitación lista", store.back_action()),
-            body,
-            None,
-        )
-    }
-}
-
-/// QR code drawn with rectangles, one per dark module.
-#[must_use]
-pub fn qr(data: &str, size: f32, color: Color) -> Rect {
-    let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
-        return rect();
-    };
-    let width = code.width();
-    let colors = code.to_colors();
-    // Whole-pixel modules, so neighbouring modules never show seams.
-    let count = u16::try_from(width).unwrap_or(u16::MAX);
-    let module = (size / f32::from(count)).floor().max(1.);
-    let edge = module * f32::from(count);
-    let mut grid = rect()
-        .width(Size::px(edge))
-        .height(Size::px(edge))
-        .a11y_alt("Código QR de la invitación".to_owned());
-    for (y, row) in colors.chunks(width).enumerate() {
-        let mut line_el = rect().horizontal().height(Size::px(module));
-        let mut x = 0;
-        while x < row.len() {
-            let dark = row[x] == qrcode::Color::Dark;
-            let run = row[x..]
-                .iter()
-                .take_while(|c| (**c == qrcode::Color::Dark) == dark)
-                .count();
-            let span = u16::try_from(run).unwrap_or(u16::MAX);
-            line_el = line_el.child(
-                rect()
-                    .width(Size::px(module * f32::from(span)))
-                    .height(Size::px(module))
-                    .maybe(dark, |r| r.background(color)),
-            );
-            x += run;
-        }
-        grid = grid.child(line_el.key(y));
-    }
-    grid
-}
-
 /// A08 Usuarios.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct UsersScreen;
@@ -528,7 +257,7 @@ impl Component for UsersScreen {
                     out.push(
                         EmptyState::new(
                             IconName::Search,
-                            format!("Nada coincide con «{}»", query.read()),
+                            format!("Nada coincide con {}", query.read()),
                             "Probá con otro nombre o correo.",
                         )
                         .into_element(),

@@ -1172,7 +1172,7 @@ impl Component for AdvancedRuleScreen {
                     .background(p.sunken)
                     .child(
                         text(r.source.clone().unwrap_or_default(), 12., 400, p.ink)
-                            .font_family("monospace")
+                            .font_family(crate::ui::theme::MONO_FAMILY)
                             .width(Size::fill()),
                     );
                 vec![

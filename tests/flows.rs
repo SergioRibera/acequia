@@ -5,8 +5,8 @@ mod common;
 
 use std::time::Duration;
 
-use acequia::backend::mock::{Fault, MockConfig, Scenario};
-use acequia::backend::{Connection, Notice, NoticeChannel};
+use acequia::backend::mock::{Fault, MockConfig, Scenario, demo_invite_link};
+use acequia::backend::{Connection, JoinProblem, Notice, NoticeChannel, PinnedKey};
 use acequia::ui::nav::{Route, Tab};
 use common::{Harness, Opts};
 use freya::prelude::{Key, NamedKey};
@@ -28,8 +28,8 @@ fn connect_and_disconnect() {
     h.click_toggle_of("Desconectado");
     assert!(h.has("Conectado"), "{:?}", h.texts());
     assert!(h.has("12 dispositivos"));
-    h.click_toggle_of("Conectado");
-    assert!(h.has("Desconectado"));
+    h.click_toggle_of("laptop-sergio");
+    assert!(h.has("Desconectado"), "{:?}", h.texts());
     assert!(h.has("Estás fuera de la red"));
 }
 
@@ -143,15 +143,177 @@ fn settings_theme_autostart_and_logout() {
 #[test]
 fn onboarding_with_an_invite_code() {
     let mut h = Harness::new(opts(Scenario::Onboarding, None));
-    h.click("Tengo un código de invitación");
-    h.click("ACQ-XXXX-XXXX");
-    h.type_text("ACQ-12");
-    h.click("Entrar a la red");
+    h.click("Unirme a una red");
+    h.click("acequia.tu-dominio.com");
+    h.type_text("acequia.acme.example");
+    h.click("Continuar");
+    h.click("Usar un código de invitación");
+    h.click("aq-rs3bbeap-ty2h7lui-nxdfa54v");
+    h.type_text("aq-123");
+    h.click("Continuar");
     assert!(h.has("El código no es válido o venció."), "{:?}", h.texts());
-    h.click("ACQ-12");
-    h.type_text("34-92LD");
-    h.click("Entrar a la red");
+    h.click("aq-123");
+    h.type_text("4-92ld-7f3k");
+    h.click("Continuar");
     assert!(h.has("Conectado"), "{:?}", h.texts());
+}
+
+fn with_link(scenario: Scenario, link: &str) -> Opts {
+    let mut o = opts(scenario, None);
+    o.links.push(link.to_owned());
+    o
+}
+
+/// A deep link opens J01; nothing is sent until "Unirme"; J02 names the
+/// device; J04 shows the address, groups and reach; "Ver la red" lands on
+/// the network tab.
+#[test]
+fn join_from_a_deep_link() {
+    let mut h = Harness::new(with_link(Scenario::Onboarding, &demo_invite_link(1)));
+    assert!(h.has("Unirse a una red"), "{:?}", h.texts());
+    assert!(h.has("acme.example"));
+    assert!(h.has("coord-1.acme.example"));
+    assert!(
+        !h.texts().iter().any(|t| t.contains("i=")),
+        "the secret must not show"
+    );
+    h.click("Unirme a Acme");
+    h.click("laptop-sergio");
+    h.type_text("-2");
+    h.click("Unirme");
+    assert!(h.has("Ya estás en Acme"), "{:?}", h.texts());
+    assert!(
+        h.has_part("laptop-sergio-2 se conectó a acme.example"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("Ver la red");
+    assert!(h.has("Conectado"), "{:?}", h.texts());
+    assert!(h.has("laptop-sergio-2"), "{:?}", h.texts());
+}
+
+/// "No unirme" discards the link without joining.
+#[test]
+fn a_link_can_be_declined() {
+    let mut h = Harness::new(with_link(Scenario::Onboarding, &demo_invite_link(1)));
+    h.click("No unirme");
+    assert!(h.has("Tu red privada, a tu manera"), "{:?}", h.texts());
+    assert!(!h.has("Ya estás en Acme"));
+}
+
+/// A link arriving while the app is open (a second launch, a tap) opens
+/// the flow over the tabs.
+#[test]
+fn a_link_arrives_while_the_app_runs() {
+    let mut h = Harness::new(opts(Scenario::Member, None));
+    assert!(h.has("Conectado"));
+    h.open_link(&demo_invite_link(1));
+    assert!(h.has("Ya estás en Acme"), "{:?}", h.texts());
+    h.click("Abrir Acme");
+    assert!(h.has("12 dispositivos"), "{:?}", h.texts());
+}
+
+/// Every refusal of the coordinator lands on its board, and the boards
+/// lead back to pasting another invitation.
+#[test]
+fn join_errors_map_to_their_boards() {
+    let cases = [
+        (JoinProblem::Expired, "Esta invitación venció"),
+        (JoinProblem::UsedUp, "Esta invitación ya se usó"),
+        (JoinProblem::Revoked, "La invitación fue revocada"),
+        (
+            JoinProblem::KeyMismatch {
+                key: PinnedKey::Coordinator,
+                expected: "3f9a 0c12 77de 41b0".into(),
+                received: None,
+            },
+            "El coordinador no es el del enlace",
+        ),
+    ];
+    for (problem, title) in cases {
+        let mut h = Harness::with(with_link(Scenario::Onboarding, &demo_invite_link(1)), |b| {
+            b.with_world(|w| w.join_fails(problem));
+        });
+        h.click("Unirme a Acme");
+        h.click("Unirme");
+        assert!(h.has(title), "{title}: {:?}", h.texts());
+        if title.starts_with("El coordinador") {
+            assert!(h.has("3f9a 0c12 77de 41b0"));
+            h.click("Copiar detalles");
+            assert!(h.platform.copied.borrow()[0].contains("3f9a 0c12 77de 41b0"));
+        } else {
+            h.click("Pegar otra invitación");
+            assert!(h.has("Pegá el enlace o el código"), "{:?}", h.texts());
+        }
+    }
+    let mut h = Harness::new(with_link(
+        Scenario::Onboarding,
+        &demo_invite_link(1).replace("&i=", "&i=x"),
+    ));
+    assert!(h.has("El enlace está incompleto"), "{:?}", h.texts());
+    h.click("Pegar de nuevo");
+    assert!(h.has("Pegá el enlace o el código"));
+    let mut h = Harness::new(with_link(
+        Scenario::Onboarding,
+        &demo_invite_link(1).replace("#v=1", "#v=9"),
+    ));
+    assert!(
+        h.has("Actualizá acequia para usar este enlace"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("Buscar actualización");
+    assert_eq!(h.platform.opened.borrow().len(), 1);
+    let mut h = Harness::with(with_link(Scenario::Member, &demo_invite_link(1)), |b| {
+        b.with_world(|w| w.org("trabajo.example"));
+    });
+    assert!(
+        h.has("Este equipo ya está en trabajo.example"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("Cancelar");
+    assert!(h.has("Conectado"), "{:?}", h.texts());
+}
+
+/// J05: paste from the clipboard, J06 for an incomplete code, then a
+/// whole link goes on to J01.
+#[test]
+fn paste_a_link_or_a_code() {
+    let mut h = Harness::new(opts(Scenario::Onboarding, None));
+    h.click("Tengo un enlace o código de invitación");
+    h.platform
+        .clipboard
+        .replace(Some("aq-rs3bbeap-ty2h7lui".into()));
+    h.click("Pegar");
+    h.click("Continuar");
+    assert!(
+        h.has("Le faltan partes al código: copialo completo, son 8 grupos"),
+        "{:?}",
+        h.texts()
+    );
+    h.platform.clipboard.replace(Some(demo_invite_link(1)));
+    h.click("Pegar");
+    h.click("Continuar");
+    assert!(h.has("Unirse a una red"), "{:?}", h.texts());
+    assert!(h.has("Unirme a Acme"));
+}
+
+/// MJ05 to MJ01: the camera scanner hands over a link on phones.
+#[test]
+fn scan_an_invite_on_a_phone() {
+    let mut o = opts(Scenario::Onboarding, None);
+    o.form = acequia::ui::theme::FormFactor::Phone;
+    let mut h = Harness::new(o);
+    h.click("Tengo un enlace o código de invitación");
+    h.platform.scanned.replace(Some(demo_invite_link(1)));
+    h.click("Escanear QR");
+    assert!(h.has("Unirme a Acme"), "{:?}", h.texts());
+    h.click("Unirme a Acme");
+    h.click("Continuar");
+    assert!(h.has("Falta un permiso del sistema"), "{:?}", h.texts());
+    h.click("Continuar");
+    assert!(h.has("Ya estás en Acme"), "{:?}", h.texts());
 }
 
 #[test]
@@ -234,18 +396,67 @@ fn approve_devices() {
     assert!(h.has("No hay dispositivos esperando"), "{:?}", h.texts());
 }
 
+/// A06 with the I01 to I03 pickers: someone in the network, two groups
+/// (one removed again from its chip), several uses, 30 days; A07 shows the
+/// link once, with its QR code, and copies it as a secret.
 #[test]
 fn invite_someone() {
     let mut h = Harness::new(opts(Scenario::Admin, Some((Tab::Admin, Route::Admin))));
     h.click("Invitaciones");
     h.click("Nueva invitación");
+    h.click("Para quién");
+    h.click("Alguien que ya está en la red");
+    h.click("Lucía Gómez");
+    h.click("Listo, Lucía Gómez");
+    assert!(h.has("Lucía Gómez"), "{:?}", h.texts());
+    h.click("Elegir grupos");
+    h.click("hogar");
+    h.click("devs");
+    h.click("qa");
+    h.click("Listo, 3 elegidos");
+    assert!(h.has("3 elegidos"), "{:?}", h.texts());
+    h.click("qa");
+    assert!(h.has("2 elegidos"), "{:?}", h.texts());
     h.click("Varios");
+    h.click("Vence");
+    h.click_part("En 30 días");
+    assert!(h.has("En 30 días"), "{:?}", h.texts());
     h.click("Crear invitación");
     assert!(h.has("Invitación lista"), "{:?}", h.texts());
-    h.click("Copiar enlace");
-    assert!(h.platform.copied.borrow()[0].starts_with("acequia://join?code=ACQ-"));
+    assert!(
+        h.has("Se muestra una sola vez. Compartila ahora; después solo vas a poder revocarla.")
+    );
+    assert!(h.has("Lucía Gómez"));
+    assert!(h.has("hogar, devs"), "{:?}", h.texts());
+    assert!(h.has("0 de 10"), "{:?}", h.texts());
+    h.click("Copiar");
+    assert!(h.has("Copiado"), "{:?}", h.texts());
+    let secret = h.platform.secrets.borrow()[0].clone();
+    assert!(
+        secret.starts_with("https://join.acequia.dev/#v=1&n=Acme&d=acme.example"),
+        "{secret}"
+    );
+    h.wait(2_200);
+    assert!(h.has("Copiar"), "{:?}", h.texts());
+    h.click("Listo");
+    assert!(h.has("Invitaciones"), "{:?}", h.texts());
+}
+
+/// Phones share the link through the system share sheet (Mo05).
+#[test]
+fn share_an_invite_on_a_phone() {
+    let mut o = opts(Scenario::Admin, Some((Tab::Admin, Route::Invites)));
+    o.form = acequia::ui::theme::FormFactor::Phone;
+    let mut h = Harness::new(o);
+    h.click("Nueva invitación");
+    h.click("Crear invitación");
     h.click("Compartir");
-    assert_eq!(h.platform.shared.borrow().len(), 1);
+    let shared = h.platform.shared.borrow().clone();
+    assert_eq!(shared.len(), 1);
+    assert!(
+        shared[0].starts_with("https://join.acequia.dev/#"),
+        "{shared:?}"
+    );
 }
 
 #[test]

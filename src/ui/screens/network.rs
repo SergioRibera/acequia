@@ -24,7 +24,7 @@ fn connection_subtitle(status: &Status, peers: usize) -> Vec<String> {
     match &status.connection {
         Connection::Connected => match &status.exit_node {
             Some(exit) => vec![format!("Todo el tráfico sale por {}", exit.name)],
-            None => vec![status.device.clone(), status.ipv6.clone()],
+            None => vec![status.device.clone()],
         },
         Connection::Connecting { peers: n } => vec![format!(
             "Negociando rutas con {} dispositivos",
@@ -68,6 +68,7 @@ impl Component for NetworkScreen {
         let p = look.palette;
         let store = use_store();
         let backend = use_backend();
+        let platform = use_platform();
         let query = use_state(String::new);
         let mut group = use_state(|| None::<String>);
         let mut shown = use_state(|| PAGE);
@@ -172,6 +173,16 @@ impl Component for NetworkScreen {
             ConnectionCard {
                 connection: status.connection.clone(),
                 subtitle: connection_subtitle(&status, others.len()),
+                address: (status.connection == Connection::Connected && status.exit_node.is_none())
+                    .then(|| status.ipv6.clone()),
+                on_copy: Some(Action::new({
+                    let platform = platform;
+                    let address = status.ipv6.clone();
+                    move || {
+                        platform.copy(&address);
+                        store.snack(Snack::success("copy", "Dirección copiada"));
+                    }
+                })),
                 on_toggle: Some(toggle),
             }
             .into_element(),
@@ -322,7 +333,7 @@ impl Component for NetworkScreen {
                     body.push(
                         EmptyState::new(
                             IconName::Search,
-                            format!("Nada coincide con «{what}»"),
+                            format!("Nada coincide con {what}"),
                             "Probá con otro nombre o quitá el filtro de grupo.",
                         )
                         .into_element(),
@@ -335,12 +346,7 @@ impl Component for NetworkScreen {
                         .take(limit)
                         .map(|peer| {
                             let id = peer.id;
-                            let mut row = PeerRow::new(peer.clone());
-                            if peer.this_device {
-                                let mut sub = vec!["Este dispositivo".to_owned()];
-                                sub.extend(peer.groups.iter().cloned());
-                                row = row.subtitle(sub);
-                            }
+                            let row = PeerRow::new(peer.clone());
                             keyed(id.0, row.on_press(move || store.go(Route::Peer(id))))
                         })
                         .collect();
@@ -433,7 +439,7 @@ fn peer_body(
         PeerPath::Blocked => (
             vec!["Bloqueado por la policy".into()],
             vec![if admin {
-                "Ningún grupo tuyo llega a «oficina»".into()
+                "Ningún grupo tuyo llega a oficina".into()
             } else {
                 "Existe en la red, pero no tenés acceso".into()
             }],
@@ -510,7 +516,7 @@ fn peer_body(
             let id = peer.id;
             let groups = d.my_groups.join(", ");
             out.push(
-                Banner::new(Tone::Danger, "Ninguna regla te da acceso", format!("Tus grupos ({groups}) no tienen reglas hacia «{}».", peer.owner))
+                Banner::new(Tone::Danger, "Ninguna regla te da acceso", format!("Tus grupos ({groups}) no tienen reglas hacia {}.", peer.groups.first().unwrap_or(&peer.owner)))
                     .action("Pedir acceso", move || {
                         let future = backend.request_access(id);
                         run(busy, future, move |r| {

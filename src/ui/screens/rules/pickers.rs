@@ -189,7 +189,7 @@ impl Component for PickTargetScreen {
                     body.push(
                         EmptyState::new(
                             IconName::Search,
-                            format!("Nada coincide con «{}»", query.read()),
+                            format!("Nada coincide con {}", query.read()),
                             "Probá con otro nombre o cambiá el filtro.",
                         )
                         .into_element(),

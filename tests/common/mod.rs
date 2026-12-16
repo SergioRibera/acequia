@@ -39,11 +39,31 @@ macro_rules! text_of {
     };
 }
 
+/// Characters beyond ASCII the UI may show: Spanish letters, accents and
+/// opening marks.
+pub const SPANISH: &str = "áéíóúñüÁÉÍÓÚÑÜ¿¡";
+
+/// The first character of `text` that the UI must never show: anything
+/// beyond ASCII but [`SPANISH`]. Arrows, middle dots, bullets, check and
+/// cross marks, the ellipsis character, guillemets, typographic dashes
+/// and quotes, and emoji are all refused.
+#[must_use]
+pub fn decorative(text: &str) -> Option<char> {
+    text.chars()
+        .find(|c| !(c.is_ascii() || SPANISH.contains(*c)))
+}
+
 /// Platform services that only record what the interface asked for.
 #[derive(Debug, Default)]
 pub struct Recorder {
     pub notified: RefCell<Vec<Notice>>,
     pub copied: RefCell<Vec<String>>,
+    /// Secrets copied with `copy_secret` (also in `copied`).
+    pub secrets: RefCell<Vec<String>>,
+    /// What "Pegar" finds on the clipboard.
+    pub clipboard: RefCell<Option<String>>,
+    /// What the QR scanner reads next (`None`: the person backed out).
+    pub scanned: RefCell<Option<String>>,
     pub opened: RefCell<Vec<String>>,
     pub shared: RefCell<Vec<String>>,
     pub autostart: Cell<Option<bool>>,
@@ -57,6 +77,19 @@ impl Platform for Recorder {
     }
     fn copy(&self, text: &str) {
         self.copied.borrow_mut().push(text.to_owned());
+    }
+    fn copy_secret(&self, text: &str) {
+        self.secrets.borrow_mut().push(text.to_owned());
+        self.copy(text);
+    }
+    fn paste(&self) -> Option<String> {
+        self.clipboard.borrow().clone()
+    }
+    fn scan_invite(&self) -> acequia::ui::shell::ScanFuture {
+        let scanned = self.scanned.borrow_mut().take();
+        Box::pin(async move {
+            Ok(scanned.and_then(|link| acequia::backend::IncomingInvite::from_uri(link, None)))
+        })
     }
     fn open(&self, url: &str) {
         self.opened.borrow_mut().push(url.to_owned());
@@ -83,6 +116,8 @@ pub struct Opts {
     pub dark: bool,
     pub start: Option<(Tab, Route)>,
     pub scale: f64,
+    /// Links the OS hands over at start (deep links, notification taps).
+    pub links: Vec<String>,
 }
 
 impl Default for Opts {
@@ -93,6 +128,7 @@ impl Default for Opts {
             dark: false,
             start: None,
             scale: 1.,
+            links: Vec::new(),
         }
     }
 }
@@ -103,6 +139,7 @@ pub struct Harness {
     pub platform: Rc<Recorder>,
     scale: f64,
     width: f64,
+    link_tx: Option<futures_channel::mpsc::UnboundedSender<String>>,
 }
 
 impl Harness {
@@ -138,6 +175,10 @@ impl Harness {
                 },
             ),
         };
+        let (link_tx, link_rx) = futures_channel::mpsc::unbounded();
+        for link in &opts.links {
+            let _ = link_tx.unbounded_send(link.clone());
+        }
         let config = UiConfig {
             backend: handle,
             platform: PlatformHandle(platform.clone()),
@@ -146,7 +187,7 @@ impl Harness {
             theme: ThemeMode::System,
             system_dark: opts.dark,
             theme_feed: Feed::none(),
-            links: Feed::none(),
+            links: Feed::new(link_rx),
             start: opts.start,
         };
         let scale = opts.scale;
@@ -170,9 +211,32 @@ impl Harness {
             platform,
             scale,
             width: f64::from(width),
+            link_tx: None,
         };
         harness.settle();
+        harness.link_tx = Some(link_tx);
+        harness.settle();
         harness
+    }
+
+    /// The OS hands the app a link while it runs (a tapped invite link).
+    pub fn open_link(&mut self, link: &str) {
+        if let Some(tx) = &self.link_tx {
+            let _ = tx.unbounded_send(link.to_owned());
+        }
+        self.settle();
+    }
+
+    /// Every text on screen must be free of decorative characters.
+    pub fn assert_no_glyphs(&self, board: &str) {
+        for text in self.texts() {
+            if let Some(c) = decorative(&text) {
+                panic!(
+                    "{board}: decorative character {c:?} (U+{:04X}) in {text:?}",
+                    c as u32
+                );
+            }
+        }
     }
 
     /// Waits real time until `text` is on screen (up to 10 s), for
@@ -184,7 +248,7 @@ impl Harness {
             }
             self.wait(20);
         }
-        panic!("«{text}» never appeared; texts: {:?}", self.texts());
+        panic!("{text} never appeared; texts: {:?}", self.texts());
     }
 
     /// Lets spawned tasks and layout run to completion.
@@ -201,6 +265,7 @@ impl Harness {
     /// Writes the current frame to `<SCREENSHOT_DIR>/<name>.png`.
     pub fn shot(&mut self, name: &str) -> PathBuf {
         self.settle();
+        self.assert_no_glyphs(name);
         let dir = std::env::var("SCREENSHOT_DIR").map_or_else(
             |_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"),
             PathBuf::from,
@@ -238,15 +303,22 @@ impl Harness {
         })
     }
 
-    fn locate(&self, text: &str) -> Option<(f64, f64)> {
-        self.locate_all(text).first().copied()
+    fn locate(&mut self, text: &str) -> Option<(f64, f64)> {
+        // A screen fed by a spawned task may need a few more frames.
+        for _ in 0..20 {
+            if let Some(found) = self.locate_all(text).first().copied() {
+                return Some(found);
+            }
+            self.settle();
+        }
+        None
     }
 
     /// Clicks the first text `text`; panics with what is on screen otherwise.
     pub fn click(&mut self, text: &str) {
         let (x, y) = self
             .locate(text)
-            .unwrap_or_else(|| panic!("no «{text}» on screen; texts: {:?}", self.texts()));
+            .unwrap_or_else(|| panic!("no {text} on screen; texts: {:?}", self.texts()));
         self.runner.click_cursor((x, y));
         self.settle();
     }
@@ -256,7 +328,7 @@ impl Harness {
         let (x, y) = *self
             .locate_all(text)
             .last()
-            .unwrap_or_else(|| panic!("no «{text}» on screen; texts: {:?}", self.texts()));
+            .unwrap_or_else(|| panic!("no {text} on screen; texts: {:?}", self.texts()));
         self.runner.click_cursor((x, y));
         self.settle();
     }
@@ -265,7 +337,7 @@ impl Harness {
     pub fn click_toggle_of(&mut self, text: &str) {
         let (_, y) = self
             .locate(text)
-            .unwrap_or_else(|| panic!("no «{text}» on screen; texts: {:?}", self.texts()));
+            .unwrap_or_else(|| panic!("no {text} on screen; texts: {:?}", self.texts()));
         let x = (self.width - 46.) * self.scale;
         self.runner.click_cursor((x, y));
         self.settle();
@@ -283,10 +355,20 @@ impl Harness {
         self.settle();
     }
 
+    /// Clicks the first text containing `part`.
+    pub fn click_part(&mut self, part: &str) {
+        let target = self
+            .texts()
+            .into_iter()
+            .find(|t| t.contains(part))
+            .unwrap_or_else(|| panic!("nothing contains {part:?}; texts: {:?}", self.texts()));
+        self.click(&target);
+    }
+
     pub fn hover(&mut self, text: &str) {
         let (x, y) = self
             .locate(text)
-            .unwrap_or_else(|| panic!("no «{text}» on screen"));
+            .unwrap_or_else(|| panic!("no {text} on screen"));
         self.runner.move_cursor((x, y));
         self.settle();
     }
