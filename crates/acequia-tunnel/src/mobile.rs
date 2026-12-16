@@ -49,6 +49,69 @@ const START_WAIT: Duration = Duration::from_secs(20);
 /// Session name shown by Android for the VPN.
 const SESSION: &str = "acequia";
 
+/// This process's running node and the runtime it runs on. An app that
+/// hosts the tunnel (Android) reaches it here directly: the VPN plugin's
+/// round trip (app, Kotlin, back into this handler) is not needed in one
+/// process.
+static LOCAL: Mutex<Option<(Arc<TunnelNode>, tokio::runtime::Handle)>> = Mutex::new(None);
+/// The node's events for an app in this process.
+static LOCAL_EVENTS: OnceLock<tokio::sync::broadcast::Sender<Vec<u8>>> = OnceLock::new();
+
+fn local_events() -> &'static tokio::sync::broadcast::Sender<Vec<u8>> {
+    LOCAL_EVENTS.get_or_init(|| tokio::sync::broadcast::channel(256).0)
+}
+
+/// The tunnel of this process, for the app hosting it.
+pub mod local {
+    use std::future::Future;
+    use std::sync::{Arc, PoisonError};
+
+    /// Answers an encoded `AppMessage` when this process runs the node;
+    /// `None` when it does not (the app then uses the VPN plugin).
+    #[must_use]
+    pub fn request(message: Vec<u8>) -> Option<impl Future<Output = Option<Vec<u8>>> + Send> {
+        let (node, runtime) = super::LOCAL
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(node, runtime)| (Arc::clone(node), runtime.clone()))?;
+        Some(async move {
+            runtime
+                .spawn(async move { node.app_message(&message).await })
+                .await
+                .ok()
+        })
+    }
+
+    /// The node's encoded events from now on, until the receiver is
+    /// dropped (a thread forwards them).
+    ///
+    /// # Errors
+    ///
+    /// When the forwarding thread cannot start.
+    pub fn subscribe() -> std::io::Result<std::sync::mpsc::Receiver<Vec<u8>>> {
+        use tokio::sync::broadcast::error::RecvError;
+        let mut events = super::local_events().subscribe();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("acequia-tunnel-local-events".into())
+            .spawn(move || {
+                loop {
+                    match events.blocking_recv() {
+                        Ok(event) => {
+                            if tx.send(event).is_err() {
+                                return;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => return,
+                    }
+                }
+            })?;
+        Ok(rx)
+    }
+}
+
 /// The running node and what follows the OS for it.
 struct Running {
     node: Arc<TunnelNode>,
@@ -138,6 +201,10 @@ impl TunnelHandler for MobileTunnel {
                 options,
                 logs,
             )?);
+            // The app in this process reaches the node from now on, while
+            // it settles (a registration can take a while).
+            *LOCAL.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((Arc::clone(&node), tokio::runtime::Handle::current()));
             let underlay = tokio::spawn(follow_underlay(client, Arc::clone(&node)));
             let state = node.settled(START_WAIT).await;
             Ok::<_, crate::node::NodeError>((node, underlay, state))
@@ -150,7 +217,12 @@ impl TunnelHandler for MobileTunnel {
             .running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .replace(Running { node, underlay });
+            .replace(Running {
+                node: Arc::clone(&node),
+                underlay,
+            });
+        *LOCAL.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((node, runtime.handle().clone()));
         if let Some(previous) = previous {
             previous.underlay.abort();
             previous.node.stop().await;
@@ -168,6 +240,7 @@ impl TunnelHandler for MobileTunnel {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        LOCAL.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let (Some(running), Some(runtime)) = (running, self.runtime.get()) {
             running.underlay.abort();
             let node = running.node;
@@ -302,6 +375,7 @@ impl TunnelHost for IstmoHost {
     }
 
     fn send_to_app(&self, event: Vec<u8>) {
+        let _ = local_events().send(event.clone());
         let client = Arc::clone(&self.client);
         self.runtime.spawn(async move {
             if let Err(error) = client.send_to_app(event).await {

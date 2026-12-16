@@ -260,7 +260,7 @@ impl Component for Root {
                         }
                         Err(error) => {
                             log::warn!("reading the status failed, retrying: {error}");
-                            async_io::Timer::after(std::time::Duration::from_secs(2)).await;
+                            crate::backend::sleep(std::time::Duration::from_secs(2)).await;
                         }
                     }
                 }
@@ -444,7 +444,7 @@ impl Component for SnackHost {
                 spawn(async move {
                     let wait = Duration::from_secs(if with_action { 8 } else { 4 });
                     loop {
-                        async_io::Timer::after(wait).await;
+                        crate::backend::sleep(wait).await;
                         if *hovered.peek() {
                             continue;
                         }

@@ -176,14 +176,43 @@ impl TunnelTransport {
                 }
                 Err(error) => log::debug!("the tunnel does not answer yet: {error}"),
             }
-            async_io::Timer::after(Duration::from_millis(250)).await;
+            super::sleep(Duration::from_millis(250)).await;
         }
         log::warn!("the tunnel did not answer within {START_WAIT:?}");
         Err(TunnelUnreachable::Start("no answer".to_owned()))
     }
 
+    /// [`Self::start`] on this thread. Waits woken from other threads
+    /// (timers, the tunnel's runtime) do not resume in the app's executor
+    /// on Android; the start takes a fraction of a second.
+    fn start_blocking(&self, options: &StartOptions) -> Result<(), TunnelUnreachable> {
+        pollster::block_on(self.start(options))
+    }
+
     async fn send(&self, message: &AppMessage) -> Result<Vec<u8>, TunnelUnreachable> {
         let bytes = codec::encode(message).map_err(|_| TunnelUnreachable::Codec)?;
+        // Android runs the tunnel in this process: ask the node directly.
+        // The plugin's round trip back into this process never answers, so
+        // a node not running yet is reported as such and asked again.
+        #[cfg(target_os = "android")]
+        {
+            let Some(answer) = acequia_tunnel::mobile::local::request(bytes) else {
+                log::info!("local tunnel: not running");
+                return Err(TunnelUnreachable::Plugin(
+                    "the tunnel is not running".to_owned(),
+                ));
+            };
+            log::info!("local tunnel: asking");
+            let timeout = Box::pin(super::sleep(Duration::from_secs(3)));
+            let answer = match futures_util::future::select(Box::pin(answer), timeout).await {
+                futures_util::future::Either::Left((answer, _)) => answer,
+                futures_util::future::Either::Right(_) => None,
+            };
+            log::info!("local tunnel: answered={}", answer.is_some());
+            return answer
+                .ok_or_else(|| TunnelUnreachable::Plugin("the tunnel did not answer".to_owned()));
+        }
+        #[cfg(not(target_os = "android"))]
         self.vpn
             .send_message(bytes)
             .await
@@ -199,7 +228,7 @@ impl TunnelTransport {
             Err(_) => match &request {
                 // Nothing runs: these bring the tunnel up.
                 Request::Up => {
-                    let started = self.start(&StartOptions::default()).await;
+                    let started = self.start_blocking(&StartOptions::default());
                     encode(&started.map(|()| Reply::Done).map_err(start_error))?
                 }
                 Request::Login(login) => {
@@ -207,7 +236,7 @@ impl TunnelTransport {
                         login: Some((**login).clone()),
                         join: None,
                     };
-                    let started = self.start(&options).await;
+                    let started = self.start_blocking(&options);
                     encode(&started.map(|()| Reply::Done).map_err(start_error))?
                 }
                 Request::Join(join) => {
@@ -215,14 +244,14 @@ impl TunnelTransport {
                         login: None,
                         join: Some((**join).clone()),
                     };
-                    let started = self.start(&options).await;
+                    let started = self.start_blocking(&options);
                     encode(&started.map(|()| Reply::Done).map_err(start_error))?
                 }
                 // A registered device whose tunnel is not running (the app
                 // was closed or killed): bring it back, unless the last
                 // state says it was turned off.
                 Request::Status if self.resumes() => {
-                    match self.start(&StartOptions::default()).await {
+                    match self.start_blocking(&StartOptions::default()) {
                         Ok(()) => self.send(&message).await.map_err(TransportError::new)?,
                         Err(error) => {
                             log::warn!("resuming the tunnel failed: {error}");
@@ -271,6 +300,25 @@ impl Transport for TunnelTransport {
             .map_err(TransportError::new)?;
         let snapshot = pollster::block_on(self.send(&AppMessage::Subscribe(topics)))
             .map_err(TransportError::new)?;
+        #[cfg(target_os = "android")]
+        {
+            let local = acequia_tunnel::mobile::local::subscribe().map_err(TransportError::new)?;
+            let (events, receiver) = flume::unbounded();
+            std::thread::Builder::new()
+                .name("acequia-tunnel-events".into())
+                .spawn(move || {
+                    while let Ok(bytes) = local.recv() {
+                        if events.send(bytes).is_err() {
+                            return;
+                        }
+                    }
+                })
+                .map_err(TransportError::new)?;
+            return Ok(Box::new(TunnelEvents {
+                snapshot,
+                events: receiver,
+            }));
+        }
         let stream = self
             .vpn
             .tunnel_messages()

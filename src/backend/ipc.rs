@@ -157,8 +157,8 @@ async fn join_outcome(client: &Client) -> Result<Enrollment, BackendError> {
                     },
                 );
             }
-            LoginState::Registering => async_io::Timer::after(JOIN_POLL).await,
-        };
+            LoginState::Registering => super::sleep(JOIN_POLL).await,
+        }
     }
     Err(BackendError::CoordinatorUnreachable)
 }
@@ -195,7 +195,7 @@ async fn additional_outcome(
         if let Some(reason) = status.enroll_error {
             return Err(BackendError::Refused(sign_in::rejection(reason)));
         }
-        async_io::Timer::after(JOIN_POLL).await;
+        super::sleep(JOIN_POLL).await;
     }
     Err(BackendError::CoordinatorUnreachable)
 }

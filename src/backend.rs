@@ -240,3 +240,20 @@ impl PartialEq for BackendHandle {
         Rc::ptr_eq(&self.0, &other.0)
     }
 }
+
+/// Waits `duration` without a timer reactor: a thread sleeps and wakes the
+/// task through a channel. `async_io::Timer` never fires in the app's
+/// executor on Android, which left the waits of the join and the tunnel
+/// start pending forever.
+pub(crate) async fn sleep(duration: std::time::Duration) {
+    let (done, wait) = futures_channel::oneshot::channel::<()>();
+    let spawned = std::thread::Builder::new()
+        .name("acequia-sleep".into())
+        .spawn(move || {
+            std::thread::sleep(duration);
+            let _ = done.send(());
+        });
+    if spawned.is_ok() {
+        let _ = wait.await;
+    }
+}

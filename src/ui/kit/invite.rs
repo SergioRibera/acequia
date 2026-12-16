@@ -143,7 +143,7 @@ impl Component for InviteLink {
             }
             copied.set(true);
             spawn(async move {
-                async_io::Timer::after(COPIED_FOR).await;
+                crate::backend::sleep(COPIED_FOR).await;
                 copied.set(false);
             });
         };
