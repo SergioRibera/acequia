@@ -1,8 +1,15 @@
-# Desktop builds for the host system. Two products, bundled apart:
+# Desktop builds for the host system. Three products, bundled apart:
 #
 # - client: the `acequia` app (UI/tray), the privileged `acequia-service`
-#   and `acequia-cli`.
+#   and the command line.
+# - node: headless client for servers, `acequia-service` and the command
+#   line, without any GUI library.
 # - server: `acequia-coordinator`.
+#
+# A product is a list of cargo steps, each `cargo build -p <package> --bin
+# <bin>` with its own features, installed as `bin/<installAs>` right after
+# it builds (so one crate can be built twice with different features). The
+# steps of a product share one target directory.
 #
 # Needs a committed Cargo.lock (`cargo generate-lockfile` once).
 {
@@ -49,12 +56,86 @@ let
     libXi
   ];
 
-  # Every binary is named after its package, so `-p <bin> --bin <bin>`
-  # selects it inside the workspace.
+  # Freya's prebuilt Skia for the host. Its build script downloads it,
+  # which the sandbox forbids, so it is fetched here and handed over as a
+  # file URL (as nix/windows.nix does). The key (Skia revision, target,
+  # features) is printed by a failing build after a freya-skia-bindings
+  # bump; update it with the hashes.
+  skiaKey =
+    {
+      x86_64-linux = "x86_64-unknown-linux-gnu-egl-ganesh-gl-jpegd-jpege-svg-textlayout-vulkan-wayland-webpd-webpe-x11";
+      aarch64-linux = "aarch64-unknown-linux-gnu-egl-ganesh-gl-jpegd-jpege-svg-textlayout-vulkan-wayland-webpd-webpe-x11";
+      aarch64-darwin = "aarch64-apple-darwin-ganesh-gl-jpegd-jpege-metal-svg-textlayout-webpd-webpe";
+    }
+    .${pkgs.stdenv.hostPlatform.system} or null;
+  skiaHash =
+    {
+      x86_64-linux = "0g60yx8b1zbrbsyamrrzg15qxrvjyx1g22ss7a87xa718f3484nw";
+      aarch64-linux = "1shi2bwqda2mcxr5vzrrn0shsfxnpvdmydpskmfzhp80yk60j55d";
+      aarch64-darwin = "0fqx7nswn8r1v9ivnibngxjwlr4q551737agvazmvyajggrlfpnp";
+    }
+    .${pkgs.stdenv.hostPlatform.system} or null;
+  skiaBinaries = pkgs.fetchurl {
+    url = "https://github.com/marc2332/rust-skia/releases/download/0.104.0/skia-binaries-746613b43b596b9d2114-${skiaKey}.tar.gz";
+    sha256 = skiaHash;
+  };
+
+  # The command line lives in the `acequia-cli` crate. Once it merges into
+  # the root crate (features `gui` and `cli`), set this to true: the client
+  # then ships one `acequia` built with both, the node `acequia` with `cli`
+  # alone, Windows a console `acequia` plus the windowed app.
+  cliInRoot = false;
+
+  step =
+    {
+      package,
+      bin ? package,
+      # null: the package's default features.
+      features ? null,
+      installAs ? bin,
+    }:
+    {
+      inherit
+        package
+        bin
+        features
+        installAs
+        ;
+    };
+
+  service = step { package = "acequia-service"; };
+  cli =
+    if cliInRoot then
+      step {
+        package = "acequia";
+        features = [ "cli" ];
+      }
+    else
+      step { package = "acequia-cli"; };
+  app =
+    if cliInRoot then
+      step {
+        package = "acequia";
+        features = [
+          "gui"
+          "cli"
+        ];
+      }
+    else
+      step { package = "acequia"; };
+  coordinator = step { package = "acequia-coordinator"; };
+
+  # Flags selecting one step's features.
+  featureFlags =
+    s:
+    lib.optionalString (
+      s.features != null
+    ) "--no-default-features --features ${lib.concatStringsSep "," s.features}";
+
   build =
     {
       pname,
-      bins,
+      steps,
       gui,
     }:
     pkgs.rustPlatform.buildRustPackage {
@@ -86,43 +167,91 @@ let
           pkgs.sqlite
         ];
       # Only the binaries ship; the cdylib and staticlib are the mobile entry.
-      cargoBuildFlags = lib.concatMap (bin: [
-        "-p"
-        bin
-        "--bin"
-        bin
-      ]) bins;
+      buildPhase = ''
+        runHook preBuild
+        mkdir -p staged
+        ${lib.concatMapStringsSep "\n" (s: ''
+          cargo build --release --offline --locked -j "$NIX_BUILD_CORES" \
+            -p ${s.package} --bin ${s.bin} ${featureFlags s}
+          install -Dm755 target/release/${s.bin} staged/${s.installAs}
+        '') steps}
+        runHook postBuild
+      '';
+      installPhase = ''
+        runHook preInstall
+        mkdir -p $out/bin
+        cp staged/* $out/bin/
+        runHook postInstall
+      '';
+      env = lib.optionalAttrs (gui && skiaKey != null) {
+        SKIA_BINARIES_URL = "file://${skiaBinaries}";
+      };
       # Tests run in CI with cargo; they need no packaging.
       doCheck = false;
-      meta.mainProgram = builtins.head bins;
+      passthru = { inherit steps; };
+      meta.mainProgram = (builtins.head steps).installAs;
     };
 
-  clientBins = [
-    "acequia"
-    "acequia-service"
-    "acequia-cli"
-  ];
+  clientSteps = [
+    app
+    service
+  ]
+  ++ lib.optional (!cliInRoot) cli;
   clientUnwrapped = build {
     pname = "acequia";
-    bins = clientBins;
+    steps = clientSteps;
     gui = true;
   };
 
-  serverBins = [ "acequia-coordinator" ];
-  serverUnwrapped = build {
-    pname = "acequia-coordinator";
-    bins = serverBins;
+  nodeSteps = [
+    cli
+    service
+  ];
+  nodeUnwrapped = build {
+    pname = "acequia-node";
+    steps = nodeSteps;
     gui = false;
   };
+
+  serverSteps = [ coordinator ];
+  serverUnwrapped = build {
+    pname = "acequia-coordinator";
+    steps = serverSteps;
+    gui = false;
+  };
+
+  # Windows: the merged crate builds twice, a console `acequia` for the
+  # PATH and the windowed app for the start menu and the tray. Windows file
+  # names are case-insensitive, so the app cannot be `Acequia.exe` next to
+  # `acequia.exe`.
+  windowsClientSteps =
+    if cliInRoot then
+      [
+        cli
+        (app // { installAs = "acequia-app"; })
+        service
+      ]
+    else
+      clientSteps;
+
+  # Commands on PATH: every step but the service.
+  commands = steps: map (s: s.installAs) (builtins.filter (s: s != service) steps);
 in
 {
-  inherit version src lockFile;
+  inherit
+    version
+    src
+    lockFile
+    cliInRoot
+    commands
+    ;
 
   client = {
     pname = "acequia";
-    bins = clientBins;
+    steps = clientSteps;
+    windowsSteps = windowsClientSteps;
     unwrapped = clientUnwrapped;
-    # Only the app opens windows; the service binary is linked as is.
+    # Only the app opens windows; the other binaries are linked as is.
     wrapped =
       if pkgs.stdenv.hostPlatform.isLinux then
         pkgs.runCommand "acequia-${version}"
@@ -133,18 +262,29 @@ in
           }
           ''
             mkdir -p $out/bin
+            for bin in ${clientUnwrapped}/bin/*; do
+              ln -s "$bin" "$out/bin/$(basename "$bin")"
+            done
+            rm $out/bin/acequia
             makeWrapper ${clientUnwrapped}/bin/acequia $out/bin/acequia \
               --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath dlopenLibs}
-            ln -s ${clientUnwrapped}/bin/acequia-service $out/bin/acequia-service
-            ln -s ${clientUnwrapped}/bin/acequia-cli $out/bin/acequia-cli
           ''
       else
         clientUnwrapped;
   };
 
+  node = {
+    pname = "acequia-node";
+    steps = nodeSteps;
+    windowsSteps = nodeSteps;
+    unwrapped = nodeUnwrapped;
+    wrapped = nodeUnwrapped;
+  };
+
   server = {
     pname = "acequia-coordinator";
-    bins = serverBins;
+    steps = serverSteps;
+    windowsSteps = serverSteps;
     unwrapped = serverUnwrapped;
     wrapped = serverUnwrapped;
   };

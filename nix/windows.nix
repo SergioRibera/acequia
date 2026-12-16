@@ -1,4 +1,5 @@
-# Cross build of a set of binaries for `x86_64-pc-windows-msvc` from Linux.
+# Cross build of a product's cargo steps (nix/package.nix) for
+# `x86_64-pc-windows-msvc` from Linux.
 #
 # The MSVC target is linked with LLVM (clang-cl + lld-link) against the
 # Windows SDK and CRT that `xwin` downloads from Microsoft, pinned below.
@@ -8,7 +9,7 @@
   pkgs,
   lib,
   pname,
-  bins,
+  steps,
   version,
   src,
   lockFile,
@@ -86,7 +87,14 @@ let
     hash = "sha256-FDNepZ/1GyQ62bYJp/p/+yLC/nKYQYwav1ULoEJIvMY=";
   };
   # Only the app links Freya.
-  gui = lib.elem "acequia" bins;
+  gui = lib.any (
+    s: s.package == "acequia" && (s.features == null || lib.elem "gui" s.features)
+  ) steps;
+  featureFlags =
+    s:
+    lib.optionalString (
+      s.features != null
+    ) "--no-default-features --features ${lib.concatStringsSep "," s.features}";
 
   # MASM for build scripts that assemble for the target (blake3's SIMD
   # kernels): cc-rs looks for `ml64.exe` on PATH.
@@ -138,17 +146,18 @@ pkgs.stdenv.mkDerivation {
 
   buildPhase = ''
     runHook preBuild
-    cargo build --release --frozen --target ${target} ${
-      lib.concatMapStringsSep " " (bin: "-p ${bin} --bin ${bin}") bins
-    }
+    mkdir -p staged
+    ${lib.concatMapStringsSep "\n" (s: ''
+      cargo build --release --frozen --target ${target} -p ${s.package} --bin ${s.bin} ${featureFlags s}
+      install -Dm755 target/${target}/release/${s.bin}.exe staged/${s.installAs}.exe
+    '') steps}
     runHook postBuild
   '';
 
   installPhase = ''
     runHook preInstall
-    ${lib.concatMapStringsSep "\n" (
-      bin: "install -Dm755 target/${target}/release/${bin}.exe $out/bin/${bin}.exe"
-    ) bins}
+    mkdir -p $out/bin
+    cp staged/*.exe $out/bin/
     # Every bundle format copies `bin/` beside the executables and `share/`.
     install -Dm644 ${wintun}/bin/${wintunArch}/wintun.dll $out/bin/wintun.dll
     install -Dm644 ${wintun}/LICENSE.txt $out/share/licenses/wintun/LICENSE.txt

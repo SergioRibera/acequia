@@ -25,11 +25,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797285914,
-        "narHash": "sha256-bc9+ydPzvtLHqOCr+ffGqQfMamOTBULsY9VwGXvNdAo=",
+        "lastModified": 1797402708,
+        "narHash": "sha256-hlfkgZYD9PAxAo8EKQ5u7HVzGGsNTerBwzPgaxhs7us=",
         "owner": "SergioRibera",
         "repo": "nix-bundle-app",
-        "rev": "252de1e3f220e8fcc31e6c6cdfd2cfed8aa6950d",
+        "rev": "87ca78e1b163e5deeb57a5c125c6525527b7e724",
         "type": "github"
       },
       "original": {
