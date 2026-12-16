@@ -127,6 +127,16 @@ for the coordinator address (O2). Without the link there is no pinned
 coordinator key, so the confirmation shows the fingerprint the coordinator
 presented and asks to compare it with the admin's (trust on first use).
 
+## 5b. Link without a code (open networks)
+
+A network whose coordinator admits devices without an invite (enrollment
+mode `open`, or `providers` for sign-in) publishes the same parameters
+without `i`: `https://<web host>/invite#v=1&n=…&d=…&ok=…&c=…&ck=…` (or
+`acequia://join?…`). It is no secret: it only says where the coordinator
+is and which keys to pin, so it can be printed on a poster or a QR code
+(`acequia-coordinator join-link --qr`). Pasted on O2 it leads to O4, which
+offers the network's providers and, on open networks, joining as a guest.
+
 ## 6. Security notes
 
 1. The link is a bearer secret: anyone holding it can redeem it until its

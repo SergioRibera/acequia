@@ -224,6 +224,22 @@ checks its own grant before forwarding.
 - **Providers**: zero or more OIDC/OAuth providers configured by the admin
   (Google, GitHub, any OIDC issuer). Accounts are never linked automatically
   by email.
+- **Sign-in**: the coordinator is the OIDC client (authorization code with
+  PKCE, its client secret never leaves it) and serves the providers'
+  callback on its public web host behind the organization's TLS proxy. The
+  device carries only the browser round trip through istmo's web-auth
+  plugin: the coordinator sends the browser back to the app's loopback
+  listener (desktop) or `acequia://auth/callback` (phones) with a one-time
+  code that only the device key that started the login and the app's PKCE
+  verifier redeem. Identities map to accounts by issuer and subject; a
+  login on a device owned by a guest claims that guest account.
+- **Enrollment mode**: `invite` (default: new accounts only through
+  invites; provider sign-in for people the organization already knows),
+  `providers` (a sign-in the provider's filters admit creates the account:
+  a company with its IdP) or `open` (anyone joins as a guest, from a public
+  join link carrying the pinned keys and no secret: a public instance).
+  Self-enrolled devices may wait for approval, join default groups, and are
+  limited per account and per source network.
 
 ### Client
 
