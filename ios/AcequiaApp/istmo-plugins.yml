@@ -46,6 +46,12 @@ targets:
         createIntermediateGroups: true
         excludes:
           - "*.fragment"
+      - path: "../.istmo/plugins/ISTMO_WEB_AUTH"
+        name: ISTMO_WEB_AUTH
+        type: group
+        createIntermediateGroups: true
+        excludes:
+          - "*.fragment"
       - path: "../.istmo/Assets.xcassets"
     settings:
       base:
@@ -71,7 +77,7 @@ targets:
           actual="${IPHONEOS_DEPLOYMENT_TARGET:-0}"
           lowest=$(printf '%s\n%s\n' "$required" "$actual" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)
           if [ "$lowest" != "$required" ]; then
-            echo "error: istmo plugin istmo.vpn requires iOS >= $required, but IPHONEOS_DEPLOYMENT_TARGET is $actual"
+            echo "error: istmo plugin istmo.web_auth requires iOS >= $required, but IPHONEOS_DEPLOYMENT_TARGET is $actual"
             exit 1
           fi
       - name: istmo cargo build

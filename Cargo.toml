@@ -78,6 +78,12 @@ istmo-core         = "0.1.1-alpha.11"
 # and the Windows SCM.
 istmo-macros       = "0.1.1-alpha.11"
 istmo-plugins      = "0.1.1-alpha.11"
+# Provider sign-in in the app and the CLI: the system browser with a
+# loopback (desktop) or app-scheme (phones) callback, PKCE and state.
+istmo-web-auth     = "0.1.1-alpha.11"
+istmo-opener       = "0.1.1-alpha.11"
+# Blocking on the web-auth client's futures in the CLI.
+pollster           = "0.4"
 # X25519 public key of the coordinator's transport key file.
 curve25519-dalek   = "5.1"
 # Terminal QR codes of invite links (`invite create --qr`); the unicode
@@ -157,6 +163,10 @@ istmo-barcode-scanner = "0.1.1-alpha.11"
 # Clipboard: invite links copied as sensitive (out of clipboard history,
 # sync and previews) and cleared after a while if still there.
 istmo-clipboard       = "0.1.1-alpha.11"
+# Provider sign-in (O4, M18): the coordinator's login page in the system
+# browser, back through a loopback listener (desktop) or `acequia://auth`
+# (phones).
+istmo-web-auth.workspace = true
 
 # UI. `engine`: text measurement for wrapping chip rows (ui::measure).
 # Freya's defaults minus `gpu`, which every target but iOS adds below:
@@ -190,6 +200,8 @@ acequia-ipc.workspace  = true
 istmo-autostart        = "0.1.1-alpha.11"
 istmo-plugins          = "0.1.1-alpha.11"
 istmo-tray             = "0.1.1-alpha.11"
+# The desktop web-auth host (default browser, loopback callback).
+istmo-web-auth         = { workspace = true, features = ["desktop"] }
 # The popover's native window (position, visibility), as Freya uses it.
 winit                  = "0.30"
 # Logs of the desktop binary to stderr (`RUST_LOG`).
@@ -201,7 +213,7 @@ freya = { version = "0.5", default-features = false, features = ["gpu"] }
 # Phones: the tunnel the OS runs, reached through istmo's VPN plugin.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 # Blocking calls of the service API over the VPN plugin's async client.
-pollster = "0.4"
+pollster.workspace = true
 # Tunnel messages to the subscription's blocking and async readers.
 flume = { version = "0.11", default-features = false, features = ["async"] }
 
@@ -259,22 +271,23 @@ tempfile.workspace = true
 # comes from the same revision so the workspace builds one copy of each, the
 # plugins included (the published istmo-notifications ships no Android sources).
 [patch.crates-io]
-istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-autostart      = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-clipboard      = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-notifications  = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-share          = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-tray           = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
-istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "59d0c944088a3275abaf29af7bdc38f3410bf103" }
+istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-autostart      = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-clipboard      = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-macros         = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-notifications  = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-opener         = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-plugins        = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-plugins-schema = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-share          = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-tray           = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-vpn            = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
+istmo-web-auth       = { git = "https://github.com/SergioRibera/istmo", rev = "bf66b9a361630866395130091fb67f850f904dff" }
 # zudp from git until 0.5 is published: wire version 6 (flow-controlled
 # reliable streams, authenticated Close), IK-only sockets, the runtime key
 # allowlist, relay path validation and the hook that sets options on every
