@@ -404,7 +404,7 @@ jobs:
           - **Windows** (x86_64): \`.msi\` and \`-setup.exe\` for each product.
           - **Android**: \`acequia-*-android-universal.apk\` works everywhere; the per-ABI APKs are smaller; the \`.aab\` is for the Play Store.
 
-          A new coordinator creates its organization on first start; \`sudo cat /var/lib/acequia-coordinator/setup-link\` (or \`acequia-coordinator setup-link\` with the service's environment) shows the first owner's invite. A node then joins with \`acequia-cli login '<link>'\`.
+          A new coordinator creates its organization on first start; \`sudo cat /var/lib/acequia-coordinator/setup-link\` (or \`acequia-coordinator setup-link\` with the service's environment) shows the first owner's invite. A node then joins with \`acequia login '<link>'\`.
 
           \`SHA256SUMS\` lists every file's checksum (\`sha256sum -c SHA256SUMS --ignore-missing\`).
           EOF

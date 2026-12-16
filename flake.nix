@@ -170,11 +170,17 @@
               ];
               pathBinaries = products.commands products.client.steps;
               conflicts = [ products.node.pname ];
+              # Windows ships a console `acequia.exe` (the command line, on
+              # PATH) and the windowed `acequia-app.exe`, which the start
+              # menu and `acequia://` links open.
+              windows = common.windows // {
+                mainExecutable = "acequia-app";
+              };
               services = [ (clientService id) ];
             };
 
           # Node: the headless client for servers. The service starts on
-          # install and waits for `acequia-cli login <link>`.
+          # install and waits for `acequia login <link>`.
           nodeInfo =
             target:
             let

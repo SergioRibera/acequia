@@ -19,7 +19,7 @@ the package itself.
 # Desktop client: the app (tray) and the privileged acequia-service.
 curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh
 
-# Headless node for servers: acequia-service and acequia-cli, no GUI.
+# Headless node for servers: acequia-service and the acequia command line, no GUI.
 curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh -s -- node
 
 # Coordinator: the control plane of your network.
@@ -55,8 +55,8 @@ root against the SQLite file:
 
 List the coordinator's public address in `invite.endpoints` to get a
 link; without it the file holds the code, the coordinator key and the
-`acequia-cli login` command to type. On a node (or the client),
-`acequia-cli login '<link>'` registers the device; the desktop app opens
+`acequia login` command to type. On a node (or the client),
+`acequia login '<link>'` registers the device; the desktop app opens
 the same links.
 
 ## Selected features
@@ -127,8 +127,8 @@ starts its service:
 
 | Product | Contents | Linux | macOS | Windows |
 |---|---|---|---|---|
-| `acequia` (client) | app (tray), `acequia-service`, `acequia-cli` | deb, rpm, Arch | pkg | msi, nsis |
-| `acequia-node` | `acequia-service`, `acequia-cli`, no GUI library | deb, rpm, Arch | pkg | msi, nsis |
+| `acequia` (client) | `acequia` (app and command line), `acequia-service` | deb, rpm, Arch | pkg | msi, nsis |
+| `acequia-node` | `acequia` (command line only), `acequia-service`, no GUI library | deb, rpm, Arch | pkg | msi, nsis |
 | `acequia-coordinator` | `acequia-coordinator` | deb, rpm, Arch | pkg | msi, nsis |
 
 Linux: x86_64 and aarch64; macOS: Apple silicon (nixpkgs dropped
@@ -143,8 +143,9 @@ and the Android ABIs. `nix run .#matrix` turns it into the matrix
 writes `install.sh` / `install.ps1` from the file names of every system's
 bundles (nix-bundle-app's multi-product install scripts), so shipping a
 new format is a change to that file only. `nix/package.nix` builds each
-product from cargo steps; `cliInRoot` switches the command line from the
-`acequia-cli` crate to the root crate's `cli` feature.
+product from cargo steps: the client builds `acequia` with the `gui` and
+`cli` features, the node with `cli` alone (no GUI library), and Windows a
+console `acequia.exe` plus the windowed `acequia-app.exe`.
 
 Pushing a `v*` tag (its version must match `Cargo.toml`), or running the
 workflow by hand with a tag:

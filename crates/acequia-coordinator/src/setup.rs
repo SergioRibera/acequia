@@ -32,7 +32,7 @@ pub const SETUP_FILE: &str = "setup-link";
 pub const OWNER_NAME: &str = "owner";
 
 /// The node command line that redeems the invite.
-const NODE_CLI: &str = "acequia-cli";
+const NODE_CLI: &str = "acequia";
 
 /// Why the first start could not prepare the organization.
 #[derive(Debug, thiserror::Error)]
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(setup.path, settings.state_dir.join(SETUP_FILE));
         assert!(setup.text.contains("acequia.internal"), "{}", setup.text);
         assert!(
-            setup.text.contains("acequia-cli login aq-"),
+            setup.text.contains("acequia login aq-"),
             "{}",
             setup.text
         );
@@ -373,7 +373,7 @@ mod tests {
             .unwrap();
         assert!(setup.text.contains("corp.example"), "{}", setup.text);
         assert!(
-            setup.text.contains("acequia-cli login 'acequia://"),
+            setup.text.contains("acequia login 'acequia://"),
             "{}",
             setup.text
         );

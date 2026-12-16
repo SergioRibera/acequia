@@ -37,6 +37,9 @@ let
         ../istmo.toml
         ../src
         ../crates
+        # Cargo reads the `[[test]]` targets the manifest declares (their
+        # `required-features`) even when it builds no test.
+        ../tests
       ]
       ++ lib.optional (builtins.pathExists ../assets) ../assets
     );
@@ -80,12 +83,6 @@ let
     sha256 = skiaHash;
   };
 
-  # The command line lives in the `acequia-cli` crate. Once it merges into
-  # the root crate (features `gui` and `cli`), set this to true: the client
-  # then ships one `acequia` built with both, the node `acequia` with `cli`
-  # alone, Windows a console `acequia` plus the windowed app.
-  cliInRoot = false;
-
   step =
     {
       package,
@@ -104,25 +101,27 @@ let
     };
 
   service = step { package = "acequia-service"; };
-  cli =
-    if cliInRoot then
-      step {
-        package = "acequia";
-        features = [ "cli" ];
-      }
-    else
-      step { package = "acequia-cli"; };
-  app =
-    if cliInRoot then
-      step {
-        package = "acequia";
-        features = [
-          "gui"
-          "cli"
-        ];
-      }
-    else
-      step { package = "acequia"; };
+  # The command line alone (servers, the Windows console binary): no GUI
+  # libraries are linked.
+  cli = step {
+    package = "acequia";
+    features = [ "cli" ];
+  };
+  # One `acequia` that opens the app without arguments and runs commands
+  # with them.
+  app = step {
+    package = "acequia";
+    features = [
+      "gui"
+      "cli"
+    ];
+  };
+  # Windows' windowed app (start menu, tray, `acequia://` links).
+  windowsApp = step {
+    package = "acequia";
+    bin = "acequia-app";
+    features = [ "gui" ];
+  };
   coordinator = step { package = "acequia-coordinator"; };
 
   # Flags selecting one step's features.
@@ -195,8 +194,7 @@ let
   clientSteps = [
     app
     service
-  ]
-  ++ lib.optional (!cliInRoot) cli;
+  ];
   clientUnwrapped = build {
     pname = "acequia";
     steps = clientSteps;
@@ -224,15 +222,11 @@ let
   # PATH and the windowed app for the start menu and the tray. Windows file
   # names are case-insensitive, so the app cannot be `Acequia.exe` next to
   # `acequia.exe`.
-  windowsClientSteps =
-    if cliInRoot then
-      [
-        cli
-        (app // { installAs = "acequia-app"; })
-        service
-      ]
-    else
-      clientSteps;
+  windowsClientSteps = [
+    cli
+    windowsApp
+    service
+  ];
 
   # Commands on PATH: every step but the service.
   commands = steps: map (s: s.installAs) (builtins.filter (s: s != service) steps);
@@ -242,7 +236,6 @@ in
     version
     src
     lockFile
-    cliInRoot
     commands
     ;
 
