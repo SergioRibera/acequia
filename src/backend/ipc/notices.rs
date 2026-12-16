@@ -229,9 +229,7 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
                 format!("webhook:{local}"),
                 &format!("{name} pausado"),
                 match pause {
-                    WebhookPause::Gone => {
-                        "El receptor respondió 410: ya no existe.".to_owned()
-                    }
+                    WebhookPause::Gone => "El receptor respondió 410: ya no existe.".to_owned(),
                     WebhookPause::Failing { .. } | WebhookPause::Manual => {
                         "Falló durante 3 días; los eventos se guardan.".to_owned()
                     }

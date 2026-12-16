@@ -187,7 +187,10 @@ impl EventSelection {
     #[must_use]
     pub fn len(&self) -> usize {
         match self {
-            Self::All => EventType::ALL.iter().filter(|kind| kind.subscribable()).count(),
+            Self::All => EventType::ALL
+                .iter()
+                .filter(|kind| kind.subscribable())
+                .count(),
             Self::Only(kinds) => kinds.len(),
         }
     }

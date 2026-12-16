@@ -34,8 +34,7 @@ use super::RequestId;
 use crate::{
     ApiToken, BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsProfileId, GroupId,
     HostName, InviteCode, InviteId, InviteLink, IpNetwork, OrgId, PortRange, PostureCheck,
-    PostureSource, PostureValue, Protocol, RuleId, ShareId, TokenId, UserId,
-    WebhookId,
+    PostureSource, PostureValue, Protocol, RuleId, ShareId, TokenId, UserId, WebhookId,
 };
 
 /// Notes, reasons and descriptions are at most this many characters.
