@@ -124,7 +124,8 @@ impl NetworkStore {
     ///
     /// [`StateError`] when the file exists but cannot be used.
     pub fn active(&self) -> Result<Option<OrgId>, StateError> {
-        let active: Option<Option<OrgId>> = optional(read_file(&self.file(ACTIVE), MAX_SMALL_FILE))?;
+        let active: Option<Option<OrgId>> =
+            optional(read_file(&self.file(ACTIVE), MAX_SMALL_FILE))?;
         Ok(active.flatten())
     }
 
@@ -217,7 +218,9 @@ mod tests {
     use super::*;
 
     fn org(seed: u8) -> OrgId {
-        OrgSigningKey::from_secret(&[seed; 32]).public_key().org_id()
+        OrgSigningKey::from_secret(&[seed; 32])
+            .public_key()
+            .org_id()
     }
 
     fn saved(seed: u8, label: &str) -> SavedNetwork {
