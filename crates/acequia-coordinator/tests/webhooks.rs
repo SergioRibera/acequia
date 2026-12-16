@@ -78,6 +78,7 @@ on_every_backend!(
     owners_manage_admins_and_auditors_read,
     tests_retries_and_rotations,
     the_api_reads_webhooks_with_audit_read,
+    requests_approvals_and_expiring_tokens_emit_their_events,
 );
 
 /// One request a receiver got.
@@ -1378,4 +1379,177 @@ async fn the_api_reads_webhooks_with_audit_read(h: Harness) {
     assert_eq!(unknown.status(), 404);
     let _ = stop.send(());
     task.await.unwrap();
+}
+
+async fn requests_approvals_and_expiring_tokens_emit_their_events(h: Harness) {
+    let (hooks, _) = hooks(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    let mona = Person::new(&h, "mona", &[]).await;
+    let receiver = Receiver::start().await;
+    olga.webhook(&hooks, spec("all", &receiver.url, WebhookContent::Full))
+        .await;
+
+    // A token expiring in 30 days is announced 7 days before, once.
+    let created = olga
+        .call(
+            &hooks,
+            AdminCall::TokenCreate {
+                spec: TokenSpec {
+                    name: "hr".to_owned(),
+                    role: Role::Auditor,
+                    scopes: BTreeSet::from([Scope::UsersRead]),
+                    ip_allow: Vec::new(),
+                    lifetime: TokenLifetime::Days30,
+                    acknowledge_no_expiry: false,
+                },
+                note: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let AdminReply::TokenCreated(TokenCreated::Active { token, .. }) = created else {
+        panic!("unexpected {created:?}");
+    };
+    h.clock.advance(22 * 86_400);
+    hooks.sweep_tokens().await.unwrap();
+    drain(&hooks).await;
+    assert!(receiver.of_type("token.expiring").is_empty());
+    h.clock.advance(86_400 + 1);
+    hooks.sweep_tokens().await.unwrap();
+    hooks.sweep_tokens().await.unwrap();
+    drain(&hooks).await;
+    let expiring = receiver.of_type("token.expiring");
+    assert_eq!(expiring.len(), 1);
+    let data = &expiring[0].json()["data"];
+    assert_eq!(data["token"]["id"], token.id.local().to_string());
+    assert_eq!(data["token"]["name"], "hr");
+    assert!(data["expires_at"].as_str().unwrap().ends_with('Z'));
+
+    // Devices waiting for approval, approved and rejected.
+    for (device, approve) in [("ana-phone", true), ("eve-phone", false)] {
+        let invite = olga
+            .call(
+                &hooks,
+                AdminCall::InviteCreate {
+                    target: InviteTargetSpec::User(mona.user),
+                    max_uses: Some(1),
+                    ttl_secs: 3_600,
+                    groups: Vec::new(),
+                    approval: true,
+                },
+            )
+            .await
+            .unwrap();
+        let AdminReply::Invite { code, .. } = invite else {
+            panic!("unexpected {invite:?}");
+        };
+        let registration = hooks
+            .redeem(&RedeemInvite {
+                code,
+                name: DeviceName::try_from(device).unwrap(),
+                public_key: h.fresh_key(),
+                outbound_budget: u32::MAX,
+            })
+            .await
+            .unwrap();
+        let id = registration.record.id();
+        let call = if approve {
+            AdminCall::DeviceApprove { device: id }
+        } else {
+            AdminCall::DeviceReject { device: id }
+        };
+        olga.call(&hooks, call).await.unwrap();
+    }
+    drain(&hooks).await;
+    let device_events = |kind: &str| -> BTreeSet<String> {
+        receiver
+            .of_type(kind)
+            .iter()
+            .map(|r| {
+                r.json()["data"]["device"]["name"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+    let names = |list: &[&str]| -> BTreeSet<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    };
+    assert_eq!(
+        device_events("device.pending_approval"),
+        names(&["ana-phone", "eve-phone"])
+    );
+    assert_eq!(device_events("device.approved"), names(&["ana-phone"]));
+    assert_eq!(device_events("device.rejected"), names(&["eve-phone"]));
+    let approved = &receiver.of_type("device.approved")[0].json()["data"];
+    assert_eq!(approved["by"]["name"], "olga");
+    assert_eq!(approved["user"]["name"], "mona");
+
+    // With two owners, a role change is a request: created, then approved,
+    // rejected or withdrawn.
+    let otto = Person::new(&h, "otto", &[Role::Owner]).await;
+    let mut requests = Vec::new();
+    for role in [Role::Auditor, Role::NetworkAdmin, Role::PeopleAdmin] {
+        let submitted = olga
+            .call(
+                &hooks,
+                AdminCall::Submit {
+                    change: Change::RoleSet {
+                        user: mona.user,
+                        role,
+                        member: true,
+                    },
+                    base_version: 0,
+                    note: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let AdminReply::Submitted(Submitted::Requested { id, .. }) = submitted else {
+            panic!("unexpected {submitted:?}");
+        };
+        requests.push(id);
+    }
+    otto.call(&hooks, AdminCall::Approve { id: requests[0] })
+        .await
+        .unwrap();
+    otto.call(
+        &hooks,
+        AdminCall::Reject {
+            id: requests[1],
+            reason: "not now".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    olga.call(&hooks, AdminCall::Withdraw { id: requests[2] })
+        .await
+        .unwrap();
+    drain(&hooks).await;
+    assert_eq!(receiver.of_type("request.created").len(), 3);
+    let decided: BTreeMap<String, Value> = receiver
+        .of_type("request.decided")
+        .iter()
+        .map(|r| {
+            let data = r.json()["data"].clone();
+            (data["decision"].as_str().unwrap().to_owned(), data)
+        })
+        .collect();
+    assert_eq!(
+        decided.keys().cloned().collect::<Vec<_>>(),
+        ["approved", "rejected", "withdrawn"]
+    );
+    assert!(decided["approved"]["version"].as_u64().is_some());
+    assert_eq!(decided["approved"]["request"]["role"], "owner");
+    assert_eq!(
+        decided["approved"]["request"]["author"],
+        olga.user.local().to_string()
+    );
+    assert!(
+        decided["approved"]["request"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("mona")
+    );
 }

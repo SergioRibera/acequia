@@ -140,11 +140,16 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<Self, Error> {
         let check = key.check();
         let mut tx = self.store.write().await?;
-        let stored = if let Some(stored) = tx.integrations_key_check(self.org).await? {
-            stored
-        } else {
-            tx.set_integrations_key_check(self.org, &check).await?;
-            check.to_vec()
+        // A replica starting at the same time may store its check first:
+        // the conditional write then changes nothing and the stored value
+        // is read again.
+        let stored = match tx.integrations_key_check(self.org).await? {
+            Some(stored) => stored,
+            None if tx.set_integrations_key_check(self.org, &check).await? => check.to_vec(),
+            None => tx
+                .integrations_key_check(self.org)
+                .await?
+                .unwrap_or_default(),
         };
         tx.commit().await?;
         if stored.as_slice() != check.as_slice() {
