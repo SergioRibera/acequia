@@ -942,3 +942,42 @@ fn approve_a_device_through_the_service() {
         vec![(tablet(), true)]
     );
 }
+
+/// O2 and O4 on the real backend: the coordinator says how devices join
+/// (one provider, open enrollment) and joining as a guest asks the service
+/// to register without an invite.
+#[cfg(unix)]
+#[test]
+fn join_an_open_network_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use acequia_core::control::EnrollVia;
+    use common::service::FakeService;
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    service.world.lock().unwrap().logged_out = true;
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
+    let mut h = Harness::with_backend(opts(Scenario::Onboarding, None), backend);
+    h.wait_for("Unirme a una red");
+    h.click("Unirme a una red");
+    h.click("acequia.tu-dominio.com");
+    h.type_text("acequia.acme.example");
+    h.click("Continuar");
+    h.wait_for("Continuar con Corp SSO");
+    assert!(h.has("Entrá a acme.example"), "{:?}", h.texts());
+    h.click("Entrar como invitado");
+    for _ in 0..250 {
+        if !service.world.lock().unwrap().enrolled.is_empty() {
+            break;
+        }
+        h.wait(20);
+    }
+    let enrolled = service.world.lock().unwrap().enrolled.clone();
+    let [request] = enrolled.as_slice() else {
+        panic!("{enrolled:?}")
+    };
+    assert_eq!(request.via, EnrollVia::Open);
+    assert_eq!(request.target, acequia_ipc::EnrollTarget::default());
+}

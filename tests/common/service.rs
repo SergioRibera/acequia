@@ -40,6 +40,10 @@ pub struct World {
     pub pending: Vec<PendingDeviceView>,
     /// Devices approved (`true`) or rejected, in order.
     pub decided: Vec<(DeviceId, bool)>,
+    /// Registrations without an invite, as asked.
+    pub enrolled: Vec<acequia_ipc::EnrollRequest>,
+    /// The device has no identity yet (onboarding).
+    pub logged_out: bool,
 }
 
 pub fn alice() -> UserId {
@@ -96,6 +100,8 @@ impl Default for World {
                 requires: Vec::new(),
             },
             submitted: Vec::new(),
+            enrolled: Vec::new(),
+            logged_out: false,
             invites: Vec::new(),
             pending: vec![PendingDeviceView {
                 device: tablet(),
@@ -332,6 +338,14 @@ impl World {
     }
 }
 
+fn status_of(world: &Mutex<World>) -> Status {
+    let mut status = status();
+    if world.lock().unwrap().logged_out {
+        status.login = LoginState::LoggedOut;
+    }
+    status
+}
+
 fn status() -> Status {
     Status {
         version: "0.1.0".to_owned(),
@@ -369,7 +383,7 @@ impl Service for Fake {
         let request =
             codec::decode::<Request>(&request, acequia_ipc::MAX_ADMIN_REQUEST_BYTES).ok()?;
         let response: Response = match request {
-            Request::Status => Ok(Reply::Status(Box::new(status()))),
+            Request::Status => Ok(Reply::Status(Box::new(status_of(&self.0)))),
             Request::Peers { offset, .. } => Ok(Reply::Peers(acequia_ipc::PeerPage {
                 netmap_version: 1,
                 total: 0,
@@ -383,6 +397,30 @@ impl Service for Fake {
                 .admin(*call)
                 .map(|reply| Reply::Admin(Box::new(reply)))
                 .map_err(IpcError::Admin),
+            // An open network with one provider.
+            Request::Enrollment(_) => {
+                Ok(Reply::Enrollment(Box::new(acequia_ipc::EnrollmentView {
+                    info: acequia_core::control::EnrollmentInfo {
+                        mode: acequia_core::control::EnrollmentMode::Open,
+                        providers: vec![acequia_core::control::ProviderInfo {
+                            id: "corp".parse().unwrap(),
+                            name: acequia_core::control::ProviderName::try_from(
+                                "Corp SSO".to_owned(),
+                            )
+                            .unwrap(),
+                        }],
+                        approval: false,
+                    },
+                    domain: acequia_core::OrgDomain::try_from("acme.example").unwrap(),
+                    org_key: acequia_core::OrgSigningKey::from_secret(&[1; 32]).public_key(),
+                })))
+            }
+            Request::Enroll(request) => {
+                let mut world = self.0.lock().unwrap();
+                world.enrolled.push(*request);
+                world.logged_out = false;
+                Ok(Reply::Done)
+            }
             _ => Err(IpcError::Invalid("not in the fake".to_owned())),
         };
         codec::encode(&response).ok()
@@ -392,7 +430,7 @@ impl Service for Fake {
         let topics = codec::decode::<Topics>(topics, 64).ok()?;
         let mut snapshot = Vec::new();
         if topics.state {
-            snapshot.push(Event::State(Box::new(status())));
+            snapshot.push(Event::State(Box::new(status_of(&self.0))));
         }
         if topics.peers {
             snapshot.push(Event::Peers {
