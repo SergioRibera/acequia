@@ -4,9 +4,13 @@ use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
+use acequia_core::control::{
+    EnrollVia, EnrollmentInfo, LoginLinked, LoginProof, LoginRejection, LoginStart, LoginStarted,
+};
 use acequia_core::{
-    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, InviteCode, InviteLink, OrgDomain,
-    OrgId, OrgName, OrgPublicKey, OutboundMode, ParseLinkError, PostureReport, PostureRequired,
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, InviteCode, InviteLink, OpenLink,
+    OrgDomain, OrgId, OrgName, OrgPublicKey, OutboundMode, ParseLinkError, PostureReport,
+    PostureRequired,
 };
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +81,21 @@ pub enum Request {
     /// Register this device with an invite link: the coordinator address
     /// and both keys come from the link.
     Join(Box<Join>),
+    /// How the organization lets devices join and its sign-in providers
+    /// ([`Reply::Enrollment`]): over the session when registered, else
+    /// with one short connection to the target.
+    Enrollment(Box<EnrollTarget>),
+    /// Starts a provider login ([`Reply::LoginStarted`]): the app opens the
+    /// page and gets the code back through its own callback.
+    LoginStart(Box<LoginStartRequest>),
+    /// Registers this device without an invite: open enrollment or a
+    /// finished provider login. Slow outcomes arrive like a login's
+    /// ([`Status::login`], [`Status::enroll_error`]).
+    Enroll(Box<EnrollRequest>),
+    /// Links the identity of a finished provider login to the owner of
+    /// this registered device: a guest account becomes the person's
+    /// ([`Reply::Linked`]).
+    LinkLogin(Box<LoginProof>),
 }
 
 impl Request {
@@ -95,9 +114,12 @@ impl Request {
             | Self::Login(_)
             | Self::Join(_)
             | Self::Logout
-            | Self::SetPreferences(_) => Access::Change,
+            | Self::SetPreferences(_)
+            | Self::Enrollment(_)
+            | Self::LoginStart(_)
+            | Self::Enroll(_) => Access::Change,
             Self::SetOperator { .. } => Access::Admin,
-            Self::Admin(_) | Self::Posture => Access::Account,
+            Self::Admin(_) | Self::Posture | Self::LinkLogin(_) => Access::Account,
         }
     }
 
@@ -129,8 +151,73 @@ impl Request {
             Self::ExitNodes => "exit-nodes",
             Self::InspectInvite(_) => "inspect-invite",
             Self::Join(_) => "join",
+            Self::Enrollment(_) => "enrollment",
+            Self::LoginStart(_) => "login-start",
+            Self::Enroll(_) => "enroll",
+            Self::LinkLogin(_) => "link-login",
         }
     }
+}
+
+/// Which coordinator a device that is not registered asks; a registered
+/// device always uses its own.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EnrollTarget {
+    /// An open join link: the coordinators and both keys come from it.
+    pub link: Option<OpenLink>,
+    /// A coordinator by address and key; default: the service's
+    /// configuration.
+    pub coordinator: Option<CoordinatorTarget>,
+    /// Organization key to expect; a coordinator presenting another one
+    /// is refused.
+    pub org_key: Option<OrgPublicKey>,
+}
+
+impl EnrollTarget {
+    /// The target `link` names once its coordinator resolved to `address`.
+    #[must_use]
+    pub fn resolved(link: &OpenLink, address: SocketAddr) -> Self {
+        Self {
+            link: None,
+            coordinator: Some(CoordinatorTarget {
+                address,
+                key: link.coordinator_key(),
+            }),
+            org_key: Some(link.org_key()),
+        }
+    }
+}
+
+/// Starts a provider login.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginStartRequest {
+    /// Where, when not registered.
+    pub target: EnrollTarget,
+    /// The provider, the app's callback, state and PKCE challenge.
+    pub start: LoginStart,
+}
+
+/// Registers without an invite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollRequest {
+    /// Where.
+    pub target: EnrollTarget,
+    /// Open enrollment or a finished provider login.
+    pub via: EnrollVia,
+    /// Device name to ask for; default: the service's `device_name`.
+    pub name: Option<DeviceName>,
+}
+
+/// How the organization lets devices join.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentView {
+    /// The mode, the providers and whether self-enrolled devices wait for
+    /// approval.
+    pub info: EnrollmentInfo,
+    /// The organization domain the coordinator presented.
+    pub domain: OrgDomain,
+    /// The organization key the coordinator presented.
+    pub org_key: OrgPublicKey,
 }
 
 /// Registration with an invite code.
@@ -457,6 +544,12 @@ pub enum Reply {
     ExitNodes(Vec<ExitNodeInfo>),
     /// For [`Request::InspectInvite`].
     Invite(Box<InvitePreview>),
+    /// For [`Request::Enrollment`].
+    Enrollment(Box<EnrollmentView>),
+    /// For [`Request::LoginStart`].
+    LoginStarted(Box<LoginStarted>),
+    /// For [`Request::LinkLogin`].
+    Linked(LoginLinked),
 }
 
 /// An exit node this device may use.
@@ -587,6 +680,10 @@ pub enum IpcError {
     /// [`Status::join_error`].
     #[error(transparent)]
     Join(JoinError),
+    /// The coordinator refused a login call or a registration without an
+    /// invite.
+    #[error("the coordinator refused: {0}")]
+    Login(LoginRejection),
 }
 
 /// The node's state.
@@ -616,6 +713,9 @@ pub struct Status {
     /// E01 to E04 and E07), until the next one starts; registrations that
     /// fail for other reasons leave it empty and say why in `last_error`.
     pub join_error: Option<JoinError>,
+    /// Why the last registration without an invite was refused, until the
+    /// next one starts.
+    pub enroll_error: Option<LoginRejection>,
     /// Exit nodes.
     pub exit: ExitStatus,
 }

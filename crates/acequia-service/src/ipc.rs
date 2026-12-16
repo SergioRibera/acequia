@@ -26,6 +26,7 @@ use acequia_ipc::{
     Response, Topics, codec,
 };
 use acequia_session::CoordinatorResolver;
+use acequia_tunnel::account::LoginCommand;
 use istmo_plugins::{AccessPolicy, PeerCredentials, Service, UserId};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
@@ -192,7 +193,48 @@ impl IpcHandler {
                 &self.shared.status().login,
             )))),
             Request::Join(join) => self.join(*join),
+            Request::Enrollment(target) => {
+                let target = self.resolve(*target)?;
+                self.login_command(LoginCommand::Enrollment(target))
+            }
+            Request::LoginStart(request) => {
+                let target = self.resolve(request.target)?;
+                self.login_command(LoginCommand::Start(target, request.start))
+            }
+            Request::LinkLogin(proof) => self.login_command(LoginCommand::Link(*proof)),
+            Request::Enroll(mut request) => {
+                request.target = self.resolve(request.target)?;
+                self.change(Change::Enroll(request))
+            }
         }
+    }
+
+    /// Resolves an open link's coordinator here, outside the daemon task.
+    fn resolve(
+        &self,
+        target: acequia_ipc::EnrollTarget,
+    ) -> Result<acequia_ipc::EnrollTarget, IpcError> {
+        self.runtime
+            .block_on(acequia_tunnel::account::resolve_target(target))
+    }
+
+    /// Relays a login call through the daemon task.
+    fn login_command(&self, command: LoginCommand) -> Response {
+        let (reply, answer) = oneshot::channel();
+        let commands = self.commands.clone();
+        self.runtime.block_on(async move {
+            tokio::time::timeout(ADMIN_WAIT, async {
+                commands
+                    .send(Command::Login(Box::new(command), reply))
+                    .await
+                    .map_err(|_| IpcError::Failed("the service is stopping".to_owned()))?;
+                answer
+                    .await
+                    .map_err(|_| IpcError::Failed("the service is stopping".to_owned()))?
+            })
+            .await
+            .map_err(|_| IpcError::Timeout)?
+        })
     }
 
     /// Resolves the link's coordinator here, outside the daemon task, then

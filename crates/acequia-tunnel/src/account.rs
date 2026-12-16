@@ -9,9 +9,17 @@ use std::time::Duration;
 
 use acequia_core::OrgPublicKey;
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
-use acequia_core::control::{ControlError, InviteRejection};
-use acequia_ipc::{ADMIN_TIMEOUT, CoordinatorTarget, IpcError, JoinError, PinMismatch};
-use acequia_session::{AdminCallError, RequestError, Session, Stop};
+use acequia_core::control::{
+    ControlError, InviteRejection, LoginCall, LoginProof, LoginRejection, LoginReply,
+};
+use acequia_ipc::{
+    ADMIN_TIMEOUT, CoordinatorTarget, EnrollTarget, EnrollmentView, IpcError, JoinError,
+    PinMismatch, Reply,
+};
+use acequia_session::enroll::{self, AskError};
+use acequia_session::{
+    AdminCallError, CoordinatorResolver, LoginCallError, RequestError, Session, SessionConfig, Stop,
+};
 use tokio::sync::{broadcast, oneshot};
 
 /// A registration waiting for the coordinator: where it goes and the
@@ -50,6 +58,143 @@ impl PendingJoin {
             }),
             _ => None,
         }
+    }
+
+    /// Why a registration without an invite `stop` ended was refused, if
+    /// the coordinator said.
+    #[must_use]
+    pub const fn enroll_failure(stop: &Stop) -> Option<LoginRejection> {
+        match stop {
+            Stop::Refused(ControlError::EnrollRejected(reason)) => Some(*reason),
+            _ => None,
+        }
+    }
+}
+
+/// A login call a node relays for the app: how devices join, a provider
+/// login to start, or a finished one to link to the device's owner.
+#[derive(Debug)]
+pub enum LoginCommand {
+    /// [`LoginCall::Enrollment`] at the target (ignored once registered).
+    Enrollment(EnrollTarget),
+    /// [`LoginCall::Start`] at the target (ignored once registered).
+    Start(EnrollTarget, acequia_core::control::LoginStart),
+    /// [`LoginCall::Finish`] over the registered device's session.
+    Link(LoginProof),
+}
+
+impl LoginCommand {
+    /// The call it makes.
+    #[must_use]
+    pub fn call(self) -> LoginCall {
+        match self {
+            Self::Enrollment(_) => LoginCall::Enrollment,
+            Self::Start(_, start) => LoginCall::Start(start),
+            Self::Link(proof) => LoginCall::Finish(proof),
+        }
+    }
+
+    /// Where an unregistered node asks; `None` for a link.
+    #[must_use]
+    pub const fn target(&self) -> Option<&EnrollTarget> {
+        match self {
+            Self::Enrollment(target) | Self::Start(target, _) => Some(target),
+            Self::Link(_) => None,
+        }
+    }
+}
+
+/// Resolves an open link in `target` to the coordinator it names.
+///
+/// # Errors
+///
+/// [`IpcError::Failed`] when none of the link's coordinators resolves.
+pub async fn resolve_target(target: EnrollTarget) -> Result<EnrollTarget, IpcError> {
+    let Some(link) = &target.link else {
+        return Ok(target);
+    };
+    let address = CoordinatorResolver::default()
+        .resolve(link.coordinators())
+        .await
+        .map_err(|error| IpcError::Failed(crate::error_chain(&error)))?;
+    Ok(EnrollTarget::resolved(link, address))
+}
+
+/// Relays a login call over the registered device's session and answers
+/// `reply`.
+pub async fn login_call(
+    session: Arc<Session>,
+    domain: acequia_core::OrgDomain,
+    org_key: acequia_core::OrgPublicKey,
+    call: LoginCall,
+    reply: oneshot::Sender<Result<Reply, IpcError>>,
+) {
+    let answer = match tokio::time::timeout(ADMIN_TIMEOUT, session.login(call)).await {
+        Err(_) => Err(IpcError::Timeout),
+        Ok(Ok(answer)) => Ok(login_reply(answer, domain, org_key)),
+        Ok(Err(LoginCallError::Refused(reason))) => Err(IpcError::Login(reason)),
+        Ok(Err(LoginCallError::Request(RequestError::Busy))) => Err(IpcError::Busy),
+        Ok(Err(LoginCallError::Request(RequestError::Limited))) => {
+            Err(IpcError::Login(LoginRejection::Limited))
+        }
+        Ok(Err(LoginCallError::Request(RequestError::Ended | RequestError::Disconnected))) => {
+            Err(IpcError::Offline)
+        }
+        Ok(Err(LoginCallError::UnexpectedReply)) => Err(IpcError::Failed(
+            "unexpected answer from the coordinator".to_owned(),
+        )),
+    };
+    let _ = reply.send(answer);
+}
+
+/// Makes a login call of a node that is not registered, on a connection
+/// of its own with the node's key, and answers `reply`.
+pub async fn ask_unregistered(
+    config: SessionConfig,
+    org_key: Option<acequia_core::OrgPublicKey>,
+    call: LoginCall,
+    reply: oneshot::Sender<Result<Reply, IpcError>>,
+) {
+    let coordinator = CoordinatorTarget {
+        address: config.coordinator,
+        key: config.coordinator_key,
+    };
+    let answer =
+        match tokio::time::timeout(ADMIN_TIMEOUT, enroll::ask(&config, org_key, call)).await {
+            Err(_) => Err(IpcError::Timeout),
+            Ok(Ok(answer)) => Ok(login_reply(answer.reply, answer.domain, answer.org_key)),
+            Ok(Err(AskError::Refused(reason))) => Err(IpcError::Login(reason)),
+            Ok(Err(AskError::CoordinatorKeyMismatch)) => Err(IpcError::Join(
+                JoinError::KeyMismatch(Box::new(PinMismatch::Coordinator {
+                    expected: coordinator.key,
+                })),
+            )),
+            Ok(Err(AskError::OrgKeyMismatch { presented })) => Err(IpcError::Join(
+                JoinError::KeyMismatch(Box::new(PinMismatch::Organization {
+                    expected: org_key.map_or_else(|| presented.org_id(), |key| key.org_id()),
+                    received: presented.org_id(),
+                })),
+            )),
+            Ok(Err(error @ (AskError::Unreachable(_) | AskError::Control(_)))) => {
+                Err(IpcError::Failed(crate::error_chain(&error)))
+            }
+        };
+    let _ = reply.send(answer);
+}
+
+fn login_reply(
+    reply: LoginReply,
+    domain: acequia_core::OrgDomain,
+    org_key: acequia_core::OrgPublicKey,
+) -> Reply {
+    match reply {
+        LoginReply::Enrollment(info) => Reply::Enrollment(Box::new(EnrollmentView {
+            info,
+            domain,
+            org_key,
+        })),
+        LoginReply::Started(started) => Reply::LoginStarted(Box::new(started)),
+        LoginReply::Linked(linked) => Reply::Linked(linked),
     }
 }
 

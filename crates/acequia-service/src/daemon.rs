@@ -132,6 +132,7 @@ pub(crate) enum Change {
     Up,
     Down,
     Login(Box<Login>),
+    Enroll(Box<acequia_ipc::EnrollRequest>),
     Logout,
     SetOperator(Option<OperatorName>),
     SetPreferences(PreferencesUpdate),
@@ -144,6 +145,11 @@ pub(crate) enum Command {
     Admin(
         Box<AdminCall>,
         oneshot::Sender<Result<AdminReply, IpcError>>,
+    ),
+    /// A login call relayed for the app or the CLI.
+    Login(
+        Box<acequia_tunnel::account::LoginCommand>,
+        oneshot::Sender<Result<acequia_ipc::Reply, IpcError>>,
     ),
     Shutdown(oneshot::Sender<()>),
 }
@@ -372,6 +378,7 @@ fn initial_core(identity: Option<&Identity>, prefs: &Prefs) -> Core {
         operator: prefs.operator.as_ref().map(ToString::to_string),
         last_error: None,
         join_error: None,
+        enroll_error: None,
         dns: DnsCore {
             stub: None,
             system: SystemDns::Off,
@@ -489,6 +496,9 @@ impl<D: DataPlane> Node<D> {
                     self.shared.publish_state();
                 }
                 Wake::Command(Some(Command::Admin(call, reply))) => self.admin(call, reply),
+                Wake::Command(Some(Command::Login(command, reply))) => {
+                    self.login_command(*command, reply);
+                }
                 Wake::Session(event) => self.on_event(event).await,
                 Wake::TunnelFailed(reason) => {
                     let reason = reason.unwrap_or_else(|| "the tunnel stopped".to_owned());
@@ -543,6 +553,7 @@ impl<D: DataPlane> Node<D> {
                 Ok(())
             }
             Change::Login(login) => self.login(*login).await,
+            Change::Enroll(request) => self.enroll(*request).await,
             Change::Logout => self.logout().await,
             Change::SetOperator(name) => {
                 let user = name
@@ -624,6 +635,138 @@ impl<D: DataPlane> Node<D> {
             .spawn(acequia_tunnel::account::admin(session, call, reply));
     }
 
+    /// Relays a login call: over the session once registered, else on a
+    /// connection of its own with the device key (created now if missing:
+    /// the login is bound to it).
+    fn login_command(
+        &mut self,
+        command: acequia_tunnel::account::LoginCommand,
+        reply: oneshot::Sender<Result<acequia_ipc::Reply, IpcError>>,
+    ) {
+        if let Some(identity) = &self.identity {
+            let session = match &self.session {
+                Some(session) if self.identified => Arc::clone(session),
+                _ => {
+                    let _ = reply.send(Err(IpcError::Offline));
+                    return;
+                }
+            };
+            if self.admin_calls.len() >= acequia_ipc::MAX_ADMIN_IN_FLIGHT {
+                let _ = reply.send(Err(IpcError::Busy));
+                return;
+            }
+            let (domain, org_key) = (identity.domain.clone(), identity.org_key);
+            self.admin_calls.spawn(acequia_tunnel::account::login_call(
+                session,
+                domain,
+                org_key,
+                command.call(),
+                reply,
+            ));
+            return;
+        }
+        let Some(target) = command.target() else {
+            let _ = reply.send(Err(IpcError::NotLoggedIn));
+            return;
+        };
+        let Some(coordinator) = target.coordinator.or(self.settings.coordinator) else {
+            let _ = reply.send(Err(IpcError::Invalid(
+                "no coordinator: pass its address and key or set [coordinator] in the service configuration"
+                    .to_owned(),
+            )));
+            return;
+        };
+        let org_key = target.org_key;
+        let keypair = match self.keypair() {
+            Ok(keypair) => keypair,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        if self.admin_calls.len() >= acequia_ipc::MAX_ADMIN_IN_FLIGHT {
+            let _ = reply.send(Err(IpcError::Busy));
+            return;
+        }
+        let tuning = self.settings.session;
+        let config = SessionConfig {
+            timeout: tuning.timeout,
+            socket_hook: Some(self.underlay.hook()),
+            ..SessionConfig::new(coordinator.address, coordinator.key, keypair)
+        };
+        self.admin_calls
+            .spawn(acequia_tunnel::account::ask_unregistered(
+                config,
+                org_key,
+                command.call(),
+                reply,
+            ));
+    }
+
+    /// Registers without an invite: open enrollment or a finished provider
+    /// login.
+    async fn enroll(&mut self, request: acequia_ipc::EnrollRequest) -> Result<(), IpcError> {
+        if let Some(identity) = &self.identity {
+            return Err(match request.target.org_key {
+                Some(org_key) if org_key != identity.org_key => {
+                    IpcError::Join(JoinError::OtherNetwork {
+                        domain: identity.domain.clone(),
+                    })
+                }
+                Some(_) => IpcError::Join(JoinError::AlreadyMember {
+                    name: identity.name.clone(),
+                }),
+                None => IpcError::AlreadyLoggedIn,
+            });
+        }
+        let coordinator = request
+            .target
+            .coordinator
+            .or(self.settings.coordinator)
+            .ok_or_else(|| {
+                IpcError::Invalid(
+                    "no coordinator: pass its address and key or set [coordinator] in the service configuration"
+                        .to_owned(),
+                )
+            })?;
+        let name = request
+            .name
+            .or_else(|| self.settings.device_name.clone())
+            .or_else(system_device_name)
+            .ok_or_else(|| {
+                IpcError::Invalid(
+                    "no device name: pass one or set device_name in the service configuration"
+                        .to_owned(),
+                )
+            })?;
+        let keypair = self.keypair()?;
+        let org_key = request.target.org_key;
+        self.shared.update(|core| {
+            core.login = LoginState::Registering;
+            core.last_error = None;
+            core.join_error = None;
+            core.enroll_error = None;
+        });
+        self.disconnect().await;
+        self.start_session(
+            coordinator,
+            keypair,
+            Credentials::Enroll {
+                via: request.via,
+                name: name.clone(),
+                org_key,
+            },
+            Held::default(),
+        );
+        self.pending = Some(PendingJoin {
+            coordinator,
+            org_key,
+        });
+        self.set_want_up(true)?;
+        tracing::info!(name = %name, coordinator = %coordinator.address, "registering without an invite");
+        Ok(())
+    }
+
     async fn login(&mut self, login: Login) -> Result<(), IpcError> {
         if let Some(identity) = &self.identity {
             return Err(match login.org_key {
@@ -664,6 +807,7 @@ impl<D: DataPlane> Node<D> {
             core.login = LoginState::Registering;
             core.last_error = None;
             core.join_error = None;
+            core.enroll_error = None;
         });
         // A login already in progress is replaced.
         self.disconnect().await;
@@ -938,6 +1082,7 @@ impl<D: DataPlane> Node<D> {
                 core.session = SessionState::Idle;
                 core.last_error = Some(format!("login failed: {reason}"));
                 core.join_error = pending.failure(stop);
+                core.enroll_error = PendingJoin::enroll_failure(stop);
             });
             return;
         }

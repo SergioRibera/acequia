@@ -71,6 +71,11 @@ pub(super) enum Command {
         Box<AdminCall>,
         oneshot::Sender<Result<AdminReply, IpcError>>,
     ),
+    /// A login call relayed for the app.
+    Login(
+        Box<crate::account::LoginCommand>,
+        oneshot::Sender<Result<acequia_ipc::Reply, IpcError>>,
+    ),
     NetworkChanged(Vec<SocketAddr>),
     Shutdown(oneshot::Sender<()>),
 }
@@ -157,6 +162,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             operator: None,
             last_error: None,
             join_error: None,
+            enroll_error: None,
             dns: DnsCore {
                 stub: Some(crate::dns::stub_socket()),
                 system: SystemDns::Off,
@@ -299,6 +305,9 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                     self.shared.publish_state();
                 }
                 Wake::Command(Some(Command::Admin(call, reply))) => self.admin(call, reply),
+                Wake::Command(Some(Command::Login(command, reply))) => {
+                    self.login_command(*command, reply);
+                }
                 Wake::Command(Some(Command::NetworkChanged(upstreams))) => {
                     self.network_changed(upstreams).await;
                 }
@@ -346,6 +355,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 Ok(())
             }
             Request::Login(login) => self.login(*login).await,
+            Request::Enroll(request) => self.enroll(*request).await,
             Request::Logout => self.logout().await,
             Request::SetPreferences(update) => {
                 if let Some(ExitNode::Device(_)) = update.exit_node {
@@ -372,7 +382,10 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::ExitNodes
             // The node resolves the link and sends the login it amounts to.
             | Request::InspectInvite(_)
-            | Request::Join(_) => Err(IpcError::Malformed),
+            | Request::Join(_)
+            | Request::Enrollment(_)
+            | Request::LoginStart(_)
+            | Request::LinkLogin(_) => Err(IpcError::Malformed),
         }
     }
 
@@ -394,6 +407,111 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         }
         self.admin_calls
             .spawn(crate::account::admin(session, call, reply));
+    }
+
+    /// Relays a login call: over the session once registered, else on a
+    /// connection of its own with the device key.
+    fn login_command(
+        &mut self,
+        command: crate::account::LoginCommand,
+        reply: oneshot::Sender<Result<acequia_ipc::Reply, IpcError>>,
+    ) {
+        if let Some(identity) = &self.identity {
+            let session = match &self.session {
+                Some(session) if self.identified => Arc::clone(session),
+                _ => {
+                    let _ = reply.send(Err(IpcError::Offline));
+                    return;
+                }
+            };
+            let (domain, org_key) = (identity.domain.clone(), identity.org_key);
+            self.admin_calls.spawn(crate::account::login_call(
+                session,
+                domain,
+                org_key,
+                command.call(),
+                reply,
+            ));
+            return;
+        }
+        let Some(target) = command.target() else {
+            let _ = reply.send(Err(IpcError::NotLoggedIn));
+            return;
+        };
+        let Some(coordinator) = target.coordinator else {
+            let _ = reply.send(Err(IpcError::Invalid(
+                "no coordinator: the join link carries its address and key".to_owned(),
+            )));
+            return;
+        };
+        let org_key = target.org_key;
+        let keypair = match self.keypair() {
+            Ok(keypair) => keypair,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let config = SessionConfig {
+            compact: true,
+            socket_hook: self.host.socket_hook(),
+            ..SessionConfig::new(coordinator.address, coordinator.key, keypair)
+        };
+        self.admin_calls.spawn(crate::account::ask_unregistered(
+            config,
+            org_key,
+            command.call(),
+            reply,
+        ));
+    }
+
+    /// Registers without an invite.
+    async fn enroll(&mut self, request: acequia_ipc::EnrollRequest) -> Result<(), IpcError> {
+        if let Some(identity) = &self.identity {
+            return Err(match request.target.org_key {
+                Some(org_key) if org_key != identity.org_key => {
+                    IpcError::Join(JoinError::OtherNetwork {
+                        domain: identity.domain.clone(),
+                    })
+                }
+                Some(_) => IpcError::Join(JoinError::AlreadyMember {
+                    name: identity.name.clone(),
+                }),
+                None => IpcError::AlreadyLoggedIn,
+            });
+        }
+        let coordinator = request.target.coordinator.ok_or_else(|| {
+            IpcError::Invalid("no coordinator: the join link carries its address and key".into())
+        })?;
+        let name = request
+            .name
+            .ok_or_else(|| IpcError::Invalid("no device name".to_owned()))?;
+        self.disconnect().await;
+        let keypair = self.keypair()?;
+        let org_key = request.target.org_key;
+        self.start_session(
+            coordinator,
+            keypair,
+            Credentials::Enroll {
+                via: request.via,
+                name: name.clone(),
+                org_key,
+            },
+            Held::default(),
+        );
+        self.pending = Some(PendingJoin {
+            coordinator,
+            org_key,
+        });
+        self.set_want_up(true)?;
+        self.shared.update(|core| {
+            core.login = LoginState::Registering;
+            core.last_error = None;
+            core.join_error = None;
+            core.enroll_error = None;
+        });
+        tracing::info!(name = %name, "registering without an invite");
+        Ok(())
     }
 
     async fn login(&mut self, login: Login) -> Result<(), IpcError> {
@@ -678,6 +796,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 core.session = SessionState::Idle;
                 core.last_error = Some(format!("login failed: {reason}"));
                 core.join_error = pending.failure(stop);
+                core.enroll_error = PendingJoin::enroll_failure(stop);
             });
             return;
         }

@@ -56,6 +56,8 @@ pub struct Core {
     pub operator: Option<String>,
     pub last_error: Option<String>,
     pub join_error: Option<JoinError>,
+    /// Why the last registration without an invite was refused.
+    pub enroll_error: Option<acequia_core::control::LoginRejection>,
     pub dns: DnsCore,
     pub exit: ExitStatus,
 }
@@ -294,6 +296,7 @@ impl Shared {
             operator: core.operator,
             last_error: core.last_error,
             join_error: core.join_error,
+            enroll_error: core.enroll_error,
             exit: core.exit,
         }
     }

@@ -361,6 +361,31 @@ impl TunnelNode {
                     .await
                     .map(|reply| Reply::Admin(Box::new(reply)))
             }
+            Request::Enrollment(target) => {
+                let target = crate::account::resolve_target(*target).await?;
+                self.login_command(crate::account::LoginCommand::Enrollment(target))
+                    .await
+            }
+            Request::LoginStart(request) => {
+                let target = crate::account::resolve_target(request.target).await?;
+                self.login_command(crate::account::LoginCommand::Start(target, request.start))
+                    .await
+            }
+            Request::LinkLogin(proof) => {
+                self.login_command(crate::account::LoginCommand::Link(*proof))
+                    .await
+            }
+            Request::Enroll(mut request) => {
+                request.target = crate::account::resolve_target(request.target).await?;
+                let (reply, answer) = oneshot::channel();
+                self.ask(
+                    Command::Request(Request::Enroll(request), reply),
+                    answer,
+                    CHANGE_WAIT,
+                )
+                .await
+                .map(|()| Reply::Done)
+            }
             Request::Up
             | Request::Down
             | Request::Login(_)
@@ -372,6 +397,12 @@ impl TunnelNode {
                     .map(|()| Reply::Done)
             }
         }
+    }
+
+    async fn login_command(&self, command: crate::account::LoginCommand) -> Response {
+        let (reply, answer) = oneshot::channel();
+        self.ask(Command::Login(Box::new(command), reply), answer, ADMIN_WAIT)
+            .await
     }
 
     async fn ask<T>(
