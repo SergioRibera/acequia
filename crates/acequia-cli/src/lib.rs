@@ -3,8 +3,10 @@
 //! Every command is one or a few IPC requests to the service
 //! (`acequia-ipc`); this crate links nothing privileged and runs as the
 //! invoking user. Reads (`status`, `peers`, `dns status`, `logs`) work for
-//! every local user; changes need an administrator or the operator
-//! (`set operator`). `admin …` relays the coordinator's admin API through
+//! every local user. `login` works for every local user while nobody holds
+//! the device (not registered, not registering, no operator reserved by an
+//! administrator), and that user becomes its operator; every other change
+//! needs an administrator or the operator (`set operator`). `admin …` relays the coordinator's admin API through
 //! the service ([`admin`]): it acts as the device's owner, so it also needs
 //! an administrator or the operator, and the coordinator then decides by
 //! that person's roles.
@@ -15,6 +17,7 @@
 pub mod admin;
 mod format;
 
+use std::fmt::Write as _;
 use std::io::{self, BufRead as _, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -57,9 +60,10 @@ pub enum Command {
     Status,
     /// Peers of the netmap.
     Peers,
-    /// Register this device with an invite link or code.
+    /// Register this device with an invite link or code. Any local user
+    /// may while nobody holds the device, and becomes its operator.
     Login {
-        /// The invite link (`acequia://join?…`, `https://…/join#…`) or
+        /// The invite link (`acequia://join?…`, `https://…/invite#…`) or
         /// code, or `-` to read it from standard input (an invite on the
         /// command line is visible to other local users in the process
         /// list). A link carries the coordinator and the keys to pin.
@@ -155,7 +159,8 @@ pub enum DnsCommand {
 #[derive(Debug, Subcommand)]
 pub enum Setting {
     /// The local account allowed to change the service without being an
-    /// administrator.
+    /// administrator (administrators only). Replaces the account that
+    /// registered the device and reserves registration for this one.
     Operator {
         /// Account name; omit with `--clear`.
         user: Option<String>,
@@ -517,7 +522,16 @@ fn login_and_wait(
         })?),
         None => None,
     };
-    expect_done(&client.request(login)?)?;
+    match client.request(login) {
+        Err(ClientError::Service(IpcError::Denied)) => {
+            return Err(CliError::Login(
+                "another account holds this device (registered, registering or reserved by an administrator); \
+                 its operator or an administrator must log it out first, see `acequia-cli status`"
+                    .to_owned(),
+            ));
+        }
+        reply => expect_done(&reply?)?,
+    }
     let (Some(events), Some(wait)) = (events, wait) else {
         return out
             .write_all(b"login: code accepted; registering\n")
@@ -536,7 +550,10 @@ fn login_and_wait(
         };
         match &status.login {
             LoginState::LoggedIn(device) => {
-                let text = format!("logged in as {}.{}\n", device.name, device.domain);
+                let mut text = format!("logged in as {}.{}\n", device.name, device.domain);
+                if let Some(operator) = &status.operator {
+                    let _ = writeln!(text, "operator:    {operator}");
+                }
                 return out.write_all(text.as_bytes()).map_err(CliError::Output);
             }
             LoginState::LoggedOut => {
