@@ -73,6 +73,8 @@
             downloadUrl = "${releaseBase}/v${version}";
             # The pacman package only; no AUR layout in the release.
             archlinux.output = "pkg";
+          # The MSI puts the install folder (the command line) on PATH.
+          windows.addToPath = true;
           }
           // lib.optionalAttrs (icon != null) { icon = ./. + "/${icon}"; };
 
