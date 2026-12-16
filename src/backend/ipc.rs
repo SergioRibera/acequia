@@ -128,6 +128,12 @@ async fn join_outcome(client: &Client) -> Result<Enrollment, BackendError> {
             return Err(unexpected());
         };
         match status.login {
+            LoginState::LoggedIn(me) if status.session == SessionState::PendingApproval => {
+                return Ok(Enrollment::Pending {
+                    device: me.name.to_string(),
+                    code: convert::approval_code(me.ipv6),
+                });
+            }
             LoginState::LoggedIn(_) => return Ok(Enrollment::Enrolled),
             LoginState::LoggedOut => {
                 return Err(match (&status.join_error, &status.last_error) {
@@ -177,6 +183,16 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
             String::new(),
             String::new(),
             String::new(),
+        ),
+        // O6: registered, outside the network until an admin approves it.
+        LoginState::LoggedIn(me) if status.session == SessionState::PendingApproval => (
+            Enrollment::Pending {
+                device: me.name.to_string(),
+                code: convert::approval_code(me.ipv6),
+            },
+            me.domain.to_string(),
+            me.name.to_string(),
+            me.ipv6.to_string(),
         ),
         LoginState::LoggedIn(me) => (
             Enrollment::Enrolled,
@@ -798,13 +814,11 @@ impl Backend for IpcBackend {
     fn admin_overview(&self) -> Pending<AdminOverview> {
         admin::admin_overview(&self.admin())
     }
-    /// New devices register straight from their invitation: there is no
-    /// approval queue in the coordinator.
     fn approvals(&self) -> Pending<Vec<DeviceApproval>> {
-        Box::pin(async { Ok(Vec::new()) })
+        admin::approvals(&self.admin())
     }
-    fn decide_approval(&self, _device: DeviceId, _approve: bool) -> Pending<()> {
-        unavailable()
+    fn decide_approval(&self, device: DeviceId, approve: bool) -> Pending<()> {
+        admin::decide_approval(&self.admin(), device, approve)
     }
     fn set_approve_members(&self, _on: bool) -> Pending<()> {
         unavailable()

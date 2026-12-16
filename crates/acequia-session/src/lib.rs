@@ -72,8 +72,8 @@ use std::time::Duration;
 
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::control::{
-    AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, Incoming, LookupKey,
-    OnDemand, OnDemandPeer, PeerEndpoints, Registration,
+    Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, Incoming,
+    LookupKey, OnDemand, OnDemandPeer, PeerEndpoints, Registration,
 };
 use acequia_core::{
     ApplyError, CoordinatorKey, DeviceId, DeviceName, InviteCode, Netmap, OrgPublicKey, Peer,
@@ -241,6 +241,15 @@ pub enum Event {
         /// Its current owner.
         owner: UserId,
     },
+    /// Where the device stands with the organization's admins, after
+    /// [`Event::Connected`]: [`Approval::Pending`] while it waits for an
+    /// admin (no netmap, relay or peers until then; it stays connected and
+    /// is told again after every reconnection), [`Approval::Approved`] once
+    /// an admin approved it during the session (the netmap follows). A
+    /// device approved while offline is simply connected next time; one
+    /// turned away stops with [`Stop::Rejected`]
+    /// ([`AuthRejection::NotApproved`]).
+    Approval(Approval),
     /// The netmap changed.
     Netmap {
         /// The netmap now held.

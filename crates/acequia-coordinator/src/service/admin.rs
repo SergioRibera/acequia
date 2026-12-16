@@ -159,14 +159,35 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::GroupDelete { group } => ("group.delete", group.to_string()),
         AdminCall::DeviceRename { device, name } => ("device.rename", format!("{device} {name}")),
         AdminCall::DeviceRevoke { device } => ("device.revoke", device.to_string()),
-        AdminCall::InviteCreate { target, .. } => (
-            "invite.create",
-            match target {
+        AdminCall::InviteCreate {
+            target,
+            groups,
+            approval,
+            ..
+        } => {
+            // The target alone when the invitation names no group and needs
+            // no approval, so plain invitations keep their former subject.
+            let mut subject = match target {
                 InviteTargetSpec::User(user) => user.to_string(),
                 InviteTargetSpec::Placeholder(name) => format!("placeholder {name}"),
                 InviteTargetSpec::Guest => "guest".to_owned(),
-            },
-        ),
+            };
+            if !groups.is_empty() {
+                let names = groups
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                subject.push_str(" groups=");
+                subject.push_str(&names);
+            }
+            if *approval {
+                subject.push_str(" approval");
+            }
+            ("invite.create", subject)
+        }
+        AdminCall::DeviceApprove { device } => ("device.approve", device.to_string()),
+        AdminCall::DeviceReject { device } => ("device.reject", device.to_string()),
         AdminCall::InviteRevoke { invite } => ("invite.revoke", invite.to_string()),
         AdminCall::Submit { .. } => ("change.submit", String::new()),
         AdminCall::Approve { id } => ("request.approve", format!("{id} r0")),
@@ -210,7 +231,8 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::DnsProfiles
         | AdminCall::DnsGroup { .. }
         | AdminCall::Shares
-        | AdminCall::Settings => return None,
+        | AdminCall::Settings
+        | AdminCall::PendingDevices => return None,
     })
 }
 
@@ -236,6 +258,12 @@ fn refused(error: Error) -> AdminError {
         Error::PlaceholderTarget(_) | Error::NotPlaceholder(_) => {
             invalid(Field::Request, "not possible for this person")
         }
+        Error::NotPending(_) => invalid(Field::Request, "the device is not waiting for approval"),
+        Error::InviteAuthorApproval(_) => AdminError::SelfApproval,
+        Error::TooManyInviteGroups { max } => invalid(
+            Field::Request,
+            &format!("an invitation names at most {max} groups"),
+        ),
         error => {
             tracing::error!(%error, "admin call failed");
             AdminError::Internal
@@ -305,6 +333,7 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::DnsGroup { group } => self.dns_group_view(group).await,
             AdminCall::Shares => self.share_views().await,
             AdminCall::Users { query, cursor } => self.user_views(&query, cursor).await,
+            AdminCall::PendingDevices => self.pending_device_views().await,
             AdminCall::WhoAmI
             | AdminCall::MyPosture
             | AdminCall::ExplainSelf { .. }
@@ -333,7 +362,9 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::Reject { .. }
             | AdminCall::RejectRevision { .. }
             | AdminCall::Withdraw { .. }
-            | AdminCall::RequestUpdate { .. } => Err(AdminError::Forbidden),
+            | AdminCall::RequestUpdate { .. }
+            | AdminCall::DeviceApprove { .. }
+            | AdminCall::DeviceReject { .. } => Err(AdminError::Forbidden),
         }
     }
 
@@ -479,9 +510,25 @@ impl<C: Clock> Coordinator<C> {
                 target,
                 max_uses,
                 ttl_secs,
+                groups,
+                approval,
             } => {
                 caller.require(Permission::People)?;
-                self.admin_create_invite(caller, target, max_uses, ttl_secs)
+                self.admin_create_invite(caller, target, max_uses, ttl_secs, groups, approval)
+                    .await
+            }
+            AdminCall::PendingDevices => {
+                caller.require(Permission::Read)?;
+                self.pending_device_views().await
+            }
+            AdminCall::DeviceApprove { device } => {
+                caller.require(Permission::People)?;
+                self.admin_decide_device(caller, device, true, notices)
+                    .await
+            }
+            AdminCall::DeviceReject { device } => {
+                caller.require(Permission::People)?;
+                self.admin_decide_device(caller, device, false, notices)
                     .await
             }
             AdminCall::InviteRevoke { invite } => {

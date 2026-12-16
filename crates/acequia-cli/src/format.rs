@@ -27,13 +27,7 @@ pub fn status_report(status: &Status) -> String {
     }
     let state = if status.want_up { "up" } else { "down" };
     let _ = writeln!(out, "state:       {state}");
-    let session = match &status.session {
-        SessionState::Idle => "idle".to_owned(),
-        SessionState::Connecting => "connecting".to_owned(),
-        SessionState::Connected => "connected".to_owned(),
-        SessionState::Disconnected { reason } => format!("reconnecting ({reason})"),
-        SessionState::Stopped { reason } => format!("stopped ({reason})"),
-    };
+    let session = session_text(&status.session);
     let _ = writeln!(out, "session:     {session}");
     let tunnel = match &status.tunnel {
         TunnelState::Down => "down".to_owned(),
@@ -111,6 +105,20 @@ pub fn status_report(status: &Status) -> String {
         let _ = writeln!(out, "last error:  {error}");
     }
     out
+}
+
+/// The control session as `status` words it.
+fn session_text(session: &SessionState) -> String {
+    match session {
+        SessionState::Idle => "idle".to_owned(),
+        SessionState::Connecting => "connecting".to_owned(),
+        SessionState::Connected => "connected".to_owned(),
+        SessionState::PendingApproval => {
+            "waiting for approval (an admin of the network approves this device)".to_owned()
+        }
+        SessionState::Disconnected { reason } => format!("reconnecting ({reason})"),
+        SessionState::Stopped { reason } => format!("stopped ({reason})"),
+    }
 }
 
 /// `exit list` output: one line per exit node the device may use.

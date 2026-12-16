@@ -431,9 +431,13 @@ fn status_line(core: &Core, peers: u32) -> String {
         (LoginState::LoggedOut, ..) => "logged out".to_owned(),
         (LoginState::Registering, ..) => "registering".to_owned(),
         (LoginState::LoggedIn(_), _, _) if !core.want_up => "down".to_owned(),
+        (LoginState::LoggedIn(_), SessionState::PendingApproval, _) => {
+            "waiting for approval".to_owned()
+        }
         (LoginState::LoggedIn(_), session, TunnelState::Up { interface }) => {
             let session = match session {
                 SessionState::Connected => "connected",
+                SessionState::PendingApproval => "waiting for approval",
                 SessionState::Stopped { .. } => "stopped",
                 SessionState::Idle
                 | SessionState::Connecting

@@ -3,18 +3,18 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use acequia_core::control::admin::{AccessEvent, AdminEvent, INVITE_GROUPS_MAX, Notice, Role};
 use acequia_core::control::{InviteRejection, RedeemInvite, Registration};
 use acequia_core::{
-    CoordinatorEndpoint, CoordinatorKey, DeviceId, HostName, InviteCode, InviteId, InviteLink,
-    MAX_QR_LEN, OrgName, UserId,
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, GroupId, HostName, InviteCode, InviteId,
+    InviteLink, MAX_QR_LEN, OrgName, UserId,
 };
 
-use acequia_core::control::admin::Role;
-
+use super::admin::{Audience, Dispatch};
 use super::{Coordinator, Reach};
 use crate::error::Error;
-use crate::model::{Clock, Device, Invite, InviteStatus, InviteTarget, UserName};
-use crate::store::NewDevice;
+use crate::model::{Clock, Device, Invite, InviteApproval, InviteStatus, InviteTarget, UserName};
+use crate::store::{NewDevice, Tx};
 
 /// Who devices registered with a new invite belong to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +25,19 @@ pub enum NewInviteTarget {
     NamedPlaceholder(UserName),
     /// A new randomly named placeholder for each redemption.
     RandomPlaceholder,
+}
+
+/// Where a device stands with the organization's admins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// Part of the network.
+    Admitted,
+    /// Waiting for an admin's approval.
+    Pending,
+    /// Turned away while it waited.
+    Rejected,
+    /// Unknown, or revoked after it was admitted.
+    Gone,
 }
 
 /// What a checked redemption leads to.
@@ -59,6 +72,14 @@ pub struct NewInvite {
     pub max_uses: Option<u32>,
     /// Time until expiry.
     pub ttl: Duration,
+    /// Groups the owner of each admitted device joins, at most
+    /// [`INVITE_GROUPS_MAX`].
+    pub groups: Vec<GroupId>,
+    /// Whether devices wait for approval. [`InviteApproval::OtherApprover`]
+    /// is the coordinator's choice: an invite naming groups made by someone
+    /// whose role needs a second person for membership changes gets it
+    /// whatever is asked.
+    pub approval: InviteApproval,
 }
 
 impl<C> Coordinator<C> {
@@ -141,12 +162,22 @@ impl<C: Clock> Coordinator<C> {
             }
             NewInviteTarget::RandomPlaceholder => InviteTarget::RandomPlaceholder,
         };
+        let groups = self
+            .invite_groups_within(&mut tx, &new.groups, reach)
+            .await?;
+        let approval = if !groups.is_empty() && self.needs_second_person(&mut tx, creator).await? {
+            InviteApproval::OtherApprover
+        } else {
+            new.approval
+        };
         let id = InviteId::random(self.org).map_err(Error::Randomness)?;
         let code = InviteCode::generate(id.local()).map_err(Error::Randomness)?;
         let now = self.now();
         let invite = Invite {
             id,
             target,
+            groups,
+            approval,
             max_uses: new.max_uses,
             uses: 0,
             expires_at: now.saturating_add(new.ttl),
@@ -158,6 +189,270 @@ impl<C: Clock> Coordinator<C> {
         tx.commit().await?;
         tracing::info!(invite = %invite.id, expires_at = %invite.expires_at, "invite created");
         Ok((invite, code))
+    }
+
+    /// Checks, inside `tx`, the groups a new invite names: existing, in
+    /// this organization, at most [`INVITE_GROUPS_MAX`], and within
+    /// `reach` (a people admin names only groups holding no role holder).
+    async fn invite_groups_within(
+        &self,
+        tx: &mut Tx,
+        groups: &[GroupId],
+        reach: Reach,
+    ) -> Result<BTreeSet<GroupId>, Error> {
+        let groups: BTreeSet<GroupId> = groups.iter().copied().collect();
+        if groups.len() > INVITE_GROUPS_MAX {
+            return Err(Error::TooManyInviteGroups {
+                max: INVITE_GROUPS_MAX,
+            });
+        }
+        for &group in &groups {
+            self.load_group(tx, group).await?;
+            self.check_group_reach(tx, group, reach).await?;
+        }
+        Ok(groups)
+    }
+
+    /// Whether membership changes by `creator` need a second person: the
+    /// role they make them as (people admin when held, owner otherwise)
+    /// has more than one member. Never for the server operator.
+    async fn needs_second_person(
+        &self,
+        tx: &mut Tx,
+        creator: Option<UserId>,
+    ) -> Result<bool, Error> {
+        let Some(creator) = creator else {
+            return Ok(false);
+        };
+        let roles = tx.roles_of(creator).await?;
+        let role = if roles.contains(&Role::PeopleAdmin) {
+            Role::PeopleAdmin
+        } else {
+            Role::Owner
+        };
+        let members = tx.role_members(self.org).await?;
+        Ok(members.iter().filter(|(held, _, _)| *held == role).count() > 1)
+    }
+
+    /// Adds `owner` to the groups `invite` names, inside `tx`, as far as the
+    /// invite's author may still hand them out: every group for the server
+    /// operator and owners, those holding no role holder for people admins
+    /// (none when `owner` gained a role since), none when the author holds
+    /// neither role any more. Groups deleted since left the invite; groups
+    /// left out are logged and the registration goes on. Returns how many
+    /// groups `owner` joined.
+    async fn apply_invite_groups(
+        &self,
+        tx: &mut Tx,
+        invite: InviteId,
+        owner: UserId,
+    ) -> Result<usize, Error> {
+        let groups = tx.invite_groups(invite).await?;
+        if groups.is_empty() {
+            return Ok(0);
+        }
+        let creator = tx.invite_creator(invite).await?;
+        let reach = match creator {
+            None => Some(Reach::Anyone),
+            Some(creator) => {
+                let roles = tx.roles_of(creator).await?;
+                if roles.contains(&Role::Owner) {
+                    Some(Reach::Anyone)
+                } else if roles.contains(&Role::PeopleAdmin) {
+                    Some(Reach::Unprivileged)
+                } else {
+                    None
+                }
+            }
+        };
+        let reach = match reach {
+            Some(Reach::Unprivileged) if !tx.roles_of(owner).await?.is_empty() => None,
+            reach => reach,
+        };
+        let mut joined = 0;
+        if let Some(reach) = reach {
+            for &group in &groups {
+                match self.check_group_reach(tx, group, reach).await {
+                    Ok(()) => {
+                        tx.add_user_group(owner, group).await?;
+                        joined += 1;
+                    }
+                    Err(Error::GroupHoldsRoleHolder(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if joined < groups.len() {
+            tracing::info!(
+                %invite,
+                joined,
+                named = groups.len(),
+                "some of an invite's groups are no longer its author's to hand out"
+            );
+        }
+        if let Some(creator) = creator {
+            let subject = format!("{invite} {owner} {joined}/{}", groups.len());
+            tx.audit(creator, "invite.groups", &subject, self.now())
+                .await?;
+        }
+        Ok(joined)
+    }
+
+    /// Where `device` stands with the organization's admins.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`].
+    pub async fn admission(&self, device: DeviceId) -> Result<Admission, Error> {
+        if device.org() != self.org {
+            return Ok(Admission::Gone);
+        }
+        let mut tx = self.store.read().await?;
+        let found = tx.device(device).await?;
+        tx.commit().await?;
+        Ok(match found {
+            Some(found) if found.is_admitted() => Admission::Admitted,
+            Some(found) if found.pending && found.is_live() => Admission::Pending,
+            Some(found) if found.pending => Admission::Rejected,
+            None | Some(_) => Admission::Gone,
+        })
+    }
+
+    /// Devices waiting for approval, oldest first, with the invite each
+    /// registered with.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`].
+    pub async fn pending_devices(&self) -> Result<Vec<(Device, Option<Invite>)>, Error> {
+        let mut tx = self.store.read().await?;
+        let devices = tx.pending_devices(self.org).await?;
+        let mut out = Vec::with_capacity(devices.len());
+        for device in devices {
+            let invite = match device.invite {
+                Some(invite) => tx.invite(invite).await?.map(|(invite, _)| invite),
+                None => None,
+            };
+            out.push((device, invite));
+        }
+        tx.commit().await?;
+        Ok(out)
+    }
+
+    /// Approves (`approve`) or rejects the pending `device` for `approver`
+    /// (`None`: the server operator) within `reach`. An approved device
+    /// joins the network and its owner the invite's groups (as far as the
+    /// invite's author may still hand them out); a rejected one is
+    /// revoked. Returns the device and the notice for its node.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownDevice`], [`Error::DeviceRevoked`],
+    /// [`Error::NotPending`], [`Error::RoleHolder`] outside `reach`,
+    /// [`Error::InviteAuthorApproval`], [`Error::Store`].
+    pub(crate) async fn decide_device(
+        &self,
+        device: DeviceId,
+        approve: bool,
+        approver: Option<UserId>,
+        reach: Reach,
+    ) -> Result<(Device, Dispatch), Error> {
+        let mut tx = self.directory_write().await?;
+        let mut found = self.load_live_device(&mut tx, device).await?;
+        if !found.pending {
+            return Err(Error::NotPending(device));
+        }
+        self.check_reach(&mut tx, found.owner, reach).await?;
+        if let (Some(invite), Some(approver)) = (found.invite, approver)
+            && let Some((invite, _)) = tx.invite(invite).await?
+            && invite.approval == InviteApproval::OtherApprover
+            && tx.invite_creator(invite.id).await? == Some(approver)
+        {
+            return Err(Error::InviteAuthorApproval(device));
+        }
+        let now = self.now();
+        let decided = if approve {
+            tx.approve_device(device).await?
+        } else {
+            tx.reject_device(device, now).await?
+        };
+        if !decided {
+            return Err(Error::NotPending(device));
+        }
+        if approve {
+            found.pending = false;
+            if let Some(invite) = found.invite {
+                self.apply_invite_groups(&mut tx, invite, found.owner)
+                    .await?;
+            }
+        } else {
+            found.revoked_at = Some(now);
+        }
+        tx.commit().await?;
+        tracing::info!(%device, approve, "pending device decided");
+        let notice = if approve {
+            AccessEvent::DeviceApproved
+        } else {
+            AccessEvent::DeviceRejected
+        };
+        Ok((
+            found,
+            Dispatch {
+                audience: Audience::Device(device),
+                notice: Notice::Access(notice),
+            },
+        ))
+    }
+
+    /// Approves the pending `device` as the server operator.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decide_device`].
+    pub async fn approve_device(&self, device: DeviceId) -> Result<Device, Error> {
+        self.decide_device(device, true, None, Reach::Anyone)
+            .await
+            .map(|(device, _)| device)
+    }
+
+    /// Rejects the pending `device` as the server operator.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decide_device`].
+    pub async fn reject_device(&self, device: DeviceId) -> Result<Device, Error> {
+        self.decide_device(device, false, None, Reach::Anyone)
+            .await
+            .map(|(device, _)| device)
+    }
+
+    /// Who hears that `device`, registered with `invite`, waits: people
+    /// admins and owners, only owners when its owner holds a role, never
+    /// the invite's author when the invite needs another approver.
+    async fn awaiting_approval(
+        &self,
+        tx: &mut Tx,
+        device: &Device,
+        invite: &Invite,
+    ) -> Result<Dispatch, Error> {
+        let role = if tx.roles_of(device.owner).await?.is_empty() {
+            Role::PeopleAdmin
+        } else {
+            Role::Owner
+        };
+        let except = if invite.approval == InviteApproval::OtherApprover {
+            tx.invite_creator(invite.id).await?
+        } else {
+            None
+        };
+        Ok(Dispatch {
+            audience: Audience::Approvers { role, except },
+            notice: Notice::Admin(AdminEvent::DeviceAwaitingApproval {
+                device: device.id,
+                name: device.name.clone(),
+                owner: device.owner,
+            }),
+        })
     }
 
     /// Every invite, newest first.
@@ -215,18 +510,33 @@ impl<C: Clock> Coordinator<C> {
     /// [`InviteRejection::Invalid`]), [`Error::DeviceNameTaken`],
     /// [`Error::DeviceKeyTaken`], [`Error::Store`].
     pub async fn redeem(&self, request: &RedeemInvite) -> Result<Registration, Error> {
+        self.redeem_noting(request)
+            .await
+            .map(|(registration, _)| registration)
+    }
+
+    /// [`Self::redeem`], with the notice telling approvers that the new
+    /// device waits, when its invite requires approval.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::redeem`].
+    pub async fn redeem_noting(
+        &self,
+        request: &RedeemInvite,
+    ) -> Result<(Registration, Option<Dispatch>), Error> {
         let id = InviteId::new(self.org, request.code.id());
         let mut tx = self.store.read().await?;
         let checked = self.check_redemption(&mut tx, id, request).await?;
         tx.commit().await?;
         if let Redemption::Registered(registration) = checked {
-            return Ok(*registration);
+            return Ok((*registration, None));
         }
         // Checked again under the lock: the invite may have been used up,
         // revoked or the name taken in between.
         let mut tx = self.directory_write().await?;
         let invite = match self.check_redemption(&mut tx, id, request).await? {
-            Redemption::Registered(registration) => return Ok(*registration),
+            Redemption::Registered(registration) => return Ok((*registration, None)),
             Redemption::Admitted(invite) => invite,
         };
         let now = self.now();
@@ -245,6 +555,8 @@ impl<C: Clock> Coordinator<C> {
             groups: BTreeSet::new(),
             created_at: now,
             revoked_at: None,
+            pending: invite.approval.required(),
+            invite: Some(id),
         };
         // The checks above saw no conflict, but a concurrent registration may
         // have committed one since; the insert tells which index it hit.
@@ -252,11 +564,28 @@ impl<C: Clock> Coordinator<C> {
             NewDevice::Inserted => {}
             NewDevice::NameTaken => return Err(Error::DeviceNameTaken(request.name.clone())),
             // The invite use taken above is rolled back with the transaction.
-            NewDevice::KeyTaken(existing) => return self.registered_again(id, &existing, request),
+            NewDevice::KeyTaken(existing) => {
+                return self
+                    .registered_again(id, &existing, request)
+                    .map(|registration| (registration, None));
+            }
         }
+        let notice = if device.pending {
+            Some(self.awaiting_approval(&mut tx, &device, &invite).await?)
+        } else {
+            self.apply_invite_groups(&mut tx, id, owner).await?;
+            None
+        };
         tx.commit().await?;
-        tracing::info!(invite = %id, device = %device.id, %owner, name = %device.name, "device registered");
-        Ok(self.registration(&device))
+        tracing::info!(
+            invite = %id,
+            device = %device.id,
+            %owner,
+            name = %device.name,
+            pending = device.pending,
+            "device registered"
+        );
+        Ok((self.registration(&device), notice))
     }
 
     /// Checks a redemption of invite `id` in `tx`: the secret, a repeated
@@ -386,6 +715,8 @@ mod tests {
             groups: BTreeSet::new(),
             created_at: Timestamp(0),
             revoked_at: None,
+            pending: false,
+            invite: None,
         }
     }
 
@@ -399,6 +730,8 @@ mod tests {
                 target: NewInviteTarget::RandomPlaceholder,
                 max_uses: None,
                 ttl: Duration::from_hours(1),
+                groups: Vec::new(),
+                approval: crate::model::InviteApproval::None,
             })
             .await
             .unwrap();

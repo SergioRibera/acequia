@@ -428,11 +428,15 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
             Ok(AdminReply::Shares(shares)) => shares.len(),
             _ => 0,
         };
+        let waiting = match a.call(AdminCall::PendingDevices).await {
+            Ok(AdminReply::PendingDevices(pending)) => pending.len(),
+            _ => 0,
+        };
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let dir = a.ctx.directory();
         let approvals = a.ctx.account().approvals;
         Ok(AdminOverview {
-            approvals: 0,
+            approvals: count(waiting),
             active_invites: count(invites),
             users: count(dir.users.len()),
             groups: count(dir.groups.len()),
@@ -471,7 +475,11 @@ fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> In
         target: invite
             .user
             .map_or_else(|| "Invitado".to_owned(), |u| n.dir.user_name(u)),
-        groups: Vec::new(),
+        groups: invite
+            .groups
+            .iter()
+            .map(|group| n.dir.group_name(*group))
+            .collect(),
         used: invite.uses,
         uses: match invite.max_uses {
             None => InviteUses::Unlimited,
@@ -485,27 +493,34 @@ fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> In
             core::InviteStatus::Exhausted => InviteState::Used,
             core::InviteStatus::Expired | core::InviteStatus::Revoked => InviteState::Expired,
         },
-        needs_approval: false,
+        needs_approval: invite.approval,
     }
 }
 
 pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite> {
     admin.run(async move |a| {
-        // The coordinator's invitations carry no groups: devices join the
-        // groups of the user they register under. Refusing here keeps the
-        // screen from promising access the invite would not give.
-        if !invite.groups.is_empty() {
-            return Err(BackendError::Refused(
-                "El coordinador todavía no asigna grupos a las invitaciones; elegí la persona y sumala a los grupos desde Usuarios.".into(),
-            ));
+        // Groups the screens hold by small id; one gone from the directory
+        // since the picker showed it is refused rather than dropped.
+        let mut groups = Vec::with_capacity(invite.groups.len());
+        for group in &invite.groups {
+            let Some(id) = a.ctx.ids().groups.remote(group.0) else {
+                return Err(BackendError::Refused(
+                    "Uno de los grupos ya no existe.".into(),
+                ));
+            };
+            groups.push(id);
         }
         let target = match invite.target {
             InviteFor::Guest => core::InviteTargetSpec::Guest,
             InviteFor::NewPerson(name) if name.trim().is_empty() => core::InviteTargetSpec::Guest,
-            InviteFor::NewPerson(name) => core::InviteTargetSpec::Placeholder(name.trim().to_owned()),
+            InviteFor::NewPerson(name) => {
+                core::InviteTargetSpec::Placeholder(name.trim().to_owned())
+            }
             InviteFor::Existing(user) => {
                 let Some(id) = a.ctx.ids().users.remote(user.0) else {
-                    return Err(BackendError::Refused("Esa persona ya no está en la red.".into()));
+                    return Err(BackendError::Refused(
+                        "Esa persona ya no está en la red.".into(),
+                    ));
                 };
                 core::InviteTargetSpec::User(id)
             }
@@ -525,6 +540,8 @@ pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite>
                 target,
                 max_uses,
                 ttl_secs: invite.expires_days.saturating_mul(86_400),
+                groups,
+                approval: invite.needs_approval,
             })
             .await?
         else {
@@ -535,6 +552,53 @@ pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite>
         let mut created = a.names(None, |n| invite_view(n, &view, code.to_string()));
         created.link = link.map(|link| link.to_string());
         Ok(created)
+    })
+}
+
+/// A03: devices registered with an invitation that requires approval.
+pub(super) fn approvals(admin: &Admin) -> Pending<Vec<app::DeviceApproval>> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let AdminReply::PendingDevices(pending) = a.call(AdminCall::PendingDevices).await? else {
+            return Err(unexpected());
+        };
+        Ok(a.names(None, |n| {
+            pending
+                .iter()
+                .map(|waiting| app::DeviceApproval {
+                    device: n.ids.device(waiting.device),
+                    name: waiting.name.to_string(),
+                    kind: app::DeviceKind::Laptop,
+                    via: n.dir.user_name(waiting.owner),
+                    when: ago(waiting.created_at),
+                    code: convert::approval_code(acequia_core::OrgPrefix::device_address(
+                        waiting.device,
+                    )),
+                })
+                .collect()
+        }))
+    })
+}
+
+/// Approves or rejects a waiting device (A03).
+pub(super) fn decide_approval(admin: &Admin, device: app::DeviceId, approve: bool) -> Pending<()> {
+    admin.run(async move |a| {
+        let Some(id) = a.ctx.ids().devices.remote(device.0) else {
+            return Err(BackendError::Refused(
+                "Ese dispositivo ya no está en la lista.".into(),
+            ));
+        };
+        let call = if approve {
+            AdminCall::DeviceApprove { device: id }
+        } else {
+            AdminCall::DeviceReject { device: id }
+        };
+        let reply = a.call(call).await;
+        a.ctx.invalidate();
+        match reply? {
+            AdminReply::Device(_) => Ok(()),
+            _ => Err(unexpected()),
+        }
     })
 }
 
@@ -685,7 +749,7 @@ fn group_summary(n: &mut Names<'_>, group: &core::GroupView, rules: u32) -> Grou
         devices: group.devices,
         rules,
         dns_profile: None,
-        owner_only: false,
+        owner_only: group.owner_only,
     }
 }
 

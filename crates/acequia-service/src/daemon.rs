@@ -61,8 +61,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use acequia_core::control::PeerEndpoints;
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
+use acequia_core::control::{Approval, PeerEndpoints};
 use acequia_core::{DeviceId, DeviceName, Netmap, StaticKeypair};
 use acequia_dns::{
     FetchConfig, Fetcher, MeshDomains, MeshLookup, Resolver, ResolverConfig, Upstreams,
@@ -872,6 +872,15 @@ impl<D: DataPlane> Node<D> {
                 // judged on fresh values.
                 self.posture_wake.notify_one();
                 self.report_endpoints().await;
+            }
+            Event::Approval(approval) => {
+                tracing::info!(?approval, "approval by the organization's admins");
+                self.shared.update(|core| {
+                    core.session = match approval {
+                        Approval::Pending => SessionState::PendingApproval,
+                        Approval::Approved => SessionState::Connected,
+                    };
+                });
             }
             Event::Netmap { netmap, changes } => self.apply_netmap(netmap, changes).await,
             Event::Incoming(incoming) => {

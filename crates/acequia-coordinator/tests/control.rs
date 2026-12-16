@@ -266,6 +266,8 @@ async fn invite(h: &Harness) -> InviteCode {
             target: NewInviteTarget::RandomPlaceholder,
             max_uses: Some(1),
             ttl: Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap()
@@ -849,6 +851,8 @@ async fn crowd(h: &Harness, count: u32) {
             target: NewInviteTarget::NamedPlaceholder(UserName::try_from("crowd").unwrap()),
             max_uses: None,
             ttl: Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap();

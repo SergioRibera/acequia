@@ -228,6 +228,13 @@ pub enum AdminCall {
         max_uses: Option<u32>,
         /// Seconds until it expires.
         ttl_secs: u32,
+        /// Groups the owner of each registered device joins, at most
+        /// [`INVITE_GROUPS_MAX`]; a people admin names only groups holding
+        /// no role holder ([`GroupView::owner_only`]).
+        groups: Vec<GroupId>,
+        /// Registered devices wait for a people admin's or an owner's
+        /// approval before they join the network.
+        approval: bool,
     },
     /// Revokes an invitation. People admin, owner.
     InviteRevoke {
@@ -404,7 +411,29 @@ pub enum AdminCall {
         /// The revision seen.
         revision: u64,
     },
+
+    // --- Device approvals ---
+    /// Devices registered with an invitation that requires approval and
+    /// still waiting for it. People admin, owner, auditor.
+    PendingDevices,
+    /// Admits a pending device: it joins the network and its owner the
+    /// invitation's groups. People admin (devices of people without roles),
+    /// owner; never the invitation's author when the invitation needed a
+    /// second person ([`PendingDeviceView::other_approver`]).
+    DeviceApprove {
+        /// The device.
+        device: DeviceId,
+    },
+    /// Turns a pending device away: it is revoked and never joins. Same
+    /// permissions as [`AdminCall::DeviceApprove`].
+    DeviceReject {
+        /// The device.
+        device: DeviceId,
+    },
 }
+
+/// Groups one invitation may name.
+pub const INVITE_GROUPS_MAX: usize = 32;
 
 /// What [`AdminCall::ExplainSelf`] asks about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1088,6 +1117,9 @@ pub struct GroupView {
     pub parents: Vec<GroupId>,
     /// Devices in it, directly or not.
     pub devices: u32,
+    /// It holds a role holder, directly or through a nested group: only
+    /// owners rename or delete it or hand it out with an invitation.
+    pub owner_only: bool,
 }
 
 /// Approval state of an exit node.
@@ -1118,6 +1150,28 @@ pub struct DeviceView {
     pub revoked_at: Option<i64>,
     /// Exit-node state, when advertised.
     pub exit: Option<ExitState>,
+    /// Registered with an invitation requiring approval and not approved
+    /// yet: it is outside the network.
+    pub pending: bool,
+}
+
+/// A device waiting for approval ([`AdminCall::PendingDevices`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingDeviceView {
+    /// The device.
+    pub device: DeviceId,
+    /// Its name.
+    pub name: DeviceName,
+    /// Its owner.
+    pub owner: UserId,
+    /// The invitation it registered with.
+    pub invite: Option<InviteId>,
+    /// Groups its owner joins once approved.
+    pub groups: Vec<GroupId>,
+    /// Registration (Unix seconds).
+    pub created_at: i64,
+    /// Only someone other than the invitation's author approves it.
+    pub other_approver: bool,
 }
 
 /// Status of an invitation.
@@ -1148,6 +1202,11 @@ pub struct InviteView {
     pub expires_at: i64,
     /// Status now.
     pub status: InviteStatus,
+    /// Groups the owner of each registered device joins (deleted ones
+    /// left out).
+    pub groups: Vec<GroupId>,
+    /// Registered devices wait for approval.
+    pub approval: bool,
 }
 
 /// A device's last posture report.
@@ -1428,6 +1487,8 @@ pub enum AdminReply {
     Shares(Vec<ShareView>),
     /// Settings.
     Settings(OrgSettings),
+    /// Devices waiting for approval, oldest first.
+    PendingDevices(Vec<PendingDeviceView>),
 }
 
 /// Why a call failed.
@@ -1559,6 +1620,16 @@ pub enum AdminEvent {
         /// The device.
         device: DeviceId,
     },
+    /// A device registered with an invitation requiring approval waits
+    /// for the receiver's decision.
+    DeviceAwaitingApproval {
+        /// The device.
+        device: DeviceId,
+        /// Its name.
+        name: DeviceName,
+        /// Its owner.
+        owner: UserId,
+    },
 }
 
 /// Events about the receiver's own access.
@@ -1585,4 +1656,8 @@ pub enum AccessEvent {
         /// When (Unix seconds).
         at: i64,
     },
+    /// An admin approved the receiving device: it joins the network.
+    DeviceApproved,
+    /// An admin turned the receiving device away: it is revoked.
+    DeviceRejected,
 }

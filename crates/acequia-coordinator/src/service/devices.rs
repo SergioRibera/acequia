@@ -125,6 +125,9 @@ impl<C: Clock> Coordinator<C> {
         tx.commit().await?;
         let result = match found {
             None => AuthResult::Rejected(AuthRejection::UnknownDevice),
+            Some(found) if !found.is_live() && found.pending => {
+                AuthResult::Rejected(AuthRejection::NotApproved)
+            }
             Some(found) if !found.is_live() => AuthResult::Rejected(AuthRejection::Revoked),
             Some(found) if found.public_key != *key => {
                 AuthResult::Rejected(AuthRejection::KeyMismatch)

@@ -163,6 +163,8 @@ async fn invite_lifecycle(h: Harness) {
             target: NewInviteTarget::NamedPlaceholder(UserName::try_from("bob").unwrap()),
             max_uses: Some(2),
             ttl: Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap();
@@ -242,6 +244,8 @@ async fn invite_expiry_and_revocation(h: Harness) {
             target: NewInviteTarget::RandomPlaceholder,
             max_uses: None,
             ttl: Duration::from_secs(60),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap();
@@ -263,6 +267,8 @@ async fn invite_expiry_and_revocation(h: Harness) {
             target: NewInviteTarget::RandomPlaceholder,
             max_uses: None,
             ttl: Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap();
@@ -302,6 +308,8 @@ async fn redemption_conflicts(h: Harness) {
             target: NewInviteTarget::RandomPlaceholder,
             max_uses: Some(3),
             ttl: Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap();
@@ -349,6 +357,8 @@ async fn random_placeholders_per_use(h: Harness) {
             target: NewInviteTarget::RandomPlaceholder,
             max_uses: None,
             ttl: Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap();
@@ -520,6 +530,8 @@ async fn claim_placeholder_into_member(h: Harness) {
             target: NewInviteTarget::User(guest.id),
             max_uses: None,
             ttl: Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap();
@@ -1169,6 +1181,8 @@ async fn concurrent_replicas(h: Harness) {
             target: NewInviteTarget::RandomPlaceholder,
             max_uses: Some(1),
             ttl: Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap();

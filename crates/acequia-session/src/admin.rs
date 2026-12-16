@@ -6,9 +6,9 @@
 use acequia_core::control::admin::{
     AdminCall, AdminReply, Change, ChangeRequestView, DeviceView, DnsGroupView, DnsProfileSpec,
     DnsProfileView, ExitNodeView, Explanation, GroupView, InviteTargetSpec, InviteView,
-    OrgSettings, PostureView, Preview, RequestBox, RequestDetail, RoleMember, RuleFilter,
-    RuleSummary, SearchHit, SearchScope, SelfAccess, SelfTarget, ShareView, Submitted, UserView,
-    VersionView, WhoAmI,
+    OrgSettings, PendingDeviceView, PostureView, Preview, RequestBox, RequestDetail, RoleMember,
+    RuleFilter, RuleSummary, SearchHit, SearchScope, SelfAccess, SelfTarget, ShareView, Submitted,
+    UserView, VersionView, WhoAmI,
 };
 use acequia_core::{
     ChangeRequestId, DeviceId, DeviceName, GroupId, InviteCode, InviteId, InviteLink, Protocol,
@@ -115,9 +115,21 @@ calls! {
     fn invites() -> Vec<InviteView> { AdminCall::Invites, AdminReply::Invites(invites) => invites }
     /// Issues an invitation; the code (and link, when the coordinator
     /// has public endpoints) is shown once.
-    fn create_invite(target: InviteTargetSpec, max_uses: Option<u32>, ttl_secs: u32) -> (InviteView, InviteCode, Option<InviteLink>) {
-        AdminCall::InviteCreate { target, max_uses, ttl_secs },
+    fn create_invite(target: InviteTargetSpec, max_uses: Option<u32>, ttl_secs: u32, groups: Vec<GroupId>, approval: bool) -> (InviteView, InviteCode, Option<InviteLink>) {
+        AdminCall::InviteCreate { target, max_uses, ttl_secs, groups, approval },
         AdminReply::Invite { invite, code, link, .. } => (invite, code, link.map(|link| *link))
+    }
+    /// Devices waiting for approval.
+    fn pending_devices() -> Vec<PendingDeviceView> {
+        AdminCall::PendingDevices, AdminReply::PendingDevices(devices) => devices
+    }
+    /// Admits a device waiting for approval.
+    fn approve_device(device: DeviceId) -> DeviceView {
+        AdminCall::DeviceApprove { device }, AdminReply::Device(device) => device
+    }
+    /// Turns a device waiting for approval away.
+    fn reject_device(device: DeviceId) -> DeviceView {
+        AdminCall::DeviceReject { device }, AdminReply::Device(device) => device
     }
     /// Revokes an invitation.
     fn revoke_invite(invite: InviteId) -> () {

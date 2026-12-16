@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminReply};
-use acequia_core::control::{Incoming, LookupKey, OnDemandPeer, PeerEndpoints};
+use acequia_core::control::{Approval, Incoming, LookupKey, OnDemandPeer, PeerEndpoints};
 use acequia_core::{DeviceId, DeviceName, Peer, StaticKeypair};
 use acequia_dns::{MeshDomains, MeshLookup, Resolver, Upstreams};
 use acequia_ipc::tunnel::StartOptions;
@@ -607,6 +607,15 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 self.shared
                     .update(|core| core.session = SessionState::Connected);
                 self.report_endpoints().await;
+            }
+            Event::Approval(approval) => {
+                tracing::info!(?approval, "approval by the organization's admins");
+                self.shared.update(|core| {
+                    core.session = match approval {
+                        Approval::Pending => SessionState::PendingApproval,
+                        Approval::Approved => SessionState::Connected,
+                    };
+                });
             }
             Event::Netmap { netmap, changes } => {
                 let Some(identity) = &self.identity else {

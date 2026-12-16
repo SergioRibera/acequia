@@ -226,13 +226,26 @@ pub struct Device {
     pub created_at: Timestamp,
     /// When an admin revoked it; revoked devices leave every netmap.
     pub revoked_at: Option<Timestamp>,
+    /// Registered with an invite requiring approval and not approved: it
+    /// holds its name and key but is outside every netmap. A rejected
+    /// device is revoked and stays pending.
+    pub pending: bool,
+    /// The invite it registered with, if any.
+    pub invite: Option<InviteId>,
 }
 
 impl Device {
-    /// Whether the device is still part of the network.
+    /// Whether the device was not revoked (it may still wait for
+    /// approval): it holds its name and key.
     #[must_use]
     pub const fn is_live(&self) -> bool {
         self.revoked_at.is_none()
+    }
+
+    /// Whether the device is part of the network: live and approved.
+    #[must_use]
+    pub const fn is_admitted(&self) -> bool {
+        self.revoked_at.is_none() && !self.pending
     }
 
     /// The record the organization signs for it.
@@ -255,6 +268,49 @@ pub enum InviteTarget {
     RandomPlaceholder,
 }
 
+/// Whether devices an invite registers wait for an admin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InviteApproval {
+    /// They join at once.
+    #[default]
+    None,
+    /// A people admin (or an owner) approves each one.
+    Required,
+    /// Someone other than the invite's author approves each one: the
+    /// author's role needs a second person for membership changes, and
+    /// the invite names groups.
+    OtherApprover,
+}
+
+impl InviteApproval {
+    /// Stored form.
+    #[must_use]
+    pub const fn code(self) -> i64 {
+        match self {
+            Self::None => 0,
+            Self::Required => 1,
+            Self::OtherApprover => 2,
+        }
+    }
+
+    /// From the stored form.
+    #[must_use]
+    pub const fn from_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::None),
+            1 => Some(Self::Required),
+            2 => Some(Self::OtherApprover),
+            _ => None,
+        }
+    }
+
+    /// Whether devices wait for approval.
+    #[must_use]
+    pub const fn required(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
 /// An invite, without its secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invite {
@@ -262,6 +318,10 @@ pub struct Invite {
     pub id: InviteId,
     /// Owner of registered devices.
     pub target: InviteTarget,
+    /// Groups the owner of each admitted device joins.
+    pub groups: BTreeSet<GroupId>,
+    /// Whether registered devices wait for approval.
+    pub approval: InviteApproval,
     /// Uses allowed; `None` for unlimited.
     pub max_uses: Option<u32>,
     /// Uses so far.
@@ -387,6 +447,8 @@ mod tests {
         let invite = Invite {
             id: InviteId::new(OrgId::from([1; 32]), acequia_core::LocalId::from([2; 16])),
             target: InviteTarget::RandomPlaceholder,
+            groups: BTreeSet::new(),
+            approval: InviteApproval::None,
             max_uses: Some(1),
             uses: 0,
             expires_at: Timestamp(100),

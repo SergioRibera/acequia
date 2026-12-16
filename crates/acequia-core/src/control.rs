@@ -179,6 +179,23 @@ pub enum ServerMessage {
     /// The replica holding the session relays data-plane sessions; sent
     /// after registration or authentication.
     Relay(RelayOffer),
+    /// Where the device stands with the organization's admins: sent after
+    /// registration or authentication while it waits for approval
+    /// ([`Approval::Pending`]: no netmap, relay or peers until then), and
+    /// once an admin approves it ([`Approval::Approved`]: the netmap
+    /// follows). A rejection is [`AuthRejection::NotApproved`].
+    Approval(Approval),
+}
+
+/// Whether an admin admitted the device ([`ServerMessage::Approval`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+pub enum Approval {
+    /// Registered with an invitation that requires approval; nobody
+    /// decided yet.
+    Pending,
+    /// Part of the network.
+    #[default]
+    Approved,
 }
 
 /// First message of a session.
@@ -270,6 +287,8 @@ pub enum AuthRejection {
     Revoked,
     /// The session key is not the device's registered key.
     KeyMismatch,
+    /// An admin turned the device away while it waited for approval.
+    NotApproved,
 }
 
 /// Why an invite could not be redeemed. Unknown ids and wrong secrets are

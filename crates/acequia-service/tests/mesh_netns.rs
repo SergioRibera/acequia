@@ -27,7 +27,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use acequia_ipc::{PeerInfo, TunnelState};
+use acequia_coordinator::model::InviteApproval;
+use acequia_ipc::{LoginState, PeerInfo, SessionState, TunnelState};
 use hickory_proto::rr::{RData, RecordType};
 
 use self::mesh::{
@@ -308,4 +309,85 @@ async fn two_daemons_over_the_zudp_data_plane() {
 /// Whether a round trip between the underlay addresses fails.
 async fn underlay_rtt_lost(node: &Node, to: SocketAddr) -> bool {
     node.echo(to, Duration::from_millis(500)).await.is_none()
+}
+
+/// A device joining with an invitation that requires approval registers
+/// and waits: connected to the coordinator, no peer, no traffic, the state
+/// and the CLI say so; once an admin approves it, the tunnel comes up and
+/// traffic flows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn a_device_waits_for_approval_before_it_joins() {
+    let dir = tempfile::tempdir().unwrap();
+    run("ip", &["link", "set", "lo", "up"]);
+    run(
+        "ip",
+        &["addr", "replace", &format!("{COORDINATOR}/32"), "dev", "lo"],
+    );
+    std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
+    let control = Control::start(dir.path()).await;
+    let gamma = Node::start("gamma", 3, &control);
+    let delta = Node::start("delta", 4, &control);
+    let me_gamma = gamma.login(&control).await;
+
+    let deadline = Instant::now() + PATIENCE;
+    while !delta.run_dir.read_dir().unwrap().any(|_| true) {
+        assert!(Instant::now() < deadline, "delta never served IPC");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let code = control.invite_with(InviteApproval::Required).await;
+    let out = delta.cli(&["login", &code]).await;
+    assert_eq!(out, "logged in as delta.acme.example\n");
+    let status = delta
+        .status_until("waiting for approval", |s| {
+            s.session == SessionState::PendingApproval
+        })
+        .await;
+    let LoginState::LoggedIn(me_delta) = status.login else {
+        panic!("{:?}", status.login)
+    };
+    assert!(
+        delta
+            .cli(&["status"])
+            .await
+            .contains("waiting for approval"),
+        "{}",
+        delta.logs()
+    );
+    let pending = control.admin.pending_devices().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].0.id, me_delta.id);
+
+    // Delta may connect to gamma once it is part of the network.
+    control
+        .admin
+        .set_policy(&permit(me_delta.id, me_gamma.id, ""))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(delta.peers().await.is_empty(), "a waiting device got peers");
+    assert_eq!(delta.status().await.session, SessionState::PendingApproval);
+    assert!(!delta.ping(IpAddr::V6(me_gamma.ipv6)).await);
+
+    control.admin.approve_device(me_delta.id).await.unwrap();
+    delta
+        .status_until("approved, tunnel up", |s| {
+            s.session == SessionState::Connected && matches!(s.tunnel, TunnelState::Up { .. })
+        })
+        .await;
+    delta
+        .peers_until("gamma in the netmap", |peers| {
+            peers
+                .iter()
+                .any(|peer| peer.id == me_gamma.id && peer.online)
+        })
+        .await;
+    let deadline = Instant::now() + PATIENCE;
+    while !delta.ping(IpAddr::V6(me_gamma.ipv6)).await {
+        assert!(Instant::now() < deadline, "{}", delta.logs());
+    }
+
+    gamma.kill();
+    delta.kill();
+    control.stop().await;
 }

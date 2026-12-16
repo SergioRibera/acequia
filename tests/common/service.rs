@@ -9,11 +9,13 @@ use std::sync::{Arc, Mutex};
 
 use acequia_core::control::admin::{
     AdminCall, AdminError, AdminReply, Change, DeviceView, Effect, Explanation, Finding, GroupView,
-    Impact, Notice, PortRule, Preview, Role, RoleMember, RuleKey, RuleSpec, RuleSummary, RuleView,
-    ScheduleSpec, SearchHit, Selector, Submitted, Target, UserView, Verdict, VersionView, WhoAmI,
+    Impact, InviteStatus, InviteView, Notice, PendingDeviceView, PortRule, Preview, Role,
+    RoleMember, RuleKey, RuleSpec, RuleSummary, RuleView, ScheduleSpec, SearchHit, Selector,
+    Submitted, Target, UserView, Verdict, VersionView, WhoAmI,
 };
 use acequia_core::{
-    DeviceId, DeviceName, GroupId, LocalId, OrgDomain, OrgId, PortRange, RuleId, UserId,
+    DeviceId, DeviceName, GroupId, InviteCode, InviteId, LocalId, OrgDomain, OrgId, PortRange,
+    RuleId, UserId,
 };
 use acequia_ipc::{
     Event, IpcError, LoginState, Preferences, Reply, Request, Response, SelfDevice, SessionState,
@@ -32,6 +34,12 @@ pub struct World {
     pub rule: RuleSpec,
     /// Every change submitted, in order.
     pub submitted: Vec<Change>,
+    /// Every invitation created, as the call that created it.
+    pub invites: Vec<AdminCall>,
+    /// Devices waiting for approval.
+    pub pending: Vec<PendingDeviceView>,
+    /// Devices approved (`true`) or rejected, in order.
+    pub decided: Vec<(DeviceId, bool)>,
 }
 
 pub fn alice() -> UserId {
@@ -48,6 +56,14 @@ pub fn devs() -> GroupId {
 }
 pub fn rule_id() -> RuleId {
     id(5)
+}
+/// A group only owners hand out.
+pub fn admins() -> GroupId {
+    id(6)
+}
+/// A device waiting for approval.
+pub fn tablet() -> DeviceId {
+    id(8)
 }
 
 impl Default for World {
@@ -80,6 +96,17 @@ impl Default for World {
                 requires: Vec::new(),
             },
             submitted: Vec::new(),
+            invites: Vec::new(),
+            pending: vec![PendingDeviceView {
+                device: tablet(),
+                name: DeviceName::try_from("tablet").unwrap(),
+                owner: alice(),
+                invite: None,
+                groups: vec![devs()],
+                created_at: 0,
+                other_approver: false,
+            }],
+            decided: Vec::new(),
         }
     }
 }
@@ -121,12 +148,22 @@ impl World {
                 groups: vec![devs()],
                 devices: 1,
             }]),
-            AdminCall::Groups { cursor: None, .. } => AdminReply::Groups(vec![GroupView {
-                id: devs(),
-                name: "devs".to_owned(),
-                parents: Vec::new(),
-                devices: 1,
-            }]),
+            AdminCall::Groups { cursor: None, .. } => AdminReply::Groups(vec![
+                GroupView {
+                    id: devs(),
+                    name: "devs".to_owned(),
+                    parents: Vec::new(),
+                    devices: 1,
+                    owner_only: false,
+                },
+                GroupView {
+                    id: admins(),
+                    name: "admins".to_owned(),
+                    parents: Vec::new(),
+                    devices: 1,
+                    owner_only: true,
+                },
+            ]),
             AdminCall::Devices { cursor: None, .. } => AdminReply::Devices(
                 [(laptop(), "laptop"), (db(), "db")]
                     .into_iter()
@@ -138,6 +175,7 @@ impl World {
                         created_at: 0,
                         revoked_at: None,
                         exit: None,
+                        pending: false,
                     })
                     .collect(),
             ),
@@ -239,6 +277,56 @@ impl World {
                 other_ports: Vec::new(),
                 posture_age: None,
             })),
+            AdminCall::InviteCreate {
+                ref target,
+                max_uses,
+                ttl_secs,
+                ref groups,
+                approval,
+            } => {
+                let n = u8::try_from(self.invites.len()).unwrap() + 20;
+                let user = match target {
+                    acequia_core::control::admin::InviteTargetSpec::User(user) => Some(*user),
+                    _ => None,
+                };
+                let view = InviteView {
+                    id: InviteId::new(alice().org(), LocalId::from([n; 16])),
+                    user,
+                    max_uses,
+                    uses: 0,
+                    expires_at: i64::from(ttl_secs) + 1_800_000_000,
+                    status: InviteStatus::Active,
+                    groups: groups.clone(),
+                    approval,
+                };
+                self.invites.push(call.clone());
+                AdminReply::Invite {
+                    invite: view,
+                    code: InviteCode::from_parts(LocalId::from([n; 16]), [n; 20]),
+                    link: None,
+                    web_host: None,
+                }
+            }
+            AdminCall::Invites => AdminReply::Invites(Vec::new()),
+            AdminCall::PendingDevices => AdminReply::PendingDevices(self.pending.clone()),
+            AdminCall::DeviceApprove { device } | AdminCall::DeviceReject { device } => {
+                let approve = matches!(call, AdminCall::DeviceApprove { .. });
+                let Some(at) = self.pending.iter().position(|p| p.device == device) else {
+                    return Err(AdminError::NotFound);
+                };
+                let waiting = self.pending.remove(at);
+                self.decided.push((device, approve));
+                AdminReply::Device(DeviceView {
+                    id: device,
+                    name: waiting.name,
+                    owner: waiting.owner,
+                    groups: Vec::new(),
+                    created_at: 0,
+                    revoked_at: (!approve).then_some(1),
+                    exit: None,
+                    pending: !approve,
+                })
+            }
             _ => return Err(AdminError::Forbidden),
         })
     }

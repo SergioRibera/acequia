@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use acequia_coordinator::config::{Config, ConfigError, Overrides, Paths, Settings};
 use acequia_coordinator::keys::{KeyError, create_private_dir};
-use acequia_coordinator::model::{ExternalIdentity, GroupName, NameError, SystemClock, UserName};
+use acequia_coordinator::model::{
+    ExternalIdentity, GroupName, InviteApproval, NameError, SystemClock, UserName,
+};
 use acequia_coordinator::server::ServeError;
 use acequia_coordinator::store::{Store, StoreError};
 use acequia_coordinator::{
@@ -155,6 +157,13 @@ struct InviteCreate {
     /// Hours until the code expires [default: from the configuration].
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     ttl_hours: Option<u32>,
+    /// A group the owner of each registered device joins (name or id;
+    /// repeat for several).
+    #[arg(long = "group")]
+    groups: Vec<String>,
+    /// Registered devices wait for approval (`device approve`).
+    #[arg(long)]
+    approval: bool,
     /// Also draw the invite link as a QR code on standard error (needs
     /// invite.endpoints).
     #[arg(long)]
@@ -322,6 +331,18 @@ enum DeviceCommand {
     },
     /// Revoke a device: it leaves every netmap.
     Revoke {
+        /// Device name or id.
+        device: String,
+    },
+    /// List devices waiting for approval.
+    Pending,
+    /// Approve a device waiting for approval: it joins the network.
+    Approve {
+        /// Device name or id.
+        device: String,
+    },
+    /// Reject a device waiting for approval: it is revoked.
+    Reject {
         /// Device name or id.
         device: String,
     },
@@ -674,11 +695,21 @@ impl InviteCommand {
                 let ttl = create.ttl_hours.map_or(settings.invite.ttl, |hours| {
                     Duration::from_hours(u64::from(hours))
                 });
+                let mut groups = Vec::with_capacity(create.groups.len());
+                for group in &create.groups {
+                    groups.push(admin.group(group).await?.id);
+                }
                 let (invite, code) = admin
                     .create_invite(NewInvite {
                         target,
                         max_uses,
                         ttl,
+                        groups,
+                        approval: if create.approval {
+                            InviteApproval::Required
+                        } else {
+                            InviteApproval::None
+                        },
                     })
                     .await?;
                 let names = output::Names::load(admin).await?;
@@ -889,6 +920,26 @@ impl DeviceCommand {
                 let device = admin.device(&device).await?;
                 admin.revoke_device(device.id).await?;
                 println!("revoked device {} ({})", device.name, device.id);
+            }
+            Self::Pending => {
+                let names = output::Names::load(admin).await?;
+                let devices: Vec<_> = admin
+                    .pending_devices()
+                    .await?
+                    .into_iter()
+                    .map(|(device, _)| device)
+                    .collect();
+                output::devices(&devices, &names);
+            }
+            Self::Approve { device } => {
+                let device = admin.device(&device).await?;
+                admin.approve_device(device.id).await?;
+                println!("approved device {} ({})", device.name, device.id);
+            }
+            Self::Reject { device } => {
+                let device = admin.device(&device).await?;
+                admin.reject_device(device.id).await?;
+                println!("rejected device {} ({})", device.name, device.id);
             }
         }
         Ok(())

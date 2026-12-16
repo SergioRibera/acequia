@@ -94,6 +94,8 @@ fn invite_for(user: UserId) -> AdminCall {
         target: InviteTargetSpec::User(user),
         max_uses: Some(1),
         ttl_secs: 3_600,
+        groups: Vec::new(),
+        approval: false,
     }
 }
 
@@ -855,6 +857,8 @@ async fn wrong_codes_never_wait_for_the_directory_lock(h: Harness) {
             target: acequia_coordinator::NewInviteTarget::RandomPlaceholder,
             max_uses: Some(1),
             ttl: std::time::Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap();
@@ -912,6 +916,8 @@ async fn repeated_acks_never_wait_for_writers() {
             target: acequia_coordinator::NewInviteTarget::RandomPlaceholder,
             max_uses: Some(1),
             ttl: std::time::Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
         })
         .await
         .unwrap();

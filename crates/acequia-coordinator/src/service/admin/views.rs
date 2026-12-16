@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use acequia_core::control::admin::{
     self as wire, AdminError, AdminReply, DeviceView, DnsGroupView, DnsList, DnsProfileSpec,
-    DnsProfileView, ExitNodeView, ExitState, Field, GroupView, InviteTargetSpec, InviteView,
-    ListState, OrgSettings, PAGE_MAX, PROFILE_LISTS_MAX, PostureView, QUERY_MAX, RoleMember,
-    RuleFilter, RuleSummary, RuleView, SEARCH_MAX, SearchHit, SearchScope, SelfTarget, ShareView,
-    UserView, VersionView,
+    DnsProfileView, ExitNodeView, ExitState, Field, GroupView, INVITE_GROUPS_MAX, InviteTargetSpec,
+    InviteView, ListState, OrgSettings, PAGE_MAX, PROFILE_LISTS_MAX, PendingDeviceView,
+    PostureView, QUERY_MAX, RoleMember, RuleFilter, RuleSummary, RuleView, SEARCH_MAX, SearchHit,
+    SearchScope, SelfTarget, ShareView, UserView, VersionView,
 };
 use acequia_core::{
     DeviceId, DnsProfileId, GroupId, PostureSource, Protocol, RuleId, Transport, UserId,
@@ -270,6 +270,12 @@ impl<C: Clock> Coordinator<C> {
             .and_then(|cursor| groups.iter().position(|group| group.id == cursor))
             .map_or(0, |at| at + 1);
         let page: Vec<_> = groups.into_iter().skip(start).take(PAGE_MAX).collect();
+        let owner_only = {
+            let mut tx = self.store.read().await?;
+            let groups = self.owner_only_groups(&mut tx).await?;
+            tx.commit().await?;
+            groups
+        };
         let counts: Vec<u32> = self
             .on_snapshot(|snapshot| {
                 page.iter()
@@ -281,6 +287,7 @@ impl<C: Clock> Coordinator<C> {
             page.into_iter()
                 .zip(counts)
                 .map(|(group, devices)| GroupView {
+                    owner_only: owner_only.contains(&group.id),
                     id: group.id,
                     name: group.name.to_string(),
                     parents: group.parents.into_iter().collect(),
@@ -299,6 +306,7 @@ impl<C: Clock> Coordinator<C> {
             name: group.name.to_string(),
             parents: Vec::new(),
             devices: 0,
+            owner_only: false,
         }))
     }
 
@@ -314,11 +322,15 @@ impl<C: Clock> Coordinator<C> {
         let devices = self
             .on_snapshot(|snapshot| count(snapshot.compiler.devices_in(group).len()))
             .await?;
+        let mut tx = self.store.read().await?;
+        let owner_only = self.owner_only_groups(&mut tx).await?.contains(&group);
+        tx.commit().await?;
         Ok(AdminReply::Group(GroupView {
             id: renamed.id,
             name: renamed.name.to_string(),
             parents: renamed.parents.into_iter().collect(),
             devices,
+            owner_only,
         }))
     }
 
@@ -331,6 +343,7 @@ impl<C: Clock> Coordinator<C> {
             groups: device.groups.into_iter().collect(),
             created_at: device.created_at.0,
             revoked_at: device.revoked_at.map(|at| at.0),
+            pending: device.pending,
         }
     }
 
@@ -576,7 +589,18 @@ impl<C: Clock> Coordinator<C> {
         target: InviteTargetSpec,
         max_uses: Option<u32>,
         ttl_secs: u32,
+        groups: Vec<GroupId>,
+        approval: bool,
     ) -> Result<AdminReply, AdminError> {
+        if groups.len() > INVITE_GROUPS_MAX {
+            return Err(invalid(
+                Field::Request,
+                &format!("an invitation names at most {INVITE_GROUPS_MAX} groups"),
+            ));
+        }
+        if groups.iter().any(|group| group.org() != self.org) {
+            return Err(AdminError::NotFound);
+        }
         if ttl_secs == 0 || ttl_secs > 90 * 86_400 {
             return Err(invalid(
                 Field::Request,
@@ -608,6 +632,12 @@ impl<C: Clock> Coordinator<C> {
                     target,
                     max_uses,
                     ttl: Duration::from_secs(u64::from(ttl_secs)),
+                    groups,
+                    approval: if approval {
+                        crate::model::InviteApproval::Required
+                    } else {
+                        crate::model::InviteApproval::None
+                    },
                 },
                 Some(caller.user),
                 caller.reach(),
@@ -619,6 +649,47 @@ impl<C: Clock> Coordinator<C> {
             web_host: self.invite_web_host().cloned(),
             code,
         })
+    }
+
+    // --- Device approvals ---
+
+    pub(super) async fn pending_device_views(&self) -> Result<AdminReply, AdminError> {
+        let pending = self.pending_devices().await?;
+        Ok(AdminReply::PendingDevices(
+            pending
+                .into_iter()
+                .map(|(device, invite)| PendingDeviceView {
+                    device: device.id,
+                    name: device.name,
+                    owner: device.owner,
+                    invite: device.invite,
+                    created_at: device.created_at.0,
+                    other_approver: invite.as_ref().is_some_and(|invite| {
+                        invite.approval == crate::model::InviteApproval::OtherApprover
+                    }),
+                    groups: invite
+                        .map(|invite| invite.groups.into_iter().collect())
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        ))
+    }
+
+    pub(super) async fn admin_decide_device(
+        &self,
+        caller: &Caller,
+        device: DeviceId,
+        approve: bool,
+        notices: &mut Vec<Dispatch>,
+    ) -> Result<AdminReply, AdminError> {
+        if device.org() != self.org {
+            return Err(AdminError::NotFound);
+        }
+        let (decided, notice) = self
+            .decide_device(device, approve, Some(caller.user), caller.reach())
+            .await?;
+        notices.push(notice);
+        self.device_view(decided).await
     }
 
     // --- Rules ---
@@ -1228,6 +1299,8 @@ fn invite_view(invite: &crate::model::Invite, now: Timestamp) -> InviteView {
             InviteStatus::Exhausted => wire::InviteStatus::Exhausted,
             InviteStatus::Revoked => wire::InviteStatus::Revoked,
         },
+        groups: invite.groups.iter().copied().collect(),
+        approval: invite.approval.required(),
     }
 }
 

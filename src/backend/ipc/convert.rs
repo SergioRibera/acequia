@@ -24,6 +24,15 @@ pub(super) fn now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// The code a waiting device shows (O6) and the admin compares before
+/// approving it (A03): the last 32 bits of its overlay address, which both
+/// sides derive from the device id alone.
+#[must_use]
+pub(super) fn approval_code(address: std::net::Ipv6Addr) -> String {
+    let segments = address.segments();
+    format!("{:04X} {:04X}", segments[6], segments[7])
+}
+
 /// Time since `at` (Unix seconds).
 #[must_use]
 pub(super) fn ago(at: i64) -> Ago {

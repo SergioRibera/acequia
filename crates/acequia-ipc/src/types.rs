@@ -667,6 +667,10 @@ pub enum SessionState {
         /// Why.
         reason: String,
     },
+    /// Registered with an invitation that requires approval: connected to
+    /// the coordinator, outside the network until a people admin or an
+    /// owner approves the device (design/invites.md, O6).
+    PendingApproval,
 }
 
 /// Tunnel interface state.

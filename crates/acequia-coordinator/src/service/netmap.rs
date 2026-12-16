@@ -388,7 +388,7 @@ impl Delta {
         };
         let records = devices
             .iter()
-            .filter(|device| device.is_live())
+            .filter(|device| device.is_admitted())
             .map(|device| (device.id, sign(device.record())))
             .collect();
         let changed_devices: BTreeSet<DeviceId> = devices.iter().map(|device| device.id).collect();
@@ -480,7 +480,12 @@ impl Snapshot {
             directory.add_user(user.id, user.groups);
         }
         let mut snapshot_records = Records::default();
-        for device in tx.devices(org).await?.into_iter().filter(Device::is_live) {
+        for device in tx
+            .devices(org)
+            .await?
+            .into_iter()
+            .filter(Device::is_admitted)
+        {
             directory.add_device(device.id, Some(device.owner), device.groups.iter().copied());
             snapshot_records.insert(device.id, sign(device.record()));
         }
@@ -561,7 +566,7 @@ impl Snapshot {
         for &change in &changes {
             match change {
                 Changed::Device(id) => {
-                    if let Some(device) = devices.remove(&id).filter(Device::is_live) {
+                    if let Some(device) = devices.remove(&id).filter(Device::is_admitted) {
                         self.directory
                             .add_device(id, Some(device.owner), device.groups);
                         let attributes = attributes.get(&id).cloned().unwrap_or_default();
@@ -928,10 +933,12 @@ impl<C: Clock> Coordinator<C> {
     /// # Errors
     ///
     /// [`Error::UnknownDevice`], [`Error::DeviceRevoked`],
-    /// [`Error::Compile`], [`Error::Store`].
+    /// [`Error::AwaitingApproval`], [`Error::Compile`], [`Error::Store`].
     pub async fn netmap(&self, device: DeviceId) -> Result<Netmap, Error> {
         let mut tx = self.store.read().await?;
-        self.load_live_device(&mut tx, device).await?;
+        if self.load_live_device(&mut tx, device).await?.pending {
+            return Err(Error::AwaitingApproval(device));
+        }
         let netmap = self
             .with_snapshot(&mut tx, |snapshot| snapshot.build(device, u32::MAX))
             .await?;

@@ -33,7 +33,7 @@ pub use blocklists::{
     BLOCKLIST_REFRESH_INTERVAL, RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh,
 };
 pub use groups::GroupMembers;
-pub use invites::{InviteLinks, NewInvite, NewInviteTarget};
+pub use invites::{Admission, InviteLinks, NewInvite, NewInviteTarget};
 pub use netmap::{
     Affected, DEFAULT_INCREMENTAL_LIMIT, NetmapCacheStats, NetmapUpdate, PolicyReport,
 };
@@ -286,6 +286,44 @@ impl<C: Clock> Coordinator<C> {
             );
         }
         Ok(())
+    }
+
+    /// Groups holding a role holder, directly or through a nested group,
+    /// as a user or as the owner of a member device: the groups only owners
+    /// rename, delete or hand out with an invite (what
+    /// [`Self::check_group_reach`] decides for one group).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`].
+    async fn owner_only_groups(&self, tx: &mut Tx) -> Result<BTreeSet<GroupId>, Error> {
+        let holders: BTreeSet<UserId> = tx
+            .role_members(self.org)
+            .await?
+            .into_iter()
+            .map(|(_, user, _)| user)
+            .collect();
+        let mut pending: Vec<GroupId> = Vec::new();
+        for user in tx.users(self.org).await? {
+            if holders.contains(&user.id) {
+                pending.extend(user.groups);
+            }
+        }
+        for device in tx.devices(self.org).await? {
+            if holders.contains(&device.owner) {
+                pending.extend(device.groups);
+            }
+        }
+        let nesting = tx.all_group_parents(self.org).await?;
+        let mut holding = BTreeSet::new();
+        while let Some(group) = pending.pop() {
+            if holding.insert(group)
+                && let Some(parents) = nesting.get(&group)
+            {
+                pending.extend(parents.iter().copied());
+            }
+        }
+        Ok(holding)
     }
 
     /// Checks, inside `tx`, that a membership change of `member` is within

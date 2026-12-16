@@ -174,6 +174,21 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
                 NoticeChannel::Adaptive,
             )
         }
+        AdminEvent::DeviceAwaitingApproval {
+            device,
+            name,
+            owner,
+        } => {
+            let local = ids.device(*device).0;
+            notice(
+                format!("approval:{local}"),
+                "Dispositivo para aprobar",
+                format!("{name} de {} espera aprobación.", dir.user_name(*owner)),
+                Some("Revisar"),
+                "acequia://approvals".to_owned(),
+                NoticeChannel::Os,
+            )
+        }
     }
 }
 
@@ -221,6 +236,22 @@ fn access(
             "access:self".to_owned(),
             "Tu acceso termina pronto",
             "Las conexiones de una regla con horario se cortan en 5 minutos.".to_owned(),
+            None,
+            "acequia://network".to_owned(),
+            NoticeChannel::Os,
+        )),
+        AccessEvent::DeviceApproved => Some(notice(
+            "approval:self".to_owned(),
+            "Dispositivo aprobado",
+            "Un admin aprobó este dispositivo. Ya estás en la red.".to_owned(),
+            None,
+            "acequia://network".to_owned(),
+            NoticeChannel::Adaptive,
+        )),
+        AccessEvent::DeviceRejected => Some(notice(
+            "approval:self".to_owned(),
+            "Dispositivo rechazado",
+            "Un admin rechazó este dispositivo.".to_owned(),
             None,
             "acequia://network".to_owned(),
             NoticeChannel::Os,

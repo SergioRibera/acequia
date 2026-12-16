@@ -780,6 +780,13 @@ impl Component for Connecting {
             if registered && connected {
                 replace(store, JoinStep::Done(joined.clone()));
             }
+            // The invitation requires approval: the root shows O6.
+            let waiting = store.status.read().as_ref().is_some_and(|s| {
+                matches!(s.enrollment, crate::backend::Enrollment::Pending { .. })
+            });
+            if registered && waiting {
+                close(store).call();
+            }
         });
         let (first, second, third) = if registered {
             (Progress::Done, Progress::Done, Progress::Running)

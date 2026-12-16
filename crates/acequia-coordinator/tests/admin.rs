@@ -26,18 +26,21 @@ use std::time::Duration;
 use acequia_coordinator::model::UserName;
 use acequia_coordinator::server::{Router, Server, ServerConfig};
 use acequia_coordinator::{InviteLinks, NewInvite, NewInviteTarget};
+use acequia_core::DevicePublicKey;
 use acequia_core::control::admin::{
     AccessEvent, AdminCall, AdminError, AdminEvent, AdminReply, Change, ChangeRequestView, Effect,
     ExitState, Field, Member, Notice, OrgSettings, Rebase, RequestBox, RequestStatus, Role,
     RuleFilter, RuleSpec, RuleView, ScheduleSpec, SearchScope, Selector, SelfAccess, SelfTarget,
     Submitted, Target, Verdict,
 };
+use acequia_core::control::admin::{InviteTargetSpec, Problem};
+use acequia_core::control::{Approval, AuthRejection, AuthResult};
 use acequia_core::{
     CheckKind, CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, GroupId, HostName,
     InviteLink, LocalId, Netmap, OrgId, PostureCheck, PostureReport, PostureValue, Protocol,
     RuleId, StaticKeypair, UserId,
 };
-use acequia_session::{AdminCallError, Credentials, Event, Session, SessionConfig};
+use acequia_session::{AdminCallError, Credentials, Event, Session, SessionConfig, Stop};
 use support::{Db, Harness};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -82,6 +85,8 @@ on_every_backend!(
     foreign_ids_and_member_views_reveal_nothing,
     history_undo_and_restore,
     invite_links_carry_what_a_device_needs_to_join,
+    invites_name_groups_and_wait_for_approval,
+    approval_needs_reach_and_a_second_person,
 );
 
 /// How long a test waits for something that should happen.
@@ -217,6 +222,8 @@ impl Person {
                 target: NewInviteTarget::User(user),
                 max_uses: Some(1),
                 ttl: Duration::from_hours(1),
+                groups: Vec::new(),
+                approval: acequia_coordinator::model::InviteApproval::None,
             })
             .await
             .unwrap();
@@ -459,6 +466,8 @@ async fn permissions_follow_the_contract(h: Harness) {
                 target: acequia_core::control::admin::InviteTargetSpec::Guest,
                 max_uses: Some(1),
                 ttl_secs: 3_600,
+                groups: Vec::new(),
+                approval: false,
             })
             .await;
         for result in [user, group, invites] {
@@ -544,6 +553,8 @@ async fn invite_links_carry_what_a_device_needs_to_join(h: Harness) {
             target: acequia_core::control::admin::InviteTargetSpec::Guest,
             max_uses: Some(1),
             ttl_secs: 3_600,
+            groups: Vec::new(),
+            approval: false,
         })
         .await
         .unwrap();
@@ -1688,4 +1699,332 @@ impl Refused for AdminCallError {
             other => panic!("not a refusal: {other}"),
         }
     }
+}
+
+/// A device redeeming `code` at `control` as `name`: its session, events,
+/// id and owner, once it registered.
+async fn register(
+    control: &Control,
+    code: acequia_core::InviteCode,
+    name: &str,
+) -> (Session, mpsc::Receiver<Event>, DeviceId, UserId) {
+    let credentials = Credentials::Invite {
+        code,
+        name: DeviceName::try_from(name).unwrap(),
+        org_key: None,
+    };
+    let (session, mut events) = Session::start(
+        control.config(StaticKeypair::generate().unwrap()),
+        credentials,
+        None,
+    );
+    let (device, owner) = until(&mut events, |event| match event {
+        Event::Registered(registration) => Some((registration.record.id(), registration.owner)),
+        _ => None,
+    })
+    .await;
+    (session, events, device, owner)
+}
+
+/// Waits for `approval`; a netmap before it fails the test.
+async fn approval(events: &mut mpsc::Receiver<Event>, approval: Approval) {
+    until(events, |event| match event {
+        Event::Approval(seen) if seen == approval => Some(()),
+        Event::Netmap { .. } => panic!("a netmap before {approval:?}"),
+        _ => None,
+    })
+    .await;
+}
+
+/// The invitation's code, groups and approval flag.
+fn created(reply: AdminReply) -> (acequia_core::InviteCode, Vec<GroupId>, bool) {
+    match reply {
+        AdminReply::Invite { code, invite, .. } => (code, invite.groups, invite.approval),
+        other => panic!("expected an invitation, got {other:?}"),
+    }
+}
+
+async fn group(person: &Person, name: &str) -> GroupId {
+    match person
+        .call(AdminCall::GroupCreate {
+            name: name.to_owned(),
+        })
+        .await
+        .unwrap()
+    {
+        AdminReply::Group(group) => group.id,
+        other => panic!("expected a group, got {other:?}"),
+    }
+}
+
+async fn groups_of(person: &Person, user: UserId) -> Vec<GroupId> {
+    let AdminReply::Users(users) = person
+        .call(AdminCall::Users {
+            query: String::new(),
+            cursor: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected users");
+    };
+    users
+        .into_iter()
+        .find(|found| found.id == user)
+        .map(|found| found.groups)
+        .unwrap_or_default()
+}
+
+fn guest_invite(groups: Vec<GroupId>, approval: bool) -> AdminCall {
+    AdminCall::InviteCreate {
+        target: InviteTargetSpec::Guest,
+        max_uses: Some(1),
+        ttl_secs: 3_600,
+        groups,
+        approval,
+    }
+}
+
+fn foreign_group() -> GroupId {
+    GroupId::new(OrgId::from([7; 32]), LocalId::from([8; 16]))
+}
+
+/// An invitation naming groups registers a device that waits: no netmap,
+/// no peer anywhere, approvers told; once a people admin approves it, its
+/// owner joins the groups and access flows. Groups that hold a role holder
+/// are refused to people admins, and the list shows what was named.
+async fn invites_name_groups_and_wait_for_approval(h: Harness) {
+    let control = Control::start(&h).await;
+    let boss = Person::join(&h, &control, "boss", &[Role::Owner]).await;
+    let network = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let mut people = Person::join(&h, &control, "pia", &[Role::PeopleAdmin]).await;
+    let server = Person::join(&h, &control, "server", &[]).await;
+    let devs = group(&people, "devs").await;
+    let staff = group(&boss, "staff").await;
+    h.admin
+        .apply_as_operator(Change::Membership {
+            group: staff,
+            member: Member::User(boss.user),
+            join: true,
+        })
+        .await
+        .unwrap();
+    network
+        .submit(Change::RuleCreate(allow(
+            "devs to server",
+            Target::Group(devs),
+            Target::Device(server.device),
+        )))
+        .await
+        .unwrap();
+
+    // A people admin hands out only groups without role holders.
+    let AdminReply::Groups(listed) = people
+        .call(AdminCall::Groups {
+            query: String::new(),
+            cursor: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected groups");
+    };
+    let owner_only: Vec<_> = listed
+        .iter()
+        .filter(|group| group.owner_only)
+        .map(|group| group.id)
+        .collect();
+    assert_eq!(owner_only, vec![staff]);
+    assert_eq!(
+        people
+            .call(guest_invite(vec![staff], true))
+            .await
+            .unwrap_err(),
+        AdminError::Forbidden
+    );
+    assert_eq!(
+        people
+            .call(guest_invite(vec![foreign_group()], true))
+            .await
+            .unwrap_err(),
+        AdminError::NotFound
+    );
+
+    let (code, groups, approval_required) =
+        created(people.call(guest_invite(vec![devs], true)).await.unwrap());
+    assert_eq!(groups, vec![devs]);
+    assert!(approval_required);
+    let AdminReply::Invites(invites) = people.call(AdminCall::Invites).await.unwrap() else {
+        panic!("expected invitations");
+    };
+    assert!(
+        invites
+            .iter()
+            .any(|listed| listed.groups == vec![devs] && listed.approval),
+        "{invites:?}"
+    );
+
+    let (_tablet, mut events, device, owner) = register(&control, code, "tablet").await;
+    approval(&mut events, Approval::Pending).await;
+    let (waiting, name) = people
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::DeviceAwaitingApproval { device, name, .. }) => {
+                Some((device, name))
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!((waiting, name.as_str()), (device, "tablet"));
+    let AdminReply::PendingDevices(pending) = people.call(AdminCall::PendingDevices).await.unwrap()
+    else {
+        panic!("expected pending devices");
+    };
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].device, device);
+    assert_eq!(pending[0].groups, vec![devs]);
+    assert!(!pending[0].other_approver);
+    // Outside the network: no peer, no netmap, no group yet.
+    assert!(!server.netmap.peers.contains_key(&device));
+    assert!(h.admin.netmap(device).await.is_err());
+    assert_eq!(groups_of(&people, owner).await, Vec::<GroupId>::new());
+    assert_eq!(
+        network
+            .call(AdminCall::DeviceApprove { device })
+            .await
+            .unwrap_err(),
+        AdminError::Forbidden
+    );
+
+    let AdminReply::Device(view) = people
+        .call(AdminCall::DeviceApprove { device })
+        .await
+        .unwrap()
+    else {
+        panic!("expected the device");
+    };
+    assert!(!view.pending);
+    approval(&mut events, Approval::Approved).await;
+    let target = server.device;
+    until(&mut events, |event| match event {
+        Event::Netmap { netmap, .. } if netmap.peers.contains_key(&target) => Some(()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(groups_of(&people, owner).await, vec![devs]);
+    assert_eq!(
+        people
+            .call(AdminCall::DeviceApprove { device })
+            .await
+            .unwrap_err(),
+        AdminError::Invalid(vec![Problem {
+            field: Field::Request,
+            message: "the device is not waiting for approval".to_owned(),
+        }])
+    );
+    control.stop().await;
+}
+
+/// A device of a role holder waits for an owner; an invitation naming
+/// groups by a people admin who is not alone in the role needs another
+/// approver; a rejected device is revoked and told; groups deleted or no
+/// longer the author's to hand out are left out at approval.
+async fn approval_needs_reach_and_a_second_person(h: Harness) {
+    let control = Control::start(&h).await;
+    let boss = Person::join(&h, &control, "boss", &[Role::Owner]).await;
+    let network = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let pia = Person::join(&h, &control, "pia", &[Role::PeopleAdmin]).await;
+    let devs = group(&pia, "devs").await;
+    let temp = group(&pia, "temp").await;
+    let later = group(&pia, "later").await;
+
+    // A role holder's device: only an owner approves it.
+    let (code, ..) = created(
+        boss.call(AdminCall::InviteCreate {
+            target: InviteTargetSpec::User(network.user),
+            max_uses: Some(1),
+            ttl_secs: 3_600,
+            groups: Vec::new(),
+            approval: true,
+        })
+        .await
+        .unwrap(),
+    );
+    let (_second, mut events, device, _) = register(&control, code, "nico-2").await;
+    approval(&mut events, Approval::Pending).await;
+    assert_eq!(
+        pia.call(AdminCall::DeviceApprove { device })
+            .await
+            .unwrap_err(),
+        AdminError::Forbidden
+    );
+    boss.call(AdminCall::DeviceApprove { device })
+        .await
+        .unwrap();
+    approval(&mut events, Approval::Approved).await;
+    next_netmap(&mut events).await;
+
+    // A rejected device is revoked and stops for good.
+    let (code, ..) = created(pia.call(guest_invite(Vec::new(), true)).await.unwrap());
+    let (_rejected, mut events, device, _) = register(&control, code, "intruder").await;
+    approval(&mut events, Approval::Pending).await;
+    let AdminReply::Device(view) = pia.call(AdminCall::DeviceReject { device }).await.unwrap()
+    else {
+        panic!("expected the device");
+    };
+    assert!(view.revoked_at.is_some());
+    until(&mut events, |event| match event {
+        Event::Stopped(Stop::Rejected(AuthRejection::NotApproved)) => Some(()),
+        Event::Netmap { .. } => panic!("a rejected device got a netmap"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        h.admin
+            .authenticate(device, &DevicePublicKey::from([0; 32]))
+            .await
+            .unwrap(),
+        AuthResult::Rejected(AuthRejection::NotApproved)
+    );
+
+    // With two people admins, an invitation naming groups needs the other
+    // one (or an owner), whatever its author asked for.
+    let paz = Person::join(&h, &control, "paz", &[Role::PeopleAdmin]).await;
+    let (code, _, approval_required) = created(
+        pia.call(guest_invite(vec![devs, temp, later], false))
+            .await
+            .unwrap(),
+    );
+    assert!(approval_required);
+    let (_guest, mut events, device, owner) = register(&control, code, "guest-laptop").await;
+    approval(&mut events, Approval::Pending).await;
+    let AdminReply::PendingDevices(pending) = paz.call(AdminCall::PendingDevices).await.unwrap()
+    else {
+        panic!("expected pending devices");
+    };
+    assert!(
+        pending
+            .iter()
+            .any(|waiting| waiting.device == device && waiting.other_approver)
+    );
+    assert_eq!(
+        pia.call(AdminCall::DeviceApprove { device })
+            .await
+            .unwrap_err(),
+        AdminError::SelfApproval
+    );
+    // Meanwhile one group is deleted and another gains a role holder: the
+    // author, a people admin, may no longer hand that one out.
+    h.admin.delete_group(temp).await.unwrap();
+    h.admin
+        .apply_as_operator(Change::Membership {
+            group: later,
+            member: Member::User(boss.user),
+            join: true,
+        })
+        .await
+        .unwrap();
+    paz.call(AdminCall::DeviceApprove { device }).await.unwrap();
+    approval(&mut events, Approval::Approved).await;
+    assert_eq!(groups_of(&paz, owner).await, vec![devs]);
+    control.stop().await;
 }

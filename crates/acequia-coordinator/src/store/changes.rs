@@ -191,7 +191,7 @@ impl Tx {
         let ids = changed_ids("device");
         let org = span.org;
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT id, name, public_key, owner, created_at, revoked_at FROM devices \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite FROM devices \
              WHERE org = $1 AND id IN ({ids})"
         )))
         .bind(org_blob(org))

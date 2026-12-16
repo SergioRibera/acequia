@@ -101,6 +101,8 @@ impl Control {
                 target: NewInviteTarget::RandomPlaceholder,
                 max_uses: Some(1),
                 ttl: Duration::from_secs(3600),
+                groups: Vec::new(),
+                approval: acequia_coordinator::model::InviteApproval::None,
             })
             .await
             .unwrap()

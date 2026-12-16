@@ -149,6 +149,23 @@ pub enum Error {
     /// A posture report breaks the protocol's bounds.
     #[error("invalid posture report: {0}")]
     InvalidPosture(&'static str),
+    /// The device is not waiting for approval (approved, rejected or
+    /// revoked already).
+    #[error("device {0} is not waiting for approval")]
+    NotPending(DeviceId),
+    /// The device waits for approval: it has no netmap.
+    #[error("device {0} waits for approval")]
+    AwaitingApproval(DeviceId),
+    /// The invite needs someone other than its author to approve its
+    /// devices.
+    #[error("the author of device {0}'s invite cannot approve it")]
+    InviteAuthorApproval(DeviceId),
+    /// An invite names more groups than allowed.
+    #[error("an invite names at most {max} groups")]
+    TooManyInviteGroups {
+        /// The limit.
+        max: usize,
+    },
 }
 
 impl Error {
@@ -190,7 +207,11 @@ impl Error {
             | Self::GroupCycle { .. }
             | Self::InvalidPolicy(_)
             | Self::Compile(_)
-            | Self::InvalidBlocklist(_) => ControlError::Internal,
+            | Self::InvalidBlocklist(_)
+            | Self::NotPending(_)
+            | Self::AwaitingApproval(_)
+            | Self::InviteAuthorApproval(_)
+            | Self::TooManyInviteGroups { .. } => ControlError::Internal,
         }
     }
 }

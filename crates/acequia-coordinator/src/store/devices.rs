@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acequia_core::{DeviceId, DeviceName, DevicePublicKey, GroupId, OrgId};
+use acequia_core::{DeviceId, DeviceName, DevicePublicKey, GroupId, InviteId, OrgId};
 use sqlx::any::AnyRow;
 
 use super::{Changed, RowExt as _, StoreError, Tx, local_blob, org_blob};
@@ -14,7 +14,7 @@ pub(crate) enum NewDevice {
     /// The device was inserted.
     Inserted,
     /// A live device already uses the key (checked first).
-    KeyTaken(Device),
+    KeyTaken(Box<Device>),
     /// A live device already has the name.
     NameTaken,
 }
@@ -46,7 +46,7 @@ impl Tx {
                 .await?;
                 let org = device.id.org();
                 if let Some(existing) = self.live_device_by_key(org, &device.public_key).await? {
-                    return Ok(NewDevice::KeyTaken(existing));
+                    return Ok(NewDevice::KeyTaken(Box::new(existing)));
                 }
                 if self.live_device_by_name(org, &device.name).await?.is_some() {
                     return Ok(NewDevice::NameTaken);
@@ -59,8 +59,9 @@ impl Tx {
 
     pub(crate) async fn insert_device(&mut self, device: &Device) -> Result<(), StoreError> {
         sqlx::query(
-            "INSERT INTO devices (org, id, name, public_key, owner, created_at, revoked_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO devices \
+             (org, id, name, public_key, owner, created_at, revoked_at, pending, invite) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(org_blob(device.id.org()))
         .bind(local_blob(device.id))
@@ -69,6 +70,8 @@ impl Tx {
         .bind(local_blob(device.owner))
         .bind(device.created_at.0)
         .bind(device.revoked_at.map(|time| time.0))
+        .bind(i64::from(device.pending))
+        .bind(device.invite.map(local_blob))
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("register a device"))?;
@@ -81,7 +84,7 @@ impl Tx {
 
     pub(crate) async fn device(&mut self, id: DeviceId) -> Result<Option<Device>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, public_key, owner, created_at, revoked_at \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
              FROM devices WHERE org = $1 AND id = $2",
         )
         .bind(org_blob(id.org()))
@@ -99,7 +102,7 @@ impl Tx {
         name: &DeviceName,
     ) -> Result<Option<Device>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, public_key, owner, created_at, revoked_at \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
              FROM devices WHERE org = $1 AND name = $2 AND revoked_at IS NULL",
         )
         .bind(org_blob(org))
@@ -117,7 +120,7 @@ impl Tx {
         key: &DevicePublicKey,
     ) -> Result<Option<Device>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, public_key, owner, created_at, revoked_at \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
              FROM devices WHERE org = $1 AND public_key = $2 AND revoked_at IS NULL",
         )
         .bind(org_blob(org))
@@ -131,7 +134,7 @@ impl Tx {
     /// Every device, revoked ones included, ordered by name.
     pub(crate) async fn devices(&mut self, org: OrgId) -> Result<Vec<Device>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, name, public_key, owner, created_at, revoked_at \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
              FROM devices WHERE org = $1 ORDER BY name, created_at",
         )
         .bind(org_blob(org))
@@ -181,6 +184,64 @@ impl Tx {
         .map_err(StoreError::query("revoke a device"))?;
         self.record(Changed::Device(id));
         Ok(())
+    }
+
+    /// Admits the pending, live `device`; `false` when it was not waiting
+    /// (approved, rejected or revoked meanwhile). One conditional
+    /// statement, so two admins deciding at once cannot both succeed.
+    pub(crate) async fn approve_device(&mut self, id: DeviceId) -> Result<bool, StoreError> {
+        let done = sqlx::query(
+            "UPDATE devices SET pending = 0 \
+             WHERE org = $1 AND id = $2 AND pending = 1 AND revoked_at IS NULL",
+        )
+        .bind(org_blob(id.org()))
+        .bind(local_blob(id))
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("approve a device"))?;
+        let approved = done.rows_affected() == 1;
+        if approved {
+            self.record(Changed::Device(id));
+        }
+        Ok(approved)
+    }
+
+    /// Turns the pending, live `device` away (revokes it, keeping it
+    /// pending); `false` when it was not waiting.
+    pub(crate) async fn reject_device(
+        &mut self,
+        id: DeviceId,
+        now: Timestamp,
+    ) -> Result<bool, StoreError> {
+        let done = sqlx::query(
+            "UPDATE devices SET revoked_at = $3 \
+             WHERE org = $1 AND id = $2 AND pending = 1 AND revoked_at IS NULL",
+        )
+        .bind(org_blob(id.org()))
+        .bind(local_blob(id))
+        .bind(now.0)
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("reject a device"))?;
+        let rejected = done.rows_affected() == 1;
+        if rejected {
+            self.record(Changed::Device(id));
+        }
+        Ok(rejected)
+    }
+
+    /// Live devices waiting for approval, oldest first.
+    pub(crate) async fn pending_devices(&mut self, org: OrgId) -> Result<Vec<Device>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
+             FROM devices WHERE org = $1 AND pending = 1 AND revoked_at IS NULL \
+             ORDER BY created_at, id",
+        )
+        .bind(org_blob(org))
+        .fetch_all(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("list pending devices"))?;
+        rows.iter().map(|row| device_from_row(org, row)).collect()
     }
 
     /// Direct group memberships of every device.
@@ -281,5 +342,14 @@ pub(super) fn device_from_row(org: OrgId, row: &AnyRow) -> Result<Device, StoreE
         groups: BTreeSet::new(),
         created_at: row.get_time("created_at")?,
         revoked_at: row.get_opt_time("revoked_at")?,
+        pending: row.get_flag("pending")?,
+        invite: row
+            .get_opt_blob("invite")?
+            .map(|blob| {
+                <[u8; 16]>::try_from(blob.as_slice())
+                    .map(|local| InviteId::new(org, local.into()))
+                    .map_err(|_| StoreError::corrupt("device invite", "not a 16-byte id"))
+            })
+            .transpose()?,
     })
 }

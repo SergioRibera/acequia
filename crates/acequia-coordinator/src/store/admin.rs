@@ -1248,7 +1248,7 @@ impl Tx {
             .collect()
     }
 
-    /// Live devices of `users`.
+    /// Admitted devices of `users` (live and not waiting for approval).
     pub(crate) async fn live_devices_of(
         &mut self,
         org: OrgId,
@@ -1257,7 +1257,8 @@ impl Tx {
         let mut devices = Vec::new();
         for &user in users {
             let rows = sqlx::query(
-                "SELECT id FROM devices WHERE org = $1 AND owner = $2 AND revoked_at IS NULL",
+                "SELECT id FROM devices \
+                 WHERE org = $1 AND owner = $2 AND revoked_at IS NULL AND pending = 0",
             )
             .bind(org_blob(org))
             .bind(local_blob(user))

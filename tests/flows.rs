@@ -739,3 +739,81 @@ fn edit_rule_through_the_service() {
     assert_eq!(notified[0].title, "Solicitud de cambio");
     assert_eq!(notified[0].channel, NoticeChannel::Os);
 }
+
+/// A06 on the real backend: the groups picked in I03 and "Requiere
+/// aprobación" reach the coordinator's `InviteCreate`, and A07 lists the
+/// groups the coordinator stored.
+#[cfg(unix)]
+#[test]
+fn invite_with_groups_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use acequia_core::control::admin::{AdminCall, InviteTargetSpec};
+    use common::service::{FakeService, devs};
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::Invites))),
+        backend,
+    );
+
+    h.wait_for("Nueva invitación");
+    h.click("Nueva invitación");
+    h.click("Elegir grupos");
+    h.wait_for("devs");
+    h.click("devs");
+    h.click("Listo, 1 elegido");
+    assert!(h.has("1 elegido"), "{:?}", h.texts());
+    h.click("Crear invitación");
+    h.wait_for("Invitación lista");
+    assert!(h.has("devs"), "{:?}", h.texts());
+    let invites = service.world.lock().unwrap().invites.clone();
+    let [
+        AdminCall::InviteCreate {
+            target,
+            groups,
+            approval,
+            ..
+        },
+    ] = invites.as_slice()
+    else {
+        panic!("{invites:?}")
+    };
+    // I01 prefills a generated name for the new person.
+    assert!(
+        matches!(target, InviteTargetSpec::Placeholder(name) if name.starts_with("invitado-")),
+        "{target:?}"
+    );
+    assert_eq!(*groups, vec![devs()]);
+    assert!(*approval, "the draft asks for approval by default");
+}
+
+/// A03 on the real backend: a device registered with an invitation that
+/// requires approval is listed and approved through the service.
+#[cfg(unix)]
+#[test]
+fn approve_a_device_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use common::service::{FakeService, tablet};
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::Approvals))),
+        backend,
+    );
+
+    h.wait_for("tablet");
+    h.click("Aprobar");
+    h.wait_for("No hay dispositivos esperando");
+    assert_eq!(
+        service.world.lock().unwrap().decided,
+        vec![(tablet(), true)]
+    );
+}

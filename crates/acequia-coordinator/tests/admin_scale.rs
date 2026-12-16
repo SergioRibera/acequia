@@ -110,6 +110,8 @@ async fn company(h: &Harness) -> (Vec<GroupId>, Vec<DeviceId>) {
                 target: NewInviteTarget::User(user),
                 max_uses: None,
                 ttl: Duration::from_hours(1),
+                groups: Vec::new(),
+                approval: acequia_coordinator::model::InviteApproval::None,
             })
             .await
             .unwrap();

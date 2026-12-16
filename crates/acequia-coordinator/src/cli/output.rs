@@ -148,6 +148,12 @@ pub(super) fn invite_created(
         uses(invite.max_uses),
         invite.expires_at
     );
+    if !invite.groups.is_empty() {
+        eprintln!("owners join {}", names.group_list(&invite.groups));
+    }
+    if invite.approval.required() {
+        eprintln!("devices wait for approval: `acequia-coordinator device approve <device>`");
+    }
 }
 
 pub(super) fn invites(invites: &[Invite], names: &Names) {
@@ -279,9 +285,12 @@ pub(super) fn group(
 }
 
 fn state(device: &Device) -> String {
-    device
-        .revoked_at
-        .map_or_else(|| "live".to_owned(), |at| format!("revoked {at}"))
+    match (device.revoked_at, device.pending) {
+        (Some(at), true) => format!("rejected {at}"),
+        (Some(at), false) => format!("revoked {at}"),
+        (None, true) => "waiting for approval".to_owned(),
+        (None, false) => "live".to_owned(),
+    }
 }
 
 pub(super) fn devices(devices: &[Device], names: &Names) {

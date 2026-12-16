@@ -163,11 +163,22 @@ impl Control {
     }
 
     pub(crate) async fn invite(&self) -> String {
+        self.invite_with(acequia_coordinator::model::InviteApproval::None)
+            .await
+    }
+
+    /// A one-use code whose device waits for approval or not.
+    pub(crate) async fn invite_with(
+        &self,
+        approval: acequia_coordinator::model::InviteApproval,
+    ) -> String {
         self.admin
             .create_invite(NewInvite {
                 target: NewInviteTarget::RandomPlaceholder,
                 max_uses: Some(1),
                 ttl: Duration::from_secs(3600),
+                groups: Vec::new(),
+                approval,
             })
             .await
             .unwrap()

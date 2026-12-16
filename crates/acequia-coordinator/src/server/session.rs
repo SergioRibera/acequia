@@ -20,11 +20,11 @@ use std::sync::atomic::Ordering;
 
 use acequia_core::control::admin::{AdminError, AdminRequest, AdminResponse};
 use acequia_core::control::{
-    AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage, Connect,
-    ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Forget, HeldPair,
-    Incoming, InviteRejection, Lookup, LookupAnswer, LookupResult, NetmapAck, NetmapChunk,
-    NetmapPayload, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite,
-    RelayOffer, ServerHello, ServerMessage, TransferId, encode_value, split,
+    Approval, AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage,
+    Connect, ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Forget,
+    HeldPair, Incoming, InviteRejection, Lookup, LookupAnswer, LookupResult, NetmapAck,
+    NetmapChunk, NetmapPayload, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion,
+    RedeemInvite, RelayOffer, ServerHello, ServerMessage, TransferId, encode_value, split,
 };
 use acequia_core::{
     DeviceId, DevicePublicKey, NetmapVersion, OrgId, PostureReport, PostureRequired,
@@ -39,7 +39,7 @@ use super::sources::Source;
 use super::{Shared, decode, deliver_notices, encode, tell_exit_presence};
 use crate::error::Error;
 use crate::model::Clock;
-use crate::service::NetmapUpdate;
+use crate::service::{Admission, NetmapUpdate};
 
 /// Posture reports a session may send per second, sustained (one every
 /// ten seconds), and in a burst (reconnecting, checks flapping).
@@ -121,8 +121,23 @@ enum Phase {
     Hello,
     /// Waiting for a registration or authentication.
     Identify,
+    /// A device is registered or authenticated and waits for an admin's
+    /// approval: no netmap, relay, endpoints or requests until then.
+    Waiting(Box<Waiting>),
     /// A device is registered or authenticated.
     Streaming(Box<Streaming>),
+}
+
+/// State of a session whose device waits for approval. Memory only.
+#[derive(Debug)]
+struct Waiting {
+    device: DeviceId,
+    /// Woken when the device's netmap may have changed (approval changes
+    /// it) or a message for it arrives.
+    mailbox: Arc<Mailbox>,
+    /// What [`Session::stream`] gets once the device is approved.
+    budget: u32,
+    held: Vec<HeldPair>,
 }
 
 /// State of an authenticated session. Memory only.
@@ -335,9 +350,10 @@ impl<C: Clock + 'static> Session<C> {
         let mut idle = tokio::time::interval(config.session_timeout / 4);
         let session_timeout = config.session_timeout;
         let flow = loop {
-            let streaming = matches!(self.phase, Phase::Streaming(_));
+            let streaming = matches!(self.phase, Phase::Streaming(_) | Phase::Waiting(_));
             let mailbox = match &self.phase {
                 Phase::Streaming(streaming) => Some(Arc::clone(&streaming.mailbox)),
+                Phase::Waiting(waiting) => Some(Arc::clone(&waiting.mailbox)),
                 Phase::Hello | Phase::Identify => None,
             };
             let flow = tokio::select! {
@@ -369,6 +385,10 @@ impl<C: Clock + 'static> Session<C> {
                     if last_heard.elapsed() > session_timeout {
                         tracing::debug!(session = %self.id, "session silent; closing");
                         Flow::Close
+                    } else if matches!(self.phase, Phase::Waiting(_)) {
+                        // A decision on another replica reaches this one
+                        // through the revision; this catches a missed wake.
+                        self.recheck_approval().await
                     } else {
                         Flow::Continue
                     }
@@ -380,6 +400,9 @@ impl<C: Clock + 'static> Session<C> {
         };
         if flow == Flow::Linger {
             self.linger().await;
+        }
+        if let Phase::Waiting(waiting) = &self.phase {
+            self.shared.router.detach(waiting.device, self.id);
         }
         if let Phase::Streaming(streaming) = &self.phase {
             let device = streaming.device;
@@ -565,9 +588,30 @@ impl<C: Clock + 'static> Session<C> {
                 | ClientMessage::Admin(_)
                 | ClientMessage::Posture(_),
             ) => self.error(ControlError::NotAuthenticated).await,
-            (Phase::Streaming(_), ClientMessage::Redeem(_) | ClientMessage::Authenticate(_)) => {
-                self.error(ControlError::AlreadyAuthenticated).await
+            (
+                Phase::Streaming(_) | Phase::Waiting(_),
+                ClientMessage::Redeem(_) | ClientMessage::Authenticate(_),
+            ) => self.error(ControlError::AlreadyAuthenticated).await,
+            (Phase::Waiting(_), ClientMessage::Admin(request)) => {
+                let answer = AdminResponse {
+                    id: request.id,
+                    result: Err(AdminError::Forbidden),
+                };
+                self.send(ServerMessage::Admin(Box::new(answer))).await
             }
+            // Nothing to acknowledge, resync, publish or connect to before
+            // approval: dropped.
+            (
+                Phase::Waiting(_),
+                ClientMessage::Ack(_)
+                | ClientMessage::Resync(_)
+                | ClientMessage::Endpoints(_)
+                | ClientMessage::ChunkAck(_)
+                | ClientMessage::Connect(_)
+                | ClientMessage::Lookup(_)
+                | ClientMessage::Forget(_)
+                | ClientMessage::Posture(_),
+            ) => Flow::Continue,
             (_, ClientMessage::Hello(_)) => self.error(ControlError::UnexpectedMessage).await,
             (Phase::Streaming(_), ClientMessage::Ack(ack)) => self.ack(ack).await,
             (Phase::Streaming(_), ClientMessage::Resync(_)) => self.resync(),
@@ -592,12 +636,12 @@ impl<C: Clock + 'static> Session<C> {
             // "Retry later": the node backs off, the database is not read.
             return self.refuse(ControlError::Internal).await;
         }
-        let redeemed = self.shared.coordinator.redeem(&request).await;
+        let redeemed = self.shared.coordinator.redeem_noting(&request).await;
         if let Err(Error::InviteRejected(InviteRejection::Invalid)) = &redeemed {
             self.shared.redemptions.failed(source);
         }
         match redeemed {
-            Ok(registration) => {
+            Ok((registration, notice)) => {
                 let device = registration.record.id();
                 if self
                     .send(ServerMessage::Registered(Box::new(registration)))
@@ -606,7 +650,8 @@ impl<C: Clock + 'static> Session<C> {
                 {
                     return Flow::Close;
                 }
-                self.stream(device, None, request.outbound_budget, Vec::new())
+                deliver_notices(&self.shared, notice.into_iter().collect()).await;
+                self.admit(device, request.outbound_budget, Vec::new())
                     .await
             }
             Err(error) => self.failed(&error).await,
@@ -632,13 +677,87 @@ impl<C: Clock + 'static> Session<C> {
                         outbound_budget,
                         on_demand,
                     } = request;
-                    self.stream(device, netmap, outbound_budget, on_demand)
-                        .await
+                    match self.shared.coordinator.admission(device).await {
+                        Ok(Admission::Admitted) => {
+                            self.stream(device, netmap, outbound_budget, on_demand)
+                                .await
+                        }
+                        Ok(_) => self.admit(device, outbound_budget, on_demand).await,
+                        Err(error) => self.failed(&error).await,
+                    }
                 } else {
                     Flow::Linger
                 }
             }
             Err(error) => self.failed(&error).await,
+        }
+    }
+
+    /// Enters streaming as `device` when it is part of the network, or
+    /// waits for an admin's approval (telling the node) when it is not yet.
+    async fn admit(&mut self, device: DeviceId, budget: u32, held: Vec<HeldPair>) -> Flow {
+        match self.shared.coordinator.admission(device).await {
+            Ok(Admission::Admitted) => self.stream(device, None, budget, held).await,
+            Ok(Admission::Pending) => {
+                self.identified.store(true, Ordering::Relaxed);
+                let mailbox = Arc::new(Mailbox::new(self.inbox.clone()));
+                // Attached so messages for the device reach this session,
+                // on whatever replica they start.
+                self.shared
+                    .router
+                    .attach(device, self.id, Arc::clone(&mailbox));
+                self.phase = Phase::Waiting(Box::new(Waiting {
+                    device,
+                    mailbox,
+                    budget,
+                    held,
+                }));
+                tracing::info!(session = %self.id, %device, "device waits for approval");
+                self.send(ServerMessage::Approval(Approval::Pending)).await
+            }
+            Ok(Admission::Rejected) => self.turned_away(AuthRejection::NotApproved).await,
+            Ok(Admission::Gone) => self.turned_away(AuthRejection::Revoked).await,
+            Err(error) => self.failed(&error).await,
+        }
+    }
+
+    /// Looks again whether the waiting device was decided: streams once it
+    /// is approved, ends the session once it is turned away.
+    async fn recheck_approval(&mut self) -> Flow {
+        let Phase::Waiting(waiting) = &self.phase else {
+            return Flow::Continue;
+        };
+        let device = waiting.device;
+        match self.shared.coordinator.admission(device).await {
+            Ok(Admission::Pending) => Flow::Continue,
+            Ok(Admission::Admitted) => {
+                let Phase::Waiting(waiting) = std::mem::replace(&mut self.phase, Phase::Identify)
+                else {
+                    return Flow::Continue;
+                };
+                tracing::info!(session = %self.id, %device, "device approved");
+                if self.send(ServerMessage::Approval(Approval::Approved)).await != Flow::Continue {
+                    self.shared.router.detach(device, self.id);
+                    return Flow::Close;
+                }
+                let Waiting { budget, held, .. } = *waiting;
+                self.stream(device, None, budget, held).await
+            }
+            Ok(Admission::Rejected) => self.turned_away(AuthRejection::NotApproved).await,
+            Ok(Admission::Gone) => self.turned_away(AuthRejection::Revoked).await,
+            Err(error) => self.failed(&error).await,
+        }
+    }
+
+    /// Tells the node it may not join and ends the session.
+    async fn turned_away(&mut self, reason: AuthRejection) -> Flow {
+        tracing::info!(session = %self.id, ?reason, "device not admitted");
+        match self
+            .send(ServerMessage::Auth(AuthResult::Rejected(reason)))
+            .await
+        {
+            Flow::Continue => Flow::Linger,
+            flow => flow,
         }
     }
 
@@ -761,6 +880,11 @@ impl<C: Clock + 'static> Session<C> {
     /// A message for the node from elsewhere. An [`Incoming`] makes its
     /// sender an inbound pair first.
     async fn push(&mut self, message: ServerMessage) -> Flow {
+        if matches!(self.phase, Phase::Waiting(_)) {
+            // Only a decision matters before approval; look it up rather
+            // than trusting which message arrived.
+            return self.recheck_approval().await;
+        }
         let ServerMessage::Incoming(incoming) = message else {
             return self.send(message).await;
         };
@@ -817,7 +941,7 @@ impl<C: Clock + 'static> Session<C> {
     fn allowed(&mut self) -> bool {
         match &mut self.phase {
             Phase::Streaming(streaming) => streaming.limiter.take(),
-            Phase::Hello | Phase::Identify => false,
+            Phase::Hello | Phase::Identify | Phase::Waiting(_) => false,
         }
     }
 
@@ -988,7 +1112,7 @@ impl<C: Clock + 'static> Session<C> {
                 return Flow::Continue;
             }
             Phase::Streaming(streaming) => streaming.sent,
-            Phase::Hello | Phase::Identify => return Flow::Continue,
+            Phase::Hello | Phase::Identify | Phase::Waiting(_) => return Flow::Continue,
         };
         self.shared
             .stats
@@ -1004,7 +1128,7 @@ impl<C: Clock + 'static> Session<C> {
         }
         let held = match &self.phase {
             Phase::Streaming(streaming) => streaming.pairs.held(),
-            Phase::Hello | Phase::Identify => Vec::new(),
+            Phase::Hello | Phase::Identify | Phase::Waiting(_) => Vec::new(),
         };
         if held.is_empty() {
             return Flow::Continue;
@@ -1276,6 +1400,18 @@ impl<C: Clock + 'static> Session<C> {
     }
 
     async fn drain_mailbox(&mut self) -> Flow {
+        if let Phase::Waiting(waiting) = &self.phase {
+            if waiting.mailbox.replaced() {
+                tracing::debug!(session = %self.id, "a newer session of the device took over");
+                return Flow::Close;
+            }
+            // Nothing is published before approval.
+            drop(waiting.mailbox.take_endpoints());
+            if waiting.mailbox.take_stale() {
+                return self.recheck_approval().await;
+            }
+            return Flow::Continue;
+        }
         let Phase::Streaming(streaming) = &self.phase else {
             return Flow::Continue;
         };

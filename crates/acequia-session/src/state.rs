@@ -321,6 +321,7 @@ impl State {
             ServerMessage::Notice(notice) => Ok(vec![Action::Notice(*notice)]),
             ServerMessage::PostureRequired(required) => Ok(vec![Action::PostureRequired(required)]),
             ServerMessage::Relay(offer) => Ok(vec![Action::Relay(offer.port)]),
+            ServerMessage::Approval(approval) => Ok(vec![Action::Emit(Event::Approval(approval))]),
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
             ServerMessage::Auth(AuthResult::Rejected(reason)) => Err(Stop::Rejected(reason).into()),

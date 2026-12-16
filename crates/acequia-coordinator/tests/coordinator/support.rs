@@ -127,6 +127,8 @@ impl Harness {
                 target,
                 max_uses: Some(1),
                 ttl: std::time::Duration::from_hours(1),
+                groups: Vec::new(),
+                approval: acequia_coordinator::model::InviteApproval::None,
             })
             .await
             .unwrap();
