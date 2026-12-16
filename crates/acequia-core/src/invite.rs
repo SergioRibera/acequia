@@ -129,6 +129,17 @@ impl InviteCode {
         })
     }
 
+    /// The code of invite `id` with a known secret: fixtures and demo
+    /// data that must render the same link (and QR code) every time.
+    /// Real invites use [`InviteCode::generate`].
+    #[must_use]
+    pub const fn from_parts(id: LocalId, secret: [u8; SECRET_LEN]) -> Self {
+        Self {
+            id,
+            secret: InviteSecret(secret),
+        }
+    }
+
     /// The invite this code redeems.
     #[must_use]
     pub const fn id(&self) -> LocalId {
