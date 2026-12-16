@@ -379,6 +379,14 @@ pub enum Membership {
         /// The active network's domain.
         domain: OrgDomain,
     },
+    /// The device keeps as many networks as it may (N20): one has to be
+    /// removed before this one can be added.
+    TooManyNetworks {
+        /// Networks saved.
+        saved: u8,
+        /// The most a device keeps.
+        limit: u8,
+    },
 }
 
 impl Membership {
@@ -390,6 +398,11 @@ impl Membership {
             return Self::Member {
                 name: saved.device_name.clone(),
             };
+        }
+        if let Some(JoinError::TooManyNetworks { saved, limit }) =
+            JoinError::limit(networks.networks.len())
+        {
+            return Self::TooManyNetworks { saved, limit };
         }
         match login {
             LoginState::LoggedOut => Self::None,
@@ -408,11 +421,14 @@ impl Membership {
     /// # Errors
     ///
     /// [`JoinError::AlreadyMember`] when the link's organization is
-    /// already saved.
+    /// already saved, [`JoinError::TooManyNetworks`] at the limit.
     pub fn admits_join(self) -> Result<(), JoinError> {
         match self {
             Self::None | Self::Registering | Self::Other { .. } => Ok(()),
             Self::Member { name } => Err(JoinError::AlreadyMember { name }),
+            Self::TooManyNetworks { saved, limit } => {
+                Err(JoinError::TooManyNetworks { saved, limit })
+            }
         }
     }
 }
@@ -451,6 +467,26 @@ pub enum JoinError {
     /// E08: the link is from a newer format.
     #[error("the invitation link is from a newer acequia; update this app")]
     NewerVersion,
+    /// N20: the device keeps as many networks as it may; nothing was sent.
+    #[error("this device already keeps {saved} of {limit} networks; remove one first")]
+    TooManyNetworks {
+        /// Networks saved.
+        saved: u8,
+        /// The most a device keeps ([`MAX_NETWORKS`]).
+        limit: u8,
+    },
+}
+
+impl JoinError {
+    /// The refusal of a new network while `saved` networks are kept, if
+    /// any.
+    #[must_use]
+    pub fn limit(saved: usize) -> Option<Self> {
+        (saved >= MAX_NETWORKS).then(|| Self::TooManyNetworks {
+            saved: u8::try_from(saved).unwrap_or(u8::MAX),
+            limit: u8::try_from(MAX_NETWORKS).unwrap_or(u8::MAX),
+        })
+    }
 }
 
 /// Which pinned key the coordinator did not match, with what was

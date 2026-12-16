@@ -217,9 +217,6 @@ pub enum NetworkError {
     /// The organization removed this device.
     #[error("the network removed this device")]
     Revoked,
-    /// [`MAX_NETWORKS`] are saved already.
-    #[error("this device already keeps {MAX_NETWORKS} networks; remove one first")]
-    Limit,
     /// The last check of this network ran less than a minute ago.
     #[error("this network was checked less than a minute ago")]
     TooSoon,
