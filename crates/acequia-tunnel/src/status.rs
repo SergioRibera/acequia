@@ -15,12 +15,12 @@ use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use acequia_core::control::admin::Notice;
-use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgPrefix, OutboundMode};
+use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgId, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
 use acequia_ipc::{
     BlocklistStatus, DnsStats, DnsStatus, Event, ExitNodeInfo, ExitStatus, JoinError, LoginState,
-    NetmapInfo, PeerInfo, PeerPage, PostureState, Preferences, SelfDevice, SessionState, Status,
-    SystemDns, Topics, Traffic, TunnelState,
+    NetmapInfo, Networks, PeerInfo, PeerPage, PostureState, Preferences, SelfDevice, SessionState,
+    Status, SwitchProgress, SystemDns, Topics, Traffic, TunnelState,
 };
 use tokio::sync::watch;
 
@@ -60,6 +60,10 @@ pub struct Core {
     pub enroll_error: Option<acequia_core::control::LoginRejection>,
     pub dns: DnsCore,
     pub exit: ExitStatus,
+    /// The saved networks and the active one.
+    pub networks: Networks,
+    /// The switch under way, until its target is up.
+    pub switch: Option<SwitchProgress>,
 }
 
 /// DNS state the daemon task maintains.
@@ -298,7 +302,50 @@ impl Shared {
             join_error: core.join_error,
             enroll_error: core.enroll_error,
             exit: core.exit,
+            network: core.networks.active,
+            switch: core.switch,
         }
+    }
+
+    /// The saved networks now.
+    pub fn networks(&self) -> Networks {
+        read(&self.core).networks.clone()
+    }
+
+    /// Replaces the saved networks and tells state subscribers when they
+    /// changed.
+    pub fn set_networks(&self, networks: Networks) {
+        let changed = {
+            let mut core = write(&self.core);
+            let changed = core.networks != networks;
+            core.networks = networks;
+            changed
+        };
+        if changed {
+            self.publish(
+                &Event::NetworksChanged(Box::new(self.networks())),
+                |topics| topics.state,
+            );
+        }
+    }
+
+    /// Records the switch under way (`None`: none) and tells state
+    /// subscribers about a new step.
+    pub fn set_switch(&self, switch: Option<SwitchProgress>) {
+        let changed = {
+            let mut core = write(&self.core);
+            let changed = core.switch != switch;
+            core.switch = switch;
+            changed
+        };
+        if changed && let Some(progress) = switch {
+            self.publish(&Event::SwitchProgress(progress), |topics| topics.state);
+        }
+    }
+
+    /// Tells state subscribers that `to` is the active network now.
+    pub fn publish_switched(&self, from: Option<OrgId>, to: Option<OrgId>) {
+        self.publish(&Event::NetworkSwitched { from, to }, |topics| topics.state);
     }
 
     /// The exit nodes the node may use, sorted by name.

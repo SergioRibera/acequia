@@ -220,6 +220,8 @@ fn per_part() {
                 blocklists: Vec::new(),
             },
             exit: acequia_ipc::ExitStatus::default(),
+            networks: acequia_ipc::Networks::default(),
+            switch: None,
         },
         Arc::clone(&resolver),
         Arc::new(LogRing::with_capacity(10)),

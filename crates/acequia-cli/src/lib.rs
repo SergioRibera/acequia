@@ -91,6 +91,10 @@ pub enum Command {
         /// the registration.
         #[arg(long)]
         no_wait: bool,
+        /// Save the new network without switching to it when another one
+        /// is active.
+        #[arg(long)]
+        no_switch: bool,
     },
     /// Sign in with one of the organization's identity providers: registers
     /// this device under your account, or makes this device's guest
@@ -287,8 +291,9 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             coordinator,
             coordinator_key,
             no_wait,
+            no_switch,
         } => {
-            let login = login_request(&code, name, coordinator, coordinator_key)?;
+            let login = login_request(&code, name, coordinator, coordinator_key, !no_switch)?;
             if let Request::Join(join) = &login {
                 inspect(&client, &join.link, out)?;
             }
@@ -492,6 +497,7 @@ fn login_request(
     name: Option<String>,
     coordinator: Option<SocketAddr>,
     coordinator_key: Option<String>,
+    activate: bool,
 ) -> Result<Request, CliError> {
     let invite = if invite == "-" {
         let mut line = String::new();
@@ -527,7 +533,11 @@ fn login_request(
                 reason: error.to_string(),
             })?;
         return Ok(match link {
-            JoinLink::Invite(link) => Request::Join(Box::new(Join { link, name })),
+            JoinLink::Invite(link) => Request::Join(Box::new(Join {
+                link,
+                name,
+                activate,
+            })),
             JoinLink::Open(link) => Request::Enroll(Box::new(EnrollRequest {
                 target: EnrollTarget {
                     link: Some(link),
@@ -535,6 +545,7 @@ fn login_request(
                 },
                 via: EnrollVia::Open,
                 name,
+                activate,
             })),
         });
     }
@@ -544,7 +555,7 @@ fn login_request(
             what: "invite code",
             reason: error.to_string(),
         })?;
-    login_code(code, name, coordinator, coordinator_key)
+    login_code(code, name, coordinator, coordinator_key, activate)
 }
 
 /// The arguments of `sign-in`.
@@ -625,6 +636,7 @@ fn login_code(
     name: Option<DeviceName>,
     coordinator: Option<SocketAddr>,
     coordinator_key: Option<String>,
+    activate: bool,
 ) -> Result<Request, CliError> {
     let coordinator = match (coordinator, coordinator_key) {
         (Some(address), Some(key)) => Some(CoordinatorTarget {
@@ -644,6 +656,7 @@ fn login_code(
         name,
         coordinator,
         org_key: None,
+        activate,
     })))
 }
 
@@ -810,14 +823,14 @@ mod tests {
     #[test]
     fn invalid_arguments_are_refused_before_any_request() {
         assert!(matches!(
-            login_request("not-a-code", None, None, None),
+            login_request("not-a-code", None, None, None, true),
             Err(CliError::Argument {
                 what: "invite code",
                 ..
             })
         ));
         assert!(matches!(
-            login_request("acequia://join?v=1&p=AAAA", None, None, None),
+            login_request("acequia://join?v=1&p=AAAA", None, None, None, true),
             Err(CliError::Argument {
                 what: "invite link",
                 ..
@@ -828,7 +841,8 @@ mod tests {
                 "acequia://join?v=1&p=AAAA",
                 None,
                 Some("192.0.2.1:7447".parse().unwrap()),
-                Some("00".repeat(32))
+                Some("00".repeat(32)),
+                true
             ),
             Err(CliError::Argument {
                 what: "coordinator",

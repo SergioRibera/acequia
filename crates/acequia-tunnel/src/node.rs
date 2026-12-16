@@ -336,12 +336,18 @@ impl TunnelNode {
             Request::InspectInvite(link) => Ok(Reply::Invite(Box::new(InvitePreview::new(
                 &link,
                 &self.shared.status().login,
+                &self.shared.networks(),
             )))),
+            Request::Networks => Ok(Reply::Networks(Box::new(self.shared.networks()))),
             Request::Join(join) => {
-                InvitePreview::new(&join.link, &self.shared.status().login)
-                    .membership
-                    .admits_join()
-                    .map_err(IpcError::Join)?;
+                InvitePreview::new(
+                    &join.link,
+                    &self.shared.status().login,
+                    &self.shared.networks(),
+                )
+                .membership
+                .admits_join()
+                .map_err(IpcError::Join)?;
                 let address = CoordinatorResolver::default()
                     .resolve(join.link.coordinators())
                     .await
@@ -390,7 +396,12 @@ impl TunnelNode {
             | Request::Down
             | Request::Login(_)
             | Request::Logout
-            | Request::SetPreferences(_) => {
+            | Request::SetPreferences(_)
+            | Request::SwitchNetwork { .. }
+            | Request::CancelSwitch
+            | Request::RenameNetwork { .. }
+            | Request::RemoveNetwork { .. }
+            | Request::CheckNetwork { .. } => {
                 let (reply, answer) = oneshot::channel();
                 self.ask(Command::Request(request, reply), answer, CHANGE_WAIT)
                     .await

@@ -1873,7 +1873,11 @@ impl Backend for MockBackend {
                 })?;
             let mut info = InviteInfo::new(
                 &link,
-                &acequia_ipc::InvitePreview::new(&link, &acequia_ipc::LoginState::LoggedOut),
+                &acequia_ipc::InvitePreview::new(
+                    &link,
+                    &acequia_ipc::LoginState::LoggedOut,
+                    &acequia_ipc::Networks::default(),
+                ),
             );
             if w.status.enrollment == Enrollment::Enrolled {
                 info.membership = if info.domain == w.status.org {

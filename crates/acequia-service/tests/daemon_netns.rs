@@ -759,6 +759,7 @@ async fn a_local_user_joins_and_operates_until_an_administrator_resets() {
     // asks for its own.
     let join = |link: InviteLink, name: &str| {
         Request::Join(Box::new(acequia_ipc::Join {
+            activate: true,
             link,
             name: Some(DeviceName::try_from(name).unwrap()),
         }))

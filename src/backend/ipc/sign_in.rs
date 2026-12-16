@@ -165,6 +165,7 @@ pub(super) fn sign_in(client: Client, state: JoiningState, name: String) -> Pend
             target: joining.target,
             via: EnrollVia::Login(proof),
             name: None,
+            activate: true,
         }));
         match client
             .request_async(&enroll)
@@ -198,6 +199,7 @@ pub(super) fn join_open(
             target: joining.target,
             via: EnrollVia::Open,
             name,
+            activate: true,
         }));
         match client
             .request_async(&enroll)

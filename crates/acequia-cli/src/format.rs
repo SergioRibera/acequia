@@ -288,6 +288,8 @@ mod tests {
             join_error: None,
             enroll_error: None,
             exit: acequia_ipc::ExitStatus::default(),
+            network: None,
+            switch: None,
         };
         let report = status_report(&status);
         assert!(report.contains("not logged in"));

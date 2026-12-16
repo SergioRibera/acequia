@@ -9,11 +9,11 @@ use std::time::Instant;
 
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, AdminRequest, Notice};
 use acequia_core::control::{
-    AuthRejection, AuthResult, Authenticate, ChunkAck, ClientMessage, Connect, ConnectResult, ControlError,
-    Enroll, Forget, Incoming, LoginCall, LoginRejection, LoginReply, LoginRequest, LoginResponse,
-    Lookup, LookupAnswer, LookupKey, LookupResult, NetmapAck, NetmapChunk, NetmapPayload, OnDemand,
-    OnDemandPeer, ProtocolVersion, RedeemInvite, Registration, RequestId, ResyncReason,
-    ResyncRequest, ServerHello, ServerMessage,
+    AuthRejection, AuthResult, Authenticate, ChunkAck, ClientMessage, Connect, ConnectResult,
+    ControlError, Enroll, Forget, Incoming, LoginCall, LoginRejection, LoginReply, LoginRequest,
+    LoginResponse, Lookup, LookupAnswer, LookupKey, LookupResult, NetmapAck, NetmapChunk,
+    NetmapPayload, OnDemand, OnDemandPeer, ProtocolVersion, RedeemInvite, Registration, RequestId,
+    ResyncReason, ResyncRequest, ServerHello, ServerMessage,
 };
 use acequia_core::{
     DeviceId, DevicePublicKey, Netmap, NetmapDelta, OrgId, OrgPublicKey, Peer, TrustedOrgs,

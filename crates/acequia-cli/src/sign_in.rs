@@ -138,6 +138,7 @@ pub fn sign_in(
         target: request.target,
         via: EnrollVia::Login(proof),
         name: request.name,
+        activate: true,
     }));
     login_and_wait(client, &enroll, request.wait, out)
 }

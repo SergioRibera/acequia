@@ -142,6 +142,7 @@ impl Phone {
             StartOptions {
                 login: None,
                 join: Some(acequia_ipc::Join {
+                    activate: true,
                     link: control.link().await,
                     name,
                 }),
@@ -149,6 +150,7 @@ impl Phone {
         } else {
             StartOptions {
                 login: Some(acequia_ipc::Login {
+                    activate: true,
                     code: control.invite().await,
                     name,
                     coordinator: Some(control.target),

@@ -424,6 +424,8 @@ fn initial_core(identity: Option<&Identity>, prefs: &Prefs) -> Core {
             blocklists: Vec::new(),
         },
         exit: ExitStatus::default(),
+        networks: acequia_ipc::Networks::default(),
+        switch: None,
     }
 }
 

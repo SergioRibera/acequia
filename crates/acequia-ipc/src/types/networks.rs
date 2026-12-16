@@ -244,7 +244,10 @@ mod tests {
 
     #[test]
     fn labels_are_trimmed_and_bounded() {
-        assert_eq!(NetworkLabel::try_from("  Trabajo ").unwrap().as_str(), "Trabajo");
+        assert_eq!(
+            NetworkLabel::try_from("  Trabajo ").unwrap().as_str(),
+            "Trabajo"
+        );
         assert!(NetworkLabel::try_from("").is_err());
         assert!(NetworkLabel::try_from("   ").is_err());
         assert!(NetworkLabel::try_from("a\nb").is_err());
@@ -256,7 +259,10 @@ mod tests {
     #[test]
     fn derived_labels_fit() {
         let domain = OrgDomain::try_from("acme.example").unwrap();
-        assert_eq!(NetworkLabel::derived(None, &domain).as_str(), "acme.example");
+        assert_eq!(
+            NetworkLabel::derived(None, &domain).as_str(),
+            "acme.example"
+        );
         let long = OrgName::try_from("Una organizacion con un nombre bastante largo").unwrap();
         let label = NetworkLabel::derived(Some(&long), &domain);
         assert_eq!(label.as_str().chars().count(), NetworkLabel::MAX_CHARS);

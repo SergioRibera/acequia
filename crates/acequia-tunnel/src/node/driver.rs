@@ -172,6 +172,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 blocklists: Vec::new(),
             },
             exit: ExitStatus::default(),
+            networks: acequia_ipc::Networks::default(),
+            switch: None,
         };
         let shared = Arc::new(Shared::new(core, Arc::clone(&resolver), logs));
         shared.set_sink(sink);
@@ -385,7 +387,15 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::Join(_)
             | Request::Enrollment(_)
             | Request::LoginStart(_)
-            | Request::LinkLogin(_) => Err(IpcError::Malformed),
+            | Request::LinkLogin(_)
+            | Request::Networks => Err(IpcError::Malformed),
+            Request::CheckNetwork { .. }
+            | Request::SwitchNetwork { .. }
+            | Request::CancelSwitch
+            | Request::RenameNetwork { .. }
+            | Request::RemoveNetwork { .. } => Err(IpcError::Invalid(
+                "saved networks are not supported on this device yet".to_owned(),
+            )),
         }
     }
 

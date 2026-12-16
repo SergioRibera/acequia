@@ -234,11 +234,8 @@ async fn a_device_leaves_by_itself(h: Harness) {
         Standing::Refused(AuthRejection::Revoked)
     );
     dormant::leave(&config, device, org_key).await.unwrap();
-    let (_session, mut events) = Session::start(
-        config,
-        Credentials::Device { device, org_key },
-        None,
-    );
+    let (_session, mut events) =
+        Session::start(config, Credentials::Device { device, org_key }, None);
     let stop = until(&mut events, |event| match event {
         Event::Stopped(stop) => Some(stop),
         _ => None,

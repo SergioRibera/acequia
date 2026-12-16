@@ -466,7 +466,14 @@ impl Backend for IpcBackend {
                                 Some(peers) => BackendEvent::Peers(peers),
                                 None => continue,
                             },
-                            Ok(Event::Notice(_) | Event::Posture(_)) | Err(_) => continue,
+                            Ok(
+                                Event::Notice(_)
+                                | Event::Posture(_)
+                                | Event::NetworkSwitched { .. }
+                                | Event::SwitchProgress(_)
+                                | Event::NetworksChanged(_),
+                            )
+                            | Err(_) => continue,
                         };
                         if tx.unbounded_send(mapped).is_err() {
                             return;
@@ -788,6 +795,7 @@ impl Backend for IpcBackend {
             name: None,
             coordinator: None,
             org_key: None,
+            activate: true,
         })));
         Box::pin(async move {
             call.await.map_err(join_refusal)?;
@@ -829,7 +837,11 @@ impl Backend for IpcBackend {
                 }
             }
         };
-        let call = self.call(Request::Join(Box::new(Join { link, name })));
+        let call = self.call(Request::Join(Box::new(Join {
+            link,
+            name,
+            activate: true,
+        })));
         let client = self.client.clone();
         Box::pin(async move {
             call.await.map_err(join_refusal)?;

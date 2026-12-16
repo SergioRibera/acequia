@@ -51,6 +51,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 fn login_request() -> Request {
     let code = InviteCode::generate(acequia_core::LocalId::random().unwrap()).unwrap();
     Request::Login(Box::new(Login {
+        activate: true,
         code,
         name: None,
         coordinator: None,
@@ -110,6 +111,7 @@ async fn links_are_inspected_and_joined_by_anyone_while_nobody_holds_the_device(
     // Nobody holds the device: an ordinary user gets as far as resolving
     // the link's coordinator, like an administrator.
     let join = Request::Join(Box::new(Join {
+        activate: true,
         link: link.clone(),
         name: None,
     }));
@@ -469,6 +471,7 @@ async fn admin_calls_notices_and_posture_need_the_operator() {
 fn unreachable_login() -> Request {
     let code = InviteCode::generate(acequia_core::LocalId::random().unwrap()).unwrap();
     Request::Login(Box::new(Login {
+        activate: true,
         code,
         name: Some(DeviceName::try_from("laptop").unwrap()),
         coordinator: Some(CoordinatorTarget {
@@ -745,6 +748,7 @@ fn open_enroll() -> Request {
     )
     .unwrap();
     Request::Enroll(Box::new(EnrollRequest {
+        activate: true,
         target: EnrollTarget {
             link: Some(link),
             ..EnrollTarget::default()
