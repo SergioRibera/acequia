@@ -33,10 +33,10 @@ use crate::backend::types::{
     DeviceApproval, DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsAdmin, DnsGroup, DnsInfo,
     Enrollment, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, GroupDetail,
     GroupId, GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure, Invite,
-    InviteInfo, Mailbox, Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Peer, PeerDetail,
-    PeerPath, PickScope, PolicyVersion, Preview, RequestDetail, RequestId, Role, RoleDetail,
-    RoleSummary, Rule, RuleFilter, RuleId, RuleList, SearchResults, SelfExplanation, Share, Status,
-    Submitted, TargetKind, UserDetail, UserId, UserSummary,
+    InviteInfo, JoinProblem, Mailbox, Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Peer,
+    PeerDetail, PeerPath, PickScope, PolicyVersion, Preview, RequestDetail, RequestId, Role,
+    RoleDetail, RoleSummary, Rule, RuleFilter, RuleId, RuleList, SearchResults, SelfExplanation,
+    Share, Status, Submitted, TargetKind, UserDetail, UserId, UserSummary,
 };
 
 /// How long the notice relay waits before subscribing again after the
@@ -105,14 +105,50 @@ impl IpcBackend {
 }
 
 fn parse_link(text: &str) -> Result<acequia_core::InviteLink, BackendError> {
-    text.parse()
-        .map_err(|_| BackendError::Refused("El enlace de invitación no es válido.".into()))
+    text.parse::<acequia_core::InviteLink>().map_err(|error| {
+        BackendError::Join(JoinProblem::from(&acequia_ipc::JoinError::from(&error)))
+    })
+}
+
+/// How long [`Backend::join`] follows a registration before giving up.
+const JOIN_WAIT: Duration = Duration::from_secs(40);
+/// How often it reads the state meanwhile.
+const JOIN_POLL: Duration = Duration::from_millis(300);
+
+/// Follows the state after a join was accepted until the coordinator
+/// registered the device or refused it.
+async fn join_outcome(client: &Client) -> Result<Enrollment, BackendError> {
+    let deadline = std::time::Instant::now() + JOIN_WAIT;
+    while std::time::Instant::now() < deadline {
+        let Reply::Status(status) = client
+            .request_async(&Request::Status)
+            .await
+            .map_err(map_error)?
+        else {
+            return Err(unexpected());
+        };
+        match status.login {
+            LoginState::LoggedIn(_) => return Ok(Enrollment::Enrolled),
+            LoginState::LoggedOut => {
+                return Err(match (&status.join_error, &status.last_error) {
+                    (Some(error), _) => BackendError::Join(JoinProblem::from(error)),
+                    (None, Some(reason)) => BackendError::Refused(reason.clone()),
+                    (None, None) => BackendError::Refused("No se pudo unir a la red.".into()),
+                });
+            }
+            LoginState::Registering => async_io::Timer::after(JOIN_POLL).await,
+        };
+    }
+    Err(BackendError::CoordinatorUnreachable)
 }
 
 fn map_error(err: ClientError) -> BackendError {
     match err {
         ClientError::Transport(_) | ClientError::Codec(_) => BackendError::ServiceDown,
         ClientError::Service(IpcError::Denied) => BackendError::Denied,
+        ClientError::Service(IpcError::Join(error)) => {
+            BackendError::Join(JoinProblem::from(&error))
+        }
         ClientError::Service(other) => BackendError::Refused(other.to_string()),
     }
 }
@@ -710,10 +746,10 @@ impl Backend for IpcBackend {
             Ok(link) => link,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
-        let call = self.call(Request::InspectInvite(Box::new(link)));
+        let call = self.call(Request::InspectInvite(Box::new(link.clone())));
         Box::pin(async move {
             match call.await? {
-                Reply::Invite(preview) => Ok(InviteInfo::from(&*preview)),
+                Reply::Invite(preview) => Ok(InviteInfo::new(&link, &preview)),
                 _ => Err(unexpected()),
             }
         })
@@ -740,9 +776,10 @@ impl Backend for IpcBackend {
             }
         };
         let call = self.call(Request::Join(Box::new(Join { link, name })));
+        let client = self.client.clone();
         Box::pin(async move {
             call.await?;
-            Ok(Enrollment::Enrolled)
+            join_outcome(&client).await
         })
     }
 

@@ -140,6 +140,9 @@ istmo-opener          = "0.1.1-alpha.11"
 istmo-notifications   = "0.1.1-alpha.11"
 # Native share sheet for invitation links.
 istmo-share           = "0.1.1-alpha.11"
+# Camera QR scanner for invite links (Google code scanner on Android,
+# AVFoundation on iOS; desktop answers "unavailable").
+istmo-barcode-scanner = "0.1.1-alpha.11"
 
 # UI. `engine`: text measurement for wrapping chip rows (ui::measure).
 # Freya's defaults minus `gpu`, which every target but iOS adds below:
@@ -245,6 +248,7 @@ tempfile.workspace = true
 istmo                = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
 istmo-android        = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
 istmo-autostart      = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
+istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
 istmo-build          = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
 istmo-core           = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }
 istmo-ios            = { git = "https://github.com/SergioRibera/istmo", rev = "cf19e073ceb411b15f08c3082564abae39b89659" }

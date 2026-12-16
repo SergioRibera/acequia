@@ -1,7 +1,7 @@
 //! The coordinator's admin types (`acequia_core::control::admin`) as the
 //! screens show them, and back.
 
-use crate::backend::types::{InviteInfo, InviteMembership};
+use crate::backend::types::{InviteInfo, InviteMembership, JoinProblem, PinnedKey};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -803,20 +803,36 @@ pub(super) fn diff(change: &app::Change, current_version: u64) -> Vec<DiffRow> {
     }
 }
 
-impl From<&acequia_ipc::InvitePreview> for InviteInfo {
-    fn from(preview: &acequia_ipc::InvitePreview) -> Self {
-        let org = preview.org.to_string();
-        let fingerprint = org
-            .as_bytes()
-            .chunks(4)
-            .take(4)
-            .map(|group| String::from_utf8_lossy(group).into_owned())
-            .collect::<Vec<_>>()
-            .join(" ");
+/// The first 16 hex digits of `hex` in groups of four, as people compare
+/// them.
+fn fingerprint(hex: &str) -> String {
+    hex.as_bytes()
+        .chunks(4)
+        .take(4)
+        .map(|group| String::from_utf8_lossy(group).into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl InviteInfo {
+    /// What `link` joins, as `preview` (the service's reading of it) says.
+    pub(crate) fn new(
+        link: &acequia_core::InviteLink,
+        preview: &acequia_ipc::InvitePreview,
+    ) -> Self {
+        let code = link.code().to_string();
         Self {
+            name: preview.name.as_ref().map(ToString::to_string),
             domain: preview.domain.to_string(),
-            fingerprint,
-            coordinators: preview.endpoints.iter().map(ToString::to_string).collect(),
+            fingerprint: fingerprint(&preview.org.to_string()),
+            coordinators: preview
+                .coordinators
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            coordinator_fingerprint: fingerprint(&preview.coordinator_key.to_string()),
+            // `aq-` and the first group: the selector, never the secret.
+            invite: code.get(..11).unwrap_or_default().to_owned(),
             membership: match &preview.membership {
                 acequia_ipc::Membership::None => InviteMembership::None,
                 acequia_ipc::Membership::Registering => InviteMembership::Registering,
@@ -827,6 +843,37 @@ impl From<&acequia_ipc::InvitePreview> for InviteInfo {
                     domain: domain.to_string(),
                 },
             },
+        }
+    }
+}
+
+impl From<&acequia_ipc::JoinError> for JoinProblem {
+    fn from(error: &acequia_ipc::JoinError) -> Self {
+        use acequia_ipc::{JoinError, PinMismatch};
+        match error {
+            JoinError::Expired => Self::Expired,
+            JoinError::UsedUp => Self::UsedUp,
+            JoinError::Revoked => Self::Revoked,
+            JoinError::KeyMismatch(mismatch) => match **mismatch {
+                PinMismatch::Coordinator { expected } => Self::KeyMismatch {
+                    key: PinnedKey::Coordinator,
+                    expected: fingerprint(&expected.to_string()),
+                    received: None,
+                },
+                PinMismatch::Organization { expected, received } => Self::KeyMismatch {
+                    key: PinnedKey::Organization,
+                    expected: fingerprint(&expected.to_string()),
+                    received: Some(fingerprint(&received.to_string())),
+                },
+            },
+            JoinError::OtherNetwork { domain } => Self::OtherNetwork {
+                domain: domain.to_string(),
+            },
+            JoinError::AlreadyMember { name } => Self::AlreadyMember {
+                device: name.to_string(),
+            },
+            JoinError::Damaged => Self::Damaged,
+            JoinError::NewerVersion => Self::NewerVersion,
         }
     }
 }

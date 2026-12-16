@@ -31,8 +31,8 @@ monochrome = "assets/icon-monochrome.xml"
 # Info.plist entries on top of the ones plugins declare (e.g. a localised
 # usage description). They land between the `istmo:background` markers
 # of Info.plist.
-# [app.info_plist]
-# NSCameraUsageDescription = "Scan the QR code on your ticket."
+[app.info_plist]
+NSCameraUsageDescription = "Scan the QR code of an invitation to join a network."
 
 # File types the app opens: Android intent filters (between the
 # `istmo:documents` markers of AndroidManifest.xml), iOS document types.

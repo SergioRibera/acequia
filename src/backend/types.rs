@@ -257,13 +257,20 @@ pub struct CoordinatorInfo {
 /// link's claim and the fingerprint is what an admin can confirm.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct InviteInfo {
+    /// The organization's display name, as the link claims it (never
+    /// "verified").
+    pub name: Option<String>,
     /// The organization domain the link names.
     pub domain: String,
-    /// Short fingerprint of the organization key joining pins, in groups
-    /// of four hex digits (`3f9a 0c12 77de 41b0`).
+    /// Short fingerprint of the organization joining pins, in groups of
+    /// four hex digits (`3f9a 0c12 77de 41b0`).
     pub fingerprint: String,
     /// Coordinator endpoints (`host:port`), in the order tried.
     pub coordinators: Vec<String>,
+    /// Short fingerprint of the coordinator key joining pins.
+    pub coordinator_fingerprint: String,
+    /// The invite's selector (`aq-rs3bbeap`), safe to show and log.
+    pub invite: String,
     /// How the link relates to this device's registration.
     pub membership: InviteMembership,
 }
@@ -279,6 +286,51 @@ pub enum InviteMembership {
     Member { device: String },
     /// In another network (this domain): leaving it comes first.
     Other { domain: String },
+}
+
+/// Why joining with an invite failed: one variant per error board of
+/// design/invites.md.
+#[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
+pub enum JoinProblem {
+    /// E01.
+    #[error("la invitación venció")]
+    Expired,
+    /// E02.
+    #[error("la invitación ya se usó")]
+    UsedUp,
+    /// E03.
+    #[error("la invitación fue revocada")]
+    Revoked,
+    /// E04: the coordinator answered with another key; fingerprints as
+    /// [`InviteInfo::fingerprint`].
+    #[error("el coordinador respondió con otra clave")]
+    KeyMismatch {
+        key: PinnedKey,
+        expected: String,
+        /// Not known when the handshake failed (coordinator key).
+        received: Option<String>,
+    },
+    /// E05.
+    #[error("este equipo ya está en otra red ({domain})")]
+    OtherNetwork { domain: String },
+    /// E06.
+    #[error("este equipo ya está en esta red como {device}")]
+    AlreadyMember { device: String },
+    /// E07: the link is damaged, or the coordinator knows no such invite.
+    #[error("el enlace está dañado o incompleto")]
+    Damaged,
+    /// E08.
+    #[error("el enlace es de una versión más nueva; actualizá acequia")]
+    NewerVersion,
+}
+
+/// Which key of an invite link did not match.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PinnedKey {
+    /// The coordinator's transport key.
+    Coordinator,
+    /// The organization key.
+    Organization,
 }
 
 /// An invite link the operating system handed to the app (see

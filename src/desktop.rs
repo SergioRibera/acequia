@@ -71,6 +71,11 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
     runtime.register_host(istmo_autostart::AutostartHost::new(
         istmo_autostart::DesktopAutostart::new(istmo_autostart::autostart_config!()),
     ));
+    // No camera scanner UI on desktop: scans answer "unavailable" and the
+    // link is pasted instead.
+    runtime.register_host(istmo_barcode_scanner::BarcodeScannerHost::new(
+        istmo_barcode_scanner::DesktopBarcodeScanner,
+    ));
     match istmo_share::DesktopShare::with_global_registry() {
         Ok(share) => runtime.register_host(istmo_share::ShareHost::new(share)),
         Err(err) => log::warn!("no desktop share sheet: {err}"),

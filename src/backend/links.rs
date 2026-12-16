@@ -11,10 +11,13 @@
 //! Only well-formed invite links come out; anything else is dropped
 //! without logging it (a link carries a secret). What a link joins is then
 //! read with [`super::Backend::inspect_invite`] and shown for the person
-//! to confirm before [`super::Backend::join`].
+//! to confirm before [`super::Backend::join`]. [`scan_invite`] reads one
+//! from a QR code with the platform's camera scanner (istmo's barcode
+//! scanner; phones only).
 
 use istmo::IstmoError;
 use istmo::plugins::{DeepLinkStream, DeepLinks};
+use istmo_barcode_scanner::{BarcodeScannerClient, ScanConfig, ScanError};
 
 use super::IncomingInvite;
 
@@ -55,6 +58,49 @@ impl InviteLinks {
     }
 }
 
+/// Why no invite came from the camera.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScanProblem {
+    /// No camera scanner here (desktop, or Android without Play
+    /// services): paste the link instead.
+    #[error("no hay escáner de códigos en este equipo")]
+    Unavailable,
+    /// Camera access was refused.
+    #[error("sin permiso para usar la cámara")]
+    PermissionDenied,
+    /// The code read is not an invite link.
+    #[error("el código no es una invitación de acequia")]
+    NotAnInvite,
+    /// The scanner failed.
+    #[error("el escáner falló: {0}")]
+    Failed(String),
+}
+
+/// Opens the camera scanner and returns the invite link it read; `None`
+/// when the person backed out.
+///
+/// # Errors
+///
+/// [`ScanProblem`] when there is no scanner, no camera permission, or
+/// the code is not an invite link.
+pub async fn scan_invite() -> Result<Option<IncomingInvite>, ScanProblem> {
+    let client = BarcodeScannerClient::acquire().map_err(|_| ScanProblem::Unavailable)?;
+    let scanned = client
+        .scan(ScanConfig::qr("Escaneá el código de la invitación"))
+        .await
+        .map_err(|error| match ScanError::from(error) {
+            ScanError::Unavailable => ScanProblem::Unavailable,
+            ScanError::PermissionDenied => ScanProblem::PermissionDenied,
+            ScanError::Backend(reason) => ScanProblem::Failed(reason),
+        })?;
+    let Some(code) = scanned else {
+        return Ok(None);
+    };
+    IncomingInvite::from_uri(code.text, Some("qr".to_owned()))
+        .map(Some)
+        .ok_or(ScanProblem::NotAnInvite)
+}
+
 impl IncomingInvite {
     /// The invite in `uri`, when it is a well-formed invite link.
     #[must_use]
@@ -75,10 +121,11 @@ mod tests {
         assert!(IncomingInvite::from_uri("acequia://join?v=1&p=AAAA".into(), None).is_none());
         let link = acequia_core::InviteLink::new(
             acequia_core::InviteCode::generate(acequia_core::LocalId::from([1; 16])).unwrap(),
-            vec!["vpn.acme.example:7447".parse().unwrap()],
-            acequia_core::CoordinatorKey::from([2; 32]),
-            acequia_core::OrgSigningKey::from_secret(&[3; 32]).public_key(),
+            None,
             acequia_core::OrgDomain::try_from("acme.example").unwrap(),
+            acequia_core::OrgSigningKey::from_secret(&[3; 32]).public_key(),
+            vec!["vpn.acme.example".parse().unwrap()],
+            acequia_core::CoordinatorKey::from([2; 32]),
         )
         .unwrap()
         .to_string();

@@ -10,6 +10,12 @@ targets:
       - target: "AcequiaAppPacketTunnel"
         embed: true
     sources:
+      - path: "../.istmo/plugins/ISTMO_BARCODE_SCANNER"
+        name: ISTMO_BARCODE_SCANNER
+        type: group
+        createIntermediateGroups: true
+        excludes:
+          - "*.fragment"
       - path: "../.istmo/plugins/ISTMO_NOTIFICATIONS"
         name: ISTMO_NOTIFICATIONS
         type: group

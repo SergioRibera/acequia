@@ -18,13 +18,13 @@ use crate::backend::types::{
     ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, Field,
     FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
     InfraNode, Infrastructure, Invite, InviteId, InviteInfo, InviteMembership, InviteState,
-    InviteUses, ListTone, Mailbox, Moment, MyDevice, NetworkEntry, NewInvite, NewProvider, Notice,
-    Peer, PeerAccess, PeerDetail, PeerPath, PendingAction, PickScope, PolicyVersion, PortRange,
-    PostureCheck, PostureItem, Preview, Protocol, Provider, RequestDetail, RequestId,
-    RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind,
-    RuleList, Schedule, SearchHit, SearchResults, Selector, SelfExplanation, Share, ShareId,
-    StaleInfo, Status, Submitted, Target, TargetKind, UserDetail, UserId, UserState, UserSummary,
-    Verdict, Warning,
+    InviteUses, JoinProblem, ListTone, Mailbox, Moment, MyDevice, NetworkEntry, NewInvite,
+    NewProvider, Notice, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction, PickScope,
+    PolicyVersion, PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider,
+    RequestDetail, RequestId, RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule,
+    RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit, SearchResults, Selector,
+    SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, Target, TargetKind, UserDetail,
+    UserId, UserState, UserSummary, Verdict, Warning,
 };
 
 /// Starting state of the mock, one per family of boards.
@@ -1850,13 +1850,13 @@ impl Backend for MockBackend {
             let link = link
                 .trim()
                 .parse::<acequia_core::InviteLink>()
-                .map_err(|_| {
-                    BackendError::Refused("El enlace de invitación no es válido.".into())
+                .map_err(|error| {
+                    BackendError::Join(JoinProblem::from(&acequia_ipc::JoinError::from(&error)))
                 })?;
-            let mut info = InviteInfo::from(&acequia_ipc::InvitePreview::new(
+            let mut info = InviteInfo::new(
                 &link,
-                &acequia_ipc::LoginState::LoggedOut,
-            ));
+                &acequia_ipc::InvitePreview::new(&link, &acequia_ipc::LoginState::LoggedOut),
+            );
             if w.status.enrollment == Enrollment::Enrolled {
                 info.membership = InviteMembership::Other {
                     domain: w.status.org.clone(),

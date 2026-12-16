@@ -50,6 +50,9 @@ pub enum BackendError {
     /// Not implemented by this backend yet.
     #[error("no disponible todavía")]
     Unavailable,
+    /// Joining with an invite failed (design/invites.md E01 to E08).
+    #[error("{0}")]
+    Join(JoinProblem),
 }
 
 /// Events pushed by the backend while the app runs.
@@ -105,7 +108,8 @@ pub trait Backend {
     fn inspect_invite(&self, link: String) -> Pending<InviteInfo>;
     /// Registers this device with an invite link (coordinator and keys
     /// from the link), asking for `device_name` (empty: the service's
-    /// default name).
+    /// default name), and resolves once the coordinator registered it or
+    /// refused ([`BackendError::Join`]).
     fn join(&self, link: String, device_name: String) -> Pending<Enrollment>;
     fn cancel_enrollment(&self) -> Pending<()>;
     fn install_service(&self) -> Pending<()>;
