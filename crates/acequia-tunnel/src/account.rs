@@ -7,10 +7,51 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use acequia_core::OrgPublicKey;
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
-use acequia_ipc::{ADMIN_TIMEOUT, IpcError};
-use acequia_session::{AdminCallError, RequestError, Session};
+use acequia_core::control::{ControlError, InviteRejection};
+use acequia_ipc::{ADMIN_TIMEOUT, CoordinatorTarget, IpcError, JoinError, PinMismatch};
+use acequia_session::{AdminCallError, RequestError, Session, Stop};
 use tokio::sync::{broadcast, oneshot};
+
+/// A registration waiting for the coordinator: where it goes and the
+/// organization key it pins, if any.
+#[derive(Clone, Copy, Debug)]
+pub struct PendingJoin {
+    /// The coordinator's address and pinned transport key.
+    pub coordinator: CoordinatorTarget,
+    /// The organization key an invite link pins.
+    pub org_key: Option<OrgPublicKey>,
+}
+
+impl PendingJoin {
+    /// What the app shows for a registration `stop` ended
+    /// (design/invites.md E01 to E04, E07); `None` for failures that are
+    /// not about the invite or its pins (the reason is in `last_error`).
+    #[must_use]
+    pub fn failure(&self, stop: &Stop) -> Option<JoinError> {
+        match stop {
+            Stop::Refused(ControlError::InviteRejected(rejection)) => Some(match rejection {
+                InviteRejection::Expired => JoinError::Expired,
+                InviteRejection::Exhausted => JoinError::UsedUp,
+                InviteRejection::Revoked => JoinError::Revoked,
+                InviteRejection::Invalid => JoinError::Damaged,
+            }),
+            Stop::CoordinatorKeyMismatch => {
+                Some(JoinError::KeyMismatch(Box::new(PinMismatch::Coordinator {
+                    expected: self.coordinator.key,
+                })))
+            }
+            Stop::OrgKeyMismatch { presented } => self.org_key.map(|expected| {
+                JoinError::KeyMismatch(Box::new(PinMismatch::Organization {
+                    expected: expected.org_id(),
+                    received: presented.org_id(),
+                }))
+            }),
+            _ => None,
+        }
+    }
+}
 
 /// Relays one admin call and answers `reply`.
 pub async fn admin(
@@ -77,6 +118,45 @@ pub async fn forward_notices(session: Arc<Session>, deliver: impl Fn(Notice) + S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_registrations_map_to_the_invite_error_screens() {
+        let pin = acequia_core::OrgSigningKey::from_secret(&[1; 32]).public_key();
+        let other = acequia_core::OrgSigningKey::from_secret(&[2; 32]).public_key();
+        let key = acequia_core::CoordinatorKey::from([3; 32]);
+        let pending = PendingJoin {
+            coordinator: CoordinatorTarget {
+                address: "192.0.2.1:7447".parse().unwrap(),
+                key,
+            },
+            org_key: Some(pin),
+        };
+        let rejected = |r| Stop::Refused(ControlError::InviteRejected(r));
+        for (stop, expected) in [
+            (rejected(InviteRejection::Expired), Some(JoinError::Expired)),
+            (rejected(InviteRejection::Exhausted), Some(JoinError::UsedUp)),
+            (rejected(InviteRejection::Revoked), Some(JoinError::Revoked)),
+            (rejected(InviteRejection::Invalid), Some(JoinError::Damaged)),
+            (
+                Stop::CoordinatorKeyMismatch,
+                Some(JoinError::KeyMismatch(Box::new(PinMismatch::Coordinator {
+                    expected: key,
+                }))),
+            ),
+            (
+                Stop::OrgKeyMismatch {
+                    presented: Box::new(other),
+                },
+                Some(JoinError::KeyMismatch(Box::new(PinMismatch::Organization {
+                    expected: pin.org_id(),
+                    received: other.org_id(),
+                }))),
+            ),
+            (Stop::Shutdown, None),
+        ] {
+            assert_eq!(pending.failure(&stop), expected, "{stop}");
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn relayed_calls_time_out_and_errors_are_worded_for_ipc() {

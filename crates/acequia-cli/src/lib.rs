@@ -24,8 +24,8 @@ use acequia_core::control::admin::{AdminCall, AdminReply};
 use acequia_core::{CoordinatorKey, DeviceName, InviteCode, InviteLink};
 use acequia_ipc::{
     Client, ClientError, CoordinatorTarget, Event, ExitNode, ExitNodeInfo, InvitePreview, IpcError,
-    Join, Login, LoginState, MAX_PEERS_PAGE, Membership, OperatorName, PeerInfo, PreferencesUpdate,
-    Reply, Request, Status, Topics,
+    Join, Login, LoginState, MAX_PEERS_PAGE, OperatorName, PeerInfo, PreferencesUpdate, Reply,
+    Request, Status, Topics,
 };
 use clap::{Parser, Subcommand};
 
@@ -402,28 +402,25 @@ fn inspect(client: &Client, link: &InviteLink, out: &mut impl Write) -> Result<(
         return Err(CliError::UnexpectedReply);
     };
     let InvitePreview {
+        name,
         domain,
         org,
         coordinator_key,
-        endpoints,
+        coordinators,
         membership,
         ..
     } = *preview;
-    let endpoints: Vec<String> = endpoints.iter().map(ToString::to_string).collect();
+    let coordinators: Vec<String> = coordinators.iter().map(ToString::to_string).collect();
+    // The name is the link's claim; the domain and the keys are what count.
+    let name = name.map_or_else(String::new, |name| format!(" (calls itself \"{name}\")"));
     let text = format!(
-        "network      {domain}\norganization {org}\ncoordinator  {} (key {coordinator_key})\n",
-        endpoints.join(", ")
+        "network      {domain}{name}\norganization {org}\ncoordinator  {} (key {coordinator_key})\n",
+        coordinators.join(", ")
     );
     out.write_all(text.as_bytes()).map_err(CliError::Output)?;
-    match membership {
-        Membership::None | Membership::Registering => Ok(()),
-        Membership::Member { name } => Err(CliError::Login(format!(
-            "this device is already {name}.{domain}"
-        ))),
-        Membership::Other { domain } => {
-            Err(ClientError::Service(IpcError::OtherOrganization { domain }).into())
-        }
-    }
+    membership
+        .admits_join()
+        .map_err(|error| ClientError::Service(IpcError::Join(error)).into())
 }
 
 fn login_request(
@@ -545,8 +542,10 @@ fn login_and_wait(
             LoginState::LoggedOut => {
                 return Err(CliError::Login(
                     status
-                        .last_error
-                        .clone()
+                        .join_error
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .or_else(|| status.last_error.clone())
                         .unwrap_or_else(|| "registration ended".to_owned()),
                 ));
             }

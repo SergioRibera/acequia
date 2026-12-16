@@ -56,10 +56,11 @@ fn login_request() -> Request {
 fn invite_link(endpoint: &str) -> InviteLink {
     InviteLink::new(
         InviteCode::generate(acequia_core::LocalId::random().unwrap()).unwrap(),
+        None,
+        OrgDomain::try_from("acme.example").unwrap(),
+        OrgSigningKey::from_secret(&[6; 32]).public_key(),
         vec![endpoint.parse().unwrap()],
         CoordinatorKey::from([5; 32]),
-        OrgSigningKey::from_secret(&[6; 32]).public_key(),
-        OrgDomain::try_from("acme.example").unwrap(),
     )
     .unwrap()
 }

@@ -201,10 +201,11 @@ impl IpcHandler {
     fn join(&self, join: Join) -> Response {
         InvitePreview::new(&join.link, &self.shared.status().login)
             .membership
-            .admits_join()?;
+            .admits_join()
+            .map_err(IpcError::Join)?;
         let address = self
             .runtime
-            .block_on(CoordinatorResolver::default().resolve(join.link.endpoints()))
+            .block_on(CoordinatorResolver::default().resolve(join.link.coordinators()))
             .map_err(|error| IpcError::Failed(acequia_tunnel::error_chain(&error)))?;
         self.change(Change::Login(Box::new(join.login(address))))
     }

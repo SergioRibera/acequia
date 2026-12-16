@@ -44,10 +44,10 @@ pub use client::{Client, ClientError, EventStream};
 pub use codec::{CodecError, PROTOCOL_VERSION};
 pub use types::{
     Access, BlocklistStatus, CoordinatorTarget, DnsStats, DnsStatus, Event, ExitNode, ExitNodeInfo,
-    ExitServing, ExitStatus, ExitUse, InvitePreview, IpcError, Join, Login, LoginState, Membership,
-    NetmapInfo, OperatorName, OperatorNameError, PeerInfo, PeerPage, PostureState, Preferences,
-    PreferencesUpdate, Reply, Request, Response, SelfDevice, SessionState, Status, SystemDns,
-    Topics, Traffic, TunnelState,
+    ExitServing, ExitStatus, ExitUse, InvitePreview, IpcError, Join, JoinError, Login, LoginState,
+    Membership, NetmapInfo, OperatorName, OperatorNameError, PeerInfo, PeerPage, PinMismatch,
+    PostureState, Preferences, PreferencesUpdate, Reply, Request, Response, SelfDevice,
+    SessionState, Status, SystemDns, Topics, Traffic, TunnelState,
 };
 
 /// Name of the service's system endpoint.

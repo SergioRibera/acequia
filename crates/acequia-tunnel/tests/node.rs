@@ -110,10 +110,11 @@ impl Control {
     async fn link(&self) -> InviteLink {
         InviteLink::new(
             self.invite().await,
+            None,
+            self.admin.domain().clone(),
+            self.admin.org_key(),
             vec![CoordinatorEndpoint::try_from(self.target.address).unwrap()],
             self.target.key,
-            self.admin.org_key(),
-            self.admin.domain().clone(),
         )
         .unwrap()
     }

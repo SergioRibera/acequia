@@ -12,8 +12,8 @@ use acequia_core::{DeviceId, DeviceName, Peer, StaticKeypair};
 use acequia_dns::{MeshDomains, MeshLookup, Resolver, Upstreams};
 use acequia_ipc::tunnel::StartOptions;
 use acequia_ipc::{
-    CoordinatorTarget, ExitNode, ExitStatus, IpcError, Login, LoginState, Preferences, Request,
-    SessionState, SystemDns, TunnelState,
+    CoordinatorTarget, ExitNode, ExitStatus, IpcError, JoinError, Login, LoginState, Preferences,
+    Request, SessionState, SystemDns, TunnelState,
 };
 use acequia_session::{
     CoordinatorResolver, Credentials, Event, Held, Session, SessionConfig, Stop,
@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use super::{InterfacePlan, NodeConfig, NodeError, TunnelHost};
+use crate::account::PendingJoin;
 use crate::dataplane::{Attach, DataPlane, RelayTarget};
 use crate::dns::{LOCAL_QUERY_QUEUE, LocalDns};
 use crate::engine::{Engine, PeerRequest, QueueReader as _};
@@ -93,7 +94,7 @@ pub(super) struct Driver<D: DataPlane, H: TunnelHost> {
     identity: Option<Identity>,
     prefs: Prefs,
     /// The coordinator of a login waiting for its registration.
-    pending: Option<CoordinatorTarget>,
+    pending: Option<PendingJoin>,
     session: Option<Arc<Session>>,
     identified: bool,
     events: Option<mpsc::Receiver<Event>>,
@@ -155,6 +156,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             },
             operator: None,
             last_error: None,
+            join_error: None,
             dns: DnsCore {
                 stub: Some(crate::dns::stub_socket()),
                 system: SystemDns::Off,
@@ -239,7 +241,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             (Some(login), _) => Some(login),
             (None, Some(join)) => {
                 match CoordinatorResolver::default()
-                    .resolve(join.link.endpoints())
+                    .resolve(join.link.coordinators())
                     .await
                 {
                     Ok(address) => Some(join.login(address)),
@@ -397,10 +399,15 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
     async fn login(&mut self, login: Login) -> Result<(), IpcError> {
         if let Some(identity) = &self.identity {
             return Err(match login.org_key {
-                Some(org_key) if org_key != identity.org_key => IpcError::OtherOrganization {
-                    domain: identity.domain.clone(),
-                },
-                _ => IpcError::AlreadyLoggedIn,
+                Some(org_key) if org_key != identity.org_key => {
+                    IpcError::Join(JoinError::OtherNetwork {
+                        domain: identity.domain.clone(),
+                    })
+                }
+                Some(_) => IpcError::Join(JoinError::AlreadyMember {
+                    name: identity.name.clone(),
+                }),
+                None => IpcError::AlreadyLoggedIn,
             });
         }
         let coordinator = login.coordinator.ok_or_else(|| {
@@ -421,11 +428,15 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             },
             Held::default(),
         );
-        self.pending = Some(coordinator);
+        self.pending = Some(PendingJoin {
+            coordinator,
+            org_key: login.org_key,
+        });
         self.set_want_up(true)?;
         self.shared.update(|core| {
             core.login = LoginState::Registering;
             core.last_error = None;
+            core.join_error = None;
         });
         tracing::info!(name = %name, "registering with an invite code");
         Ok(())
@@ -566,7 +577,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         };
         match event {
             Event::Registered(registration) => {
-                let Some(coordinator) = self.pending.take() else {
+                let Some(PendingJoin { coordinator, .. }) = self.pending.take() else {
                     tracing::warn!("registration without a pending login ignored");
                     return;
                 };
@@ -650,13 +661,14 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             return;
         }
         let reason = crate::error_chain(stop);
-        if self.pending.take().is_some() {
+        if let Some(pending) = self.pending.take() {
             tracing::warn!(%reason, "login failed");
             let _ = self.set_want_up(false);
             self.shared.update(|core| {
                 core.login = LoginState::LoggedOut;
                 core.session = SessionState::Idle;
                 core.last_error = Some(format!("login failed: {reason}"));
+                core.join_error = pending.failure(stop);
             });
             return;
         }

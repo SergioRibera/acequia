@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, InviteCode, InviteLink, OrgDomain,
-    OrgId, OrgPublicKey, OutboundMode, PostureReport, PostureRequired,
+    OrgId, OrgName, OrgPublicKey, OutboundMode, ParseLinkError, PostureReport, PostureRequired,
 };
 use serde::{Deserialize, Serialize};
 
@@ -180,6 +180,8 @@ impl Join {
 /// pins, the domain is the link's claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitePreview {
+    /// The organization's display name, as the link claims it.
+    pub name: Option<OrgName>,
     /// The organization domain the link names.
     pub domain: OrgDomain,
     /// The organization its key identifies.
@@ -188,8 +190,8 @@ pub struct InvitePreview {
     pub org_key: OrgPublicKey,
     /// The coordinator transport key joining pins.
     pub coordinator_key: CoordinatorKey,
-    /// Where the coordinator listens, in the order tried.
-    pub endpoints: Vec<CoordinatorEndpoint>,
+    /// Where the coordinators listen, in the order tried.
+    pub coordinators: Vec<CoordinatorEndpoint>,
     /// How the link relates to this device's registration.
     pub membership: Membership,
 }
@@ -218,14 +220,92 @@ impl Membership {
     ///
     /// # Errors
     ///
-    /// [`IpcError::AlreadyLoggedIn`] when the device is already a member,
-    /// [`IpcError::OtherOrganization`] when it belongs to another
+    /// [`JoinError::AlreadyMember`] when the device is already a member,
+    /// [`JoinError::OtherNetwork`] when it belongs to another
     /// organization.
-    pub fn admits_join(self) -> Result<(), IpcError> {
+    pub fn admits_join(self) -> Result<(), JoinError> {
         match self {
             Self::None | Self::Registering => Ok(()),
-            Self::Member { .. } => Err(IpcError::AlreadyLoggedIn),
-            Self::Other { domain } => Err(IpcError::OtherOrganization { domain }),
+            Self::Member { name } => Err(JoinError::AlreadyMember { name }),
+            Self::Other { domain } => Err(JoinError::OtherNetwork { domain }),
+        }
+    }
+}
+
+/// Why joining with an invite failed: one variant per error screen of
+/// design/invites.md (E01 to E08).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum JoinError {
+    /// E01: the invite expired.
+    #[error("the invitation expired")]
+    Expired,
+    /// E02: the invite has no uses left.
+    #[error("the invitation was already used")]
+    UsedUp,
+    /// E03: an admin revoked the invite.
+    #[error("the invitation was revoked")]
+    Revoked,
+    /// E04: the coordinator answered with another key than the link pins.
+    #[error("{0}")]
+    KeyMismatch(Box<PinMismatch>),
+    /// E05: this device already belongs to another network.
+    #[error("this device belongs to {domain}; leave it before joining another network")]
+    OtherNetwork {
+        /// The network it belongs to.
+        domain: OrgDomain,
+    },
+    /// E06: this device is already in the link's network.
+    #[error("this device is already in this network as {name}")]
+    AlreadyMember {
+        /// Its name there.
+        name: DeviceName,
+    },
+    /// E07: the link is damaged, or the coordinator knows no such invite.
+    #[error("the invitation link is damaged or unknown")]
+    Damaged,
+    /// E08: the link is from a newer format.
+    #[error("the invitation link is from a newer acequia; update this app")]
+    NewerVersion,
+}
+
+/// Which pinned key the coordinator did not match, with what was
+/// expected and, where the handshake reveals it, what came instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PinMismatch {
+    /// The transport handshake failed against the pinned coordinator key
+    /// (the key presented instead is not exposed by the handshake).
+    Coordinator {
+        /// The key the link pins.
+        expected: CoordinatorKey,
+    },
+    /// The coordinator's hello presented another organization key.
+    Organization {
+        /// The organization whose key the link pins.
+        expected: OrgId,
+        /// The organization whose key the coordinator presented.
+        received: OrgId,
+    },
+}
+
+impl fmt::Display for PinMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Coordinator { .. } => {
+                f.write_str("the coordinator's key does not match the invitation")
+            }
+            Self::Organization { .. } => f.write_str(
+                "the coordinator belongs to another organization than the invitation names",
+            ),
+        }
+    }
+}
+
+impl From<&ParseLinkError> for JoinError {
+    fn from(error: &ParseLinkError) -> Self {
+        if error.is_newer_version() {
+            Self::NewerVersion
+        } else {
+            Self::Damaged
         }
     }
 }
@@ -246,11 +326,12 @@ impl InvitePreview {
             },
         };
         Self {
+            name: link.name().cloned(),
             domain: link.domain().clone(),
             org,
             org_key: link.org_key(),
             coordinator_key: link.coordinator_key(),
-            endpoints: link.endpoints().to_vec(),
+            coordinators: link.coordinators().to_vec(),
             membership,
         }
     }
@@ -501,13 +582,11 @@ pub enum IpcError {
     /// The answer does not fit in one IPC message.
     #[error("the answer is too large")]
     ReplyTooLarge,
-    /// The device is registered with another organization than the one
-    /// asked for; log out first.
-    #[error("this device belongs to {domain}; log out before joining another network")]
-    OtherOrganization {
-        /// The organization the device belongs to.
-        domain: OrgDomain,
-    },
+    /// Joining with an invite link is refused (design/invites.md E05,
+    /// E06); failures after the request was accepted arrive in
+    /// [`Status::join_error`].
+    #[error(transparent)]
+    Join(JoinError),
 }
 
 /// The node's state.
@@ -533,6 +612,10 @@ pub struct Status {
     pub operator: Option<String>,
     /// The last error worth showing, if any.
     pub last_error: Option<String>,
+    /// Why the last registration with an invite failed (design/invites.md
+    /// E01 to E04 and E07), until the next one starts; registrations that
+    /// fail for other reasons leave it empty and say why in `last_error`.
+    pub join_error: Option<JoinError>,
     /// Exit nodes.
     pub exit: ExitStatus,
 }
@@ -874,10 +957,11 @@ mod tests {
     fn invite_link(org_secret: u8) -> InviteLink {
         InviteLink::new(
             InviteCode::generate(acequia_core::LocalId::from([1; 16])).unwrap(),
+            None,
+            OrgDomain::try_from("acme.example").unwrap(),
+            acequia_core::OrgSigningKey::from_secret(&[org_secret; 32]).public_key(),
             vec!["vpn.acme.example:7447".parse().unwrap()],
             CoordinatorKey::from([2; 32]),
-            acequia_core::OrgSigningKey::from_secret(&[org_secret; 32]).public_key(),
-            OrgDomain::try_from("acme.example").unwrap(),
         )
         .unwrap()
     }
@@ -931,7 +1015,7 @@ mod tests {
         let preview = InvitePreview::new(&link, &LoginState::LoggedOut);
         assert_eq!(preview.membership, Membership::None);
         assert_eq!(preview.org, link.org_key().org_id());
-        assert_eq!(preview.endpoints, link.endpoints());
+        assert_eq!(preview.coordinators, link.coordinators());
         assert_eq!(
             InvitePreview::new(&link, &LoginState::Registering).membership,
             Membership::Registering

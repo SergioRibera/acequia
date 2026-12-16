@@ -205,7 +205,10 @@ impl State {
         let request = match &self.credentials {
             Credentials::Device { device, org_key } => {
                 if hello.org_key != *org_key {
-                    return Err(Stop::OrgKeyMismatch.into());
+                    return Err(Stop::OrgKeyMismatch {
+                        presented: Box::new(hello.org_key),
+                    }
+                    .into());
                 }
                 ClientMessage::Authenticate(Authenticate {
                     device: *device,
@@ -220,7 +223,10 @@ impl State {
                 org_key,
             } => {
                 if org_key.is_some_and(|pin| pin != hello.org_key) {
-                    return Err(Stop::OrgKeyMismatch.into());
+                    return Err(Stop::OrgKeyMismatch {
+                        presented: Box::new(hello.org_key),
+                    }
+                    .into());
                 }
                 ClientMessage::Redeem(RedeemInvite {
                     code: code.clone(),
@@ -1192,7 +1198,7 @@ mod tests {
         );
         assert!(matches!(
             foreign.hello(world.hello()),
-            Err(End::Stop(Stop::OrgKeyMismatch))
+            Err(End::Stop(Stop::OrgKeyMismatch { .. }))
         ));
 
         let mut invited = World::state(World::invite(), None);
@@ -1284,7 +1290,7 @@ mod tests {
         let mut state = World::state(pinned(other.org.public_key()), None);
         assert!(matches!(
             state.hello(world.hello()),
-            Err(End::Stop(Stop::OrgKeyMismatch))
+            Err(End::Stop(Stop::OrgKeyMismatch { .. }))
         ));
         let mut state = World::state(pinned(world.org.public_key()), None);
         let (_, request) = state.hello(world.hello()).unwrap();

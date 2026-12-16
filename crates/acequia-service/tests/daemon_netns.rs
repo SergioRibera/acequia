@@ -40,8 +40,8 @@ use acequia_core::{
     OrgDomain, OrgPrefix, OrgSigningKey, OutboundMode, PostureCheck, PostureValue, StaticKeypair,
 };
 use acequia_ipc::{
-    Client, Event, IpcError, LoginState, PeerInfo, Reply, Request, Response, Status, Topics,
-    TunnelState, codec,
+    Client, Event, IpcError, JoinError, LoginState, PeerInfo, PinMismatch, Reply, Request,
+    Response, Status, Topics, TunnelState, codec,
 };
 use acequia_service::Daemon;
 use acequia_service::config::{Config, Paths, SessionTuning, Settings};
@@ -142,10 +142,11 @@ impl Control {
         let code = self.invite().await.parse::<InviteCode>().unwrap();
         InviteLink::new(
             code,
+            Some(acequia_core::OrgName::try_from("Acme").unwrap()),
+            self.admin.domain().clone(),
+            self.admin.org_key(),
             vec![CoordinatorEndpoint::try_from(self.addr).unwrap()],
             self.key.coordinator_key(),
-            self.admin.org_key(),
-            self.admin.domain().clone(),
         )
         .unwrap()
     }
@@ -431,6 +432,10 @@ async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario: each refusal leaves the state the next step needs"
+)]
 async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
     logs();
     loopback_up().await;
@@ -451,10 +456,11 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
     let forge = |coordinator_key, org_key| {
         InviteLink::new(
             link.code().clone(),
-            link.endpoints().to_vec(),
-            coordinator_key,
-            org_key,
+            link.name().cloned(),
             link.domain().clone(),
+            org_key,
+            link.coordinators().to_vec(),
+            coordinator_key,
         )
         .unwrap()
         .to_string()
@@ -473,12 +479,16 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
         matches!(&error, acequia_cli::CliError::Login(reason) if reason.contains("key")),
         "{error}"
     );
+    assert_eq!(
+        fetch_status(&client).await.join_error,
+        Some(JoinError::KeyMismatch(Box::new(PinMismatch::Coordinator {
+            expected: impostor.parse::<InviteLink>().unwrap().coordinator_key()
+        })))
+    );
     // A coordinator of another organization behind the right transport
     // key is refused at its hello, before the code is sent.
-    let other_org = forge(
-        link.coordinator_key(),
-        OrgSigningKey::generate().unwrap().public_key(),
-    );
+    let other_key = OrgSigningKey::generate().unwrap().public_key();
+    let other_org = forge(link.coordinator_key(), other_key);
     let error = within("other organization", cli(&run_dir, &["login", &other_org]))
         .await
         .unwrap_err();
@@ -486,13 +496,26 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
         matches!(&error, acequia_cli::CliError::Login(reason) if reason.contains("organization")),
         "{error}"
     );
-    assert_eq!(fetch_status(&client).await.login, LoginState::LoggedOut);
+    let status = fetch_status(&client).await;
+    assert_eq!(status.login, LoginState::LoggedOut);
+    assert_eq!(
+        status.join_error,
+        Some(JoinError::KeyMismatch(Box::new(
+            PinMismatch::Organization {
+                expected: other_key.org_id(),
+                received: link.org_key().org_id()
+            }
+        )))
+    );
 
     // The real link: its single-use code was never spent.
     let out = within("login", cli(&run_dir, &["login", &link.to_string()]))
         .await
         .unwrap();
-    assert!(out.starts_with("network      acme.example\n"), "{out}");
+    assert!(
+        out.starts_with("network      acme.example (calls itself \"Acme\")\n"),
+        "{out}"
+    );
     assert!(out.ends_with("logged in as laptop.acme.example\n"), "{out}");
     let status = fetch_status(&client).await;
     let LoginState::LoggedIn(me) = &status.login else {
@@ -500,14 +523,31 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
     };
     assert_eq!(me.coordinator, control.addr);
     assert_eq!(me.id.org(), link.org_key().org_id());
+    assert_eq!(status.join_error, None);
+
+    // The same link again: already a member, nothing spent (E06).
+    let again = control.link().await;
+    let error = cli(&run_dir, &["login", &again.to_string()])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            acequia_cli::CliError::Client(acequia_ipc::ClientError::Service(IpcError::Join(
+                JoinError::AlreadyMember { name }
+            ))) if name.as_str() == "laptop"
+        ),
+        "{error}"
+    );
 
     // A link of another organization is refused while registered.
     let foreign = InviteLink::new(
         control.invite().await.parse().unwrap(),
-        link.endpoints().to_vec(),
-        link.coordinator_key(),
-        OrgSigningKey::generate().unwrap().public_key(),
+        None,
         OrgDomain::try_from("other.example").unwrap(),
+        OrgSigningKey::generate().unwrap().public_key(),
+        link.coordinators().to_vec(),
+        link.coordinator_key(),
     )
     .unwrap();
     let error = cli(&run_dir, &["login", &foreign.to_string()])
@@ -516,9 +556,9 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
     assert!(
         matches!(
             &error,
-            acequia_cli::CliError::Client(acequia_ipc::ClientError::Service(
-                IpcError::OtherOrganization { domain }
-            )) if domain.as_str() == "acme.example"
+            acequia_cli::CliError::Client(acequia_ipc::ClientError::Service(IpcError::Join(
+                JoinError::OtherNetwork { domain }
+            ))) if domain.as_str() == "acme.example"
         ),
         "{error}"
     );

@@ -68,8 +68,8 @@ use acequia_dns::{
     FetchConfig, Fetcher, MeshDomains, MeshLookup, Resolver, ResolverConfig, Upstreams,
 };
 use acequia_ipc::{
-    CoordinatorTarget, ExitNode, ExitStatus, ExitUse, IpcError, Login, LoginState, OperatorName,
-    Preferences, PreferencesUpdate, SessionState, SystemDns, TunnelState,
+    CoordinatorTarget, ExitNode, ExitStatus, ExitUse, IpcError, JoinError, Login, LoginState,
+    OperatorName, Preferences, PreferencesUpdate, SessionState, SystemDns, TunnelState,
 };
 use acequia_session::{Credentials, Event, Held, Session, SessionConfig, Stop};
 use istmo_plugins::{EndpointError, SystemServer, UserId};
@@ -91,6 +91,7 @@ use crate::ipc::{IpcHandler, IpcService, access_policy};
 use crate::logs::LogRing;
 use crate::posture::{HostPosture, PostureProbe};
 use crate::state::{Identity, Prefs, StateDir, StateError};
+use acequia_tunnel::account::PendingJoin;
 use acequia_tunnel::mesh::Mesh;
 use acequia_tunnel::requests::{Answer, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
 use acequia_tunnel::view::ViewChanges;
@@ -370,6 +371,7 @@ fn initial_core(identity: Option<&Identity>, prefs: &Prefs) -> Core {
         preferences: preferences(prefs),
         operator: prefs.operator.as_ref().map(ToString::to_string),
         last_error: None,
+        join_error: None,
         dns: DnsCore {
             stub: None,
             system: SystemDns::Off,
@@ -387,12 +389,6 @@ fn preferences(prefs: &Prefs) -> Preferences {
         accept_dns: prefs.accept_dns,
         exit_node: prefs.exit_node,
     }
-}
-
-/// A login waiting for the coordinator's registration.
-#[derive(Debug)]
-struct PendingLogin {
-    coordinator: CoordinatorTarget,
 }
 
 /// What woke the daemon task.
@@ -421,7 +417,7 @@ struct Node<D: DataPlane> {
     blocklists: Blocklists,
     identity: Option<Identity>,
     prefs: Prefs,
-    pending: Option<PendingLogin>,
+    pending: Option<PendingJoin>,
     /// Shared with the tasks waiting for connects and lookups.
     session: Option<Arc<Session>>,
     /// The session is identified with the coordinator: requests get an
@@ -631,10 +627,15 @@ impl<D: DataPlane> Node<D> {
     async fn login(&mut self, login: Login) -> Result<(), IpcError> {
         if let Some(identity) = &self.identity {
             return Err(match login.org_key {
-                Some(org_key) if org_key != identity.org_key => IpcError::OtherOrganization {
-                    domain: identity.domain.clone(),
-                },
-                _ => IpcError::AlreadyLoggedIn,
+                Some(org_key) if org_key != identity.org_key => {
+                    IpcError::Join(JoinError::OtherNetwork {
+                        domain: identity.domain.clone(),
+                    })
+                }
+                Some(_) => IpcError::Join(JoinError::AlreadyMember {
+                    name: identity.name.clone(),
+                }),
+                None => IpcError::AlreadyLoggedIn,
             });
         }
         let coordinator = login
@@ -661,6 +662,7 @@ impl<D: DataPlane> Node<D> {
         self.shared.update(|core| {
             core.login = LoginState::Registering;
             core.last_error = None;
+            core.join_error = None;
         });
         // A login already in progress is replaced.
         self.disconnect().await;
@@ -674,7 +676,10 @@ impl<D: DataPlane> Node<D> {
             },
             Held::default(),
         );
-        self.pending = Some(PendingLogin { coordinator });
+        self.pending = Some(PendingJoin {
+            coordinator,
+            org_key: login.org_key,
+        });
         self.set_want_up(true)?;
         tracing::info!(name = %name, coordinator = %coordinator.address, "registering with an invite code");
         Ok(())
@@ -915,13 +920,14 @@ impl<D: DataPlane> Node<D> {
             return;
         }
         let reason = error_chain(stop);
-        if self.pending.take().is_some() {
+        if let Some(pending) = self.pending.take() {
             tracing::warn!(%reason, "login failed");
             let _ = self.set_want_up(false);
             self.shared.update(|core| {
                 core.login = LoginState::LoggedOut;
                 core.session = SessionState::Idle;
                 core.last_error = Some(format!("login failed: {reason}"));
+                core.join_error = pending.failure(stop);
             });
             return;
         }

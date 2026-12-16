@@ -340,9 +340,10 @@ impl TunnelNode {
             Request::Join(join) => {
                 InvitePreview::new(&join.link, &self.shared.status().login)
                     .membership
-                    .admits_join()?;
+                    .admits_join()
+                    .map_err(IpcError::Join)?;
                 let address = CoordinatorResolver::default()
-                    .resolve(join.link.endpoints())
+                    .resolve(join.link.coordinators())
                     .await
                     .map_err(|error| IpcError::Failed(crate::error_chain(&error)))?;
                 let login = Request::Login(Box::new(join.login(address)));

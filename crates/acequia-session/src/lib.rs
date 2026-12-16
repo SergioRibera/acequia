@@ -313,7 +313,10 @@ pub enum Stop {
     CoordinatorKeyMismatch,
     /// The coordinator belongs to another organization.
     #[error("the coordinator's organization key does not match the pinned one")]
-    OrgKeyMismatch,
+    OrgKeyMismatch {
+        /// The organization key the coordinator presented.
+        presented: Box<OrgPublicKey>,
+    },
     /// The coordinator refused the device.
     #[error("the coordinator rejected the device: {0:?}")]
     Rejected(AuthRejection),

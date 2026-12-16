@@ -209,6 +209,7 @@ fn per_part() {
             },
             operator: None,
             last_error: None,
+            join_error: None,
             dns: acequia_tunnel::status::DnsCore {
                 stub: None,
                 system: acequia_ipc::SystemDns::Off,

@@ -18,9 +18,9 @@ use acequia_core::control::admin::Notice;
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
 use acequia_ipc::{
-    BlocklistStatus, DnsStats, DnsStatus, Event, ExitNodeInfo, ExitStatus, LoginState, NetmapInfo,
-    PeerInfo, PeerPage, PostureState, Preferences, SelfDevice, SessionState, Status, SystemDns,
-    Topics, Traffic, TunnelState,
+    BlocklistStatus, DnsStats, DnsStatus, Event, ExitNodeInfo, ExitStatus, JoinError, LoginState,
+    NetmapInfo, PeerInfo, PeerPage, PostureState, Preferences, SelfDevice, SessionState, Status,
+    SystemDns, Topics, Traffic, TunnelState,
 };
 use tokio::sync::watch;
 
@@ -55,6 +55,7 @@ pub struct Core {
     pub preferences: Preferences,
     pub operator: Option<String>,
     pub last_error: Option<String>,
+    pub join_error: Option<JoinError>,
     pub dns: DnsCore,
     pub exit: ExitStatus,
 }
@@ -292,6 +293,7 @@ impl Shared {
             preferences: core.preferences,
             operator: core.operator,
             last_error: core.last_error,
+            join_error: core.join_error,
             exit: core.exit,
         }
     }
