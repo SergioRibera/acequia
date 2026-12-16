@@ -2,11 +2,18 @@
 //! and dispatch of each request.
 //!
 //! The endpoint admits every local user ([`AccessPolicy::AnyUser`]); each
-//! request is authorized from the peer's OS credentials ([`Caller`]):
-//! reads are allowed to everyone, changes only to administrators (root,
-//! elevated Windows administrators, `LocalSystem`) and the operator account
-//! set with `SetOperator`, which only administrators may send
-//! ([`Access::Admin`]). Admin calls, coordinator notices and posture act
+//! request is authorized from the peer's OS credentials ([`Caller`]) and
+//! the daemon's [`Gate`]: reads are allowed to everyone, changes only to
+//! administrators (root, elevated Windows administrators, `LocalSystem`)
+//! and the operator account, which only administrators may choose
+//! (`SetOperator`, [`Access::Admin`]). Registering the device
+//! ([`Access::Register`]) is open to every local user while nobody holds
+//! it (no identity, no registration under way, no operator designated by
+//! an administrator); the daemon task checks that again when it takes the
+//! login, and the user who registers becomes the operator. That user then
+//! owns the device's membership on this machine: other local users still
+//! read its state, and an administrator can always log it out or name
+//! another operator. Admin calls, coordinator notices and posture act
 //! as (or read about) the device's owner and follow the rule of changes
 //! ([`Access::Account`]): the coordinator then authorizes each admin call
 //! by that person's roles. Requests are capped at
@@ -31,6 +38,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::daemon::{Change, Command, Shared};
+use crate::state::AccountId;
 
 /// Largest topics message a subscriber may send.
 const MAX_TOPICS_BYTES: usize = 64;
@@ -45,36 +53,60 @@ const DENIALS_LOGGED_PER_MINUTE: u64 = 10;
 /// Who sent a request, as the OS reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
-    user: UserId,
+    account: AccountId,
     admin: bool,
 }
 
 impl Caller {
     /// A caller running as `user`, with administrator rights or not.
     #[must_use]
-    pub const fn new(user: UserId, admin: bool) -> Self {
-        Self { user, admin }
+    pub fn new(user: &UserId, admin: bool) -> Self {
+        Self {
+            account: AccountId::from(user),
+            admin,
+        }
     }
 
-    /// Whether this caller may send a request of `access` when `operator`
-    /// is the operator account.
+    /// Whether this caller may send a request of `access` past `gate`.
     #[must_use]
-    pub fn may(&self, access: Access, operator: Option<&UserId>) -> bool {
+    pub fn may(&self, access: Access, gate: &Gate) -> bool {
+        let changes = self.admin || gate.operator.as_ref() == Some(&self.account);
         match access {
             Access::Read => true,
-            Access::Change | Access::Account => self.admin || operator == Some(&self.user),
+            Access::Change | Access::Account => changes,
+            Access::Register => changes || gate.open,
             Access::Admin => self.admin,
         }
+    }
+
+    /// The caller's account.
+    #[must_use]
+    pub const fn account(&self) -> &AccountId {
+        &self.account
+    }
+
+    /// Whether the caller has administrator rights.
+    #[must_use]
+    pub const fn is_admin(&self) -> bool {
+        self.admin
     }
 }
 
 impl From<&PeerCredentials> for Caller {
     fn from(peer: &PeerCredentials) -> Self {
-        Self {
-            user: peer.user().clone(),
-            admin: peer.is_admin(),
-        }
+        Self::new(peer.user(), peer.is_admin())
     }
+}
+
+/// What decides who may change the service besides administrators.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gate {
+    /// The operator account, when one is set and resolves.
+    pub operator: Option<AccountId>,
+    /// Any local user may register the device: it has no identity, no
+    /// registration is under way and no administrator designated an
+    /// operator.
+    pub open: bool,
 }
 
 /// The endpoint's access policy: every local user, authorized per request.
@@ -154,8 +186,7 @@ impl IpcHandler {
         if bytes.len() > request.max_len() {
             return Err(IpcError::TooLarge);
         }
-        let operator = self.shared.operator();
-        if !caller.may(request.access(), operator.as_ref()) {
+        if !caller.may(request.access(), &self.shared.gate()) {
             self.denials.log(caller, request.name());
             return Err(IpcError::Denied);
         }
@@ -180,7 +211,7 @@ impl IpcHandler {
             }
             Request::Up => self.change(Change::Up),
             Request::Down => self.change(Change::Down),
-            Request::Login(login) => self.change(Change::Login(login)),
+            Request::Login(login) => self.change(Change::Login(login, caller.clone())),
             Request::Logout => self.change(Change::Logout),
             Request::SetOperator { user } => self.change(Change::SetOperator(user)),
             Request::SetPreferences(update) => self.change(Change::SetPreferences(update)),
@@ -191,14 +222,14 @@ impl IpcHandler {
                 &link,
                 &self.shared.status().login,
             )))),
-            Request::Join(join) => self.join(*join),
+            Request::Join(join) => self.join(*join, caller),
         }
     }
 
     /// Resolves the link's coordinator here, outside the daemon task, then
     /// hands the daemon the login it amounts to: the address resolved and
     /// both keys from the link.
-    fn join(&self, join: Join) -> Response {
+    fn join(&self, join: Join, caller: &Caller) -> Response {
         InvitePreview::new(&join.link, &self.shared.status().login)
             .membership
             .admits_join()
@@ -207,7 +238,7 @@ impl IpcHandler {
             .runtime
             .block_on(CoordinatorResolver::default().resolve(join.link.coordinators()))
             .map_err(|error| IpcError::Failed(acequia_tunnel::error_chain(&error)))?;
-        self.change(Change::Login(Box::new(join.login(address))))
+        self.change(Change::Login(Box::new(join.login(address)), caller.clone()))
     }
 
     /// Relays an admin call through the daemon task, which owns the
@@ -257,7 +288,7 @@ impl IpcHandler {
         if !topics.any() {
             return None;
         }
-        if !caller.may(topics.access(), self.shared.operator().as_ref()) {
+        if !caller.may(topics.access(), &self.shared.gate()) {
             self.denials.log(caller, "subscribe");
             return None;
         }
@@ -295,9 +326,9 @@ impl DenialLog {
             self.count.store(0, Ordering::Relaxed);
         }
         if self.count.fetch_add(1, Ordering::Relaxed) < DENIALS_LOGGED_PER_MINUTE {
-            tracing::warn!(user = ?caller.user, request, "IPC change refused: not an administrator or the operator");
+            tracing::warn!(account = %caller.account, request, "IPC change refused: not an administrator or the operator");
         } else {
-            tracing::debug!(user = ?caller.user, request, "IPC change refused");
+            tracing::debug!(account = %caller.account, request, "IPC change refused");
         }
     }
 }
@@ -314,33 +345,66 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reads_are_open_and_changes_need_an_admin_or_the_operator() {
-        let root = Caller::new(user(0), true);
-        let operator = Caller::new(user(1000), false);
-        let other = Caller::new(user(1001), false);
-        let op = user(1000);
+        let root = Caller::new(&user(0), true);
+        let operator = Caller::new(&user(1000), false);
+        let other = Caller::new(&user(1001), false);
+        let held = Gate {
+            operator: Some(AccountId::from(&user(1000))),
+            open: false,
+        };
+        let nobody = Gate::default();
         for caller in [&root, &operator, &other] {
-            assert!(caller.may(Access::Read, None));
-            assert!(caller.may(Access::Read, Some(&op)));
+            assert!(caller.may(Access::Read, &nobody));
+            assert!(caller.may(Access::Read, &held));
         }
-        assert!(root.may(Access::Change, None));
-        assert!(root.may(Access::Change, Some(&op)));
-        assert!(operator.may(Access::Change, Some(&op)));
+        assert!(root.may(Access::Change, &nobody));
+        assert!(root.may(Access::Change, &held));
+        assert!(operator.may(Access::Change, &held));
         assert!(
-            !operator.may(Access::Change, None),
+            !operator.may(Access::Change, &nobody),
             "no operator configured"
         );
-        assert!(!other.may(Access::Change, Some(&op)));
-        assert!(!other.may(Access::Change, None));
+        assert!(!other.may(Access::Change, &held));
+        assert!(!other.may(Access::Change, &nobody));
         // Admin calls, notices and posture: the same rule.
-        assert!(root.may(Access::Account, None));
-        assert!(operator.may(Access::Account, Some(&op)));
-        assert!(!operator.may(Access::Account, None));
-        assert!(!other.may(Access::Account, Some(&op)));
+        assert!(root.may(Access::Account, &nobody));
+        assert!(operator.may(Access::Account, &held));
+        assert!(!operator.may(Access::Account, &nobody));
+        assert!(!other.may(Access::Account, &held));
         // Only administrators choose the operator: the operator cannot
         // hand its rights to another account.
-        assert!(root.may(Access::Admin, Some(&op)));
-        assert!(!operator.may(Access::Admin, Some(&op)));
-        assert!(!other.may(Access::Admin, Some(&op)));
+        assert!(root.may(Access::Admin, &held));
+        assert!(!operator.may(Access::Admin, &held));
+        assert!(!other.may(Access::Admin, &held));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn anyone_registers_a_device_nobody_holds() {
+        let root = Caller::new(&user(0), true);
+        let operator = Caller::new(&user(1000), false);
+        let other = Caller::new(&user(1001), false);
+        let open = Gate {
+            operator: None,
+            open: true,
+        };
+        for caller in [&root, &operator, &other] {
+            assert!(caller.may(Access::Register, &open));
+            // Opening registration opens nothing else.
+            assert_eq!(caller.may(Access::Change, &open), caller.is_admin());
+            assert_eq!(caller.may(Access::Account, &open), caller.is_admin());
+            assert_eq!(caller.may(Access::Admin, &open), caller.is_admin());
+        }
+        // Held (registered, registering or designated): administrators and
+        // the operator only.
+        let held = Gate {
+            operator: Some(AccountId::from(&user(1000))),
+            open: false,
+        };
+        assert!(root.may(Access::Register, &held));
+        assert!(operator.may(Access::Register, &held));
+        assert!(!other.may(Access::Register, &held));
+        assert!(!other.may(Access::Register, &Gate::default()));
     }
 
     #[test]

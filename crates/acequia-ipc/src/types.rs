@@ -17,6 +17,11 @@ pub enum Access {
     Read,
     /// Changes state: administrators and the operator.
     Change,
+    /// Registers the device (an invite code or link): every local user
+    /// while the device has no identity, no registration is under way and
+    /// no administrator designated an operator, and the user who does
+    /// becomes the operator; otherwise as [`Access::Change`].
+    Register,
     /// Decides who else may change state (the operator account):
     /// administrators only, so the operator cannot hand its rights on.
     Admin,
@@ -90,12 +95,8 @@ impl Request {
             | Self::Logs { .. }
             | Self::ExitNodes
             | Self::InspectInvite(_) => Access::Read,
-            Self::Up
-            | Self::Down
-            | Self::Login(_)
-            | Self::Join(_)
-            | Self::Logout
-            | Self::SetPreferences(_) => Access::Change,
+            Self::Login(_) | Self::Join(_) => Access::Register,
+            Self::Up | Self::Down | Self::Logout | Self::SetPreferences(_) => Access::Change,
             Self::SetOperator { .. } => Access::Admin,
             Self::Admin(_) | Self::Posture => Access::Account,
         }
@@ -538,8 +539,9 @@ pub struct PostureState {
 /// Why the service refused a request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum IpcError {
-    /// Changes need an administrator or the operator.
-    #[error("permission denied: changing the service needs an administrator or the operator")]
+    /// Changes need an administrator or the operator (registering a
+    /// device nobody registered does not, see [`Access::Register`]).
+    #[error("permission denied: only an administrator or this device's operator may change it")]
     Denied,
     /// The request did not decode or a field was invalid.
     #[error("malformed request")]
@@ -608,7 +610,9 @@ pub struct Status {
     pub traffic: Traffic,
     /// Preferences.
     pub preferences: Preferences,
-    /// The operator account, if one is set.
+    /// The operator account, if one is set: the account an administrator
+    /// designated, or the local account that registered the device
+    /// (`uid <n>` on Unix, its SID on Windows).
     pub operator: Option<String>,
     /// The last error worth showing, if any.
     pub last_error: Option<String>,
@@ -928,6 +932,7 @@ mod tests {
         assert_eq!(Request::Status.access(), Access::Read);
         assert_eq!(Request::Logs { lines: 1 }.access(), Access::Read);
         assert_eq!(Request::Up.access(), Access::Change);
+        assert_eq!(Request::Logout.access(), Access::Change);
         assert_eq!(Request::SetOperator { user: None }.access(), Access::Admin);
         assert_eq!(
             Request::SetPreferences(PreferencesUpdate::default()).access(),
@@ -971,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn invite_links_are_inspected_by_anyone_and_joined_by_changers() {
+    fn invite_links_are_inspected_by_anyone_and_joined_by_registrars() {
         let link = invite_link(7);
         assert_eq!(
             Request::InspectInvite(Box::new(link.clone())).access(),
@@ -981,7 +986,7 @@ mod tests {
             link: link.clone(),
             name: None,
         }));
-        assert_eq!(join.access(), Access::Change);
+        assert_eq!(join.access(), Access::Register);
         let bytes = crate::codec::encode(&join).unwrap();
         assert!(bytes.len() < crate::MAX_REQUEST_BYTES);
         assert_eq!(

@@ -651,7 +651,7 @@ async fn login_tunnel_dns_down_and_resume() {
 
     // Another local user may read but not change anything.
     let handler = daemon.handler();
-    let stranger = Caller::new(UserId::from_uid(4242), false);
+    let stranger = Caller::new(&UserId::from_uid(4242), false);
     for request in [Request::Down, Request::Logout, Request::Status] {
         let bytes = codec::encode(&request).unwrap();
         let (handler, stranger) = (handler.clone(), stranger.clone());
@@ -1634,7 +1634,7 @@ async fn the_operator_administers_through_the_daemon() {
 
     // Another OS user is refused before anything reaches the coordinator;
     // once named the operator, the same user gets through.
-    let other = Caller::new(UserId::from_uid(65_534), false);
+    let other = Caller::new(&UserId::from_uid(65_534), false);
     assert_eq!(
         admin_as(&daemon, other.clone(), AdminCall::WhoAmI).await,
         Err(IpcError::Denied)
