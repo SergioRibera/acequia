@@ -16,6 +16,7 @@
 //! as `docs/api/openapi.json`.
 
 mod client;
+pub use client::ForwardedHeader;
 mod limits;
 mod routes;
 pub mod schema;
@@ -53,8 +54,10 @@ const MAX_KEY: usize = 255;
 pub struct ApiSettings {
     /// Serve `/api/v1`; otherwise it answers 404.
     pub enabled: bool,
-    /// Networks of the proxies whose forwarding headers name the client.
+    /// Networks of the proxies whose forwarding header names the client.
     pub trusted_proxies: Vec<IpNetwork>,
+    /// The forwarding header those proxies write; the other is ignored.
+    pub forwarded_header: client::ForwardedHeader,
     /// Requests per token per minute, sustained.
     pub requests_per_minute: u32,
     /// Requests per token in a burst.
@@ -68,6 +71,7 @@ impl Default for ApiSettings {
         Self {
             enabled: false,
             trusted_proxies: Vec::new(),
+            forwarded_header: client::ForwardedHeader::default(),
             requests_per_minute: 600,
             burst: 60,
             failed_auth_per_minute: 30,
@@ -376,7 +380,12 @@ pub(crate) async fn serve<C: Clock>(
         let document = ApiDoc::openapi().to_pretty_json().unwrap_or_default();
         return json_response(StatusCode::OK, document.into_bytes(), &request_id);
     }
-    let client = client::client_address(peer, &parts.headers, &api.settings.trusted_proxies);
+    let client = client::client_address(
+        peer,
+        &parts.headers,
+        &api.settings.trusted_proxies,
+        api.settings.forwarded_header,
+    );
     if let Err(wait) = api.failures.check(client) {
         return Fail::limited(wait).response(&request_id);
     }

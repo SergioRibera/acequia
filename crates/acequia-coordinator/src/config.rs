@@ -67,9 +67,12 @@
 //! [web]
 //! listen = "127.0.0.1:7480"
 //! public_url = "https://join.acme.example"
-//! # Peers whose `Forwarded` / `X-Forwarded-For` name the client (the TLS
-//! # proxy); everyone else is the client itself.
+//! # Peers whose forwarding header names the client (the TLS proxy);
+//! # everyone else is the client itself. Only `forwarded_header` is read
+//! # ("x-forwarded-for", the default, or "forwarded"): the proxy must set
+//! # or append to it.
 //! trusted_proxies = ["127.0.0.1/32", "::1/128"]
+//! forwarded_header = "x-forwarded-for"
 //!
 //! # The HTTP admin API (`/api/v1`) on the web endpoint, for API tokens.
 //! # Off by default; when off, `/api/v1` answers 404.
@@ -252,10 +255,13 @@ pub struct WebConfig {
     /// origin of the https links.
     pub public_url: Option<String>,
     /// Networks (CIDR) of the proxies in front of the listener: only their
-    /// `Forwarded` / `X-Forwarded-For` headers name the client address the
-    /// API's allowlists, limits and logs use. Default: none (the peer is
-    /// the client).
+    /// forwarding header names the client address the API's allowlists,
+    /// limits and logs use. Default: none (the peer is the client).
     pub trusted_proxies: Option<Vec<String>>,
+    /// The one forwarding header those proxies write: `x-forwarded-for`
+    /// (default) or `forwarded`. The other header is ignored, since a
+    /// proxy passes it through as the client sent it.
+    pub forwarded_header: Option<crate::api::ForwardedHeader>,
 }
 
 /// `[api]` section: the HTTP admin API (`/api/v1`) on `[web] listen`.
@@ -846,6 +852,7 @@ fn resolve_api(
     Ok(crate::api::ApiSettings {
         enabled,
         trusted_proxies,
+        forwarded_header: web.forwarded_header.unwrap_or_default(),
         requests_per_minute: positive(
             config.requests_per_minute,
             "requests_per_minute",

@@ -197,9 +197,10 @@ Names are proposals; shapes and rules are the contract. Two surfaces:
   endpoint (`[web] listen`, served behind the organisation's TLS reverse
   proxy at `[web] public_url`, `hyper` HTTP/1 as for `/auth/callback` and
   `/invite`). Off unless `[api] enabled = true` (and `[scim] enabled`).
-  Client addresses for allowlists and logs come from `Forwarded` /
-  `X-Forwarded-For` only when the peer is in `[web] trusted_proxies`
-  (CIDRs); otherwise the socket address. Every replica serves it; it is
+  Client addresses for allowlists and logs come from the one forwarding
+  header `[web] forwarded_header` names (`X-Forwarded-For` by default, or
+  `Forwarded`) only when the peer is in `[web] trusted_proxies` (CIDRs);
+  otherwise the socket address. The other header is never read. Every replica serves it; it is
   stateless over the shared database.
 - **Admin API** over the authenticated control session (policy-editor
   9.2): what the app uses to manage tokens, webhooks and SCIM. Tokens

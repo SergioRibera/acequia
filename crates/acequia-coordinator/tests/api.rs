@@ -1139,6 +1139,9 @@ async fn allowlists_follow_trusted_proxies(h: Harness) {
     web.call("GET", "/api/v1/whoami", Some(&secret), None, &forwarded)
         .await
         .ok(200);
+    // Only the configured header (`X-Forwarded-For` by default) is read: a
+    // `Forwarded` the proxy passed through as the client wrote it names
+    // nobody, so the call is the proxy's and the allowlist refuses it.
     web.call(
         "GET",
         "/api/v1/whoami",
@@ -1147,7 +1150,7 @@ async fn allowlists_follow_trusted_proxies(h: Harness) {
         &[("forwarded", "for=203.0.113.9;proto=https")],
     )
     .await
-    .ok(200);
+    .problem(403, "ip_not_allowed");
     // A client's own entry further left does not help it.
     web.call(
         "GET",

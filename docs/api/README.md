@@ -24,11 +24,16 @@ reverse proxy:
 [web]
 listen = "127.0.0.1:7480"
 public_url = "https://join.acme.example"
-# The proxy (or proxies) in front of the listener. Only their `Forwarded`
-# / `X-Forwarded-For` headers name the client address that token
-# allowlists, budgets and logs use; for anyone else the TCP peer is the
-# client. Without this, every call seems to come from the proxy.
+# The proxy (or proxies) in front of the listener. Only their forwarding
+# header names the client address that token allowlists, budgets and logs
+# use; for anyone else the TCP peer is the client. Without this, every
+# call seems to come from the proxy.
 trusted_proxies = ["127.0.0.1/32", "::1/128"]
+# The one header those proxies set or append to: "x-forwarded-for"
+# (default; nginx, Caddy, Traefik, HAProxy) or "forwarded" (RFC 7239).
+# The other header is ignored: proxies pass it through as the client sent
+# it, so reading it would let a client choose its own address.
+forwarded_header = "x-forwarded-for"
 
 [api]
 enabled = true
