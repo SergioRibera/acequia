@@ -1,30 +1,43 @@
 //! Platform services of the interface, all through istmo plugins:
-//! notifications, opener, share sheet and (desktop) autostart.
+//! notifications, opener, share sheet, clipboard, the device's name and
+//! (desktop) autostart.
 //!
-//! The clipboard is the one service istmo does not cover yet; it goes
-//! through Freya's own clipboard, which is the UI toolkit's and not a
-//! per-OS shim. Neither can mark an entry as sensitive (Android 13
-//! `EXTRA_IS_SENSITIVE`, a local-only iOS pasteboard item with expiry), so
-//! copied invite links are plain clipboard text until istmo offers it.
+//! The clipboard is istmo's (`istmo-clipboard`), for plain copies too, so
+//! one backend serves the whole app and phones get the system clipboard
+//! (Freya's is the desktop window's). Invite links are copied as sensitive
+//! (kept out of clipboard history, cross-device sync and previews where
+//! the OS allows it) and cleared after [`SECRET_CLEAR_AFTER`] if the
+//! clipboard still holds them. Freya's clipboard is the fallback when no
+//! clipboard host is registered.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use freya::prelude::{Clipboard, spawn};
 use istmo::Runtime;
+use istmo_clipboard::{ClipboardClient, CopyText};
 use istmo_notifications::{Action as NotificationAction, Notification, NotificationsClient};
 use istmo_opener::OpenerClient;
 use istmo_share::{ShareClient, ShareRequest};
 
 use crate::backend::Notice;
-use crate::ui::shell::Platform;
+use crate::ui::shell::{PasteFuture, Platform};
+
+/// How long a copied secret stays on the clipboard: long enough to paste
+/// it into a message, short enough that it does not linger. The clear
+/// leaves anything copied since alone.
+pub const SECRET_CLEAR_AFTER: Duration = Duration::from_secs(120);
 
 /// The istmo-backed [`Platform`].
 pub struct IstmoPlatform {
     notifications: Option<Rc<NotificationsClient>>,
     opener: Option<Rc<OpenerClient>>,
     share: Option<Rc<ShareClient>>,
+    clipboard: Option<Rc<ClipboardClient>>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    device_info: Option<istmo::plugins::DeviceInfoClient>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     autostart: Option<Rc<istmo_autostart::AutostartClient>>,
     dismiss: RefCell<Option<Rc<dyn Fn()>>>,
@@ -50,10 +63,18 @@ impl IstmoPlatform {
         let share = ShareClient::from_runtime(runtime)
             .inspect_err(|e| log::warn!("share sheet unavailable: {e}"))
             .ok();
+        let clipboard = ClipboardClient::from_runtime(runtime)
+            .inspect_err(|e| log::warn!("istmo clipboard unavailable: {e}"))
+            .ok();
         Self {
             notifications: notifications.map(Rc::new),
             opener: opener.map(Rc::new),
             share: share.map(Rc::new),
+            clipboard: clipboard.map(Rc::new),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            device_info: istmo::plugins::DeviceInfoClient::from_runtime(runtime)
+                .inspect_err(|e| log::warn!("device info unavailable: {e}"))
+                .ok(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             autostart: istmo_autostart::AutostartClient::from_runtime(runtime)
                 .inspect_err(|e| log::warn!("autostart unavailable: {e}"))
@@ -97,15 +118,63 @@ impl Platform for IstmoPlatform {
     }
 
     fn copy(&self, text: &str) {
-        if let Err(e) = Clipboard::set(text.to_owned()) {
-            log::warn!("clipboard unavailable: {e:?}");
-        }
+        let Some(client) = self.clipboard.clone() else {
+            freya_copy(text);
+            return;
+        };
+        let item = CopyText::plain(text);
+        spawn(async move {
+            if let Err(e) = client.copy_text(item).await {
+                log::warn!("clipboard unavailable: {e}");
+            }
+        });
     }
 
-    fn paste(&self) -> Option<String> {
-        Clipboard::get()
-            .inspect_err(|e| log::warn!("clipboard unavailable: {e:?}"))
+    fn copy_secret(&self, text: &str) {
+        let Some(client) = self.clipboard.clone() else {
+            log::warn!("no sensitive clipboard: the secret is copied as plain text");
+            freya_copy(text);
+            return;
+        };
+        let item = CopyText::sensitive(text).clear_after(SECRET_CLEAR_AFTER);
+        spawn(async move {
+            if let Err(e) = client.copy_text(item).await {
+                log::warn!("clipboard unavailable: {e}");
+            }
+        });
+    }
+
+    fn paste(&self) -> PasteFuture {
+        let Some(client) = self.clipboard.clone() else {
+            let text = Clipboard::get()
+                .inspect_err(|e| log::warn!("clipboard unavailable: {e:?}"))
+                .ok();
+            return Box::pin(async move { text });
+        };
+        Box::pin(async move {
+            client
+                .read_text()
+                .await
+                .inspect_err(|e| log::warn!("clipboard unavailable: {e}"))
+                .ok()
+                .flatten()
+        })
+    }
+
+    fn device_name(&self) -> Option<String> {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let shown = self
+            .device_info
+            .as_ref()?
+            .current()
+            .inspect_err(|e| log::warn!("device info unreadable: {e}"))
             .ok()
+            .flatten()?
+            .name?;
+        // Desktop: the source the service uses when a join names no device.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let shown = istmo::plugins::device_name()?;
+        acequia_core::DeviceName::from_host_name(&shown).map(String::from)
     }
 
     fn open(&self, url: &str) {
@@ -166,5 +235,12 @@ impl Platform for IstmoPlatform {
         if let Some(dismiss) = dismiss {
             dismiss();
         }
+    }
+}
+
+/// Plain copy through Freya's clipboard, when istmo's is missing.
+fn freya_copy(text: &str) {
+    if let Err(e) = Clipboard::set(text.to_owned()) {
+        log::warn!("clipboard unavailable: {e:?}");
     }
 }

@@ -283,10 +283,13 @@ impl Component for PasteInvite {
         let paste_platform = platform.clone();
         let mut value_paste = value;
         let on_paste = move || {
-            if let Some(text) = paste_platform.paste() {
-                value_paste.set(text.trim().to_owned());
-                error.set(None);
-            }
+            let pasted = paste_platform.paste();
+            spawn(async move {
+                if let Some(text) = pasted.await {
+                    value_paste.set(text.trim().to_owned());
+                    error.set(None);
+                }
+            });
         };
         let on_scan = move || {
             let future = platform.scan_invite();
@@ -560,13 +563,17 @@ impl Component for DeviceName {
         let phone = look.form.is_phone();
         let store = use_store();
         let backend = use_backend();
-        let current = store
-            .status
-            .peek()
-            .as_ref()
-            .map(|s| s.device.clone())
-            .unwrap_or_default();
-        let name = use_state(move || current);
+        let platform = use_platform();
+        let name = use_state(move || {
+            store
+                .status
+                .peek()
+                .as_ref()
+                .map(|s| s.device.clone())
+                .filter(|device| !device.is_empty())
+                .or_else(|| platform.device_name())
+                .unwrap_or_default()
+        });
         let invite = self.invite.clone();
         let org = invite.org();
         let submit = move || {

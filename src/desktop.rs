@@ -76,6 +76,11 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
     runtime.register_host(istmo_barcode_scanner::BarcodeScannerHost::new(
         istmo_barcode_scanner::DesktopBarcodeScanner,
     ));
+    // The system clipboard: sensitive copies (invite links) and their
+    // timed clear.
+    runtime.register_host(istmo_clipboard::ClipboardHost::new(
+        istmo_clipboard::DesktopClipboard::default(),
+    ));
     match istmo_share::DesktopShare::with_global_registry() {
         Ok(share) => runtime.register_host(istmo_share::ShareHost::new(share)),
         Err(err) => log::warn!("no desktop share sheet: {err}"),

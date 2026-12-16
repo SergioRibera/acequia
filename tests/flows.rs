@@ -192,6 +192,27 @@ fn join_from_a_deep_link() {
     assert!(h.has("laptop-sergio-2"), "{:?}", h.texts());
 }
 
+/// J02 starts from the name the OS shows for this device, made a device
+/// name, when the device has none yet.
+#[test]
+fn the_device_name_starts_from_the_system() {
+    let mut h = Harness::with(
+        with_link(Scenario::Onboarding, &demo_invite_link(1)),
+        |backend| backend.with_world(|world| world.device("")),
+    );
+    h.platform
+        .device_name
+        .replace(Some("anas-macbook-pro".to_owned()));
+    h.click("Unirme a Acme");
+    assert!(h.has("anas-macbook-pro"), "{:?}", h.texts());
+    h.click("Unirme");
+    assert!(
+        h.has_part("anas-macbook-pro se conectó a acme.example"),
+        "{:?}",
+        h.texts()
+    );
+}
+
 /// "No unirme" discards the link without joining.
 #[test]
 fn a_link_can_be_declined() {
@@ -440,6 +461,110 @@ fn invite_someone() {
     assert!(h.has("Copiar"), "{:?}", h.texts());
     h.click("Listo");
     assert!(h.has("Invitaciones"), "{:?}", h.texts());
+}
+
+/// Clipboard backend of a test runtime: records what reaches it, as the
+/// OS host would see it.
+#[derive(Clone, Default)]
+struct RecordedClipboard(std::sync::Arc<std::sync::Mutex<Vec<istmo_clipboard::CopyText>>>);
+
+impl RecordedClipboard {
+    fn copies(&self) -> Vec<istmo_clipboard::CopyText> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl istmo_clipboard::Clipboard for RecordedClipboard {
+    async fn read_text(&self) -> Result<Option<String>, istmo_clipboard::ClipboardError> {
+        Ok(self.0.lock().unwrap().last().map(|item| item.text.clone()))
+    }
+
+    async fn copy_text(
+        &self,
+        item: istmo_clipboard::CopyText,
+    ) -> Result<(), istmo_clipboard::ClipboardError> {
+        self.0.lock().unwrap().push(item);
+        Ok(())
+    }
+
+    async fn clear(&self) -> Result<(), istmo_clipboard::ClipboardError> {
+        self.0.lock().unwrap().clear();
+        Ok(())
+    }
+}
+
+/// A07's "Copiar" reaches the istmo clipboard as a sensitive copy that is
+/// cleared after two minutes.
+#[test]
+fn invite_links_are_copied_as_secrets_through_istmo() {
+    let runtime = istmo::Runtime::mock().runtime;
+    let clipboard = RecordedClipboard::default();
+    runtime.register_host(istmo_clipboard::ClipboardHost::new(clipboard.clone()));
+    let services = acequia::ui::shell::PlatformHandle(std::rc::Rc::new(
+        acequia::platform::IstmoPlatform::new(&runtime),
+    ));
+    let mut h = Harness::with_platform(
+        opts(Scenario::Admin, Some((Tab::Admin, Route::Invites))),
+        services,
+    );
+    h.click("Nueva invitación");
+    h.click("Crear invitación");
+    h.click("Copiar");
+    for _ in 0..100 {
+        if !clipboard.copies().is_empty() {
+            break;
+        }
+        h.wait(20);
+    }
+    let copies = clipboard.copies();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let copy = &copies[0];
+    assert!(
+        copy.text
+            .starts_with("https://join.acequia.dev/#v=1&n=Acme"),
+        "{copy:?}"
+    );
+    assert_eq!(copy.sensitivity, istmo_clipboard::Sensitivity::Sensitive);
+    assert_eq!(
+        copy.clear_after_duration(),
+        Some(acequia::platform::SECRET_CLEAR_AFTER)
+    );
+    assert_eq!(
+        acequia::platform::SECRET_CLEAR_AFTER,
+        Duration::from_secs(120)
+    );
+    assert!(h.platform.secrets.borrow().is_empty());
+}
+
+/// J05's "Pegar" reads the istmo clipboard.
+#[test]
+fn pasting_reads_the_istmo_clipboard() {
+    let runtime = istmo::Runtime::mock().runtime;
+    let clipboard = RecordedClipboard::default();
+    clipboard
+        .0
+        .lock()
+        .unwrap()
+        .push(istmo_clipboard::CopyText::plain(demo_invite_link(1)));
+    runtime.register_host(istmo_clipboard::ClipboardHost::new(clipboard));
+    let services = acequia::ui::shell::PlatformHandle(std::rc::Rc::new(
+        acequia::platform::IstmoPlatform::new(&runtime),
+    ));
+    let mut h = Harness::with_platform(opts(Scenario::Onboarding, None), services);
+    h.click("Tengo un enlace o código de invitación");
+    h.click("Pegar");
+    h.wait_for("Continuar");
+    for _ in 0..100 {
+        if h.texts()
+            .iter()
+            .any(|text| text.starts_with("https://join.acequia.dev/#"))
+        {
+            break;
+        }
+        h.wait(20);
+    }
+    h.click("Continuar");
+    assert!(h.has("Unirse a una red"), "{:?}", h.texts());
 }
 
 /// Phones share the link through the system share sheet (Mo05).

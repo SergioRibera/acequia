@@ -2911,11 +2911,15 @@ impl MockWorld<'_> {
     pub const fn connection(&mut self, connection: Connection) {
         self.0.status.connection = connection;
     }
-    /// The next join is refused with `problem` (E01 to E04).
     /// The network this device is in (its domain).
     pub fn org(&mut self, domain: &str) {
         domain.clone_into(&mut self.0.status.org);
     }
+    /// This device's name in the status (empty: not named yet).
+    pub fn device(&mut self, name: &str) {
+        name.clone_into(&mut self.0.status.device);
+    }
+    /// The next join is refused with `problem` (E01 to E04).
     pub fn join_fails(&mut self, problem: JoinProblem) {
         self.0.join_failure = Some(problem);
     }

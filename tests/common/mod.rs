@@ -62,6 +62,8 @@ pub struct Recorder {
     pub secrets: RefCell<Vec<String>>,
     /// What "Pegar" finds on the clipboard.
     pub clipboard: RefCell<Option<String>>,
+    /// The device name the OS tells (J02's default).
+    pub device_name: RefCell<Option<String>>,
     /// What the QR scanner reads next (`None`: the person backed out).
     pub scanned: RefCell<Option<String>>,
     pub opened: RefCell<Vec<String>>,
@@ -82,8 +84,12 @@ impl Platform for Recorder {
         self.secrets.borrow_mut().push(text.to_owned());
         self.copy(text);
     }
-    fn paste(&self) -> Option<String> {
-        self.clipboard.borrow().clone()
+    fn paste(&self) -> acequia::ui::shell::PasteFuture {
+        let text = self.clipboard.borrow().clone();
+        Box::pin(async move { text })
+    }
+    fn device_name(&self) -> Option<String> {
+        self.device_name.borrow().clone()
     }
     fn scan_invite(&self) -> acequia::ui::shell::ScanFuture {
         let scanned = self.scanned.borrow_mut().take();
@@ -162,8 +168,27 @@ impl Harness {
         Self::build(opts, backend, handle)
     }
 
+    /// Builds the window on the mock with other platform services (the
+    /// istmo-backed ones over a test runtime); `platform` stays an unused
+    /// recorder.
+    pub fn with_platform(opts: Opts, services: PlatformHandle) -> Self {
+        let backend = MockBackend::new(opts.mock);
+        let handle = BackendHandle(Rc::new(backend.clone()));
+        Self::build_on(opts, backend, handle, Some(services))
+    }
+
     fn build(opts: Opts, backend: MockBackend, handle: BackendHandle) -> Self {
+        Self::build_on(opts, backend, handle, None)
+    }
+
+    fn build_on(
+        opts: Opts,
+        backend: MockBackend,
+        handle: BackendHandle,
+        services: Option<PlatformHandle>,
+    ) -> Self {
         let platform = Rc::new(Recorder::default());
+        let services = services.unwrap_or_else(|| PlatformHandle(platform.clone()));
         let (width, height, insets) = match opts.form {
             FormFactor::Tray => (360., 600., Insets::default()),
             FormFactor::Phone => (
@@ -181,7 +206,7 @@ impl Harness {
         }
         let config = UiConfig {
             backend: handle,
-            platform: PlatformHandle(platform.clone()),
+            platform: services,
             form: opts.form,
             insets,
             theme: ThemeMode::System,

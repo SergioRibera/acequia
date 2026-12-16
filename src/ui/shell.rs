@@ -22,12 +22,16 @@ pub trait Platform {
     /// Copies text to the clipboard.
     fn copy(&self, text: &str);
     /// Copies a secret (an invite link) to the clipboard, marked sensitive
-    /// where the OS supports it so clipboard history and previews skip it.
-    fn copy_secret(&self, text: &str) {
-        self.copy(text);
-    }
+    /// where the OS supports it so clipboard history, sync and previews
+    /// skip it, and cleared after a while if the clipboard still holds it.
+    fn copy_secret(&self, text: &str);
     /// Text on the clipboard, for "Pegar".
-    fn paste(&self) -> Option<String>;
+    fn paste(&self) -> PasteFuture;
+    /// A device name made from the one the OS shows for this device, to
+    /// prefill J02; `None` when the platform tells none.
+    fn device_name(&self) -> Option<String> {
+        None
+    }
     /// Opens the camera QR scanner (MJ02) and returns the invite link it
     /// read; `Ok(None)` when the person backed out.
     fn scan_invite(&self) -> ScanFuture {
@@ -44,6 +48,9 @@ pub trait Platform {
     /// Hides the tray popover (Escape at a root screen, focus lost).
     fn dismiss(&self);
 }
+
+/// What [`Platform::paste`] resolves to: the clipboard's text, if any.
+pub type PasteFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>>>>;
 
 /// What [`Platform::scan_invite`] resolves to.
 pub type ScanFuture = std::pin::Pin<
