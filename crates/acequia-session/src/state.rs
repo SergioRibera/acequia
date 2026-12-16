@@ -10,9 +10,10 @@ use std::time::Instant;
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, AdminRequest, Notice};
 use acequia_core::control::{
     AuthResult, Authenticate, ChunkAck, ClientMessage, Connect, ConnectResult, ControlError,
-    Forget, Incoming, Lookup, LookupAnswer, LookupKey, LookupResult, NetmapAck, NetmapChunk,
-    NetmapPayload, OnDemand, OnDemandPeer, ProtocolVersion, RedeemInvite, Registration, RequestId,
-    ResyncReason, ResyncRequest, ServerHello, ServerMessage,
+    Enroll, Forget, Incoming, LoginCall, LoginRejection, LoginReply, LoginRequest, LoginResponse,
+    Lookup, LookupAnswer, LookupKey, LookupResult, NetmapAck, NetmapChunk, NetmapPayload, OnDemand,
+    OnDemandPeer, ProtocolVersion, RedeemInvite, Registration, RequestId, ResyncReason,
+    ResyncRequest, ServerHello, ServerMessage,
 };
 use acequia_core::{
     DeviceId, DevicePublicKey, Netmap, NetmapDelta, OrgId, OrgPublicKey, Peer, TrustedOrgs,
@@ -71,6 +72,7 @@ pub(crate) enum Reply {
     Connect(ConnectReply),
     Lookup(Result<Option<Box<Peer>>, RequestError>),
     Admin(Result<AdminReply, AdminError>),
+    Login(Result<LoginReply, LoginRejection>),
 }
 
 /// How a lookup starts.
@@ -88,6 +90,7 @@ enum Pending {
     Connect,
     Lookup(LookupKey),
     Admin,
+    Login,
 }
 
 /// Credentials, the netmap and on-demand pairs held, the transfer in
@@ -122,11 +125,11 @@ impl State {
     ) -> Self {
         let device = match &credentials {
             Credentials::Device { device, .. } => Some(*device),
-            Credentials::Invite { .. } => None,
+            Credentials::Invite { .. } | Credentials::Enroll { .. } => None,
         };
         let home = match &credentials {
             Credentials::Device { org_key, .. } => Some(org_key.org_id()),
-            Credentials::Invite { .. } => None,
+            Credentials::Invite { .. } | Credentials::Enroll { .. } => None,
         };
         // A netmap of another device is no base for deltas.
         let netmap = held.netmap.filter(|netmap| Some(netmap.node) == device);
@@ -235,6 +238,20 @@ impl State {
                     outbound_budget: self.outbound_budget,
                 })
             }
+            Credentials::Enroll { via, name, org_key } => {
+                if org_key.is_some_and(|pin| pin != hello.org_key) {
+                    return Err(Stop::OrgKeyMismatch {
+                        presented: Box::new(hello.org_key),
+                    }
+                    .into());
+                }
+                ClientMessage::Enroll(Box::new(Enroll {
+                    via: via.clone(),
+                    name: name.clone(),
+                    public_key: self.device_key,
+                    outbound_budget: self.outbound_budget,
+                }))
+            }
         };
         self.home = Some(hello.org_key.org_id());
         self.hello_org = Some(hello.org_key);
@@ -249,7 +266,10 @@ impl State {
                 Credentials::Device { .. },
                 ServerMessage::Auth(AuthResult::Accepted { record, owner }),
             ) => Ok(vec![Event::Connected { record, owner }]),
-            (Credentials::Invite { .. }, ServerMessage::Registered(registration)) => {
+            (
+                Credentials::Invite { .. } | Credentials::Enroll { .. },
+                ServerMessage::Registered(registration),
+            ) => {
                 self.registered(&registration)?;
                 let connected = Event::Connected {
                     record: Box::new(registration.record.clone()),
@@ -264,7 +284,7 @@ impl State {
             (Credentials::Device { .. }, _) => {
                 Err(Disconnect::Protocol("expected the authentication result").into())
             }
-            (Credentials::Invite { .. }, _) => {
+            (Credentials::Invite { .. } | Credentials::Enroll { .. }, _) => {
                 Err(Disconnect::Protocol("expected the registration").into())
             }
         }
@@ -318,6 +338,7 @@ impl State {
             ServerMessage::Incoming(incoming) => self.incoming(*incoming, Instant::now()),
             ServerMessage::OnDemand(changes) => self.on_demand(changes, Instant::now()),
             ServerMessage::Admin(response) => Ok(self.admin_result(*response)),
+            ServerMessage::Login(response) => Ok(self.login_result(*response)),
             ServerMessage::Notice(notice) => Ok(vec![Action::Notice(*notice)]),
             ServerMessage::PostureRequired(required) => Ok(vec![Action::PostureRequired(required)]),
             ServerMessage::Relay(offer) => Ok(vec![Action::Relay(offer.port)]),
@@ -401,6 +422,29 @@ impl State {
         ))
     }
 
+    /// Starts a login call.
+    pub(crate) fn login(
+        &mut self,
+        call: LoginCall,
+    ) -> Result<(RequestId, ClientMessage), RequestError> {
+        let id = self.request(Pending::Login)?;
+        Ok((
+            id,
+            ClientMessage::Login(Box::new(LoginRequest { id, call })),
+        ))
+    }
+
+    fn login_result(&mut self, response: LoginResponse) -> Vec<Action> {
+        match self.pending.remove(&response.id) {
+            Some(Pending::Login) => vec![Action::Reply(response.id, Reply::Login(response.result))],
+            Some(pending) => {
+                self.pending.insert(response.id, pending);
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
+    }
+
     fn admin_result(
         &mut self,
         response: acequia_core::control::admin::AdminResponse,
@@ -477,7 +521,7 @@ impl State {
                     endpoints: result.endpoints,
                 }),
             )],
-            Some(pending @ (Pending::Lookup(_) | Pending::Admin)) => {
+            Some(pending @ (Pending::Lookup(_) | Pending::Admin | Pending::Login)) => {
                 // Not ours to answer: keep waiting for the right kind.
                 self.pending.insert(result.id, pending);
                 Vec::new()
@@ -489,7 +533,7 @@ impl State {
     fn lookup_result(&mut self, result: LookupResult, now: Instant) -> Result<Vec<Action>, End> {
         let key = match self.pending.remove(&result.id) {
             Some(Pending::Lookup(key)) => key,
-            Some(pending @ (Pending::Connect | Pending::Admin)) => {
+            Some(pending @ (Pending::Connect | Pending::Admin | Pending::Login)) => {
                 self.pending.insert(result.id, pending);
                 return Ok(Vec::new());
             }
@@ -724,11 +768,15 @@ fn trust(org_key: OrgPublicKey) -> TrustedOrgs {
 /// device or protocol are final, the rest is retried.
 pub(crate) fn refusal(error: ControlError) -> End {
     match error {
+        ControlError::EnrollRejected(LoginRejection::Limited | LoginRejection::Internal) => {
+            End::Retry(Disconnect::Refused(error))
+        }
         ControlError::UnsupportedVersion { .. }
         | ControlError::InviteRejected(_)
         | ControlError::DeviceNameTaken { .. }
         | ControlError::DeviceKeyTaken
-        | ControlError::KeyMismatch => End::Stop(Stop::Refused(error)),
+        | ControlError::KeyMismatch
+        | ControlError::EnrollRejected(_) => End::Stop(Stop::Refused(error)),
         ControlError::NotAuthenticated
         | ControlError::AlreadyAuthenticated
         | ControlError::UnexpectedMessage

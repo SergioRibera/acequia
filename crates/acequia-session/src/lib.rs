@@ -59,6 +59,7 @@
 mod admin;
 mod backoff;
 mod driver;
+pub mod enroll;
 mod on_demand;
 mod reassembly;
 mod resolve;
@@ -72,8 +73,9 @@ use std::time::Duration;
 
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::control::{
-    Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, Incoming,
-    LookupKey, OnDemand, OnDemandPeer, PeerEndpoints, Registration,
+    Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, EnrollVia,
+    Incoming, LoginCall, LoginLinked, LoginProof, LoginRejection, LoginReply, LookupKey, OnDemand,
+    OnDemandPeer, PeerEndpoints, Registration,
 };
 use acequia_core::{
     ApplyError, CoordinatorKey, DeviceId, DeviceName, InviteCode, Netmap, OrgPublicKey, Peer,
@@ -205,6 +207,17 @@ pub enum Credentials {
         /// The organization key to expect (from an invite link): a
         /// coordinator presenting another one is refused before the code
         /// is sent.
+        org_key: Option<OrgPublicKey>,
+    },
+    /// Register without an invite: open enrollment or a finished provider
+    /// login ([`enroll`]).
+    Enroll {
+        /// How.
+        via: EnrollVia,
+        /// The host name the device asks for.
+        name: DeviceName,
+        /// The organization key to expect: a coordinator presenting another
+        /// one is refused before anything is sent.
         org_key: Option<OrgPublicKey>,
     },
     /// A registered device.
@@ -389,6 +402,7 @@ impl fmt::Debug for ConnectReply {
 type ConnectWaiter = oneshot::Sender<Result<ConnectReply, RequestError>>;
 type LookupWaiter = oneshot::Sender<Result<Option<Box<Peer>>, RequestError>>;
 type AdminWaiter = oneshot::Sender<Result<Result<AdminReply, AdminError>, RequestError>>;
+type LoginWaiter = oneshot::Sender<Result<Result<LoginReply, LoginRejection>, RequestError>>;
 
 /// Notices kept for a subscriber that falls behind; older ones are lost
 /// (the subscriber sees [`broadcast::error::RecvError::Lagged`]).
@@ -423,6 +437,20 @@ pub enum AdminCallError {
     UnexpectedReply,
 }
 
+/// Why a login call gave no reply.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LoginCallError {
+    /// The request could not be sent or answered.
+    #[error(transparent)]
+    Request(#[from] RequestError),
+    /// The coordinator refused it.
+    #[error(transparent)]
+    Refused(#[from] LoginRejection),
+    /// The coordinator answered with a reply of another call.
+    #[error("the coordinator answered with an unexpected reply")]
+    UnexpectedReply,
+}
+
 /// What the handle asks of the session task.
 #[derive(Debug)]
 enum Command {
@@ -433,6 +461,7 @@ enum Command {
     Forget(Vec<DeviceId>),
     Touch(Vec<DeviceId>),
     Admin(Box<AdminCall>, AdminWaiter),
+    Login(Box<LoginCall>, LoginWaiter),
     Posture(PostureReport),
     ReapplySocketHook(oneshot::Sender<()>),
     Shutdown,
@@ -648,6 +677,39 @@ impl Session {
             .map_err(RequestError::from)?;
         let answer = answer.await.map_err(|_| RequestError::Disconnected)??;
         Ok(answer?)
+    }
+
+    /// Sends one login call over the identified session (how devices may
+    /// join, starting a provider login, linking its identity to the
+    /// device's owner) and waits for its answer.
+    ///
+    /// # Errors
+    ///
+    /// [`LoginCallError::Request`] when no answer can come,
+    /// [`LoginCallError::Refused`] when the coordinator refused.
+    pub async fn login(&self, call: LoginCall) -> Result<LoginReply, LoginCallError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(Command::Login(Box::new(call), reply))
+            .await
+            .map_err(RequestError::from)?;
+        let answer = answer.await.map_err(|_| RequestError::Disconnected)??;
+        Ok(answer?)
+    }
+
+    /// Links the identity of a finished provider login to the owner of
+    /// this device: a guest account becomes (or merges into) the person's
+    /// account.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::login`].
+    pub async fn link_login(&self, proof: LoginProof) -> Result<LoginLinked, LoginCallError> {
+        match self.login(LoginCall::Finish(proof)).await? {
+            LoginReply::Linked(linked) => Ok(linked),
+            LoginReply::Enrollment(_) | LoginReply::Started(_) => {
+                Err(LoginCallError::UnexpectedReply)
+            }
+        }
     }
 
     /// Stops the session and waits for its task.

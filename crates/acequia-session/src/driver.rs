@@ -19,8 +19,8 @@ use zudp::{Keypair, Packet, PeerAddr, PeerEvent, PeerEvents, RawBytes, Zudp, Zud
 use crate::backoff::Backoff;
 use crate::state::{Action, End, LookupStart, Reply, State};
 use crate::{
-    AdminWaiter, Command, ConnectWaiter, Credentials, Disconnect, Event, Held, LookupWaiter,
-    RequestError, SessionConfig, Stop,
+    AdminWaiter, Command, ConnectWaiter, Credentials, Disconnect, Event, Held, LoginWaiter,
+    LookupWaiter, RequestError, SessionConfig, Stop,
 };
 
 /// Longest interval between sweeps of idle on-demand pairs.
@@ -51,6 +51,7 @@ enum Waiter {
     Connect(ConnectWaiter),
     Lookup(LookupWaiter),
     Admin(AdminWaiter),
+    Login(LoginWaiter),
 }
 
 /// Longest wait for the coordinator to take the `Close` notices when a
@@ -59,7 +60,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 /// One connection to the coordinator: a socket of its own holding exactly
 /// one session, with the coordinator.
-struct Connection {
+pub(crate) struct Connection {
     socket: ZudpSocket<RawBytes>,
     /// The coordinator's handle; follows it when it migrates.
     peer: PeerAddr,
@@ -157,6 +158,10 @@ impl Driver {
                 let _gone = reply.send(Err(RequestError::Disconnected));
                 true
             }
+            Some(Command::Login(_, reply)) => {
+                let _gone = reply.send(Err(RequestError::Disconnected));
+                true
+            }
             Some(Command::Posture(report)) => {
                 // Sent once connected.
                 self.posture = Some(report);
@@ -205,6 +210,9 @@ impl Driver {
                 Waiter::Admin(reply) => {
                     let _gone = reply.send(Err(error));
                 }
+                Waiter::Login(reply) => {
+                    let _gone = reply.send(Err(error));
+                }
             }
         }
     }
@@ -226,55 +234,7 @@ impl Driver {
     }
 
     async fn open(&self) -> Result<Connection, End> {
-        let keypair = Keypair {
-            public: *self.config.keypair.public(),
-            private: *self.config.keypair.secret(),
-        };
-        let bind = match self.config.coordinator {
-            SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-            SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
-        };
-        let coordinator_key = *self.config.coordinator_key.as_bytes();
-        // Noise XX with the coordinator's key pinned: a coordinator that
-        // answers with another key is told apart from one that does not
-        // answer (IK would only time out).
-        let mut builder = Zudp::default()
-            .bind_ip(bind)
-            .port(0)
-            .security(keypair)
-            .pin_remote_key(coordinator_key)
-            .handshake_timeout(self.config.handshake_timeout)
-            .peer_timeout(self.config.timeout);
-        if let Some(hook) = &self.config.socket_hook {
-            builder = hook.install(builder);
-        }
-        if self.config.compact {
-            builder = builder
-                .recv_buffers(zudp::RecvBufferSizes::compact())
-                .decrypt_threads(std::num::NonZeroUsize::MIN);
-        }
-        let socket = builder
-            .listen::<RawBytes>()
-            .await
-            .map_err(|error| End::Retry(Disconnect::Transport(Arc::new(error))))?;
-        let events = socket.events();
-        let peer = socket
-            .connect(self.config.coordinator)
-            .await
-            .map_err(|error| match error {
-                zudp::Error::KeyMismatch => End::Stop(Stop::CoordinatorKeyMismatch),
-                error => End::Retry(Disconnect::Transport(Arc::new(error))),
-            })?;
-        Ok(Connection {
-            socket,
-            peer,
-            events,
-            send_timeout: self.config.timeout,
-            version: ProtocolVersion::HELLO,
-            home: self.state.home(),
-            last_heard: Instant::now(),
-            keepalive_seq: 0,
-        })
+        Connection::open(&self.config, self.state.home()).await
     }
 
     /// Hello, then registration or authentication.
@@ -415,6 +375,16 @@ impl Driver {
                     Ok(())
                 }
             },
+            Some(Command::Login(call, reply)) => match self.state.login(*call) {
+                Ok((id, message)) => {
+                    self.waiting.insert(id, Waiter::Login(reply));
+                    connection.send(message).await
+                }
+                Err(error) => {
+                    let _gone = reply.send(Err(error));
+                    Ok(())
+                }
+            },
             Some(Command::Posture(report)) => {
                 self.posture = Some(report.clone());
                 connection.send(ClientMessage::Posture(report)).await
@@ -479,6 +449,9 @@ impl Driver {
             (Some(Waiter::Admin(waiter)), Reply::Admin(answer)) => {
                 let _gone = waiter.send(Ok(answer));
             }
+            (Some(Waiter::Login(waiter)), Reply::Login(answer)) => {
+                let _gone = waiter.send(Ok(answer));
+            }
             (Some(waiter), _) => {
                 // The state matches kinds; keep the caller waiting.
                 self.waiting.insert(id, waiter);
@@ -507,7 +480,77 @@ impl Driver {
 }
 
 impl Connection {
-    async fn send(&self, message: ClientMessage) -> Result<(), End> {
+    /// Connects to the coordinator `config` names, pinning its key.
+    pub(crate) async fn open(config: &SessionConfig, home: Option<OrgId>) -> Result<Self, End> {
+        let keypair = Keypair {
+            public: *config.keypair.public(),
+            private: *config.keypair.secret(),
+        };
+        let bind = match config.coordinator {
+            SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+            SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        };
+        let coordinator_key = *config.coordinator_key.as_bytes();
+        // Noise XX with the coordinator's key pinned: a coordinator that
+        // answers with another key is told apart from one that does not
+        // answer (IK would only time out).
+        let mut builder = Zudp::default()
+            .bind_ip(bind)
+            .port(0)
+            .security(keypair)
+            .pin_remote_key(coordinator_key)
+            .handshake_timeout(config.handshake_timeout)
+            .peer_timeout(config.timeout);
+        if let Some(hook) = &config.socket_hook {
+            builder = hook.install(builder);
+        }
+        if config.compact {
+            builder = builder
+                .recv_buffers(zudp::RecvBufferSizes::compact())
+                .decrypt_threads(std::num::NonZeroUsize::MIN);
+        }
+        let socket = builder
+            .listen::<RawBytes>()
+            .await
+            .map_err(|error| End::Retry(Disconnect::Transport(Arc::new(error))))?;
+        let events = socket.events();
+        let peer = socket
+            .connect(config.coordinator)
+            .await
+            .map_err(|error| match error {
+                zudp::Error::KeyMismatch => End::Stop(Stop::CoordinatorKeyMismatch),
+                error => End::Retry(Disconnect::Transport(Arc::new(error))),
+            })?;
+        Ok(Self {
+            socket,
+            peer,
+            events,
+            send_timeout: config.timeout,
+            version: ProtocolVersion::HELLO,
+            home,
+            last_heard: Instant::now(),
+            keepalive_seq: 0,
+        })
+    }
+
+    /// The protocol version and organization ids travel relative to, from
+    /// the coordinator's hello.
+    pub(crate) fn speak(&mut self, version: ProtocolVersion, home: OrgId) {
+        self.version = version;
+        self.home = Some(home);
+    }
+
+    /// The next message, within `timeout`.
+    pub(crate) async fn receive_within(&mut self, timeout: Duration) -> Result<ServerMessage, End> {
+        let packet = tokio::time::timeout(timeout, self.recv())
+            .await
+            .map_err(|_| Disconnect::Timeout)?
+            .map_err(|error| Disconnect::Transport(Arc::new(error)))?;
+        self.last_heard = Instant::now();
+        self.decode(&packet.msg.0)
+    }
+
+    pub(crate) async fn send(&self, message: ClientMessage) -> Result<(), End> {
         let frame = Envelope::new(self.version, message)
             .encode(self.home)
             .map_err(Stop::Encode)?;
@@ -557,7 +600,7 @@ impl Connection {
 
     /// Tells the coordinator the session ended (authenticated `Close`), so
     /// it does not wait for its timeout.
-    async fn close(&self) {
+    pub(crate) async fn close(&self) {
         let _late = tokio::time::timeout(CLOSE_WAIT, self.socket.close()).await;
     }
 
