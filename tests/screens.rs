@@ -391,8 +391,13 @@ fn admin_home_and_directory() {
     h.shot("I02-para-quien-alguien-de-la-red");
     let mut h = Harness::new(admin(Route::Invites));
     h.click("Nueva invitación");
+    h.click("Elegir grupos");
+    h.click("hogar");
+    h.click("devs");
+    h.click("Listo, 2 elegidos");
     h.click("Crear invitación");
     assert!(h.has("Invitación lista"), "{:?}", h.texts());
+    assert!(h.has("hogar, devs"), "{:?}", h.texts());
     assert!(h.has("Copiar"), "{:?}", h.texts());
     h.shot("A07-invitacion-creada");
     shoot(
@@ -768,6 +773,10 @@ fn mobile() {
     );
     let mut h = Harness::new(phone(admin(Route::Invites)));
     h.click("Nueva invitación");
+    h.click("Elegir grupos");
+    h.click("hogar");
+    h.click("devs");
+    h.click("Listo, 2 elegidos");
     h.click("Crear invitación");
     h.click("Copiar");
     assert!(h.has("Copiado"), "{:?}", h.texts());
