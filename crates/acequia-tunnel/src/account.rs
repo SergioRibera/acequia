@@ -134,7 +134,10 @@ mod tests {
         let rejected = |r| Stop::Refused(ControlError::InviteRejected(r));
         for (stop, expected) in [
             (rejected(InviteRejection::Expired), Some(JoinError::Expired)),
-            (rejected(InviteRejection::Exhausted), Some(JoinError::UsedUp)),
+            (
+                rejected(InviteRejection::Exhausted),
+                Some(JoinError::UsedUp),
+            ),
             (rejected(InviteRejection::Revoked), Some(JoinError::Revoked)),
             (rejected(InviteRejection::Invalid), Some(JoinError::Damaged)),
             (
@@ -147,10 +150,12 @@ mod tests {
                 Stop::OrgKeyMismatch {
                     presented: Box::new(other),
                 },
-                Some(JoinError::KeyMismatch(Box::new(PinMismatch::Organization {
-                    expected: pin.org_id(),
-                    received: other.org_id(),
-                }))),
+                Some(JoinError::KeyMismatch(Box::new(
+                    PinMismatch::Organization {
+                        expected: pin.org_id(),
+                        received: other.org_id(),
+                    },
+                ))),
             ),
             (Stop::Shutdown, None),
         ] {
