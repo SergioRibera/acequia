@@ -18,6 +18,7 @@
 //!
 //! [org]
 //! domain = "acme.example"
+//! name = "Acme"
 //! key_file = "/var/lib/acequia-coordinator/org.key"
 //!
 //! [invite]
@@ -62,7 +63,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use acequia_core::{
-    CoordinatorEndpoint, DnsNameError, EndpointCountError, HostName, MAX_ENDPOINTS, OrgDomain,
+    CoordinatorCountError, CoordinatorEndpoint, DnsNameError, HostName, MAX_COORDINATORS,
+    OrgDomain, OrgName, OrgNameError,
 };
 use acequia_dns::Destinations;
 use confex::{
@@ -166,6 +168,8 @@ pub struct OrgConfig {
     /// Organization domain for `init`; once initialized, the stored domain
     /// must match it.
     pub domain: Option<String>,
+    /// Display name shown when someone opens an invite link (`n`).
+    pub name: Option<String>,
     /// Organization key file. Default: `org.key` in the state directory.
     pub key_file: Option<PathBuf>,
 }
@@ -178,7 +182,7 @@ pub struct InviteConfig {
     pub ttl_hours: Option<u32>,
     /// Uses of a new invite; 0 for unlimited. Default: 1.
     pub max_uses: Option<u32>,
-    /// Public control endpoints (`host:port`, at most 4) written into
+    /// Public control endpoints (`host[:port]`, at most 2) written into
     /// invite links, in the order devices try them: the addresses devices
     /// reach, not `serve.advertise` (which replicas use and may be
     /// private). Without any, invites have a code but no link.
@@ -313,8 +317,11 @@ pub enum ConfigError {
     #[error("invite.ttl_hours must be at least 1")]
     InviteTtl,
     /// `invite.endpoints` lists more than a link carries.
-    #[error("invite.endpoints lists at most {MAX_ENDPOINTS} endpoints")]
-    InviteEndpoints(#[source] EndpointCountError),
+    #[error("invite.endpoints lists at most {MAX_COORDINATORS} endpoints")]
+    InviteEndpoints(#[source] CoordinatorCountError),
+    /// `org.name` is not a display name.
+    #[error("invalid org.name")]
+    OrgName(#[source] OrgNameError),
     /// A `serve` limit or timeout is zero.
     #[error("serve.{0} must be at least 1")]
     ServeZero(&'static str),
@@ -373,6 +380,8 @@ impl Default for InviteDefaults {
 /// What invite links carry besides the code and the keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InviteLinkSettings {
+    /// The organization's display name.
+    pub name: Option<OrgName>,
     /// Public control endpoints; empty: invites get no link.
     pub endpoints: Vec<CoordinatorEndpoint>,
     /// Host of the page that passes links on to the app.
@@ -464,12 +473,18 @@ impl Config {
             None => defaults.max_uses,
         };
         let endpoints = self.invite.endpoints.unwrap_or_default();
-        if endpoints.len() > MAX_ENDPOINTS {
-            return Err(ConfigError::InviteEndpoints(EndpointCountError {
+        if endpoints.len() > MAX_COORDINATORS {
+            return Err(ConfigError::InviteEndpoints(CoordinatorCountError {
                 count: endpoints.len(),
             }));
         }
         let invite_links = InviteLinkSettings {
+            name: self
+                .org
+                .name
+                .map(OrgName::try_from)
+                .transpose()
+                .map_err(ConfigError::OrgName)?,
             endpoints,
             web_host: self.invite.web_host,
         };
@@ -731,7 +746,7 @@ mod tests {
         let endpoint: acequia_core::CoordinatorEndpoint = "vpn.acme.example:7447".parse().unwrap();
         let config = Config {
             invite: InviteConfig {
-                endpoints: Some(vec![endpoint; MAX_ENDPOINTS + 1]),
+                endpoints: Some(vec![endpoint; MAX_COORDINATORS + 1]),
                 ..InviteConfig::default()
             },
             ..Config::default()

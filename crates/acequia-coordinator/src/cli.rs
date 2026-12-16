@@ -559,6 +559,7 @@ impl Cli {
 fn invite_links(settings: &Settings, key: &StaticKeypair) -> Option<InviteLinks> {
     let links = &settings.invite_links;
     (!links.endpoints.is_empty()).then(|| InviteLinks {
+        name: links.name.clone(),
         endpoints: links.endpoints.clone(),
         coordinator_key: key.coordinator_key(),
         web_host: links.web_host.clone(),

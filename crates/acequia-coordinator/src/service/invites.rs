@@ -6,7 +6,7 @@ use std::time::Duration;
 use acequia_core::control::{InviteRejection, RedeemInvite, Registration};
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, HostName, InviteCode, InviteId, InviteLink,
-    UserId,
+    MAX_QR_LEN, OrgName, UserId,
 };
 
 use acequia_core::control::admin::Role;
@@ -40,7 +40,9 @@ enum Redemption {
 /// they pin (every replica holds the same).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InviteLinks {
-    /// Public control endpoints, 1 to [`acequia_core::MAX_ENDPOINTS`].
+    /// The organization's display name, if one is configured.
+    pub name: Option<OrgName>,
+    /// Public control endpoints, 1 to [`acequia_core::MAX_COORDINATORS`].
     pub endpoints: Vec<CoordinatorEndpoint>,
     /// The coordinators' transport key.
     pub coordinator_key: CoordinatorKey,
@@ -78,14 +80,24 @@ impl<C> Coordinator<C> {
     /// endpoint or too many.
     #[must_use]
     pub fn invite_link_with(&self, links: &InviteLinks, code: &InviteCode) -> Option<InviteLink> {
-        InviteLink::new(
+        let link = InviteLink::new(
             code.clone(),
+            links.name.clone(),
+            self.domain.clone(),
+            self.key.public_key(),
             links.endpoints.clone(),
             links.coordinator_key,
-            self.key.public_key(),
-            self.domain.clone(),
         )
-        .ok()
+        .ok()?;
+        if let Some(host) = &links.web_host
+            && !link.fits_qr(host)
+        {
+            tracing::warn!(
+                limit = MAX_QR_LEN,
+                "invite links are longer than a QR code holds: shorten org.name or invite.endpoints"
+            );
+        }
+        Some(link)
     }
 
     /// Host of the page that passes links on to the app, if configured.

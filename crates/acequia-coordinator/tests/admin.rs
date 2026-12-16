@@ -532,6 +532,7 @@ async fn invite_links_carry_what_a_device_needs_to_join(h: Harness) {
         .local_addr()
         .unwrap();
     let links = InviteLinks {
+        name: Some(acequia_core::OrgName::try_from("Acme").unwrap()),
         endpoints: vec![CoordinatorEndpoint::try_from(listen).unwrap()],
         coordinator_key: Control::transport_key().coordinator_key(),
         web_host: Some(HostName::try_from("join.example").unwrap()),
@@ -559,12 +560,13 @@ async fn invite_links_carry_what_a_device_needs_to_join(h: Harness) {
     assert_eq!(link.org_key(), admin.org_key);
     assert_eq!(link.coordinator_key(), control.key);
     assert_eq!(link.domain(), h.admin.domain());
+    assert_eq!(link.name().unwrap().as_str(), "Acme");
     assert_eq!(link.web_uri(&host).parse::<InviteLink>().unwrap(), *link);
 
     // The link's text alone registers a device: address and both pins
     // come from it.
     let link: InviteLink = link.to_string().parse().unwrap();
-    let address = link.endpoints()[0].socket_addr().unwrap();
+    let address = link.coordinators()[0].socket_addr().unwrap();
     assert_eq!(address, control.addr);
     let config = SessionConfig {
         coordinator_key: link.coordinator_key(),
