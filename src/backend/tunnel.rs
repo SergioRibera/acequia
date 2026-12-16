@@ -292,7 +292,11 @@ impl Transport for TunnelTransport {
     }
 
     fn request_async(&self, body: Vec<u8>) -> BoxFuture<'_, Result<Vec<u8>, TransportError>> {
-        Box::pin(self.request_inner(body))
+        // Answered on this thread: a wait woken by another thread (the
+        // tunnel's runtime, a timer) never resumes in the app's executor
+        // on Android, and the node answers in-process within milliseconds.
+        let answer = pollster::block_on(self.request_inner(body));
+        Box::pin(std::future::ready(answer))
     }
 
     fn subscribe(&self, topics: &[u8]) -> Result<Box<dyn Subscription>, TransportError> {
