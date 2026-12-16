@@ -4,9 +4,10 @@ Status: proposal, 2026-12-16. A device keeps credentials for several
 networks (organisations) and uses exactly one at a time, switching from the
 app in one step, like Tailscale's fast user switching.
 
-Penpot: file **acequia**, page **09 Redes - cambio rapido** (N01 to N19
-desktop, MN01 to MN07 mobile, DN01 to DN06 dark), components
-`NetworkSwitcher` and `NetworkRow` on page 01, E05 updated on page 08.
+Penpot: file **acequia**, page **09 Redes - cambio rapido** (N01 to N20
+desktop, MN01 to MN08 mobile, DN01 to DN07 dark), components
+`NetworkSwitcher` and `NetworkRow` on page 01 (the root `Header` is
+`NetworkSwitcher` plus `Avatar`), E05 updated on page 08.
 
 ## 1. Model
 
@@ -129,6 +130,13 @@ Target time from tap to tunnel up with a held netmap: under 2 s on desktop
     the new one is saved as pending.
   - "Agregar sin cambiar": redeem with a short session that closes after
     registration, then N16. The device never leaves the active network.
+- **Limit reached** (N20, MN08, DN07): an eleventh network is refused
+  before anything is sent. The screen says "Ya guardaste 10 redes", lists
+  the saved networks least recently used first (with when each was last
+  used) so one can be removed in place, and keeps the pending invite in
+  memory only: removing a network continues with J01 for the new one,
+  closing the screen discards the link. The active network is not offered
+  for removal there.
 - **Remove** (N10, MN05): deletes the network's directory (key, identity,
   netmap, provider session) and its index entry. "Dar de baja este equipo"
   (on by default) first asks the coordinator to revoke the device through a
@@ -153,7 +161,8 @@ New requests in `acequia-ipc`, with access levels as today:
 Changes to existing messages: `Status` gains the active network and an
 optional `SwitchProgress { from, to, step }` (`Leaving`, `Verifying`,
 `Applying`, `Up`, `Unreachable { next_attempt }`); `Join` gains
-`activate: bool`; `Logout` becomes `RemoveNetwork` for the active network.
+`activate: bool`, and `InspectInvite` and `Join` answer
+`TooManyNetworks { saved, limit }` at the limit (N20); `Logout` becomes `RemoveNetwork` for the active network.
 Events to subscribers: `NetworkSwitched`, `SwitchProgress`,
 `NetworksChanged`.
 
@@ -180,12 +189,10 @@ Enter switches, Escape closes.
    that account joined is saved, or tie it to each network?
 2. **Pending checks and privacy.** Is a check every 15 minutes acceptable,
    or only when the switcher opens?
-3. **Maximum reached.** The eleventh "Agregar red" needs an error screen
-   (not drawn): "Ya guardaste 10 redes" with "Administrar redes".
-4. **Auto-switch rules** (per Wi-Fi or per app) are out of scope; Tailscale
+3. **Auto-switch rules** (per Wi-Fi or per app) are out of scope; Tailscale
    does not have them either. Worth it later?
-5. **Same organisation, two accounts** (personal and admin in one org) is
+4. **Same organisation, two accounts** (personal and admin in one org) is
    refused by keying on `OrgId`. Needed?
-6. **Exit node during the switch with the kill switch on**: blocking until
+5. **Exit node during the switch with the kill switch on**: blocking until
    the target is up is the safe default; should the confirmation offer
    "Cambiar sin bloqueo" for that one switch?

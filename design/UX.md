@@ -42,7 +42,7 @@ One UI everywhere. On desktop it is the tray popover (360 by 600) of the
 | 06 - Oscuro | D01 to D11 dark theme from the same instances |
 | 07 Admin - Reglas de acceso | P01 to P30 and MP boards, see `design/policy-editor.md` |
 | 08 Invitaciones - enlace y QR | J01 to J06 join from a link, E01 to E08 link errors, I01 to I03 invite pickers, MJ01 to MJ05 mobile, see `design/invites.md` |
-| 09 Redes - cambio rapido | N01 to N19 switcher, switching, edge states, saved-network management and the end of joining an additional network; MN01 to MN07 mobile; DN01 to DN06 dark; see `design/networks.md` |
+| 09 Redes - cambio rapido | N01 to N20 switcher, switching, edge states, saved-network management, the end of joining an additional network and the 10-network limit; MN01 to MN08 mobile; DN01 to DN07 dark; see `design/networks.md` |
 
 ## Components
 
@@ -59,13 +59,16 @@ Banner (info/success/warning/danger), Input
 (default/hover/focus/filled/error/disabled/read-only/loading), PickerField
 (empty/filled/hover/focus/error/disabled/read-only/loading), Search
 (default/hover/focus/filled/disabled/loading), PickerRow (multi and single by
-default/hover/focus/pressed/selected/indeterminate/disabled), SelectCard
+default/hover/focus/pressed/selected/indeterminate/disabled; the type badge
+is a nested Icon: `users` group, `user` person, `laptop` device, `ticket`
+placeholder), SelectCard
 (off/on by default/hover/focus/pressed/disabled), PeerRow (5 network states by
 selected, plus hover/focus/pressed), NavRow
-(link/value/badge/toggle/destructive/disabled, plus hover/focus/pressed),
+(link/value/badge/toggle/destructive/disabled, plus hover/focus/pressed;
+its leading icon is a nested Icon, chosen per copy by switching `Name`),
 DetailRow (text/copy/badge/link), InviteLink
 (default/hover/focus/pressed/copied/expired), QRCode
-(default/loading/expired/used/revoked), Header (root/stack/stack-action),
+(default/loading/expired/used/revoked), Header (root: `NetworkSwitcher` plus Avatar, stack, stack-action),
 TabBar (member by 3, admin by 4), Segmented (default/focus/disabled), Dialog
 (destructive/confirm), Toast (success/success-undo/info/warning/loading/error),
 EmptyState (peers/search/approvals/blocked), RuleCard
@@ -73,7 +76,12 @@ EmptyState (peers/search/approvals/blocked), RuleCard
 (closed/open/attention/switching), NetworkRow
 (active/available/switching/pending/relogin/unreachable/revoked, with a
 hidden alert Badge for an approval), TrayIcon (5 states by light or dark
-menu bar), Keycap.
+menu bar), Keycap, Icon (18 px, `Theme` light/dark by `Tone` muted, danger
+or accent by `Name`: 33 names in muted, `trash`/`logout`/`ban` in danger,
+`users`/`user`/`laptop`/`ticket` in accent; each glyph's paths carry
+unique names so switching `Name` on a nested copy never keeps the old
+shape, and the colour lives in the variant because a colour override is
+lost on a switch).
 
 ## Decisions
 
@@ -128,17 +136,17 @@ menu bar), Keycap.
 
 ## Known gaps in the Penpot file
 
+- Text layers whose stored text and rendered text disagree are a known
+  Penpot failure (the text changed but its layout cache did not). Check
+  both before handing off: on 2026-12-16 Mo01, Mo02, Mo04, the page 05
+  title, D04 and five boards on page 04 rendered old copy (middle dots,
+  guillemets, a multiplication sign, old numbers) although their text was
+  already fixed; they were re-laid out and the whole file now has no
+  character outside ASCII and Spanish letters, stored or rendered.
 - Some rows on pages 03 to 06 are detached PeerRow copies; they carry the
   new latency column by hand. Re-link them before handing off.
-- PickerRow has one type badge per variant (group); person, device and
-  placeholder rows on I02 are detached to swap the badge icon. A `Kind`
-  property would remove that.
-- The NavRow on J05 still shows the library's default icon.
-- M20 Redes (page 03) is superseded by N19 Ajustes - Redes (page 09), and
-  the root Header component still shows the domain only; the N boards
-  compose `NetworkSwitcher` with the Avatar by hand. Fold it into a
-  `Header` `Kind=root` revision before handing off.
-- NavRows with a swapped icon on page 09 are detached copies, as on I02.
-- Mo01 (page 05) still has PeerRow subtitles with middle dots
-  ("relay sa-east" plus a dot plus latency); they break the no-glyph rule.
-- No board yet for the eleventh saved network (limit reached).
+- M20 Redes (page 03) is superseded by N19 Ajustes - Redes (page 09).
+- Resolved 2026-12-16: every NavRow and PickerRow in the file is a
+  component copy (132 detached NavRows on pages 03 to 06 and 09 and 3
+  PickerRows on I02 were re-linked through the nested Icon); J05, J06 and
+  MJ05 show the `globe` icon.
