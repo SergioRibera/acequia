@@ -286,6 +286,7 @@ mod tests {
             operator: Some("alice".to_owned()),
             last_error: Some("boom".to_owned()),
             join_error: None,
+            enroll_error: None,
             exit: acequia_ipc::ExitStatus::default(),
         };
         let report = status_report(&status);

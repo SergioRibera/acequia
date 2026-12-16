@@ -14,18 +14,21 @@
 
 pub mod admin;
 mod format;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub mod sign_in;
 
 use std::io::{self, BufRead as _, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use acequia_core::control::EnrollVia;
 use acequia_core::control::admin::{AdminCall, AdminReply};
-use acequia_core::{CoordinatorKey, DeviceName, InviteCode, InviteLink};
+use acequia_core::{CoordinatorKey, DeviceName, InviteCode, InviteLink, JoinLink};
 use acequia_ipc::{
-    Client, ClientError, CoordinatorTarget, Event, ExitNode, ExitNodeInfo, InvitePreview, IpcError,
-    Join, Login, LoginState, MAX_PEERS_PAGE, OperatorName, PeerInfo, PreferencesUpdate, Reply,
-    Request, Status, Topics,
+    Client, ClientError, CoordinatorTarget, EnrollRequest, EnrollTarget, Event, ExitNode,
+    ExitNodeInfo, InvitePreview, IpcError, Join, Login, LoginState, MAX_PEERS_PAGE, OperatorName,
+    PeerInfo, PreferencesUpdate, Reply, Request, Status, Topics,
 };
 use clap::{Parser, Subcommand};
 
@@ -57,10 +60,12 @@ pub enum Command {
     Status,
     /// Peers of the netmap.
     Peers,
-    /// Register this device with an invite link or code.
+    /// Register this device with an invite link or code, or with an open
+    /// join link of a network that lets devices join by themselves.
     Login {
-        /// The invite link (`acequia://join?…`, `https://…/join#…`) or
-        /// code, or `-` to read it from standard input (an invite on the
+        /// The invite link (`acequia://join?…`, `https://…/#…`) or code,
+        /// an open join link (`https://…/invite#…`, no code: joins as a
+        /// guest), or `-` to read it from standard input (an invite on the
         /// command line is visible to other local users in the process
         /// list). A link carries the coordinator and the keys to pin.
         code: String,
@@ -76,6 +81,32 @@ pub enum Command {
         coordinator_key: Option<String>,
         /// Return once the service accepted the code, without waiting for
         /// the registration.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Sign in with one of the organization's identity providers: registers
+    /// this device under your account, or makes this device's guest
+    /// account yours when it is registered already.
+    SignIn {
+        /// The provider's id (default: the network's only provider).
+        #[arg(long)]
+        provider: Option<String>,
+        /// The network's open join link (default: the service's
+        /// coordinator, or this device's network once registered).
+        link: Option<String>,
+        /// Device name to ask for (default: the service's `device_name`).
+        #[arg(long)]
+        name: Option<String>,
+        /// Coordinator address, without a link.
+        #[arg(long, requires = "coordinator_key")]
+        coordinator: Option<SocketAddr>,
+        /// Coordinator transport key (64 hex digits).
+        #[arg(long, requires = "coordinator")]
+        coordinator_key: Option<String>,
+        /// Print the sign-in page instead of opening the default browser.
+        #[arg(long)]
+        no_browser: bool,
+        /// Return once the service accepted the registration.
         #[arg(long)]
         no_wait: bool,
     },
@@ -252,6 +283,28 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             }
             login_and_wait(&client, &login, (!no_wait).then_some(LOGIN_WAIT), out)
         }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        Command::SignIn {
+            provider,
+            link,
+            name,
+            coordinator,
+            coordinator_key,
+            no_browser,
+            no_wait,
+        } => {
+            let request = sign_in_request(SignInArgs {
+                provider,
+                link,
+                name,
+                coordinator,
+                coordinator_key,
+                no_wait,
+            })?;
+            sign_in::sign_in(&client, request, sign_in::browser(no_browser), out)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        Command::SignIn { .. } => Err(CliError::Unavailable("sign-in needs a desktop browser")),
         Command::Logout => {
             expect_done(&client.request(&Request::Logout)?)?;
             write(out, "logged out\n")
@@ -457,12 +510,22 @@ fn login_request(
             });
         }
         let link = invite
-            .parse::<InviteLink>()
+            .parse::<JoinLink>()
             .map_err(|error| CliError::Argument {
                 what: "invite link",
                 reason: error.to_string(),
             })?;
-        return Ok(Request::Join(Box::new(Join { link, name })));
+        return Ok(match link {
+            JoinLink::Invite(link) => Request::Join(Box::new(Join { link, name })),
+            JoinLink::Open(link) => Request::Enroll(Box::new(EnrollRequest {
+                target: EnrollTarget {
+                    link: Some(link),
+                    ..EnrollTarget::default()
+                },
+                via: EnrollVia::Open,
+                name,
+            })),
+        });
     }
     let code = invite
         .parse::<InviteCode>()
@@ -471,6 +534,79 @@ fn login_request(
             reason: error.to_string(),
         })?;
     login_code(code, name, coordinator, coordinator_key)
+}
+
+/// The arguments of `sign-in`.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+struct SignInArgs {
+    provider: Option<String>,
+    link: Option<String>,
+    name: Option<String>,
+    coordinator: Option<SocketAddr>,
+    coordinator_key: Option<String>,
+    no_wait: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn sign_in_request(args: SignInArgs) -> Result<sign_in::SignIn, CliError> {
+    let provider = args
+        .provider
+        .map(|id| {
+            acequia_core::control::ProviderId::try_from(id).map_err(|error| CliError::Argument {
+                what: "provider",
+                reason: error.to_string(),
+            })
+        })
+        .transpose()?;
+    let name = args
+        .name
+        .map(|name| {
+            DeviceName::try_from(name).map_err(|error| CliError::Argument {
+                what: "device name",
+                reason: error.to_string(),
+            })
+        })
+        .transpose()?;
+    let link = args
+        .link
+        .map(|text| {
+            text.trim()
+                .parse::<acequia_core::OpenLink>()
+                .map_err(|error| CliError::Argument {
+                    what: "join link",
+                    reason: error.to_string(),
+                })
+        })
+        .transpose()?;
+    let coordinator = match (args.coordinator, args.coordinator_key) {
+        (Some(address), Some(key)) => Some(CoordinatorTarget {
+            address,
+            key: key
+                .trim()
+                .parse::<CoordinatorKey>()
+                .map_err(|_| CliError::Argument {
+                    what: "coordinator key",
+                    reason: "expected 64 hex digits".to_owned(),
+                })?,
+        }),
+        _ => None,
+    };
+    if link.is_some() && coordinator.is_some() {
+        return Err(CliError::Argument {
+            what: "coordinator",
+            reason: "a join link names its coordinator".to_owned(),
+        });
+    }
+    Ok(sign_in::SignIn {
+        provider,
+        target: EnrollTarget {
+            link,
+            coordinator,
+            org_key: None,
+        },
+        name,
+        wait: (!args.no_wait).then_some(LOGIN_WAIT),
+    })
 }
 
 fn login_code(
@@ -502,7 +638,7 @@ fn login_code(
 
 /// Sends the login and, with `wait`, follows the state until the device is
 /// registered or the login failed.
-fn login_and_wait(
+pub(crate) fn login_and_wait(
     client: &Client,
     login: &Request,
     wait: Option<Duration>,
@@ -545,6 +681,7 @@ fn login_and_wait(
                         .join_error
                         .as_ref()
                         .map(ToString::to_string)
+                        .or_else(|| status.enroll_error.as_ref().map(ToString::to_string))
                         .or_else(|| status.last_error.clone())
                         .unwrap_or_else(|| "registration ended".to_owned()),
                 ));

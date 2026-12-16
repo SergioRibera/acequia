@@ -21,3 +21,11 @@ acequia-core.workspace = true
 acequia-ipc.workspace  = true
 clap.workspace         = true
 thiserror.workspace    = true
+
+# `sign-in`: the provider's page in the default browser and the loopback
+# callback, through istmo's web-auth plugin served in this process.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+istmo-core.workspace   = true
+istmo-opener.workspace = true
+istmo-web-auth         = { workspace = true, features = ["desktop"] }
+pollster.workspace     = true
