@@ -416,9 +416,11 @@ impl Service for Fake {
                 })))
             }
             Request::Enroll(request) => {
-                let mut world = self.0.lock().unwrap();
-                world.enrolled.push(*request);
-                world.logged_out = false;
+                {
+                    let mut world = self.0.lock().unwrap();
+                    world.enrolled.push(*request);
+                    world.logged_out = false;
+                }
                 Ok(Reply::Done)
             }
             _ => Err(IpcError::Invalid("not in the fake".to_owned())),
