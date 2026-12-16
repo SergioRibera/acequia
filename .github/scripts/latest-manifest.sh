@@ -9,12 +9,12 @@
 #
 #   { "version": "0.2.0", "tag": "v0.2.0", "published_at": "…",
 #     "url": "<release page>", "notes": "<markdown>",
-#     "assets": [ { "platform": "android", "arch": "aarch64",
-#                   "kind": "apk", "name": "…", "url": "…",
-#                   "size": 123, "sha256": "…" }, … ] }
+#     "assets": [ { "product": "client", "platform": "android",
+#                   "arch": "aarch64", "kind": "apk", "name": "…",
+#                   "url": "…", "size": 123, "sha256": "…" }, … ] }
 #
-# platform ∈ android | linux | macos | windows; arch ∈ x86_64 | aarch64 |
-# universal.
+# product ∈ client | node | coordinator | any; platform ∈ android | linux |
+# macos | windows | any; arch ∈ x86_64 | aarch64 | universal | unknown.
 set -euo pipefail
 shopt -s nullglob
 
@@ -37,34 +37,42 @@ arch_of() {
 classify() {
   case "$1" in
     *.apk) echo "android apk" ;;
-    *.AppImage) echo "linux appimage" ;;
+    *.aab) echo "android aab" ;;
     *.deb) echo "linux deb" ;;
     *.rpm) echo "linux rpm" ;;
-    *.flatpak) echo "linux flatpak" ;;
-    *-linux.tar.gz) echo "linux tar.gz" ;;
-    *.dmg) echo "macos dmg" ;;
+    *.pkg.tar.zst) echo "linux archlinux" ;;
     *.pkg) echo "macos pkg" ;;
-    *.app.zip) echo "macos app" ;;
-    *darwin*.tar.gz) echo "macos tar.gz" ;;
     *-setup.exe) echo "windows nsis" ;;
     *.msi) echo "windows msi" ;;
-    *windows*.zip) echo "windows zip" ;;
+    install.sh) echo "any install-sh" ;;
+    install.ps1) echo "windows install-ps1" ;;
+  esac
+}
+
+# client (the app), node (headless) or coordinator.
+product_of() {
+  case "$1" in
+    acequia-node[_-]*) echo node ;;
+    acequia-coordinator[_-]*) echo coordinator ;;
+    install.*) echo any ;;
+    *) echo client ;;
   esac
 }
 
 assets='[]'
 for file in "$dist"/*; do
   name=$(basename "$file")
+  # Written by the caller around this script.
+  case "$name" in latest.json | SHA256SUMS | SHA256SUMS.asc) continue ;; esac
   read -r platform kind <<<"$(classify "$name")" || true
   if [ -z "${platform:-}" ]; then
-    # latest.json itself exists already: the caller redirects into it.
-    [ "$name" = latest.json ] && continue
-    # A new format must be taught to classify() here and in the site
-    # (site/src/lib/release.ts), or it would silently go missing.
+    # A new format must be taught to classify() here, or it would
+    # silently go missing.
     echo "::error::$name matches no platform in latest-manifest.sh" >&2
     exit 1
   fi
   assets=$(jq -c \
+    --arg product "$(product_of "$name")" \
     --arg platform "$platform" \
     --arg arch "$(arch_of "$name")" \
     --arg kind "$kind" \
@@ -72,7 +80,7 @@ for file in "$dist"/*; do
     --arg url "$base/$name" \
     --argjson size "$(stat -c %s "$file")" \
     --arg sha256 "$(sha256sum "$file" | cut -d' ' -f1)" \
-    '. + [{platform: $platform, arch: $arch, kind: $kind, name: $name, url: $url, size: $size, sha256: $sha256}]' \
+    '. + [{product: $product, platform: $platform, arch: $arch, kind: $kind, name: $name, url: $url, size: $size, sha256: $sha256}]' \
     <<<"$assets")
   platform=""
 done
@@ -84,4 +92,4 @@ jq -n \
   --arg url "https://github.com/$repo/releases/tag/$tag" \
   --rawfile notes "$notes" \
   --argjson assets "$assets" \
-  '{version: $version, tag: $tag, published_at: $published_at, url: $url, notes: $notes, assets: ($assets | sort_by(.platform, .kind, .arch))}'
+  '{version: $version, tag: $tag, published_at: $published_at, url: $url, notes: $notes, assets: ($assets | sort_by(.product, .platform, .kind, .arch))}'
