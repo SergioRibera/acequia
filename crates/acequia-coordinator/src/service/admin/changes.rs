@@ -874,7 +874,8 @@ impl<C: Clock> Coordinator<C> {
             } => {
                 // Under the organization lock: a role granted or a member
                 // added since the change was checked counts.
-                self.check_member_reach(&mut tx, *member, reach).await?;
+                self.check_membership_reach(&mut tx, *group, *member, *join, reach)
+                    .await?;
                 match (member, join) {
                     (Member::User(user), true) => tx.add_user_group(*user, *group).await?,
                     (Member::User(user), false) => tx.remove_user_group(*user, *group).await?,
@@ -1265,20 +1266,26 @@ impl<C: Clock> Coordinator<C> {
 
     /// Checks a membership change stays within the caller's reach before
     /// any work is spent on it: a people admin changes the groups of people
-    /// without roles only (their own included), and nests or unnests only
-    /// groups holding no role holder, so they cannot grant themselves or
-    /// another administrator access, nor cut an owner off. Checked again
+    /// without roles only (their own included), adds them only to groups
+    /// holding no role holder, and nests or unnests only groups holding no
+    /// role holder, so they cannot grant themselves or another
+    /// administrator access, nor cut an owner off. Checked again
     /// when the change is written, under the organization lock.
     pub(super) async fn check_change_reach(
         &self,
         caller: &Caller,
         change: &Change,
     ) -> Result<(), AdminError> {
-        let Change::Membership { member, .. } = change else {
+        let Change::Membership {
+            group,
+            member,
+            join,
+        } = change
+        else {
             return Ok(());
         };
         let mut tx = self.store.read().await?;
-        self.check_member_reach(&mut tx, *member, caller.reach())
+        self.check_membership_reach(&mut tx, *group, *member, *join, caller.reach())
             .await?;
         tx.commit().await?;
         Ok(())

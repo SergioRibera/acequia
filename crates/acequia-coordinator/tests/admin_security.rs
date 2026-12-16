@@ -52,6 +52,7 @@ macro_rules! on_every_backend {
 on_every_backend!(
     people_admins_reach_only_people_without_roles,
     people_admins_change_memberships_of_people_without_roles,
+    people_admins_add_nobody_to_owner_only_groups,
     people_admins_delete_only_groups_without_role_holders,
     approvals_name_the_revision_they_saw,
     decided_requests_stay_decided,
@@ -333,6 +334,139 @@ async fn people_admins_change_memberships_of_people_without_roles(h: Harness) {
     call(&h, &olga, submit(join(Member::User(pablo.owner))))
         .await
         .unwrap();
+}
+
+/// Joining a group grants what the group reaches: a people admin adds
+/// nobody, not even people without roles, to a group holding a role holder
+/// (as a member user, as the owner of a member device or through a nested
+/// group), as for renames, deletions and invitations. Leaving stays theirs
+/// to decide, and the reach is decided again when a request is approved.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario per kind of owner-only group, read top to bottom"
+)]
+async fn people_admins_add_nobody_to_owner_only_groups(h: Harness) {
+    let olga = member(&h, "olga", "olga-laptop").await;
+    grant(&h, olga.owner, Role::Owner).await;
+    let pablo = member(&h, "pablo", "pablo-laptop").await;
+    grant(&h, pablo.owner, Role::PeopleAdmin).await;
+    let yara = member(&h, "yara", "yara-laptop").await;
+    let create = async |name: &str| match call(
+        &h,
+        &olga,
+        AdminCall::GroupCreate {
+            name: name.to_owned(),
+        },
+    )
+    .await
+    .unwrap()
+    {
+        AdminReply::Group(group) => group.id,
+        other => panic!("not a group: {other:?}"),
+    };
+    let staff = create("staff").await;
+    let outer = create("outer").await;
+    let lab = create("lab").await;
+    let devs = create("devs").await;
+    for (group, member) in [
+        (staff, Member::User(olga.owner)),
+        (outer, Member::Group(staff)),
+        (lab, Member::Device(olga.id)),
+    ] {
+        call(
+            &h,
+            &olga,
+            submit(Change::Membership {
+                group,
+                member,
+                join: true,
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    for group in [staff, outer, lab] {
+        for member in [Member::User(yara.owner), Member::Device(yara.id)] {
+            let join = Change::Membership {
+                group,
+                member,
+                join: true,
+            };
+            assert_eq!(
+                call(&h, &pablo, submit(join.clone())).await,
+                Err(AdminError::Forbidden),
+                "{group:?} {member:?}"
+            );
+            assert_eq!(
+                call(
+                    &h,
+                    &pablo,
+                    AdminCall::Preview {
+                        change: join,
+                        base_version: 0
+                    }
+                )
+                .await
+                .map(|_| ()),
+                Err(AdminError::Forbidden),
+            );
+        }
+    }
+    // Owners add anyone; a people admin still takes people without roles out.
+    let added = call(
+        &h,
+        &olga,
+        submit(Change::Membership {
+            group: staff,
+            member: Member::User(yara.owner),
+            join: true,
+        }),
+    )
+    .await
+    .unwrap();
+    let AdminReply::Submitted(Submitted::Applied { version }) = added else {
+        panic!("not applied: {added:?}");
+    };
+    call(
+        &h,
+        &pablo,
+        AdminCall::Submit {
+            change: Change::Membership {
+                group: staff,
+                member: Member::User(yara.owner),
+                join: false,
+            },
+            base_version: version,
+            note: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    // Requested while `devs` held no role holder, approved after it gained one.
+    let paz = member(&h, "paz", "paz-laptop").await;
+    grant(&h, paz.owner, Role::PeopleAdmin).await;
+    let id = request(
+        &h,
+        &pablo,
+        Change::Membership {
+            group: devs,
+            member: Member::User(yara.owner),
+            join: true,
+        },
+    )
+    .await;
+    h.admin
+        .apply_as_operator(Change::Membership {
+            group: devs,
+            member: Member::User(olga.owner),
+            join: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&h, &paz, AdminCall::ApproveRevision { id, revision: 0 }).await,
+        Err(AdminError::Forbidden)
+    );
 }
 
 /// Deleting a group changes whom the rules naming it match, and the

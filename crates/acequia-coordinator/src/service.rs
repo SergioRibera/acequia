@@ -353,6 +353,31 @@ impl<C: Clock> Coordinator<C> {
         }
     }
 
+    /// Checks, inside `tx`, that adding `member` to `group` (`join`) or
+    /// removing it is within `reach`: the member must be within reach (see
+    /// [`Self::check_member_reach`]) and, when joining, so must the group,
+    /// so a people admin adds nobody to a group holding a role holder (the
+    /// rule renames, deletions and invitations follow).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::RoleHolder`], [`Error::GroupHoldsRoleHolder`],
+    /// [`Error::Store`].
+    async fn check_membership_reach(
+        &self,
+        tx: &mut Tx,
+        group: GroupId,
+        member: Member,
+        join: bool,
+        reach: Reach,
+    ) -> Result<(), Error> {
+        self.check_member_reach(tx, member, reach).await?;
+        if join {
+            self.check_group_reach(tx, group, reach).await?;
+        }
+        Ok(())
+    }
+
     /// Names of the rules of the current policy naming `target` (ids for
     /// rules without a name), read inside `tx`.
     ///
