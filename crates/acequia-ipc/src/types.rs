@@ -14,6 +14,13 @@ use acequia_core::{
 };
 use serde::{Deserialize, Serialize};
 
+mod networks;
+
+pub use self::networks::{
+    MAX_NETWORKS, NetworkError, NetworkInfo, NetworkLabel, NetworkLabelError, NetworkState,
+    Networks, SwitchConfirmation, SwitchProgress, SwitchStep, UNREACHABLE_AFTER_SECS,
+};
+
 /// What a request does, which decides who may send it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
@@ -62,7 +69,9 @@ pub enum Request {
     Down,
     /// Register this device with an invite code.
     Login(Box<Login>),
-    /// Forget the device's identity, key and netmap.
+    /// Remove the active network without asking its coordinator to revoke
+    /// the device: [`Request::RemoveNetwork`] of the active network with
+    /// `leave: false`.
     Logout,
     /// Set or clear the operator account, the non-administrator user
     /// allowed to change state.
@@ -102,6 +111,43 @@ pub enum Request {
     /// this registered device: a guest account becomes the person's
     /// ([`Reply::Linked`]).
     LinkLogin(Box<LoginProof>),
+    /// The saved networks ([`Reply::Networks`]).
+    Networks,
+    /// Make another saved network the active one: answered
+    /// [`Reply::NeedsConfirmation`] when `confirmed` is false and the
+    /// switch stops an exit node in use or lets the kill switch block
+    /// internet meanwhile, otherwise [`Reply::Switching`] once it started
+    /// (its steps arrive as [`Event::SwitchProgress`]).
+    SwitchNetwork {
+        /// The network.
+        id: OrgId,
+        /// The person confirmed what the switch affects.
+        confirmed: bool,
+    },
+    /// Go back to the network a switch under way left.
+    CancelSwitch,
+    /// Rename a saved network locally.
+    RenameNetwork {
+        /// The network.
+        id: OrgId,
+        /// Its new local name.
+        label: NetworkLabel,
+    },
+    /// Forget a saved network: its key, identity, netmap and preferences.
+    RemoveNetwork {
+        /// The network.
+        id: OrgId,
+        /// Ask its coordinator to revoke this device first (best effort:
+        /// the local removal happens anyway).
+        leave: bool,
+    },
+    /// Check now whether a network waiting for approval was approved
+    /// (at most once a minute per network); the outcome arrives as
+    /// [`Event::NetworksChanged`].
+    CheckNetwork {
+        /// The network.
+        id: OrgId,
+    },
 }
 
 impl Request {
@@ -114,13 +160,22 @@ impl Request {
             | Self::Dns
             | Self::Logs { .. }
             | Self::ExitNodes
-            | Self::InspectInvite(_) => Access::Read,
+            | Self::InspectInvite(_)
+            | Self::Networks
+            | Self::CheckNetwork { .. } => Access::Read,
             Self::Login(_)
             | Self::Join(_)
             | Self::Enrollment(_)
             | Self::LoginStart(_)
             | Self::Enroll(_) => Access::Register,
-            Self::Up | Self::Down | Self::Logout | Self::SetPreferences(_) => Access::Change,
+            Self::Up
+            | Self::Down
+            | Self::Logout
+            | Self::SetPreferences(_)
+            | Self::SwitchNetwork { .. }
+            | Self::CancelSwitch
+            | Self::RenameNetwork { .. }
+            | Self::RemoveNetwork { .. } => Access::Change,
             Self::SetOperator { .. } => Access::Admin,
             Self::Admin(_) | Self::Posture | Self::LinkLogin(_) => Access::Account,
         }
@@ -158,6 +213,12 @@ impl Request {
             Self::LoginStart(_) => "login-start",
             Self::Enroll(_) => "enroll",
             Self::LinkLogin(_) => "link-login",
+            Self::Networks => "networks",
+            Self::SwitchNetwork { .. } => "switch-network",
+            Self::CancelSwitch => "cancel-switch",
+            Self::RenameNetwork { .. } => "rename-network",
+            Self::RemoveNetwork { .. } => "remove-network",
+            Self::CheckNetwork { .. } => "check-network",
         }
     }
 }
@@ -209,6 +270,10 @@ pub struct EnrollRequest {
     pub via: EnrollVia,
     /// Device name to ask for; default: the service's `device_name`.
     pub name: Option<DeviceName>,
+    /// Make the new network the active one once registered (ignored for
+    /// the first network, which always becomes active; a network waiting
+    /// for approval never does).
+    pub activate: bool,
 }
 
 /// How the organization lets devices join.
@@ -236,6 +301,10 @@ pub struct Login {
     /// refused before the code is sent. `None`: whatever key the
     /// coordinator (pinned by its transport key) presents.
     pub org_key: Option<OrgPublicKey>,
+    /// Make the new network the active one once registered (ignored for
+    /// the first network, which always becomes active; a network waiting
+    /// for approval never does).
+    pub activate: bool,
 }
 
 /// Registration with an invite link.
@@ -245,6 +314,10 @@ pub struct Join {
     pub link: InviteLink,
     /// Device name to ask for; default: the service's `device_name`.
     pub name: Option<DeviceName>,
+    /// Make the new network the active one once registered ("Agregar y
+    /// cambiar"); otherwise it is saved and the active network stays
+    /// ("Agregar sin cambiar").
+    pub activate: bool,
 }
 
 impl Join {
@@ -260,6 +333,7 @@ impl Join {
                 key: self.link.coordinator_key(),
             }),
             org_key: Some(self.link.org_key()),
+            activate: self.activate,
         }
     }
 }
@@ -286,38 +360,59 @@ pub struct InvitePreview {
     pub membership: Membership,
 }
 
-/// How an invite link relates to this device's registration.
+/// How an invite link relates to this device's registrations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Membership {
-    /// Not registered: joining is possible.
+    /// No network is active: joining is possible.
     None,
     /// A registration is in progress.
     Registering,
-    /// Already registered with the link's organization.
+    /// The link's organization is already a saved network (E06): one
+    /// registration per organization.
     Member {
         /// This device's name there.
         name: DeviceName,
     },
-    /// Registered with another organization: log out first.
+    /// Another network is active (E05): joining adds the link's network,
+    /// switching to it or not as the person chooses.
     Other {
-        /// That organization's domain.
+        /// The active network's domain.
         domain: OrgDomain,
     },
 }
 
 impl Membership {
+    /// How the network of `org` relates to a device in `login` state
+    /// keeping `networks`.
+    #[must_use]
+    pub fn of(org: OrgId, login: &LoginState, networks: &Networks) -> Self {
+        if let Some(saved) = networks.get(org) {
+            return Self::Member {
+                name: saved.device_name.clone(),
+            };
+        }
+        match login {
+            LoginState::LoggedOut => Self::None,
+            LoginState::Registering => Self::Registering,
+            LoginState::LoggedIn(device) if device.id.org() == org => Self::Member {
+                name: device.name.clone(),
+            },
+            LoginState::LoggedIn(device) => Self::Other {
+                domain: device.domain.clone(),
+            },
+        }
+    }
+
     /// Whether a device in this state may join with the link.
     ///
     /// # Errors
     ///
-    /// [`JoinError::AlreadyMember`] when the device is already a member,
-    /// [`JoinError::OtherNetwork`] when it belongs to another
-    /// organization.
+    /// [`JoinError::AlreadyMember`] when the link's organization is
+    /// already saved.
     pub fn admits_join(self) -> Result<(), JoinError> {
         match self {
-            Self::None | Self::Registering => Ok(()),
+            Self::None | Self::Registering | Self::Other { .. } => Ok(()),
             Self::Member { name } => Err(JoinError::AlreadyMember { name }),
-            Self::Other { domain } => Err(JoinError::OtherNetwork { domain }),
         }
     }
 }
@@ -401,20 +496,12 @@ impl From<&ParseLinkError> for JoinError {
 }
 
 impl InvitePreview {
-    /// The preview of `link` for a device in `login` state.
+    /// The preview of `link` for a device in `login` state keeping
+    /// `networks`.
     #[must_use]
-    pub fn new(link: &InviteLink, login: &LoginState) -> Self {
+    pub fn new(link: &InviteLink, login: &LoginState, networks: &Networks) -> Self {
         let org = link.org_key().org_id();
-        let membership = match login {
-            LoginState::LoggedOut => Membership::None,
-            LoginState::Registering => Membership::Registering,
-            LoginState::LoggedIn(device) if device.id.org() == org => Membership::Member {
-                name: device.name.clone(),
-            },
-            LoginState::LoggedIn(device) => Membership::Other {
-                domain: device.domain.clone(),
-            },
-        };
+        let membership = Membership::of(org, login, networks);
         Self {
             name: link.name().cloned(),
             domain: link.domain().clone(),
@@ -553,6 +640,14 @@ pub enum Reply {
     LoginStarted(Box<LoginStarted>),
     /// For [`Request::LinkLogin`].
     Linked(LoginLinked),
+    /// For [`Request::Networks`].
+    Networks(Box<Networks>),
+    /// For [`Request::SwitchNetwork`] without `confirmed`: what the switch
+    /// affects; send it again with `confirmed` to go ahead.
+    NeedsConfirmation(Box<SwitchConfirmation>),
+    /// For [`Request::SwitchNetwork`]: the switch started (or the network
+    /// is already the active one).
+    Switching,
 }
 
 /// An exit node this device may use.
@@ -688,6 +783,9 @@ pub enum IpcError {
     /// invite.
     #[error("the coordinator refused: {0}")]
     Login(LoginRejection),
+    /// A saved-network request was refused.
+    #[error(transparent)]
+    Network(NetworkError),
 }
 
 /// The node's state.
@@ -724,6 +822,10 @@ pub struct Status {
     pub enroll_error: Option<LoginRejection>,
     /// Exit nodes.
     pub exit: ExitStatus,
+    /// The active saved network, if any.
+    pub network: Option<OrgId>,
+    /// The switch under way, until its target is up.
+    pub switch: Option<SwitchProgress>,
 }
 
 /// Registration state.
@@ -997,6 +1099,20 @@ pub enum Event {
     Notice(Box<Notice>),
     /// Posture reporting changed.
     Posture(Box<PostureState>),
+    /// Another network became the active one (`to: None`: the active
+    /// network was removed and none is active). Sent to state
+    /// subscribers.
+    NetworkSwitched {
+        /// The network left.
+        from: Option<OrgId>,
+        /// The network now active.
+        to: Option<OrgId>,
+    },
+    /// A switch moved to its next step. Sent to state subscribers.
+    SwitchProgress(SwitchProgress),
+    /// The saved networks changed (added, removed, renamed, a state such
+    /// as an approval). Sent to state subscribers.
+    NetworksChanged(Box<Networks>),
 }
 
 #[cfg(test)]
@@ -1091,6 +1207,7 @@ mod tests {
         let join = Request::Join(Box::new(Join {
             link: link.clone(),
             name: None,
+            activate: true,
         }));
         assert_eq!(join.access(), Access::Register);
         let bytes = crate::codec::encode(&join).unwrap();
@@ -1104,8 +1221,10 @@ mod tests {
         let login = Join {
             link: link.clone(),
             name: None,
+            activate: false,
         }
         .login("192.0.2.1:7447".parse().unwrap());
+        assert!(!login.activate);
         assert_eq!(login.org_key, Some(link.org_key()));
         assert_eq!(login.coordinator.unwrap().key, link.coordinator_key());
         assert_eq!(&login.code, link.code());
@@ -1127,27 +1246,81 @@ mod tests {
                 coordinator: "192.0.2.1:7447".parse().unwrap(),
             }))
         };
-        let preview = InvitePreview::new(&link, &LoginState::LoggedOut);
+        let none = Networks::default();
+        let preview = InvitePreview::new(&link, &LoginState::LoggedOut, &none);
         assert_eq!(preview.membership, Membership::None);
         assert_eq!(preview.org, link.org_key().org_id());
         assert_eq!(preview.coordinators, link.coordinators());
         assert_eq!(
-            InvitePreview::new(&link, &LoginState::Registering).membership,
+            InvitePreview::new(&link, &LoginState::Registering, &none).membership,
             Membership::Registering
         );
         assert_eq!(
-            InvitePreview::new(&link, &device(7, "acme.example")).membership,
+            InvitePreview::new(&link, &device(7, "acme.example"), &none).membership,
             Membership::Member {
                 name: DeviceName::try_from("laptop").unwrap()
             }
         );
-        // Same claimed domain, other key: another organization.
+        // Same claimed domain, other key: another organization, which
+        // joining adds.
+        let other = InvitePreview::new(&link, &device(8, "acme.example"), &none).membership;
         assert_eq!(
-            InvitePreview::new(&link, &device(8, "acme.example")).membership,
+            other,
             Membership::Other {
                 domain: OrgDomain::try_from("acme.example").unwrap()
             }
         );
+        assert_eq!(other.admits_join(), Ok(()));
+        // A dormant saved network of the link's organization is E06.
+        let saved = Networks {
+            networks: vec![NetworkInfo {
+                id: link.org_key().org_id(),
+                label: NetworkLabel::try_from("Trabajo").unwrap(),
+                org_name: None,
+                domain: OrgDomain::try_from("acme.example").unwrap(),
+                account: None,
+                device_name: DeviceName::try_from("portatil").unwrap(),
+                state: NetworkState::Dormant,
+                last_active: None,
+                attention: false,
+            }],
+            active: None,
+        };
+        let member = InvitePreview::new(&link, &device(8, "home.example"), &saved).membership;
+        assert_eq!(
+            member.admits_join(),
+            Err(JoinError::AlreadyMember {
+                name: DeviceName::try_from("portatil").unwrap()
+            })
+        );
+    }
+
+    #[test]
+    fn network_requests_are_classified() {
+        let id = acequia_core::OrgSigningKey::from_secret(&[4; 32])
+            .public_key()
+            .org_id();
+        assert_eq!(Request::Networks.access(), Access::Read);
+        assert_eq!(Request::CheckNetwork { id }.access(), Access::Read);
+        for change in [
+            Request::SwitchNetwork {
+                id,
+                confirmed: false,
+            },
+            Request::CancelSwitch,
+            Request::RenameNetwork {
+                id,
+                label: NetworkLabel::try_from("Casa").unwrap(),
+            },
+            Request::RemoveNetwork { id, leave: true },
+        ] {
+            assert_eq!(change.access(), Access::Change, "{}", change.name());
+            let bytes = crate::codec::encode(&change).unwrap();
+            assert_eq!(
+                crate::codec::decode::<Request>(&bytes, crate::MAX_REQUEST_BYTES).unwrap(),
+                change
+            );
+        }
     }
 
     #[test]
