@@ -4,7 +4,7 @@ Source of truth for screens and components: the Penpot file **acequia**
 (project "Apps Desktop"):
 <https://design.penpot.app/#/workspace?team-id=0934fdb1-9078-8011-8004-2106f834990c&file-id=b0f0dfde-066d-80eb-8009-165bf1b00b0b>.
 Approved 2026-12-13, revised 2026-12-15 (no decorative glyphs, pickers,
-invite links and QR). Colours come from `design/palette/tokens.json`.
+invite links and QR) and 2026-12-16 (several networks with fast switching). Colours come from `design/palette/tokens.json`.
 
 ## Shape of the app
 
@@ -16,12 +16,17 @@ One UI everywhere. On desktop it is the tray popover (360 by 600) of the
   for pending approvals. The role changes the tab bar and adds admin-only
   actions inside shared screens (e.g. "Crear regla" on a blocked device);
   nothing else forks.
+- **Network switcher:** the root header shows the active network (initial
+  tile, name, domain and account) and opens the list of saved networks:
+  a dropdown panel in the tray popover, a bottom sheet on phones. One
+  network is active at a time; tapping another switches in one step.
+  Behaviour contract: `design/networks.md`.
 - **Stacks:** each tab pushes detail screens with a back header. No sidebar,
   no nested tabs.
 - **Tray icon:** monochrome template icon with five states (connected,
   connecting, disconnected, needs attention, error). Click opens the popover;
-  right-click opens the native menu (connect/disconnect, exit node, DNS,
-  open, settings, quit) with the platform's accelerators (Ctrl on Linux and
+  right-click opens the native menu (connect/disconnect, network, exit node,
+  DNS, open, settings, quit) with the platform's accelerators (Ctrl on Linux and
   Windows, Cmd on macOS, drawn by the OS).
 
 ## Penpot pages
@@ -37,6 +42,7 @@ One UI everywhere. On desktop it is the tray popover (360 by 600) of the
 | 06 - Oscuro | D01 to D11 dark theme from the same instances |
 | 07 Admin - Reglas de acceso | P01 to P30 and MP boards, see `design/policy-editor.md` |
 | 08 Invitaciones - enlace y QR | J01 to J06 join from a link, E01 to E08 link errors, I01 to I03 invite pickers, MJ01 to MJ05 mobile, see `design/invites.md` |
+| 09 Redes - cambio rapido | N01 to N19 switcher, switching, edge states, saved-network management and the end of joining an additional network; MN01 to MN07 mobile; DN01 to DN06 dark; see `design/networks.md` |
 
 ## Components
 
@@ -63,7 +69,10 @@ DetailRow (text/copy/badge/link), InviteLink
 TabBar (member by 3, admin by 4), Segmented (default/focus/disabled), Dialog
 (destructive/confirm), Toast (success/success-undo/info/warning/loading/error),
 EmptyState (peers/search/approvals/blocked), RuleCard
-(active/disabled/error/focus/pending), TrayIcon (5 states by light or dark
+(active/disabled/error/focus/pending), NetworkSwitcher
+(closed/open/attention/switching), NetworkRow
+(active/available/switching/pending/relogin/unreachable/revoked, with a
+hidden alert Badge for an approval), TrayIcon (5 states by light or dark
 menu bar), Keycap.
 
 ## Decisions
@@ -106,6 +115,14 @@ menu bar), Keycap.
   account; linking keeps their devices and groups.
 - Federation screens exist from the start: peer organisations, pending
   peerings, fingerprint check, and what each side shares.
+- Several networks, one active: switching is one tap with an undo toast;
+  a dialog appears only when an exit node or the kill switch is affected.
+  Every saved network shows its state as icon plus word (Activa,
+  Desconectada, Conectando, Pendiente, Aprobada, Iniciar sesión, Sin
+  contacto, Dada de baja) and each network has its own initial tile, so
+  colour is never the only cue. Dormant networks send no notifications;
+  an approval shows as a badge on the switcher. Admin follows the active
+  network.
 - Mobile keeps the structure and adds status bar, home indicator, 48 px
   targets, 16 px body, the native share sheet and a QR scanner.
 
@@ -117,3 +134,11 @@ menu bar), Keycap.
   placeholder rows on I02 are detached to swap the badge icon. A `Kind`
   property would remove that.
 - The NavRow on J05 still shows the library's default icon.
+- M20 Redes (page 03) is superseded by N19 Ajustes - Redes (page 09), and
+  the root Header component still shows the domain only; the N boards
+  compose `NetworkSwitcher` with the Avatar by hand. Fold it into a
+  `Header` `Kind=root` revision before handing off.
+- NavRows with a swapped icon on page 09 are detached copies, as on I02.
+- Mo01 (page 05) still has PeerRow subtitles with middle dots
+  ("relay sa-east" plus a dot plus latency); they break the no-glyph rule.
+- No board yet for the eleventh saved network (limit reached).
