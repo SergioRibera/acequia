@@ -31,7 +31,7 @@ allow_attributes_without_reason = "deny"
 # carry for nothing.
 [target.'cfg(target_os = "ios")'.dependencies]
 acequia-tunnel     = { workspace = true, features = ["mobile"] }
-istmo              = { version = "0.1.1-alpha.12", default-features = false }
+istmo              = { version = "0.1.1-alpha.13", default-features = false }
 istmo-vpn          = { workspace = true, features = ["tunnel", "tokio"] }
 tracing.workspace  = true
 tracing-subscriber = { workspace = true }

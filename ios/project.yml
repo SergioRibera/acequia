@@ -24,7 +24,7 @@ packages:
   # installs the deep-link callbacks invite links arrive through).
   IstmoRuntime:
     url: https://github.com/SergioRibera/istmo
-    revision: b46c3c103a2181f24414eea8cd5a1ea49225b364
+    revision: 2a00b8373815f6e42d29c5129e371d6b9c1560f5
 
 settings:
   base:
