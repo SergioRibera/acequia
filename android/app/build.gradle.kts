@@ -22,7 +22,7 @@ releaseAbis?.let { abis -> istmo { defaultAbis.set(abis) } }
 
 android {
     namespace  = "rs.sergioribera.acequia"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         targetSdk = 34
@@ -48,7 +48,8 @@ android {
             keyPassword   = "android"
         }
         // Release signing (GitHub release APKs, Play Store bundle): CI writes
-        // the keystore from secrets. Without it release builds stay unsigned.
+        // the keystore from secrets. Without it release builds are signed
+        // with the debug key, so local and keyless CI builds still install.
         System.getenv("ANDROID_RELEASE_KEYSTORE")?.let { keystorePath ->
             create("release") {
                 storeFile     = file(keystorePath)
@@ -63,7 +64,8 @@ android {
         getByName("debug") { signingConfig = signingConfigs.getByName("debug") }
         getByName("release") {
             isMinifyEnabled = false
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
         }
     }
 

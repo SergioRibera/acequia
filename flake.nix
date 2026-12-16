@@ -73,8 +73,8 @@
             downloadUrl = "${releaseBase}/v${version}";
             # The pacman package only; no AUR layout in the release.
             archlinux.output = "pkg";
-          # The MSI puts the install folder (the command line) on PATH.
-          windows.addToPath = true;
+            # The MSI puts the install folder (the command line) on PATH.
+            windows.addToPath = true;
           }
           // lib.optionalAttrs (icon != null) { icon = ./. + "/${icon}"; };
 
@@ -513,8 +513,11 @@
                 };
               };
               android = androidPkgs.androidenv.composeAndroidPackages {
-                platformVersions = [ "34" ];
-                buildToolsVersions = [ "34.0.0" ];
+                platformVersions = [
+                  "34"
+                  "36"
+                ];
+                buildToolsVersions = [ "35.0.0" ];
                 includeNDK = true;
                 abiVersions = [
                   "arm64-v8a"
@@ -548,7 +551,7 @@
               CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER = "${llvm}/x86_64-linux-android26-clang";
               # aapt2 from Maven is a dynamically linked binary that cannot
               # run on NixOS; use the SDK's.
-              GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdk}/build-tools/34.0.0/aapt2";
+              GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdk}/build-tools/35.0.0/aapt2";
             };
 
           formatter = pkgs.nixfmt-rfc-style;
