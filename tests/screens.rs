@@ -948,12 +948,12 @@ fn join_flow() {
     h.shot("J04-unirse-listo");
     let mut h = Harness::new(opts(Scenario::Onboarding, None));
     h.click("Tengo un enlace o código de invitación");
-    h.click("https://join.acequia.dev/#v=1&n=");
-    h.type_text("https://join.acequia.dev/#v=1&n=Acme&d=acme.example");
+    h.click("https://join.acequia.dev/invite#v=1&n=");
+    h.type_text("https://join.acequia.dev/invite#v=1&n=Acme&d=acme.example");
     h.shot("J05-pegar-enlace-o-codigo");
     let mut h = Harness::new(opts(Scenario::Onboarding, None));
     h.click("Tengo un enlace o código de invitación");
-    h.click("https://join.acequia.dev/#v=1&n=");
+    h.click("https://join.acequia.dev/invite#v=1&n=");
     h.type_text("aq-rs3bbeap-ty2h7lui-nxdfa54v");
     h.click("Continuar");
     assert!(
