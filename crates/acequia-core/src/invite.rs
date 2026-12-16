@@ -15,8 +15,9 @@ use crate::{LocalId, bytes};
 mod link;
 
 pub use link::{
-    CoordinatorEndpoint, EndpointCountError, EndpointHost, HostName, InviteLink, LINK_SCHEME,
-    MAX_ENDPOINTS, MAX_LINK_LEN, ParseEndpointError, ParseLinkError,
+    CoordinatorCountError, CoordinatorEndpoint, DEFAULT_COORDINATOR_PORT, EndpointHost, HostName,
+    InviteLink, LINK_SCHEME, LinkKey, MAX_COORDINATORS, MAX_LINK_LEN, MAX_QR_LEN, OrgName,
+    OrgNameError, ParseEndpointError, ParseLinkError,
 };
 
 /// Context string of [`InviteVerifier`] derivation.

@@ -35,9 +35,10 @@ pub use id::{
     IdKind, Invite, InviteId, LocalId, ParseIdError, Rule, RuleId, Share, ShareId, User, UserId,
 };
 pub use invite::{
-    CoordinatorEndpoint, EndpointCountError, EndpointHost, HostName, InviteCode, InviteLink,
-    InviteSecret, InviteVerifier, LINK_SCHEME, MAX_ENDPOINTS, MAX_LINK_LEN, ParseEndpointError,
-    ParseInviteError, ParseLinkError,
+    CoordinatorCountError, CoordinatorEndpoint, DEFAULT_COORDINATOR_PORT, EndpointHost, HostName,
+    InviteCode, InviteLink, InviteSecret, InviteVerifier, LINK_SCHEME, LinkKey, MAX_COORDINATORS,
+    MAX_LINK_LEN, MAX_QR_LEN, OrgName, OrgNameError, ParseEndpointError, ParseInviteError,
+    ParseLinkError,
 };
 pub use netmap::{
     ApplyError, Netmap, NetmapDelta, NetmapVersion, NodeAccess, OutboundMode, Peer, PeerChanges,

@@ -122,53 +122,6 @@ pub(crate) fn base32_decode(text: &str) -> Option<Vec<u8>> {
     (bits < 5 && buffer == 0).then_some(out)
 }
 
-/// RFC 4648 section 5 alphabet (URL and file name safe).
-const BASE64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-/// Encodes `bytes` as unpadded base64url.
-pub(crate) fn base64url_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let mut buffer = 0u32;
-    let mut bits = 0u8;
-    for &byte in bytes {
-        buffer = (buffer << 8) | u32::from(byte);
-        bits += 8;
-        while bits >= 6 {
-            bits -= 6;
-            out.push(base64url_digit(buffer >> bits));
-        }
-        buffer &= (1 << bits) - 1;
-    }
-    if bits > 0 {
-        out.push(base64url_digit(buffer << (6 - bits)));
-    }
-    out
-}
-
-fn base64url_digit(value: u32) -> char {
-    char::from(BASE64URL[(value & 0x3f) as usize])
-}
-
-/// Decodes unpadded base64url. Rejects padding, other alphabets and
-/// non-zero trailing bits, so every byte string has exactly one encoding.
-pub(crate) fn base64url_decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let mut buffer = 0u32;
-    let mut bits = 0u8;
-    for digit in text.bytes() {
-        let value = BASE64URL.iter().position(|&d| d == digit)?;
-        buffer = (buffer << 6) | u32::try_from(value).ok()?;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(u8::try_from(buffer >> bits).ok()?);
-            buffer &= (1 << bits) - 1;
-        }
-    }
-    // A lone digit holds 6 bits, never a whole byte.
-    (bits < 6 && buffer == 0).then_some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,32 +150,6 @@ mod tests {
         assert!(base32_decode("m1").is_none());
         // `mz` leaves non-zero trailing bits.
         assert!(base32_decode("mz").is_none());
-    }
-
-    #[test]
-    fn base64url_round_trips_every_length() {
-        let data: Vec<u8> = (0u8..=40).map(|n| n.wrapping_mul(53)).collect();
-        for len in 0..data.len() {
-            let encoded = base64url_encode(&data[..len]);
-            assert_eq!(base64url_decode(&encoded).unwrap(), &data[..len], "{len}");
-        }
-    }
-
-    #[test]
-    fn base64url_matches_rfc_4648_vectors() {
-        assert_eq!(base64url_encode(b"foobar"), "Zm9vYmFy");
-        assert_eq!(base64url_encode(b"fo"), "Zm8");
-        assert_eq!(base64url_encode(&[0xfb, 0xff]), "-_8");
-    }
-
-    #[test]
-    fn base64url_rejects_bad_input() {
-        assert!(base64url_decode("Zm8=").is_none());
-        assert!(base64url_decode("Zm+v").is_none());
-        // `Zm9` leaves non-zero trailing bits.
-        assert!(base64url_decode("Zm9").is_none());
-        // One digit cannot hold a byte.
-        assert!(base64url_decode("Z").is_none());
     }
 
     #[test]
