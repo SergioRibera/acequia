@@ -9254,7 +9254,8 @@ dependencies = [
 [[package]]
 name = "zudp"
 version = "0.5.0"
-source = "git+https://github.com/OxidShell/zudp?rev=65ed39b77e1a1465e86f2366d16dca50ec9fb241#65ed39b77e1a1465e86f2366d16dca50ec9fb241"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c27b7ce6198689a56bcb67ac0d8b8f1e38cbd18bc47921467ddd7a540c05c82"
 dependencies = [
  "bytes",
  "dashmap",
