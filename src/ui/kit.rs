@@ -59,6 +59,16 @@ pub fn sentence(parts: &[String]) -> String {
         .join(", ")
 }
 
+/// Names joined the Spanish way: "devs y hogar", "a, b y c".
+#[must_use]
+pub fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} y {last}", rest.join(", ")),
+    }
+}
+
 /// Section label above a card ("Direcciones", "BLOQUEOS, SIEMPRE GANAN").
 pub fn section(title: impl Into<String>, palette: Palette) -> Label {
     line(title, 12., 600, palette.ink_subtle)

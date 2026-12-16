@@ -117,19 +117,16 @@ fn unescape(text: &str) -> String {
     while let Some(at) = rest.find("\\u{") {
         out.push_str(&rest[..at]);
         let after = &rest[at + 3..];
-        match after
+        if let Some((end, c)) = after
             .find('}')
             .and_then(|end| Some((end, u32::from_str_radix(&after[..end], 16).ok()?)))
             .and_then(|(end, code)| Some((end, char::from_u32(code)?)))
         {
-            Some((end, c)) => {
-                out.push(c);
-                rest = &after[end + 1..];
-            }
-            None => {
-                out.push_str("\\u{");
-                rest = after;
-            }
+            out.push(c);
+            rest = &after[end + 1..];
+        } else {
+            out.push_str("\\u{");
+            rest = after;
         }
     }
     out.push_str(rest);

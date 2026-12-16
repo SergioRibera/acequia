@@ -266,6 +266,14 @@ impl Harness {
     pub fn shot(&mut self, name: &str) -> PathBuf {
         self.settle();
         self.assert_no_glyphs(name);
+        // TEXTS_DIR keeps the texts of each board, to compare with Penpot.
+        if let Ok(dir) = std::env::var("TEXTS_DIR") {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(
+                PathBuf::from(dir).join(format!("{name}.txt")),
+                self.texts().join("\n"),
+            );
+        }
         let dir = std::env::var("SCREENSHOT_DIR").map_or_else(
             |_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"),
             PathBuf::from,

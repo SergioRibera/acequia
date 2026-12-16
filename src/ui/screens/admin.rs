@@ -194,13 +194,10 @@ impl Component for ApprovalsScreen {
                                             .width(Size::flex(1.))
                                             .spacing(2.)
                                             .child(line(a.name.clone(), 14., 600, p.ink))
-                                            .child(meta(
-                                                &[
-                                                    a.via.clone(),
-                                                    a.when.to_string(),
-                                                    format!("código {}", a.code),
-                                                ],
+                                            .child(line(
+                                                format!("{} {}, código {}", a.via, a.when, a.code),
                                                 12.,
+                                                400,
                                                 p.ink_subtle,
                                             )),
                                     ),
@@ -368,10 +365,11 @@ impl Component for UserScreen {
                 let s = &u.summary;
                 let guest = s.state == UserState::Guest;
                 let detail = if guest {
-                    vec![
-                        format!("Entró con {}", u.invite.clone().unwrap_or_default()),
-                        u.joined.to_string(),
-                    ]
+                    vec![format!(
+                        "Entró con la invitación {} {}",
+                        u.invite.clone().unwrap_or_default(),
+                        u.joined
+                    )]
                 } else {
                     vec![
                         s.email.clone().unwrap_or_default(),
@@ -1097,7 +1095,7 @@ impl Component for NewFederationScreen {
                     .cross_align(Alignment::center())
                     .child(text(pv.fingerprint.clone(), 18., 700, p.ink).letter_spacing(1.))
                     .child(meta(
-                        &[pv.domain.clone(), "clave de organización".into()],
+                        &[format!("Clave de organización de {}", pv.domain)],
                         12.,
                         p.ink_subtle,
                     ))

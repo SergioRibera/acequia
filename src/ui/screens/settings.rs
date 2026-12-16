@@ -356,7 +356,7 @@ pub fn my_device_row(d: &MyDevice, store: crate::ui::store::Store) -> Element {
         sub.push(d.os.clone());
     }
     if let Some(days) = d.key_expires_days {
-        sub.push(format!("clave vence en {days} días"));
+        sub.push(format!("la clave vence en {days} días"));
     }
     let path = match &d.path {
         crate::backend::PeerPath::Direct { latency_ms: 0 } => vec!["directo".to_owned()],

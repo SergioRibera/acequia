@@ -306,7 +306,7 @@ fn onboarding() {
     h.click("acequia.tu-dominio.com");
     h.type_text("acequia.acme.example");
     h.click("Continuar");
-    h.click("Usar un código de invitación");
+    h.click("Usar un enlace o código de invitación");
     h.click("aq-rs3bbeap-ty2h7lui-nxdfa54v");
     h.type_text("aq-rs3bbeap-ty2h7lui-nxdfa54v");
     assert!(h.has("Enlace o código de invitación"), "{:?}", h.texts());
@@ -754,7 +754,7 @@ fn mobile() {
     h.click("acequia.tu-dominio.com");
     h.type_text("acequia.acme.example");
     h.click("Continuar");
-    h.click("Usar un código de invitación");
+    h.click("Usar un enlace o código de invitación");
     h.click("aq-rs3bbeap-ty2h7lui-nxdfa54v");
     h.type_text("aq-7f3k92ld");
     h.click("Continuar");

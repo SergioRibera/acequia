@@ -6,8 +6,8 @@ use super::{hero, page};
 use crate::backend::{BackendError, CoordinatorInfo};
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
-    Action, Btn, FieldRow, IconButton, Logo, Snack, Spinner, StackHeader, TextField, line, meta,
-    rows, text,
+    Action, Btn, FieldRow, IconButton, Logo, Snack, Spinner, StackHeader, TextField, line, rows,
+    text,
 };
 use crate::ui::nav::Route;
 use crate::ui::shell::use_platform;
@@ -239,7 +239,7 @@ impl Component for ChooseAccess {
             let label = if pending.is_some() {
                 "Usar la invitación"
             } else {
-                "Usar un código de invitación"
+                "Usar un enlace o código de invitación"
             };
             body.push(
                 rect()
@@ -430,7 +430,7 @@ impl Component for Waiting {
                             .cross_align(Alignment::center())
                             .width(Size::fill())
                             .padding((8., 4., 8., 12.))
-                            .child(rect().width(Size::flex(1.)).spacing(2.).child(line("Código para el admin", 12., 400, p.ink_subtle)).child(meta(&parts, 14., p.ink)))
+                            .child(rect().width(Size::flex(1.)).spacing(2.).child(line("Código para el admin", 12., 400, p.ink_subtle)).child(crate::ui::kit::mono(parts.join(" "), 14., p.ink)))
                             .child(IconButton::new(IconName::Copy, "Copiar código").icon_size(16.).on_press(move || {
                                 platform.copy(&code);
                                 store.snack(Snack::success("copy", "Código copiado"));

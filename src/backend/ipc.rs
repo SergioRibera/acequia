@@ -646,7 +646,7 @@ impl Backend for IpcBackend {
                 _ => "Sin red".into(),
             };
             Ok(Diagnostics {
-                service: format!("Corriendo, {}", status.version),
+                service: format!("Corriendo, versión {}", status.version),
                 service_ok: true,
                 coordinator,
                 nat: status

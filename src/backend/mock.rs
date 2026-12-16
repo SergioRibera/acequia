@@ -1039,7 +1039,7 @@ impl World {
                     device: DeviceId(401),
                     name: "ci-runner-04".into(),
                     kind: DeviceKind::Server,
-                    via: "invitación aq-rs3bbeap".into(),
+                    via: "Invitación aq-rs3bbeap".into(),
                     when: Ago(3_600),
                     code: "C0D9".into(),
                 },
@@ -1096,7 +1096,7 @@ impl World {
                     },
                     BlockedDomain {
                         domain: "dns.google (DoH)".into(),
-                        category: "DNS externo, navegador".into(),
+                        category: "DNS externo del navegador".into(),
                         when: Ago(720),
                     },
                     BlockedDomain {
@@ -1768,11 +1768,11 @@ impl Backend for MockBackend {
 
     fn diagnostics(&self) -> Pending<Diagnostics> {
         self.read(|w| Diagnostics {
-            service: format!("Corriendo, {}", w.status.version),
+            service: format!("Corriendo, versión {}", w.status.version),
             service_ok: true,
             coordinator: "coord-1.acme.example, 18 ms".into(),
-            nat: "Cono restringido, rutas directas posibles".into(),
-            interface: "acequia0, MTU 1380".into(),
+            nat: "NAT de cono restringido: rutas directas posibles".into(),
+            interface: "Interfaz acequia0, MTU 1380".into(),
         })
     }
 
@@ -2081,7 +2081,7 @@ impl Backend for MockBackend {
                         id: DeviceId(500 + id.0),
                         name: format!("{first}-phone"),
                         kind: DeviceKind::Phone,
-                        os: "iOS, hace 3 días".into(),
+                        os: "iOS, visto hace 3 días".into(),
                         this_device: false,
                         key_expires_days: None,
                         path: PeerPath::Offline { since: Ago(7_200) },
@@ -2181,7 +2181,7 @@ impl Backend for MockBackend {
             coordinators: vec![
                 InfraNode {
                     name: "coord-1, Buenos Aires".into(),
-                    detail: "Líder, Postgres, 18 ms".into(),
+                    detail: "Líder, migrando de SQLite a Postgres, 18 ms".into(),
                     path: PeerPath::Direct { latency_ms: 18 },
                     exit: false,
                 },
@@ -2195,7 +2195,7 @@ impl Backend for MockBackend {
             relays: vec![
                 InfraNode {
                     name: "gw-ba".into(),
-                    detail: "Relay y exit, 142 sesiones".into(),
+                    detail: "Relay y exit node, 142 sesiones".into(),
                     path: PeerPath::Direct { latency_ms: 8 },
                     exit: false,
                 },
@@ -2228,7 +2228,7 @@ impl Backend for MockBackend {
                 },
                 Provider {
                     name: "GitHub".into(),
-                    detail: "org acme-dev, 6 usuarios".into(),
+                    detail: "Organización acme-dev, 6 usuarios".into(),
                 },
             ],
             invites_without_account: true,
@@ -2251,7 +2251,7 @@ impl Backend for MockBackend {
             vec![
                 Federation {
                     domain: "cliente.example".into(),
-                    detail: "Compartís build-servers, recibís staging".into(),
+                    detail: "Compartís build-servers y recibís staging".into(),
                     active: true,
                 },
                 Federation {

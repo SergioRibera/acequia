@@ -1233,7 +1233,7 @@ impl Component for Failed {
                         Btn::new("Buscar actualización")
                             .fill()
                             .on_press(move || {
-                                platform.open("https://github.com/SergioRibera/acequia/releases")
+                                platform.open("https://github.com/SergioRibera/acequia/releases");
                             })
                             .into_element(),
                         close_btn(),

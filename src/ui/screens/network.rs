@@ -4,7 +4,7 @@ use freya::prelude::*;
 
 use super::{loaded, page, pair};
 use crate::backend::{Connection, DeviceId, ExitChoice, Peer, PeerDetail, PeerPath, Status};
-use crate::ui::icons::{Icon, IconName};
+use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Banner, Btn, ChipItem, ChipTone, ConfirmDialog, ConnectionCard, EmptyState, FieldRow,
     NavRow, PeerRow, ResultEnd, ResultRow, RootHeader, SearchField, Snack, StackHeader, Tone,
@@ -163,7 +163,7 @@ impl Component for NetworkScreen {
                 Banner::new(
                     Tone::Info,
                     format!("{} dispositivos esperan aprobación", list.len()),
-                    format!("{}.", names.join(", ")),
+                    format!("{}.", crate::ui::kit::and_list(&names)),
                 )
                 .action("Revisar", move || store.open(Tab::Admin, Route::Approvals))
                 .into_element(),
@@ -192,7 +192,7 @@ impl Component for NetworkScreen {
             Connection::Connected | Connection::Connecting { .. } | Connection::Degraded
         );
         let exit_value = match &status.exit_node {
-            Some(exit) => Trailing::Meta(vec![exit.name.clone(), exit_region(exit)]),
+            Some(exit) => Trailing::Meta(vec![format!("{} ({})", exit.name, exit_region(exit))]),
             None => Trailing::Value("Ninguno".into()),
         };
         let dns_value = if reachable && status.dns_active {
@@ -238,7 +238,7 @@ impl Component for NetworkScreen {
                     ),
                     Connection::ServiceDown { .. } => (
                         "Sin servicio, sin red",
-                        "Si el problema sigue, revisá Diagnóstico en Ajustes.",
+                        "Si el problema sigue, abrí Diagnóstico en Ajustes.",
                     ),
                     _ => (
                         "Estás fuera de la red",
@@ -417,19 +417,18 @@ fn peer_body(
     let peer = &d.peer;
     let (state_line, detail): (Vec<String>, Vec<String>) = match &peer.path {
         PeerPath::Direct { latency_ms } => (
-            vec!["Conectado".into(), "directo".into()],
+            vec!["Conectado por ruta directa".into()],
             vec![
-                format!("{latency_ms} ms"),
-                d.seen.to_string().replace("ahora", "visto ahora"),
                 d.os.clone(),
+                format!("{latency_ms} ms"),
+                format!("visto {}", d.seen),
             ],
         ),
         PeerPath::Relay { region, latency_ms } => (
-            vec!["Conectado".into(), format!("relay {region}")],
-            vec![
-                format!("{latency_ms} ms"),
-                "ruta directa no disponible".into(),
-            ],
+            vec![format!("Conectado por relay {region}")],
+            vec![format!(
+                "{latency_ms} ms; la ruta directa no está disponible"
+            )],
         ),
         PeerPath::Connecting => (vec!["Conectando".into()], vec![d.os.clone()]),
         PeerPath::Offline { since } => (
@@ -514,7 +513,7 @@ fn peer_body(
         PeerPath::Blocked => {
             let backend = backend.clone();
             let id = peer.id;
-            let groups = d.my_groups.join(", ");
+            let groups = crate::ui::kit::and_list(&d.my_groups);
             out.push(
                 Banner::new(Tone::Danger, "Ninguna regla te da acceso", format!("Tus grupos ({groups}) no tienen reglas hacia {}.", peer.groups.first().unwrap_or(&peer.owner)))
                     .action("Pedir acceso", move || {
@@ -569,21 +568,18 @@ fn peer_body(
             .spacing(2.)
             .child(line("Podés usar", 12., 400, p.ink_subtle))
             .child(
-                rect()
-                    .horizontal()
-                    .cross_align(Alignment::center())
-                    .spacing(5.)
-                    .child(line(a.ports.clone(), 14., 400, p.ink))
-                    .child(
-                        rect()
-                            .width(Size::px(2.5))
-                            .height(Size::px(2.5))
-                            .corner_radius(2.)
-                            .background(p.ink),
-                    )
-                    .child(line(format!("regla {}", a.rule_from), 14., 400, p.ink))
-                    .child(Icon::new(IconName::ChevronRight, 14., p.ink_subtle))
-                    .child(line(a.rule_to.clone(), 14., 400, p.ink)),
+                text(
+                    format!(
+                        "{}, por la regla de {} a {}",
+                        and_ports(&a.ports),
+                        a.rule_from,
+                        a.rule_to
+                    ),
+                    14.,
+                    400,
+                    p.ink,
+                )
+                .width(Size::fill()),
             )
             .into_element(),
         None => FieldRow::new("Desde tus grupos", "Sin acceso")
@@ -709,8 +705,7 @@ impl Component for ExitNodeScreen {
                     match &choice.path {
                         PeerPath::Direct { latency_ms } => detail.push(format!("{latency_ms} ms")),
                         PeerPath::Relay { latency_ms, .. } => {
-                            detail.push(format!("{latency_ms} ms"));
-                            detail.push("por relay".into());
+                            detail.push(format!("{latency_ms} ms por relay"));
                         }
                         _ => detail.push("fuera de línea".into()),
                     }
@@ -923,4 +918,12 @@ fn describe_unmet(unmet: &[crate::backend::PostureCheck]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" y ")
+}
+
+/// "TCP 22, 443, 8080" as the boards write it: "TCP 22, 443 y 8080".
+fn and_ports(ports: &str) -> String {
+    match ports.rsplit_once(", ") {
+        Some((head, last)) => format!("{head} y {last}"),
+        None => ports.to_owned(),
+    }
 }
