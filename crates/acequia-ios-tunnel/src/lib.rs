@@ -10,6 +10,12 @@
 //! No interface, no Freya: the app talks to the tunnel through the
 //! provider's messages.
 //!
+//! Of the saved networks the extension loads only the active one (its
+//! identity, preferences and held netmap); the others stay files until a
+//! switch, which the app sends as a provider message and the running
+//! tunnel applies with new network settings, so the memory budget is one
+//! network's.
+//!
 //! On every other target the crate is empty.
 
 #[cfg(target_os = "ios")]

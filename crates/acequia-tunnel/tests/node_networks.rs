@@ -1,0 +1,688 @@
+//! A phone keeping two networks (design/networks.md): two organizations,
+//! each with its coordinator in this process and a peer phone, over the
+//! loopback data plane. The phone joins one with an invite, adds the
+//! other aside without leaving the first, switches back and forth (the OS
+//! gets the target's interface plan, traffic reaches only the active
+//! network's peer, the dormant network's names are not forwarded), adds a
+//! third that waits for approval, and removes a network asking its
+//! coordinator to revoke the device.
+
+#![expect(clippy::unwrap_used, reason = "setup failures should fail the test")]
+
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use acequia_coordinator::keys::OrgKeyFile;
+use acequia_coordinator::model::{InviteApproval, SystemClock};
+use acequia_coordinator::server::{Server, ServerConfig};
+use acequia_coordinator::store::Store;
+use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
+use acequia_core::{
+    CoordinatorEndpoint, DeviceId, DeviceName, InviteLink, OrgDomain, OrgId, OrgName, OrgPrefix,
+    StaticKeypair,
+};
+use acequia_ipc::tunnel::{AppMessage, StartOptions};
+use acequia_ipc::{
+    CoordinatorTarget, IpcError, Join, LoginState, NetworkError, NetworkLabel, NetworkState,
+    Networks, Reply, Request, Response, SessionState, Status, TunnelState, codec,
+};
+use acequia_tunnel::dataplane::LoopbackHub;
+use acequia_tunnel::dns::STUB_ADDR;
+use acequia_tunnel::logs::LogRing;
+use acequia_tunnel::node::{NodeConfig, TunnelNode};
+use acequia_tunnel::packet::{IpHeader, Ports, ip};
+use acequia_tunnel::testing::flow::{MemoryHost, PacketFlow};
+use acequia_tunnel::testing::packets::{ipv4, ipv6, udp};
+use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::{Name, RecordType};
+use tokio::sync::oneshot;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+struct Control {
+    admin: Arc<Coordinator<SystemClock>>,
+    target: CoordinatorTarget,
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Control {
+    async fn start(dir: &std::path::Path, domain: &str) -> Self {
+        let store = Store::connect("sqlite::memory:", 1).await.unwrap();
+        store.migrate().await.unwrap();
+        let key_file = OrgKeyFile::from(dir.join(domain).join("org.key"));
+        let admin = Arc::new(
+            Coordinator::init(
+                store,
+                OrgDomain::try_from(domain).unwrap(),
+                &key_file,
+                SystemClock,
+            )
+            .await
+            .unwrap(),
+        );
+        // Everyone in the organization reaches everyone.
+        admin
+            .set_policy("permit (principal, action, resource);\n")
+            .await
+            .unwrap();
+        let key = StaticKeypair::generate().unwrap();
+        let server = Server::bind(
+            Arc::clone(&admin),
+            &key,
+            ServerConfig {
+                listen: "127.0.0.1:0".parse().unwrap(),
+                session_timeout: Duration::from_secs(60),
+                revision_poll: Duration::from_millis(50),
+                linger: Duration::from_millis(300),
+                ..ServerConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let target = CoordinatorTarget {
+            address: server.local_addr().unwrap(),
+            key: key.coordinator_key(),
+        };
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap();
+        });
+        Self {
+            admin,
+            target,
+            stop,
+            task,
+        }
+    }
+
+    fn org(&self) -> OrgId {
+        self.admin.org_key().org_id()
+    }
+
+    async fn link(&self, name: &str, approval: InviteApproval) -> InviteLink {
+        let code = self
+            .admin
+            .create_invite(NewInvite {
+                target: NewInviteTarget::RandomPlaceholder,
+                max_uses: Some(1),
+                ttl: Duration::from_secs(3600),
+                groups: Vec::new(),
+                approval,
+            })
+            .await
+            .unwrap()
+            .1;
+        InviteLink::new(
+            code,
+            Some(OrgName::try_from(name).unwrap()),
+            self.admin.domain().clone(),
+            self.admin.org_key(),
+            vec![CoordinatorEndpoint::try_from(self.target.address).unwrap()],
+            self.target.key,
+        )
+        .unwrap()
+    }
+
+    async fn stop(self) {
+        let _ = self.stop.send(());
+        let _ = tokio::time::timeout(PATIENCE, self.task).await;
+    }
+}
+
+struct Phone {
+    node: TunnelNode,
+    flow: Arc<PacketFlow>,
+    _dir: tempfile::TempDir,
+}
+
+impl Phone {
+    fn start(hub: &LoopbackHub, join: Join) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let flow = Arc::new(PacketFlow::default());
+        let node = TunnelNode::start(
+            NodeConfig::mobile(dir.path().join("state")),
+            hub.clone(),
+            MemoryHost(Arc::clone(&flow)),
+            StartOptions {
+                login: None,
+                join: Some(join),
+            },
+            Arc::new(LogRing::default()),
+        )
+        .unwrap();
+        Self {
+            node,
+            flow,
+            _dir: dir,
+        }
+    }
+
+    async fn answer(&self, request: Request) -> Response {
+        let bytes = codec::encode(&AppMessage::Request(request)).unwrap();
+        let answer = self.node.app_message(&bytes).await;
+        codec::decode::<Response>(&answer, 1 << 20).unwrap()
+    }
+
+    async fn request(&self, request: Request) -> Reply {
+        self.answer(request).await.unwrap()
+    }
+
+    async fn status(&self) -> Status {
+        match self.request(Request::Status).await {
+            Reply::Status(status) => *status,
+            other => panic!("not a status: {other:?}"),
+        }
+    }
+
+    async fn networks(&self) -> Networks {
+        match self.request(Request::Networks).await {
+            Reply::Networks(networks) => *networks,
+            other => panic!("not networks: {other:?}"),
+        }
+    }
+
+    /// Waits until `done` holds for the status.
+    async fn until(&self, what: &str, done: impl Fn(&Status) -> bool) -> Status {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            let status = self.status().await;
+            if done(&status) {
+                return status;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "never {what}: {status:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Waits until the saved networks satisfy `done`.
+    async fn until_networks(&self, what: &str, done: impl Fn(&Networks) -> bool) -> Networks {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            let networks = self.networks().await;
+            if done(&networks) {
+                return networks;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "never {what}: {networks:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The device in the active network once its tunnel is up with
+    /// `peers` peers.
+    async fn up_with(&self, org: OrgId, peers: u32) -> DeviceId {
+        let status = self
+            .until("up in the network", |status| {
+                status.network == Some(org)
+                    && status.switch.is_none()
+                    && status.session == SessionState::Connected
+                    && status.netmap.is_some_and(|netmap| netmap.peers == peers)
+                    && matches!(status.tunnel, TunnelState::Up { .. })
+            })
+            .await;
+        match status.login {
+            LoginState::LoggedIn(me) => me.id,
+            other => panic!("not logged in: {other:?}"),
+        }
+    }
+}
+
+fn udp_to(packet: &[u8], port: u16) -> bool {
+    IpHeader::parse(packet).is_ok_and(|header| {
+        header.protocol == ip::proto::UDP
+            && matches!(header.ports(packet), Ports::Ports { dst, .. } if dst == port)
+    })
+}
+
+async fn deliver(from: &PacketFlow, packet: &[u8], to: &PacketFlow, port: u16) -> bool {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while tokio::time::Instant::now() < deadline {
+        from.inject(packet.to_vec());
+        if to
+            .next_written(Duration::from_millis(200), |packet| udp_to(packet, port))
+            .await
+            .is_some()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn join(link: InviteLink, name: &str, activate: bool) -> Join {
+    Join {
+        link,
+        name: Some(DeviceName::try_from(name).unwrap()),
+        activate,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreachable_target_shows_and_the_switch_can_be_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = Control::start(dir.path(), "work.example").await;
+    let home = Control::start(dir.path(), "home.example").await;
+    let hub = LoopbackHub::default();
+    let phone = Phone::start(
+        &hub,
+        join(
+            work.link("Trabajo", InviteApproval::None).await,
+            "phone",
+            true,
+        ),
+    );
+    let at_work = phone.up_with(work.org(), 0).await;
+    phone
+        .request(Request::Join(Box::new(join(
+            home.link("Casa", InviteApproval::None).await,
+            "phone",
+            false,
+        ))))
+        .await;
+    phone
+        .until_networks("saved home", |networks| networks.networks.len() == 2)
+        .await;
+    let home_org = home.org();
+    home.stop().await;
+
+    assert_eq!(
+        phone
+            .request(Request::SwitchNetwork {
+                id: home_org,
+                confirmed: false,
+            })
+            .await,
+        Reply::Switching
+    );
+    let deadline = tokio::time::Instant::now()
+        + Duration::from_secs(acequia_ipc::UNREACHABLE_AFTER_SECS)
+        + PATIENCE;
+    let status = loop {
+        let status = phone.status().await;
+        if let Some(progress) = status.switch
+            && matches!(progress.step, acequia_ipc::SwitchStep::Unreachable { .. })
+        {
+            break status;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never unreachable: {status:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let progress = status.switch.unwrap();
+    assert_eq!(progress.from, Some(work.org()));
+    assert_eq!(progress.to, home_org);
+    assert_eq!(status.network, Some(home_org), "never switched back alone");
+
+    assert_eq!(phone.request(Request::CancelSwitch).await, Reply::Done);
+    assert_eq!(phone.up_with(work.org(), 0).await, at_work);
+    assert!(matches!(
+        phone.answer(Request::CancelSwitch).await,
+        Err(IpcError::Invalid(_))
+    ));
+
+    phone.node.stop().await;
+    work.stop().await;
+}
+
+fn dns_query(name: &str) -> Vec<u8> {
+    let mut message = Message::new(9, MessageType::Query, OpCode::Query);
+    message.metadata.recursion_desired = true;
+    message.add_query(Query::query(
+        Name::from_ascii(name).unwrap(),
+        RecordType::AAAA,
+    ));
+    message.to_vec().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(clippy::too_many_lines, reason = "one scenario, step by step")]
+async fn a_phone_keeps_two_networks_and_switches_between_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = Control::start(dir.path(), "work.example").await;
+    let home = Control::start(dir.path(), "home.example").await;
+    let hub = LoopbackHub::default();
+    let colleague = Phone::start(
+        &hub,
+        join(
+            work.link("Trabajo", InviteApproval::None).await,
+            "colleague",
+            true,
+        ),
+    );
+    let family = Phone::start(
+        &hub,
+        join(
+            home.link("Casa", InviteApproval::None).await,
+            "family",
+            true,
+        ),
+    );
+    let phone = Phone::start(
+        &hub,
+        join(
+            work.link("Trabajo", InviteApproval::None).await,
+            "phone",
+            true,
+        ),
+    );
+
+    let colleague_id = colleague.up_with(work.org(), 1).await;
+    let family_id = family.up_with(home.org(), 0).await;
+    let at_work = phone.up_with(work.org(), 1).await;
+
+    // The first network is saved and active, labelled from the link.
+    let networks = phone.networks().await;
+    assert_eq!(networks.active, Some(work.org()));
+    assert_eq!(networks.networks.len(), 1);
+    assert_eq!(networks.networks[0].label.as_str(), "Trabajo");
+    assert_eq!(networks.networks[0].state, NetworkState::Active);
+
+    // Adding the second without switching: the device stays at work.
+    let added = phone
+        .request(Request::Join(Box::new(join(
+            home.link("Casa", InviteApproval::None).await,
+            "phone",
+            false,
+        ))))
+        .await;
+    assert_eq!(added, Reply::Done);
+    let networks = phone
+        .until_networks("saved the second network", |networks| {
+            networks.networks.len() == 2
+        })
+        .await;
+    assert_eq!(networks.active, Some(work.org()));
+    let saved_home = networks.get(home.org()).unwrap();
+    assert_eq!(saved_home.state, NetworkState::Dormant);
+    assert_eq!(saved_home.label.as_str(), "Casa");
+    assert_eq!(phone.status().await.network, Some(work.org()));
+    // One registration per organization.
+    assert!(matches!(
+        phone
+            .answer(Request::Join(Box::new(join(
+                home.link("Casa", InviteApproval::None).await,
+                "phone-2",
+                false,
+            ))))
+            .await,
+        Err(IpcError::Join(acequia_ipc::JoinError::AlreadyMember { .. }))
+    ));
+
+    let work_v6 = OrgPrefix::device_address(at_work);
+    let colleague_v6 = OrgPrefix::device_address(colleague_id);
+    assert!(
+        deliver(
+            &phone.flow,
+            &ipv6(
+                work_v6,
+                colleague_v6,
+                ip::proto::UDP,
+                &udp(40000, 9001, b"hi")
+            ),
+            &colleague.flow,
+            9001,
+        )
+        .await,
+        "the active network's peer is reached"
+    );
+
+    // Switching home: the OS gets home's plan, the netmap is home's.
+    let plans_before = phone.flow.plans().len();
+    assert_eq!(
+        phone
+            .request(Request::SwitchNetwork {
+                id: home.org(),
+                confirmed: false,
+            })
+            .await,
+        Reply::Switching
+    );
+    let at_home = phone.up_with(home.org(), 1).await;
+    assert_ne!(at_home, at_work, "one device per network");
+    assert_ne!(
+        at_home.org(),
+        at_work.org(),
+        "the device belongs to home now"
+    );
+    let home_v6 = OrgPrefix::device_address(at_home);
+    let plans = phone.flow.plans();
+    assert!(plans.len() > plans_before, "the OS tunnel was reconfigured");
+    let plan = plans.last().unwrap();
+    assert!(
+        plan.addresses
+            .iter()
+            .any(|prefix| prefix.network() == IpAddr::V6(home_v6))
+    );
+    assert!(
+        !plan
+            .addresses
+            .iter()
+            .any(|prefix| prefix.network() == IpAddr::V6(work_v6))
+    );
+    let networks = phone.networks().await;
+    assert_eq!(networks.active, Some(home.org()));
+    assert_eq!(
+        networks.get(work.org()).unwrap().state,
+        NetworkState::Dormant
+    );
+    assert!(networks.get(work.org()).unwrap().last_active.is_some());
+
+    let family_v6 = OrgPrefix::device_address(family_id);
+    assert!(
+        deliver(
+            &phone.flow,
+            &ipv6(
+                home_v6,
+                family_v6,
+                ip::proto::UDP,
+                &udp(40001, 9002, b"hola")
+            ),
+            &family.flow,
+            9002,
+        )
+        .await,
+        "home's peer is reached once home is active"
+    );
+    // Work's peer is not: the dormant network has no data plane.
+    phone.flow.inject(ipv6(
+        home_v6,
+        colleague_v6,
+        ip::proto::UDP,
+        &udp(40002, 9003, b"not now"),
+    ));
+    assert!(
+        colleague
+            .flow
+            .next_written(Duration::from_millis(500), |packet| udp_to(packet, 9003))
+            .await
+            .is_none(),
+        "nothing reaches the dormant network"
+    );
+
+    // A name of the dormant network is answered here, never forwarded.
+    let Some(IpAddr::V4(client)) = plan
+        .addresses
+        .iter()
+        .map(istmo_vpn::IpPrefix::network)
+        .find(IpAddr::is_ipv4)
+    else {
+        panic!("no IPv4 alias in the plan");
+    };
+    assert!(plan.dns_domains.iter().any(|zone| zone == "work.example"));
+    phone.flow.inject(ipv4(
+        client,
+        STUB_ADDR,
+        ip::proto::UDP,
+        &udp(53001, 53, &dns_query("colleague.work.example.")),
+    ));
+    let answer = phone
+        .flow
+        .next_written(PATIENCE, |packet| udp_to(packet, 53001))
+        .await
+        .expect("the stub answers");
+    let header = IpHeader::parse(&answer).unwrap();
+    let message = Message::from_vec(&header.l4(&answer)[8..]).unwrap();
+    assert_eq!(message.metadata.response_code, ResponseCode::NXDomain);
+    assert_eq!(message.answers.len(), 0);
+
+    // And back to work, with the same device as before.
+    assert_eq!(
+        phone
+            .request(Request::SwitchNetwork {
+                id: work.org(),
+                confirmed: true,
+            })
+            .await,
+        Reply::Switching
+    );
+    assert_eq!(phone.up_with(work.org(), 1).await, at_work);
+    // Switching to the active network changes nothing.
+    assert_eq!(
+        phone
+            .request(Request::SwitchNetwork {
+                id: work.org(),
+                confirmed: false,
+            })
+            .await,
+        Reply::Switching
+    );
+
+    // Renaming is local.
+    assert_eq!(
+        phone
+            .request(Request::RenameNetwork {
+                id: home.org(),
+                label: NetworkLabel::try_from("Familia").unwrap(),
+            })
+            .await,
+        Reply::Done
+    );
+    assert_eq!(
+        phone
+            .networks()
+            .await
+            .get(home.org())
+            .unwrap()
+            .label
+            .as_str(),
+        "Familia"
+    );
+
+    // A third network waits for approval: saved as pending, not switched
+    // to even when asked, and refused as a switch target.
+    let club = Control::start(dir.path(), "club.example").await;
+    phone
+        .request(Request::Join(Box::new(join(
+            club.link("Club", InviteApproval::Required).await,
+            "phone",
+            true,
+        ))))
+        .await;
+    phone
+        .until_networks("saved the pending network", |networks| {
+            networks
+                .get(club.org())
+                .is_some_and(|network| network.state == NetworkState::Pending)
+        })
+        .await;
+    assert_eq!(phone.status().await.network, Some(work.org()));
+    assert_eq!(
+        phone
+            .answer(Request::SwitchNetwork {
+                id: club.org(),
+                confirmed: true,
+            })
+            .await,
+        Err(IpcError::Network(NetworkError::Pending))
+    );
+    // Approved: a check finds it and marks it for the switcher.
+    let pending = club
+        .admin
+        .pending_devices()
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("a device waits");
+    club.admin.approve_device(pending.0.id).await.unwrap();
+    assert_eq!(
+        phone
+            .request(Request::CheckNetwork { id: club.org() })
+            .await,
+        Reply::Done
+    );
+    let networks = phone
+        .until_networks("saw the approval", |networks| {
+            networks
+                .get(club.org())
+                .is_some_and(|network| network.state == NetworkState::Approved)
+        })
+        .await;
+    assert!(networks.get(club.org()).unwrap().attention);
+    assert_eq!(
+        phone.answer(Request::CheckNetwork { id: club.org() }).await,
+        Ok(Reply::Done),
+        "an approved network needs no check"
+    );
+
+    // Removing home and leaving it: the coordinator revokes the device.
+    assert_eq!(
+        phone
+            .request(Request::RemoveNetwork {
+                id: home.org(),
+                leave: true,
+            })
+            .await,
+        Reply::Done
+    );
+    assert!(phone.networks().await.get(home.org()).is_none());
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let device = home.admin.device(&at_home.to_string()).await.unwrap();
+        if device.revoked_at.is_some() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the coordinator never revoked the device"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Removing the active network leaves the device in no network.
+    assert_eq!(
+        phone
+            .request(Request::RemoveNetwork {
+                id: work.org(),
+                leave: false,
+            })
+            .await,
+        Reply::Done
+    );
+    let status = phone.status().await;
+    assert_eq!(status.network, None);
+    assert_eq!(status.login, LoginState::LoggedOut);
+    assert!(!status.want_up);
+    assert_eq!(phone.networks().await.networks.len(), 1);
+
+    for phone in [phone, colleague, family] {
+        phone.node.stop().await;
+    }
+    for control in [work, home, club] {
+        control.stop().await;
+    }
+}
