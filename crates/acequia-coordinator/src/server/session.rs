@@ -589,8 +589,10 @@ impl<C: Clock + 'static> Session<C> {
                 | ClientMessage::Lookup(_)
                 | ClientMessage::Forget(_)
                 | ClientMessage::Admin(_)
-                | ClientMessage::Posture(_),
+                | ClientMessage::Posture(_)
+                | ClientMessage::Leave,
             ) => self.error(ControlError::NotAuthenticated).await,
+            (Phase::Streaming(_) | Phase::Waiting(_), ClientMessage::Leave) => self.leave().await,
             (
                 Phase::Streaming(_) | Phase::Waiting(_),
                 ClientMessage::Redeem(_)
@@ -1538,6 +1540,29 @@ impl<C: Clock + 'static> Session<C> {
             }
         }
         Flow::Continue
+    }
+
+    /// The identified device leaves the organization: it is revoked (the
+    /// transport proved the session holds its key), told so, and the
+    /// session ends.
+    async fn leave(&mut self) -> Flow {
+        let device = match &self.phase {
+            Phase::Streaming(streaming) => streaming.device,
+            Phase::Waiting(waiting) => waiting.device,
+            Phase::Hello | Phase::Identify => {
+                return self.error(ControlError::NotAuthenticated).await;
+            }
+        };
+        match self.shared.coordinator.leave(device).await {
+            Ok(()) => {
+                tracing::info!(session = %self.id, "device left the organization");
+                match self.send(ServerMessage::Left).await {
+                    Flow::Continue => Flow::Linger,
+                    flow => flow,
+                }
+            }
+            Err(error) => self.failed(&error).await,
+        }
     }
 
     /// Answers a failed coordinator operation. Revoked and unknown devices
