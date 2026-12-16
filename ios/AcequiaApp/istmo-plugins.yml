@@ -16,6 +16,12 @@ targets:
         createIntermediateGroups: true
         excludes:
           - "*.fragment"
+      - path: "../.istmo/plugins/ISTMO_CLIPBOARD"
+        name: ISTMO_CLIPBOARD
+        type: group
+        createIntermediateGroups: true
+        excludes:
+          - "*.fragment"
       - path: "../.istmo/plugins/ISTMO_NOTIFICATIONS"
         name: ISTMO_NOTIFICATIONS
         type: group
