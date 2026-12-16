@@ -6,8 +6,12 @@ Each file is named after the Penpot board it reproduces; the board lives in
 the **acequia** file (see `design/UX.md`).
 
 ```bash
-SCREENSHOT_DIR=design/screens/app nix develop -c cargo test --test screens
+SCREENSHOT_DIR=design/screens/app nix develop -c cargo test --test screens --test components
 ```
+
+Every board also checks that no rendered text holds a decorative
+character (`tests/common` `decorative`); `TEXTS_DIR=<dir>` writes the texts
+of each board next to it, to compare with the Penpot file.
 
 | File | Penpot page | Board |
 |---|---|---|
@@ -35,10 +39,20 @@ SCREENSHOT_DIR=design/screens/app nix develop -c cargo test --test screens
 | `M22-confirmar-exit-node.png` | 03 | M22 Confirmar exit node |
 | `M23-toast-direccion-copiada.png` | 03 | M23 Toast - dirección copiada |
 | `O1-bienvenida.png` to `O7-servicio-no-instalado.png` | 03 | O1 to O7 onboarding |
+| `C01-checkbox.png` | 01 - Componentes | Checkbox: off, on, mixed by default, hover, focus, pressed, disabled, error; light left, dark right |
+| `C02-radio.png` | 01 | Radio: off, on by the same states |
+| `C03-picker-row.png` | 01 | PickerRow: multi off, on, indeterminate, locked; single off, on; person and guest badges |
+| `C04-picker-field.png` | 01 | PickerField: empty, filled, error, disabled, read-only, loading |
+| `C05-select-card.png` | 01 | SelectCard: off, on, disabled off, disabled on |
+| `C06-invite-link.png` | 01 | InviteLink: default, expired (hover, pressed, focus and copied come from interaction; copied is on `Mo05`) |
+| `C07-qr-code.png` | 01 | QRCode: default, loading, expired, used, revoked |
+| `C08-detail-row.png` | 01 | DetailRow: text, copy, badge, link, and the empty value "Sin asignar" |
+| `C09-keycap-chip-switch.png` | 01 | Keycap (Ctrl, D), Chip input, input error and chosen, Switch on, off, loading on and off, disabled |
+| `C10-toast.png` | 01 | Toast: success, success-undo, info, warning, loading, error |
 | `A01-red-admin.png` | 04 - Tray - Admin | A01 Red - admin |
 | `A02-admin-inicio.png` | 04 | A02 Admin - inicio |
 | `A03-aprobaciones.png`, `A04-aprobaciones-vacio.png` | 04 | A03, A04 Aprobaciones |
-| `A05-invitaciones.png`, `A06-nueva-invitacion.png`, `A07-invitacion-creada.png` | 04 | A05 to A07 Invitaciones |
+| `A05-invitaciones.png`, `A06-nueva-invitacion.png`, `A07-invitacion-creada.png` | 04 | A05 to A07 Invitaciones (A06 with two groups chosen, A07 with the link, its QR code and the details) |
 | `A08-usuarios.png`, `A09-usuario.png`, `A10-usuario-invitado.png`, `A23-eliminar-usuario.png` | 04 | A08 to A10, A23 Usuarios |
 | `A11-grupos.png`, `A12-grupo.png` | 04 | A11, A12 Grupos |
 | `A17-filtro-dns-admin.png` | 04 | A17 Filtro DNS - admin |
@@ -49,13 +63,30 @@ SCREENSHOT_DIR=design/screens/app nix develop -c cargo test --test screens
 | `P01-reglas-lista.png` to `P30-regla-avanzada.png` | 07 Admin - Reglas de acceso | P01 to P30 (A13 to A16 were removed; P01, P03, P09 and P17 replace them) |
 | `Mo01-red-conectado.png` to `Mo06-bienvenida.png` | 05 - Mobile | Mo01 to Mo06 |
 | `MP01-*.png`, `MP05-*.png`, `MP12-*.png`, `MP14-*.png`, `MP28-*.png` | 07 | MP01, MP05, MP12, MP14, MP28 |
-| `D01-red-conectado.png` to `D10-mobile-red-conectado.png` | 06 - Oscuro | D01 to D10 |
+| `D01-red-conectado.png` to `D10-mobile-red-conectado.png`, `D11-unirse-confirmar-red.png` | 06 - Oscuro | D01 to D11 |
+| `J01-unirse-confirmar-red.png` to `J06-pegar-codigo-incompleto.png` | 08 Invitaciones - enlace y QR | J01 to J06 joining from a link (J03 waiting on the coordinator) |
+| `E01-invitacion-vencida.png` to `E08-version-de-enlace-nueva.png` | 08 | E01 to E08, one per `JoinProblem` |
+| `I01-para-quien-persona-nueva.png`, `I02-para-quien-alguien-de-la-red.png`, `I03-grupos-de-la-invitacion.png` | 08 | I01 to I03 invite pickers |
+| `MJ01-*.png`, `MJ03-*.png`, `MJ04-*.png`, `MJ05-*.png` | 08 | MJ01, MJ03 to MJ05 (MJ02 is the system scanner istmo opens, not drawn by the app) |
 
 Phone screenshots leave the status bar and home indicator areas empty: the
 OS draws them (the boards show a mock of them).
 
-The Penpot file was revised on 2026-12-15 (no decorative glyphs in text,
+The screenshots follow the revision of 2026-12-15 (no decorative glyphs,
 PeerRow latency column, Connection card with the address on its own line,
-pickers, A06, A07 and Mo05 rebuilt for invite links and QR, new page 08).
-Screenshots taken before that date show the previous boards; regenerate them
-after the app follows the revision.
+pickers, A06, A07 and Mo05 rebuilt for invite links and QR, page 08).
+Known differences with the boards, all from data rather than layout:
+
+- Fingerprints and selectors come from the mock's demo link
+  (`0202 0202 0202 0202`, `aq-aeaqcaib`); the boards print sample values.
+- E01 and E02 leave out the expiry date and the use count: the coordinator
+  refuses an expired or used-up invite without them.
+- J02 has no approval notice: whether an invite needs approval is not in
+  the link and the coordinator registers invited devices directly.
+- J03 shows the first step running until the coordinator answers: the
+  registration is one call, so the steps before it cannot be told apart.
+- I03 has no locked "admins" row: the mock has no owner-only group (the
+  locked state is on `C03`).
+- Lists show the mock's peers, users and groups; the boards crop them.
+- Page 07 boards (P, MP) keep the texts of the access-rules design where
+  the mock data differs (people, ports and dates of the samples).
