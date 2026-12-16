@@ -232,6 +232,36 @@ impl Component for ChooseAccess {
                     .into_element(),
             );
         }
+        if self.info.open {
+            let backend = backend.clone();
+            let mut busy = busy;
+            body.push(
+                rect()
+                    .width(Size::fill())
+                    .padding((0., 8.))
+                    .child(
+                        Btn::new("Entrar como invitado")
+                            .secondary()
+                            .fill()
+                            .loading(busy.read().as_deref() == Some("guest"))
+                            .on_press(move || {
+                                busy.set(Some("guest".into()));
+                                let future = backend.join_open(String::new());
+                                crate::ui::store::detach(async move {
+                                    let r = future.await;
+                                    busy.set(None);
+                                    if let Err(e) = r {
+                                        store.snack(Snack::error(
+                                            "guest",
+                                            format!("No se pudo entrar a la red: {e}"),
+                                        ));
+                                    }
+                                });
+                            }),
+                    )
+                    .into_element(),
+            );
+        }
         let pending = store.draft.read().pending_invite.clone();
         if self.info.invites_allowed {
             let redeem = backend;

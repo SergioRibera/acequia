@@ -81,6 +81,10 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
     runtime.register_host(istmo_clipboard::ClipboardHost::new(
         istmo_clipboard::DesktopClipboard::default(),
     ));
+    // Provider sign-in: the default browser and a loopback callback.
+    runtime.register_host(istmo_web_auth::WebAuthHost::new(
+        istmo_web_auth::desktop::DesktopWebAuth::new(&runtime),
+    ));
     match istmo_share::DesktopShare::with_global_registry() {
         Ok(share) => runtime.register_host(istmo_share::ShareHost::new(share)),
         Err(err) => log::warn!("no desktop share sheet: {err}"),

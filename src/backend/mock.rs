@@ -1826,6 +1826,7 @@ impl Backend for MockBackend {
                 domain,
                 providers: vec!["Google".into(), "GitHub".into(), "Acme SSO".into()],
                 invites_allowed: true,
+                open: false,
             })
         })
     }
@@ -1837,6 +1838,14 @@ impl Backend for MockBackend {
                 code: "4F12 9B20".into(),
             };
             Ok(w.status.enrollment.clone())
+        })
+    }
+
+    fn join_open(&self, _device_name: String) -> Pending<Enrollment> {
+        self.change(|w| {
+            w.status.enrollment = Enrollment::Enrolled;
+            w.status.connection = Connection::Connected;
+            Ok(Enrollment::Enrolled)
         })
     }
 

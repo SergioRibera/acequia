@@ -12,6 +12,7 @@
 mod admin;
 mod convert;
 mod notices;
+mod sign_in;
 mod state;
 
 use std::sync::Arc;
@@ -48,6 +49,8 @@ const NOTICE_RETRY: Duration = Duration::from_secs(30);
 pub struct IpcBackend {
     client: Client,
     ctx: Arc<Context>,
+    /// The network being joined (O2 to O4): where to ask, its providers.
+    joining: sign_in::JoiningState,
 }
 
 impl std::fmt::Debug for IpcBackend {
@@ -77,6 +80,7 @@ impl IpcBackend {
         Self {
             client,
             ctx: Arc::default(),
+            joining: Arc::default(),
         }
     }
 
@@ -136,11 +140,18 @@ async fn join_outcome(client: &Client) -> Result<Enrollment, BackendError> {
             }
             LoginState::LoggedIn(_) => return Ok(Enrollment::Enrolled),
             LoginState::LoggedOut => {
-                return Err(match (&status.join_error, &status.last_error) {
-                    (Some(error), _) => BackendError::Join(JoinProblem::from(error)),
-                    (None, Some(reason)) => BackendError::Refused(reason.clone()),
-                    (None, None) => BackendError::Refused("No se pudo unir a la red.".into()),
-                });
+                return Err(
+                    match (&status.join_error, status.enroll_error, &status.last_error) {
+                        (Some(error), _, _) => BackendError::Join(JoinProblem::from(error)),
+                        (None, Some(reason), _) => {
+                            BackendError::Refused(sign_in::rejection(reason))
+                        }
+                        (None, None, Some(reason)) => BackendError::Refused(reason.clone()),
+                        (None, None, None) => {
+                            BackendError::Refused("No se pudo unir a la red.".into())
+                        }
+                    },
+                );
             }
             LoginState::Registering => async_io::Timer::after(JOIN_POLL).await,
         };
@@ -155,6 +166,10 @@ fn map_error(err: ClientError) -> BackendError {
         ClientError::Service(IpcError::Join(error)) => {
             BackendError::Join(JoinProblem::from(&error))
         }
+        ClientError::Service(IpcError::Login(reason)) => {
+            BackendError::Refused(sign_in::rejection(reason))
+        }
+        ClientError::Service(IpcError::Offline) => BackendError::CoordinatorUnreachable,
         ClientError::Service(other) => BackendError::Refused(other.to_string()),
     }
 }
@@ -616,7 +631,18 @@ impl Backend for IpcBackend {
     }
 
     fn account(&self) -> Pending<Account> {
-        admin::account(&self.admin())
+        let account = admin::account(&self.admin());
+        let client = self.client.clone();
+        let joining = Arc::clone(&self.joining);
+        Box::pin(async move {
+            let mut account = account.await?;
+            if account.guest {
+                // M18 offers the network's providers to link the guest
+                // account to.
+                account.providers = sign_in::providers(&client, &joining).await;
+            }
+            Ok(account)
+        })
     }
 
     fn my_devices(&self) -> Pending<Vec<MyDevice>> {
@@ -725,17 +751,15 @@ impl Backend for IpcBackend {
     }
 
     fn probe_coordinator(&self, address: String) -> Pending<CoordinatorInfo> {
-        Box::pin(async move {
-            Ok(CoordinatorInfo {
-                domain: address.trim().to_owned(),
-                providers: vec![],
-                invites_allowed: true,
-            })
-        })
+        sign_in::probe(self.client.clone(), Arc::clone(&self.joining), address)
     }
 
-    fn sign_in(&self, _provider: String) -> Pending<Enrollment> {
-        unavailable()
+    fn sign_in(&self, provider: String) -> Pending<Enrollment> {
+        sign_in::sign_in(self.client.clone(), Arc::clone(&self.joining), provider)
+    }
+
+    fn join_open(&self, device_name: String) -> Pending<Enrollment> {
+        sign_in::join_open(self.client.clone(), Arc::clone(&self.joining), device_name)
     }
 
     fn redeem_invite(&self, code: String) -> Pending<Enrollment> {
@@ -807,8 +831,16 @@ impl Backend for IpcBackend {
         unavailable()
     }
 
-    fn link_account(&self, _provider: String) -> Pending<()> {
-        unavailable()
+    fn link_account(&self, provider: String) -> Pending<()> {
+        let signed_in = sign_in::sign_in(self.client.clone(), Arc::clone(&self.joining), provider);
+        let ctx = Arc::clone(&self.ctx);
+        Box::pin(async move {
+            signed_in.await?;
+            // The account changed: read it again.
+            ctx.forget_account();
+            ctx.invalidate();
+            Ok(())
+        })
     }
 
     fn admin_overview(&self) -> Pending<AdminOverview> {

@@ -248,6 +248,8 @@ pub struct CoordinatorInfo {
     pub domain: String,
     pub providers: Vec<String>,
     pub invites_allowed: bool,
+    /// Devices may join without an invite, as guests.
+    pub open: bool,
 }
 
 /// What an invite link joins, read without contacting anyone.

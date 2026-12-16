@@ -101,7 +101,15 @@ pub trait Backend {
 
     // ----- onboarding -----
     fn probe_coordinator(&self, address: String) -> Pending<CoordinatorInfo>;
+    /// Signs in with the provider named `provider` (from
+    /// [`CoordinatorInfo::providers`]) in the system browser: registers
+    /// this device under the person's account, or links a registered
+    /// guest device's account to it.
     fn sign_in(&self, provider: String) -> Pending<Enrollment>;
+    /// Joins the network probed last without an invite, as a guest
+    /// ([`CoordinatorInfo::open`]), asking for `device_name` (empty: the
+    /// service's default).
+    fn join_open(&self, device_name: String) -> Pending<Enrollment>;
     fn redeem_invite(&self, code: String) -> Pending<Enrollment>;
     /// What an invite link joins, without contacting anyone: shown for the
     /// person to confirm before [`Backend::join`].

@@ -357,6 +357,7 @@ fn status() -> Status {
         operator: None,
         last_error: None,
         join_error: None,
+        enroll_error: None,
         exit: acequia_ipc::ExitStatus::default(),
     }
 }
