@@ -25,6 +25,7 @@
 pub mod admin;
 mod chunk;
 mod codec;
+pub mod login;
 mod on_demand;
 mod replica;
 
@@ -36,6 +37,11 @@ use serde::{Deserialize, Serialize};
 pub use chunk::{CHUNK_SIZE, NetmapChunk, NetmapPayload, PayloadError, TransferId, split};
 pub use codec::{DecodeError, EncodeError, Envelope, Message, decode_value, encode_value};
 
+pub use login::{
+    AppState, Enroll, EnrollVia, EnrollmentInfo, EnrollmentMode, LoginCall, LoginCode, LoginLinked,
+    LoginProof, LoginRedirect, LoginRejection, LoginReply, LoginRequest, LoginResponse, LoginStart,
+    LoginStarted, PkceChallenge, PkceVerifier, ProviderId, ProviderInfo, ProviderName,
+};
 pub use on_demand::{
     Connect, ConnectOutcome, ConnectResult, Forget, HeldPair, Incoming, Lookup, LookupAnswer,
     LookupKey, LookupResult, OnDemand, OnDemandPeer, RequestId,
@@ -131,6 +137,11 @@ pub enum ClientMessage {
     Admin(Box<admin::AdminRequest>),
     /// The device's posture.
     Posture(PostureReport),
+    /// A login call ([`login`]); answered with [`ServerMessage::Login`].
+    Login(Box<LoginRequest>),
+    /// Registers this device without an invite: open enrollment or a
+    /// finished provider login ([`ServerMessage::Registered`]).
+    Enroll(Box<Enroll>),
 }
 
 /// Messages the coordinator sends to a node.
@@ -185,6 +196,8 @@ pub enum ServerMessage {
     /// once an admin approves it ([`Approval::Approved`]: the netmap
     /// follows). A rejection is [`AuthRejection::NotApproved`].
     Approval(Approval),
+    /// Answers [`ClientMessage::Login`].
+    Login(Box<LoginResponse>),
 }
 
 /// Whether an admin admitted the device ([`ServerMessage::Approval`]).
@@ -429,6 +442,9 @@ pub enum ControlError {
     /// authenticated for this session.
     #[error("the device key is not the session key")]
     KeyMismatch,
+    /// [`Enroll`] was refused.
+    #[error("enrollment refused: {0}")]
+    EnrollRejected(LoginRejection),
 }
 
 #[cfg(test)]
