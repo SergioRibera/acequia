@@ -31,12 +31,7 @@ impl Deref for Shared {
 }
 
 impl Shared {
-    pub(crate) fn new(
-        core: Core,
-        gate: Gate,
-        resolver: Arc<Resolver>,
-        logs: Arc<LogRing>,
-    ) -> Self {
+    pub(crate) fn new(core: Core, gate: Gate, resolver: Arc<Resolver>, logs: Arc<LogRing>) -> Self {
         let model = acequia_tunnel::status::Shared::new(core, resolver, logs);
         let sink = Arc::new(IpcSink {
             publisher: OnceLock::new(),
@@ -105,9 +100,9 @@ impl EventSink for IpcSink {
         };
         if let Err(error) = publisher.publish_to(&bytes, |subscriber| {
             crate::ipc::topics(subscriber.topics()).is_some_and(wants)
-                && gate.as_ref().is_none_or(|gate| {
-                    Caller::from(subscriber.peer()).may(Access::Account, gate)
-                })
+                && gate
+                    .as_ref()
+                    .is_none_or(|gate| Caller::from(subscriber.peer()).may(Access::Account, gate))
         }) {
             tracing::debug!(%error, "IPC event not published");
         }

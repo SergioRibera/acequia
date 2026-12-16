@@ -34,26 +34,6 @@ impl Default for Prefs {
     }
 }
 
-impl Prefs {
-    /// The preferences in `state`, defaults when none were saved. A file
-    /// written before the operator could be the joining account (the
-    /// operator was only ever a name an administrator chose) is read as
-    /// that layout.
-    ///
-    /// # Errors
-    ///
-    /// [`StateError`] when the file exists but is neither layout.
-    pub fn load(state: &StateDir) -> Result<Self, StateError> {
-        match state.prefs::<Self>() {
-            Err(error @ StateError::Malformed { .. }) => state
-                .prefs::<NamedOperatorPrefs>()
-                .map(Self::from)
-                .map_err(|_| error),
-            loaded => loaded,
-        }
-    }
-}
-
 /// Who besides administrators may change the service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Operator {
@@ -104,68 +84,23 @@ impl fmt::Display for AccountId {
     }
 }
 
-/// The `prefs` layout whose operator could only be a designated name.
-#[derive(Debug, Default, Deserialize)]
-struct NamedOperatorPrefs {
-    want_up: bool,
-    accept_dns: bool,
-    exit_node: Option<DeviceId>,
-    operator: Option<OperatorName>,
-}
-
-impl From<NamedOperatorPrefs> for Prefs {
-    fn from(old: NamedOperatorPrefs) -> Self {
-        Self {
-            want_up: old.want_up,
-            accept_dns: old.accept_dns,
-            exit_node: old.exit_node,
-            operator: old.operator.map(Operator::Designated),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[derive(Serialize)]
-    struct Old {
-        want_up: bool,
-        accept_dns: bool,
-        exit_node: Option<DeviceId>,
-        operator: Option<OperatorName>,
-    }
-
     #[test]
-    fn prefs_round_trip_and_the_named_operator_layout_still_loads() {
+    fn prefs_round_trip_with_the_joined_operator() {
         let dir = tempfile::tempdir().unwrap();
         let state = StateDir::from(dir.path().to_path_buf());
         state.create().unwrap();
-        assert_eq!(Prefs::load(&state).unwrap(), Prefs::default());
-
+        assert_eq!(state.prefs::<Prefs>().unwrap(), Prefs::default());
         let joined = Prefs {
             want_up: true,
             operator: Some(Operator::Joined(AccountId::from(&user()))),
             ..Prefs::default()
         };
         state.save_prefs(&joined).unwrap();
-        assert_eq!(Prefs::load(&state).unwrap(), joined);
-
-        for name in ["a", "alice", "svc.acequia-01"] {
-            let old = Old {
-                want_up: true,
-                accept_dns: false,
-                exit_node: None,
-                operator: Some(OperatorName::try_from(name).unwrap()),
-            };
-            state.save_prefs(&old).unwrap();
-            let loaded = Prefs::load(&state).unwrap();
-            assert_eq!(
-                loaded.operator,
-                Some(Operator::Designated(OperatorName::try_from(name).unwrap()))
-            );
-            assert!(loaded.want_up && !loaded.accept_dns);
-        }
+        assert_eq!(state.prefs::<Prefs>().unwrap(), joined);
     }
 
     #[cfg(unix)]

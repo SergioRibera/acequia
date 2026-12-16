@@ -9,9 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::control::admin::AdminCall;
-use acequia_core::{
-    CoordinatorKey, DeviceName, InviteCode, InviteLink, OrgDomain, OrgSigningKey,
-};
+use acequia_core::{CoordinatorKey, DeviceName, InviteCode, InviteLink, OrgDomain, OrgSigningKey};
 use acequia_ipc::{
     Client, ClientError, CoordinatorTarget, Event, IpcError, Join, Login, LoginState, Membership,
     OperatorName, PreferencesUpdate, Reply, Request, Response, Topics, codec,
@@ -536,9 +534,16 @@ async fn a_local_user_registers_a_device_nobody_holds_and_becomes_its_operator()
         assert_eq!(ask(&daemon, &bob, request).await, Err(IpcError::Denied));
     }
     assert!(
-        ask(&daemon, &bob, Request::Peers { offset: 0, limit: 1 })
-            .await
-            .is_ok()
+        ask(
+            &daemon,
+            &bob,
+            Request::Peers {
+                offset: 0,
+                limit: 1
+            }
+        )
+        .await
+        .is_ok()
     );
     // The operator still cannot choose who else operates.
     assert_eq!(
@@ -551,7 +556,10 @@ async fn a_local_user_registers_a_device_nobody_holds_and_becomes_its_operator()
     let status = status_of(&daemon).await;
     assert_eq!(status.login, LoginState::LoggedOut);
     assert_eq!(status.operator, None);
-    assert_eq!(ask(&daemon, &alice, Request::Up).await, Err(IpcError::Denied));
+    assert_eq!(
+        ask(&daemon, &alice, Request::Up).await,
+        Err(IpcError::Denied)
+    );
 
     // Then anyone registers it again; an administrator can always reset it.
     assert_eq!(

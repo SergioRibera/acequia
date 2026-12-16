@@ -193,23 +193,11 @@ impl Daemon {
         let journals = Journals::from(settings.state_dir.as_path());
         journals.recover().await;
         let identity = state.identity()?;
-        let mut prefs = Prefs::load(&state)?;
-        if identity.is_none() && prefs.operator.as_ref().is_some_and(|op| !op.is_designated()) {
-            // A registration under way when the daemon stopped is gone.
-            prefs.operator = None;
-            state.save_prefs(&prefs)?;
-        }
+        let prefs = load_prefs(&state, identity.as_ref())?;
         let (held, held_pairs) = held_view(&state, identity.as_ref());
         let operator = resolve_operator(prefs.operator.as_ref());
 
-        let resolver = Arc::new(Resolver::new(
-            ResolverConfig::default(),
-            Upstreams::from(Vec::new()),
-        ));
-        let (names_tx, names) = mpsc::channel(NAME_QUEUE);
-        resolver.set_mesh_lookup(Some(
-            Arc::new(LazyNames::from(names_tx)) as Arc<dyn MeshLookup>
-        ));
+        let (resolver, names) = stub_resolver();
         let core = initial_core(identity.as_ref(), &prefs);
         let gate = gate_of(&prefs, operator.as_ref(), identity.is_some());
         let shared = Arc::new(Shared::new(core, gate, Arc::clone(&resolver), logs));
@@ -356,6 +344,31 @@ fn held_view(
         Vec::new()
     });
     (netmap, pairs)
+}
+
+/// The stub's resolver, asking the daemon task for names it does not hold
+/// through the returned queue.
+fn stub_resolver() -> (Arc<Resolver>, mpsc::Receiver<NameQuery>) {
+    let resolver = Arc::new(Resolver::new(
+        ResolverConfig::default(),
+        Upstreams::from(Vec::new()),
+    ));
+    let (names_tx, names) = mpsc::channel(NAME_QUEUE);
+    resolver.set_mesh_lookup(Some(
+        Arc::new(LazyNames::from(names_tx)) as Arc<dyn MeshLookup>
+    ));
+    (resolver, names)
+}
+
+/// The preferences; an operator made by a registration that was under
+/// way when the daemon stopped goes with that registration.
+fn load_prefs(state: &StateDir, identity: Option<&Identity>) -> Result<Prefs, StateError> {
+    let mut prefs: Prefs = state.prefs()?;
+    if identity.is_none() && matches!(prefs.operator, Some(Operator::Joined(_))) {
+        prefs.operator = None;
+        state.save_prefs(&prefs)?;
+    }
+    Ok(prefs)
 }
 
 /// The account of `operator`, resolved now.
@@ -756,12 +769,7 @@ impl<D: DataPlane> Node<D> {
 
     /// The registration is gone: so is the operator it made.
     fn forget_joined_operator(&mut self) {
-        if !self
-            .prefs
-            .operator
-            .as_ref()
-            .is_some_and(|operator| !operator.is_designated())
-        {
+        if !matches!(self.prefs.operator, Some(Operator::Joined(_))) {
             return;
         }
         if let Err(error) = self.set_operator(None) {
