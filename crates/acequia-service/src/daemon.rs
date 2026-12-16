@@ -650,6 +650,7 @@ impl<D: DataPlane> Node<D> {
         let name = login
             .name
             .or_else(|| self.settings.device_name.clone())
+            .or_else(system_device_name)
             .ok_or_else(|| {
                 IpcError::Invalid(
                     "no device name: pass one or set device_name in the service configuration"
@@ -1444,4 +1445,17 @@ fn failed(error: &StateError) -> IpcError {
     let reason = error_chain(error);
     tracing::error!(%reason, "state change failed");
     IpcError::Failed(reason)
+}
+
+/// The device name the OS shows for this machine (istmo's `device_name`:
+/// the pretty host name, computer name or host name), made a DNS label:
+/// what a join asks for when neither the request nor the configuration
+/// names the device.
+fn system_device_name() -> Option<DeviceName> {
+    let shown = istmo_plugins::device_name()?;
+    let name = DeviceName::from_host_name(&shown);
+    if name.is_none() {
+        tracing::debug!("the system device name has no usable characters");
+    }
+    name
 }

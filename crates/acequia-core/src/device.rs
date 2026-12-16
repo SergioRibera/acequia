@@ -20,11 +20,63 @@ const RECORD_TAG: &[u8] = b"acequia/device-record/v1";
 pub struct DeviceName(String);
 
 impl DeviceName {
+    /// Longest device name: one DNS label.
+    pub const MAX_LEN: usize = 63;
+
     /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// A device name made from the name the OS shows for this device
+    /// (`Ana's MacBook Pro` gives `anas-macbook-pro`, `Teléfono de Ñandú`
+    /// gives `telefono-de-nandu`): accents are dropped, apostrophes
+    /// removed, every other run of characters outside `a-z0-9` becomes one
+    /// dash, and the result is cut to [`Self::MAX_LEN`]. `None` when
+    /// nothing usable is left.
+    #[must_use]
+    pub fn from_host_name(name: &str) -> Option<Self> {
+        let mut label = String::with_capacity(name.len().min(Self::MAX_LEN));
+        let mut dash = false;
+        for c in name.chars() {
+            if matches!(c, '\'' | '\u{2019}') {
+                continue;
+            }
+            match fold(c) {
+                Some(c) => {
+                    if dash && !label.is_empty() {
+                        label.push('-');
+                    }
+                    dash = false;
+                    label.push(c);
+                }
+                None => dash = true,
+            }
+            if label.len() >= Self::MAX_LEN {
+                break;
+            }
+        }
+        label.truncate(Self::MAX_LEN);
+        let label = label.trim_end_matches('-');
+        Self::try_from(label).ok()
+    }
+}
+
+/// `c` as a lowercase DNS label character, accents dropped; `None` for
+/// separators and anything else.
+fn fold(c: char) -> Option<char> {
+    let c = match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'Å' => 'a',
+        'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 'u',
+        'ñ' | 'Ñ' => 'n',
+        'ç' | 'Ç' => 'c',
+        other => other,
+    };
+    c.is_ascii_alphanumeric().then(|| c.to_ascii_lowercase())
 }
 
 impl TryFrom<&str> for DeviceName {
@@ -297,6 +349,38 @@ impl FromIterator<OrgPublicKey> for TrustedOrgs {
 mod tests {
     use super::*;
     use crate::LocalId;
+
+    #[test]
+    fn host_names_become_device_names() {
+        for (host, expected) in [
+            ("Ana's MacBook Pro", Some("anas-macbook-pro")),
+            ("Ana\u{2019}s iPhone", Some("anas-iphone")),
+            ("Teléfono de Ñandú", Some("telefono-de-nandu")),
+            ("DESKTOP-4F2K", Some("desktop-4f2k")),
+            ("  --Pixel 9 (work)--  ", Some("pixel-9-work")),
+            ("laptop.local", Some("laptop-local")),
+            ("", None),
+            ("---", None),
+            ("日本", None),
+        ] {
+            assert_eq!(
+                DeviceName::from_host_name(host)
+                    .as_ref()
+                    .map(DeviceName::as_str),
+                expected,
+                "{host}"
+            );
+        }
+        let long = DeviceName::from_host_name(&format!("{}-b", "a".repeat(62))).unwrap();
+        assert_eq!(long.as_str(), "a".repeat(62));
+        assert_eq!(
+            DeviceName::from_host_name(&"x".repeat(100))
+                .unwrap()
+                .as_str()
+                .len(),
+            DeviceName::MAX_LEN
+        );
+    }
 
     fn record(org: OrgId, name: &str) -> DeviceRecord {
         DeviceRecord {
