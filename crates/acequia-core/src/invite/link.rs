@@ -14,8 +14,9 @@
 //! | `i` | invite code without `aq-` and dashes (64 base32 characters) |
 //!
 //! Two spellings carry the same parameters: `acequia://join?…` (the scheme
-//! the app registers) and `https://<host>/#…`, with the parameters in the
-//! fragment, which browsers never send to the web server.
+//! the app registers) and `https://<host>/invite#…`, with the parameters in
+//! the fragment, which browsers never send to the web server. The host is
+//! the coordinator's `[invite] web_host`.
 //!
 //! Parsing accepts any order, ignores unknown keys (so version 1 can gain
 //! optional fields), refuses a repeated key other than `c` and a version it
@@ -44,6 +45,8 @@ pub const MAX_COORDINATORS: usize = 2;
 pub const MAX_LINK_LEN: usize = 4096;
 /// Longest link written into a QR code (version 14 at error correction M).
 pub const MAX_QR_LEN: usize = 360;
+/// Path of the https spelling's page on the web host.
+const WEB_PATH: &str = "invite";
 /// The coordinators' default UDP port, left out of links.
 pub const DEFAULT_COORDINATOR_PORT: u16 = 7447;
 
@@ -356,7 +359,7 @@ pub enum ParseLinkError {
     /// Neither `acequia://` nor `https://`.
     #[error("not an acequia invite link")]
     Scheme,
-    /// Not `acequia://join?…` or `https://<host>/#…`.
+    /// Not `acequia://join?…` or `https://<host>/invite#…`.
     #[error("not an acequia join link")]
     Shape,
     /// A required parameter is missing, one other than `c` is repeated,
@@ -463,11 +466,11 @@ impl InviteLink {
         self.coordinator_key
     }
 
-    /// The https spelling, `https://<host>/#v=1&…`, which the QR code and
-    /// the share sheet carry.
+    /// The https spelling, `https://<host>/invite#v=1&…`, which the QR
+    /// code and the share sheet carry.
     #[must_use]
     pub fn web_uri(&self, host: &HostName) -> String {
-        format!("https://{host}/#{}", self.parameters())
+        format!("https://{host}/{WEB_PATH}#{}", self.parameters())
     }
 
     /// Whether the https spelling at `host` fits a QR code of the size the
@@ -705,7 +708,7 @@ impl OpenLink {
     /// The https spelling, `https://<host>/invite#v=1&…`.
     #[must_use]
     pub fn web_uri(&self, host: &HostName) -> String {
-        format!("https://{host}/invite#{}", self.parameters())
+        format!("https://{host}/{WEB_PATH}#{}", self.parameters())
     }
 
     fn parameters(&self) -> String {
@@ -758,7 +761,7 @@ impl FromStr for OpenLink {
     /// Reads both spellings; a link carrying an invite code is not an open
     /// link ([`ParseLinkError::Shape`]).
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let raw = Raw::parse(link_parameters(text, &["", "invite"])?)?;
+        let raw = Raw::parse(link_parameters(text)?)?;
         if raw.code.is_some() {
             return Err(ParseLinkError::Shape);
         }
@@ -801,7 +804,7 @@ impl FromStr for JoinLink {
     type Err = ParseLinkError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let raw = Raw::parse(link_parameters(text, &["", "invite"])?)?;
+        let raw = Raw::parse(link_parameters(text)?)?;
         if raw.code.is_some() {
             text.parse().map(Self::Invite)
         } else {
@@ -811,9 +814,8 @@ impl FromStr for JoinLink {
 }
 
 /// The parameters of either spelling of a join link: the query of
-/// `acequia://join?…`, the fragment of `https://<host>/<path>#…` for a
-/// path in `paths`.
-fn link_parameters<'a>(text: &'a str, paths: &[&str]) -> Result<&'a str, ParseLinkError> {
+/// `acequia://join?…` or the fragment of `https://<host>/invite#…`.
+fn link_parameters(text: &str) -> Result<&str, ParseLinkError> {
     let text = text.trim();
     if text.len() > MAX_LINK_LEN {
         return Err(ParseLinkError::TooLong);
@@ -827,8 +829,8 @@ fn link_parameters<'a>(text: &'a str, paths: &[&str]) -> Result<&'a str, ParseLi
         Ok(query)
     } else if scheme.eq_ignore_ascii_case("https") {
         let (before, fragment) = rest.split_once('#').ok_or(ParseLinkError::Shape)?;
-        let (authority, path) = before.split_once('/').unwrap_or((before, ""));
-        if !paths.contains(&path) {
+        let (authority, path) = before.split_once('/').ok_or(ParseLinkError::Shape)?;
+        if path != WEB_PATH {
             return Err(ParseLinkError::Shape);
         }
         check_authority(authority)?;
@@ -867,6 +869,14 @@ mod open_tests {
             web.parse::<JoinLink>().unwrap(),
             JoinLink::Open(link.clone())
         );
+        // Only `/invite` on the web host: the root spelling is refused.
+        for old in [
+            format!("https://join.acme.example/#{}", link.parameters()),
+            format!("https://join.acme.example#{}", link.parameters()),
+        ] {
+            assert_eq!(old.parse::<OpenLink>(), Err(ParseLinkError::Shape));
+            assert_eq!(old.parse::<JoinLink>(), Err(ParseLinkError::Shape));
+        }
         // An invite link is not an open one.
         let code = InviteCode {
             id: crate::LocalId::from([3; 16]),
@@ -956,7 +966,7 @@ impl FromStr for InviteLink {
     type Err = ParseLinkError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        Self::from_parameters(link_parameters(text, &[""])?)
+        Self::from_parameters(link_parameters(text)?)
     }
 }
 
@@ -1036,7 +1046,10 @@ mod tests {
         assert_eq!(i.len(), 64);
         assert_eq!(custom.parse::<InviteLink>().unwrap(), link);
         let web = link.web_uri(&host());
-        assert!(web.starts_with("https://join.acequia.dev/#v=1&n="), "{web}");
+        assert!(
+            web.starts_with("https://join.acequia.dev/invite#v=1&n="),
+            "{web}"
+        );
         assert_eq!(web.parse::<InviteLink>().unwrap(), link);
         assert_eq!(link.name().unwrap().as_str(), "Acme Ñandú");
         assert_eq!(
@@ -1056,8 +1069,8 @@ mod tests {
         let reordered = format!("ACEQUIA://join?{}", pairs.join("&"));
         assert_eq!(reordered.parse::<InviteLink>().unwrap(), link);
         assert_eq!(format!("  {custom}\n").parse::<InviteLink>().unwrap(), link);
-        let bare = format!("https://join.acequia.dev#{params}");
-        assert_eq!(bare.parse::<InviteLink>().unwrap(), link);
+        let ported = format!("https://join.acme.example:8443/invite#{params}");
+        assert_eq!(ported.parse::<InviteLink>().unwrap(), link);
     }
 
     #[test]
@@ -1067,10 +1080,11 @@ mod tests {
             Some("Acme"),
             &["coord-1.acme.example", "coord-2.acme.example:7448"],
         );
-        // The design's example (two coordinators) measured 281 bytes.
+        // The design's example (two coordinators) measured 281 bytes at
+        // the root of the web host; `/invite` adds 6.
         let web = two.web_uri(&host());
-        assert_eq!(web.len(), 281, "{web}");
-        assert_eq!(one.web_uri(&host()).len(), 253);
+        assert_eq!(web.len(), 287, "{web}");
+        assert_eq!(one.web_uri(&host()).len(), 259);
         assert_eq!(one.to_string().len(), 242);
         assert!(two.fits_qr(&host()));
         let long = link(
@@ -1142,6 +1156,26 @@ mod tests {
             (format!("{good}&n=%ZZ"), ParseLinkError::Parameters),
             (
                 format!("https://join.acequia.dev/join#{}", &good[15..]),
+                ParseLinkError::Shape,
+            ),
+            (
+                format!("https://join.acequia.dev/invite/x#{}", &good[15..]),
+                ParseLinkError::Shape,
+            ),
+            (
+                format!("https://join.acequia.dev/invite/#{}", &good[15..]),
+                ParseLinkError::Shape,
+            ),
+            (
+                format!("https://join.acequia.dev/#{}", &good[15..]),
+                ParseLinkError::Shape,
+            ),
+            (
+                format!("https://join.acequia.dev#{}", &good[15..]),
+                ParseLinkError::Shape,
+            ),
+            (
+                format!("https://join.acequia.dev/invites#{}", &good[15..]),
                 ParseLinkError::Shape,
             ),
             ("x".repeat(MAX_LINK_LEN + 1), ParseLinkError::TooLong),
@@ -1270,7 +1304,7 @@ mod tests {
         fn arbitrary_text_never_panics(text in ".{0,600}") {
             let _ = text.parse::<InviteLink>();
             let _ = format!("acequia://join?{text}").parse::<InviteLink>();
-            let _ = format!("https://join.acequia.dev/#{text}").parse::<InviteLink>();
+            let _ = format!("https://join.acequia.dev/invite#{text}").parse::<InviteLink>();
         }
     }
 }

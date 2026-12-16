@@ -8,7 +8,8 @@
 //! that crashed leaves its link journal; the next start removes what it
 //! lists. An invite link alone (no coordinator configured) registers the
 //! device with the keys it carries, and a link pinning other keys never
-//! hands its code to the coordinator.
+//! hands its code to the coordinator. An ordinary local user joins a
+//! device nobody holds and operates it until an administrator resets it.
 //!
 //! Needs `CAP_NET_ADMIN`: `just test-netns` (`unshare -rn`). The system
 //! resolver cannot be driven inside the namespace (the host's resolved and
@@ -651,7 +652,7 @@ async fn login_tunnel_dns_down_and_resume() {
 
     // Another local user may read but not change anything.
     let handler = daemon.handler();
-    let stranger = Caller::new(UserId::from_uid(4242), false);
+    let stranger = Caller::new(&UserId::from_uid(4242), false);
     for request in [Request::Down, Request::Logout, Request::Status] {
         let bytes = codec::encode(&request).unwrap();
         let (handler, stranger) = (handler.clone(), stranger.clone());
@@ -721,6 +722,104 @@ async fn login_tunnel_dns_down_and_resume() {
     assert!(!dir.path().join("state").join("device.key").exists());
     within("shutdown", daemon.shutdown()).await;
     mirror_task.abort();
+}
+
+/// Sends `request` as `caller` through the daemon's handler, as the IPC
+/// endpoint does with the peer's credentials.
+async fn ask_as(daemon: &Daemon, caller: &Caller, request: Request) -> Response {
+    let handler = daemon.handler();
+    let caller = caller.clone();
+    let bytes = codec::encode(&request).unwrap();
+    let response = blocking(move || handler.handle(&caller, &bytes)).await;
+    codec::decode::<Response>(&response, 1 << 20).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn a_local_user_joins_and_operates_until_an_administrator_resets() {
+    logs();
+    loopback_up().await;
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let settings = settings_from(dir.path(), None, "");
+    let run_dir: PathBuf = settings.ipc_directory.clone().unwrap();
+    let daemon = Daemon::start(
+        settings,
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let client = Client::from(acequia_ipc::endpoint().with_directory(&run_dir));
+    // The namespace maps one uid, so the other accounts are the
+    // credentials the endpoint would hand the handler.
+    let alice = Caller::new(&UserId::from_uid(4242), false);
+    let bob = Caller::new(&UserId::from_uid(4343), false);
+    // The coordinator keeps a logged-out device's name, so each join
+    // asks for its own.
+    let join = |link: InviteLink, name: &str| {
+        Request::Join(Box::new(acequia_ipc::Join {
+            link,
+            name: Some(DeviceName::try_from(name).unwrap()),
+        }))
+    };
+
+    // An ordinary user joins a device nobody holds and becomes its
+    // operator.
+    assert_eq!(
+        ask_as(&daemon, &alice, join(control.link().await, "alice-laptop")).await,
+        Ok(Reply::Done)
+    );
+    let status = status_until(&client, "registered and up", |s| {
+        matches!(s.login, LoginState::LoggedIn(_)) && tunnel_up(s).is_some()
+    })
+    .await;
+    assert_eq!(status.operator.as_deref(), Some("uid 4242"));
+    let out = cli(&run_dir, &["status"]).await.unwrap();
+    assert!(out.contains("operator:    uid 4242"), "{out}");
+
+    // Another user reads but changes nothing.
+    for request in [
+        Request::Down,
+        Request::Logout,
+        join(control.link().await, "bob-laptop"),
+    ] {
+        assert_eq!(ask_as(&daemon, &bob, request).await, Err(IpcError::Denied));
+    }
+    assert!(ask_as(&daemon, &bob, Request::Status).await.is_ok());
+
+    // The operator takes the tunnel down and up again.
+    assert_eq!(
+        ask_as(&daemon, &alice, Request::Down).await,
+        Ok(Reply::Done)
+    );
+    status_until(&client, "tunnel down", |s| s.tunnel == TunnelState::Down).await;
+    assert_eq!(ask_as(&daemon, &alice, Request::Up).await, Ok(Reply::Done));
+    status_until(&client, "tunnel up again", |s| tunnel_up(s).is_some()).await;
+
+    // An administrator (root of the namespace, through the CLI) resets
+    // the device; then another user joins it and operates it.
+    cli(&run_dir, &["logout"]).await.unwrap();
+    let status = status_until(&client, "logged out", |s| {
+        s.login == LoginState::LoggedOut && s.tunnel == TunnelState::Down
+    })
+    .await;
+    assert_eq!(status.operator, None);
+    assert_eq!(
+        ask_as(&daemon, &bob, join(control.link().await, "bob-laptop")).await,
+        Ok(Reply::Done)
+    );
+    let status = status_until(&client, "registered by bob", |s| {
+        matches!(s.login, LoginState::LoggedIn(_))
+    })
+    .await;
+    assert_eq!(status.operator.as_deref(), Some("uid 4343"));
+    assert_eq!(
+        ask_as(&daemon, &alice, Request::Down).await,
+        Err(IpcError::Denied)
+    );
+    within("shutdown", daemon.shutdown()).await;
+    control.stop().await;
 }
 
 /// Duplicates every TUN descriptor this process holds, so the devices
@@ -1634,7 +1733,7 @@ async fn the_operator_administers_through_the_daemon() {
 
     // Another OS user is refused before anything reaches the coordinator;
     // once named the operator, the same user gets through.
-    let other = Caller::new(UserId::from_uid(65_534), false);
+    let other = Caller::new(&UserId::from_uid(65_534), false);
     assert_eq!(
         admin_as(&daemon, other.clone(), AdminCall::WhoAmI).await,
         Err(IpcError::Denied)

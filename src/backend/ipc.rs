@@ -159,6 +159,20 @@ async fn join_outcome(client: &Client) -> Result<Enrollment, BackendError> {
     Err(BackendError::CoordinatorUnreachable)
 }
 
+/// Any local user joins a device nobody holds; the service refuses only
+/// when another account of this computer holds it, which is not a matter
+/// of roles in the network.
+fn join_refusal(error: BackendError) -> BackendError {
+    match error {
+        BackendError::Denied => BackendError::Refused(
+            "Otra cuenta de esta computadora ya registró este equipo, o un administrador lo reservó. \
+             Esa cuenta o un administrador tiene que cerrar la sesión primero."
+                .into(),
+        ),
+        other => other,
+    }
+}
+
 fn map_error(err: ClientError) -> BackendError {
     match err {
         ClientError::Transport(_) | ClientError::Codec(_) => BackendError::ServiceDown,
@@ -776,7 +790,7 @@ impl Backend for IpcBackend {
             org_key: None,
         })));
         Box::pin(async move {
-            call.await?;
+            call.await.map_err(join_refusal)?;
             Ok(Enrollment::Enrolled)
         })
     }
@@ -818,7 +832,7 @@ impl Backend for IpcBackend {
         let call = self.call(Request::Join(Box::new(Join { link, name })));
         let client = self.client.clone();
         Box::pin(async move {
-            call.await?;
+            call.await.map_err(join_refusal)?;
             join_outcome(&client).await
         })
     }

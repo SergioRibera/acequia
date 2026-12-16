@@ -343,7 +343,7 @@ impl Component for PasteInvite {
             .into_element(),
             TextField::new(value)
                 .label("Enlace o código de invitación")
-                .placeholder("https://join.acequia.dev/#v=1&n=")
+                .placeholder("https://join.acequia.dev/invite#v=1&n=")
                 .helper("Sirve el enlace completo o el código aq- que te pasaron")
                 .error(error.read().clone())
                 .mono()
@@ -1308,7 +1308,7 @@ mod tests {
             Pasted::Incomplete
         ));
         assert!(matches!(
-            classify("https://join.acequia.dev/#v=1&d=acme.example"),
+            classify("https://join.acequia.dev/invite#v=1&d=acme.example"),
             Pasted::Link(_)
         ));
         let code =

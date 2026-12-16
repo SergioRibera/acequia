@@ -9,16 +9,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::control::admin::AdminCall;
-use acequia_core::{CoordinatorKey, InviteCode, InviteLink, OrgDomain, OrgSigningKey};
+use acequia_core::{CoordinatorKey, DeviceName, InviteCode, InviteLink, OrgDomain, OrgSigningKey};
 use acequia_ipc::{
-    Client, ClientError, Event, IpcError, Join, Login, LoginState, Membership, OperatorName,
-    PreferencesUpdate, Reply, Request, Response, Topics, codec,
+    Client, ClientError, CoordinatorTarget, Event, IpcError, Join, Login, LoginState, Membership,
+    OperatorName, PreferencesUpdate, Reply, Request, Response, Topics, codec,
 };
 use acequia_service::Daemon;
 use acequia_service::config::{Config, Paths};
 use acequia_service::dataplane::LoopbackHub;
 use acequia_service::ipc::Caller;
 use acequia_service::logs::LogRing;
+use acequia_service::state::{Identity, Operator, Prefs, StateDir};
 use istmo_plugins::UserId;
 
 fn settings(root: &Path) -> acequia_service::config::Settings {
@@ -66,7 +67,7 @@ fn invite_link(endpoint: &str) -> InviteLink {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn links_are_inspected_by_anyone_and_joined_by_administrators_and_the_operator() {
+async fn links_are_inspected_and_joined_by_anyone_while_nobody_holds_the_device() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(
         settings(dir.path()),
@@ -83,8 +84,8 @@ async fn links_are_inspected_by_anyone_and_joined_by_administrators_and_the_oper
             codec::decode::<Response>(&handler.handle(&caller, &bytes), 1 << 20).unwrap()
         })
     };
-    let anyone = Caller::new(UserId::from_uid(4242), false);
-    let admin = Caller::new(UserId::from_uid(0), true);
+    let anyone = Caller::new(&UserId::from_uid(4242), false);
+    let admin = Caller::new(&UserId::from_uid(0), true);
     let link = invite_link("unresolvable.invalid:7447");
 
     // Inspecting reads only what the link carries and the registration.
@@ -102,19 +103,19 @@ async fn links_are_inspected_by_anyone_and_joined_by_administrators_and_the_oper
     assert_eq!(preview.coordinator_key, link.coordinator_key());
     assert_eq!(preview.membership, Membership::None);
 
-    // Joining is a change: refused to an ordinary user before anything
-    // is resolved.
+    // Nobody holds the device: an ordinary user gets as far as resolving
+    // the link's coordinator, like an administrator.
     let join = Request::Join(Box::new(Join {
         link: link.clone(),
         name: None,
     }));
-    assert_eq!(call(anyone, join.clone()).await, Err(IpcError::Denied));
-    // An administrator gets as far as resolving the link's coordinator.
-    let error = call(admin, join).await.unwrap_err();
-    assert!(
-        matches!(&error, IpcError::Failed(reason) if reason.contains("coordinator")),
-        "{error:?}"
-    );
+    for caller in [anyone, admin] {
+        let error = call(caller, join.clone()).await.unwrap_err();
+        assert!(
+            matches!(&error, IpcError::Failed(reason) if reason.contains("coordinator")),
+            "{error:?}"
+        );
+    }
     daemon.shutdown().await;
 }
 
@@ -160,7 +161,7 @@ async fn reads_are_open_and_changes_need_the_operator() {
     if !UserId::current().unwrap().is_system() {
         for request in [
             Request::Up,
-            login_request(),
+            Request::Logout,
             Request::SetOperator { user: None },
             Request::SetPreferences(PreferencesUpdate {
                 accept_dns: Some(false),
@@ -179,11 +180,25 @@ async fn reads_are_open_and_changes_need_the_operator() {
             );
         }
 
+        // Registering is open while nobody holds the device: a login
+        // without a coordinator in the request or the configuration gets
+        // past the gate and is refused with a reason.
+        let error = blocking({
+            let c = c.clone();
+            move || c.request(&login_request())
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, ClientError::Service(IpcError::Invalid(reason)) if reason.contains("coordinator")),
+            "{error:?}"
+        );
+
         // An administrator names this user the operator; then its changes
         // are accepted (and fail for their own reasons).
         let me = std::env::var("USER").unwrap();
         let handler = daemon.handler();
-        let admin = Caller::new(UserId::from_uid(0), true);
+        let admin = Caller::new(&UserId::from_uid(0), true);
         let request = codec::encode(&Request::SetOperator {
             user: Some(OperatorName::try_from(me.as_str()).unwrap()),
         })
@@ -231,7 +246,7 @@ async fn malformed_and_oversized_requests_are_refused() {
     .await
     .unwrap();
     let handler = daemon.handler();
-    let anyone = Caller::new(UserId::from_uid(4242), false);
+    let anyone = Caller::new(&UserId::from_uid(4242), false);
     let decode = |bytes: Vec<u8>| codec::decode::<Response>(&bytes, 1 << 20).unwrap();
     let cases: Vec<(Vec<u8>, IpcError)> = vec![
         (Vec::new(), IpcError::Malformed),
@@ -284,7 +299,7 @@ async fn malformed_and_oversized_requests_are_refused() {
     // calls, and an admin call within its own bound.
     let mut padded = codec::encode(&Request::Status).unwrap();
     padded.resize(acequia_ipc::MAX_REQUEST_BYTES + 1, 0);
-    let root = Caller::new(UserId::from_uid(0), true);
+    let root = Caller::new(&UserId::from_uid(0), true);
     {
         let handler = handler.clone();
         let root = root.clone();
@@ -353,7 +368,7 @@ async fn subscribers_get_a_snapshot_then_changes() {
         exit_node: None,
     }))
     .unwrap();
-    let admin = Caller::new(UserId::from_uid(0), true);
+    let admin = Caller::new(&UserId::from_uid(0), true);
     let _ = blocking(move || handler.handle(&admin, &request)).await;
     let event = blocking(move || events.recv_timeout(Duration::from_secs(5)))
         .await
@@ -384,9 +399,9 @@ async fn admin_calls_notices_and_posture_need_the_operator() {
         let bytes = codec::encode(&request).unwrap();
         async move { decode(blocking(move || handler.handle(&caller, &bytes)).await) }
     };
-    let other = Caller::new(UserId::from_uid(4242), false);
-    let operator = Caller::new(UserId::from_uid(4343), false);
-    let root = Caller::new(UserId::from_uid(0), true);
+    let other = Caller::new(&UserId::from_uid(4242), false);
+    let operator = Caller::new(&UserId::from_uid(4343), false);
+    let root = Caller::new(&UserId::from_uid(0), true);
 
     // Nobody is the operator: another user is refused before anything is
     // relayed, an administrator gets through (and finds no session).
@@ -442,5 +457,274 @@ async fn admin_calls_notices_and_posture_need_the_operator() {
             "{error:?}"
         );
     }
+    daemon.shutdown().await;
+}
+
+/// A login naming an unreachable coordinator: accepted, then registering
+/// for as long as the test runs.
+fn unreachable_login() -> Request {
+    let code = InviteCode::generate(acequia_core::LocalId::random().unwrap()).unwrap();
+    Request::Login(Box::new(Login {
+        code,
+        name: Some(DeviceName::try_from("laptop").unwrap()),
+        coordinator: Some(CoordinatorTarget {
+            address: "127.0.0.1:9".parse().unwrap(),
+            key: CoordinatorKey::from([5; 32]),
+        }),
+        org_key: None,
+    }))
+}
+
+/// Sends `request` as `caller` through the daemon's handler.
+async fn ask(daemon: &Daemon, caller: &Caller, request: Request) -> Response {
+    let handler = daemon.handler();
+    let caller = caller.clone();
+    let bytes = codec::encode(&request).unwrap();
+    let response = blocking(move || handler.handle(&caller, &bytes)).await;
+    codec::decode::<Response>(&response, 1 << 20).unwrap()
+}
+
+async fn status_of(daemon: &Daemon) -> acequia_ipc::Status {
+    let anyone = Caller::new(&UserId::from_uid(65_000), false);
+    match ask(daemon, &anyone, Request::Status).await {
+        Ok(Reply::Status(status)) => *status,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn accept_dns(accept: bool) -> Request {
+    Request::SetPreferences(PreferencesUpdate {
+        accept_dns: Some(accept),
+        exit_node: None,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_user_registers_a_device_nobody_holds_and_becomes_its_operator() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let alice = Caller::new(&UserId::from_uid(4242), false);
+    let bob = Caller::new(&UserId::from_uid(4343), false);
+    let root = Caller::new(&UserId::from_uid(0), true);
+
+    // Nobody holds the device: an ordinary user registers it and becomes
+    // the operator, recorded by account.
+    assert_eq!(
+        ask(&daemon, &alice, unreachable_login()).await,
+        Ok(Reply::Done)
+    );
+    let status = status_of(&daemon).await;
+    assert_eq!(status.login, LoginState::Registering);
+    assert_eq!(status.operator.as_deref(), Some("uid 4242"));
+
+    // While that registration runs, another user can neither replace it
+    // nor change anything, but still reads.
+    for request in [
+        unreachable_login(),
+        Request::Down,
+        Request::Logout,
+        accept_dns(false),
+    ] {
+        assert_eq!(ask(&daemon, &bob, request).await, Err(IpcError::Denied));
+    }
+    assert!(
+        ask(
+            &daemon,
+            &bob,
+            Request::Peers {
+                offset: 0,
+                limit: 1
+            }
+        )
+        .await
+        .is_ok()
+    );
+    // The operator still cannot choose who else operates.
+    assert_eq!(
+        ask(&daemon, &alice, Request::SetOperator { user: None }).await,
+        Err(IpcError::Denied)
+    );
+
+    // Cancelling the registration gives the device back to nobody.
+    assert_eq!(ask(&daemon, &alice, Request::Down).await, Ok(Reply::Done));
+    let status = status_of(&daemon).await;
+    assert_eq!(status.login, LoginState::LoggedOut);
+    assert_eq!(status.operator, None);
+    assert_eq!(
+        ask(&daemon, &alice, Request::Up).await,
+        Err(IpcError::Denied)
+    );
+
+    // Then anyone registers it again; an administrator can always reset it.
+    assert_eq!(
+        ask(&daemon, &bob, unreachable_login()).await,
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        status_of(&daemon).await.operator.as_deref(),
+        Some("uid 4343")
+    );
+    assert_eq!(ask(&daemon, &root, Request::Logout).await, Ok(Reply::Done));
+    let status = status_of(&daemon).await;
+    assert_eq!(status.login, LoginState::LoggedOut);
+    assert_eq!(status.operator, None);
+
+    // An administrator's registration makes no operator and holds the
+    // device all the same.
+    assert_eq!(
+        ask(&daemon, &root, unreachable_login()).await,
+        Ok(Reply::Done)
+    );
+    let status = status_of(&daemon).await;
+    assert_eq!(status.login, LoginState::Registering);
+    assert_eq!(status.operator, None);
+    assert_eq!(
+        ask(&daemon, &alice, unreachable_login()).await,
+        Err(IpcError::Denied)
+    );
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_device_belongs_to_its_operator_and_administrators() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice = Caller::new(&UserId::from_uid(4242), false);
+    let bob = Caller::new(&UserId::from_uid(4343), false);
+    let root = Caller::new(&UserId::from_uid(0), true);
+    {
+        // Registered earlier by alice.
+        let state = StateDir::from(settings(dir.path()).state_dir);
+        state.create().unwrap();
+        let org_key = OrgSigningKey::from_secret(&[6; 32]).public_key();
+        state
+            .save_identity(&Identity {
+                coordinator: "127.0.0.1:9".parse().unwrap(),
+                coordinator_key: CoordinatorKey::from([5; 32]),
+                device: acequia_core::DeviceId::random(org_key.org_id()).unwrap(),
+                org_key,
+                domain: OrgDomain::try_from("acme.example").unwrap(),
+                name: DeviceName::try_from("laptop").unwrap(),
+            })
+            .unwrap();
+        state
+            .save_prefs(&Prefs {
+                operator: Some(Operator::Joined(alice.account().clone())),
+                ..Prefs::default()
+            })
+            .unwrap();
+    }
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let status = status_of(&daemon).await;
+    assert!(matches!(status.login, LoginState::LoggedIn(_)));
+    assert_eq!(status.operator.as_deref(), Some("uid 4242"));
+
+    // Another user reads but changes nothing, joining included.
+    for request in [
+        Request::Up,
+        Request::Down,
+        Request::Logout,
+        unreachable_login(),
+        accept_dns(false),
+        Request::Posture,
+    ] {
+        assert_eq!(ask(&daemon, &bob, request).await, Err(IpcError::Denied));
+    }
+    assert!(ask(&daemon, &bob, Request::Dns).await.is_ok());
+
+    // The operator changes it; joining again is refused for what it is.
+    assert_eq!(
+        ask(&daemon, &alice, accept_dns(false)).await,
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        ask(&daemon, &alice, unreachable_login()).await,
+        Err(IpcError::AlreadyLoggedIn)
+    );
+
+    // An administrator takes over: logging the device out frees it.
+    assert_eq!(ask(&daemon, &root, Request::Logout).await, Ok(Reply::Done));
+    let status = status_of(&daemon).await;
+    assert_eq!(status.login, LoginState::LoggedOut);
+    assert_eq!(status.operator, None);
+    assert_eq!(
+        ask(&daemon, &bob, unreachable_login()).await,
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        status_of(&daemon).await.operator.as_deref(),
+        Some("uid 4343")
+    );
+    daemon.shutdown().await;
+
+    // A registration under way does not survive a restart, nor does the
+    // operator it made.
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let status = status_of(&daemon).await;
+    assert_eq!(status.login, LoginState::LoggedOut);
+    assert_eq!(status.operator, None);
+    assert_eq!(
+        ask(&daemon, &alice, unreachable_login()).await,
+        Ok(Reply::Done)
+    );
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_designated_operator_reserves_registration() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let bob = Caller::new(&UserId::from_uid(4343), false);
+    let root = Caller::new(&UserId::from_uid(0), true);
+    // `root` resolves on every Unix system; it stands for the account an
+    // administrator reserves the device for.
+    let designate = |name: Option<&str>| Request::SetOperator {
+        user: name.map(|name| OperatorName::try_from(name).unwrap()),
+    };
+    assert_eq!(
+        ask(&daemon, &root, designate(Some("root"))).await,
+        Ok(Reply::Done)
+    );
+    assert_eq!(status_of(&daemon).await.operator.as_deref(), Some("root"));
+    assert_eq!(
+        ask(&daemon, &bob, unreachable_login()).await,
+        Err(IpcError::Denied)
+    );
+    // The designated account registers without losing the designation.
+    assert_eq!(
+        ask(&daemon, &root, unreachable_login()).await,
+        Ok(Reply::Done)
+    );
+    assert_eq!(ask(&daemon, &root, Request::Logout).await, Ok(Reply::Done));
+    assert_eq!(status_of(&daemon).await.operator.as_deref(), Some("root"));
+    // Clearing it opens registration again.
+    assert_eq!(ask(&daemon, &root, designate(None)).await, Ok(Reply::Done));
+    assert_eq!(
+        ask(&daemon, &bob, unreachable_login()).await,
+        Ok(Reply::Done)
+    );
     daemon.shutdown().await;
 }

@@ -454,7 +454,7 @@ fn invite_someone() {
     assert!(h.has("Copiado"), "{:?}", h.texts());
     let secret = h.platform.secrets.borrow()[0].clone();
     assert!(
-        secret.starts_with("https://join.acequia.dev/#v=1&n=Acme&d=acme.example"),
+        secret.starts_with("https://join.acequia.dev/invite#v=1&n=Acme&d=acme.example"),
         "{secret}"
     );
     h.wait(2_200);
@@ -521,7 +521,7 @@ fn invite_links_are_copied_as_secrets_through_istmo() {
     let copy = &copies[0];
     assert!(
         copy.text
-            .starts_with("https://join.acequia.dev/#v=1&n=Acme"),
+            .starts_with("https://join.acequia.dev/invite#v=1&n=Acme"),
         "{copy:?}"
     );
     assert_eq!(copy.sensitivity, istmo_clipboard::Sensitivity::Sensitive);
@@ -557,7 +557,7 @@ fn pasting_reads_the_istmo_clipboard() {
     for _ in 0..100 {
         if h.texts()
             .iter()
-            .any(|text| text.starts_with("https://join.acequia.dev/#"))
+            .any(|text| text.starts_with("https://join.acequia.dev/invite#"))
         {
             break;
         }
@@ -579,7 +579,7 @@ fn share_an_invite_on_a_phone() {
     let shared = h.platform.shared.borrow().clone();
     assert_eq!(shared.len(), 1);
     assert!(
-        shared[0].starts_with("https://join.acequia.dev/#"),
+        shared[0].starts_with("https://join.acequia.dev/invite#"),
         "{shared:?}"
     );
 }

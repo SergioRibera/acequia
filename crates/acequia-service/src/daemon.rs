@@ -68,8 +68,8 @@ use acequia_dns::{
     FetchConfig, Fetcher, MeshDomains, MeshLookup, Resolver, ResolverConfig, Upstreams,
 };
 use acequia_ipc::{
-    CoordinatorTarget, ExitNode, ExitStatus, ExitUse, IpcError, JoinError, Login, LoginState,
-    OperatorName, Preferences, PreferencesUpdate, SessionState, SystemDns, TunnelState,
+    Access, CoordinatorTarget, ExitNode, ExitStatus, ExitUse, IpcError, JoinError, Login,
+    LoginState, OperatorName, Preferences, PreferencesUpdate, SessionState, SystemDns, TunnelState,
 };
 use acequia_session::{Credentials, Event, Held, Session, SessionConfig, Stop};
 use istmo_plugins::{EndpointError, SystemServer, UserId};
@@ -87,10 +87,10 @@ use self::view::{Core, DnsCore, self_device};
 use crate::config::Settings;
 use crate::dataplane::{Attach, DataPlane, RelayTarget};
 use crate::engine::PeerRequest;
-use crate::ipc::{IpcHandler, IpcService, access_policy};
+use crate::ipc::{Caller, Gate, IpcHandler, IpcService, access_policy};
 use crate::logs::LogRing;
 use crate::posture::{HostPosture, PostureProbe};
-use crate::state::{Identity, Prefs, StateDir, StateError};
+use crate::state::{AccountId, Identity, Operator, Prefs, StateDir, StateError};
 use acequia_tunnel::account::PendingJoin;
 use acequia_tunnel::mesh::Mesh;
 use acequia_tunnel::requests::{Answer, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
@@ -131,8 +131,11 @@ pub enum DaemonError {
 pub(crate) enum Change {
     Up,
     Down,
-    Login(Box<Login>),
-    Enroll(Box<acequia_ipc::EnrollRequest>),
+    /// Registers the device; the caller is checked again here, where
+    /// logins are taken one at a time, and may become the operator.
+    Login(Box<Login>, Caller),
+    /// Registers without an invite, under the same rule as `Login`.
+    Enroll(Box<acequia_ipc::EnrollRequest>, Caller),
     Logout,
     SetOperator(Option<OperatorName>),
     SetPreferences(PreferencesUpdate),
@@ -197,20 +200,14 @@ impl Daemon {
         let journals = Journals::from(settings.state_dir.as_path());
         journals.recover().await;
         let identity = state.identity()?;
-        let prefs = state.prefs()?;
+        let prefs = load_prefs(&state, identity.as_ref())?;
         let (held, held_pairs) = held_view(&state, identity.as_ref());
-        let operator = resolve_operator(&prefs);
+        let operator = resolve_operator(prefs.operator.as_ref());
 
-        let resolver = Arc::new(Resolver::new(
-            ResolverConfig::default(),
-            Upstreams::from(Vec::new()),
-        ));
-        let (names_tx, names) = mpsc::channel(NAME_QUEUE);
-        resolver.set_mesh_lookup(Some(
-            Arc::new(LazyNames::from(names_tx)) as Arc<dyn MeshLookup>
-        ));
+        let (resolver, names) = stub_resolver();
         let core = initial_core(identity.as_ref(), &prefs);
-        let shared = Arc::new(Shared::new(core, operator, Arc::clone(&resolver), logs));
+        let gate = gate_of(&prefs, operator.as_ref(), identity.is_some());
+        let shared = Arc::new(Shared::new(core, gate, Arc::clone(&resolver), logs));
 
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let runtime = Handle::current();
@@ -250,6 +247,7 @@ impl Daemon {
             blocklists,
             identity,
             prefs,
+            operator,
             pending: None,
             session: None,
             identified: false,
@@ -355,14 +353,52 @@ fn held_view(
     (netmap, pairs)
 }
 
-/// The operator account of `prefs`, resolved now.
-fn resolve_operator(prefs: &Prefs) -> Option<UserId> {
-    let name = prefs.operator.as_ref()?;
-    UserId::lookup(name.as_str())
-        .inspect_err(|error| {
-            tracing::warn!(operator = %name, %error, "the operator account does not resolve; only administrators may change state");
-        })
-        .ok()
+/// The stub's resolver, asking the daemon task for names it does not hold
+/// through the returned queue.
+fn stub_resolver() -> (Arc<Resolver>, mpsc::Receiver<NameQuery>) {
+    let resolver = Arc::new(Resolver::new(
+        ResolverConfig::default(),
+        Upstreams::from(Vec::new()),
+    ));
+    let (names_tx, names) = mpsc::channel(NAME_QUEUE);
+    resolver.set_mesh_lookup(Some(
+        Arc::new(LazyNames::from(names_tx)) as Arc<dyn MeshLookup>
+    ));
+    (resolver, names)
+}
+
+/// The preferences; an operator made by a registration that was under
+/// way when the daemon stopped goes with that registration.
+fn load_prefs(state: &StateDir, identity: Option<&Identity>) -> Result<Prefs, StateError> {
+    let mut prefs: Prefs = state.prefs()?;
+    if identity.is_none() && matches!(prefs.operator, Some(Operator::Joined(_))) {
+        prefs.operator = None;
+        state.save_prefs(&prefs)?;
+    }
+    Ok(prefs)
+}
+
+/// The account of `operator`, resolved now.
+fn resolve_operator(operator: Option<&Operator>) -> Option<AccountId> {
+    match operator? {
+        Operator::Joined(account) => Some(account.clone()),
+        Operator::Designated(name) => UserId::lookup(name.as_str())
+            .inspect_err(|error| {
+                tracing::warn!(operator = %name, %error, "the operator account does not resolve; only administrators may change state");
+            })
+            .ok()
+            .map(|user| AccountId::from(&user)),
+    }
+}
+
+/// Who may change state: the operator resolved as `operator`, and every
+/// local user for registering while the device is not `held` (registered
+/// or registering) and no administrator designated an operator.
+fn gate_of(prefs: &Prefs, operator: Option<&AccountId>, held: bool) -> Gate {
+    Gate {
+        operator: operator.cloned(),
+        open: !held && !prefs.operator.as_ref().is_some_and(Operator::is_designated),
+    }
 }
 
 /// The read model at start.
@@ -424,6 +460,8 @@ struct Node<D: DataPlane> {
     blocklists: Blocklists,
     identity: Option<Identity>,
     prefs: Prefs,
+    /// The operator of `prefs`, resolved.
+    operator: Option<AccountId>,
     pending: Option<PendingJoin>,
     /// Shared with the tasks waiting for connects and lookups.
     session: Option<Arc<Session>>,
@@ -492,6 +530,7 @@ impl<D: DataPlane> Node<D> {
                 }
                 Wake::Command(Some(Command::Change(change, reply))) => {
                     let result = self.change(change).await;
+                    self.shared.set_gate(self.gate());
                     let _ = reply.send(result);
                     self.shared.publish_state();
                 }
@@ -499,7 +538,10 @@ impl<D: DataPlane> Node<D> {
                 Wake::Command(Some(Command::Login(command, reply))) => {
                     self.login_command(*command, reply);
                 }
-                Wake::Session(event) => self.on_event(event).await,
+                Wake::Session(event) => {
+                    self.on_event(event).await;
+                    self.shared.set_gate(self.gate());
+                }
                 Wake::TunnelFailed(reason) => {
                     let reason = reason.unwrap_or_else(|| "the tunnel stopped".to_owned());
                     tracing::warn!(%reason, "tunnel failed; taking it down");
@@ -549,26 +591,37 @@ impl<D: DataPlane> Node<D> {
                 if self.pending.take().is_some() {
                     self.shared
                         .update(|core| core.login = LoginState::LoggedOut);
+                    self.forget_joined_operator();
                 }
                 Ok(())
             }
-            Change::Login(login) => self.login(*login).await,
-            Change::Enroll(request) => self.enroll(*request).await,
-            Change::Logout => self.logout().await,
+            Change::Login(login, caller) => {
+                if !caller.may(Access::Register, &self.gate()) {
+                    return Err(IpcError::Denied);
+                }
+                self.login(*login).await?;
+                self.take_operator(&caller);
+                Ok(())
+            }
+            Change::Enroll(request, caller) => {
+                if !caller.may(Access::Register, &self.gate()) {
+                    return Err(IpcError::Denied);
+                }
+                self.enroll(*request).await?;
+                self.take_operator(&caller);
+                Ok(())
+            }
+            Change::Logout => {
+                self.logout().await?;
+                self.forget_joined_operator();
+                Ok(())
+            }
             Change::SetOperator(name) => {
-                let user = name
-                    .as_ref()
-                    .map(|name| {
-                        UserId::lookup(name.as_str())
-                            .map_err(|_| IpcError::Invalid(format!("no local account `{name}`")))
-                    })
-                    .transpose()?;
-                self.prefs.operator.clone_from(&name);
-                self.save_prefs()?;
-                self.shared.set_operator(user);
-                self.shared
-                    .update(|core| core.operator = name.as_ref().map(ToString::to_string));
-                tracing::info!(operator = ?name.as_ref().map(OperatorName::as_str), "operator changed");
+                if let Some(name) = &name {
+                    UserId::lookup(name.as_str())
+                        .map_err(|_| IpcError::Invalid(format!("no local account `{name}`")))?;
+                }
+                self.set_operator(name.map(Operator::Designated))?;
                 Ok(())
             }
             Change::SetPreferences(update) => {
@@ -830,6 +883,52 @@ impl<D: DataPlane> Node<D> {
         Ok(())
     }
 
+    /// Who may change state now.
+    fn gate(&self) -> Gate {
+        gate_of(
+            &self.prefs,
+            self.operator.as_ref(),
+            self.identity.is_some() || self.pending.is_some(),
+        )
+    }
+
+    /// Replaces the operator, saved with the preferences.
+    fn set_operator(&mut self, operator: Option<Operator>) -> Result<(), IpcError> {
+        self.operator = resolve_operator(operator.as_ref());
+        let shown = operator.as_ref().map(ToString::to_string);
+        tracing::info!(operator = ?shown, "operator changed");
+        self.shared.update(|core| core.operator = shown);
+        self.prefs.operator = operator;
+        self.save_prefs()
+    }
+
+    /// After `caller` started a registration: a user who is neither an
+    /// administrator nor the designated operator becomes the operator; an
+    /// administrator's registration leaves only a designated operator.
+    fn take_operator(&mut self, caller: &Caller) {
+        let operator = match &self.prefs.operator {
+            Some(Operator::Designated(_)) => return,
+            _ if caller.is_admin() => None,
+            _ => Some(Operator::Joined(caller.account().clone())),
+        };
+        if operator == self.prefs.operator {
+            return;
+        }
+        if let Err(error) = self.set_operator(operator) {
+            tracing::warn!(%error, "the operator is not saved; it holds until the service stops");
+        }
+    }
+
+    /// The registration is gone: so is the operator it made.
+    fn forget_joined_operator(&mut self) {
+        if !matches!(self.prefs.operator, Some(Operator::Joined(_))) {
+            return;
+        }
+        if let Err(error) = self.set_operator(None) {
+            tracing::warn!(%error, "the operator's removal is not saved");
+        }
+    }
+
     async fn logout(&mut self) -> Result<(), IpcError> {
         self.disconnect().await;
         self.pending = None;
@@ -1077,6 +1176,7 @@ impl<D: DataPlane> Node<D> {
         if let Some(pending) = self.pending.take() {
             tracing::warn!(%reason, "login failed");
             let _ = self.set_want_up(false);
+            self.forget_joined_operator();
             self.shared.update(|core| {
                 core.login = LoginState::LoggedOut;
                 core.session = SessionState::Idle;

@@ -3,11 +3,15 @@
 //! Every command is one or a few IPC requests to the service
 //! (`acequia-ipc`); this crate links nothing privileged and runs as the
 //! invoking user. Reads (`status`, `peers`, `dns status`, `logs`) work for
-//! every local user; changes need an administrator or the operator
-//! (`set operator`). `admin …` relays the coordinator's admin API through
-//! the service ([`admin`]): it acts as the device's owner, so it also needs
-//! an administrator or the operator, and the coordinator then decides by
-//! that person's roles.
+//! every local user. `login` and `sign-in` register the device for every
+//! local user while nobody holds it (not registered, not registering, no
+//! operator reserved by an administrator), and that user becomes its
+//! operator; every other change, linking a sign-in to a registered device
+//! included, needs an administrator or the operator (`set operator`).
+//! `admin …` relays the coordinator's admin API through the service
+//! ([`admin`]): it acts as the device's owner, so it also needs an
+//! administrator or the operator, and the coordinator then decides by that
+//! person's roles.
 //!
 //! The app can offer the same commands (`acequia <command>`) by calling
 //! [`run`] with its arguments.
@@ -17,6 +21,7 @@ mod format;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod sign_in;
 
+use std::fmt::Write as _;
 use std::io::{self, BufRead as _, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -61,13 +66,16 @@ pub enum Command {
     /// Peers of the netmap.
     Peers,
     /// Register this device with an invite link or code, or with an open
-    /// join link of a network that lets devices join by themselves.
+    /// join link of a network that lets devices join by themselves. Any
+    /// local user may while nobody holds the device, and becomes its
+    /// operator.
     Login {
-        /// The invite link (`acequia://join?…`, `https://…/#…`) or code,
-        /// an open join link (`https://…/invite#…`, no code: joins as a
-        /// guest), or `-` to read it from standard input (an invite on the
-        /// command line is visible to other local users in the process
-        /// list). A link carries the coordinator and the keys to pin.
+        /// The invite link (`acequia://join?…`, `https://…/invite#…`) or
+        /// code, an open join link (the same spellings without a code:
+        /// joins as a guest), or `-` to read it from standard input (an
+        /// invite on the command line is visible to other local users in
+        /// the process list). A link carries the coordinator and the keys
+        /// to pin.
         code: String,
         /// Device name to ask for (default: the service's `device_name`).
         #[arg(long)]
@@ -186,7 +194,8 @@ pub enum DnsCommand {
 #[derive(Debug, Subcommand)]
 pub enum Setting {
     /// The local account allowed to change the service without being an
-    /// administrator.
+    /// administrator (administrators only). Replaces the account that
+    /// registered the device and reserves registration for this one.
     Operator {
         /// Account name; omit with `--clear`.
         user: Option<String>,
@@ -655,7 +664,16 @@ pub(crate) fn login_and_wait(
         })?),
         None => None,
     };
-    expect_done(&client.request(login)?)?;
+    match client.request(login) {
+        Err(ClientError::Service(IpcError::Denied)) => {
+            return Err(CliError::Login(
+                "another account holds this device (registered, registering or reserved by an administrator); \
+                 its operator or an administrator must log it out first, see `acequia-cli status`"
+                    .to_owned(),
+            ));
+        }
+        reply => expect_done(&reply?)?,
+    }
     let (Some(events), Some(wait)) = (events, wait) else {
         return out
             .write_all(b"login: code accepted; registering\n")
@@ -674,7 +692,10 @@ pub(crate) fn login_and_wait(
         };
         match &status.login {
             LoginState::LoggedIn(device) => {
-                let text = format!("logged in as {}.{}\n", device.name, device.domain);
+                let mut text = format!("logged in as {}.{}\n", device.name, device.domain);
+                if let Some(operator) = &status.operator {
+                    let _ = writeln!(text, "operator:    {operator}");
+                }
                 return out.write_all(text.as_bytes()).map_err(CliError::Output);
             }
             LoginState::LoggedOut => {

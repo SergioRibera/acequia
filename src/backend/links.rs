@@ -1,5 +1,5 @@
 //! Invite links the operating system hands to the app: a tapped
-//! `acequia://join?…` link, a scanned QR code, or an `https://…/join#…`
+//! `acequia://join?…` link, a scanned QR code, or an `https://…/invite#…`
 //! page passing one on.
 //!
 //! They arrive through istmo's deep-link queue (`istmo.deeplinks`), which

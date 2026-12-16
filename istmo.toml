@@ -45,7 +45,7 @@ NSCameraUsageDescription = "Scan the QR code of an invitation to join a network.
 # Invite links (`acequia://join?v=1&p=…`, see acequia-core `InviteLink`):
 # Android `VIEW` intent filters, iOS `CFBundleURLTypes`; the desktop
 # bundles register the same scheme from this table (flake.nix). An https
-# form (`https://<host>/join#…`) exists for places where custom schemes
+# form (`https://<host>/invite#…`) exists for places where custom schemes
 # are not clickable; it is not registered as an app link, because each
 # self-hosted organization serves it from its own host, which a single
 # app build cannot verify (Android `autoVerify`, iOS associated domains).

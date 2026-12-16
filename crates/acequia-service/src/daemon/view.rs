@@ -1,7 +1,7 @@
 //! The read side of the daemon: the tunnel core's read model
 //! ([`acequia_tunnel::status`]) published to the service's IPC
-//! subscribers, with the operator account that decides who may read what
-//! concerns the device's owner.
+//! subscribers, with the [`Gate`] that decides who may change state and
+//! read what concerns the device's owner.
 
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
@@ -10,9 +10,9 @@ use acequia_dns::Resolver;
 use acequia_ipc::{Access, Event, Topics, codec};
 use acequia_tunnel::status::{Audience, EventSink};
 pub(crate) use acequia_tunnel::status::{Core, DnsCore, self_device};
-use istmo_plugins::{EventPublisher, UserId};
+use istmo_plugins::EventPublisher;
 
-use crate::ipc::Caller;
+use crate::ipc::{Caller, Gate};
 use crate::logs::LogRing;
 
 /// The read model plus who it is published to.
@@ -31,16 +31,11 @@ impl Deref for Shared {
 }
 
 impl Shared {
-    pub(crate) fn new(
-        core: Core,
-        operator: Option<UserId>,
-        resolver: Arc<Resolver>,
-        logs: Arc<LogRing>,
-    ) -> Self {
+    pub(crate) fn new(core: Core, gate: Gate, resolver: Arc<Resolver>, logs: Arc<LogRing>) -> Self {
         let model = acequia_tunnel::status::Shared::new(core, resolver, logs);
         let sink = Arc::new(IpcSink {
             publisher: OnceLock::new(),
-            operator: RwLock::new(operator),
+            gate: RwLock::new(gate),
         });
         model.set_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
         Self { model, sink }
@@ -52,17 +47,17 @@ impl Shared {
         }
     }
 
-    pub(crate) fn set_operator(&self, operator: Option<UserId>) {
+    pub(crate) fn set_gate(&self, gate: Gate) {
         *self
             .sink
-            .operator
+            .gate
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = operator;
+            .unwrap_or_else(PoisonError::into_inner) = gate;
     }
 
-    /// The operator account, resolved.
-    pub(crate) fn operator(&self) -> Option<UserId> {
-        self.sink.operator()
+    /// Who may change state now.
+    pub(crate) fn gate(&self) -> Gate {
+        self.sink.gate()
     }
 }
 
@@ -70,12 +65,12 @@ impl Shared {
 #[derive(Debug)]
 struct IpcSink {
     publisher: OnceLock<EventPublisher>,
-    operator: RwLock<Option<UserId>>,
+    gate: RwLock<Gate>,
 }
 
 impl IpcSink {
-    fn operator(&self) -> Option<UserId> {
-        self.operator
+    fn gate(&self) -> Gate {
+        self.gate
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -99,15 +94,15 @@ impl EventSink for IpcSink {
                 return;
             }
         };
-        let operator = match audience {
+        let gate = match audience {
             Audience::Everyone => None,
-            Audience::Account => Some(self.operator()),
+            Audience::Account => Some(self.gate()),
         };
         if let Err(error) = publisher.publish_to(&bytes, |subscriber| {
             crate::ipc::topics(subscriber.topics()).is_some_and(wants)
-                && operator.as_ref().is_none_or(|operator| {
-                    Caller::from(subscriber.peer()).may(Access::Account, operator.as_ref())
-                })
+                && gate
+                    .as_ref()
+                    .is_none_or(|gate| Caller::from(subscriber.peer()).may(Access::Account, gate))
         }) {
             tracing::debug!(%error, "IPC event not published");
         }

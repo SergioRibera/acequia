@@ -4,9 +4,9 @@
 //! - `GET /auth/callback`: identity providers redirect browsers here; the
 //!   coordinator finishes the provider login and sends the browser back to
 //!   the app (loopback listener or app scheme) with a one-time code.
-//! - `GET /`, `/invite`, `/join`: a page that hands the link in its
-//!   fragment (`#v=1&…`, never sent to the server) to the app as
-//!   `acequia://join?…`. Invite links and open join links use it.
+//! - `GET /invite`: a page that hands the link in its fragment (`#v=1&…`,
+//!   never sent to the server) to the app as `acequia://join?…`. Invite
+//!   links and open join links use it; no other path serves it.
 //! - `GET /healthz`.
 //!
 //! Every answer forbids caching, framing and referrers (the callback's
@@ -200,7 +200,7 @@ async fn handle<C: Clock>(
     }
     match request.uri().path() {
         "/auth/callback" => callback(coordinator, request.uri().query().unwrap_or("")).await,
-        "/" | "/invite" | "/join" => {
+        "/invite" => {
             let mut response = html(StatusCode::OK, pages.join.clone());
             response
                 .headers_mut()

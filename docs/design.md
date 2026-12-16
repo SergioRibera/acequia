@@ -245,6 +245,10 @@ checks its own grant before forwarding.
 
 - Desktop: the service owns everything privileged; the app is a client of the
   service over istmo IPC and stays fully functional as a viewer/admin UI.
+  Any local user registers a device nobody holds (invite link or code, open
+  join link or provider sign-in) and becomes its operator; afterwards only
+  that operator and OS administrators change it, linking a sign-in
+  included.
 - Mobile: the tunnel runs inside Android `VpnService` / iOS
   `NEPacketTunnelProvider`. The iOS extension is a separate process with a
   tight memory limit, so the tunnel core is a small Rust library without UI.
