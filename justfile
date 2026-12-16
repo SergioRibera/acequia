@@ -20,9 +20,12 @@ lint:
 build-android:
     cd android && gradle assembleDebug
 
-# Play Store release bundle. Requires the ANDROID_RELEASE_* env vars.
+# Release APKs (one per ABI of nix/targets.nix plus a universal one) and
+# the Play Store bundle, in `nix develop .#android`. Signed with the
+# ANDROID_RELEASE_KEYSTORE / _STORE_PASSWORD / _KEY_ALIAS / _KEY_PASSWORD
+# keystore when set, with the debug key otherwise.
 release-android:
-    cd android && gradle bundleRelease
+    cd android && gradle assembleRelease bundleRelease "-Pistmo.abis=$(nix run ..#matrix | jq -r .android.abis)"
 
 # iOS simulator build. `cargo check` writes the xcodegen fragment
 # (`istmo-plugins.yml`) before the project is generated; Xcode's pre-build
@@ -34,13 +37,19 @@ build-ios:
                    -scheme  AcequiaApp \
                    -destination 'generic/platform=iOS Simulator' build
 
-# Desktop bundles for the host: every format `nix/targets.nix` lists for it.
+# Desktop installers for the host: every product and format
+# `nix/targets.nix` lists for it (`.#<client|node|coordinator>-bundle-<format>`
+# builds one).
 bundle-desktop:
     nix build .#bundles
 
-# Windows bundles, cross-built from Linux (x86_64-linux hosts only).
+# Windows installers, cross-built from Linux (x86_64-linux hosts only).
 bundle-windows:
     nix build .#windows-bundles
+
+# install.sh / install.ps1 for every product and system of the release.
+install-scripts:
+    nix build .#install-scripts
 
 # Run the desktop shell (in-process runtime + Rust hosts / emulator thread).
 run:

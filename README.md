@@ -8,6 +8,52 @@ one Rust crate drives Android iOS desktop.
 Author: Sergio Ribera <contact@sergioribera.rs>
 License: MIT OR Apache-2.0
 
+## Install
+
+One command picks the right package for your system (`.deb`, `.rpm` or
+Arch package on Linux, `.pkg` on macOS), checks it against the release's
+`SHA256SUMS` and installs it. The services are registered and started by
+the package itself.
+
+```sh
+# Desktop client: the app (tray) and the privileged acequia-service.
+curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh
+
+# Headless node for servers: acequia-service and acequia-cli, no GUI.
+curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh -s -- node
+
+# Coordinator: the control plane of your network.
+curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh -s -- coordinator
+```
+
+Windows (PowerShell, as an administrator for the MSI):
+
+```powershell
+iwr https://github.com/SergioRibera/acequia/releases/latest/download/install.ps1 -OutFile install.ps1
+.\install.ps1 client   # or node, coordinator
+```
+
+Options: `--version vX.Y.Z`, `--format deb|rpm|archlinux|pkg|msi|nsis`,
+`--list`, `--uninstall`. Android: the APKs on the release page.
+
+**First steps.** The coordinator creates its organization the first time
+it starts (domain from `org.domain` in
+`/etc/acequia-coordinator/config.toml`, `acequia.internal` otherwise; its
+keys and SQLite database in `/var/lib/acequia-coordinator`) and writes a
+one-use invite for the first owner, also logged once:
+
+```sh
+sudo cat /var/lib/acequia-coordinator/setup-link
+# or, with the service's paths:
+sudo env XDG_CONFIG_HOME=/etc XDG_STATE_HOME=/var/lib acequia-coordinator setup-link [--new]
+```
+
+List the coordinator's public address in `invite.endpoints` to get a
+link; without it the file holds the code, the coordinator key and the
+`acequia-cli login` command to type. On a node (or the client),
+`acequia-cli login '<link>'` registers the device; the desktop app opens
+the same links.
+
 ## Selected features
 
 - Archetype: `app`
@@ -15,7 +61,7 @@ License: MIT OR Apache-2.0
 - CI: github-actions 
 - Plugins: AppLifecycle DeepLinks istmo-opener 
 - UI framework: `freya` (see `src/app.rs`)
-- Desktop packaging: nix-bundle-app (`nix build .#bundles`, every format of `nix/targets.nix` for the host)
+- Desktop packaging: nix-bundle-app (`nix build .#bundles`, every product and format of `nix/targets.nix` for the host)
 - Publish targets: github-release 
 
 Requires Rust 1.89 or newer.
@@ -28,7 +74,7 @@ git add Cargo.lock   # Nix builds and releases read the locked versions
 just run            # desktop shell
 just build-android  # debug APK (Gradle runs cargo for every ABI)
 just build-ios      # xcodegen + simulator build (Xcode runs cargo)
-just bundle-desktop # deb/rpm/appimage/dmg/msi via nix-bundle-app
+just bundle-desktop # deb/rpm/arch/pkg installers of every product via nix-bundle-app
 ```
 
 ## How it fits together
@@ -63,26 +109,59 @@ wires its client in Rust and registers its native backend.
 
 ## Releases
 
-`nix/targets.nix` lists what gets built: desktop systems and their
-formats, and the Android ABIs. `nix run .#matrix` turns it into the
-matrix `.github/workflows/release.yml` fans out over, so shipping a new
-format is a change to that file only.
+Three desktop products, each a native installer that registers and
+starts its service:
 
-Pushing a `v*` tag (its version must match `Cargo.toml`):
+| Product | Contents | Linux | macOS | Windows |
+|---|---|---|---|---|
+| `acequia` (client) | app (tray), `acequia-service`, `acequia-cli` | deb, rpm, Arch | pkg | msi, nsis |
+| `acequia-node` | `acequia-service`, `acequia-cli`, no GUI library | deb, rpm, Arch | pkg | msi, nsis |
+| `acequia-coordinator` | `acequia-coordinator` | deb, rpm, Arch | pkg | msi, nsis |
 
-- builds every desktop format with Nix and nix-bundle-app on each system
-  (Windows is cross-built from Linux with the MSVC SDK, `nix/windows.nix`);
-- builds one APK per ABI plus a universal one (`-Pistmo.abis`), signed when
-  the `ANDROID_KEYSTORE_B64` / `ANDROID_STORE_PASSWORD` /
-  `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` secrets exist;
-- publishes the GitHub release with `SHA256SUMS`, notes from git-cliff
-  (`cliff.toml`; a hand-written `release-notes/<tag>.md` wins) and
-  `latest.json`: every file with platform, arch, kind, size and sha256,
-  ready for an in-app update check. Tags with a `-` are pre-releases.
+Linux: x86_64 and aarch64; macOS: Apple silicon (nixpkgs dropped
+x86_64-darwin); Windows: x86_64, cross-built from Linux with the MSVC SDK
+(`nix/windows.nix`). The client and the node ship the same service and
+conflict with each other. Android ships per-ABI and universal APKs and a
+Play Store `.aab`.
+
+`nix/targets.nix` lists what gets built: products and formats per system,
+and the Android ABIs. `nix run .#matrix` turns it into the matrix
+`.github/workflows/release.yml` fans out over, and `.#install-scripts`
+writes `install.sh` / `install.ps1` from the file names of every system's
+bundles (nix-bundle-app's multi-product install scripts), so shipping a
+new format is a change to that file only. `nix/package.nix` builds each
+product from cargo steps; `cliInRoot` switches the command line from the
+`acequia-cli` crate to the root crate's `cli` feature.
+
+Pushing a `v*` tag (its version must match `Cargo.toml`), or running the
+workflow by hand with a tag:
+
+- builds every product's installers with Nix and nix-bundle-app on each
+  system (Linux x86_64 and aarch64, macOS on Apple silicon, Windows from
+  Linux), through the attic cache at `cache.sergioribera.rs`;
+- builds the APKs and the `.aab` in the Android dev shell
+  (`nix develop .#android`);
+- signs when the secrets exist, and ships unsigned otherwise:
+  `ANDROID_KEYSTORE_B64` / `ANDROID_STORE_PASSWORD` / `ANDROID_KEY_ALIAS` /
+  `ANDROID_KEY_PASSWORD` (release keystore; without it the debug key),
+  `APPLE_CERTIFICATE_P12_BASE64` / `APPLE_CERTIFICATE_PASSWORD` (Developer
+  ID Application, the `.app` inside each `.pkg`),
+  `APPLE_INSTALLER_CERTIFICATE_P12_BASE64` /
+  `APPLE_INSTALLER_CERTIFICATE_PASSWORD` (Developer ID Installer, the
+  `.pkg`), `APPLE_API_ISSUER_ID` / `APPLE_API_KEY_ID` /
+  `APPLE_API_KEY_P8_BASE64` (notarization), `WINDOWS_CERTIFICATE_PFX_BASE64`
+  / `WINDOWS_CERTIFICATE_PASSWORD` (Authenticode), `GPG_PRIVATE_KEY` /
+  `GPG_PASSPHRASE` (`SHA256SUMS.asc`); `ATTIC_TOKEN` pushes to the cache;
+- publishes the GitHub release with the installers, `install.sh`,
+  `install.ps1`, `SHA256SUMS`, notes from git-cliff (`cliff.toml`; a
+  hand-written `release-notes/<tag>.md` wins) and `latest.json`: every
+  file with product, platform, arch, kind, size and sha256, ready for an
+  in-app update check. Tags with a `-` are pre-releases.
 
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy` and
-`cargo test --workspace --all-targets`, plus an MSRV check, an Android APK build, an iOS simulator build. Release
-workflows fire on `v*` tags.
-
+`cargo test --workspace --all-targets` on Linux and macOS, an MSRV check,
+the release APK in the Android dev shell, an iOS simulator build, every
+Linux installer with the install scripts (`nix build .#bundles
+.#install-scripts`) and actionlint. Releases fire on `v*` tags.
