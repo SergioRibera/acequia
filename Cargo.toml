@@ -14,7 +14,9 @@ authors      = ["Sergio Ribera <contact@sergioribera.rs>"]
 repository   = "https://github.com/SergioRibera/acequia"
 
 [workspace.dependencies]
-acequia-cli  = { path = "crates/acequia-cli" }
+# The app and command line; the client service tests drive the command
+# line in process.
+acequia      = { path = ".", default-features = false }
 # Service tests run a coordinator in process.
 acequia-coordinator = { path = "crates/acequia-coordinator" }
 acequia-core = { path = "crates/acequia-core" }
@@ -135,102 +137,182 @@ repository = "https://github.com/SergioRibera/acequia"
 publish = false
 
 [lib]
-# cdylib: Android `.so`; staticlib: iOS `.a`; rlib: the desktop binary.
+# cdylib: Android `.so`; staticlib: iOS `.a`; rlib: the desktop binaries.
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+# The app (`gui`) and the command line of the client service (`cli`).
+# Desktop builds take both (`acequia` alone opens the app, `acequia
+# <command>` runs the command); servers and headless machines build
+# `--no-default-features --features cli`, which links no Freya, Skia or
+# winit; phones build `gui` (the command line is never compiled there).
+[features]
+default = ["gui", "cli"]
+gui = [
+    "dep:istmo",
+    "dep:istmo-build",
+    "dep:log",
+    "dep:istmo-opener",
+    "dep:istmo-notifications",
+    "dep:istmo-share",
+    "dep:istmo-barcode-scanner",
+    "dep:istmo-clipboard",
+    "dep:istmo-web-auth",
+    "dep:freya",
+    "dep:accesskit",
+    "dep:async-io",
+    "dep:futures-channel",
+    "dep:futures-util",
+    "dep:qrcode",
+    "dep:istmo-vpn",
+    "dep:istmo-autostart",
+    "dep:istmo-plugins",
+    "dep:istmo-tray",
+    "dep:winit",
+    "dep:env_logger",
+    "dep:pollster",
+    "dep:flume",
+    "dep:android_logger",
+    "dep:tracing",
+    "dep:acequia-tunnel",
+]
+cli = [
+    "dep:clap",
+    "dep:istmo-core",
+    "dep:istmo-opener",
+    "dep:istmo-web-auth",
+    "dep:pollster",
+]
+
+# Linux and macOS: `acequia` is the app and the command line. Windows:
+# `acequia.exe` is the command line (console subsystem) and
+# `acequia-app.exe` the app (Windows subsystem, `src/bin/acequia-app.rs`),
+# because one executable cannot be both without a console window popping
+# up for the app or commands losing their output. `acequia-app` builds on
+# every desktop but only the Windows bundles ship it.
 [[bin]]
 name = "acequia"
 path = "src/main.rs"
 
+[[bin]]
+name = "acequia-app"
+path = "src/bin/acequia-app.rs"
+required-features = ["gui"]
+
+# Interface tests (freya-testing) need the app.
+[[test]]
+name = "components"
+required-features = ["gui"]
+
+[[test]]
+name = "flows"
+required-features = ["gui"]
+
+[[test]]
+name = "glyphs"
+required-features = ["gui"]
+
+[[test]]
+name = "screens"
+required-features = ["gui"]
+
 [dependencies]
+# Both features: the service API (IPC types and client) and typed errors.
+acequia-core.workspace = true
+acequia-ipc.workspace  = true
+thiserror.workspace = true
+
 # `game-activity`: the Android host is `IstmoGameActivity`, a
 # `ComponentActivity`, so plugins whose backend needs the activity
 # (sign-in, share, file picker, …) work out of the box.
-istmo = { version = "0.1.1-alpha.11", default-features = false, features = ["game-activity"] }
-log   = "0.4"
+istmo = { version = "0.1.1-alpha.11", default-features = false, features = ["game-activity"], optional = true }
+log   = { version = "0.4", optional = true }
 
 # Plugin crates. Their build scripts hand their manifest to `build.rs`,
 # so `istmo::runtime!()` wires the clients and the native projects get
 # the backends without further setup.
-istmo-opener          = "0.1.1-alpha.11"
+istmo-opener          = { workspace = true, optional = true }
 # OS notifications for approvals, access changes and exit nodes.
-istmo-notifications   = "0.1.1-alpha.11"
+istmo-notifications   = { version = "0.1.1-alpha.11", optional = true }
 # Native share sheet for invitation links.
-istmo-share           = "0.1.1-alpha.11"
+istmo-share           = { version = "0.1.1-alpha.11", optional = true }
 # Camera QR scanner for invite links (Google code scanner on Android,
 # AVFoundation on iOS; desktop answers "unavailable").
-istmo-barcode-scanner = "0.1.1-alpha.11"
+istmo-barcode-scanner = { version = "0.1.1-alpha.11", optional = true }
 # Clipboard: invite links copied as sensitive (out of clipboard history,
 # sync and previews) and cleared after a while if still there.
-istmo-clipboard       = "0.1.1-alpha.11"
+istmo-clipboard       = { version = "0.1.1-alpha.11", optional = true }
 # Provider sign-in (O4, M18): the coordinator's login page in the system
 # browser, back through a loopback listener (desktop) or `acequia://auth`
 # (phones).
-istmo-web-auth.workspace = true
+istmo-web-auth = { workspace = true, optional = true }
 
 # UI. `engine`: text measurement for wrapping chip rows (ui::measure).
 # Freya's defaults minus `gpu`, which every target but iOS adds below:
 # freya-winit 0.5 has GPU drivers for Linux, Windows, macOS and Android
 # only, so iOS renders in software.
-freya = { version = "0.5", default-features = false, features = ["engine", "winit", "accessibility", "platform-text-gamma"] }
+freya = { version = "0.5", default-features = false, features = ["engine", "winit", "accessibility", "platform-text-gamma"], optional = true }
 # Accessibility node properties (toggled, selected) of custom controls.
-accesskit = "0.25"
+accesskit = { version = "0.25", optional = true }
 # Timers of the mock backend; the same reactor Freya's executor uses.
-async-io = "2"
-futures-channel = "0.3"
-futures-util = "0.3"
-thiserror = "2"
+async-io = { version = "2", optional = true }
+futures-channel = { version = "0.3", optional = true }
+futures-util = { version = "0.3", optional = true }
 # Invitation QR codes, drawn as Freya rectangles.
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.14", default-features = false, optional = true }
 # The packet tunnel of phones (`VpnClient` in the app; on Android the
 # tunnel itself). A dependency on every target although only phones use
 # it: istmo-build writes the Xcode fragment (`istmo-plugins.yml`, with the
 # packet tunnel extension) and the Android manifests from the dependencies
 # of whatever target is built, so a desktop build must see it too or it
-# rewrites them without it.
-istmo-vpn = { workspace = true, features = ["tunnel"] }
-# The service API, spoken to the client service on desktop and to the
-# tunnel on phones.
-acequia-core.workspace = true
-acequia-ipc.workspace  = true
+# rewrites them without it. A build without `gui` runs no istmo-build and
+# leaves them alone.
+istmo-vpn = { workspace = true, features = ["tunnel"], optional = true }
 
 # Desktop: the app talks to the privileged acequia-service over istmo IPC,
 # lives in the tray and can start at login.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-istmo-autostart        = "0.1.1-alpha.11"
-istmo-plugins          = "0.1.1-alpha.11"
-istmo-tray             = "0.1.1-alpha.11"
-# The desktop web-auth host (default browser, loopback callback).
-istmo-web-auth         = { workspace = true, features = ["desktop"] }
+istmo-autostart        = { version = "0.1.1-alpha.11", optional = true }
+istmo-plugins          = { version = "0.1.1-alpha.11", optional = true }
+istmo-tray             = { version = "0.1.1-alpha.11", optional = true }
+# The desktop web-auth host (default browser, loopback callback), for the
+# app's and the command line's `sign-in`.
+istmo-web-auth         = { workspace = true, features = ["desktop"], optional = true }
 # The popover's native window (position, visibility), as Freya uses it.
-winit                  = "0.30"
-# Logs of the desktop binary to stderr (`RUST_LOG`).
-env_logger             = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+winit                  = { version = "0.30", optional = true }
+# Logs of the desktop app to stderr (`RUST_LOG`).
+env_logger             = { version = "0.11", default-features = false, features = ["auto-color", "humantime"], optional = true }
+# The command line (`cli`, compiled on desktops only).
+clap                   = { workspace = true, optional = true }
+# The in-process runtime serving the command line's `sign-in` web-auth host.
+istmo-core             = { workspace = true, optional = true }
+# Blocking on the web-auth client's futures in `sign-in`.
+pollster               = { workspace = true, optional = true }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
-freya = { version = "0.5", default-features = false, features = ["gpu"] }
+freya = { version = "0.5", default-features = false, features = ["gpu"], optional = true }
 
 # Phones: the tunnel the OS runs, reached through istmo's VPN plugin.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 # Blocking calls of the service API over the VPN plugin's async client.
-pollster.workspace = true
+pollster = { workspace = true, optional = true }
 # Tunnel messages to the subscription's blocking and async readers.
-flume = { version = "0.11", default-features = false, features = ["async"] }
+flume = { version = "0.11", default-features = false, features = ["async"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-android_logger = "0.14"
+android_logger = { version = "0.14", optional = true }
 # The tunnel logs with `tracing`; `log` hands its events to logcat.
-tracing = { workspace = true, features = ["log"] }
+tracing = { workspace = true, features = ["log"], optional = true }
 # On Android the tunnel runs in this process (istmo's `IstmoVpnService`).
-acequia-tunnel = { workspace = true, features = ["mobile"] }
+acequia-tunnel = { workspace = true, features = ["mobile"], optional = true }
 # Freya's winit does not pick an Android activity backend; the host is
 # `IstmoGameActivity`, so the GameActivity backend is enabled here.
-winit = { version = "0.30", features = ["android-game-activity"] }
+winit = { version = "0.30", features = ["android-game-activity"], optional = true }
 
 [build-dependencies]
 # `istmo_build::emit()` reads `istmo.toml`, collects every plugin's
-# manifest and contract, and generates the Kotlin / Swift glue.
-istmo-build = "0.1.1-alpha.11"
+# manifest and contract, and generates the Kotlin / Swift glue (`gui`
+# only: the command line has no native projects).
+istmo-build = { version = "0.1.1-alpha.11", optional = true }
 
 [lints.rust]
 # Toolchains older than clippy 1.100 do not know `unused_async_trait_impl`.
@@ -243,6 +325,10 @@ unsafe_code = "allow"
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 nursery  = { level = "warn", priority = -1 }
+# As in the workspace: a panic is a bug, never an expected failure.
+unwrap_used = "deny"
+dbg_macro = "deny"
+allow_attributes_without_reason = "deny"
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"

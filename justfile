@@ -86,11 +86,18 @@ test-postgres:
 # `CARGO_FEATURE_PURE` in its environment. ring (zudp's AEAD) compiles C
 # and assembly too and only emits link directives, so its script is
 # overridden with none.
-# `just clippy-cross acequia-service x86_64-pc-windows-msvc` picks.
+# `clippy-cross` checks the client service and the command line as a
+# server build has it (`acequia` without `gui`); `just clippy-cross
+# x86_64-pc-windows-msvc` picks targets, `just clippy-target <crates>
+# <targets> [cargo args]` checks any set.
 
 cross_targets := "aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc x86_64-pc-windows-gnu"
 
-clippy-cross crates="acequia-service" targets=cross_targets args="":
+clippy-cross targets=cross_targets:
+    just clippy-target acequia-service "{{targets}}"
+    just clippy-target acequia "{{targets}}" "--no-default-features --features cli"
+
+clippy-target crates targets=cross_targets args="":
     #!/usr/bin/env bash
     set -euo pipefail
     rev=$(sed -n 's/^istmo-vpn .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
@@ -114,7 +121,7 @@ clippy-cross crates="acequia-service" targets=cross_targets args="":
         done
     done
 
-# Clippy for Android and iOS the same way (`clippy-cross`): the tunnel
+# Clippy for Android and iOS the same way (`clippy-target`): the tunnel
 # core with the OS tunnel (`mobile`), the iOS packet tunnel extension, the
 # shared crates it links (`acequia-dns` without blocklist downloads, as
 # the tunnel links it) and the app. The app's Android build scripts need
@@ -129,9 +136,9 @@ mobile_targets := "aarch64-linux-android x86_64-linux-android aarch64-apple-ios 
 clippy-mobile targets=mobile_targets:
     #!/usr/bin/env bash
     set -euo pipefail
-    just clippy-cross "acequia-tunnel acequia-ios-tunnel" "{{targets}}" "--features acequia-tunnel/mobile"
-    just clippy-cross "acequia-core acequia-ipc acequia-session" "{{targets}}"
-    just clippy-cross acequia-dns "{{targets}}" --no-default-features
+    just clippy-target "acequia-tunnel acequia-ios-tunnel" "{{targets}}" "--features acequia-tunnel/mobile"
+    just clippy-target "acequia-core acequia-ipc acequia-session" "{{targets}}"
+    just clippy-target acequia-dns "{{targets}}" --no-default-features
     app_targets=""
     for target in {{targets}}; do
         case "$target" in
@@ -139,4 +146,4 @@ clippy-mobile targets=mobile_targets:
             *) app_targets="$app_targets $target" ;;
         esac
     done
-    if [ -n "$app_targets" ]; then just clippy-cross acequia "${app_targets# }"; fi
+    if [ -n "$app_targets" ]; then just clippy-target acequia "${app_targets# }"; fi

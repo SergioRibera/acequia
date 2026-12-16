@@ -136,6 +136,7 @@ dependencies = [
  "acequia-tunnel",
  "android_logger",
  "async-io",
+ "clap",
  "env_logger",
  "flume 0.11.1",
  "freya",
@@ -147,6 +148,7 @@ dependencies = [
  "istmo-barcode-scanner",
  "istmo-build",
  "istmo-clipboard",
+ "istmo-core",
  "istmo-notifications",
  "istmo-opener",
  "istmo-plugins",
@@ -161,20 +163,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "winit",
-]
-
-[[package]]
-name = "acequia-cli"
-version = "0.1.0"
-dependencies = [
- "acequia-core",
- "acequia-ipc",
- "clap",
- "istmo-core",
- "istmo-opener",
- "istmo-web-auth",
- "pollster",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -292,7 +280,7 @@ dependencies = [
 name = "acequia-service"
 version = "0.1.0"
 dependencies = [
- "acequia-cli",
+ "acequia",
  "acequia-coordinator",
  "acequia-core",
  "acequia-dns",

@@ -1,4 +1,4 @@
-//! `acequia-cli network`: the saved networks of this device and switching
+//! `acequia network`: the saved networks of this device and switching
 //! between them (design/networks.md).
 
 use std::fmt::Write as _;
@@ -11,7 +11,7 @@ use acequia_ipc::{
 };
 use clap::Subcommand;
 
-use crate::CliError;
+use super::CliError;
 
 /// How long `network switch` waits for the target to come up.
 const SWITCH_WAIT: Duration = Duration::from_secs(20);
@@ -116,7 +116,7 @@ pub fn run(client: &Client, command: NetworkCommand) -> Result<String, CliError>
     }
 }
 
-fn expect(reply: &Reply) -> Result<(), CliError> {
+const fn expect(reply: &Reply) -> Result<(), CliError> {
     match reply {
         Reply::Done | Reply::Switching => Ok(()),
         _ => Err(CliError::UnexpectedReply),
@@ -198,7 +198,7 @@ fn switch(
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Ok(format!(
-                "switching to {}; still connecting, see `acequia-cli status`\n",
+                "switching to {}; still connecting, see `acequia status`\n",
                 target.label
             ));
         }
@@ -249,7 +249,7 @@ fn confirm_text(confirmation: &SwitchConfirmation) -> String {
 #[must_use]
 pub fn networks_table(networks: &Networks) -> String {
     if networks.networks.is_empty() {
-        return "no saved networks; join one with `acequia-cli login`\n".to_owned();
+        return "no saved networks; join one with `acequia login`\n".to_owned();
     }
     let mut text = String::new();
     for network in &networks.networks {

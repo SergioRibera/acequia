@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use acequia_cli::Cli;
-use acequia_cli::sign_in::{Browser, SignIn};
+use acequia::cli::Cli;
+use acequia::cli::sign_in::{Browser, SignIn};
 use acequia_coordinator::keys::OrgKeyFile;
 use acequia_coordinator::model::{SystemClock, UserKind};
 use acequia_coordinator::oidc::Oidc;
@@ -210,16 +210,16 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.unwrap()
 }
 
-async fn cli(run_dir: &Path, args: &[&str]) -> Result<String, acequia_cli::CliError> {
+async fn cli(run_dir: &Path, args: &[&str]) -> Result<String, acequia::cli::CliError> {
     let mut command_line = vec![
-        "acequia-cli".to_owned(),
+        "acequia".to_owned(),
         "--socket-dir".to_owned(),
         run_dir.display().to_string(),
     ];
     command_line.extend(args.iter().map(|arg| (*arg).to_owned()));
     blocking(move || {
         let mut out = Vec::new();
-        acequia_cli::run(Cli::parse_from(command_line), &mut out)
+        acequia::cli::run(Cli::parse_from(command_line), &mut out)
             .map(|()| String::from_utf8(out).unwrap())
     })
     .await
@@ -227,7 +227,7 @@ async fn cli(run_dir: &Path, args: &[&str]) -> Result<String, acequia_cli::CliEr
 
 /// `sign-in` with a scripted browser that follows every redirect: the
 /// provider's page, the coordinator's callback and the CLI's loopback.
-async fn sign_in(run_dir: &Path, request: SignIn) -> Result<String, acequia_cli::CliError> {
+async fn sign_in(run_dir: &Path, request: SignIn) -> Result<String, acequia::cli::CliError> {
     let browser: Browser = Arc::new(|url: &str| {
         let url = url.to_owned();
         std::thread::Builder::new()
@@ -245,7 +245,7 @@ async fn sign_in(run_dir: &Path, request: SignIn) -> Result<String, acequia_cli:
     let client = Client::from(acequia_ipc::endpoint().with_directory(run_dir));
     blocking(move || {
         let mut out = Vec::new();
-        acequia_cli::sign_in::sign_in(&client, request, browser, &mut out)
+        acequia::cli::sign_in::sign_in(&client, request, browser, &mut out)
             .map(|()| String::from_utf8(out).unwrap())
     })
     .await

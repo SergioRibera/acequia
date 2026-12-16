@@ -1,6 +1,6 @@
 //! `acequia-service`: the privileged daemon owning the tunnel interface,
-//! routes, packet filter and DNS stub. The acequia app and `acequia-cli`
-//! talk to it over istmo IPC.
+//! routes, packet filter and DNS stub. The acequia app and its command
+//! line (`acequia <command>`) talk to it over istmo IPC.
 //!
 //! istmo's `ServiceHost` speaks to whatever started the process (systemd
 //! `Type=notify` with its watchdog, launchd, the Windows service manager, or

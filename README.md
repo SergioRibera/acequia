@@ -35,7 +35,8 @@ just bundle-desktop # deb/rpm/appimage/dmg/msi via nix-bundle-app
 
 - `istmo.toml` is the single source of truth for the app id, name,
   version, icon and minimum OS versions.
-- `build.rs` (`istmo_build::emit()`) runs on every cargo build. It reads
+- `build.rs` (`istmo_build::emit()`) runs on every cargo build with the
+  `gui` feature. It reads
   `istmo.toml` and the manifest of every istmo plugin crate the app
   depends on, and generates the native glue: dispatchers, codecs and an
   `IstmoPluginRegistry` that registers every plugin backend. Warnings
@@ -47,6 +48,13 @@ just bundle-desktop # deb/rpm/appimage/dmg/msi via nix-bundle-app
 - `src/main.rs` + `src/desktop.rs` run the same app on an in-process runtime;
   plugins with a desktop backend run in-process, calls to the others fail
   with a log line until you emulate them.
+- Features: `gui` (the app) and `cli` (`src/cli`, the command line of the
+  client service, desktop only); both by default. `acequia` opens the app,
+  `acequia <command>` (`acequia --help`) runs a command. A server or
+  headless build is `cargo build --no-default-features --features cli`
+  and links no graphics stack; phones build `gui`. On Windows the command
+  line is `acequia.exe` (console) and the app `acequia-app.exe` (no
+  console window, `src/bin/acequia-app.rs`).
 - `android/` is a plain Gradle project. The `io.github.sergioribera.istmo`
   plugin builds the crate for every ABI, links the plugins' Kotlin sources,
   manifests and dependencies, and applies `[app]`. The launcher activity is

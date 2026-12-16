@@ -1,4 +1,4 @@
-//! `acequia-cli admin …`: the coordinator's admin API through the service.
+//! `acequia admin …`: the coordinator's admin API through the service.
 //!
 //! Every command is one or a few [`AdminCall`]s relayed by the service
 //! over the device's control session, so they act as the device's owner:
@@ -19,7 +19,7 @@ use acequia_core::{
 use acequia_ipc::{Client, ClientError, IpcError};
 use clap::{Args, Subcommand, ValueEnum};
 
-use crate::CliError;
+use super::CliError;
 
 /// Admin commands.
 #[derive(Debug, Subcommand)]
@@ -614,7 +614,7 @@ pub(crate) fn run(client: &Client, command: AdminCommand) -> Result<String, CliE
     }
 }
 
-fn expect_done(reply: &AdminReply) -> Result<(), CliError> {
+const fn expect_done(reply: &AdminReply) -> Result<(), CliError> {
     match reply {
         AdminReply::Done => Ok(()),
         _ => Err(CliError::UnexpectedReply),

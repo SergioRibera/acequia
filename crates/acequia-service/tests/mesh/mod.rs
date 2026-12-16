@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use acequia_cli::Cli;
+use acequia::cli::Cli;
 use acequia_coordinator::keys::OrgKeyFile;
 use acequia_coordinator::model::SystemClock;
 use acequia_coordinator::server::{Server, ServerConfig};
@@ -363,14 +363,14 @@ impl Node {
 
     pub(crate) async fn cli(&self, args: &[&str]) -> String {
         let mut line = vec![
-            "acequia-cli".to_owned(),
+            "acequia".to_owned(),
             "--socket-dir".to_owned(),
             self.run_dir.display().to_string(),
         ];
         line.extend(args.iter().map(|arg| (*arg).to_owned()));
         tokio::task::spawn_blocking(move || {
             let mut out = Vec::new();
-            acequia_cli::run(Cli::parse_from(line), &mut out)
+            acequia::cli::run(Cli::parse_from(line), &mut out)
                 .map(|()| String::from_utf8(out).unwrap())
         })
         .await
