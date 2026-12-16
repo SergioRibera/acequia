@@ -2,7 +2,8 @@
 //! an authorization endpoint that signs the browser in at once as whoever
 //! the test chose, and a token endpoint issuing ES256 ID tokens, which the
 //! test can make wrong in one way at a time. Plus [`browse`], a scripted
-//! browser following redirects.
+//! browser following redirects, and [`oauth2`], a fake plain OAuth 2.0
+//! server.
 
 #![expect(
     clippy::unwrap_used,
@@ -10,9 +11,12 @@
     reason = "test support: a failure here is a broken test"
 )]
 
+pub mod oauth2;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use acequia_core::control::{ProviderId, ProviderName};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ring::rand::SystemRandom;
@@ -20,6 +24,8 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as 
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+
+use super::{ClientSecret, OidcIssuer, Protocol, ProviderSettings};
 
 /// One way to make the next ID tokens wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -130,6 +136,23 @@ impl FakeIssuer {
         let mut state = self.state.lock().unwrap();
         subject.clone_into(&mut state.subject);
         state.claims = claims.as_object().cloned().unwrap_or_default();
+    }
+
+    /// Settings for this provider under `id`, without filters.
+    #[must_use]
+    pub fn provider(&self, id: &str) -> ProviderSettings {
+        ProviderSettings {
+            id: ProviderId::try_from(id).unwrap(),
+            name: ProviderName::try_from(id.to_owned()).unwrap(),
+            client_id: self.client_id.clone(),
+            client_secret: ClientSecret::from(self.client_secret.clone()),
+            scopes: Vec::new(),
+            required_claims: std::collections::BTreeMap::new(),
+            protocol: Protocol::Oidc(OidcIssuer {
+                issuer: self.issuer.clone(),
+                allowed_domains: Vec::new(),
+            }),
+        }
     }
 
     /// Makes the next tokens wrong in one way.

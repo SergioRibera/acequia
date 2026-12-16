@@ -4,7 +4,9 @@
 //! link registers the device as a guest; signing in with the provider
 //! through istmo's web-auth (a scripted browser following the redirects to
 //! the CLI's loopback listener) makes the guest account the person's; after
-//! a logout, signing in registers a new device under that account.
+//! a logout, signing in registers a new device under that account. A
+//! plain OAuth 2.0 provider (GitHub's shape, no ID token) registers a
+//! device the same way, keyed by the provider's numeric id.
 //!
 //! Needs `CAP_NET_ADMIN`: `just test-netns` (`unshare -rn`).
 #![cfg(target_os = "linux")]
@@ -18,13 +20,14 @@ use acequia_cli::Cli;
 use acequia_cli::sign_in::{Browser, SignIn};
 use acequia_coordinator::keys::OrgKeyFile;
 use acequia_coordinator::model::{SystemClock, UserKind};
+use acequia_coordinator::oidc::Oidc;
+use acequia_coordinator::oidc::testing::oauth2::{FakeOAuth2, Shape};
 use acequia_coordinator::oidc::testing::{FakeIssuer, browse};
-use acequia_coordinator::oidc::{ClientSecret, Oidc, ProviderSettings};
 use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::store::Store;
 use acequia_coordinator::web::WebServer;
 use acequia_coordinator::{Coordinator, Enrollment, InviteLinks};
-use acequia_core::control::{EnrollmentMode, ProviderId, ProviderName};
+use acequia_core::control::{EnrollmentMode, ProviderId};
 use acequia_core::{CoordinatorEndpoint, DeviceName, OrgDomain, StaticKeypair};
 use acequia_ipc::{Client, EnrollTarget, LoginState, Reply, Request, Status};
 use acequia_service::Daemon;
@@ -38,10 +41,12 @@ use tokio::sync::oneshot;
 const PATIENCE: Duration = Duration::from_secs(30);
 const POLICY: &str = "permit (principal, action == Acequia::Action::\"connect\", resource);\n";
 
-/// The coordinator, its web callback and the fake provider.
+/// The coordinator, its web callback and the fake providers: `corp`
+/// (`OpenID`) and `hub` (plain OAuth 2.0, GitHub's shape).
 struct Control {
     admin: Arc<Coordinator<SystemClock>>,
     issuer: FakeIssuer,
+    hub: FakeOAuth2,
     open_link: acequia_core::OpenLink,
     stop: oneshot::Sender<()>,
     web_stop: oneshot::Sender<()>,
@@ -68,17 +73,9 @@ impl Control {
             .await
             .unwrap();
         let origin = format!("http://{}", web.local_addr().unwrap());
+        let hub = FakeOAuth2::start(Shape::GitHub).await;
         let oidc = Oidc::new(
-            vec![ProviderSettings {
-                id: ProviderId::try_from("corp").unwrap(),
-                name: ProviderName::try_from("Corp".to_owned()).unwrap(),
-                issuer: issuer.issuer.clone(),
-                client_id: issuer.client_id.clone(),
-                client_secret: ClientSecret::from(issuer.client_secret.clone()),
-                scopes: Vec::new(),
-                allowed_domains: Vec::new(),
-                required_claims: std::collections::BTreeMap::new(),
-            }],
+            vec![issuer.provider("corp"), hub.provider("hub")],
             format!("{origin}/auth/callback"),
         )
         .unwrap();
@@ -136,6 +133,7 @@ impl Control {
         Self {
             admin,
             issuer,
+            hub,
             open_link,
             stop,
             web_stop,
@@ -330,7 +328,7 @@ async fn open_join_then_provider_sign_in_through_the_cli() {
     // After a logout, signing in registers a new device under the account.
     cli(&run_dir, &["logout"]).await.unwrap();
     let request = SignIn {
-        provider: None,
+        provider: Some(ProviderId::try_from("corp").unwrap()),
         target: EnrollTarget {
             link: Some(control.open_link.clone()),
             ..EnrollTarget::default()
@@ -350,6 +348,70 @@ async fn open_join_then_provider_sign_in_through_the_cli() {
     };
     let device = control.admin.device(&me.id.to_string()).await.unwrap();
     assert_eq!(device.owner, guest);
+
+    daemon.shutdown().await;
+    control.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn oauth2_sign_in_registers_through_the_cli() {
+    loopback_up().await;
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let settings = settings(dir.path());
+    let run_dir: PathBuf = settings.ipc_directory.clone().unwrap();
+    let daemon = Daemon::start(
+        settings,
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let client = Client::from(acequia_ipc::endpoint().with_directory(&run_dir));
+
+    // An unregistered device signs in with the OAuth 2.0 provider: the
+    // account comes from the user endpoint, keyed by the numeric id.
+    control.hub.sign_in_as(&serde_json::json!({
+        "id": 583_231, "login": "octocat", "email": "octo@acme.example",
+    }));
+    let request = SignIn {
+        provider: Some(ProviderId::try_from("hub").unwrap()),
+        target: EnrollTarget {
+            link: Some(control.open_link.clone()),
+            ..EnrollTarget::default()
+        },
+        name: Some(DeviceName::try_from("octo-laptop").unwrap()),
+        wait: Some(PATIENCE),
+    };
+    let out = within("oauth2 sign-in", sign_in(&run_dir, request))
+        .await
+        .unwrap();
+    assert!(
+        out.ends_with("logged in as octo-laptop.acme.example\n"),
+        "{out}"
+    );
+    let LoginState::LoggedIn(me) = fetch_status(&client).await.login else {
+        panic!("not registered");
+    };
+    let owner = control
+        .admin
+        .device(&me.id.to_string())
+        .await
+        .unwrap()
+        .owner;
+    let account = control.admin.user(&owner.to_string()).await.unwrap();
+    assert_eq!(account.name.as_str(), "octocat");
+    let UserKind::Member {
+        identity: Some(identity),
+    } = &account.kind
+    else {
+        panic!("the account is not bound: {:?}", account.kind);
+    };
+    assert_eq!(identity.provider, format!("oauth2:{}", control.hub.origin));
+    assert_eq!(identity.subject, "583231");
+    assert_eq!(control.hub.tokens(), 1);
+    assert_eq!(control.issuer.tokens(), 0);
 
     daemon.shutdown().await;
     control.stop().await;
