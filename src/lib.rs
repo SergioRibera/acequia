@@ -53,6 +53,10 @@ pub mod desktop;
 use istmo::plugins::AppLifecycle;
 #[cfg(feature = "gui")]
 use istmo::plugins::DeepLinks;
+#[cfg(feature = "gui")]
+use istmo::plugins::{DeviceInfoClient, ThemePreferenceClient};
+#[cfg(all(feature = "gui", target_os = "android"))]
+use istmo::plugins::SafeArea;
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 use istmo::plugins::Documents;
 
@@ -63,12 +67,17 @@ use istmo::plugins::Documents;
 // extension (`crates/acequia-ios-tunnel`) hosts it.
 // `Documents`: the desktop shell's launch arguments and single-instance
 // forwarding, through which `acequia://` invite links arrive.
+// `DeviceInfoClient`: the default device name; `ThemePreferenceClient`:
+// following the system's light or dark mode; `SafeArea` (phones): the
+// insets around notches and system bars.
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 istmo::runtime!(
     plugins: [
         AppLifecycle,
         DeepLinks,
         Documents,
+        DeviceInfoClient,
+        ThemePreferenceClient,
     ],
 );
 
@@ -77,6 +86,9 @@ istmo::runtime!(
     plugins: [
         AppLifecycle,
         DeepLinks,
+        DeviceInfoClient,
+        ThemePreferenceClient,
+        SafeArea,
     ],
     hosts: [
         istmo_vpn::TunnelHandler => acequia_tunnel::mobile::MobileTunnel::default(),

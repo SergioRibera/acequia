@@ -864,6 +864,34 @@ pub struct Status {
     pub switch: Option<SwitchProgress>,
 }
 
+impl Status {
+    /// A node that never registered, down and idle: what a phone shows
+    /// before its tunnel has ever run.
+    #[must_use]
+    pub fn unregistered(version: &str) -> Self {
+        Self {
+            version: version.to_owned(),
+            login: LoginState::LoggedOut,
+            want_up: false,
+            session: SessionState::Idle,
+            tunnel: TunnelState::Down,
+            netmap: None,
+            traffic: Traffic::default(),
+            preferences: Preferences {
+                accept_dns: true,
+                exit_node: None,
+            },
+            operator: None,
+            last_error: None,
+            join_error: None,
+            enroll_error: None,
+            exit: ExitStatus::default(),
+            network: None,
+            switch: None,
+        }
+    }
+}
+
 /// Registration state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LoginState {

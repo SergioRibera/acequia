@@ -244,14 +244,25 @@ impl Component for Root {
         use_hook(move || {
             let mut status = store.status;
             let mut peers = store.peers;
-            let initial = backend.status();
+            let status_backend = backend.clone();
             let initial_peers = backend.peers();
             let initial_networks = backend.networks();
             let mut networks = store.networks;
             let mut switch = store.switch;
             spawn(async move {
-                if let Ok(s) = initial.await {
-                    status.set(Some(s));
+                // The root waits on the first status: keep asking until one
+                // arrives instead of showing the loader for good.
+                loop {
+                    match status_backend.status().await {
+                        Ok(s) => {
+                            status.set(Some(s));
+                            break;
+                        }
+                        Err(error) => {
+                            log::warn!("reading the status failed, retrying: {error}");
+                            async_io::Timer::after(std::time::Duration::from_secs(2)).await;
+                        }
+                    }
                 }
                 if let Ok(p) = initial_peers.await {
                     peers.set(Some(p));

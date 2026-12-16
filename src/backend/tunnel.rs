@@ -87,8 +87,13 @@ impl TunnelTransport {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone();
+                // Nothing reported yet (first start): a node that never
+                // registered, so the app offers onboarding instead of
+                // waiting for a tunnel that only starts with a login.
                 let Some(mut status) = last else {
-                    return Err(IpcError::Offline);
+                    return Ok(Reply::Status(Box::new(Status::unregistered(env!(
+                        "CARGO_PKG_VERSION"
+                    )))));
                 };
                 status.want_up = false;
                 status.session = SessionState::Idle;
