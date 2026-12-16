@@ -116,11 +116,15 @@ pub(super) fn invite_created(
     println!("{code}");
     if let Some((link, web_host)) = link {
         println!("{link}");
-        if let Some(host) = web_host {
-            println!("{}", link.web_uri(host));
+        let web = web_host.as_ref().map(|host| link.web_uri(host));
+        if let Some(web) = &web {
+            println!("{web}");
         }
         if qr {
-            match QrCode::new(link.to_string().as_bytes()) {
+            // The https spelling when there is one: any camera app opens it
+            // (design/invites.md, section 3), at error correction M.
+            let text = web.unwrap_or_else(|| link.to_string());
+            match QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M) {
                 // Light modules drawn dark: terminals are usually dark.
                 Ok(code) => eprintln!(
                     "{}",
