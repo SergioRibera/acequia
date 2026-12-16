@@ -232,13 +232,16 @@ async fn cli(run_dir: &Path, args: &[&str]) -> Result<String, acequia_cli::CliEr
 async fn sign_in(run_dir: &Path, request: SignIn) -> Result<String, acequia_cli::CliError> {
     let browser: Browser = Arc::new(|url: &str| {
         let url = url.to_owned();
-        std::thread::spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(browse(&url, "nowhere:"));
-        });
+        std::thread::Builder::new()
+            .name("scripted-browser".to_owned())
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(browse(&url, "nowhere:"));
+            })
+            .unwrap();
         Ok(())
     });
     let client = Client::from(acequia_ipc::endpoint().with_directory(run_dir));
