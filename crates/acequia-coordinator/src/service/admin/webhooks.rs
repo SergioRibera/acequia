@@ -27,7 +27,7 @@ use crate::Coordinator;
 use crate::error::Error;
 use crate::model::{Clock, Timestamp};
 use crate::service::webhooks::{
-    ROTATION_GRACE_SECS, SECRET_CLAIM_SECS, WebhookDestinations, secret,
+    PAUSE_AFTER_SECS, ROTATION_GRACE_SECS, SECRET_CLAIM_SECS, WebhookDestinations, secret,
 };
 use crate::store::{DeliveryCounts, DeliveryRow, PauseKind, Tx, VersionMeta, WebhookRow};
 
@@ -728,7 +728,13 @@ impl<C: Clock> Coordinator<C> {
             return Err(AdminError::NoChange);
         }
         let now = self.now();
-        let since = row.failing_since.or(row.paused_at).unwrap_or(now);
+        // Failed deliveries go out again from the failing period, within
+        // the 3 days a paused webhook holds events for.
+        let since = row
+            .failing_since
+            .or(row.paused_at)
+            .unwrap_or(now)
+            .max(Timestamp(now.0.saturating_sub(PAUSE_AFTER_SECS)));
         let mut tx = self.store.write().await?;
         let requeued = tx.requeue_deliveries(id, since, now).await?;
         tx.set_webhook_paused(id, None, now).await?;

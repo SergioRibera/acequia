@@ -4,17 +4,19 @@
 use std::collections::BTreeSet;
 
 use acequia_core::control::admin::{
-    AdminCall, AdminReply, Change, PAGE_MAX, RequestBox, RuleFilter, RuleView, Scope, Submitted,
+    AdminCall, AdminReply, Change, DeliveryState, PAGE_MAX, RequestBox, RuleFilter, RuleView,
+    Scope, Submitted,
 };
-use acequia_core::{GroupId, Id, IdKind, LocalId, OrgId};
+use acequia_core::{GroupId, Id, IdKind, LocalId, OrgId, WebhookId};
 use hyper::{Method, StatusCode};
 use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
 use super::schema::{
-    self, Activity, AuditEntry, ChangeOutcome, ChangeSpec, ChangeSubmit, Device, Group, Invite,
-    InviteCreate, InviteCreated, InviteTarget, MemberChanged, Members, MembersChanged, Page,
-    PendingDevice, Problem, Request, Rule, User, UserCreate, Version, WhoAmI, id, time,
+    self, Activity, AuditEntry, ChangeOutcome, ChangeSpec, ChangeSubmit, Delivery, Device, Group,
+    Invite, InviteCreate, InviteCreated, InviteTarget, MemberChanged, Members, MembersChanged,
+    Page, PendingDevice, Problem, Request, Rule, User, UserCreate, Version, Webhook, WhoAmI, id,
+    time,
 };
 use super::{Context, Fail, Reply};
 use crate::model::Clock;
@@ -48,6 +50,9 @@ pub(super) enum Route {
     Changes,
     Activity,
     Audit,
+    Webhooks,
+    Webhook(LocalOf),
+    WebhookDeliveries(LocalOf),
 }
 
 impl Route {
@@ -88,6 +93,9 @@ impl Route {
             ["changes"] => pick(Self::Changes, post),
             ["activity"] => pick(Self::Activity, get),
             ["audit"] => pick(Self::Audit, get),
+            ["webhooks"] => pick(Self::Webhooks, get),
+            ["webhooks", id] => pick(Self::Webhook(local(id)?), get),
+            ["webhooks", id, "deliveries"] => pick(Self::WebhookDeliveries(local(id)?), get),
             _ => Err(Fail::not_found()),
         }
     }
@@ -116,6 +124,9 @@ impl Route {
             Self::Changes => "/api/v1/changes",
             Self::Activity => "/api/v1/activity",
             Self::Audit => "/api/v1/audit",
+            Self::Webhooks => "/api/v1/webhooks",
+            Self::Webhook(_) => "/api/v1/webhooks/{id}",
+            Self::WebhookDeliveries(_) => "/api/v1/webhooks/{id}/deliveries",
         }
     }
 
@@ -136,7 +147,11 @@ impl Route {
             Self::DeviceApprove(_) | Self::DeviceReject(_) => Scope::DevicesApprove,
             Self::DeviceRevoke(_) => Scope::DevicesRevoke,
             Self::Rules | Self::History | Self::Requests => Scope::RulesRead,
-            Self::Activity | Self::Audit => Scope::AuditRead,
+            Self::Activity
+            | Self::Audit
+            | Self::Webhooks
+            | Self::Webhook(_)
+            | Self::WebhookDeliveries(_) => Scope::AuditRead,
         })
     }
 }
@@ -171,6 +186,9 @@ pub(super) async fn dispatch<C: Clock>(
         Route::Changes => submit_change(ctx).await,
         Route::Activity => activity(ctx).await,
         Route::Audit => audit(ctx).await,
+        Route::Webhooks => list_webhooks(ctx).await,
+        Route::Webhook(local) => get_webhook(ctx, Id::new(org, local)).await,
+        Route::WebhookDeliveries(local) => webhook_deliveries(ctx, Id::new(org, local)).await,
     }
 }
 
@@ -977,6 +995,105 @@ async fn audit<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply, Fail> {
     Reply::json(StatusCode::OK, &Page { items, next_cursor })
 }
 
+#[utoipa::path(
+    get, path = "/api/v1/webhooks", tag = "webhooks",
+    responses(
+        (status = 200, description = "The organization's webhooks, by name (at most 20)", body = Vec<Webhook>),
+        (status = 403, description = "`scope_missing` (`audit:read`) or `forbidden`", body = Problem, content_type = "application/problem+json"),
+    ),
+    security(("bearer" = []))
+)]
+/// Webhooks, without secrets; URLs as their origin. Needs `audit:read`.
+async fn list_webhooks<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply, Fail> {
+    match admin(ctx, AdminCall::Webhooks).await? {
+        AdminReply::Webhooks(webhooks) => Reply::json(
+            StatusCode::OK,
+            &webhooks.into_iter().map(Webhook::from).collect::<Vec<_>>(),
+        ),
+        other => Err(unexpected(&other)),
+    }
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/webhooks/{id}", tag = "webhooks",
+    params(("id" = String, Path, description = "Webhook id")),
+    responses(
+        (status = 200, description = "The webhook", body = Webhook),
+        (status = 404, description = "`not_found`", body = Problem, content_type = "application/problem+json"),
+    ),
+    security(("bearer" = []))
+)]
+/// One webhook. Needs `audit:read`.
+async fn get_webhook<C: Clock>(
+    ctx: &mut Context<'_, C>,
+    webhook: WebhookId,
+) -> Result<Reply, Fail> {
+    match admin(ctx, AdminCall::Webhook { id: webhook }).await? {
+        AdminReply::Webhook(view) => Reply::json(StatusCode::OK, &Webhook::from(*view)),
+        other => Err(unexpected(&other)),
+    }
+}
+
+/// A delivery state parameter.
+fn delivery_state<C>(ctx: &Context<'_, C>) -> Result<Option<DeliveryState>, Fail> {
+    ctx.param("state")
+        .map(|text| {
+            [
+                DeliveryState::Pending,
+                DeliveryState::Retrying,
+                DeliveryState::Succeeded,
+                DeliveryState::Failed,
+                DeliveryState::Dropped,
+            ]
+            .into_iter()
+            .find(|state| state.as_str() == text)
+            .ok_or_else(|| {
+                Fail::invalid(
+                    "state",
+                    "invalid",
+                    "pending, retrying, succeeded, failed or dropped",
+                )
+            })
+        })
+        .transpose()
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/webhooks/{id}/deliveries", tag = "webhooks",
+    params(
+        ("id" = String, Path, description = "Webhook id"),
+        ("state" = Option<String>, Query, description = "`pending`, `retrying`, `succeeded`, `failed` or `dropped`"),
+        ("before" = Option<String>, Query, description = "Deliveries of events before this instant (Unix seconds; the previous page's `next_cursor`)"),
+    ),
+    responses(
+        (status = 200, description = "Deliveries, newest first, 50 per page; never payloads", body = Page<Delivery>),
+        (status = 404, description = "`not_found`", body = Problem, content_type = "application/problem+json"),
+    ),
+    security(("bearer" = []))
+)]
+/// A webhook's delivery log (30 days). Needs `audit:read`.
+async fn webhook_deliveries<C: Clock>(
+    ctx: &mut Context<'_, C>,
+    webhook: WebhookId,
+) -> Result<Reply, Fail> {
+    let call = AdminCall::WebhookDeliveries {
+        id: webhook,
+        state: delivery_state(ctx)?,
+        before: before(ctx)?,
+    };
+    match admin(ctx, call).await? {
+        AdminReply::WebhookDeliveries(rows) => {
+            let full = rows.len() >= PAGE_MAX;
+            let next_cursor = full
+                .then(|| rows.last().map(|row| row.created_at.to_string()))
+                .flatten();
+            let items = rows.into_iter().map(Delivery::from).collect();
+            Reply::json(StatusCode::OK, &Page { items, next_cursor })
+        }
+        other => Err(unexpected(&other)),
+    }
+}
+
 /// Declares the bearer token scheme.
 struct BearerToken;
 
@@ -1034,6 +1151,9 @@ impl Modify for BearerToken {
         submit_change,
         activity,
         audit,
+        list_webhooks,
+        get_webhook,
+        webhook_deliveries,
     ),
     components(schemas(Problem, schema::FieldError, schema::PlaceholderSpec, schema::EmptyObject)),
     modifiers(&BearerToken),
@@ -1045,6 +1165,7 @@ impl Modify for BearerToken {
         (name = "devices", description = "Devices and approvals (`devices:*`)"),
         (name = "rules", description = "Rules, history, requests and changes (`rules:*`, `dns:write`)"),
         (name = "audit", description = "Integration activity and the audit log (`audit:read`)"),
+        (name = "webhooks", description = "Webhooks and their deliveries, read only (`audit:read`); owners manage them in the app"),
     )
 )]
 pub struct ApiDoc;
