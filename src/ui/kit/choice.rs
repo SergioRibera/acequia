@@ -561,7 +561,11 @@ impl Component for PickerField {
             .min_height(Size::px(if look.form.is_phone() { 44. } else { 29. }))
             .padding((6., 8., 6., 8.))
             .corner_radius(8.)
-            .background(if editable { p.surface } else { p.sunken })
+            .background(if editable || matches!(self.mode, FieldMode::Loading(_)) {
+                p.surface
+            } else {
+                p.sunken
+            })
             .map(border, Rect::border);
         if let FieldMode::Loading(what) = &self.mode {
             field = field.child(
