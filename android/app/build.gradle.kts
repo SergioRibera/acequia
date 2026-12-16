@@ -79,7 +79,7 @@ android {
 
 dependencies {
     // Kotlin runtime; shares its version with the istmo crates and the Gradle plugin.
-    implementation("io.github.sergioribera:istmo-runtime:0.1.1-alpha.13")
+    implementation("io.github.sergioribera:istmo-runtime:0.1.1-alpha.14")
     // `IstmoGameActivity` extends GameActivity.
     implementation("androidx.games:games-activity:4.4.0")
     implementation("androidx.core:core-ktx:1.13.1")

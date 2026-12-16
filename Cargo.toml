@@ -64,7 +64,7 @@ zeroize       = "1.9"
 # Client service: tunnel device, addresses and routes, system DNS and
 # network change notifications on Linux, macOS and Windows (the desktop
 # module needs no feature; the mobile `tunnel` default is left out).
-istmo-vpn    = { version = "0.1.1-alpha.13", default-features = false }
+istmo-vpn    = { version = "0.1.1-alpha.14", default-features = false }
 # Client service tests (Linux): inspecting links, addresses and routes over
 # netlink, and holding a TUN descriptor open across a simulated crash.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -75,15 +75,15 @@ rtnetlink    = { version = "0.24", default-features = false, features = ["tokio_
 clap               = { version = "4.6", features = ["derive", "env"] }
 # Layered configuration (file + env + CLI); paths come from istmo-core.
 confex             = { version = "0.2", default-features = false, features = ["macros", "toml"] }
-istmo-core         = "0.1.1-alpha.13"
+istmo-core         = "0.1.1-alpha.14"
 # `ServiceHost` and `#[istmo::service]` run `serve` under systemd, launchd
 # and the Windows SCM.
-istmo-macros       = "0.1.1-alpha.13"
-istmo-plugins      = "0.1.1-alpha.13"
+istmo-macros       = "0.1.1-alpha.14"
+istmo-plugins      = "0.1.1-alpha.14"
 # Provider sign-in in the app and the CLI: the system browser with a
 # loopback (desktop) or app-scheme (phones) callback, PKCE and state.
-istmo-web-auth     = "0.1.1-alpha.13"
-istmo-opener       = "0.1.1-alpha.13"
+istmo-web-auth     = "0.1.1-alpha.14"
+istmo-opener       = "0.1.1-alpha.14"
 # Blocking on the web-auth client's futures in the CLI.
 pollster           = "0.4"
 # X25519 public key of the coordinator's transport key file.
@@ -227,7 +227,7 @@ thiserror.workspace = true
 # `game-activity`: the Android host is `IstmoGameActivity`, a
 # `ComponentActivity`, so plugins whose backend needs the activity
 # (sign-in, share, file picker, …) work out of the box.
-istmo = { version = "0.1.1-alpha.13", default-features = false, features = ["game-activity"], optional = true }
+istmo = { version = "0.1.1-alpha.14", default-features = false, features = ["game-activity"], optional = true }
 log   = { version = "0.4", optional = true }
 
 # Plugin crates. Their build scripts hand their manifest to `build.rs`,
@@ -235,15 +235,15 @@ log   = { version = "0.4", optional = true }
 # the backends without further setup.
 istmo-opener          = { workspace = true, optional = true }
 # OS notifications for approvals, access changes and exit nodes.
-istmo-notifications   = { version = "0.1.1-alpha.13", optional = true }
+istmo-notifications   = { version = "0.1.1-alpha.14", optional = true }
 # Native share sheet for invitation links.
-istmo-share           = { version = "0.1.1-alpha.13", optional = true }
+istmo-share           = { version = "0.1.1-alpha.14", optional = true }
 # Camera QR scanner for invite links (Google code scanner on Android,
 # AVFoundation on iOS; desktop answers "unavailable").
-istmo-barcode-scanner = { version = "0.1.1-alpha.13", optional = true }
+istmo-barcode-scanner = { version = "0.1.1-alpha.14", optional = true }
 # Clipboard: invite links copied as sensitive (out of clipboard history,
 # sync and previews) and cleared after a while if still there.
-istmo-clipboard       = { version = "0.1.1-alpha.13", optional = true }
+istmo-clipboard       = { version = "0.1.1-alpha.14", optional = true }
 # Provider sign-in (O4, M18): the coordinator's login page in the system
 # browser, back through a loopback listener (desktop) or `acequia://auth`
 # (phones).
@@ -274,9 +274,9 @@ istmo-vpn = { workspace = true, features = ["tunnel"], optional = true }
 # Desktop: the app talks to the privileged acequia-service over istmo IPC,
 # lives in the tray and can start at login.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-istmo-autostart        = { version = "0.1.1-alpha.13", optional = true }
-istmo-plugins          = { version = "0.1.1-alpha.13", optional = true }
-istmo-tray             = { version = "0.1.1-alpha.13", optional = true }
+istmo-autostart        = { version = "0.1.1-alpha.14", optional = true }
+istmo-plugins          = { version = "0.1.1-alpha.14", optional = true }
+istmo-tray             = { version = "0.1.1-alpha.14", optional = true }
 # The desktop web-auth host (default browser, loopback callback), for the
 # app's and the command line's `sign-in`.
 istmo-web-auth         = { workspace = true, features = ["desktop"], optional = true }
@@ -315,7 +315,7 @@ winit = { version = "0.30", features = ["android-game-activity"], optional = tru
 # `istmo_build::emit()` reads `istmo.toml`, collects every plugin's
 # manifest and contract, and generates the Kotlin / Swift glue (`gui`
 # only: the command line has no native projects).
-istmo-build = { version = "0.1.1-alpha.13", optional = true }
+istmo-build = { version = "0.1.1-alpha.14", optional = true }
 
 [lints.rust]
 # Toolchains older than clippy 1.100 do not know `unused_async_trait_impl`.
