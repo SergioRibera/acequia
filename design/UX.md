@@ -43,6 +43,7 @@ One UI everywhere. On desktop it is the tray popover (360 by 600) of the
 | 07 Admin - Reglas de acceso | P01 to P30 and MP boards, see `design/policy-editor.md` |
 | 08 Invitaciones - enlace y QR | J01 to J06 join from a link, E01 to E08 link errors, I01 to I03 invite pickers, MJ01 to MJ05 mobile, see `design/invites.md` |
 | 09 Redes - cambio rapido | N01 to N20 switcher, switching, edge states, saved-network management, the end of joining an additional network and the 10-network limit; MN01 to MN08 mobile; DN01 to DN07 dark; see `design/networks.md` |
+| 10 Admin - Integraciones | G01 to G03 navigation; K01 to K15 API tokens; W01 to W13 webhooks; S01 to S12 SCIM provisioning; H01 to H04 HR onboarding through the API; MI01 to MI09 mobile; DI01 to DI09 dark. Contract in `design/integrations.md` |
 
 ## Components
 
