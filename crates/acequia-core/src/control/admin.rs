@@ -20,13 +20,22 @@
 //! [`SEARCH_MAX`], [`QUERY_MAX`], [`DOMAINS_MAX`]) and by the frame size;
 //! requests over a bound answer [`AdminError::Invalid`].
 
+mod webhook;
+
 use serde::{Deserialize, Serialize};
+
+pub use webhook::{
+    DeliveryError, DeliveryState, DeliveryView, EventSelection, EventType, WEBHOOK_EVENTS_MAX,
+    WEBHOOK_NAME_MAX, WEBHOOK_SECRET_PREFIX, WEBHOOK_URL_MAX, WEBHOOKS_MAX, WebhookChanges,
+    WebhookContent, WebhookCreated, WebhookPause, WebhookSecret, WebhookSpec, WebhookView,
+};
 
 use super::RequestId;
 use crate::{
     ApiToken, BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsProfileId, GroupId,
     HostName, InviteCode, InviteId, InviteLink, IpNetwork, OrgId, PortRange, PostureCheck,
     PostureSource, PostureValue, Protocol, RuleId, ShareId, TokenId, UserId,
+    WebhookId,
 };
 
 /// Notes, reasons and descriptions are at most this many characters.
@@ -480,6 +489,96 @@ pub enum AdminCall {
         /// Why, up to [`NOTE_MAX`] characters.
         reason: String,
     },
+
+    // --- Webhooks ---
+    /// The organization's webhooks. Owner, network admin, auditor.
+    Webhooks,
+    /// One webhook. Owner, network admin, auditor.
+    Webhook {
+        /// The webhook.
+        id: WebhookId,
+    },
+    /// A webhook's deliveries, newest first, [`PAGE_MAX`] per page. Owner,
+    /// network admin, auditor.
+    WebhookDeliveries {
+        /// The webhook.
+        id: WebhookId,
+        /// Only deliveries in this state.
+        state: Option<DeliveryState>,
+        /// Deliveries of events before this instant (Unix seconds); the
+        /// newest when `None`.
+        before: Option<i64>,
+    },
+    /// One delivery. Owner, network admin, auditor.
+    WebhookDelivery {
+        /// The webhook.
+        webhook: WebhookId,
+        /// The delivery (`msg_...`).
+        id: String,
+    },
+    /// Creates a webhook ([`Change::WebhookCreate`]): applied at once when
+    /// the caller is the only owner, its secret returned once; a request
+    /// other owners approve otherwise. Owner.
+    WebhookCreate {
+        /// The webhook.
+        spec: WebhookSpec,
+        /// For the approver, up to [`NOTE_MAX`] characters.
+        note: String,
+    },
+    /// Changes a webhook's name, URL, events or content
+    /// ([`Change::WebhookUpdate`]), with approval like a creation. Owner.
+    WebhookUpdate {
+        /// The webhook.
+        id: WebhookId,
+        /// What changes.
+        changes: WebhookChanges,
+        /// For the approver.
+        note: String,
+    },
+    /// The secret of a webhook created through an approved request, once,
+    /// within 24 hours of the approval. Its author.
+    WebhookClaimSecret {
+        /// The webhook.
+        id: WebhookId,
+    },
+    /// Switches a webhook on or off ([`WebhookPause::Manual`]); applied at
+    /// once. Owner.
+    WebhookSetEnabled {
+        /// The webhook.
+        id: WebhookId,
+        /// On or off.
+        enabled: bool,
+    },
+    /// Replaces a webhook's secret, returned once; deliveries carry the
+    /// old secret's signature too for 24 hours. Owner.
+    WebhookRotateSecret {
+        /// The webhook.
+        id: WebhookId,
+    },
+    /// Deletes a webhook and its deliveries. Owner.
+    WebhookDelete {
+        /// The webhook.
+        id: WebhookId,
+    },
+    /// Sends a `webhook.test` event now and waits up to 10 seconds for the
+    /// answer. Owner.
+    WebhookTest {
+        /// The webhook.
+        id: WebhookId,
+    },
+    /// Attempts a delivery again now. Owner.
+    WebhookRetry {
+        /// The webhook.
+        webhook: WebhookId,
+        /// The delivery.
+        id: String,
+    },
+    /// Resumes a paused webhook and sends what queued, oldest first
+    /// ("Reactivar y reenviar"). Owner.
+    WebhookResume {
+        /// The webhook.
+        id: WebhookId,
+    },
 }
 
 /// Groups one invitation may name.
@@ -773,6 +872,15 @@ pub enum Change {
     /// An API token created. Owners; applying it leaves the token waiting
     /// for its author to claim the secret ([`AdminCall::TokenClaim`]).
     TokenCreate(TokenSpec),
+    /// A webhook created. Owners.
+    WebhookCreate(WebhookSpec),
+    /// A webhook's name, URL, events or content changed. Owners.
+    WebhookUpdate {
+        /// The webhook.
+        id: WebhookId,
+        /// What changes.
+        changes: WebhookChanges,
+    },
 }
 
 /// A member of a group.
@@ -905,6 +1013,10 @@ pub enum Field {
     Note,
     /// Anything else in the request.
     Request,
+    /// A URL.
+    Url,
+    /// Events.
+    Events,
 }
 
 /// One reason a request cannot be accepted.
@@ -1567,6 +1679,32 @@ pub enum AdminReply {
         /// The secret.
         secret: ApiToken,
     },
+    /// Webhooks.
+    Webhooks(Vec<WebhookView>),
+    /// One webhook.
+    Webhook(Box<WebhookView>),
+    /// A page of deliveries.
+    WebhookDeliveries(Vec<DeliveryView>),
+    /// One delivery (a test's or a retry's included).
+    WebhookDelivery(Box<DeliveryView>),
+    /// A webhook created: its secret, shown once, when applied at once;
+    /// the request otherwise.
+    WebhookCreated(WebhookCreated),
+    /// A webhook's secret, shown once: claimed after approval, or
+    /// rotated.
+    WebhookSecret {
+        /// The webhook.
+        webhook: Box<WebhookView>,
+        /// Its secret, shown once.
+        secret: WebhookSecret,
+    },
+    /// A paused webhook resumed: deliveries queued again.
+    WebhookResumed {
+        /// The webhook.
+        webhook: Box<WebhookView>,
+        /// Deliveries sent again, oldest first.
+        requeued: u32,
+    },
 }
 
 /// Why a call failed.
@@ -1716,6 +1854,28 @@ pub enum AdminEvent {
         name: String,
         /// Who created it.
         by: UserId,
+    },
+    /// A webhook has failed for an hour without a success (owners hear it
+    /// once per failing period).
+    WebhookFailing {
+        /// The webhook.
+        webhook: WebhookId,
+        /// Its name.
+        name: String,
+        /// The last HTTP status answered, if any.
+        status: Option<u16>,
+        /// Since when it fails (Unix seconds).
+        since: i64,
+    },
+    /// A webhook was paused: 3 days of failures (events keep queuing) or a
+    /// `410 Gone` answer.
+    WebhookPaused {
+        /// The webhook.
+        webhook: WebhookId,
+        /// Its name.
+        name: String,
+        /// Why.
+        pause: WebhookPause,
     },
 }
 

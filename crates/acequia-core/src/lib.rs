@@ -34,7 +34,7 @@ pub use filter::{EmptyPortRange, InboundRule, PortRange, Protocol, Subject, Tran
 pub use id::{
     ChangeRequest, ChangeRequestId, Device, DeviceId, DnsProfile, DnsProfileId, Group, GroupId, Id,
     IdKind, Invite, InviteId, LocalId, ParseIdError, Rule, RuleId, Share, ShareId, Token, TokenId,
-    User, UserId,
+    User, UserId, Webhook, WebhookId,
 };
 pub use invite::{
     CoordinatorCountError, CoordinatorEndpoint, DEFAULT_COORDINATOR_PORT, EndpointHost, HostName,
