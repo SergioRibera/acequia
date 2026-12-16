@@ -25,22 +25,17 @@ impl Component for Logo {
     }
 }
 
-/// Root header: logo, network switcher and avatar.
+/// Root header: the network switcher and the avatar.
 #[derive(Clone, PartialEq)]
 pub struct RootHeader {
-    pub org: String,
+    pub switcher: super::NetworkSwitcher,
     pub initials: String,
-    pub on_network: Option<Action>,
     pub on_avatar: Option<Action>,
 }
 
 impl Component for RootHeader {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
-        let network = NetworkSwitch {
-            org: self.org.clone(),
-            on_press: self.on_network.clone(),
-        };
         let avatar_state = use_interaction();
         let avatar_el = rect()
             .corner_radius(16.)
@@ -56,10 +51,9 @@ impl Component for RootHeader {
             .spacing(8.)
             .width(Size::fill())
             .height(Size::px(56.))
-            .padding((0., 12., 0., 16.))
+            .padding((0., 12., 0., 12.))
             .background(p.ground)
-            .child(Logo { size: 24. })
-            .child(rect().width(Size::flex(1.)).child(network))
+            .child(rect().width(Size::flex(1.)).child(self.switcher.clone()))
             .child(interactive(
                 avatar_el,
                 avatar_state,
@@ -67,39 +61,6 @@ impl Component for RootHeader {
                 AccessibilityRole::Button,
                 self.on_avatar.clone(),
             ))
-    }
-}
-
-#[derive(Clone, PartialEq)]
-struct NetworkSwitch {
-    org: String,
-    on_press: Option<Action>,
-}
-
-impl Component for NetworkSwitch {
-    fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
-        let state = use_interaction();
-        let hovered = *state.hovered.read();
-        let el = rect()
-            .horizontal()
-            .cross_align(Alignment::center())
-            .spacing(4.)
-            .height(Size::px(36.))
-            .padding((0., 6., 0., 0.))
-            .corner_radius(8.)
-            .background(if hovered { p.sunken } else { p.ground })
-            .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
-            .a11y_alt(format!("Red {}", self.org))
-            .child(line(self.org.clone(), 15., 600, p.ink))
-            .child(Icon::new(IconName::ChevronDown, 16., p.ink_subtle));
-        interactive(
-            el,
-            state,
-            true,
-            AccessibilityRole::Button,
-            self.on_press.clone(),
-        )
     }
 }
 

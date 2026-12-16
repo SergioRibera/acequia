@@ -66,6 +66,15 @@ pub enum BackendEvent {
     Approvals(u32),
     /// Something the person must know (see design/policy-editor.md 3.4).
     Notice(Notice),
+    /// The saved networks changed (added, removed, renamed, approved).
+    Networks(Networks),
+    /// A switch moved to its next step; `None` once it ended.
+    Switch(Option<SwitchProgress>),
+    /// Another network became the active one (`to: None`: none is).
+    Switched {
+        from: Option<NetworkId>,
+        to: Option<NetworkId>,
+    },
 }
 
 /// Receiver of [`BackendEvent`]s.
@@ -90,8 +99,22 @@ pub trait Backend {
     fn request_access(&self, peer: DeviceId) -> Pending<()>;
     fn account(&self) -> Pending<Account>;
     fn my_devices(&self) -> Pending<Vec<MyDevice>>;
-    fn networks(&self) -> Pending<Vec<NetworkEntry>>;
-    fn switch_network(&self, domain: String) -> Pending<()>;
+    // ----- saved networks (design/networks.md) -----
+    /// The saved networks and the active one.
+    fn networks(&self) -> Pending<Networks>;
+    /// Makes `id` the active network. Without `confirmed`, answers
+    /// [`SwitchOutcome::Confirm`] when an exit node in use or the kill
+    /// switch is affected (N05); the steps arrive as
+    /// [`BackendEvent::Switch`].
+    fn switch_network(&self, id: NetworkId, confirmed: bool) -> Pending<SwitchOutcome>;
+    /// Goes back to the network the switch under way left.
+    fn cancel_switch(&self) -> Pending<()>;
+    fn rename_network(&self, id: NetworkId, label: String) -> Pending<()>;
+    /// Forgets `id`; with `leave`, its coordinator is asked to remove this
+    /// device first (best effort).
+    fn remove_network(&self, id: NetworkId, leave: bool) -> Pending<()>;
+    /// Asks a network waiting for approval whether it approved this device.
+    fn check_network(&self, id: NetworkId) -> Pending<()>;
     fn diagnostics(&self) -> Pending<Diagnostics>;
     fn export_logs(&self) -> Pending<String>;
     fn support_report(&self) -> Pending<String>;
@@ -117,8 +140,10 @@ pub trait Backend {
     /// Registers this device with an invite link (coordinator and keys
     /// from the link), asking for `device_name` (empty: the service's
     /// default name), and resolves once the coordinator registered it or
-    /// refused ([`BackendError::Join`]).
-    fn join(&self, link: String, device_name: String) -> Pending<Enrollment>;
+    /// refused ([`BackendError::Join`]). With another network active, the
+    /// new one is saved and becomes active only with `activate` ("Agregar
+    /// y cambiar"); it resolves once it is saved.
+    fn join(&self, link: String, device_name: String, activate: bool) -> Pending<Enrollment>;
     fn cancel_enrollment(&self) -> Pending<()>;
     fn install_service(&self) -> Pending<()>;
     fn link_account(&self, provider: String) -> Pending<()>;

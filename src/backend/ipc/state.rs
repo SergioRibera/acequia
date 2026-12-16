@@ -216,6 +216,9 @@ pub(super) struct Context {
     account: Mutex<Account>,
     /// The organization's domain, from the service's status.
     domain: Mutex<String>,
+    /// Saved networks, as the service listed them last: with networks
+    /// saved and none active the app shows the switcher, not onboarding.
+    saved: Mutex<usize>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -244,6 +247,12 @@ impl Context {
     }
     pub(super) fn set_domain(&self, domain: String) {
         *lock(&self.domain) = domain;
+    }
+    pub(super) fn saved(&self) -> usize {
+        *lock(&self.saved)
+    }
+    pub(super) fn set_saved(&self, saved: usize) {
+        *lock(&self.saved) = saved;
     }
     /// Forgets what the coordinator said, so the next read asks again.
     pub(super) fn invalidate(&self) {

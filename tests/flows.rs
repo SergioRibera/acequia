@@ -5,10 +5,15 @@ mod common;
 
 use std::time::Duration;
 
-use acequia::backend::mock::{Fault, MockConfig, Scenario, demo_invite_link};
+use acequia::backend::mock::{
+    DemoNetwork, Fault, MockConfig, Scenario, demo_invite_link, network_invite_link,
+};
 use acequia::backend::{Connection, JoinProblem, Notice, NoticeChannel, PinnedKey};
 use acequia::ui::nav::{Route, Tab};
 use common::{Harness, Opts};
+
+#[path = "flows/networks.rs"]
+mod networks;
 use freya::prelude::{Key, NamedKey};
 
 fn opts(scenario: Scenario, start: Option<(Tab, Route)>) -> Opts {
@@ -137,7 +142,12 @@ fn settings_theme_autostart_and_logout() {
     h.click("Cerrar sesión");
     assert!(h.has("¿Cerrar sesión en este dispositivo?"));
     h.click_last("Cerrar sesión");
-    assert!(h.has("Tu red privada, a tu manera"), "{:?}", h.texts());
+    // The active network is gone; the others stay and the switcher opens.
+    assert!(h.has("Sin red activa"), "{:?}", h.texts());
+    assert!(h.has("Cliente") && h.has("Hogar"), "{:?}", h.texts());
+    let mut removed = Vec::new();
+    h.backend.with_world(|w| removed = w.removed());
+    assert_eq!(removed.len(), 1);
 }
 
 #[test]
@@ -285,14 +295,12 @@ fn join_errors_map_to_their_boards() {
     );
     h.click("Buscar actualización");
     assert_eq!(h.platform.opened.borrow().len(), 1);
-    let mut h = Harness::with(with_link(Scenario::Member, &demo_invite_link(1)), |b| {
-        b.with_world(|w| w.org("trabajo.example"));
+    let cliente = network_invite_link(4, "Cliente", "cliente.example");
+    let mut h = Harness::with(with_link(Scenario::Member, &cliente), |b| {
+        b.with_world(|w| w.networks(&[DemoNetwork::Trabajo], Some(DemoNetwork::Trabajo)));
     });
-    assert!(
-        h.has("Este equipo ya está en trabajo.example"),
-        "{:?}",
-        h.texts()
-    );
+    assert!(h.has("Este equipo ya está en Trabajo"), "{:?}", h.texts());
+    assert!(h.has("Agregar y cambiar") && h.has("Agregar sin cambiar"));
     h.click("Cancelar");
     assert!(h.has("Conectado"), "{:?}", h.texts());
 }

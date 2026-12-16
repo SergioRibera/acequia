@@ -9,7 +9,7 @@ use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Banner, Btn, ChipItem, ChipTone, ConfirmDialog, NavRow, PeerRow, Segmented, Snack,
     StackHeader, Tone, Trailing, avatar, card, hint, interactive, line, loading, meta, path_parts,
-    radio_mark, rows, section, use_interaction,
+    rows, section, use_interaction,
 };
 use crate::ui::nav::Route;
 use crate::ui::shell::use_platform;
@@ -58,7 +58,12 @@ impl Component for SettingsScreen {
             None => loading(p).height(Size::px(64.)).into_element(),
         };
         let devices = account.state.read().ready().map_or(0, |a| a.devices);
-        let org = status.as_ref().map_or_else(String::new, |s| s.org.clone());
+        let org = store
+            .networks
+            .read()
+            .as_ref()
+            .and_then(|n| n.active().map(|a| a.label.clone()))
+            .unwrap_or_else(|| status.as_ref().map_or_else(String::new, |s| s.org.clone()));
         let version = status
             .as_ref()
             .map_or_else(String::new, |s| s.version.clone());
@@ -376,114 +381,6 @@ pub fn my_device_row(d: &MyDevice, store: crate::ui::store::Store) -> Element {
     .path_text(path)
     .on_press(move || store.open(crate::ui::nav::Tab::Network, Route::Peer(id)))
     .into_element()
-}
-
-/// M20 Redes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct NetworksScreen;
-
-impl Component for NetworksScreen {
-    fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
-        let store = use_store();
-        let backend = use_backend();
-        let networks = use_load(|b| b.networks());
-        let mut join = use_state(|| false);
-        let body = loaded(
-            &networks.state.read(),
-            p,
-            move || networks.reload(),
-            |list| {
-                let items = list
-                    .iter()
-                    .map(|n| {
-                        let backend = backend.clone();
-                        let domain = n.domain.clone();
-                        NetworkRow {
-                            domain: n.domain.clone(),
-                            detail: vec![n.label.clone(), n.detail.clone()],
-                            active: n.active,
-                            action: Action::new(move || {
-                                let future = backend.switch_network(domain.clone());
-                                let domain = domain.clone();
-                                crate::ui::store::detach(async move {
-                                    match future.await {
-                                        Ok(()) => {
-                                            networks.reload();
-                                            store.snack(Snack::success(
-                                                "network",
-                                                format!("Conectado a {domain}"),
-                                            ));
-                                        }
-                                        Err(e) => store.snack(Snack::error(
-                                            "network",
-                                            format!("No se pudo cambiar de red: {e}"),
-                                        )),
-                                    }
-                                });
-                            }),
-                        }
-                        .into_element()
-                    })
-                    .collect();
-                vec![
-                rows(p, items).into_element(),
-                Btn::new("Unirme a otra red").secondary().fill().on_press(move || join.set(true)).into_element(),
-                hint("Solo una red está activa a la vez. Cambiar de red reconecta este dispositivo.", p).into_element(),
-            ]
-            },
-        );
-        if *join.read() {
-            return super::onboarding::JoinAddress {
-                on_back: Some(Action::new(move || join.set(false))),
-            }
-            .into_element();
-        }
-        page(StackHeader::new("Redes", store.back_action()), body, None).into_element()
-    }
-}
-
-#[derive(Clone, PartialEq)]
-struct NetworkRow {
-    domain: String,
-    detail: Vec<String>,
-    active: bool,
-    action: Action,
-}
-
-impl Component for NetworkRow {
-    fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
-        let state = use_interaction();
-        let hovered = *state.hovered.read() && !self.active;
-        let el = rect()
-            .horizontal()
-            .content(Content::flex())
-            .cross_align(Alignment::center())
-            .spacing(12.)
-            .width(Size::fill())
-            .height(Size::px(56.))
-            .padding((0., 12., 0., 10.))
-            .background(if hovered { p.sunken } else { p.surface })
-            .maybe(state.keyboard_focused(), |r| {
-                r.shadow(Shadow::new().inset().spread(2.).color(p.focus))
-            })
-            .child(radio_mark(self.active, true, p))
-            .child(
-                rect()
-                    .width(Size::flex(1.))
-                    .spacing(2.)
-                    .child(line(self.domain.clone(), 14., 500, p.ink))
-                    .child(meta(&self.detail, 12., p.ink_subtle)),
-            );
-        interactive(
-            el,
-            state,
-            !self.active,
-            AccessibilityRole::RadioButton,
-            Some(self.action.clone()),
-        )
-    }
 }
 
 /// M21 Diagnóstico.

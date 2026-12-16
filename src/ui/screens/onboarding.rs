@@ -38,15 +38,33 @@ pub fn step(route: &Route) -> Element {
     }
 }
 
+/// Whether these screens run inside the tabs: adding another network
+/// (N11) reuses O2 to O4 on the Ajustes stack.
+fn in_tabs(store: Store) -> bool {
+    store
+        .status
+        .peek()
+        .as_ref()
+        .is_some_and(|s| s.enrollment == crate::backend::Enrollment::Enrolled)
+}
+
 fn push(store: Store, route: Route) {
     let mut nav = store.nav;
-    nav.write().push_onboarding(route);
+    if in_tabs(store) {
+        nav.write().push(route);
+    } else {
+        nav.write().push_onboarding(route);
+    }
 }
 
 fn back(store: Store) -> Action {
     let mut nav = store.nav;
     Action::new(move || {
-        nav.write().back_onboarding();
+        if in_tabs(store) {
+            nav.write().back();
+        } else {
+            nav.write().back_onboarding();
+        }
     })
 }
 

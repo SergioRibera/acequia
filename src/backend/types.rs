@@ -3,6 +3,10 @@
 
 use std::fmt;
 
+mod networks;
+
+pub use networks::*;
+
 macro_rules! ids {
     ($($name:ident),*) => {$(
         #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
@@ -227,14 +231,6 @@ pub struct MyDevice {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct NetworkEntry {
-    pub domain: String,
-    pub label: String,
-    pub detail: String,
-    pub active: bool,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Diagnostics {
     pub service: String,
     pub service_ok: bool,
@@ -286,8 +282,11 @@ pub enum InviteMembership {
     Registering,
     /// Already in the link's network, as this device name.
     Member { device: String },
-    /// In another network (this domain): leaving it comes first.
+    /// Another network (this domain) is active (E05): joining adds the
+    /// link's network, switching to it or not.
     Other { domain: String },
+    /// As many networks are saved as a device keeps (N20).
+    TooMany { saved: u32, limit: u32 },
 }
 
 /// Why joining with an invite failed: one variant per error board of
@@ -324,6 +323,9 @@ pub enum JoinProblem {
     /// E08.
     #[error("el enlace es de una versión más nueva; actualizá acequia")]
     NewerVersion,
+    /// N20: as many networks are saved as a device keeps.
+    #[error("ya guardaste {limit} redes")]
+    TooManyNetworks { saved: u32, limit: u32 },
 }
 
 /// Which key of an invite link did not match.

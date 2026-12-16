@@ -10,6 +10,10 @@ use std::time::Duration;
 
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 
+mod networks;
+
+pub use networks::{DemoNetwork, LIMIT as NETWORK_LIMIT};
+
 use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
     Account, AdminOverview, AdminRoles, Ago, BlockList, BlockedDomain, Change, ChangeRequest,
@@ -18,13 +22,13 @@ use crate::backend::types::{
     ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, Field,
     FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
     InfraNode, Infrastructure, Invite, InviteFor, InviteId, InviteInfo, InviteMembership,
-    InviteState, InviteUses, JoinProblem, ListTone, Mailbox, Moment, MyDevice, NetworkEntry,
+    InviteState, InviteUses, JoinProblem, ListTone, Mailbox, Moment, MyDevice, NetworkId, Networks,
     NewInvite, NewProvider, Notice, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction,
     PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider,
     RequestDetail, RequestId, RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule,
     RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit, SearchResults, Selector,
-    SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, Target, TargetKind, UserDetail,
-    UserId, UserState, UserSummary, Verdict, Warning,
+    SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, SwitchOutcome, SwitchProgress,
+    Target, TargetKind, UserDetail, UserId, UserState, UserSummary, Verdict, Warning,
 };
 
 /// Starting state of the mock, one per family of boards.
@@ -118,6 +122,25 @@ struct World {
     next_id: u32,
     /// What the next `join` answers instead of registering (E01 to E04).
     join_failure: Option<JoinProblem>,
+    /// Saved networks (page 09) and the switch under way.
+    networks: Networks,
+    switch: Option<SwitchProgress>,
+    /// `[exit] kill_switch` of the service.
+    kill_switch: bool,
+    /// Switches stop at "Verificando" until `finish_switch`.
+    hold_switch: bool,
+    /// Networks whose coordinator does not answer (N06).
+    unreachable: Vec<NetworkId>,
+    /// Status and peers of the boards' own network, kept while another
+    /// one is active.
+    home: Option<(Status, Vec<Peer>)>,
+    /// Networks removed, and whether the coordinator was asked to remove
+    /// this device.
+    left: Vec<(NetworkId, bool)>,
+    /// The next check of a pending network finds it approved.
+    approves_on_check: bool,
+    /// Networks joined from now on wait for approval.
+    join_pending: bool,
 }
 
 /// The mock backend.
@@ -146,8 +169,10 @@ impl Default for MockBackend {
 impl MockBackend {
     #[must_use]
     pub fn new(config: MockConfig) -> Self {
+        let mut world = World::build(config);
+        world.seed_networks();
         Self {
-            world: Rc::new(RefCell::new(World::build(config))),
+            world: Rc::new(RefCell::new(world)),
             config: Rc::new(Cell::new(config)),
             fault: Rc::new(RefCell::new(None)),
             listeners: Rc::new(RefCell::new(Vec::new())),
@@ -205,6 +230,19 @@ impl MockBackend {
                 None => {}
             }
             value(&mut world.borrow_mut())
+        })
+    }
+
+    /// Like [`MockBackend::reply`], for calls that emit their own events.
+    fn deferred<T: 'static>(
+        &self,
+        value: impl FnOnce(&Self) -> Result<T, BackendError> + 'static,
+    ) -> Pending<T> {
+        let gate = self.reply(|_| Ok(()));
+        let this = self.clone();
+        Box::pin(async move {
+            gate.await?;
+            value(&this)
         })
     }
 
@@ -1191,6 +1229,15 @@ impl World {
             ],
             next_id: 10_000,
             join_failure: None,
+            networks: Networks::default(),
+            switch: None,
+            kill_switch: false,
+            hold_switch: false,
+            unreachable: Vec::new(),
+            home: None,
+            left: Vec::new(),
+            approves_on_check: false,
+            join_pending: false,
         }
     }
 
@@ -1740,30 +1787,28 @@ impl Backend for MockBackend {
         })
     }
 
-    fn networks(&self) -> Pending<Vec<NetworkEntry>> {
-        self.read(|w| {
-            vec![
-                NetworkEntry {
-                    domain: w.status.org.clone(),
-                    label: "Trabajo".into(),
-                    detail: "conectado".into(),
-                    active: true,
-                },
-                NetworkEntry {
-                    domain: "casa.sergio".into(),
-                    label: "Personal".into(),
-                    detail: "tu propio coordinador".into(),
-                    active: false,
-                },
-            ]
-        })
+    fn networks(&self) -> Pending<Networks> {
+        self.read(|w| w.networks.clone())
     }
 
-    fn switch_network(&self, domain: String) -> Pending<()> {
-        self.change(move |w| {
-            w.status.org = domain;
-            Ok(())
-        })
+    fn switch_network(&self, id: NetworkId, confirmed: bool) -> Pending<SwitchOutcome> {
+        self.deferred(move |this| this.switch_to(id, confirmed))
+    }
+
+    fn cancel_switch(&self) -> Pending<()> {
+        self.deferred(Self::cancel)
+    }
+
+    fn rename_network(&self, id: NetworkId, label: String) -> Pending<()> {
+        self.deferred(move |this| this.rename(&id, &label))
+    }
+
+    fn remove_network(&self, id: NetworkId, leave: bool) -> Pending<()> {
+        self.deferred(move |this| this.remove(&id, leave))
+    }
+
+    fn check_network(&self, id: NetworkId) -> Pending<()> {
+        self.deferred(move |this| this.check(&id))
     }
 
     fn diagnostics(&self) -> Pending<Diagnostics> {
@@ -1792,10 +1837,20 @@ impl Backend for MockBackend {
     }
 
     fn logout(&self) -> Pending<()> {
-        self.change(|w| {
-            w.status.enrollment = Enrollment::None;
-            w.status.connection = Connection::Disconnected;
-            Ok(())
+        self.deferred(|this| {
+            let active = this.world.borrow().networks.active.clone();
+            match active {
+                Some(id) => this.remove(&id, false),
+                None => {
+                    {
+                        let mut w = this.world.borrow_mut();
+                        w.status.enrollment = Enrollment::None;
+                        w.status.connection = Connection::Disconnected;
+                    }
+                    this.after_change();
+                    Ok(())
+                }
+            }
         })
     }
 
@@ -1844,6 +1899,8 @@ impl Backend for MockBackend {
     fn join_open(&self, _device_name: String) -> Pending<Enrollment> {
         self.change(|w| {
             w.status.enrollment = Enrollment::Enrolled;
+            let org = w.status.org.clone();
+            w.first_network(&org, &org);
             w.status.connection = Connection::Connected;
             Ok(Enrollment::Enrolled)
         })
@@ -1858,6 +1915,8 @@ impl Backend for MockBackend {
                 ));
             }
             w.status.enrollment = Enrollment::Enrolled;
+            let org = w.status.org.clone();
+            w.first_network(&org, &org);
             w.status.connection = Connection::Connected;
             Ok(Enrollment::Enrolled)
         })
@@ -1879,38 +1938,62 @@ impl Backend for MockBackend {
                     &acequia_ipc::Networks::default(),
                 ),
             );
-            if w.status.enrollment == Enrollment::Enrolled {
-                info.membership = if info.domain == w.status.org {
-                    InviteMembership::Member {
-                        device: w.status.device.clone(),
-                    }
-                } else {
-                    InviteMembership::Other {
-                        domain: w.status.org.clone(),
-                    }
-                };
-            }
+            let saved = u32::try_from(w.networks.list.len()).unwrap_or(u32::MAX);
+            info.membership = if let Some(n) =
+                w.networks.list.iter().find(|n| n.domain == info.domain)
+            {
+                InviteMembership::Member {
+                    device: n.device.clone(),
+                }
+            } else if saved >= w.networks.limit {
+                InviteMembership::TooMany {
+                    saved,
+                    limit: w.networks.limit,
+                }
+            } else if w.status.enrollment == Enrollment::Enrolled && w.networks.active.is_some() {
+                InviteMembership::Other {
+                    domain: w.status.org.clone(),
+                }
+            } else {
+                InviteMembership::None
+            };
             Ok(info)
         })
     }
 
-    fn join(&self, link: String, device_name: String) -> Pending<Enrollment> {
-        self.change(move |w| {
+    fn join(&self, link: String, device_name: String, activate: bool) -> Pending<Enrollment> {
+        self.deferred(move |this| {
             let parsed = link
                 .trim()
                 .parse::<acequia_core::InviteLink>()
                 .map_err(|error| {
                     BackendError::Join(JoinProblem::from(&acequia_ipc::JoinError::from(&error)))
                 })?;
-            if let Some(problem) = w.join_failure.take() {
-                return Err(BackendError::Join(problem));
+            let domain = parsed.domain().to_string();
+            let label = parsed
+                .name()
+                .map_or_else(|| domain.clone(), ToString::to_string);
+            let additional = {
+                let mut w = this.world.borrow_mut();
+                if let Some(problem) = w.join_failure.take() {
+                    return Err(BackendError::Join(problem));
+                }
+                w.networks.active.is_some()
+            };
+            if additional {
+                return this.add_network(&label, &domain, &device_name, activate);
             }
-            if !device_name.trim().is_empty() {
-                device_name.trim().clone_into(&mut w.status.device);
+            {
+                let mut w = this.world.borrow_mut();
+                if !device_name.trim().is_empty() {
+                    device_name.trim().clone_into(&mut w.status.device);
+                }
+                w.status.org.clone_from(&domain);
+                w.status.enrollment = Enrollment::Enrolled;
+                w.status.connection = Connection::Connected;
+                w.first_network(&label, &domain);
             }
-            w.status.org = parsed.domain().to_string();
-            w.status.enrollment = Enrollment::Enrolled;
-            w.status.connection = Connection::Connected;
+            this.after_change();
             Ok(Enrollment::Enrolled)
         })
     }
@@ -2939,6 +3022,50 @@ impl MockWorld<'_> {
     pub fn enrollment(&mut self, enrollment: Enrollment) {
         self.0.status.enrollment = enrollment;
     }
+    /// The saved networks (page 09 boards): `list`, `active` in use.
+    pub fn networks(&mut self, list: &[DemoNetwork], active: Option<DemoNetwork>) {
+        self.0.networks = DemoNetwork::networks(list, active);
+    }
+    /// The network `id` wants attention (an approval arrived).
+    pub fn network_attention(&mut self, id: &NetworkId) {
+        if let Some(n) = self.0.networks.list.iter_mut().find(|n| &n.id == id) {
+            n.state = crate::backend::types::NetworkState::Approved;
+            n.attention = true;
+        }
+    }
+    /// `[exit] kill_switch` of the service.
+    pub const fn kill_switch(&mut self, on: bool) {
+        self.0.kill_switch = on;
+    }
+    /// Switches stop at "Verificando" until `MockBackend::finish_switch`.
+    pub const fn hold_switches(&mut self, hold: bool) {
+        self.0.hold_switch = hold;
+    }
+    /// The coordinator of `id` does not answer (N06).
+    pub fn unreachable(&mut self, id: NetworkId) {
+        self.0.unreachable.push(id);
+    }
+    /// The next check of a pending network finds it approved.
+    pub const fn approves_on_check(&mut self) {
+        self.0.approves_on_check = true;
+    }
+    /// Networks joined from now on wait for approval.
+    pub const fn joins_wait_for_approval(&mut self) {
+        self.0.join_pending = true;
+    }
+    /// The switch under way, as the service reports it.
+    pub fn switch(&mut self, switch: Option<SwitchProgress>) {
+        self.0.switch = switch;
+    }
+    /// Networks removed so far, with whether the coordinator was asked.
+    #[must_use]
+    pub fn removed(&self) -> Vec<(NetworkId, bool)> {
+        self.0.left.clone()
+    }
+    #[must_use]
+    pub fn saved_networks(&self) -> Networks {
+        self.0.networks.clone()
+    }
     pub fn clear_peers(&mut self) {
         self.0.peers.truncate(1);
     }
@@ -2998,18 +3125,30 @@ impl MockWorld<'_> {
 /// same link and QR code.
 #[must_use]
 pub fn demo_invite_link(seed: u8) -> String {
+    network_invite_link(seed, "Acme", "acme.example")
+}
+
+/// An invite link of another organization (`name`, `domain`), for adding
+/// a network (E05, N15, N16).
+#[must_use]
+pub fn network_invite_link(seed: u8, name: &str, domain: &str) -> String {
     use acequia_core::{
         CoordinatorKey, HostName, InviteCode, InviteLink, LocalId, OrgDomain, OrgName,
         OrgSigningKey,
     };
     let code = InviteCode::from_parts(LocalId::from([seed; 16]), [seed.wrapping_add(7); 20]);
-    let coordinators = ["coord-1.acme.example", "coord-2.acme.example"]
+    let coordinators = [format!("coord-1.{domain}"), format!("coord-2.{domain}")]
         .iter()
         .filter_map(|c| c.parse().ok())
         .collect();
+    let org_secret = if domain == "acme.example" {
+        3
+    } else {
+        domain.bytes().fold(5_u8, u8::wrapping_add)
+    };
     let (Ok(domain), Ok(name), Ok(host)) = (
-        OrgDomain::try_from("acme.example"),
-        OrgName::try_from("Acme".to_owned()),
+        OrgDomain::try_from(domain),
+        OrgName::try_from(name.to_owned()),
         HostName::try_from("join.acequia.dev"),
     ) else {
         return String::new();
@@ -3018,7 +3157,7 @@ pub fn demo_invite_link(seed: u8) -> String {
         code,
         Some(name),
         domain,
-        OrgSigningKey::from_secret(&[3; 32]).public_key(),
+        OrgSigningKey::from_secret(&[org_secret; 32]).public_key(),
         coordinators,
         CoordinatorKey::from([2; 32]),
     )
