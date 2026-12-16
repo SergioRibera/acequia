@@ -78,6 +78,26 @@ impl TunnelTransport {
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some((**status).clone());
     }
 
+    /// Whether a registration is saved and was not turned off: the
+    /// tunnel's state directory names an active network and the last
+    /// reported state (if any) wanted the node up.
+    fn resumes(&self) -> bool {
+        let registered = istmo::path::state_dir()
+            .join("tunnel")
+            .join("networks")
+            .join("active")
+            .exists();
+        let turned_off = self
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|status| {
+                !status.want_up && matches!(status.login, LoginState::LoggedIn(_))
+            });
+        registered && !turned_off
+    }
+
     /// The last status, shown as down: the tunnel does not run.
     fn offline(&self, request: &Request) -> Response {
         match request {
@@ -131,11 +151,13 @@ impl TunnelTransport {
             codec::encode(&StartOptions::default()).map_err(|_| TunnelUnreachable::Codec)?;
         let mut profile = VpnProfile::new(PROFILE_NAME, "acequia");
         profile.provider_configuration = resume;
+        log::info!("asking for the VPN consent");
         let consent = self
             .vpn
             .prepare(profile)
             .await
             .map_err(|error| TunnelUnreachable::Plugin(error.to_string()))?;
+        log::info!("VPN consent: {consent:?}");
         if consent != Consent::Granted {
             return Err(TunnelUnreachable::Consent);
         }
@@ -143,18 +165,20 @@ impl TunnelTransport {
             .start(options)
             .await
             .map_err(|error| TunnelUnreachable::Start(error.to_string()))?;
+        log::info!("VPN started; waiting for the tunnel to answer");
         // The OS reports the start before the provider answers messages.
         let deadline = std::time::Instant::now() + START_WAIT;
         while std::time::Instant::now() < deadline {
-            if self
-                .send(&AppMessage::Request(Request::Status))
-                .await
-                .is_ok()
-            {
-                return Ok(());
+            match self.send(&AppMessage::Request(Request::Status)).await {
+                Ok(_) => {
+                    log::info!("the tunnel answers");
+                    return Ok(());
+                }
+                Err(error) => log::debug!("the tunnel does not answer yet: {error}"),
             }
             async_io::Timer::after(Duration::from_millis(250)).await;
         }
+        log::warn!("the tunnel did not answer within {START_WAIT:?}");
         Err(TunnelUnreachable::Start("no answer".to_owned()))
     }
 
@@ -193,6 +217,21 @@ impl TunnelTransport {
                     };
                     let started = self.start(&options).await;
                     encode(&started.map(|()| Reply::Done).map_err(start_error))?
+                }
+                // A registered device whose tunnel is not running (the app
+                // was closed or killed): bring it back, unless the last
+                // state says it was turned off.
+                Request::Status if self.resumes() => {
+                    match self.start(&StartOptions::default()).await {
+                        Ok(()) => self
+                            .send(&message)
+                            .await
+                            .map_err(TransportError::new)?,
+                        Err(error) => {
+                            log::warn!("resuming the tunnel failed: {error}");
+                            encode(&self.offline(&request))?
+                        }
+                    }
                 }
                 _ => encode(&self.offline(&request))?,
             },

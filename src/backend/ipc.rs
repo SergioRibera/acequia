@@ -117,7 +117,9 @@ fn parse_link(text: &str) -> Result<acequia_core::InviteLink, BackendError> {
 }
 
 /// How long [`Backend::join`] follows a registration before giving up.
-const JOIN_WAIT: Duration = Duration::from_secs(40);
+/// The node keeps retrying an unreachable coordinator with a backoff of up
+/// to a minute, so a registration can complete minutes after it started.
+const JOIN_WAIT: Duration = Duration::from_secs(300);
 /// How often it reads the state meanwhile.
 const JOIN_POLL: Duration = Duration::from_millis(300);
 
