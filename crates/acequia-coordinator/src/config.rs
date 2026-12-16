@@ -78,6 +78,38 @@
 //! allowed_domains = ["acme.example"]
 //! [providers.required_claims]
 //! hd = ["acme.example"]
+//!
+//! # A plain OAuth 2.0 provider (no ID token): the preset fills the URLs
+//! # and fields; accounts are keyed by GitHub's numeric `id`.
+//! [[providers]]
+//! id = "github"
+//! name = "GitHub"
+//! preset = "github"                 # "github", "gitlab" or "discord"
+//! # base_url = "https://ghe.acme.example"   # GitHub Enterprise, self-managed GitLab
+//! client_id = "Ov23li..."
+//! client_secret_file = "/etc/acequia-coordinator/github.secret"
+//! scopes = ["read:user", "read:org"]
+//! # Only members of the `acme` organization.
+//! [[providers.checks]]
+//! url = "https://api.github.com/user/orgs?per_page=100"
+//! field = "login"
+//! values = ["acme"]
+//!
+//! # Any OAuth 2.0 server: endpoints and the stable id field by hand.
+//! [[providers]]
+//! id = "forge"
+//! kind = "oauth2"
+//! authorization_url = "https://forge.acme.example/oauth/authorize"
+//! token_url = "https://forge.acme.example/oauth/token"
+//! userinfo_url = "https://forge.acme.example/api/user"
+//! token_auth = "basic"              # or "post"
+//! pkce = true
+//! id_field = "id"                   # never a login name or an email
+//! login_field = "username"
+//! name_field = "name"
+//! email_field = "email"             # a name only, never used to link
+//! client_id = "acequia"
+//! client_secret_file = "/etc/acequia-coordinator/forge.secret"
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -102,7 +134,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::keys::{OrgKeyFile, TransportKeyFile};
 use crate::model::GroupName;
-use crate::oidc::{ClientSecret, ProviderSettings};
+use crate::oidc::oauth2::{Check, FieldPath, OAuth2Settings, Preset, PresetDefaults};
+use crate::oidc::{ClientSecret, OidcIssuer, Protocol, ProviderSettings, TokenAuth};
 use crate::server::ServerConfig;
 
 /// App id for istmo's paths: the directory name under each base directory.
@@ -206,6 +239,16 @@ pub struct WebConfig {
     pub public_url: Option<String>,
 }
 
+/// `providers.kind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    /// An `OpenID` Connect issuer (ID tokens).
+    Oidc,
+    /// A plain OAuth 2.0 server (an access token and a user endpoint).
+    OAuth2,
+}
+
 /// One `[[providers]]` entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -214,8 +257,12 @@ pub struct ProviderConfig {
     pub id: String,
     /// Sign-in button text. Default: the id.
     pub name: Option<String>,
-    /// Issuer URL, exactly as its ID tokens carry it.
-    pub issuer: String,
+    /// `oidc` or `oauth2`. Default: `oauth2` with a `preset`, else `oidc`.
+    pub kind: Option<ProviderKind>,
+    /// `OpenID`: the issuer URL, exactly as its ID tokens carry it.
+    /// OAuth 2.0: the namespace account ids are recorded under. Default:
+    /// `oauth2:` and the origin of `userinfo_url`.
+    pub issuer: Option<String>,
     /// The coordinator's client id at the provider.
     pub client_id: String,
     /// The client secret; prefer `client_secret_file`.
@@ -223,12 +270,53 @@ pub struct ProviderConfig {
     /// File holding the client secret (one line; not readable by group or
     /// others).
     pub client_secret_file: Option<PathBuf>,
-    /// Scopes asked for. Default: `openid email profile`.
+    /// Scopes asked for. Default: `openid email profile`, or the preset's.
     pub scopes: Option<Vec<String>>,
-    /// Admit only verified emails in these domains.
+    /// `OpenID` only: admit only verified emails in these domains.
     pub allowed_domains: Option<Vec<String>>,
-    /// Claims accounts must carry, each with the values accepted.
+    /// Claims accounts must carry, each with the values accepted (top-level
+    /// fields of the user endpoint's answer for OAuth 2.0).
     pub required_claims: Option<BTreeMap<String, Vec<String>>>,
+    /// OAuth 2.0: a well-known provider filling the URLs and fields below.
+    pub preset: Option<Preset>,
+    /// OAuth 2.0 preset: origin of a GitHub Enterprise Server or a
+    /// self-managed GitLab.
+    pub base_url: Option<String>,
+    /// OAuth 2.0: where the browser signs in.
+    pub authorization_url: Option<String>,
+    /// OAuth 2.0: where the code is exchanged.
+    pub token_url: Option<String>,
+    /// OAuth 2.0: the endpoint answering who holds the access token.
+    pub userinfo_url: Option<String>,
+    /// OAuth 2.0: send PKCE. Default: true.
+    pub pkce: Option<bool>,
+    /// OAuth 2.0: `basic` or `post`. Default: `basic`, or the preset's.
+    pub token_auth: Option<TokenAuth>,
+    /// OAuth 2.0: the user endpoint's field holding the stable account id
+    /// (dotted path). Never a login name or an email: those change.
+    pub id_field: Option<String>,
+    /// OAuth 2.0: the login name field, a new account's first name choice.
+    pub login_field: Option<String>,
+    /// OAuth 2.0: the display name field, the second choice.
+    pub name_field: Option<String>,
+    /// OAuth 2.0: the email field; only a name, never used to link.
+    pub email_field: Option<String>,
+    /// OAuth 2.0: requests every account must pass.
+    pub checks: Option<Vec<CheckConfig>>,
+}
+
+/// One `[[providers.checks]]` entry: `url`, called with the account's
+/// access token, answers an object whose `field` is one of `values` (or a
+/// list holding one); 403 and 404 refuse.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CheckConfig {
+    /// The URL (https).
+    pub url: String,
+    /// The field compared (dotted path).
+    pub field: String,
+    /// Values admitted.
+    pub values: Vec<String>,
 }
 
 /// `[blocklists]` section.
@@ -768,11 +856,39 @@ fn resolve_provider(config: &ProviderConfig) -> Result<ProviderSettings, ConfigE
         ProviderId::try_from(config.id.as_str()).map_err(|error| invalid(&error.to_string()))?;
     let name = ProviderName::try_from(config.name.clone().unwrap_or_else(|| config.id.clone()))
         .map_err(|error| invalid(&error.to_string()))?;
-    if !crate::oidc::valid_issuer(&config.issuer) {
-        return Err(invalid(
-            "issuer must be an https URL (http only on loopback)",
-        ));
-    }
+    let preset = config
+        .preset
+        .map(|preset| preset.defaults(config.base_url.as_deref()))
+        .transpose()
+        .map_err(|error| invalid(&error.to_string()))?;
+    let kind = match (config.kind, &preset) {
+        (Some(ProviderKind::Oidc), Some(_)) => {
+            return Err(invalid("a preset is an oauth2 provider"));
+        }
+        (Some(kind), _) => kind,
+        (None, Some(_)) => ProviderKind::OAuth2,
+        (None, None) => ProviderKind::Oidc,
+    };
+    let (protocol, scopes) = match kind {
+        ProviderKind::Oidc => (
+            Protocol::Oidc(config.oidc_issuer().map_err(|what| invalid(&what))?),
+            config.scopes.clone().unwrap_or_default(),
+        ),
+        ProviderKind::OAuth2 => (
+            Protocol::OAuth2(
+                config
+                    .oauth2(preset.as_ref())
+                    .map_err(|what| invalid(&what))?,
+            ),
+            config.scopes.clone().unwrap_or_else(|| {
+                preset
+                    .iter()
+                    .flat_map(|preset| preset.scopes)
+                    .map(|&scope| scope.to_owned())
+                    .collect()
+            }),
+        ),
+    };
     if config.client_id.is_empty() {
         return Err(invalid("client_id is empty"));
     }
@@ -790,18 +906,166 @@ fn resolve_provider(config: &ProviderConfig) -> Result<ProviderSettings, ConfigE
     Ok(ProviderSettings {
         id,
         name,
-        issuer: config.issuer.clone(),
         client_id: config.client_id.clone(),
         client_secret: ClientSecret::from(secret),
-        scopes: config.scopes.clone().unwrap_or_default(),
-        allowed_domains: config
-            .allowed_domains
+        scopes,
+        required_claims: config.required_claims.clone().unwrap_or_default(),
+        protocol,
+    })
+}
+
+impl ProviderConfig {
+    /// The first key set that only OAuth 2.0 providers take.
+    fn oauth2_key(&self) -> Option<&'static str> {
+        [
+            ("preset", self.preset.is_some()),
+            ("base_url", self.base_url.is_some()),
+            ("authorization_url", self.authorization_url.is_some()),
+            ("token_url", self.token_url.is_some()),
+            ("userinfo_url", self.userinfo_url.is_some()),
+            ("pkce", self.pkce.is_some()),
+            ("token_auth", self.token_auth.is_some()),
+            ("id_field", self.id_field.is_some()),
+            ("login_field", self.login_field.is_some()),
+            ("name_field", self.name_field.is_some()),
+            ("email_field", self.email_field.is_some()),
+            ("checks", self.checks.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(key, set)| set.then_some(key))
+    }
+
+    fn oidc_issuer(&self) -> Result<OidcIssuer, String> {
+        if let Some(key) = self.oauth2_key() {
+            return Err(format!("{key} is only for oauth2 providers"));
+        }
+        let issuer = self.issuer.as_deref().unwrap_or_default();
+        if !crate::oidc::valid_issuer(issuer) {
+            return Err("issuer must be an https URL (http only on loopback)".to_owned());
+        }
+        Ok(OidcIssuer {
+            issuer: issuer.to_owned(),
+            allowed_domains: self
+                .allowed_domains
+                .iter()
+                .flatten()
+                .map(|domain| domain.trim().to_ascii_lowercase())
+                .collect(),
+        })
+    }
+
+    fn oauth2(&self, preset: Option<&PresetDefaults>) -> Result<OAuth2Settings, String> {
+        if self.allowed_domains.is_some() {
+            // OAuth 2.0 user endpoints do not say whether an email is
+            // verified, and emails never decide who an account is.
+            return Err(
+                "allowed_domains is only for oidc providers; use checks or required_claims"
+                    .to_owned(),
+            );
+        }
+        if self.base_url.is_some() && preset.is_none() {
+            return Err("base_url needs a preset".to_owned());
+        }
+        let url = |given: &Option<String>, preset: Option<&str>, key: &str| {
+            let url = given
+                .as_deref()
+                .or(preset)
+                .ok_or_else(|| format!("{key} is required"))?;
+            if crate::oidc::valid_endpoint(url) {
+                Ok(url.to_owned())
+            } else {
+                Err(format!(
+                    "{key} must be an https URL (http only on loopback)"
+                ))
+            }
+        };
+        let field = |given: &Option<String>, preset: Option<&str>, key: &str| {
+            given
+                .as_deref()
+                .or(preset)
+                .map(|path| FieldPath::try_from(path).map_err(|error| format!("{key}: {error}")))
+                .transpose()
+        };
+        let authorization_url = url(
+            &self.authorization_url,
+            preset.map(|preset| preset.authorization_url.as_str()),
+            "authorization_url",
+        )?;
+        let token_url = url(
+            &self.token_url,
+            preset.map(|preset| preset.token_url.as_str()),
+            "token_url",
+        )?;
+        let userinfo_url = url(
+            &self.userinfo_url,
+            preset.map(|preset| preset.userinfo_url.as_str()),
+            "userinfo_url",
+        )?;
+        let namespace = match &self.issuer {
+            Some(namespace) if namespace.trim().is_empty() || namespace.len() > 255 => {
+                return Err("issuer (the account namespace) must be 1 to 255 characters".to_owned());
+            }
+            Some(namespace) => namespace.clone(),
+            None => OAuth2Settings::default_namespace(&userinfo_url)
+                .ok_or_else(|| "userinfo_url has no origin".to_owned())?,
+        };
+        let checks = self
+            .checks
             .iter()
             .flatten()
-            .map(|domain| domain.trim().to_ascii_lowercase())
-            .collect(),
-        required_claims: config.required_claims.clone().unwrap_or_default(),
-    })
+            .map(CheckConfig::resolve)
+            .collect::<Result<_, _>>()?;
+        Ok(OAuth2Settings {
+            authorization_url,
+            token_url,
+            userinfo_url,
+            namespace,
+            pkce: self.pkce.unwrap_or(true),
+            token_auth: self
+                .token_auth
+                .or(preset.map(|preset| preset.token_auth))
+                .unwrap_or_default(),
+            id_field: field(
+                &self.id_field,
+                preset.map(|preset| preset.id_field),
+                "id_field",
+            )?
+            .ok_or_else(|| "id_field is required".to_owned())?,
+            login_field: field(
+                &self.login_field,
+                preset.map(|preset| preset.login_field),
+                "login_field",
+            )?,
+            name_field: field(
+                &self.name_field,
+                preset.map(|preset| preset.name_field),
+                "name_field",
+            )?,
+            email_field: field(
+                &self.email_field,
+                preset.map(|preset| preset.email_field),
+                "email_field",
+            )?,
+            checks,
+        })
+    }
+}
+
+impl CheckConfig {
+    fn resolve(&self) -> Result<Check, String> {
+        if !crate::oidc::valid_endpoint(&self.url) {
+            return Err("checks: url must be an https URL (http only on loopback)".to_owned());
+        }
+        if self.values.is_empty() {
+            return Err("checks: values is empty".to_owned());
+        }
+        Ok(Check {
+            url: self.url.clone(),
+            field: FieldPath::try_from(self.field.as_str())
+                .map_err(|error| format!("checks: {error}"))?,
+            values: self.values.clone(),
+        })
+    }
 }
 
 fn read_secret(id: &str, path: &Path) -> Result<String, ConfigError> {
@@ -1085,7 +1349,10 @@ mod tests {
         );
         let provider = &enrollment.providers[0];
         assert_eq!(provider.client_secret.expose(), "s3cret");
-        assert_eq!(provider.allowed_domains, ["acme.example"]);
+        let Protocol::Oidc(issuer) = &provider.protocol else {
+            panic!("not an OpenID provider: {provider:?}");
+        };
+        assert_eq!(issuer.allowed_domains, ["acme.example"]);
         assert_eq!(provider.required_claims["groups"], ["vpn"]);
         assert!(!format!("{provider:?}").contains("s3cret"));
 
@@ -1093,7 +1360,7 @@ mod tests {
         let config = Config {
             providers: Some(vec![ProviderConfig {
                 id: "corp".to_owned(),
-                issuer: "https://idp.acme.example".to_owned(),
+                issuer: Some("https://idp.acme.example".to_owned()),
                 client_id: "acequia".to_owned(),
                 client_secret: Some("x".to_owned()),
                 ..ProviderConfig::default()
@@ -1107,7 +1374,7 @@ mod tests {
         let config = Config {
             providers: Some(vec![ProviderConfig {
                 id: "corp".to_owned(),
-                issuer: "http://idp.acme.example".to_owned(),
+                issuer: Some("http://idp.acme.example".to_owned()),
                 client_id: "acequia".to_owned(),
                 client_secret: Some("x".to_owned()),
                 ..ProviderConfig::default()
@@ -1118,6 +1385,131 @@ mod tests {
             config.resolve(&paths(dir.path())),
             Err(ConfigError::Provider { .. })
         ));
+    }
+
+    #[test]
+    fn oauth2_providers_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        std::fs::write(
+            &file,
+            "[web]\nlisten = \"127.0.0.1:7480\"\npublic_url = \"https://join.acme.example\"\n\
+             [[providers]]\nid = \"github\"\nname = \"GitHub\"\npreset = \"github\"\n\
+             client_id = \"Iv1.abc\"\nclient_secret = \"s\"\nscopes = [\"read:user\", \"read:org\"]\n\
+             [[providers.checks]]\nurl = \"https://api.github.com/user/orgs?per_page=100\"\n\
+             field = \"login\"\nvalues = [\"acme\"]\n\
+             [[providers]]\nid = \"gitlab\"\npreset = \"gitlab\"\nbase_url = \"https://git.acme.example\"\n\
+             client_id = \"c\"\nclient_secret = \"s\"\n\
+             [[providers]]\nid = \"forge\"\nkind = \"oauth2\"\n\
+             authorization_url = \"https://forge.acme.example/oauth/authorize\"\n\
+             token_url = \"https://forge.acme.example/oauth/token\"\n\
+             userinfo_url = \"https://forge.acme.example/api/me\"\n\
+             issuer = \"forge\"\npkce = false\ntoken_auth = \"post\"\n\
+             id_field = \"data.uid\"\nlogin_field = \"data.handle\"\n\
+             client_id = \"c\"\nclient_secret = \"s\"\n\
+             [providers.required_claims]\nactive = [\"true\"]\n",
+        )
+        .unwrap();
+        let settings = Config::load(&file, true, Overrides::default())
+            .unwrap()
+            .resolve(&paths(dir.path()))
+            .unwrap();
+        let providers = &settings.enrollment.providers;
+        let oauth2 = |index: usize| match &providers[index].protocol {
+            Protocol::OAuth2(oauth2) => oauth2.clone(),
+            Protocol::Oidc(_) => panic!("not an OAuth 2.0 provider"),
+        };
+        let github = oauth2(0);
+        assert_eq!(github.userinfo_url, "https://api.github.com/user");
+        assert_eq!(github.namespace, "oauth2:https://api.github.com");
+        assert_eq!(github.id_field.to_string(), "id");
+        assert_eq!(github.token_auth, TokenAuth::Post);
+        assert!(github.pkce);
+        assert_eq!(github.checks[0].values, ["acme"]);
+        assert_eq!(providers[0].scopes, ["read:user", "read:org"]);
+        let gitlab = oauth2(1);
+        assert_eq!(gitlab.userinfo_url, "https://git.acme.example/api/v4/user");
+        assert_eq!(gitlab.namespace, "oauth2:https://git.acme.example");
+        assert_eq!(providers[1].scopes, ["read_user"]);
+        let forge = oauth2(2);
+        assert_eq!(forge.namespace, "forge");
+        assert!(!forge.pkce);
+        assert_eq!(forge.token_auth, TokenAuth::Post);
+        assert_eq!(forge.id_field.to_string(), "data.uid");
+        assert_eq!(forge.name_field, None);
+        assert_eq!(providers[2].required_claims["active"], ["true"]);
+    }
+
+    #[test]
+    fn oauth2_mistakes_are_refused() {
+        let base = ProviderConfig {
+            id: "p".to_owned(),
+            client_id: "c".to_owned(),
+            client_secret: Some("s".to_owned()),
+            ..ProviderConfig::default()
+        };
+        let generic = ProviderConfig {
+            kind: Some(ProviderKind::OAuth2),
+            authorization_url: Some("https://forge.example/authorize".to_owned()),
+            token_url: Some("https://forge.example/token".to_owned()),
+            userinfo_url: Some("https://forge.example/me".to_owned()),
+            id_field: Some("id".to_owned()),
+            ..base.clone()
+        };
+        for wrong in [
+            // No stable id field.
+            ProviderConfig {
+                id_field: None,
+                ..generic.clone()
+            },
+            ProviderConfig {
+                id_field: Some("a..b".to_owned()),
+                ..generic.clone()
+            },
+            ProviderConfig {
+                userinfo_url: Some("http://forge.example/me".to_owned()),
+                ..generic.clone()
+            },
+            ProviderConfig {
+                allowed_domains: Some(vec!["acme.example".to_owned()]),
+                ..generic.clone()
+            },
+            ProviderConfig {
+                base_url: Some("https://forge.example".to_owned()),
+                ..generic.clone()
+            },
+            ProviderConfig {
+                checks: Some(vec![CheckConfig {
+                    url: "https://forge.example/orgs".to_owned(),
+                    field: "login".to_owned(),
+                    values: Vec::new(),
+                }]),
+                ..generic.clone()
+            },
+            ProviderConfig {
+                kind: Some(ProviderKind::Oidc),
+                preset: Some(Preset::GitHub),
+                ..base.clone()
+            },
+            ProviderConfig {
+                preset: Some(Preset::Discord),
+                base_url: Some("https://discord.example".to_owned()),
+                ..base.clone()
+            },
+            // OAuth 2.0 keys on an OpenID provider.
+            ProviderConfig {
+                issuer: Some("https://idp.acme.example".to_owned()),
+                userinfo_url: Some("https://idp.acme.example/me".to_owned()),
+                ..base.clone()
+            },
+        ] {
+            let error = resolve_provider(&wrong).unwrap_err();
+            assert!(
+                matches!(&error, ConfigError::Provider { id, .. } if id == "p"),
+                "{wrong:?}: {error}"
+            );
+        }
+        resolve_provider(&generic).unwrap();
     }
 
     #[test]

@@ -23,15 +23,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_coordinator::model::{Clock as _, GroupName, InviteApproval, UserKind, UserName};
+use acequia_coordinator::oidc::oauth2::{Check, FieldPath};
+use acequia_coordinator::oidc::testing::oauth2::{FakeOAuth2, Fault, Shape};
 use acequia_coordinator::oidc::testing::{FakeIssuer, Tamper, browse};
-use acequia_coordinator::oidc::{ClientSecret, Oidc, ProviderSettings};
+use acequia_coordinator::oidc::{Oidc, Protocol, ProviderSettings};
 use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::web::WebServer;
 use acequia_coordinator::{Coordinator, Enrollment, Error, NewInvite, NewInviteTarget};
 use acequia_core::control::{
     AppState, ControlError, Enroll, EnrollVia, EnrollmentMode, LoginCall, LoginCode, LoginProof,
     LoginRedirect, LoginRejection, LoginReply, LoginStart, PkceChallenge, PkceVerifier, ProviderId,
-    ProviderName, RedeemInvite,
+    RedeemInvite,
 };
 use acequia_core::{DeviceName, DevicePublicKey, StaticKeypair};
 use acequia_session::{Credentials, Disconnect, Event, Session, SessionConfig, enroll};
@@ -73,6 +75,9 @@ on_every_backend!(
     a_guest_claims_its_identity,
     open_enrollment_limits_and_approval,
     nodes_enroll_and_link_over_zudp,
+    an_oauth2_login_keys_accounts_by_the_provider_id,
+    oauth2_failures_are_refused,
+    a_generic_oauth2_server_with_pkce_and_nested_fields,
 );
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -83,8 +88,8 @@ const APP: &str = "http://127.0.0.1:5555/callback";
 
 /// A coordinator serving logins: the fake provider, the web callback and a
 /// replica configured for them.
-struct Sso {
-    issuer: FakeIssuer,
+struct Sso<P = FakeIssuer> {
+    issuer: P,
     coordinator: Arc<Coordinator<ManualClock>>,
     origin: String,
     _web: oneshot::Sender<()>,
@@ -98,23 +103,36 @@ impl Sso {
             .await
             .unwrap();
         let origin = format!("http://{}", web.local_addr().unwrap());
-        let provider = ProviderSettings {
-            id: ProviderId::try_from("corp").unwrap(),
-            name: ProviderName::try_from("Corp".to_owned()).unwrap(),
-            issuer: issuer.issuer.clone(),
-            client_id: issuer.client_id.clone(),
-            client_secret: ClientSecret::from(issuer.client_secret.clone()),
-            scopes: Vec::new(),
-            allowed_domains: Vec::new(),
-            required_claims: std::collections::BTreeMap::new(),
-        };
+        let provider = issuer.provider("corp");
         Self::with_provider(h, enrollment, issuer, web, origin, provider).await
     }
+}
 
+impl Sso<FakeOAuth2> {
+    /// A fake OAuth 2.0 server of `shape` as provider `corp`; `adjust`
+    /// changes its settings (checks, claims).
+    async fn oauth2(
+        h: &Harness,
+        enrollment: Enrollment,
+        shape: Shape,
+        adjust: impl FnOnce(&FakeOAuth2, &mut ProviderSettings),
+    ) -> Self {
+        let server = FakeOAuth2::start(shape).await;
+        let web = WebServer::bind("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let origin = format!("http://{}", web.local_addr().unwrap());
+        let mut provider = server.provider("corp");
+        adjust(&server, &mut provider);
+        Self::with_provider(h, enrollment, server, web, origin, provider).await
+    }
+}
+
+impl<P> Sso<P> {
     async fn with_provider(
         h: &Harness,
         enrollment: Enrollment,
-        issuer: FakeIssuer,
+        issuer: P,
         web: WebServer,
         origin: String,
         provider: ProviderSettings,
@@ -408,18 +426,14 @@ async fn bad_tokens_and_filters_are_refused(h: Harness) {
         .await
         .unwrap();
     let origin = format!("http://{}", web.local_addr().unwrap());
-    let provider = ProviderSettings {
-        id: ProviderId::try_from("corp").unwrap(),
-        name: ProviderName::try_from("Corp".to_owned()).unwrap(),
-        issuer: issuer.issuer.clone(),
-        client_id: issuer.client_id.clone(),
-        client_secret: ClientSecret::from(issuer.client_secret.clone()),
-        scopes: Vec::new(),
-        allowed_domains: vec!["acme.example".to_owned()],
-        required_claims: [("groups".to_owned(), vec!["vpn".to_owned()])]
-            .into_iter()
-            .collect(),
+    let mut provider = issuer.provider("corp");
+    provider.required_claims = [("groups".to_owned(), vec!["vpn".to_owned()])]
+        .into_iter()
+        .collect();
+    let Protocol::Oidc(oidc) = &mut provider.protocol else {
+        unreachable!("the fake issuer is an OpenID provider");
     };
+    oidc.allowed_domains = vec!["acme.example".to_owned()];
     let filtered = Sso::with_provider(
         &h,
         mode(EnrollmentMode::Providers),
@@ -884,4 +898,290 @@ async fn nodes_enroll_and_link_over_zudp(h: Harness) {
     })
     .await;
     session.shutdown().await;
+}
+
+/// Adds a membership check against the fake server's list to `provider`.
+fn check_membership(
+    server: &FakeOAuth2,
+    provider: &mut ProviderSettings,
+    field: &str,
+    value: &str,
+) {
+    let Protocol::OAuth2(oauth2) = &mut provider.protocol else {
+        unreachable!("the fake server is an OAuth 2.0 provider");
+    };
+    oauth2.checks.push(Check {
+        url: server.orgs_url(),
+        field: FieldPath::try_from(field).unwrap(),
+        values: vec![value.to_owned()],
+    });
+}
+
+async fn an_oauth2_login_keys_accounts_by_the_provider_id(h: Harness) {
+    let sso = Sso::oauth2(
+        &h,
+        mode(EnrollmentMode::Providers),
+        Shape::GitHub,
+        |_, _| {},
+    )
+    .await;
+    let namespace = format!("oauth2:{}", sso.issuer.origin);
+    sso.issuer.sign_in_as(&json!({
+        "id": 583_231, "login": "octocat", "name": "The Octocat", "email": "octo@acme.example",
+    }));
+    let key = h.fresh_key();
+    let proof = sso.login(&key).await;
+    let (laptop, _) = sso
+        .coordinator
+        .enroll(&key, &enroll_with(proof, "laptop", key))
+        .await
+        .unwrap();
+    let octo = h.admin.user(&laptop.owner.to_string()).await.unwrap();
+    assert_eq!(octo.name.as_str(), "octocat");
+    let UserKind::Member {
+        identity: Some(identity),
+    } = &octo.kind
+    else {
+        panic!("an OAuth 2.0 account was not bound: {:?}", octo.kind);
+    };
+    assert_eq!(identity.provider, namespace);
+    assert_eq!(identity.subject, "583231");
+    // These settings send no PKCE; every request names the coordinator.
+    assert_eq!(sso.issuer.challenges(), [false]);
+    assert_eq!(sso.issuer.verifiers(), [false]);
+    assert_eq!(sso.issuer.user_agents(), [true]);
+
+    // A renamed login and a new email are still the same account.
+    sso.issuer
+        .sign_in_as(&json!({"id": 583_231, "login": "octo-renamed", "email": "octo@else.example"}));
+    let key = h.fresh_key();
+    let proof = sso.login(&key).await;
+    let (phone, _) = sso
+        .coordinator
+        .enroll(&key, &enroll_with(proof, "phone", key))
+        .await
+        .unwrap();
+    assert_eq!(phone.owner, octo.id);
+
+    // Another account that took the old login and the email is someone
+    // else: accounts are never found by login or email.
+    sso.issuer
+        .sign_in_as(&json!({"id": 9, "login": "octocat", "email": "octo@acme.example"}));
+    let key = h.fresh_key();
+    let proof = sso.login(&key).await;
+    let (tablet, _) = sso
+        .coordinator
+        .enroll(&key, &enroll_with(proof, "tablet", key))
+        .await
+        .unwrap();
+    assert_ne!(tablet.owner, octo.id);
+    let namesake = h.admin.user(&tablet.owner.to_string()).await.unwrap();
+    assert_eq!(namesake.name.as_str(), "octocat-2");
+    assert_eq!(sso.issuer.tokens(), 3);
+
+    // Invite mode: only an account bound to the id signs in, whatever
+    // login or email another account shows.
+    let invite = Sso::oauth2(&h, mode(EnrollmentMode::Invite), Shape::GitHub, |_, _| {}).await;
+    let bob = h
+        .admin
+        .create_user(
+            UserName::try_from("bob").unwrap(),
+            false,
+            Some(acequia_coordinator::model::ExternalIdentity {
+                provider: format!("oauth2:{}", invite.issuer.origin),
+                subject: "42".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+    invite
+        .issuer
+        .sign_in_as(&json!({"id": 43, "login": "bob", "email": "bob@acme.example"}));
+    let key = h.fresh_key();
+    let proof = invite.login(&key).await;
+    assert_eq!(
+        refusal(
+            invite
+                .coordinator
+                .enroll(&key, &enroll_with(proof, "mallory", key))
+                .await
+        ),
+        LoginRejection::NoAccount
+    );
+    invite
+        .issuer
+        .sign_in_as(&json!({"id": 42, "login": "bobby"}));
+    let key = h.fresh_key();
+    let proof = invite.login(&key).await;
+    let (device, _) = invite
+        .coordinator
+        .enroll(&key, &enroll_with(proof, "bob-laptop", key))
+        .await
+        .unwrap();
+    assert_eq!(device.owner, bob.id);
+}
+
+async fn oauth2_failures_are_refused(h: Harness) {
+    let sso = Sso::oauth2(
+        &h,
+        mode(EnrollmentMode::Providers),
+        Shape::GitHub,
+        |server, provider| check_membership(server, provider, "login", "acme"),
+    )
+    .await;
+    sso.issuer.member_of(&json!([{"login": "acme", "id": 1}]));
+    for (fault, expected) in [
+        (Fault::Deny, LoginRejection::ProviderFailed),
+        (Fault::TokenError, LoginRejection::ProviderFailed),
+        (Fault::TokenNotJson, LoginRejection::ProviderFailed),
+        (Fault::UserError, LoginRejection::ProviderFailed),
+        (Fault::UserNotJson, LoginRejection::ProviderFailed),
+        (Fault::ChecksForbidden, LoginRejection::NotAllowed),
+    ] {
+        sso.issuer.fault(fault);
+        let key = h.fresh_key();
+        let proof = sso.login(&key).await;
+        assert_eq!(
+            refusal(
+                sso.coordinator
+                    .enroll(&key, &enroll_with(proof, "device", key))
+                    .await
+            ),
+            expected,
+            "{fault:?}"
+        );
+    }
+    sso.issuer.fault(Fault::None);
+
+    // No usable id: never a fallback to the login or the email.
+    for user in [
+        json!({"login": "noid", "email": "noid@acme.example"}),
+        json!({"id": null, "login": "x"}),
+        json!({"id": 1.5}),
+        json!({"id": true}),
+        json!({"id": ""}),
+        json!([{"id": 1}]),
+    ] {
+        sso.issuer.sign_in_as(&user);
+        let key = h.fresh_key();
+        let proof = sso.login(&key).await;
+        assert_eq!(
+            refusal(
+                sso.coordinator
+                    .enroll(&key, &enroll_with(proof, "device", key))
+                    .await
+            ),
+            LoginRejection::ProviderFailed,
+            "{user}"
+        );
+    }
+
+    // Outside the organization.
+    sso.issuer
+        .sign_in_as(&json!({"id": 7, "login": "outsider"}));
+    sso.issuer.member_of(&json!([{"login": "other"}]));
+    let key = h.fresh_key();
+    let proof = sso.login(&key).await;
+    assert_eq!(
+        refusal(
+            sso.coordinator
+                .enroll(&key, &enroll_with(proof, "device", key))
+                .await
+        ),
+        LoginRejection::NotAllowed
+    );
+
+    // A provider answering another state sends the browser nowhere.
+    sso.issuer.member_of(&json!([{"login": "acme"}]));
+    sso.issuer.fault(Fault::WrongState);
+    let (_, start) = app_start();
+    let started = sso
+        .coordinator
+        .start_login(&h.fresh_key(), &start)
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(PATIENCE, browse(&started.url, APP))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(h.admin.devices().await.unwrap().len(), 0);
+    assert_eq!(h.admin.users().await.unwrap().len(), 0);
+
+    // A member of the organization gets in.
+    sso.issuer.fault(Fault::None);
+    let key = h.fresh_key();
+    let proof = sso.login(&key).await;
+    sso.coordinator
+        .enroll(&key, &enroll_with(proof, "member", key))
+        .await
+        .unwrap();
+}
+
+async fn a_generic_oauth2_server_with_pkce_and_nested_fields(h: Harness) {
+    let sso = Sso::oauth2(
+        &h,
+        mode(EnrollmentMode::Providers),
+        Shape::Generic,
+        |server, provider| {
+            provider.required_claims = [("active".to_owned(), vec!["true".to_owned()])]
+                .into_iter()
+                .collect();
+            check_membership(server, provider, "slug", "vpn");
+        },
+    )
+    .await;
+    sso.issuer.member_of(&json!({"slug": ["staff", "vpn"]}));
+    sso.issuer.sign_in_as(&json!({
+        "active": true,
+        "data": {"uid": "u-77", "display": "ana", "email": "someone@acme.example"},
+    }));
+    let key = h.fresh_key();
+    let proof = sso.login(&key).await;
+    let (device, _) = sso
+        .coordinator
+        .enroll(&key, &enroll_with(proof, "ana-laptop", key))
+        .await
+        .unwrap();
+    let ana = h.admin.user(&device.owner.to_string()).await.unwrap();
+    assert_eq!(ana.name.as_str(), "ana");
+    let UserKind::Member {
+        identity: Some(identity),
+    } = &ana.kind
+    else {
+        panic!("an OAuth 2.0 account was not bound: {:?}", ana.kind);
+    };
+    assert_eq!(identity.subject, "u-77");
+    // PKCE went out and the server checked it.
+    assert_eq!(sso.issuer.challenges(), [true]);
+    assert_eq!(sso.issuer.verifiers(), [true]);
+
+    // The required claim and the check both apply.
+    sso.issuer
+        .sign_in_as(&json!({"active": false, "data": {"uid": "u-78"}}));
+    let key = h.fresh_key();
+    let proof = sso.login(&key).await;
+    assert_eq!(
+        refusal(
+            sso.coordinator
+                .enroll(&key, &enroll_with(proof, "inactive", key))
+                .await
+        ),
+        LoginRejection::NotAllowed
+    );
+    sso.issuer
+        .sign_in_as(&json!({"active": true, "data": {"uid": "u-79"}}));
+    sso.issuer.member_of(&json!({"slug": ["staff"]}));
+    let key = h.fresh_key();
+    let proof = sso.login(&key).await;
+    assert_eq!(
+        refusal(
+            sso.coordinator
+                .enroll(&key, &enroll_with(proof, "staff-only", key))
+                .await
+        ),
+        LoginRejection::NotAllowed
+    );
+    assert_eq!(h.admin.devices().await.unwrap().len(), 1);
 }
