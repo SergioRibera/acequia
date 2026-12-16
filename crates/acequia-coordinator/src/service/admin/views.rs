@@ -218,7 +218,7 @@ impl<C: Clock> Coordinator<C> {
         ))
     }
 
-    async fn one_user(&self, user: UserId) -> Result<AdminReply, AdminError> {
+    pub(super) async fn one_user(&self, user: UserId) -> Result<AdminReply, AdminError> {
         let mut tx = self.store.read().await?;
         let found = self.load_user(&mut tx, user).await?;
         let roles = tx.roles_of(user).await?;
@@ -574,15 +574,31 @@ impl<C: Clock> Coordinator<C> {
 
     pub(super) async fn invite_views(&self) -> Result<AdminReply, AdminError> {
         let now = self.now();
+        let invites = self.invites().await?;
+        let mut tx = self.store.read().await?;
+        let mut origins = tx.invite_origins(self.org).await?;
+        tx.commit().await?;
         Ok(AdminReply::Invites(
-            self.invites()
-                .await?
+            invites
                 .into_iter()
-                .map(|invite| invite_view(&invite, now))
+                .map(|invite| {
+                    let mut view = invite_view(&invite, now);
+                    if let Some(origin) = origins.remove(&invite.id) {
+                        view.created_by_token = origin
+                            .token
+                            .map(|(id, name)| name.unwrap_or_else(|| id.local().to_string()));
+                        view.external_ref = origin.note;
+                    }
+                    view
+                })
                 .collect(),
         ))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of an invite call plus where it came from"
+    )]
     pub(super) async fn admin_create_invite(
         &self,
         caller: &Caller,
@@ -591,6 +607,7 @@ impl<C: Clock> Coordinator<C> {
         ttl_secs: u32,
         groups: Vec<GroupId>,
         approval: bool,
+        origin: &crate::service::invites::InviteOrigin,
     ) -> Result<AdminReply, AdminError> {
         if groups.len() > INVITE_GROUPS_MAX {
             return Err(invalid(
@@ -639,12 +656,19 @@ impl<C: Clock> Coordinator<C> {
                         crate::model::InviteApproval::None
                     },
                 },
-                Some(caller.user),
-                caller.reach(),
+                Some(caller),
+                origin,
             )
             .await?;
+        let mut invite = invite_view(&invite, self.now());
+        invite.external_ref.clone_from(&origin.external_ref);
+        if let Some(token) = caller.token() {
+            let mut tx = self.store.read().await?;
+            invite.created_by_token = tx.token(token).await?.map(|row| row.name);
+            tx.commit().await?;
+        }
         Ok(AdminReply::Invite {
-            invite: invite_view(&invite, self.now()),
+            invite,
             link: self.invite_link(&code).map(Box::new),
             web_host: self.invite_web_host().cloned(),
             code,
@@ -869,7 +893,7 @@ impl<C: Clock> Coordinator<C> {
         target: SelfTarget,
     ) -> Result<AdminReply, AdminError> {
         let at = acequia_policy::Timestamp::from_unix_seconds(self.now().0);
-        let from = caller.device;
+        let from = caller.device()?;
         self.on_snapshot(|snapshot| {
             let explanation = match target {
                 SelfTarget::Device(to) => snapshot.compiler.explain(from, to, None, Some(at)),
@@ -999,8 +1023,9 @@ impl<C: Clock> Coordinator<C> {
             return Err(invalid(Field::Name, "the region needs a name"));
         }
         let region = region.trim();
+        let device = caller.device()?;
         let mut tx = self.store.read().await?;
-        let previous = tx.exit_node(caller.device).await?;
+        let previous = tx.exit_node(device).await?;
         tx.commit().await?;
         // A rejection sticks; an approval holds for the region it was given
         // for, so a new region needs approving again (and the node leaves
@@ -1023,22 +1048,21 @@ impl<C: Clock> Coordinator<C> {
         } else {
             self.store.write().await?
         };
-        tx.advertise_exit(caller.device, region, state, self.now())
-            .await?;
+        tx.advertise_exit(device, region, state, self.now()).await?;
         if unapproved {
-            tx.record(crate::store::Changed::Device(caller.device));
+            tx.record(crate::store::Changed::Device(device));
         }
         tx.commit().await?;
         // Losing an approval is always told; new and moved advertisements at
         // most once per cooldown.
-        if notify && (unapproved || self.exit_notice_due(caller.device, ExitNotice::Advertised)) {
+        if notify && (unapproved || self.exit_notice_due(device, ExitNotice::Advertised)) {
             notices.push(Dispatch {
                 audience: Audience::Approvers {
                     role: wire::Role::NetworkAdmin,
                     except: None,
                 },
                 notice: wire::Notice::Admin(wire::AdminEvent::ExitNodeAdvertised {
-                    device: caller.device,
+                    device,
                     region: region.to_owned(),
                 }),
             });
@@ -1049,8 +1073,9 @@ impl<C: Clock> Coordinator<C> {
     /// The caller's device stops offering itself; an approved node leaves
     /// every netmap's exits.
     pub(super) async fn withdraw_exit(&self, caller: &Caller) -> Result<AdminReply, AdminError> {
+        let device = caller.device()?;
         let mut tx = self.store.write().await?;
-        let previous = tx.exit_node(caller.device).await?;
+        let previous = tx.exit_node(device).await?;
         drop(tx);
         let approved = previous.is_some_and(|previous| previous.state == ExitState::Approved);
         let mut tx = if approved {
@@ -1058,9 +1083,9 @@ impl<C: Clock> Coordinator<C> {
         } else {
             self.store.write().await?
         };
-        tx.delete_exit_node(caller.device).await?;
+        tx.delete_exit_node(device).await?;
         if approved {
-            tx.record(crate::store::Changed::Device(caller.device));
+            tx.record(crate::store::Changed::Device(device));
         }
         tx.commit().await?;
         Ok(AdminReply::Done)
@@ -1252,6 +1277,7 @@ impl<C: Clock> Coordinator<C> {
             Settings {
                 posture_stale_secs: i64::from(settings.posture_stale_secs),
                 request_expiry_secs: i64::from(settings.request_expiry_secs),
+                people_admins_create_tokens: settings.people_admins_create_tokens,
             },
         )
         .await?;
@@ -1264,6 +1290,7 @@ fn settings_wire(settings: Settings) -> OrgSettings {
     OrgSettings {
         posture_stale_secs: u32::try_from(settings.posture_stale_secs).unwrap_or(u32::MAX),
         request_expiry_secs: u32::try_from(settings.request_expiry_secs).unwrap_or(u32::MAX),
+        people_admins_create_tokens: settings.people_admins_create_tokens,
     }
 }
 
@@ -1301,6 +1328,8 @@ fn invite_view(invite: &crate::model::Invite, now: Timestamp) -> InviteView {
         },
         groups: invite.groups.iter().copied().collect(),
         approval: invite.approval.required(),
+        created_by_token: None,
+        external_ref: None,
     }
 }
 

@@ -8,6 +8,8 @@
 //!   never sent to the server) to the app as `acequia://join?…`. Invite
 //!   links and open join links use it; no other path serves it.
 //! - `GET /healthz`.
+//! - `/api/v1/...`: the HTTP admin API ([`crate::api`]) when `[api]
+//!   enabled`; 404 otherwise.
 //!
 //! Every answer forbids caching, framing and referrers (the callback's
 //! query holds the provider's code).
@@ -29,6 +31,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::api::Api;
 use crate::model::Clock;
 use crate::service::{CallbackOutcome, CallbackQuery, Coordinator};
 
@@ -67,6 +70,7 @@ pub enum WebError {
 #[derive(Debug)]
 pub struct WebServer {
     listener: TcpListener,
+    api: Arc<Api>,
 }
 
 impl WebServer {
@@ -79,7 +83,18 @@ impl WebServer {
         let listener = TcpListener::bind(addr)
             .await
             .map_err(|source| WebError::Bind { addr, source })?;
-        Ok(Self { listener })
+        Ok(Self {
+            listener,
+            api: Arc::new(Api::from(crate::api::ApiSettings::default())),
+        })
+    }
+
+    /// Serves the HTTP admin API under `/api/v1` as `api` says (off unless
+    /// enabled).
+    #[must_use]
+    pub fn with_api(mut self, api: Api) -> Self {
+        self.api = Arc::new(api);
+        self
     }
 
     /// The bound address.
@@ -115,8 +130,8 @@ impl WebServer {
             };
             // Reap finished connections so the set stays small.
             while connections.try_join_next().is_some() {}
-            let stream = match accepted {
-                Ok((stream, _)) => stream,
+            let (stream, peer) = match accepted {
+                Ok(accepted) => accepted,
                 Err(error) => {
                     tracing::debug!(%error, "web accept failed");
                     continue;
@@ -124,12 +139,18 @@ impl WebServer {
             };
             let coordinator = Arc::clone(&coordinator);
             let pages = Arc::clone(&pages);
+            let api = Arc::clone(&self.api);
             connections.spawn(async move {
                 let _permit = permit;
                 let service = hyper::service::service_fn(move |request| {
                     let coordinator = Arc::clone(&coordinator);
                     let pages = Arc::clone(&pages);
-                    async move { Ok::<_, Infallible>(handle(&coordinator, &pages, &request).await) }
+                    let api = Arc::clone(&api);
+                    async move {
+                        Ok::<_, Infallible>(
+                            handle(&coordinator, &pages, &api, request, peer.ip()).await,
+                        )
+                    }
                 });
                 let served = hyper::server::conn::http1::Builder::new()
                     .timer(TokioTimer::new())
@@ -190,13 +211,18 @@ fn page(title: &str, body: &str, script: Option<&str>) -> String {
 async fn handle<C: Clock>(
     coordinator: &Coordinator<C>,
     pages: &Pages,
-    request: &Request<Incoming>,
+    api: &Api,
+    request: Request<Incoming>,
+    peer: std::net::IpAddr,
 ) -> Response<Full<Bytes>> {
-    if request.method() != Method::GET && request.method() != Method::HEAD {
-        return text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
-    }
     if request.uri().to_string().len() > MAX_TARGET {
         return text(StatusCode::URI_TOO_LONG, "request too long");
+    }
+    if request.uri().path() == "/api" || request.uri().path().starts_with("/api/") {
+        return Box::pin(crate::api::serve(api, coordinator, request, peer)).await;
+    }
+    if request.method() != Method::GET && request.method() != Method::HEAD {
+        return text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
     }
     match request.uri().path() {
         "/auth/callback" => callback(coordinator, request.uri().query().unwrap_or("")).await,
@@ -260,7 +286,7 @@ async fn callback<C: Clock>(coordinator: &Coordinator<C>, query: &str) -> Respon
     }
 }
 
-fn text(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
+pub(crate) fn text(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
     respond(
         status,
         Bytes::from_static(body.as_bytes()),
@@ -277,7 +303,11 @@ fn html(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
     response
 }
 
-fn respond(status: StatusCode, body: Bytes, kind: &'static str) -> Response<Full<Bytes>> {
+pub(crate) fn respond(
+    status: StatusCode,
+    body: Bytes,
+    kind: &'static str,
+) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(body));
     *response.status_mut() = status;
     let headers = response.headers_mut();

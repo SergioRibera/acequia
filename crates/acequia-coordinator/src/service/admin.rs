@@ -12,10 +12,12 @@
 //! push. The server resolves each [`Audience`] to devices and delivers the
 //! notices through its router, on whatever replica the sessions are.
 
+mod api;
 mod changes;
 mod posture;
 mod previews;
 mod requests;
+mod tokens;
 mod views;
 
 pub(super) use previews::Previews;
@@ -25,26 +27,45 @@ use std::collections::BTreeSet;
 use acequia_core::control::admin::{
     AdminCall, AdminError, AdminReply, Field, InviteTargetSpec, Notice, Problem, Role, WhoAmI,
 };
-use acequia_core::{DeviceId, UserId};
+use acequia_core::{DeviceId, TokenId, UserId};
 
 use super::{Coordinator, Reach};
 use crate::error::Error;
 use crate::model::Clock;
 
+pub use api::{
+    ApiInvite, ApiInviteTarget, ApiUserOrigin, CONTACT_EMAIL_MAX, EXTERNAL_REF_MAX, InviteMade,
+    MemberChange, UserFilter,
+};
 pub use changes::PEER_CAP;
 pub use posture::POSTURE_INTERVAL_SECS;
+pub use tokens::{
+    ACTIVITY_RETENTION_SECS, ApiCall, ApiCaller, CLAIM_WINDOW_SECS, KEY_RETENTION_SECS,
+    MAX_LIVE_TOKENS, TOKEN_RETENTION_SECS, TokenRefusal,
+};
 
 /// Pending requests one person may have at once.
 pub const MAX_PENDING_PER_AUTHOR: u32 = 20;
 
-/// Who makes a call: the session's device and its owner's roles.
+/// What a call came through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// The control session of this device.
+    Session(DeviceId),
+    /// The HTTP admin API with this token.
+    Token(TokenId),
+}
+
+/// Who makes a call: the session's device and its owner's roles, or an API
+/// token, the role it acts as and the person who created it (on whose
+/// behalf it acts).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
-    /// The session's device.
-    pub device: DeviceId,
-    /// Its owner.
+    /// The session or token.
+    pub via: Via,
+    /// The session device's owner, or the token's creator.
     pub user: UserId,
-    /// The owner's roles.
+    /// The owner's roles, or the token's role.
     pub roles: BTreeSet<Role>,
 }
 
@@ -62,6 +83,31 @@ enum Permission {
 }
 
 impl Caller {
+    /// The session's device; calls about the caller's own device are
+    /// refused to tokens.
+    fn device(&self) -> Result<DeviceId, AdminError> {
+        match self.via {
+            Via::Session(device) => Ok(device),
+            Via::Token(_) => Err(AdminError::Forbidden),
+        }
+    }
+
+    /// The token the call was made with.
+    pub(crate) const fn token(&self) -> Option<TokenId> {
+        match self.via {
+            Via::Session(_) => None,
+            Via::Token(token) => Some(token),
+        }
+    }
+
+    /// Refuses tokens: they never manage integrations.
+    fn require_session(&self) -> Result<(), AdminError> {
+        match self.via {
+            Via::Session(_) => Ok(()),
+            Via::Token(_) => Err(AdminError::Forbidden),
+        }
+    }
+
     fn holds(&self, role: Role) -> bool {
         self.roles.contains(&role)
     }
@@ -79,7 +125,7 @@ impl Caller {
     /// Whose accounts and devices people-admin actions of this caller
     /// reach: owners reach everyone, people admins only people without
     /// roles.
-    fn reach(&self) -> Reach {
+    pub(crate) fn reach(&self) -> Reach {
         if self.holds(Role::Owner) {
             Reach::Anyone
         } else {
@@ -201,11 +247,19 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::Withdraw { id } => ("request.withdraw", id.to_string()),
         AdminCall::RequestUpdate { id, .. } => ("request.update", id.to_string()),
         AdminCall::DnsProfileCreate { profile } => ("dns.profile.create", profile.name.clone()),
+        AdminCall::TokenClaim { id } => ("token.claim", id.to_string()),
+        AdminCall::TokenRevoke { id, .. } => ("token.revoke", id.to_string()),
         AdminCall::SettingsSet { settings } => (
             "settings.set",
             format!(
-                "posture {} s, requests {} s",
-                settings.posture_stale_secs, settings.request_expiry_secs
+                "posture {} s, requests {} s{}",
+                settings.posture_stale_secs,
+                settings.request_expiry_secs,
+                if settings.people_admins_create_tokens {
+                    ", people admins create tokens"
+                } else {
+                    ""
+                }
             ),
         ),
         AdminCall::WhoAmI
@@ -232,7 +286,13 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::DnsGroup { .. }
         | AdminCall::Shares
         | AdminCall::Settings
-        | AdminCall::PendingDevices => return None,
+        | AdminCall::PendingDevices
+        | AdminCall::Tokens { .. }
+        | AdminCall::Token { .. }
+        | AdminCall::TokenActivity { .. }
+        | AdminCall::TokenDelegable
+        // Versioned: the version records it.
+        | AdminCall::TokenCreate { .. } => return None,
     })
 }
 
@@ -364,7 +424,14 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::Withdraw { .. }
             | AdminCall::RequestUpdate { .. }
             | AdminCall::DeviceApprove { .. }
-            | AdminCall::DeviceReject { .. } => Err(AdminError::Forbidden),
+            | AdminCall::DeviceReject { .. }
+            | AdminCall::Tokens { .. }
+            | AdminCall::Token { .. }
+            | AdminCall::TokenActivity { .. }
+            | AdminCall::TokenDelegable
+            | AdminCall::TokenCreate { .. }
+            | AdminCall::TokenClaim { .. }
+            | AdminCall::TokenRevoke { .. } => Err(AdminError::Forbidden),
         }
     }
 
@@ -379,7 +446,7 @@ impl<C: Clock> Coordinator<C> {
         let roles = tx.roles_of(found.owner).await?;
         tx.commit().await?;
         Ok(Caller {
-            device,
+            via: Via::Session(device),
             user: found.owner,
             roles,
         })
@@ -393,20 +460,32 @@ impl<C: Clock> Coordinator<C> {
         call: AdminCall,
         online: &(dyn Fn(DeviceId) -> bool + Sync),
     ) -> AdminOutcome {
+        match self.caller(device).await {
+            Ok(caller) => self.admin_as(&caller, call, online).await,
+            Err(error) => AdminOutcome {
+                result: Err(refused(error)),
+                notices: Vec::new(),
+            },
+        }
+    }
+
+    /// Runs an admin call for `caller` (a session's device owner, or an
+    /// API token), recording non-versioned changes in the audit log.
+    pub async fn admin_as(
+        &self,
+        caller: &Caller,
+        call: AdminCall,
+        online: &(dyn Fn(DeviceId) -> bool + Sync),
+    ) -> AdminOutcome {
         let mut notices = Vec::new();
         let audit = audited(&call);
-        let result = match self.caller(device).await {
-            Ok(caller) => {
-                let result = self.call(&caller, call, online, &mut notices).await;
-                if let (Ok(_), Some((action, subject))) = (&result, audit)
-                    && let Err(error) = self.record_audit(caller.user, action, &subject).await
-                {
-                    tracing::error!(%error, action, "cannot record an admin action");
-                }
-                result
-            }
-            Err(error) => Err(refused(error)),
-        };
+        // Boxed: one arm per call makes the future large.
+        let result = Box::pin(self.call(caller, call, online, &mut notices)).await;
+        if let (Ok(_), Some((action, subject))) = (&result, audit)
+            && let Err(error) = self.record_audit(caller, action, &subject).await
+        {
+            tracing::error!(%error, action, "cannot record an admin action");
+        }
         if result.is_err() {
             notices.clear();
         }
@@ -426,7 +505,7 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<AdminReply, AdminError> {
         match call {
             AdminCall::WhoAmI => self.who_am_i(caller).await,
-            AdminCall::MyPosture => self.posture_view(caller.device).await,
+            AdminCall::MyPosture => self.posture_view(caller.device()?).await,
             AdminCall::ExplainSelf { target } => self.explain_self(caller, target).await,
             AdminCall::ExitAdvertise { region } => {
                 self.advertise_exit(caller, &region, notices).await
@@ -514,8 +593,16 @@ impl<C: Clock> Coordinator<C> {
                 approval,
             } => {
                 caller.require(Permission::People)?;
-                self.admin_create_invite(caller, target, max_uses, ttl_secs, groups, approval)
-                    .await
+                self.admin_create_invite(
+                    caller,
+                    target,
+                    max_uses,
+                    ttl_secs,
+                    groups,
+                    approval,
+                    &super::invites::InviteOrigin::default(),
+                )
+                .await
             }
             AdminCall::PendingDevices => {
                 caller.require(Permission::Read)?;
@@ -634,6 +721,18 @@ impl<C: Clock> Coordinator<C> {
                 caller.require(Permission::Owner)?;
                 self.set_settings(settings).await
             }
+            AdminCall::Tokens { state, cursor } => self.token_views(caller, state, cursor).await,
+            AdminCall::Token { id } => self.token_detail(caller, id).await,
+            AdminCall::TokenActivity { id, before } => {
+                self.token_activity(caller, id, before).await
+            }
+            AdminCall::TokenDelegable => self.token_delegable(caller).await,
+            AdminCall::TokenCreate { spec, note } => {
+                self.create_token(caller, spec, &note, online, notices)
+                    .await
+            }
+            AdminCall::TokenClaim { id } => self.claim_token(caller, id).await,
+            AdminCall::TokenRevoke { id, reason } => self.revoke_token(caller, id, &reason).await,
         }
     }
 
@@ -654,14 +753,20 @@ impl<C: Clock> Coordinator<C> {
             user: caller.user,
             name: user.name.to_string(),
             roles: caller.roles.iter().copied().collect(),
-            device: caller.device,
+            device: caller.device()?,
             policy_version: version,
         }))
     }
 
-    async fn record_audit(&self, actor: UserId, action: &str, subject: &str) -> Result<(), Error> {
+    async fn record_audit(
+        &self,
+        caller: &Caller,
+        action: &str,
+        subject: &str,
+    ) -> Result<(), Error> {
         let mut tx = self.store.write().await?;
-        tx.audit(actor, action, subject, self.now()).await?;
+        tx.audit_token(caller.user, caller.token(), action, subject, self.now())
+            .await?;
         tx.commit().await?;
         Ok(())
     }

@@ -75,7 +75,7 @@ pub(super) fn conflicts(a: &str, b: &str) -> bool {
 
 /// What applying a change writes.
 #[derive(Clone, Debug)]
-enum Effect {
+pub(super) enum Effect {
     /// A new policy text.
     Policy(String),
     Exit {
@@ -103,6 +103,8 @@ enum Effect {
         member: Member,
         join: bool,
     },
+    /// An unclaimed API token.
+    Token(Box<wire::TokenSpec>),
 }
 
 /// A change ready to apply.
@@ -120,6 +122,29 @@ pub(super) struct Prepared {
     warnings: Vec<wire::ImpactWarning>,
     /// The candidate policy, for rule changes.
     candidate: Option<Policy>,
+}
+
+impl Prepared {
+    /// A change that touches neither rules nor access and has no inverse.
+    pub(super) const fn new(
+        change: Change,
+        subject: String,
+        summary: String,
+        effect: Effect,
+        version: u64,
+    ) -> Self {
+        Self {
+            change,
+            subject,
+            summary,
+            rule: None,
+            inverse: None,
+            effect,
+            version,
+            warnings: Vec::new(),
+            candidate: None,
+        }
+    }
 }
 
 /// The role a change is made as: the specific role when the caller holds
@@ -141,6 +166,21 @@ fn acting_role(caller: &Caller, change: &Change) -> Option<Role> {
         | Change::Undo { .. } => (Some(Role::NetworkAdmin), Permission::Network),
         Change::Membership { .. } => (Some(Role::PeopleAdmin), Permission::People),
         Change::RoleSet { .. } => (None, Permission::Owner),
+        // Tokens never manage integrations. Owners create tokens as owners;
+        // people admins (when owners allow it) as people admins, so the
+        // approval rules of their role apply.
+        Change::TokenCreate(_) => {
+            if caller.token().is_some() {
+                return None;
+            }
+            return if caller.holds(Role::Owner) {
+                Some(Role::Owner)
+            } else if caller.holds(Role::PeopleAdmin) {
+                Some(Role::PeopleAdmin)
+            } else {
+                None
+            };
+        }
     };
     if !caller.may(permission) {
         return None;
@@ -376,6 +416,7 @@ impl<C: Clock> Coordinator<C> {
                     candidate: None,
                 }
             }
+            Change::TokenCreate(spec) => self.prepare_token(&mut tx, spec, version).await?,
             Change::Membership {
                 group,
                 member,
@@ -888,6 +929,10 @@ impl<C: Clock> Coordinator<C> {
                 };
                 (current_source, false)
             }
+            Effect::Token(spec) => {
+                self.insert_token(&mut tx, spec, &meta, now).await?;
+                (current_source, false)
+            }
         };
         let saved = tx
             .insert_policy_version(self.org, &source, now, changed)
@@ -1072,6 +1117,7 @@ impl<C: Clock> Coordinator<C> {
         if self.role_size(role).await? <= 1 {
             let meta = VersionMeta {
                 author: Some(caller.user),
+                author_token: caller.token(),
                 note: note.to_owned(),
                 ..VersionMeta::default()
             };
@@ -1119,6 +1165,7 @@ impl<C: Clock> Coordinator<C> {
             reason: String::new(),
             applied_version: None,
             revision: 0,
+            author_token: caller.token(),
         };
         // Counted and inserted under one lock, so concurrent submissions
         // cannot pass the cap together.
@@ -1162,6 +1209,27 @@ impl<C: Clock> Coordinator<C> {
             audience: Audience::Admins,
             notice: Notice::PolicyChanged { version },
         });
+        if let Change::TokenCreate(spec) = &applied.change
+            && spec.lifetime == wire::TokenLifetime::Never
+        {
+            let mut tx = self.store.read().await?;
+            let token = tx.token_by_name(self.org, &spec.name).await?;
+            let author = tx.policy_version(self.org, version).await?;
+            tx.commit().await?;
+            if let (Some(token), Some(author)) = (token, author.and_then(|row| row.meta.author)) {
+                notices.push(Dispatch {
+                    audience: Audience::Approvers {
+                        role: Role::Owner,
+                        except: None,
+                    },
+                    notice: Notice::Admin(wire::AdminEvent::TokenWithoutExpiry {
+                        token: token.id,
+                        name: token.name,
+                        by: author,
+                    }),
+                });
+            }
+        }
         for stale in self.pending_on(&applied.subject, request).await? {
             notices.push(Dispatch {
                 audience: Audience::Users(BTreeSet::from([stale.author])),
@@ -1203,6 +1271,7 @@ impl<C: Clock> Coordinator<C> {
         self.reprepare(request).await?;
         let meta = VersionMeta {
             author: Some(request.author),
+            author_token: request.author_token,
             approver: Some(approver.user),
             request: Some(request.id),
             note: request.note.clone(),
@@ -1260,6 +1329,23 @@ impl<C: Clock> Coordinator<C> {
         Ok(version)
     }
 
+    /// Applies `change` as the server operator with `meta` (an author on
+    /// whose behalf it is made, say): one version without approval.
+    pub(super) async fn apply_operator_change(
+        &self,
+        change: Change,
+        meta: VersionMeta,
+    ) -> Result<u64, AdminError> {
+        let by = Applier {
+            reach: Reach::Anyone,
+            limited: None,
+        };
+        let (version, _) = self
+            .apply(&change, meta, None, None, by, &|_| false)
+            .await?;
+        Ok(version)
+    }
+
     pub(super) fn acting_role_for(caller: &Caller, change: &Change) -> Option<Role> {
         acting_role(caller, change)
     }
@@ -1276,6 +1362,14 @@ impl<C: Clock> Coordinator<C> {
         caller: &Caller,
         change: &Change,
     ) -> Result<(), AdminError> {
+        if let Change::TokenCreate(spec) = change {
+            // Delegation never widens: only roles the caller may hand out.
+            return if self.delegable_roles(caller).await?.contains(&spec.role) {
+                Ok(())
+            } else {
+                Err(AdminError::Forbidden)
+            };
+        }
         let Change::Membership {
             group,
             member,
@@ -1391,7 +1485,7 @@ impl Measurement {
                 }
                 Ok(Self::Done(Box::new(impact)))
             }
-            Effect::Share(_) | Effect::ShareDelete(_) | Effect::Role { .. } => {
+            Effect::Share(_) | Effect::ShareDelete(_) | Effect::Role { .. } | Effect::Token(_) => {
                 Ok(Self::Done(Box::default()))
             }
         }

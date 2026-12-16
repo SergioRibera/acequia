@@ -3,6 +3,7 @@
 mod access;
 mod output;
 mod serve;
+mod tokens;
 
 use std::io::Read as _;
 use std::net::SocketAddr;
@@ -121,6 +122,9 @@ enum AdminCommand {
     },
     /// Show the latest admin actions that are not policy versions.
     Audit,
+    /// Manage API tokens of the HTTP admin API.
+    #[command(subcommand)]
+    Token(tokens::TokenCommand),
     /// Explain why one device may or may not reach another now.
     Explain {
         /// Connecting device, name or id.
@@ -723,6 +727,7 @@ impl AdminCommand {
             Self::Settings(command) => command.run(admin).await?,
             Self::Posture { device } => access::posture(admin, &device).await?,
             Self::Audit => access::audit(admin).await?,
+            Self::Token(command) => command.run(admin).await?,
             Self::Explain { from, to, port } => {
                 access::explain(admin, &from, &to, port.as_deref()).await?;
             }

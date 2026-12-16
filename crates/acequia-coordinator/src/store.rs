@@ -17,6 +17,7 @@ mod netmaps;
 mod orgs;
 mod policies;
 mod replicas;
+mod tokens;
 mod users;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +37,8 @@ pub(crate) use changes::{Changed, Span};
 pub(crate) use devices::NewDevice;
 pub(crate) use logins::{LoginOutcome, LoginRow};
 pub(crate) use netmaps::Slot;
+pub(crate) use tokens::{ActivityRow, TokenRow};
+pub use tokens::{AuditRow, KeyUse};
 
 static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
 static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
