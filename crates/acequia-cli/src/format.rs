@@ -27,6 +27,18 @@ pub fn status_report(status: &Status) -> String {
     }
     let state = if status.want_up { "up" } else { "down" };
     let _ = writeln!(out, "state:       {state}");
+    if let Some(switch) = &status.switch {
+        let step = match switch.step {
+            acequia_ipc::SwitchStep::Leaving => "leaving the previous network".to_owned(),
+            acequia_ipc::SwitchStep::Verifying => "checking the held netmap".to_owned(),
+            acequia_ipc::SwitchStep::Applying => "connecting".to_owned(),
+            acequia_ipc::SwitchStep::Up => "up".to_owned(),
+            acequia_ipc::SwitchStep::Unreachable { next_attempt } => {
+                format!("no answer from the coordinator, next try in {next_attempt} s")
+            }
+        };
+        let _ = writeln!(out, "switching:   {step}");
+    }
     let session = session_text(&status.session);
     let _ = writeln!(out, "session:     {session}");
     let tunnel = match &status.tunnel {
