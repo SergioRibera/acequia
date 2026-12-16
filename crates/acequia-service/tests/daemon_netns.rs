@@ -545,7 +545,9 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
         "{error}"
     );
 
-    // A link of another organization is refused while registered.
+    // A link of another organization adds a network aside; this one pins
+    // a key the coordinator does not present, so nothing is saved and the
+    // active network stays.
     let foreign = InviteLink::new(
         control.invite().await.parse().unwrap(),
         None,
@@ -559,14 +561,12 @@ async fn a_link_joins_with_the_keys_it_pins_and_an_impostor_gets_nothing() {
         .await
         .unwrap_err();
     assert!(
-        matches!(
-            &error,
-            acequia_cli::CliError::Client(acequia_ipc::ClientError::Service(IpcError::Join(
-                JoinError::OtherNetwork { domain }
-            ))) if domain.as_str() == "acme.example"
-        ),
+        matches!(&error, acequia_cli::CliError::Login(reason) if reason.contains("organization")),
         "{error}"
     );
+    let status = fetch_status(&client).await;
+    assert!(matches!(status.login, LoginState::LoggedIn(_)));
+    assert_eq!(status.network, Some(link.org_key().org_id()));
     daemon.shutdown().await;
     control.stop().await;
 }
