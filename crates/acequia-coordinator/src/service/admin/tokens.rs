@@ -34,6 +34,8 @@ pub const TOKEN_RETENTION_SECS: i64 = 90 * 86_400;
 pub const ACTIVITY_RETENTION_SECS: i64 = 90 * 86_400;
 /// Time an idempotency key is honoured.
 pub const KEY_RETENTION_SECS: i64 = 24 * 3_600;
+/// `token.expiring` goes out this long before a token expires.
+const EXPIRING_NOTICE_SECS: i64 = 7 * 86_400;
 /// Least time between two writes of a token's last use.
 const TOUCH_INTERVAL_SECS: i64 = 60;
 
@@ -805,6 +807,26 @@ impl<C: Clock> Coordinator<C> {
             Timestamp(now.0.saturating_sub(KEY_RETENTION_SECS)),
         )
         .await?;
+        let expiring = tx
+            .take_expiring_tokens(
+                self.org,
+                now,
+                Timestamp(now.0.saturating_add(EXPIRING_NOTICE_SECS)),
+            )
+            .await?;
+        for (token, name, expires_at) in expiring {
+            let data = crate::service::webhooks::EventData {
+                token: Some(crate::service::webhooks::Named::new(token, name)),
+                expires_at: Some(expires_at.to_string()),
+                ..crate::service::webhooks::EventData::default()
+            };
+            self.emit(
+                &mut tx,
+                acequia_core::control::admin::EventType::TokenExpiring,
+                data,
+            )
+            .await?;
+        }
         tx.commit().await?;
         if unclaimed > 0 {
             tracing::info!(unclaimed, "API tokens not claimed in time were revoked");

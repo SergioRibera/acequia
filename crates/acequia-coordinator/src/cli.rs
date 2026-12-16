@@ -4,6 +4,7 @@ mod access;
 mod output;
 mod serve;
 mod tokens;
+mod webhooks;
 
 use std::io::Read as _;
 use std::net::SocketAddr;
@@ -132,6 +133,9 @@ enum AdminCommand {
     /// Manage API tokens of the HTTP admin API.
     #[command(subcommand)]
     Token(tokens::TokenCommand),
+    /// Manage webhooks.
+    #[command(subcommand)]
+    Webhook(webhooks::WebhookCommand),
     /// Explain why one device may or may not reach another now.
     Explain {
         /// Connecting device, name or id.
@@ -749,6 +753,7 @@ impl AdminCommand {
             Self::Posture { device } => access::posture(admin, &device).await?,
             Self::Audit => access::audit(admin).await?,
             Self::Token(command) => command.run(admin).await?,
+            Self::Webhook(command) => command.run(open(settings).await?, settings).await?,
             Self::Explain { from, to, port } => {
                 access::explain(admin, &from, &to, port.as_deref()).await?;
             }

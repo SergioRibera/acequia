@@ -110,7 +110,7 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
         }
     }
     let key = settings.transport_key_file.load()?;
-    let admin = open(settings).await?;
+    let admin = super::webhooks::with_webhooks(open(settings).await?, settings).await?;
     let admin = match invite_links(settings, &key) {
         Some(links) => admin.with_invite_links(links),
         None => admin,

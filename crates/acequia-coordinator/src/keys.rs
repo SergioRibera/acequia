@@ -10,6 +10,9 @@
 //! - [`TransportKeyFile`]: the coordinator's X25519 static key for the zudp
 //!   control transport, which nodes pin, one line
 //!   `acequia-coordinator-key v1 <64 hex digits>`.
+//! - [`IntegrationsKeyFile`]: the key webhook signing secrets are sealed
+//!   under in the database ([`IntegrationsKey`]), one line
+//!   `acequia-integrations-key v1 <64 hex digits>`.
 //!
 //! Every copy of a secret this module makes (the file's text, the decoded
 //! bytes) is wiped with `zeroize` before it is freed, errors included; the
@@ -157,6 +160,180 @@ impl TransportKeyFile {
     pub fn load(&self) -> Result<StaticKeypair, KeyError> {
         let secret = self.0.load()?;
         Ok(StaticKeypair::from_secret(&secret))
+    }
+}
+
+/// Location of the integrations key file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntegrationsKeyFile(SecretFile);
+
+impl From<PathBuf> for IntegrationsKeyFile {
+    fn from(path: PathBuf) -> Self {
+        Self(SecretFile {
+            path,
+            header: "acequia-integrations-key v1 ",
+        })
+    }
+}
+
+impl IntegrationsKeyFile {
+    /// The file's path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0.path
+    }
+
+    /// Writes `key` to a new file, creating private parent directories as
+    /// needed.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::Exists`] when the file exists, [`KeyError::Io`] when it
+    /// cannot be written.
+    pub fn create(&self, key: &IntegrationsKey) -> Result<(), KeyError> {
+        self.0.create(&key.0)
+    }
+
+    /// Reads the key.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError`] when the file is missing, unreadable, accessible to
+    /// other users (Unix) or malformed.
+    pub fn load(&self) -> Result<IntegrationsKey, KeyError> {
+        Ok(IntegrationsKey(self.0.load()?))
+    }
+
+    /// Reads the key, creating the file with a fresh key when it does not
+    /// exist yet; whether it was created.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError`] as [`Self::load`] and [`Self::create`];
+    /// [`KeyError::Io`] when no randomness is available.
+    pub fn load_or_create(&self) -> Result<(IntegrationsKey, bool), KeyError> {
+        match self.load() {
+            Ok(key) => Ok((key, false)),
+            Err(KeyError::Missing { .. }) => {
+                let key = IntegrationsKey::generate().map_err(|error| KeyError::Io {
+                    op: "generate a key for",
+                    path: self.0.path.clone(),
+                    source: io::Error::other(error),
+                })?;
+                self.create(&key)?;
+                Ok((key, true))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Deletes the file (a key another replica's did not match).
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::Io`].
+    pub fn remove(&self) -> Result<(), KeyError> {
+        self.0.remove()
+    }
+}
+
+/// The key webhook signing secrets are sealed under (ChaCha20-Poly1305,
+/// a random nonce per seal, the webhook's id as associated data, so a
+/// sealed secret moved to another row does not open). Wiped on drop.
+#[derive(Clone)]
+pub struct IntegrationsKey(Zeroizing<[u8; 32]>);
+
+impl std::fmt::Debug for IntegrationsKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IntegrationsKey(<redacted>)")
+    }
+}
+
+/// A sealed secret did not open: another key, or a corrupt value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a sealed secret does not open with integrations.key")]
+pub struct UnsealError;
+
+/// Bytes of the nonce in front of a sealed value.
+const NONCE_LEN: usize = 12;
+
+impl IntegrationsKey {
+    /// A fresh random key.
+    ///
+    /// # Errors
+    ///
+    /// When the operating system has no randomness.
+    pub fn generate() -> Result<Self, getrandom::Error> {
+        let mut key = Zeroizing::new([0u8; 32]);
+        getrandom::fill(key.as_mut())?;
+        Ok(Self(key))
+    }
+
+    /// The key from its 32 bytes (tests and tools).
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    /// A value the database keeps so replicas can tell they hold the same
+    /// key without storing it.
+    #[must_use]
+    pub fn check(&self) -> [u8; 32] {
+        blake3::derive_key("acequia 2026-12-16 integrations key check", self.0.as_ref())
+    }
+
+    fn cipher(&self) -> ring::aead::LessSafeKey {
+        let unbound = ring::aead::UnboundKey::new(&ring::aead::CHACHA20_POLY1305, self.0.as_ref())
+            .expect("invariant: ChaCha20-Poly1305 keys are 32 bytes");
+        ring::aead::LessSafeKey::new(unbound)
+    }
+
+    /// Seals `secret` bound to `context`: nonce, ciphertext and tag.
+    ///
+    /// # Errors
+    ///
+    /// When the operating system has no randomness.
+    ///
+    /// # Panics
+    ///
+    /// Never: secrets are far below the AEAD's length limit.
+    pub fn seal(&self, context: &[u8], secret: &[u8]) -> Result<Vec<u8>, getrandom::Error> {
+        let mut nonce = [0u8; NONCE_LEN];
+        getrandom::fill(&mut nonce)?;
+        let mut sealed = Vec::with_capacity(NONCE_LEN + secret.len() + 16);
+        sealed.extend_from_slice(&nonce);
+        let mut body = Zeroizing::new(secret.to_vec());
+        let tag = self
+            .cipher()
+            .seal_in_place_separate_tag(
+                ring::aead::Nonce::assume_unique_for_key(nonce),
+                ring::aead::Aad::from(context),
+                body.as_mut_slice(),
+            )
+            .expect("invariant: secrets are far below the AEAD length limit");
+        sealed.extend_from_slice(&body);
+        sealed.extend_from_slice(tag.as_ref());
+        Ok(sealed)
+    }
+
+    /// Opens what [`Self::seal`] made for `context`.
+    ///
+    /// # Errors
+    ///
+    /// [`UnsealError`] for another key, another context or a corrupt value.
+    pub fn open(&self, context: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, UnsealError> {
+        let (nonce, body) = sealed.split_at_checked(NONCE_LEN).ok_or(UnsealError)?;
+        let nonce = <[u8; NONCE_LEN]>::try_from(nonce).map_err(|_| UnsealError)?;
+        let mut body = Zeroizing::new(body.to_vec());
+        let plain = self
+            .cipher()
+            .open_in_place(
+                ring::aead::Nonce::assume_unique_for_key(nonce),
+                ring::aead::Aad::from(context),
+                body.as_mut_slice(),
+            )
+            .map_err(|_| UnsealError)?;
+        Ok(Zeroizing::new(plain.to_vec()))
     }
 }
 
@@ -322,6 +499,33 @@ mod tests {
             assert_eq!(mode(&dir.path().join("state")), 0o700);
             fs::set_permissions(file.path(), fs::Permissions::from_mode(0o644)).unwrap();
             assert!(matches!(file.load(), Err(KeyError::Permissions { .. })));
+        }
+    }
+
+    #[test]
+    fn integrations_key_seals_per_context_and_is_created_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = IntegrationsKeyFile::from(dir.path().join("state").join("integrations.key"));
+        let (key, created) = file.load_or_create().unwrap();
+        assert!(created);
+        let (again, created) = file.load_or_create().unwrap();
+        assert!(!created);
+        assert_eq!(key.check(), again.check());
+        let sealed = key.seal(b"webhook-1", b"secret bytes").unwrap();
+        assert!(!sealed.windows(6).any(|w| w == b"secret"));
+        assert_eq!(
+            again.open(b"webhook-1", &sealed).unwrap().as_slice(),
+            b"secret bytes"
+        );
+        assert_eq!(key.open(b"webhook-2", &sealed), Err(UnsealError));
+        let other = IntegrationsKey::generate().unwrap();
+        assert_eq!(other.open(b"webhook-1", &sealed), Err(UnsealError));
+        assert_ne!(other.check(), key.check());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(file.path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
         }
     }
 

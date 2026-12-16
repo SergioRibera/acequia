@@ -169,6 +169,21 @@ pub enum Error {
     /// A provider login or a registration without an invite was refused.
     #[error("login refused: {0}")]
     Login(LoginRejection),
+    /// Webhook secrets need integrations.key, which this replica was not
+    /// given.
+    #[error("no integrations key; webhooks need integrations.key in the state directory")]
+    NoIntegrationsKey,
+    /// integrations.key is not the key the other replicas use.
+    #[error(
+        "integrations.key does not match the key of the other replicas; copy theirs into the state directory"
+    )]
+    IntegrationsKeyMismatch,
+    /// A webhook secret did not open with integrations.key.
+    #[error("a webhook secret does not open with integrations.key")]
+    Unseal(#[from] crate::keys::UnsealError),
+    /// An event could not be encoded.
+    #[error("cannot encode an event")]
+    Event(#[source] serde_json::Error),
 }
 
 impl Error {
@@ -186,6 +201,10 @@ impl Error {
             Self::DeviceRevoked(_) => ControlError::NotAuthenticated,
             Self::Login(reason) => ControlError::EnrollRejected(*reason),
             Self::Store(_)
+            | Self::NoIntegrationsKey
+            | Self::IntegrationsKeyMismatch
+            | Self::Unseal(_)
+            | Self::Event(_)
             | Self::Key(_)
             | Self::Randomness(_)
             | Self::NotInitialized

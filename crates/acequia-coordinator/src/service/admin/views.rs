@@ -1101,14 +1101,44 @@ impl<C: Clock> Coordinator<C> {
         let mut tx = self.store.read().await?;
         let exit = tx.exit_node(device).await?;
         tx.commit().await?;
-        if exit.is_none_or(|exit| exit.state != ExitState::Approved) {
+        let Some(exit) = exit.filter(|exit| exit.state == ExitState::Approved) else {
             return Ok(Vec::new());
-        }
+        };
+        let exit = Some(exit);
         // An exit node coming back is told only after it was told down (the
         // server keeps that); going down at most once per cooldown.
         if !up && !self.exit_notice_due(device, ExitNotice::Down) {
             return Ok(Vec::new());
         }
+        let users_now = self
+            .on_snapshot(|snapshot| {
+                snapshot
+                    .compiler
+                    .exit_users(device)
+                    .map(|users| users.len())
+            })
+            .await?
+            .ok()
+            .and_then(|users| u32::try_from(users).ok());
+        let mut tx = self.store.read().await?;
+        let found = tx.device(device).await?;
+        tx.commit().await?;
+        let data = crate::service::webhooks::EventData {
+            exit: Some(crate::service::webhooks::Exit {
+                device: crate::service::webhooks::id(device),
+                name: found.map(|found| found.name.to_string()),
+                region: exit.map(|exit| exit.region),
+            }),
+            users_now,
+            ..crate::service::webhooks::EventData::default()
+        };
+        let kind = if up {
+            wire::EventType::ExitUp
+        } else {
+            wire::EventType::ExitDown
+        };
+        self.emit_runtime(&format!("exit:{}", device.local()), kind, data)
+            .await?;
         let event = if up {
             wire::AdminEvent::ExitNodeUp { device }
         } else {

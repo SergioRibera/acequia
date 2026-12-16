@@ -15,6 +15,7 @@ mod netmap;
 mod policy;
 mod replicas;
 mod users;
+pub(crate) mod webhooks;
 
 use std::collections::BTreeSet;
 
@@ -43,6 +44,12 @@ pub use netmap::{
     Affected, DEFAULT_INCREMENTAL_LIMIT, NetmapCacheStats, NetmapUpdate, PolicyReport,
 };
 pub use users::ClaimTarget;
+pub use webhooks::{
+    DELIVERY_RETENTION_SECS, DeliveryRound, FAILING_NOTICE_AFTER_SECS, HELD_MAX, LEASE_SECS,
+    MAX_ATTEMPTS, PAUSE_AFTER_EVENTS, PAUSE_AFTER_SECS, PAYLOAD_MAX, REPLICA_IN_FLIGHT,
+    RETRY_DELAYS, ROTATION_GRACE_SECS, RUNTIME_WINDOW_SECS, SECRET_CLAIM_SECS, WEBHOOK_IN_FLIGHT,
+    WebhookDestinations, next_delay, secret as webhook_secret,
+};
 
 use crate::error::Error;
 use crate::keys::OrgKeyFile;
@@ -69,6 +76,9 @@ pub struct Coordinator<C = SystemClock> {
     exit_notices: std::sync::Mutex<
         std::collections::HashMap<(acequia_core::DeviceId, ExitNotice), Timestamp>,
     >,
+    /// The key webhook secrets are sealed under and where webhooks may
+    /// deliver.
+    webhooks: webhooks::Settings,
 }
 
 impl<C> std::fmt::Debug for Coordinator<C> {
@@ -145,6 +155,7 @@ impl<C: Clock> Coordinator<C> {
             enrollment: login::Enrollment::default(),
             previews: admin::Previews::default(),
             exit_notices: std::sync::Mutex::default(),
+            webhooks: webhooks::Settings::default(),
         }
     }
 

@@ -181,6 +181,25 @@ impl<C: Clock> Coordinator<C> {
         } else {
             None
         };
+        if let Some(event) = &notice {
+            let (kind, checks) = match event {
+                AccessEvent::PostureFailing { checks, .. } => (
+                    acequia_core::control::admin::EventType::PostureFailing,
+                    Some(checks.iter().map(ToString::to_string).collect()),
+                ),
+                _ => (acequia_core::control::admin::EventType::PostureOk, None),
+            };
+            let mut tx = self.store.read().await?;
+            let found = tx.device(device).await?;
+            let mut data = match &found {
+                Some(found) => self.device_event(&mut tx, found).await?,
+                None => crate::service::webhooks::EventData::default(),
+            };
+            tx.commit().await?;
+            data.checks = checks;
+            self.emit_runtime(&format!("posture:{}", device.local()), kind, data)
+                .await?;
+        }
         Ok(notice
             .into_iter()
             .map(|event| Dispatch {

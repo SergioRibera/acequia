@@ -100,6 +100,20 @@ impl<C: Clock> Coordinator<C> {
         let now = self.now();
         tx.revoke_device(device, now).await?;
         current.revoked_at = Some(now);
+        let mut data = self.device_event(&mut tx, &current).await?;
+        data.reason = Some(
+            match super::webhooks::actor() {
+                Some(super::webhooks::Actor::Token(_)) => "token",
+                Some(super::webhooks::Actor::User(_)) | None => "admin",
+            }
+            .to_owned(),
+        );
+        self.emit(
+            &mut tx,
+            acequia_core::control::admin::EventType::DeviceRevoked,
+            data,
+        )
+        .await?;
         tx.commit().await?;
         tracing::info!(%device, "device revoked");
         Ok(current)
@@ -120,6 +134,19 @@ impl<C: Clock> Coordinator<C> {
         tx.revoke_device(device, now).await?;
         tx.audit(current.owner, "device.leave", &device.to_string(), now)
             .await?;
+        let mut data = self.device_event(&mut tx, &current).await?;
+        data.reason = Some("left".to_owned());
+        data.by = Some(super::webhooks::By {
+            kind: "user".to_owned(),
+            id: super::webhooks::id(current.owner),
+            name: data.user.as_ref().and_then(|user| user.name.clone()),
+        });
+        self.emit(
+            &mut tx,
+            acequia_core::control::admin::EventType::DeviceRevoked,
+            data,
+        )
+        .await?;
         tx.commit().await?;
         tracing::info!(%device, "device left");
         Ok(())
