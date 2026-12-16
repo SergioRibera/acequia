@@ -34,7 +34,7 @@ One UI everywhere. On desktop it is the tray popover (360 by 600) of the
 | Page | Content |
 |---|---|
 | 00 - Fundamentos | Semantic colours (light/dark), type scale (Inter Tight), spacing and shape, UX decisions |
-| 01 - Componentes | 30 component families with variants; `Theme` is a variant property |
+| 01 - Componentes | 31 component families (SecretField added for page 10) with variants; `Theme` is a variant property |
 | 02 - Flujo | Navigation map per tab and role, including the invite-link column |
 | 03 - Tray - Miembro | O1 to O7 onboarding, M01 to M23 member screens, T1 tray icon and native menu |
 | 04 - Tray - Admin | A01 to A12 and A17 to A24 admin screens (A13 to A16 removed, see page 07) |
@@ -43,7 +43,7 @@ One UI everywhere. On desktop it is the tray popover (360 by 600) of the
 | 07 Admin - Reglas de acceso | P01 to P30 and MP boards, see `design/policy-editor.md` |
 | 08 Invitaciones - enlace y QR | J01 to J06 join from a link, E01 to E08 link errors, I01 to I03 invite pickers, MJ01 to MJ05 mobile, see `design/invites.md` |
 | 09 Redes - cambio rapido | N01 to N20 switcher, switching, edge states, saved-network management, the end of joining an additional network and the 10-network limit; MN01 to MN08 mobile; DN01 to DN07 dark; see `design/networks.md` |
-| 10 Admin - Integraciones | G01 to G03 navigation; K01 to K15 API tokens; W01 to W13 webhooks; S01 to S12 SCIM provisioning; H01 to H04 HR onboarding through the API; MI01 to MI09 mobile; DI01 to DI09 dark. Contract in `design/integrations.md` |
+| 10 Admin - Integraciones | G01 to G06 navigation and per-role hubs; K01 to K22 API tokens (never-expiring, people-admin and read-only views); W01 to W14 webhooks (content choice, read-only detail); S01 to S12 SCIM provisioning; H01 to H04 HR onboarding through the API; MI01 to MI10 mobile; DI01 to DI10 dark. Contract in `design/integrations.md` |
 
 ## Components
 

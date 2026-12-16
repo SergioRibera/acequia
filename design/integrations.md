@@ -10,11 +10,12 @@ Penpot: file **acequia**, page **10 Admin - Integraciones**
 (<https://design.penpot.app/#/workspace?team-id=0934fdb1-9078-8011-8004-2106f834990c&file-id=b0f0dfde-066d-80eb-8009-165bf1b00b0b&page-id=deadeaac-9a3f-808f-8009-1a9ec0cc4c88>).
 Every board is built from page 01 instances (Header, TabBar, NavRow,
 DetailRow, PickerField, PickerRow, SelectCard, Segmented, Switch, Input,
-Search, Chip, Banner, Toast, Dialog, InviteLink, Icon, Button) in the
+Search, Chip, Banner, Toast, Dialog, InviteLink, SecretField, Checkbox,
+Icon, Button) in the
 semantic colours of `design/palette/tokens.json`, light and dark, tray
 (360 by 600) and phone (390 by 844). Screen copy is Spanish like the rest
 of the file; no text layer holds a character outside ASCII and Spanish
-letters (checked on 2026-12-16: 0 of 1 141 layers). Roles, approvals and
+letters (checked on 2026-12-16: 0 of 1 445 layers on page 10, 0 of 900 on page 01). Roles, approvals and
 notifications follow `design/policy-editor.md` section 3; invite links
 follow `design/invites.md`.
 
@@ -28,12 +29,14 @@ change it makes shows in the same history with the token as author.
 ## 1. Where it lives and who sees it
 
 - **Admin, Integraciones** (G01): a NavRow in the second Admin group,
-  between Identidad and Federación. Leading icon `activity` until the file
-  gets a dedicated glyph (open question 10). The value shows the worst state
+  between Identidad and Federación. Leading icon `plug`. The value shows the worst state
   ("1 con fallos") or, when all is well, the number of active integrations.
-- **Integraciones** (G02): three NavRows (Tokens de API, Webhooks,
-  Aprovisionamiento SCIM), a warning Banner when something fails, and the
-  last integration-made changes.
+- **Integraciones** (G02): three NavRows (Tokens de API, Webhooks with the
+  `webhook` icon, Aprovisionamiento SCIM), a warning Banner when something
+  fails, the owner-only setting "Admin de personas crea tokens" (a toggle
+  NavRow under "Permisos de los administradores", off by default, with a
+  sentence saying they only grant their own role's scopes and that turning
+  it off ends their tokens), and the last integration-made changes.
 - Elsewhere, integrations show where their effects land: an invite created
   by a token reads "Creada por el token rrhh-onboarding" (H02, H03), a user
   created through the API or SCIM names its origin (H04), a group whose
@@ -43,9 +46,9 @@ change it makes shows in the same history with the token as author.
 | Role | Integraciones row | Tokens | Webhooks | SCIM |
 |---|---|---|---|---|
 | Propietario | yes | see, create, approve, revoke | see, create, change, delete | connect, map, rotate, disconnect |
-| Admin de personas | yes, SCIM only (G03, S11); tokens too when owners allow them | only when owners allow it (org setting, off by default): see, create and revoke their own Admin de personas tokens | no | see status, mapping and events |
+| Admin de personas | yes, SCIM only (G03, S11); tokens too when owners allow them (G05) | only when owners allow it (org setting, off by default; G02, G04): see, create and revoke their own Admin de personas tokens (K20, K21) | no | see status, mapping and events |
 | Auditor | yes, all read-only | see, activity | see, deliveries | see status, mapping and events |
-| Admin de red | yes, all read-only | see, activity | see, deliveries | see status |
+| Admin de red | yes, all read-only (G06) | see, activity (K22) | see, deliveries (W14) | see status |
 
 Tokens and webhooks stay with owners because a token is a delegation of a
 role and a webhook sends organisation data outside it; owners may let
@@ -59,15 +62,18 @@ webhooks concern them.
 | Board | Content |
 |---|---|
 | G01 Admin - inicio con Integraciones | Admin home with the new row (list scrolled: Federación shows below) |
-| G02 Integraciones | Hub: failing-webhook Banner, three entries, recent integration activity |
-| G03 Integraciones - Admin de personas | Read-only hub with only SCIM, and who sees what |
+| G02 Integraciones | Hub: failing-webhook Banner, three entries, the owner-only setting "Admin de personas crea tokens" (off) with its explanation, recent integration activity |
+| G03 Integraciones - Admin de personas | Read-only hub with only SCIM, and who sees what (Admin de red: "Ve todo, sin cambios") |
+| G04 Integraciones - Admin de personas crea tokens | The owner turns the setting on; undo snackbar "Admin de personas crea tokens" |
+| G05 Integraciones - Admin de personas con tokens | People admin's hub with the setting on: info Banner "Podés crear tokens" (own role only; SCIM read-only; webhooks stay with owners), Tokens de API ("1 tuyo") and SCIM |
+| G06 Integraciones - Admin de red, solo lectura | Info Banner "Solo lectura" naming what the role sees and that owners manage it; the three entries and activity, no setting |
 | K01 Tokens de API - vacío | Empty state with what a token is for; "a token is never Propietario and never approves" |
 | K02 Tokens de API - lista | Activos (role, permissions count, creator, last use, expiry; "Vence en 6 días" chip), Por aprobar, Vencidos y revocados |
-| K03 Nuevo token | Name, Rol PickerField, Permisos PickerField, Segmented expiry (30 días, 90 días, 1 año), optional IP allowlist |
+| K03 Nuevo token | Name, Rol PickerField, Permisos PickerField, Segmented expiry (30 días, 90 días, 365 días, Nunca vence; 90 selected), optional IP allowlist |
 | K04 Rol del token | Single-select roles the creator may delegate; Propietario locked with the reason |
 | K05 Permisos del token | Multi-select `resource:action` scopes in mono with a sentence each; scopes outside the role locked with the reason |
-| K06 Token creado - se muestra una vez | Warning Banner, the token in the InviteLink field with Copiar, role, permissions, expiry |
-| K07 Token copiado | "Copiado" state and snackbar "Token copiado. Se borra en 2 min" |
+| K06 Token creado - se muestra una vez | Warning Banner, the token in a SecretField (`revealed`) with Copiar, role, permissions, expiry |
+| K07 Token copiado | SecretField `copied` and snackbar "Token copiado. Se borra en 2 min" |
 | K08 Token - detalle y actividad | Estado, Rol, Permisos, Creado por, Vence, IP permitidas; recent calls with status codes; Revocar |
 | K09 Revocar token - confirmar | Destructive Dialog naming the consequence |
 | K10 Token vencido | Danger Banner with the error the caller gets; "Crear uno igual" |
@@ -75,13 +81,20 @@ webhooks concern them.
 | K12 Token por aprobar - autor | Waiting for another owner; the token is shown once after approval |
 | K13 Aprobar token - Propietario | Request with note, role, permissions, expiry, IPs and what the token can do; Rechazar, Aprobar |
 | K14 Nuevo token - errores | Name taken, no permission chosen, invalid network |
-| K15 Token aprobado - verlo una vez | Approved, one view available for 24 hours |
+| K15 Token aprobado - verlo una vez | Approved, one view available for 24 hours: SecretField `reveal` (prefix, masked rest, "Mostrar") replaces the bottom button |
+| K16 Nuevo token - nunca vence, sin confirmar | Form scrolled to the expiry: "Nunca vence" selected, danger Banner "Este token no vence" (a leaked token works until someone revokes it; prefer an expiry; review and revoke it regularly), unchecked Checkbox "Entiendo que este token funciona hasta que alguien lo revoque", "Crear token" disabled |
+| K17 Nuevo token - nunca vence, confirmado | Same with the Checkbox on and "Crear token" enabled |
+| K18 Tokens de API - token sin vencimiento | K02 with `backup-nocturno` first in Activos, marked by the danger Chip "Sin vencimiento" |
+| K19 Token sin vencimiento - detalle | Danger Banner, Estado Activo, Vence with the Chip "Sin vencimiento", role, permissions, creator, last use; "Revocar token" always present |
+| K20 Nuevo token - Admin de personas | The form as a people admin: Rol read-only (Admin de personas, lock, "Un token nunca puede más que quien lo crea"), Permisos limited to the role |
+| K21 Permisos del token - Admin de personas | Scope picker with `rules:write` and `audit:read` locked: "No es de tu rol" naming the role that has it |
+| K22 Tokens de API - Admin de red, solo lectura | K02 with an info Banner "Solo lectura" and no "+" in the header; rows open read-only details |
 | W01 Webhooks - vacío | Empty state |
 | W02 Webhooks - lista | Name, event count, host, last delivery, "Fallando hace 2 h" or "Pausado", Switch per row |
-| W03 Nuevo webhook | Name, URL, Eventos PickerField, active switch |
+| W03 Nuevo webhook | Name, URL, Eventos PickerField, Contenido Segmented (Solo identificadores, selected; Detalles completos) with "Recomendado" and what identifiers-only sends, active switch |
 | W04 Eventos del webhook | Multi-select of event types with a sentence each |
-| W05 Webhook creado - secreto una vez | Signing secret shown once, "Enviar una prueba" |
-| W06 Webhook - detalle | URL with copy, active switch, events, secret age, 24 h delivery count, rotate secret, delete, test |
+| W05 Webhook creado - secreto una vez | Signing secret shown once in a SecretField, "Enviar una prueba" |
+| W06 Webhook - detalle | URL with copy, active switch, events, Contenido ("Solo identificadores"), secret age, 24 h delivery count, rotate secret, delete, test |
 | W07 Entregas | Filter chips; event, status code (200, 503, ERR), attempt and next retry |
 | W08 Entrega - detalle | Estado "Reintentando", delivery id, attempt, response, next attempt, first KB of the response; "Reintentar ahora" |
 | W09 Prueba entregada | Snackbar "Prueba entregada: 200 en 140 ms" |
@@ -89,9 +102,10 @@ webhooks concern them.
 | W11 Webhook pausado por fallos | Paused after 3 days of failures; "Reactivar y reenviar 142" |
 | W12 Borrar webhook - confirmar | Destructive Dialog |
 | W13 Nuevo webhook - errores | Name taken, URL refused, error snackbar with Reintentar |
-| S01 SCIM - elegir proveedor | Okta, Microsoft Entra ID, Authentik, other SCIM 2.0 (Google Workspace dropped for now, section 8) |
+| W14 Webhook - Admin de red, solo lectura | W06 with an info Banner "Solo lectura": Estado as a value, events, content, secret age and deliveries; no switch, rotate, delete or test |
+| S01 SCIM - elegir proveedor | Okta, Microsoft Entra ID, Authentik, other SCIM 2.0 (Google Workspace removed, section 8) |
 | S02 SCIM - qué se sincroniza | Personas and Grupos switches; on deactivation: Suspender or Revocar dispositivos; roles never come from the IdP |
-| S03 SCIM - credenciales una vez | Base URL and bearer token with copy, token shown once |
+| S03 SCIM - credenciales una vez | Base URL (InviteLink) and bearer token (SecretField) with copy, token shown once |
 | S04 SCIM - esperando la primera llamada | Waiting state with what to check after 30 minutes |
 | S05 SCIM - conectado | Estado, people count, mapped groups, deactivation behaviour, events, rotate, disconnect |
 | S06 SCIM - mapeo de grupos | Each IdP group with the acequia group it maps to, "Sin asignar" or "No se sincroniza" |
@@ -106,16 +120,25 @@ webhooks concern them.
 | H03 Invitación - origen API | Creada por, Referencia externa, the link already handed over |
 | H04 Persona provisional desde la API | Placeholder created by the API, its device, the `invite.used` delivery |
 
-Phone (MI01 to MI09): hub, token list, new token, token shown once, revoke,
-webhook deliveries, SCIM connected, group mapping, SCIM credentials. Dark
-(DI01 to DI09): hub, token shown once, deliveries, SCIM connected, new
-token, revoke, group mapping, and phone token list and SCIM credentials.
+Phone (MI01 to MI10): hub (with the setting), token list (with
+`backup-nocturno` and "Sin vencimiento"), new token (four expiry options),
+token shown once, revoke, webhook deliveries, SCIM connected, group
+mapping, SCIM credentials, and MI10 new token with "Nunca vence" (Banner,
+unchecked acknowledgement, 48 px row, "Crear token" disabled). Dark (DI01
+to DI10): hub (with the setting), token shown once, deliveries, SCIM
+connected, new token, revoke, group mapping, phone token list and SCIM
+credentials, and DI10 new token with "Nunca vence" acknowledged.
 
 ## 3. Interaction decisions
 
-- **Secrets are shown once, in the InviteLink field, and copied as
-  sensitive.** API tokens, SCIM tokens and webhook signing secrets follow
-  the invite rule: shown on the screen that creates them, never again.
+- **Secrets are shown once, in a SecretField, and copied as sensitive.**
+  API tokens, SCIM tokens and webhook signing secrets follow the invite
+  rule: shown on the screen that creates them, never again. The SecretField
+  (page 01) leads with the `key` icon; `revealed` shows the value cut by a
+  fade with Copiar, `copied` confirms, `reveal` shows only the prefix and a
+  masked rest with "Mostrar" (the one claim after approval, K15), and
+  `masked` shows the prefix with "Ya se mostró". The mask is drawn as dots,
+  not characters. URLs (webhook URL, SCIM base URL) stay in InviteLink.
   Copy goes through `istmo-clipboard` `CopyText::sensitive(..).clear_after`
   with the invite's 120 seconds, so it stays out of clipboard history and
   cloud sync where the OS allows. Leaving the screen asks nothing; the
@@ -138,9 +161,29 @@ token, revoke, group mapping, and phone token list and SCIM credentials.
   until the author opens K15 after approval: it is generated then, shown
   once, and the approver never sees it. Unclaimed after 24 hours, the
   token is revoked and the author asks again.
+- **A token that never expires is a deliberate, visible choice.** "Nunca
+  vence" is the fourth expiry segment, never the default. Choosing it shows
+  a danger Banner (a leaked token works until someone revokes it; prefer an
+  expiry; review and revoke it regularly) and a Checkbox that must be
+  checked before "Crear token" enables (K16, K17); the app sends
+  `acknowledge_no_expiry` only then. Lists put the danger Chip "Sin
+  vencimiento" where the expiry goes (K18), the detail repeats the Banner
+  and the Chip, and "Revocar token" is always on the detail (K19).
+- **People admins' tokens are bounded by their role.** With the owner
+  setting on (G04), a people admin's form shows the role read-only (K20)
+  and the scope picker locks every scope outside Admin de personas with
+  "No es de tu rol" and the role that has it (K21).
+- **Read-only roles see an explanation, not missing buttons.** Admin de
+  red and Auditor get an info Banner "Solo lectura" saying what they see
+  and that owners manage it; create, revoke, test, rotate, pause and delete
+  are absent, not disabled (G06, K22, W14).
+- **Webhook content defaults to identifiers.** W03 asks "Contenido" with a
+  Segmented, "Solo identificadores" first and selected, the helper saying
+  it is recommended, what it sends and that the receiver reads details
+  with an API token; W06 shows it as a detail row.
 - **State is a chip with a word.** Vencido, Revocado, Por aprobar, Vence en
-  6 días, Fallando hace 2 h, Pausado, Reintentando, Sin conexión,
-  Esperando. DetailRow `badge` (green, check) is used only for good states
+  6 días, Sin vencimiento, Fallando hace 2 h, Pausado, Reintentando, Sin
+  conexión, Esperando. DetailRow `badge` (green, check) is used only for good states
   (Activo, Conectado); other states use a Chip in a detail row (proposed
   `DetailRow` Kind `chip`, see 7).
 - **Status codes are columns.** Activity and delivery rows lead with a
@@ -214,7 +257,7 @@ Names are proposals; shapes and rules are the contract. Two surfaces:
 | Token string | `aqt_` + base32 (RFC 4648, lowercase, no padding) of selector (128-bit token id) + secret (160 bits) + 4-byte BLAKE3 checksum: 64 characters after the prefix | Verifier `derive_key("acequia 2026-12-16 api token verifier", secret)`, constant-time compare, unknown selector and wrong secret give the same `token_invalid`, as invites |
 | Scope | `resource:action` from the table in 5.2 | Unknown scopes rejected on write; new scopes never added to existing tokens |
 | TokenActivity | `token`, `at`, `method`, `route` (template, never the query), `status`, `error_code`, `object: Option<(kind, id)>`, `from: IpAddr`, `request_id` | Reads included. 90 days. Bodies and headers never stored |
-| Webhook | `id`, `name` (1 to 64, unique), `url` (absolute, at most 2 048 bytes, rules in 5.5), `events: BTreeSet<EventType>` (1 to 32) or `all`, `enabled`, `paused: Option<Pause>` (`manual` / `failing { since }` / `gone`), `secret`, `previous_secret` (valid 24 h after rotation), `secret_created_at`, `created_by`, `created_at`, `last_success_at`, `failing_since` | Secrets kept encrypted under `integrations.key` in the state directory (hardening of `org.key`), never in clear in the database or a dump; every replica needs the file |
+| Webhook | `id`, `name` (1 to 64, unique), `url` (absolute, at most 2 048 bytes, rules in 5.5), `events: BTreeSet<EventType>` (1 to 32) or `all`, `content` (`identifiers` / `full`, default `identifiers`), `enabled`, `paused: Option<Pause>` (`manual` / `failing { since }` / `gone`), `secret`, `previous_secret` (valid 24 h after rotation), `secret_created_at`, `created_by`, `created_at`, `last_success_at`, `failing_since` | Secrets kept encrypted under `integrations.key` in the state directory (hardening of `org.key`), never in clear in the database or a dump; every replica needs the file |
 | Event | `id` (`evt_` + 128-bit random, base32), `type: EventType`, `org`, `occurred_at`, `revision: Option<u64>` (directory revision for directory events), `data` (typed per 5.4) | Written in the same transaction as the change that causes it (outbox) |
 | Delivery | `id` (= `webhook-id` header: `msg_` + event id hash per webhook), `webhook`, `event`, `attempt` (1 to 8), `state` (`pending` / `retrying` / `succeeded` / `failed` / `dropped`), `next_attempt_at`, `status: Option<u16>`, `duration_ms`, `error` (`timeout` / `connect` / `dns` / `tls` / `redirect` / `refused_address` / `body_too_large`), `response_excerpt` (first 1 KiB, text only, control characters stripped), `created_at` | 30 days |
 | ScimConnection | `id`, `provider` (`okta` / `entra` / `authentik` / `generic`, display only), `verifier`, `previous_verifier` (valid 1 h after rotation), `sync_users`, `sync_groups`, `on_deactivate` (`suspend` / `revoke`), `state` (`waiting` / `connected` / `failing` / `disconnected`), `created_by`, `created_at`, `last_call_at`, `last_success_at`, `last_error: Option<(status, code, at)>` | One per organisation in v1. Token `aqs_`, same encoding as `aqt_`, verifier context `"acequia 2026-12-16 scim token verifier"` |
@@ -309,6 +352,40 @@ Secret `whsec_` + base64 of 32 random bytes.
 | `scim.failing` | `provider`, `last_error` |
 | `webhook.test` | empty; only from "Enviar una prueba" |
 
+The table is the full-details shape. With `content = identifiers` (the
+default, decision 9) the coordinator strips every name before signing:
+`name` on devices, users, groups, tokens and `by`; `invite.selector` and
+`invite.external_ref`; `request.summary`; `exit.name` and `exit.region`.
+What stays is the event type, its time, ids (an invite's target user and
+groups keep their ids), enumerated values (`kind`, `reason`, `decision`,
+`role`), counts, times and `revision`. The same `invite.used`, identifiers
+only and then full details:
+
+```json
+{ "id": "evt_7vgryjoqzjwxh5prx2b6h2a73e", "type": "invite.used",
+  "timestamp": "2026-12-14T09:30:00Z", "org": "acme.example",
+  "data": { "invite": { "id": "88b6034eea54eb71846b910eee62ad2e" },
+            "device": { "id": "5b0c1f7e0d2a4c6e8f1a3b5c7d9e1f20" },
+            "user": { "id": "82d806a9d7f5e237164df8235e339606" },
+            "revision": 7 } }
+```
+
+```json
+{ "id": "evt_7vgryjoqzjwxh5prx2b6h2a73e", "type": "invite.used",
+  "timestamp": "2026-12-14T09:30:00Z", "org": "acme.example",
+  "data": { "invite": { "id": "88b6034eea54eb71846b910eee62ad2e",
+                        "selector": "aq-rs3bbeap",
+                        "external_ref": "HR-2291" },
+            "device": { "id": "5b0c1f7e0d2a4c6e8f1a3b5c7d9e1f20", "name": "ana-laptop" },
+            "user": { "id": "82d806a9d7f5e237164df8235e339606", "name": "ana.gomez" },
+            "revision": 7 } }
+```
+
+The receiver of the first reads names with an API token
+(`GET /api/v1/users/{id}`, `GET /api/v1/devices`), so it needs `users:read`
+or `devices:read`, never the webhook. `docs/api/README.md` documents both
+shapes for integrators.
+
 Never in a payload: underlay endpoints or any device address, DNS query
 names, secrets, invite links, policy source text.
 
@@ -384,16 +461,17 @@ Not supported (advertised as such): bulk, sort, ETags, password change.
 
 | Call | Roles | Returns / does |
 |---|---|---|
-| `integrations.summary()` | owner, people admin (SCIM part), auditor | States for G01, G02 |
-| `tokens.list(state?)` / `tokens.get(id)` / `tokens.activity(id, cursor)` | owner, auditor | 50 per page |
-| `tokens.delegable()` | owner | Roles and per-role scopes the caller may delegate (K04, K05) |
-| `changes.submit(TokenCreate, ...)` | owner | Applies (one owner) returning `{ token, secret }` once, or creates a request |
+| `integrations.summary()` | owner, people admin (SCIM part, tokens part when allowed), auditor, network admin | States for G01, G02, G05, G06; owners also get the `people_admins_create_tokens` setting |
+| `integrations.set_people_admins_create_tokens(bool)` | owner | Immediate; turning it off revokes the tokens people admins created; history entry (G02, G04) |
+| `tokens.list(state?)` / `tokens.get(id)` / `tokens.activity(id, cursor)` | owner, auditor, network admin; people admin (own tokens, when allowed) | 50 per page; `expires_at: null` marks a token that never expires (K18, K19) |
+| `tokens.delegable()` | owner; people admin when allowed | Roles and per-role scopes the caller may delegate (K04, K05; people admin: Admin de personas only, K20, K21) |
+| `changes.submit(TokenCreate, ...)` | owner; people admin when allowed | Applies returning `{ token, secret }` once, or creates a request; a lifetime of never without `acknowledge_no_expiry` is `422 invalid` |
 | `tokens.claim(id)` | the author, once, before `claim_deadline` | Generates and returns the secret (K15) |
-| `tokens.revoke(id, reason?)` | owner | Immediate; `token.revoked` history entry |
-| `webhooks.list()` / `webhooks.get(id)` / `webhooks.deliveries(id, filter, cursor)` / `webhooks.delivery(id)` | owner, auditor | |
+| `tokens.revoke(id, reason?)` | owner; people admin (tokens they created) | Immediate; `token.revoked` history entry |
+| `webhooks.list()` / `webhooks.get(id)` / `webhooks.deliveries(id, filter, cursor)` / `webhooks.delivery(id)` | owner, auditor, network admin | `get` includes `content` (W06, W14) |
 | `changes.submit(WebhookCreate / WebhookUpdate)` | owner | Returns the secret once when applied directly; when approved, the author sees it once like a token |
 | `webhooks.set_enabled(id, bool)` / `webhooks.rotate_secret(id)` / `webhooks.delete(id)` / `webhooks.test(id)` / `webhooks.retry(delivery)` / `webhooks.resume(id)` | owner | `test` waits up to 10 s and returns status and duration (W09, W10) |
-| `scim.get()` / `scim.groups(query, cursor)` / `scim.events(filter, cursor)` | owner, people admin, auditor | |
+| `scim.get()` / `scim.groups(query, cursor)` / `scim.events(filter, cursor)` | owner, people admin, auditor; network admin `scim.get()` only | |
 | `changes.submit(ScimConnect / ScimSetDeactivation / ScimMap)` | owner | `ScimConnect` returns base URL and token once |
 | `scim.rotate()` / `scim.disconnect()` | owner | Immediate |
 
@@ -443,7 +521,7 @@ who can act, as in policy-editor 9.3.
 | Approve token or webhook requests | other owners | no | no | no | no |
 | Create, change, delete webhooks; test, retry | yes | no | no | no | no |
 | Connect, map, rotate, disconnect SCIM | yes | no | no | no | no |
-| Read activity, deliveries, SCIM events | yes | SCIM events | no | yes | `audit:read` |
+| Read activity, deliveries, SCIM events | yes | SCIM events | token activity, deliveries | yes | `audit:read` |
 | Call `/api/v1` | no | no | no | no | per scopes |
 
 ### 5.11 Limits and timing
@@ -469,7 +547,8 @@ who can act, as in policy-editor 9.3.
 | Approval pending, rejected, unclaimed | K12, K15 | Banner with who decides and what happens next; rejected uses P16 |
 | Webhook failing, paused, test failed | G02, W07, W08, W10, W11 | Banner with cause, code column, next retry, "Reintentar ahora", "Reactivar y reenviar" |
 | SCIM waiting, failing, unmapped group | S04, S09, S08 | What to check, last good call, "nobody loses access", "Revisar" chip |
-| Read-only role | G03, S11 | Info Banner "Solo lectura" naming who can change it |
+| Read-only role | G03, S11, G06, K22, W14 | Info Banner "Solo lectura" naming who can change it; no create, revoke, test, rotate or delete actions |
+| Token without expiry not acknowledged | K16, MI10 | Danger Banner and unchecked Checkbox; "Crear token" disabled until it is checked |
 
 ## 7. Component notes
 
@@ -483,10 +562,24 @@ New patterns on page 10 built from library pieces, candidates for page 01:
   good states.
 - **StatusCode tile**: 44 by 24, radius 6, 12/600 mono, success or danger
   subtle.
-- **SecretField**: today the InviteLink component (link icon, fade, Copiar,
-  Copiado). A key icon variant for tokens and secrets would read better.
-- **Icon** glyphs `plug` (Integraciones) and `webhook`; the boards use
-  `activity` and `bell` meanwhile.
+- **SecretField** (page 01, done): `Theme` light/dark by `State`
+  revealed/hover/focus/pressed/copied/reveal/masked. Nested Icon `key`,
+  value in 12 px mono cut by a fade, trailing Copiar / Copiado / Mostrar /
+  "Ya se mostró"; the mask is ten 5 px dots in the text colour. Used for
+  every token and secret on page 10 (K06, K07, K15, W05, S03, MI04, MI09,
+  DI02, DI09); InviteLink stays for URLs.
+- **Icon** glyphs `plug` and `webhook` (page 01, done; muted, light and
+  dark, same stroke and path naming as the rest of the set). `plug` leads
+  the Integraciones row (G01), `webhook` the Webhooks row and webhook
+  rows (G02, G04, G06, W01, W02, MI01, DI01); `activity` stays for event
+  and delivery rows.
+- **Segmented** (page 01): every variant has a hidden fourth segment
+  ("segment / Cuarto") a copy can show, plus `Selected = Cuarto` for light
+  and dark; the expiry control uses four segments, the webhook content
+  control two (the third and fourth hidden).
+- **Acknowledgement row**: Checkbox plus a 13 px sentence (15 px and 48 px
+  tall on phones), built in place on K16, K17, MI10 and DI10; a candidate
+  for page 01 if another flow needs it.
 
 ## 8. Decisions (2026-12-16; were open questions)
 
@@ -502,10 +595,11 @@ New patterns on page 10 built from library pieces, candidates for page 01:
    their own role only (scopes within Admin de personas, never above it),
    with the approval rules of their role (a request when the role has two
    or more members), see them and revoke the ones they created. Turning it
-   off ends the tokens people admins created.
+   off ends the tokens people admins created. Screens: G02, G04, G05, K20,
+   K21.
 3. **Admin de red sees Integraciones read-only**: tokens (list, detail,
    activity), webhooks (list, deliveries) and SCIM status; it creates,
-   changes and revokes nothing.
+   changes and revokes nothing. Screens: G06, K22, W14 (SCIM as S11).
 4. Still open: whether SCIM may suspend an owner who is not the last one.
 5. **One SCIM connection (one IdP) per organisation** in v1.
 6. **Google Workspace is dropped for now**: nothing Google-specific is
@@ -519,12 +613,14 @@ New patterns on page 10 built from library pieces, candidates for page 01:
    references, the receiver reading details with an API token; or **full
    details** (names included). Neither ever carries addresses, endpoints,
    secrets or invite links. Changing it is a webhook change (a request
-   when owners need approval).
-10. Still open: dedicated `plug` and `webhook` icons, key-icon SecretField.
+   when owners need approval). Screens: W03, W06; payloads in 5.4.
+10. **Icons and SecretField**: `plug` and `webhook` are in the Icon family
+    and SecretField is a page 01 component (section 7); page 10 uses them.
 11. Still open: full management or view-only on phones.
 12. **Lifetimes**: 30, 90 (default) or 365 days, the cap for expiring
     tokens, or **never**. A token that never expires needs an explicit
     acknowledgement in the create request (`acknowledge_no_expiry`), is
     marked in lists, details and the history ("never expires"), can be
     revoked at any time, and its creation notifies the owners
-    (`AdminEvent::TokenWithoutExpiry`).
+    (`AdminEvent::TokenWithoutExpiry`). Screens: K03, K16 to K19, MI02,
+    MI10, DI08, DI10.
