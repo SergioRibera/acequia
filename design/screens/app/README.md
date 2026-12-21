@@ -92,7 +92,7 @@ of each board next to it, to compare with the Penpot file.
 | `N20-limite-de-redes-guardadas.png` | 09 | N20 Límite de redes guardadas |
 | `MN01-*.png` to `MN08-*.png` | 09 | MN01 to MN08 mobile (MN02 the bottom sheet) |
 | `DN01-*.png` to `DN07-*.png` | 09 | DN01 to DN07 dark |
-| `AP01-*.png` to `AP06-*.png` | 11 Android - Segundo plano y permisos | AP01 to AP06 permission flow (design/android-background.md; the page is not drawn yet) |
+| `AP01-*.png` to `AP06-*.png` | 11 Android - Segundo plano y permisos | AP01 to AP06 permission flow (design/android-background.md; drawn on Penpot page 11) |
 | `AS01-*.png` to `AS04-*.png` | 11 | AS01 to AS04 Ajustes, Segundo plano (AS03 the bottom sheet) |
 | `AH01-*.png`, `AH02-*.png` | 11 | AH01 home banner, AH02 after the fix (success snackbar) |
 | `AD-*.png` | 11 | dark copies of AP01 to AP06, AS02, AS03 and AH01 |

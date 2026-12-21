@@ -79,8 +79,10 @@ EmptyState (peers/search/approvals/blocked), RuleCard
 (active/available/switching/pending/relogin/unreachable/revoked, with a
 hidden alert Badge for an approval), TrayIcon (5 states by light or dark
 menu bar), Keycap, Icon (18 px, `Theme` light/dark by `Tone` muted, danger
-or accent by `Name`: 33 names in muted, `trash`/`logout`/`ban` in danger,
-`users`/`user`/`laptop`/`ticket` in accent; each glyph's paths carry
+or accent by `Name`: 37 names in muted (`battery` and `alert` added for
+page 11 from `assets/icons`), `trash`/`logout`/`ban` in danger,
+`users`/`user`/`laptop`/`ticket`/`bell`/`battery`/`power`/`alert` in
+accent; each glyph's paths carry
 unique names so switching `Name` on a nested copy never keeps the old
 shape, and the colour lives in the variant because a colour override is
 lost on a switch).

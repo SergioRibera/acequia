@@ -6,9 +6,15 @@ the background, the person must see that it runs and be able to stop it, and
 the permissions Android (and Xiaomi/MIUI/HyperOS) need for that are asked
 for once, explained, and fixable later.
 
-Penpot: file **acequia**, page **11 Android - Segundo plano y permisos**
-(not drawn yet on 2026-12-21: the Penpot plugin was not connected; the
-boards below are the plan the page must follow). Boards (phone 390 by 844, light; dark copies prefixed `AD`):
+Penpot: file **acequia**, page **11 Android - Segundo plano y permisos**,
+drawn 2026-12-21: all 27 boards below (AN01 to AN07, AP01 to AP06, AS01 to
+AS04, AH01, AH02, AD01 to AD08), built from page 01 copies; no text layer
+holds a character beyond ASCII and Spanish letters. The Icon family gained
+`battery` and `alert` (muted, light and dark, from `assets/icons`) and an
+accent tone of `bell`, `battery`, `power` and `alert` for the step tiles.
+Where the app (`design/screens/app/AP*`, `AS*`, `AH*`) differs from this
+contract the boards follow the contract; see "Boards and app" at the end.
+Boards (phone 390 by 844, light; dark copies prefixed `AD`):
 
 | Board | Content |
 |---|---|
@@ -281,3 +287,36 @@ the phone is a Xiaomi without the autostart confirmation.
    a device.
 3. iOS has no equivalent of any of this (the system owns the VPN status);
    the page is Android only.
+
+## Boards and app
+
+Differences found on 2026-12-21 between the drawn boards and the app's
+screenshots; the boards follow the contract unless said otherwise.
+
+1. AS01/AS02 "Notificaciones del sistema": the contract says "Permitidas" /
+   "Bloqueadas"; the app reuses AP04's "Permitidos" / "Bloqueados" (avisos).
+2. AS01/AS02 "Inicio automático de Xiaomi": the contract gives a value word;
+   the app draws it as a warning or success pill like the battery row.
+3. AS03: the contract's info Banner reads "No hace falta activar Bloquear
+   conexiones sin VPN: ..." (drawn as that title plus the rest as body); the
+   app's title is "No hace falta bloquear conexiones sin VPN", dropping
+   "activar" and the setting's name.
+4. AS04: the contract asks for AP02's whole body; the app keeps only the
+   first sentence, since nothing on AS04 opens a system dialog. The app's
+   wording is better here; the boards keep the contract's text until this
+   section is settled. The state banner sentences and the "Uso de batería"
+   note on AS04 are the app's (the contract names neither); the boards
+   draw them as the app does.
+5. AP04 rows: the contract gives a value word per row; app and boards show
+   it as a toned pill (NavRow `badge` copy) followed by "Corregir" and a
+   chevron.
+6. AP05 and AP06 keep the step header of AP01/AP02 (progress line, icon,
+   title) with the warning Banner as the body, as the app does; the
+   contract does not say.
+7. AH01: Banner has one action slot, so "Corregir" and "Más tarde" share
+   the action line on the board; the app draws two actions.
+8. The Connection card on AH01/AH02 shows `laptop-sergio` in both app and
+   boards (the component's and the mock's default); on a phone it should be
+   the phone's own name.
+9. AN01 to AN07 have no app counterpart: the notification depends on the
+   istmo-vpn gap in section 5.
