@@ -197,13 +197,14 @@ pub(super) fn join_open(
     Box::pin(async move {
         let joining = joining(&state).unwrap_or_default();
         let name = device_name.trim();
-        let name = if name.is_empty() {
-            None
-        } else {
-            Some(acequia_core::DeviceName::try_from(name).map_err(|_| {
-                BackendError::Refused(t!("backend-device-name-isn-t-valid").into())
-            })?)
-        };
+        let name =
+            if name.is_empty() {
+                None
+            } else {
+                Some(acequia_core::DeviceName::try_from(name).map_err(|_| {
+                    BackendError::Refused(t!("backend-device-name-isn-t-valid").into())
+                })?)
+            };
         let enroll = Request::Enroll(Box::new(EnrollRequest {
             target: joining.target,
             via: EnrollVia::Open,

@@ -116,12 +116,12 @@ impl Admin {
     fn person_refusal(&self, user: acequia_core::UserId, error: BackendError) -> BackendError {
         let holds_role = self.ctx.directory().roles.iter().any(|m| m.user == user);
         match error {
-            BackendError::Denied if holds_role => BackendError::Refused(
-                t!("backend-they-have-admin-role-only-owner").into(),
-            ),
-            BackendError::Invalid(_) if holds_role => BackendError::Refused(
-                t!("backend-they-have-admin-role-remove-it").into(),
-            ),
+            BackendError::Denied if holds_role => {
+                BackendError::Refused(t!("backend-they-have-admin-role-only-owner").into())
+            }
+            BackendError::Invalid(_) if holds_role => {
+                BackendError::Refused(t!("backend-they-have-admin-role-remove-it").into())
+            }
             other => other,
         }
     }
@@ -1662,9 +1662,10 @@ fn version_view(
     latest: u64,
     rules: &summary::RuleNames,
 ) -> PolicyVersion {
-    let author = view
-        .author
-        .map_or_else(|| t!("backend-coordinator").to_owned(), |u| n.dir.user_name(u));
+    let author = view.author.map_or_else(
+        || t!("backend-coordinator").to_owned(),
+        |u| n.dir.user_name(u),
+    );
     let when = ago(view.created_at).to_string();
     let rule = match &view.change {
         Some(core::Change::RuleCreate(spec)) => Some(n.spec(None, spec)),
@@ -1758,7 +1759,11 @@ fn permissions(role: Role) -> Vec<String> {
             t!("backend-invitations"),
             t!("backend-organization-s-devices"),
         ],
-        Role::Auditor => &[t!("backend-view-everything"), t!("backend-test-access"), t!("backend-read-history")],
+        Role::Auditor => &[
+            t!("backend-view-everything"),
+            t!("backend-test-access"),
+            t!("backend-read-history"),
+        ],
     };
     list.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -1848,9 +1853,16 @@ pub(super) fn exit_node_admin(admin: &Admin) -> Pending<Vec<ExitNodeAdmin>> {
                         device: n.ids.device(exit.device),
                         name: exit.name.to_string(),
                         detail: match approval {
-                            ExitApproval::Pending => t!("backend-offered-by-in", exit = exit.name, region = exit.region, value = ago(exit.advertised_at)),
+                            ExitApproval::Pending => t!(
+                                "backend-offered-by-in",
+                                exit = exit.name,
+                                region = exit.region,
+                                value = ago(exit.advertised_at)
+                            ),
                             ExitApproval::Approved => exit.region.clone(),
-                            ExitApproval::Rejected => t!("backend-rejected-in", region = exit.region),
+                            ExitApproval::Rejected => {
+                                t!("backend-rejected-in", region = exit.region)
+                            }
                         },
                         approval,
                         online: exit.online,
@@ -2072,7 +2084,12 @@ fn posture_items(view: &core::PostureView) -> Vec<PostureItem> {
                     | acequia_core::PostureValue::DiskEncrypted(on)
                     | acequia_core::PostureValue::ScreenLock(on)
                     | acequia_core::PostureValue::Firewall(on),
-                ) => if *on { t!("backend-yes") } else { t!("backend-no") }.to_owned(),
+                ) => if *on {
+                    t!("backend-yes")
+                } else {
+                    t!("backend-no")
+                }
+                .to_owned(),
             };
             PostureItem {
                 check: app_kind(kind),

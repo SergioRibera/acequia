@@ -4,11 +4,11 @@
 //! when owners allow it); creating either is a change other owners approve
 //! when there are two or more.
 
-use acequia_i18n::t;
 use acequia_core::control::admin::{
     self as core, AdminCall, AdminReply, PAGE_MAX, RequestBox, WebhookChanges, WebhookSpec,
 };
 use acequia_core::{IpNetwork, UserId};
+use acequia_i18n::t;
 
 use super::super::convert::{Names, ago, now};
 use super::{Admin, unexpected, unknown};
@@ -490,7 +490,9 @@ pub(in super::super) fn update_webhook(
             content: differs(current.content == webhook.content).map(|()| webhook.content),
         };
         if changes.is_empty() {
-            return Err(BackendError::Refused(t!("backend-there-s-nothing-to-change").into()));
+            return Err(BackendError::Refused(
+                t!("backend-there-s-nothing-to-change").into(),
+            ));
         }
         let reply = a.call(AdminCall::WebhookUpdate { id, changes, note }).await;
         a.ctx.invalidate();

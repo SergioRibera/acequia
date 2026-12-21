@@ -202,7 +202,8 @@ mod tests {
 
     #[test]
     fn unknown_and_malformed_lines_keep_the_defaults() {
-        let saved = Saved::parse("theme = sepia\nlanguage = fr\nnotices = maybe\nfuture = 3\nnonsense\n");
+        let saved =
+            Saved::parse("theme = sepia\nlanguage = fr\nnotices = maybe\nfuture = 3\nnonsense\n");
         assert_eq!(saved, Saved::default());
     }
 }

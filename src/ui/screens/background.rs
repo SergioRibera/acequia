@@ -270,8 +270,13 @@ impl Component for BackgroundFlow {
         let platform = use_platform();
         let flow = store.background_flow.read().clone();
         let p = use_look().palette;
-        let progress =
-            (flow.total > 1).then(|| t!("background-step-of", position = flow.position, total = flow.total));
+        let progress = (flow.total > 1).then(|| {
+            t!(
+                "background-step-of",
+                position = flow.position,
+                total = flow.total
+            )
+        });
         match flow.current {
             None => rect().into_element(),
             Some(Step::Notifications) => notifications(store, &platform, progress, p),
@@ -311,7 +316,10 @@ fn step_page(
     content.push(text(title.to_owned(), 22., 600, p.ink).into_element());
     content.append(&mut body);
     page(
-        StackHeader::closing(t!("background-background"), Action::new(move || close(store))),
+        StackHeader::closing(
+            t!("background-background"),
+            Action::new(move || close(store)),
+        ),
         content,
         Some(stack_bar(buttons, p).into_element()),
     )
@@ -352,14 +360,8 @@ fn notifications(
         IconName::Bell,
         t!("background-acequia-notifications"),
         vec![
-            paragraph(
-                t!("background-acequia-lets-you-know-when-there"),
-                p,
-            ),
-            muted(
-                t!("background-we-don-t-use-notifications-for"),
-                p,
-            ),
+            paragraph(t!("background-acequia-lets-you-know-when-there"), p),
+            muted(t!("background-we-don-t-use-notifications-for"), p),
         ],
         vec![
             Btn::new(t!("background-allow"))
@@ -432,10 +434,7 @@ fn battery(
         IconName::Battery,
         t!("background-keep-vpn-on"),
         vec![
-            paragraph(
-                t!("background-for-your-devices-to-keep-finding"),
-                p,
-            ),
+            paragraph(t!("background-for-your-devices-to-keep-finding"), p),
             muted(t!("background-battery-use-next-to-nothing-while"), p),
         ],
         vec![
@@ -489,7 +488,10 @@ fn battery_limited(
             Banner::new(
                 Tone::Warning,
                 t!("background-android-may-close-vpn-in-background"),
-                t!("background-with-battery-android-stops-acequia-while", to_lowercase = battery.word().to_lowercase()),
+                t!(
+                    "background-with-battery-android-stops-acequia-while",
+                    to_lowercase = battery.word().to_lowercase()
+                ),
             )
             .into_element(),
         ],
@@ -567,15 +569,16 @@ fn xiaomi(
         IconName::Power,
         t!("background-one-more-step-on-xiaomi"),
         vec![
-            paragraph(
-                t!("background-miui-and-hyperos-close-apps-without"),
-                p,
-            ),
+            paragraph(t!("background-miui-and-hyperos-close-apps-without"), p),
             rect()
                 .width(Size::fill())
                 .spacing(12.)
                 .padding((4., 0.))
-                .child(numbered(1, t!("background-turn-on-autostart-for-acequia"), p))
+                .child(numbered(
+                    1,
+                    t!("background-turn-on-autostart-for-acequia"),
+                    p,
+                ))
                 .child(numbered(
                     2,
                     t!("background-in-battery-saver-choose-no-restrictions"),
@@ -654,14 +657,14 @@ fn done(store: Store, shown: &[Step], p: Palette) -> Element {
         ));
     }
     page(
-        StackHeader::closing(t!("background-background"), Action::new(move || close(store))),
+        StackHeader::closing(
+            t!("background-background"),
+            Action::new(move || close(store)),
+        ),
         vec![
             rect().height(Size::px(8.)).into_element(),
             text(t!("background-acequia-is-connected"), 22., 600, p.ink).into_element(),
-            paragraph(
-                t!("background-some-things-weren-t-allowed-you"),
-                p,
-            ),
+            paragraph(t!("background-some-things-weren-t-allowed-you"), p),
             rows(p, items).into_element(),
         ],
         Some(
@@ -842,10 +845,7 @@ impl Component for BackgroundRunScreen {
         let battery = state.battery;
         let mut body = vec![
             banner.into_element(),
-            paragraph(
-                t!("background-for-your-devices-to-keep-finding-2"),
-                p,
-            ),
+            paragraph(t!("background-for-your-devices-to-keep-finding-2"), p),
             note(t!("background-battery-use-next-to-nothing-while"), p).into_element(),
         ];
         if state.vendor_autostart {

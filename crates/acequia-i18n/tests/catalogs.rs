@@ -15,10 +15,16 @@ fn catalogs_parse_and_define_each_message_once() {
 fn every_message_exists_in_every_language_with_the_same_variables() {
     let (en, _) = catalog::messages(Lang::En);
     let (es, _) = catalog::messages(Lang::Es);
-    let missing_es: Vec<_> = en.keys().filter(|k| !es.contains_key(*k)).collect();
-    let missing_en: Vec<_> = es.keys().filter(|k| !en.contains_key(*k)).collect();
-    assert!(missing_es.is_empty(), "missing in es: {missing_es:#?}");
-    assert!(missing_en.is_empty(), "missing in en: {missing_en:#?}");
+    let only_in_english: Vec<_> = en.keys().filter(|k| !es.contains_key(*k)).collect();
+    let only_in_spanish: Vec<_> = es.keys().filter(|k| !en.contains_key(*k)).collect();
+    assert!(
+        only_in_english.is_empty(),
+        "missing in es: {only_in_english:#?}"
+    );
+    assert!(
+        only_in_spanish.is_empty(),
+        "missing in en: {only_in_spanish:#?}"
+    );
     let differ: Vec<_> = en
         .iter()
         .filter(|(k, vars)| es.get(*k) != Some(vars))

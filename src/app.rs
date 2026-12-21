@@ -181,7 +181,10 @@ impl App {
             }
         };
         for (name, run) in [
-            ("acequia-languages", Box::new(feed) as Box<dyn FnOnce() + Send>),
+            (
+                "acequia-languages",
+                Box::new(feed) as Box<dyn FnOnce() + Send>,
+            ),
             ("acequia-locale", Box::new(fallback)),
         ] {
             if let Err(error) = std::thread::Builder::new().name(name.into()).spawn(run) {

@@ -191,7 +191,11 @@ fn copy(
         LoginState::LoggedOut | LoginState::Registering => None,
     };
     match state {
-        OngoingState::Connecting => (t!("ongoing-connecting-to", net = net), t!("ongoing-one-moment").to_owned(), None),
+        OngoingState::Connecting => (
+            t!("ongoing-connecting-to", net = net),
+            t!("ongoing-one-moment").to_owned(),
+            None,
+        ),
         OngoingState::Connected => {
             let online = status.netmap.map_or(0, |netmap| netmap.online);
             let text = online_line(online);
@@ -204,14 +208,28 @@ fn copy(
             };
             let big = match (exit, device) {
                 (Some(exit), _) => {
-                    t!("ongoing-your-internet-traffic-goes-out-through", text = text, exit = exit)
+                    t!(
+                        "ongoing-your-internet-traffic-goes-out-through",
+                        text = text,
+                        exit = exit
+                    )
                 }
-                (None, Some(device)) => match device.ipv4 {
-                    Some(ipv4) => {
-                        t!("ongoing-this-device-is", text = text, device = device.name.as_str(), ipv4 = ipv4)
+                (None, Some(device)) => {
+                    if let Some(ipv4) = device.ipv4 {
+                        t!(
+                            "ongoing-this-device-is",
+                            text = text,
+                            device = device.name.as_str(),
+                            ipv4 = ipv4
+                        )
+                    } else {
+                        t!(
+                            "ongoing-this-device-is-2",
+                            text = text,
+                            device = device.name.as_str()
+                        )
                     }
-                    None => t!("ongoing-this-device-is-2", text = text, device = device.name.as_str()),
-                },
+                }
                 (None, None) => format!("{text}."),
             };
             (t!("ongoing-connected-to", net = net), text, Some(big))
@@ -219,18 +237,12 @@ fn copy(
         OngoingState::Reconnecting => (
             t!("ongoing-reconnecting-to", net = net),
             t!("ongoing-trying-again").to_owned(),
-            Some(
-                t!("ongoing-phone-s-network-changed-or-dropped")
-                    .to_owned(),
-            ),
+            Some(t!("ongoing-phone-s-network-changed-or-dropped").to_owned()),
         ),
         OngoingState::CoordinatorUnreachable => (
             t!("ongoing-coordinator-offline", net = net),
             t!("ongoing-your-devices-are-still-connected").to_owned(),
-            Some(
-                t!("ongoing-your-devices-are-still-connected-to")
-                    .to_owned(),
-            ),
+            Some(t!("ongoing-your-devices-are-still-connected-to").to_owned()),
         ),
         OngoingState::PendingApproval => {
             let code = device.map(|device| approval_code(device.ipv6));
@@ -238,7 +250,11 @@ fn copy(
                 Some(code) => (
                     t!("ongoing-waiting-for-approval-in", net = net),
                     t!("ongoing-code", code = code),
-                    Some(t!("ongoing-administrator-of-has-to-approve-this", net = net, code = code)),
+                    Some(t!(
+                        "ongoing-administrator-of-has-to-approve-this",
+                        net = net,
+                        code = code
+                    )),
                 ),
                 None => (
                     t!("ongoing-waiting-for-approval-in", net = net),

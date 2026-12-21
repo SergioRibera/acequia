@@ -338,17 +338,25 @@ impl Component for SwitcherPanel {
                         .child(hint(invite_other, p)),
                 )
                 .child(full_divider(p))
-                .child(NavRow::new(IconName::Plus, t!("networks-add-network")).on_press(move || add(store)));
+                .child(
+                    NavRow::new(IconName::Plus, t!("networks-add-network"))
+                        .on_press(move || add(store)),
+                );
         } else {
             content = content
                 .child(full_divider(p))
-                .child(NavRow::new(IconName::Plus, t!("networks-add-network")).on_press(move || add(store)))
                 .child(
-                    NavRow::new(IconName::Sliders, t!("networks-manage-networks")).on_press(move || {
-                        let mut open = store.switcher;
-                        open.set(false);
-                        store.open(Tab::Settings, Route::Networks);
-                    }),
+                    NavRow::new(IconName::Plus, t!("networks-add-network"))
+                        .on_press(move || add(store)),
+                )
+                .child(
+                    NavRow::new(IconName::Sliders, t!("networks-manage-networks")).on_press(
+                        move || {
+                            let mut open = store.switcher;
+                            open.set(false);
+                            store.open(Tab::Settings, Route::Networks);
+                        },
+                    ),
                 )
                 .child(full_divider(p))
                 .child(
@@ -422,13 +430,17 @@ impl Component for ConfirmSwitch {
         let target = networks
             .get(&id)
             .map_or_else(|| id.0.clone(), |n| n.label.clone());
-        let current = networks
-            .active()
-            .map_or_else(|| t!("networks-this-network").to_owned(), |n| n.label.clone());
+        let current = networks.active().map_or_else(
+            || t!("networks-this-network").to_owned(),
+            |n| n.label.clone(),
+        );
         let mut confirm = store.confirm_switch;
         let cancel = Action::new(move || confirm.set(None));
         let lead = if why.exit_node.is_some() {
-            t!("networks-your-internet-traffic-now-goes-out", current = current)
+            t!(
+                "networks-your-internet-traffic-now-goes-out",
+                current = current
+            )
         } else {
             t!("networks-you-ll-leave", current = current)
         };
@@ -458,7 +470,10 @@ impl Component for ConfirmSwitch {
             facts = facts.child(fact(
                 IconName::Lock,
                 p.warning,
-                t!("networks-blocking-without-vpn-stays-on-you", target = target),
+                t!(
+                    "networks-blocking-without-vpn-stays-on-you",
+                    target = target
+                ),
             ));
         }
         let go = id;
@@ -466,7 +481,10 @@ impl Component for ConfirmSwitch {
         let body = rect()
             .width(Size::fill())
             .spacing(16.)
-            .child(text(t!("networks-switch-to", target = target), 16., 600, p.ink).width(Size::fill()))
+            .child(
+                text(t!("networks-switch-to", target = target), 16., 600, p.ink)
+                    .width(Size::fill()),
+            )
             .child(text(lead, 14., 400, p.ink_muted).width(Size::fill()))
             .child(facts)
             .child(
@@ -480,9 +498,11 @@ impl Component for ConfirmSwitch {
                             .secondary()
                             .on_press(move || cancel_btn.call()),
                     )
-                    .child(Btn::new(t!("networks-switch-to", target = target)).on_press(move || {
-                        request_switch(store, &backend, go.clone(), true);
-                    })),
+                    .child(
+                        Btn::new(t!("networks-switch-to", target = target)).on_press(move || {
+                            request_switch(store, &backend, go.clone(), true);
+                        }),
+                    ),
             );
         modal(p, look.form.is_phone(), cancel, body.into_element()).into_element()
     }
@@ -576,9 +596,10 @@ pub fn switching_body(
         .from
         .as_ref()
         .and_then(|id| networks.get(id).cloned());
-    let from_label = from
-        .as_ref()
-        .map_or_else(|| t!("networks-previous-network").to_owned(), |n| n.label.clone());
+    let from_label = from.as_ref().map_or_else(
+        || t!("networks-previous-network").to_owned(),
+        |n| n.label.clone(),
+    );
     let host = if target.coordinator.is_empty() {
         target.domain.clone()
     } else {
@@ -604,9 +625,12 @@ pub fn switching_body(
             rows(
                 p,
                 vec![
-                    DetailRow::text(t!("networks-next-attempt"), t!("networks-in-s", next_attempt = next_attempt))
-                        .height(48.)
-                        .into_element(),
+                    DetailRow::text(
+                        t!("networks-next-attempt"),
+                        t!("networks-in-s", next_attempt = next_attempt),
+                    )
+                    .height(48.)
+                    .into_element(),
                     DetailRow::text(t!("networks-coordinator"), host)
                         .height(48.)
                         .into_element(),
@@ -657,15 +681,15 @@ pub fn switching_body(
             vec![
                 step_row(states[0], left, p),
                 step_row(states[1], t!("networks-verifying", host = host), p),
-                step_row(states[2], t!("networks-routes-and-dns-of", target = target.label), p),
+                step_row(
+                    states[2],
+                    t!("networks-routes-and-dns-of", target = target.label),
+                    p,
+                ),
             ],
         )
         .into_element(),
-        hint(
-            t!("networks-while-it-switches-this-device-isn"),
-            p,
-        )
-        .into_element(),
+        hint(t!("networks-while-it-switches-this-device-isn"), p).into_element(),
     ];
     let cancel = backend.cancel_switch();
     let cancel = std::rc::Rc::new(std::cell::RefCell::new(Some(cancel)));
@@ -673,21 +697,24 @@ pub fn switching_body(
         .width(Size::fill())
         .padding((12., 16.))
         .maybe_child(progress.from.is_some().then(|| {
-            Btn::new(t!("networks-cancel-and-go-back-to", from_label = from_label))
-                .secondary()
-                .fill()
-                .on_press(move || {
-                    if let Some(future) = cancel.borrow_mut().take() {
-                        detach(async move {
-                            if let Err(e) = future.await {
-                                store.snack(Snack::error(
-                                    "switch",
-                                    t!("networks-couldn-t-cancel", e = e),
-                                ));
-                            }
-                        });
-                    }
-                })
+            Btn::new(t!(
+                "networks-cancel-and-go-back-to",
+                from_label = from_label
+            ))
+            .secondary()
+            .fill()
+            .on_press(move || {
+                if let Some(future) = cancel.borrow_mut().take() {
+                    detach(async move {
+                        if let Err(e) = future.await {
+                            store.snack(Snack::error(
+                                "switch",
+                                t!("networks-couldn-t-cancel", e = e),
+                            ));
+                        }
+                    });
+                }
+            })
         }))
         .into_element();
     Some((body, bar))
@@ -753,7 +780,10 @@ impl Component for RemoveDialog {
             let label = label.clone();
             crate::ui::store::run(busy, future, move |result| match result {
                 Ok(()) => {
-                    store.snack(Snack::success("network", t!("networks-you-removed", label = label)));
+                    store.snack(Snack::success(
+                        "network",
+                        t!("networks-you-removed", label = label),
+                    ));
                     done.call();
                 }
                 Err(e) => store.snack(Snack::error(
@@ -767,8 +797,13 @@ impl Component for RemoveDialog {
             .width(Size::fill())
             .spacing(16.)
             .child(
-                text(t!("networks-remove-from-this-device", label = label), 16., 600, p.ink)
-                    .width(Size::fill()),
+                text(
+                    t!("networks-remove-from-this-device", label = label),
+                    16.,
+                    600,
+                    p.ink,
+                )
+                .width(Size::fill()),
             )
             .child(
                 text(
@@ -793,10 +828,16 @@ impl Component for RemoveDialog {
                         }),
                     )
                     .child(
-                        rect().width(Size::fill()).padding((0., 0., 0., 28.)).child(hint(
-                            t!("networks-coordinator-removes-it-and-others-stop", label = label),
-                            p,
-                        )),
+                        rect()
+                            .width(Size::fill())
+                            .padding((0., 0., 0., 28.))
+                            .child(hint(
+                                t!(
+                                    "networks-coordinator-removes-it-and-others-stop",
+                                    label = label
+                                ),
+                                p,
+                            )),
                     ),
             )
             .child(
@@ -898,10 +939,13 @@ impl Component for DetailScreen {
             rows(
                 p,
                 vec![
-                    NavRow::new(IconName::Trash, t!("networks-remove-network-from-this-device"))
-                        .destructive()
-                        .on_press(move || removing.set(true))
-                        .into_element(),
+                    NavRow::new(
+                        IconName::Trash,
+                        t!("networks-remove-network-from-this-device"),
+                    )
+                    .destructive()
+                    .on_press(move || removing.set(true))
+                    .into_element(),
                 ],
             )
             .into_element(),
@@ -983,7 +1027,10 @@ impl Component for RenameScreen {
         let body = vec![
             TextField::new(name)
                 .label(t!("networks-name"))
-                .helper(t!("networks-only-seen-on-this-device-organization", org = org))
+                .helper(t!(
+                    "networks-only-seen-on-this-device-organization",
+                    org = org
+                ))
                 .auto_focus()
                 .on_submit(save_on_submit)
                 .into_element(),
@@ -1033,9 +1080,7 @@ impl Component for AddScreen {
         let networks = saved(store);
         let lead = networks.active().map_or_else(
             || t!("networks-before-joining-you-see-new-network").to_owned(),
-            |n| {
-                t!("networks-you-re-still-in-before-joining", n = n.label)
-            },
+            |n| t!("networks-you-re-still-in-before-joining", n = n.label),
         );
         let paste = NavRow::new(IconName::Paste, t!("networks-paste-link-or-code"))
             .on_press(move || super::join::paste(store))
@@ -1074,15 +1119,13 @@ impl Component for AddScreen {
             rows(p, options).into_element(),
         ];
         if !look.form.is_phone() {
-            body.push(
-                hint(
-                    t!("networks-signing-in-works-if-your-organization"),
-                    p,
-                )
-                .into_element(),
-            );
+            body.push(hint(t!("networks-signing-in-works-if-your-organization"), p).into_element());
         }
-        let count = t!("networks-of-networks-saved-on-this-device", count = networks.list.len(), limit = networks.limit);
+        let count = t!(
+            "networks-of-networks-saved-on-this-device",
+            count = networks.list.len(),
+            limit = networks.limit
+        );
         page(
             StackHeader::new(t!("networks-add-network"), store.back_action()),
             body,
@@ -1112,9 +1155,10 @@ fn mark(icon: IconName, fill: Color, ink: Color) -> Element {
 }
 
 fn active_label(store: Store) -> String {
-    saved(store)
-        .active()
-        .map_or_else(|| t!("networks-your-network").to_owned(), |n| n.label.clone())
+    saved(store).active().map_or_else(
+        || t!("networks-your-network").to_owned(),
+        |n| n.label.clone(),
+    )
 }
 
 /// N12: a network that has not approved this device yet.
@@ -1131,7 +1175,12 @@ impl Component for PendingScreen {
         let busy = use_state(|| false);
         let mut removing = use_state(|| false);
         let Some(network) = find(store, &self.id) else {
-            return page(StackHeader::new(t!("networks-network"), store.back_action()), vec![], None).into_element();
+            return page(
+                StackHeader::new(t!("networks-network"), store.back_action()),
+                vec![],
+                None,
+            )
+            .into_element();
         };
         if network.state != NetworkState::Pending {
             // Approved meanwhile: its detail says what to do next.
@@ -1165,8 +1214,15 @@ impl Component for PendingScreen {
         let mut body = vec![
             hero(
                 Some(mark(IconName::Clock, p.warning_subtle, p.warning)),
-                &t!("networks-hasn-t-approved-this-device-yet", network = network.label),
-                &t!("networks-admin-of-has-to-approve-this", domain = network.domain, value = active_label(store)),
+                &t!(
+                    "networks-hasn-t-approved-this-device-yet",
+                    network = network.label
+                ),
+                &t!(
+                    "networks-admin-of-has-to-approve-this",
+                    domain = network.domain,
+                    value = active_label(store)
+                ),
                 p,
             )
             .padding((24., 8., 0., 8.))
@@ -1234,7 +1290,12 @@ impl Component for LoginScreen {
         let backend = use_backend();
         let busy = use_state(|| false);
         let Some(network) = find(store, &self.id) else {
-            return page(StackHeader::new(t!("networks-network"), store.back_action()), vec![], None).into_element();
+            return page(
+                StackHeader::new(t!("networks-network"), store.back_action()),
+                vec![],
+                None,
+            )
+            .into_element();
         };
         let mut details = Vec::new();
         if let Some(account) = network.email.clone().or_else(|| network.account.clone()) {
@@ -1262,7 +1323,10 @@ impl Component for LoginScreen {
             hero(
                 Some(mark(IconName::Key, p.accent_subtle, p.accent_ink)),
                 &t!("networks-your-session-in-expired", network = network.label),
-                &t!("networks-sign-in-again-to-switch-to", value = active_label(store)),
+                &t!(
+                    "networks-sign-in-again-to-switch-to",
+                    value = active_label(store)
+                ),
                 p,
             )
             .padding((24., 8., 0., 8.))
@@ -1326,7 +1390,12 @@ impl Component for RevokedScreen {
         let backend = use_backend();
         let busy = use_state(|| false);
         let Some(network) = find(store, &self.id) else {
-            return page(StackHeader::new(t!("networks-network"), store.back_action()), vec![], None).into_element();
+            return page(
+                StackHeader::new(t!("networks-network"), store.back_action()),
+                vec![],
+                None,
+            )
+            .into_element();
         };
         let mut details = Vec::new();
         if let Some(on) = &network.revoked_on {
@@ -1346,8 +1415,14 @@ impl Component for RevokedScreen {
         let mut body = vec![
             hero(
                 Some(mark(IconName::Ban, p.danger_subtle, p.danger)),
-                &t!("networks-this-device-is-no-longer-part", network = network.label),
-                &t!("networks-admin-of-removed-it-saved-keys", domain = network.domain),
+                &t!(
+                    "networks-this-device-is-no-longer-part",
+                    network = network.label
+                ),
+                &t!(
+                    "networks-admin-of-removed-it-saved-keys",
+                    domain = network.domain
+                ),
                 p,
             )
             .padding((24., 8., 0., 8.))
@@ -1363,7 +1438,10 @@ impl Component for RevokedScreen {
             let label = label.clone();
             crate::ui::store::run(busy, future, move |result| match result {
                 Ok(()) => {
-                    store.snack(Snack::success("network", t!("networks-you-removed", label = label)));
+                    store.snack(Snack::success(
+                        "network",
+                        t!("networks-you-removed", label = label),
+                    ));
                     store.back();
                 }
                 Err(e) => store.snack(Snack::error("network", format!("{e}"))),
@@ -1423,12 +1501,21 @@ impl Component for NetworksScreen {
                 .on_press(move || add(store))
                 .into_element(),
             hint(
-                t!("networks-of-networks-saved-only-active-one", count = networks.list.len(), limit = networks.limit),
+                t!(
+                    "networks-of-networks-saved-only-active-one",
+                    count = networks.list.len(),
+                    limit = networks.limit
+                ),
                 p,
             )
             .into_element(),
         ];
-        page(StackHeader::new(t!("networks-networks"), store.back_action()), body, None).into_element()
+        page(
+            StackHeader::new(t!("networks-networks"), store.back_action()),
+            body,
+            None,
+        )
+        .into_element()
     }
 }
 
@@ -1458,10 +1545,10 @@ impl Component for LimitScreen {
                 let shown = n.clone();
                 NetworkRow {
                     network: n.clone(),
-                    note: RowNote::Used(
-                        n.last_used
-                            .map_or_else(|| t!("networks-never-used").to_owned(), |a| capital(&ago(a))),
-                    ),
+                    note: RowNote::Used(n.last_used.map_or_else(
+                        || t!("networks-never-used").to_owned(),
+                        |a| capital(&ago(a)),
+                    )),
                     in_card: true,
                     on_press: None,
                     on_more: Some(Action::new(move || removing.set(Some(shown.clone())))),
@@ -1479,8 +1566,15 @@ impl Component for LimitScreen {
         let body = vec![
             hero(
                 Some(mark(IconName::Alert, p.warning_subtle, p.warning)),
-                &t!("networks-you-already-saved-networks", limit = networks.limit),
-                &t!("networks-device-saves-up-to-networks-remove", limit = networks.limit, follow = follow),
+                &t!(
+                    "networks-you-already-saved-networks",
+                    limit = networks.limit
+                ),
+                &t!(
+                    "networks-device-saves-up-to-networks-remove",
+                    limit = networks.limit,
+                    follow = follow
+                ),
                 p,
             )
             .padding((24., 8., 0., 8.))

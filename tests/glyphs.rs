@@ -214,11 +214,18 @@ fn catalogs_hold_no_decorative_characters() {
         assert!(texts.len() > 1_000, "{lang}: only {} texts", texts.len());
         for (key, text) in texts {
             if let Some(c) = decorative(&text) {
-                hits.push(format!("{lang} {key}: {c:?} (U+{:04X}) in {text:?}", c as u32));
+                hits.push(format!(
+                    "{lang} {key}: {c:?} (U+{:04X}) in {text:?}",
+                    c as u32
+                ));
             }
         }
     }
-    assert!(hits.is_empty(), "decorative characters:\n{}", hits.join("\n"));
+    assert!(
+        hits.is_empty(),
+        "decorative characters:\n{}",
+        hits.join("\n")
+    );
 }
 
 /// Every `t!("key", name = …)` of a source: key, argument names, line.
@@ -297,7 +304,11 @@ fn every_message_the_code_uses_exists_in_both_languages_with_its_arguments() {
     let mut problems = Vec::new();
     for file in &files {
         let source = std::fs::read_to_string(file).expect("readable source");
-        let name = file.strip_prefix(root).unwrap_or(file).display().to_string();
+        let name = file
+            .strip_prefix(root)
+            .unwrap_or(file)
+            .display()
+            .to_string();
         for (key, args, line) in uses(&source) {
             for (lang, messages) in &catalogs {
                 match messages.get(&key) {
@@ -311,7 +322,11 @@ fn every_message_the_code_uses_exists_in_both_languages_with_its_arguments() {
             used.insert(key);
         }
     }
-    assert!(used.len() > 1_000, "found only {} messages in use", used.len());
+    assert!(
+        used.len() > 1_000,
+        "found only {} messages in use",
+        used.len()
+    );
     for (lang, messages) in &catalogs {
         for key in messages.keys().filter(|k| !used.contains(*k)) {
             problems.push(format!("{key} ({lang}) is used nowhere"));
@@ -322,8 +337,13 @@ fn every_message_the_code_uses_exists_in_both_languages_with_its_arguments() {
 
 #[test]
 fn uses_are_read_with_their_arguments() {
-    let found = uses("let a = t!(\"x-y\"); f(t!(\"z\", n = g(1, 2), who = \"a, b\"));\nfont!(\"no\")");
-    let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
+    let found =
+        uses("let a = t!(\"x-y\"); f(t!(\"z\", n = g(1, 2), who = \"a, b\"));\nfont!(\"no\")");
+    let names = |list: &[&str]| {
+        list.iter()
+            .map(|s| (*s).to_owned())
+            .collect::<BTreeSet<_>>()
+    };
     assert_eq!(
         found,
         vec![

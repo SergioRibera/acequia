@@ -145,13 +145,18 @@ impl Component for SecretField {
                 p.accent_ink,
                 Some(p.accent_subtle),
             ),
-            SecretShow::Revealed(_) => {
-                button(Some(IconName::Copy), t!("kit-copy"), p.ink_muted, hover_fill)
-            }
+            SecretShow::Revealed(_) => button(
+                Some(IconName::Copy),
+                t!("kit-copy"),
+                p.ink_muted,
+                hover_fill,
+            ),
             SecretShow::Reveal(_) if self.busy => {
                 button(Some(IconName::Loader), t!("kit-show"), p.ink_subtle, None)
             }
-            SecretShow::Reveal(_) => button(Some(IconName::Eye), t!("kit-show"), p.accent, hover_fill),
+            SecretShow::Reveal(_) => {
+                button(Some(IconName::Eye), t!("kit-show"), p.accent, hover_fill)
+            }
             SecretShow::Masked(_) => button(None, t!("kit-already-shown"), p.ink_subtle, None),
         };
         let alt = match &self.show {

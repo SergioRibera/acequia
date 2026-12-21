@@ -109,10 +109,31 @@ impl Component for Welcome {
             vec![
                 rect().height(Size::px(16.)).into_element(),
                 Logo { size: 48. }.into_element(),
-                hero(None, t!("onboarding-your-private-network-your-way"), t!("onboarding-connect-your-devices-to-each-other"), p).into_element(),
-                Btn::new(t!("onboarding-join-network")).fill().on_press(move || push(store, Route::JoinAddress)).into_element(),
-                Btn::new(t!("onboarding-i-have-invitation-link-or-code")).secondary().fill().on_press(move || super::join::paste(store)).into_element(),
-                text(t!("onboarding-want-to-run-your-own-network"), 12., 400, p.ink_subtle).text_align(TextAlign::Center).width(Size::fill()).into_element(),
+                hero(
+                    None,
+                    t!("onboarding-your-private-network-your-way"),
+                    t!("onboarding-connect-your-devices-to-each-other"),
+                    p,
+                )
+                .into_element(),
+                Btn::new(t!("onboarding-join-network"))
+                    .fill()
+                    .on_press(move || push(store, Route::JoinAddress))
+                    .into_element(),
+                Btn::new(t!("onboarding-i-have-invitation-link-or-code"))
+                    .secondary()
+                    .fill()
+                    .on_press(move || super::join::paste(store))
+                    .into_element(),
+                text(
+                    t!("onboarding-want-to-run-your-own-network"),
+                    12.,
+                    400,
+                    p.ink_subtle,
+                )
+                .text_align(TextAlign::Center)
+                .width(Size::fill())
+                .into_element(),
             ],
         )
     }
@@ -168,7 +189,9 @@ impl Component for JoinAddress {
                         .label(t!("onboarding-coordinator-address"))
                         .placeholder("acequia.tu-dominio.com")
                         .helper(t!("onboarding-whoever-runs-network-gives-it-to"))
-                        .error(failed.then(|| t!("onboarding-couldn-t-reach-coordinator").to_owned()))
+                        .error(
+                            failed.then(|| t!("onboarding-couldn-t-reach-coordinator").to_owned()),
+                        )
                         .auto_focus()
                         .on_submit(submit),
                 )
@@ -177,19 +200,37 @@ impl Component for JoinAddress {
                 .width(Size::fill())
                 .padding((0., 8.))
                 .child(
-                    Btn::new(if failed { t!("onboarding-retry") } else { t!("onboarding-continue") })
-                        .fill()
-                        .loading(*busy.read())
-                        .enabled(!address.read().trim().is_empty())
-                        .on_press(submit_button),
+                    Btn::new(if failed {
+                        t!("onboarding-retry")
+                    } else {
+                        t!("onboarding-continue")
+                    })
+                    .fill()
+                    .loading(*busy.read())
+                    .enabled(!address.read().trim().is_empty())
+                    .on_press(submit_button),
                 )
                 .into_element(),
         ];
         let mut body = body;
         if failed {
-            body.push(text(t!("onboarding-check-address-or-ask-whoever-runs"), 12., 400, p.ink_subtle).text_align(TextAlign::Center).width(Size::fill()).into_element());
+            body.push(
+                text(
+                    t!("onboarding-check-address-or-ask-whoever-runs"),
+                    12.,
+                    400,
+                    p.ink_subtle,
+                )
+                .text_align(TextAlign::Center)
+                .width(Size::fill())
+                .into_element(),
+            );
         }
-        page(StackHeader::new(t!("onboarding-join-network"), on_back), body, None)
+        page(
+            StackHeader::new(t!("onboarding-join-network"), on_back),
+            body,
+            None,
+        )
     }
 }
 
@@ -364,7 +405,16 @@ impl Component for InviteCode {
         };
         let s2 = submit.clone();
         let body = vec![
-            rect().width(Size::fill()).padding((8., 8., 0., 8.)).child(hero(None, t!("onboarding-paste-link-or-code"), t!("onboarding-person-who-invited-you-sends-it"), p)).into_element(),
+            rect()
+                .width(Size::fill())
+                .padding((8., 8., 0., 8.))
+                .child(hero(
+                    None,
+                    t!("onboarding-paste-link-or-code"),
+                    t!("onboarding-person-who-invited-you-sends-it"),
+                    p,
+                ))
+                .into_element(),
             rect()
                 .width(Size::fill())
                 .padding((0., 8.))
@@ -382,10 +432,20 @@ impl Component for InviteCode {
             rect()
                 .width(Size::fill())
                 .padding((0., 8.))
-                .child(Btn::new(t!("onboarding-continue")).fill().loading(*busy.read()).enabled(code.read().trim().len() >= 6).on_press(s2))
+                .child(
+                    Btn::new(t!("onboarding-continue"))
+                        .fill()
+                        .loading(*busy.read())
+                        .enabled(code.read().trim().len() >= 6)
+                        .on_press(s2),
+                )
                 .into_element(),
         ];
-        page(StackHeader::new(t!("onboarding-invitation"), back(store)), body, None)
+        page(
+            StackHeader::new(t!("onboarding-invitation"), back(store)),
+            body,
+            None,
+        )
     }
 }
 
@@ -427,15 +487,30 @@ impl Component for VpnPermission {
                     .width(Size::fill())
                     .height(Size::flex(1.))
                     .padding((48., 24., 0., 24.))
-                    .child(hero(Some(circle(IconName::Lock, p.accent_subtle, p.accent_ink)), t!("onboarding-allow-vpn-connection"), &t!("onboarding-will-ask-you-to-let-acequia", os = os), p)),
+                    .child(hero(
+                        Some(circle(IconName::Lock, p.accent_subtle, p.accent_ink)),
+                        t!("onboarding-allow-vpn-connection"),
+                        &t!("onboarding-will-ask-you-to-let-acequia", os = os),
+                        p,
+                    )),
             )
             .child(
                 rect()
                     .width(Size::fill())
                     .padding((0., 24., 24., 24.))
                     .spacing(8.)
-                    .child(Btn::new(t!("onboarding-continue")).fill().loading(*busy.read()).on_press(go))
-                    .child(Btn::new(t!("onboarding-not-now")).ghost().fill().on_press(move || back(store).call())),
+                    .child(
+                        Btn::new(t!("onboarding-continue"))
+                            .fill()
+                            .loading(*busy.read())
+                            .on_press(go),
+                    )
+                    .child(
+                        Btn::new(t!("onboarding-not-now"))
+                            .ghost()
+                            .fill()
+                            .on_press(move || back(store).call()),
+                    ),
             )
     }
 }
@@ -465,8 +540,21 @@ impl Component for Waiting {
             p,
             vec![
                 rect().height(Size::px(16.)).into_element(),
-                rect().width(Size::px(64.)).height(Size::px(64.)).corner_radius(32.).background(p.warning_subtle).center().child(Spinner::new(26., p.status_connecting)).into_element(),
-                hero(None, t!("onboarding-waiting-for-approval"), &t!("onboarding-admin-of-has-to-approve-this", org = org), p).into_element(),
+                rect()
+                    .width(Size::px(64.))
+                    .height(Size::px(64.))
+                    .corner_radius(32.)
+                    .background(p.warning_subtle)
+                    .center()
+                    .child(Spinner::new(26., p.status_connecting))
+                    .into_element(),
+                hero(
+                    None,
+                    t!("onboarding-waiting-for-approval"),
+                    &t!("onboarding-admin-of-has-to-approve-this", org = org),
+                    p,
+                )
+                .into_element(),
                 rows(
                     p,
                     vec![
@@ -477,11 +565,29 @@ impl Component for Waiting {
                             .cross_align(Alignment::center())
                             .width(Size::fill())
                             .padding((8., 4., 8., 12.))
-                            .child(rect().width(Size::flex(1.)).spacing(2.).child(line(t!("onboarding-code-for-admin"), 12., 400, p.ink_subtle)).child(crate::ui::kit::mono(parts.join(" "), 14., p.ink)))
-                            .child(IconButton::new(IconName::Copy, t!("onboarding-copy-code")).icon_size(16.).on_press(move || {
-                                platform.copy(&code);
-                                store.snack(Snack::success("copy", t!("onboarding-code-copied")));
-                            }))
+                            .child(
+                                rect()
+                                    .width(Size::flex(1.))
+                                    .spacing(2.)
+                                    .child(line(
+                                        t!("onboarding-code-for-admin"),
+                                        12.,
+                                        400,
+                                        p.ink_subtle,
+                                    ))
+                                    .child(crate::ui::kit::mono(parts.join(" "), 14., p.ink)),
+                            )
+                            .child(
+                                IconButton::new(IconName::Copy, t!("onboarding-copy-code"))
+                                    .icon_size(16.)
+                                    .on_press(move || {
+                                        platform.copy(&code);
+                                        store.snack(Snack::success(
+                                            "copy",
+                                            t!("onboarding-code-copied"),
+                                        ));
+                                    }),
+                            )
                             .into_element(),
                     ],
                 )
@@ -521,7 +627,15 @@ impl Component for ServiceMissing {
             circle(IconName::Alert, p.danger_subtle, p.danger),
         ];
         if backend.offers(Feature::InstallService) {
-            items.push(hero(None, t!("onboarding-acequia-s-service-is-missing"), t!("onboarding-app-needs-acequia-service-to-create"), p).into_element());
+            items.push(
+                hero(
+                    None,
+                    t!("onboarding-acequia-s-service-is-missing"),
+                    t!("onboarding-app-needs-acequia-service-to-create"),
+                    p,
+                )
+                .into_element(),
+            );
             items.push(
                 Btn::new(t!("onboarding-install-service"))
                     .fill()
@@ -547,7 +661,15 @@ impl Component for ServiceMissing {
             );
         } else {
             // The installer registers the service; the app cannot do it.
-            items.push(hero(None, t!("onboarding-acequia-s-service-is-missing"), t!("onboarding-app-needs-acequia-service-to-create-2"), p).into_element());
+            items.push(
+                hero(
+                    None,
+                    t!("onboarding-acequia-s-service-is-missing"),
+                    t!("onboarding-app-needs-acequia-service-to-create-2"),
+                    p,
+                )
+                .into_element(),
+            );
             items.push(
                 Btn::new(t!("onboarding-see-how-to-install-it"))
                     .fill()

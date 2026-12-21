@@ -95,7 +95,11 @@ fn date(unix_secs: u64) -> String {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    t!("date-day-month", day = d, month = t!("month-long", month = m))
+    t!(
+        "date-day-month",
+        day = d,
+        month = t!("month-long", month = m)
+    )
 }
 
 pub(super) fn progress(progress: acequia_ipc::SwitchProgress) -> SwitchProgress {
@@ -164,9 +168,7 @@ impl IpcBackend {
         let request = org(target).and_then(|id| {
             NetworkLabel::try_from(label)
                 .map(|label| Request::RenameNetwork { id, label })
-                .map_err(|_| {
-                    BackendError::Refused(t!("backend-name-has-to-be-1-to").into())
-                })
+                .map_err(|_| BackendError::Refused(t!("backend-name-has-to-be-1-to").into()))
         });
         match request {
             Ok(request) => self.done(request),

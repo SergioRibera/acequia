@@ -23,9 +23,19 @@ pub enum Tag {
 #[must_use]
 pub fn effect_tag(tag: Tag, p: Palette) -> Rect {
     let (bg, ink, icon, word) = match tag {
-        Tag::Allow => (p.accent_subtle, p.accent_ink, IconName::Check, t!("kit-allows")),
+        Tag::Allow => (
+            p.accent_subtle,
+            p.accent_ink,
+            IconName::Check,
+            t!("kit-allows"),
+        ),
         Tag::Block => (p.danger, p.on_danger, IconName::Ban, t!("kit-blocks")),
-        Tag::Dns => (p.info_subtle, p.info, IconName::Filter, t!("kit-filters-dns")),
+        Tag::Dns => (
+            p.info_subtle,
+            p.info,
+            IconName::Filter,
+            t!("kit-filters-dns"),
+        ),
     };
     rect()
         .horizontal()
@@ -49,9 +59,11 @@ pub fn target_chip(target: &Target, except: bool) -> ChipItem {
         Target::Internet { .. } => ChipItem::new(label)
             .tone(ChipTone::Exit)
             .icon(IconName::Globe),
-        Target::Shared { partner, .. } => ChipItem::new(t!("kit-from", label = label, partner = partner))
-            .tone(ChipTone::Partner)
-            .icon(IconName::Building),
+        Target::Shared { partner, .. } => {
+            ChipItem::new(t!("kit-from", label = label, partner = partner))
+                .tone(ChipTone::Partner)
+                .icon(IconName::Building)
+        }
         Target::Missing { .. } => ChipItem::new(label)
             .tone(ChipTone::Danger)
             .icon(IconName::Ban),
@@ -198,10 +210,7 @@ impl Component for RuleCard {
                     t!("kit-disabled")
                 };
                 if rule.devices > 0 && !block {
-                    format!(
-                        "{state}, {}",
-                        t!("count-devices", count = rule.devices)
-                    )
+                    format!("{state}, {}", t!("count-devices", count = rule.devices))
                 } else {
                     state.to_owned()
                 }

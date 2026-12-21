@@ -141,7 +141,11 @@ pub fn date_in(days: i64) -> String {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    t!("date-day-month", day = d, month = t!("month-short", month = m))
+    t!(
+        "date-day-month",
+        day = d,
+        month = t!("month-short", month = m)
+    )
 }
 
 fn uses_phrase(invite: &Invite) -> String {
@@ -172,7 +176,11 @@ impl Component for InviteRow {
         }
         let chip: Option<Element> = match i.state {
             InviteState::Active => None,
-            InviteState::Used => Some(ChipItem::new(t!("invites-used")).tone(ChipTone::Filled).into_element()),
+            InviteState::Used => Some(
+                ChipItem::new(t!("invites-used"))
+                    .tone(ChipTone::Filled)
+                    .into_element(),
+            ),
             InviteState::Expired => Some(
                 ChipItem::new(t!("invites-expired"))
                     .tone(ChipTone::Danger)
@@ -339,7 +347,10 @@ impl Component for NewInviteScreen {
                     snacks.write().dismiss_subject("invite");
                     error.set(errs.first().map(|e| e.message.clone()));
                 }
-                Err(e) => store.snack(Snack::error("invite", t!("invites-couldn-t-create-it", e = e))),
+                Err(e) => store.snack(Snack::error(
+                    "invite",
+                    t!("invites-couldn-t-create-it", e = e),
+                )),
             });
         };
         let mut field = PickerField::new(t!("invites-groups"), t!("invites-choose-groups"))
@@ -393,9 +404,16 @@ impl Component for NewInviteScreen {
         body.extend([
             field.into_element(),
             line(t!("invites-uses"), 13., 500, p.ink_muted).into_element(),
-            Segmented::new(&[t!("invites-1-device"), t!("invites-several"), t!("invites-no-limit")], d.uses)
-                .on_select(move |i| draft.write().uses = i)
-                .into_element(),
+            Segmented::new(
+                &[
+                    t!("invites-1-device"),
+                    t!("invites-several"),
+                    t!("invites-no-limit"),
+                ],
+                d.uses,
+            )
+            .on_select(move |i| draft.write().uses = i)
+            .into_element(),
             options.into_element(),
         ]);
         page(
@@ -743,7 +761,11 @@ impl Component for PickExpiryScreen {
                     .child(
                         RadioOption::new(
                             n == days,
-                            t!("invites-on", value = expiry_label(n), value2 = date_in(i64::from(n))),
+                            t!(
+                                "invites-on",
+                                value = expiry_label(n),
+                                value2 = date_in(i64::from(n))
+                            ),
                         )
                         .on_press(move || {
                             draft.write().days = n;
@@ -802,7 +824,11 @@ impl Component for InviteCreatedScreen {
             t!("invites-revoked").to_owned()
         } else {
             let days = invite.expires_days.max(0);
-            t!("invites-on", value = expiry_label(u32::try_from(days).unwrap_or(0)), value2 = date_in(i64::from(days)))
+            t!(
+                "invites-on",
+                value = expiry_label(u32::try_from(days).unwrap_or(0)),
+                value2 = date_in(i64::from(days))
+            )
         };
         let mut body: Vec<Element> = Vec::new();
         let live = invite.state == InviteState::Active;
@@ -861,11 +887,8 @@ impl Component for InviteCreatedScreen {
                         .into_element(),
                 );
                 body.push(
-                    crate::ui::kit::hint(
-                        t!("invites-no-link-coordinator-doesn-t-publish"),
-                        p,
-                    )
-                    .into_element(),
+                    crate::ui::kit::hint(t!("invites-no-link-coordinator-doesn-t-publish"), p)
+                        .into_element(),
                 );
             }
             (None, InviteState::Active) => body.push(
@@ -976,7 +999,10 @@ impl Component for InviteCreatedScreen {
                             Ok(()) => {
                                 store.back();
                                 store.bump();
-                                store.snack(Snack::success("invite", t!("invites-invitation-revoked")));
+                                store.snack(Snack::success(
+                                    "invite",
+                                    t!("invites-invitation-revoked"),
+                                ));
                             }
                             Err(e) => store.snack(Snack::error(
                                 "invite",

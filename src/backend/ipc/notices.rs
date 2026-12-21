@@ -77,7 +77,11 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             notice(
                 format!("request:{local}"),
                 t!("notices-change-request"),
-                t!("notices-asks", value = dir.user_name(*author), summary = summary),
+                t!(
+                    "notices-asks",
+                    value = dir.user_name(*author),
+                    summary = summary
+                ),
                 Some(t!("notices-review")),
                 format!("acequia://requests/{local}"),
                 NoticeChannel::Os,
@@ -101,7 +105,10 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
                     ),
                 )
             } else if reason.is_empty() {
-                (t!("notices-request-rejected"), t!("notices-rejected-your-change", by = by))
+                (
+                    t!("notices-request-rejected"),
+                    t!("notices-rejected-your-change", by = by),
+                )
             } else {
                 (
                     t!("notices-request-rejected"),
@@ -122,7 +129,10 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             notice(
                 format!("request:{local}"),
                 t!("notices-your-request-is-out-of-date"),
-                t!("notices-rule-changed-in-v-update-it", changed_in = changed_in),
+                t!(
+                    "notices-rule-changed-in-v-update-it",
+                    changed_in = changed_in
+                ),
                 Some(t!("notices-update")),
                 format!("acequia://requests/{local}"),
                 NoticeChannel::Os,
@@ -145,7 +155,11 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             notice(
                 format!("exit:{local}"),
                 t!("notices-new-exit-node-to-approve"),
-                t!("notices-offers-way-out-to-internet-from", name = name, region = region),
+                t!(
+                    "notices-offers-way-out-to-internet-from",
+                    name = name,
+                    region = region
+                ),
                 Some(t!("notices-review")),
                 "acequia://exit-nodes".to_owned(),
                 NoticeChannel::Os,
@@ -184,7 +198,11 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             notice(
                 format!("approval:{local}"),
                 t!("notices-device-to-approve"),
-                t!("notices-from-is-waiting-for-approval", name = name, value = dir.user_name(*owner)),
+                t!(
+                    "notices-from-is-waiting-for-approval",
+                    name = name,
+                    value = dir.user_name(*owner)
+                ),
                 Some(t!("notices-review")),
                 "acequia://approvals".to_owned(),
                 NoticeChannel::Os,
@@ -195,7 +213,11 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             notice(
                 format!("token:{local}"),
                 t!("notices-token-without-expiry"),
-                t!("notices-created-which-never-expires", value = dir.user_name(*by), name = name),
+                t!(
+                    "notices-created-which-never-expires",
+                    value = dir.user_name(*by),
+                    name = name
+                ),
                 Some(t!("notices-view")),
                 format!("acequia://integrations/tokens/{local}"),
                 NoticeChannel::Os,
@@ -230,7 +252,9 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
                 format!("webhook:{local}"),
                 &t!("notices-paused", name = name),
                 match pause {
-                    WebhookPause::Gone => t!("notices-receiver-answered-410-it-no-longer").to_owned(),
+                    WebhookPause::Gone => {
+                        t!("notices-receiver-answered-410-it-no-longer").to_owned()
+                    }
                     WebhookPause::Failing { .. } | WebhookPause::Manual => {
                         t!("notices-it-failed-for-3-days-events").to_owned()
                     }
@@ -261,7 +285,10 @@ fn access(
             Some(notice(
                 "posture:self".to_owned(),
                 t!("notices-requirement-is-missing"),
-                t!("notices-without-you-lose-access-to-rule", value = names.join(t!("notices-or"))),
+                t!(
+                    "notices-without-you-lose-access-to-rule",
+                    value = names.join(t!("notices-or"))
+                ),
                 Some(t!("notices-how-to-fix-it")),
                 "acequia://posture".to_owned(),
                 NoticeChannel::Os,
@@ -278,7 +305,10 @@ fn access(
         AccessEvent::AccessRevoked { peer } => Some(notice(
             "access:self".to_owned(),
             t!("notices-your-access-changed"),
-            t!("notices-you-can-no-longer-access", value = dir.device_name(*peer)),
+            t!(
+                "notices-you-can-no-longer-access",
+                value = dir.device_name(*peer)
+            ),
             Some(t!("notices-see-details")),
             "acequia://network".to_owned(),
             NoticeChannel::Os,

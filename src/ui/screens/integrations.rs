@@ -277,7 +277,9 @@ impl Component for IntegrationsScreen {
                             },
                             t!("integrations-isn-t-getting-events-they-re", names = names),
                         )
-                        .action(t!("integrations-see-webhooks"), move || store.go(Route::Webhooks))
+                        .action(t!("integrations-see-webhooks"), move || {
+                            store.go(Route::Webhooks);
+                        })
                         .into_element(),
                     );
                 }
@@ -336,24 +338,23 @@ impl Component for IntegrationsScreen {
                         rows(
                             p,
                             vec![
-                                NavRow::new(IconName::Users, t!("integrations-people-admins-create-tokens"))
-                                    .trailing(Trailing::Toggle { on, locked: false })
-                                    .enabled(base.is_some() && !*busy.read())
-                                    .on_press(move || {
-                                        let Some(base) = base else { return };
-                                        set_people_tokens(store, &backend, base, !on, busy, true);
-                                    })
-                                    .into_element(),
+                                NavRow::new(
+                                    IconName::Users,
+                                    t!("integrations-people-admins-create-tokens"),
+                                )
+                                .trailing(Trailing::Toggle { on, locked: false })
+                                .enabled(base.is_some() && !*busy.read())
+                                .on_press(move || {
+                                    let Some(base) = base else { return };
+                                    set_people_tokens(store, &backend, base, !on, busy, true);
+                                })
+                                .into_element(),
                             ],
                         )
                         .into_element(),
                     );
                     out.push(
-                        hint(
-                            t!("integrations-with-this-on-whoever-has-people"),
-                            p,
-                        )
-                        .into_element(),
+                        hint(t!("integrations-with-this-on-whoever-has-people"), p).into_element(),
                     );
                 }
                 out
@@ -442,7 +443,8 @@ impl Component for SecretScreen {
             platform.copy_secret(secret.expose());
             store.snack(Snack::success("secret", copied));
         };
-        let mut details = vec![DetailRow::text(t!("integrations-name"), shown.name.clone()).into_element()];
+        let mut details =
+            vec![DetailRow::text(t!("integrations-name"), shown.name.clone()).into_element()];
         details.extend(
             shown
                 .details
@@ -510,13 +512,20 @@ fn test_snack(result: Result<crate::backend::Delivery, crate::backend::BackendEr
     match result {
         Ok(d) if d.status.is_some_and(|s| (200..300).contains(&s)) => Snack::success(
             "webhook-test",
-            t!("integrations-test-delivered-in-ms", status = d.status.unwrap_or_default(), duration_ms = d.duration_ms.unwrap_or_default()),
+            t!(
+                "integrations-test-delivered-in-ms",
+                status = d.status.unwrap_or_default(),
+                duration_ms = d.duration_ms.unwrap_or_default()
+            ),
         ),
         Ok(d) => Snack::error(
             "webhook-test",
             match (d.status, d.error) {
                 (Some(status), _) => t!("integrations-test-failed-it-answered", status = status),
-                (None, Some(error)) => t!("integrations-test-failed", value = crate::backend::delivery_error_text(error).to_lowercase()),
+                (None, Some(error)) => t!(
+                    "integrations-test-failed",
+                    value = crate::backend::delivery_error_text(error).to_lowercase()
+                ),
                 (None, None) => t!("integrations-test-failed-2").to_owned(),
             },
         ),
@@ -538,22 +547,24 @@ impl Component for WaitingScreen {
         let (title, body) = if w.webhook {
             (
                 t!("integrations-waiting-for-another-owner-s-approval"),
-                t!("integrations-is-created-when-another-owner-approves", w = w.name),
+                t!(
+                    "integrations-is-created-when-another-owner-approves",
+                    w = w.name
+                ),
             )
         } else {
             (
                 t!("integrations-waiting-for-another-owner-s-approval"),
-                t!("integrations-token-is-created-when-another-owner", w = w.name),
+                t!(
+                    "integrations-token-is-created-when-another-owner",
+                    w = w.name
+                ),
             )
         };
         let webhook = w.webhook;
         let body = vec![
             Banner::new(Tone::Info, title, body).into_element(),
-            hint(
-                t!("integrations-we-ll-let-you-know-when"),
-                p,
-            )
-            .into_element(),
+            hint(t!("integrations-we-ll-let-you-know-when"), p).into_element(),
         ];
         page(
             StackHeader::new(

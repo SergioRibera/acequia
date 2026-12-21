@@ -116,11 +116,15 @@ pub fn foreground(notice: &OngoingNotice) -> ForegroundNotification {
 /// service must be in the foreground from its first moment.
 #[must_use]
 pub fn connecting_notification() -> ForegroundNotification {
-    ForegroundNotification::new(ongoing::channel_name(), t!("ongoing-connecting"), t!("ongoing-one-moment"))
-        .public_text(ongoing::public_text())
-        .small_icon(ongoing::SMALL_ICON)
-        .open_uri(ongoing::OPEN_URI)
-        .stop_action(ongoing::stop_action())
+    ForegroundNotification::new(
+        ongoing::channel_name(),
+        t!("ongoing-connecting"),
+        t!("ongoing-one-moment"),
+    )
+    .public_text(ongoing::public_text())
+    .small_icon(ongoing::SMALL_ICON)
+    .open_uri(ongoing::OPEN_URI)
+    .stop_action(ongoing::stop_action())
 }
 
 /// Words the notification in the language the app shows, which it records

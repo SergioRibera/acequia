@@ -29,15 +29,22 @@ fn connection_subtitle(status: &Status, peers: usize) -> Vec<String> {
             Some(exit) => vec![t!("network-all-traffic-goes-out-through", exit = exit.name)],
             None => vec![status.device.clone()],
         },
-        Connection::Connecting { peers: n } => vec![t!("network-negotiating-routes-with-1-device-negotiating", value = if *n == 0 {
+        Connection::Connecting { peers: n } => vec![t!(
+            "network-negotiating-routes-with-1-device-negotiating",
+            value = if *n == 0 {
                 u32::try_from(peers).unwrap_or(u32::MAX)
             } else {
                 *n
-            })],
-        Connection::Degraded => vec![t!("network-coordinator-unreachable-peers-keep-working").into()],
+            }
+        )],
+        Connection::Degraded => {
+            vec![t!("network-coordinator-unreachable-peers-keep-working").into()]
+        }
         Connection::Disconnected => vec![t!("network-your-traffic-doesn-t-go-through").into()],
         Connection::SessionExpired => vec![t!("network-this-device-s-session-expired").into()],
-        Connection::ServiceDown { retry_in } => vec![t!("network-retrying-in-s", retry_in = retry_in)],
+        Connection::ServiceDown { retry_in } => {
+            vec![t!("network-retrying-in-s", retry_in = retry_in)]
+        }
     }
 }
 
@@ -230,10 +237,15 @@ impl Component for NetworkScreen {
             body.push(
                 Banner::new(
                     Tone::Info,
-                    t!("network-1-device-is-waiting-for-approval", count = list.len()),
+                    t!(
+                        "network-1-device-is-waiting-for-approval",
+                        count = list.len()
+                    ),
                     format!("{}.", crate::ui::kit::and_list(&names)),
                 )
-                .action(t!("network-review"), move || store.open(Tab::Admin, Route::Approvals))
+                .action(t!("network-review"), move || {
+                    store.open(Tab::Admin, Route::Approvals);
+                })
                 .into_element(),
             );
         }
@@ -408,7 +420,10 @@ impl Component for NetworkScreen {
                         if filtering {
                             t!("network-of", count = matches.len(), count2 = peers.len())
                         } else {
-                            t!("count-devices", count = u64::try_from(peers.len()).unwrap_or(u64::MAX))
+                            t!(
+                                "count-devices",
+                                count = u64::try_from(peers.len()).unwrap_or(u64::MAX)
+                            )
                         },
                         p,
                     )
@@ -530,7 +545,10 @@ fn peer_body(
         ),
         PeerPath::Online => (
             vec![t!("network-online").into()],
-            vec![d.os.clone(), t!("network-connects-with-first-packet").into()],
+            vec![
+                d.os.clone(),
+                t!("network-connects-with-first-packet").into(),
+            ],
         ),
         PeerPath::Connecting => (vec![t!("network-connecting").into()], vec![d.os.clone()]),
         PeerPath::Offline { since } => (
@@ -590,7 +608,10 @@ fn peer_body(
             Banner::new(
                 Tone::Warning,
                 t!("network-you-can-t-access-it-for"),
-                t!("network-your-device-doesn-t-meet-requirement", value = crate::ui::kit::requirements(&block.unmet).to_lowercase()),
+                t!(
+                    "network-your-device-doesn-t-meet-requirement",
+                    value = crate::ui::kit::requirements(&block.unmet).to_lowercase()
+                ),
             )
             .icon(IconName::Shield)
             .action(t!("network-how-to-fix-it"), move || {
@@ -601,35 +622,59 @@ fn peer_body(
     }
     match &peer.path {
         PeerPath::Relay { .. } => out.push(
-            Banner::new(Tone::Info, t!("network-it-goes-through-relay"), t!("network-there-s-strict-nat-on-way"))
-                .action(t!("network-what-it-means"), {
-                    let platform = platform.clone();
-                    move || platform.open("https://github.com/SergioRibera/acequia/blob/main/docs/design.md")
-                })
-                .into_element(),
+            Banner::new(
+                Tone::Info,
+                t!("network-it-goes-through-relay"),
+                t!("network-there-s-strict-nat-on-way"),
+            )
+            .action(t!("network-what-it-means"), {
+                let platform = platform.clone();
+                move || {
+                    platform
+                        .open("https://github.com/SergioRibera/acequia/blob/main/docs/design.md");
+                }
+            })
+            .into_element(),
         ),
         PeerPath::Blocked if admin => out.push(
-            Banner::new(Tone::Danger, t!("network-no-rule-gives-you-access"), t!("network-as-admin-you-can-open-access"))
-                .action(t!("network-create-rule"), move || {
-                    let mut draft = store.draft;
-                    draft.set(crate::ui::screens::rules::Draft::new_rule());
-                    store.go(Route::RuleEditor);
-                })
-                .into_element(),
+            Banner::new(
+                Tone::Danger,
+                t!("network-no-rule-gives-you-access"),
+                t!("network-as-admin-you-can-open-access"),
+            )
+            .action(t!("network-create-rule"), move || {
+                let mut draft = store.draft;
+                draft.set(crate::ui::screens::rules::Draft::new_rule());
+                store.go(Route::RuleEditor);
+            })
+            .into_element(),
         ),
         PeerPath::Blocked => {
             let backend = backend.clone();
             let id = peer.id;
             let groups = crate::ui::kit::and_list(&d.my_groups);
-            let banner = Banner::new(Tone::Danger, t!("network-no-rule-gives-you-access"), t!("network-your-groups-have-no-rules-to", groups = groups, value = peer.groups.first().unwrap_or(&peer.owner)));
+            let banner = Banner::new(
+                Tone::Danger,
+                t!("network-no-rule-gives-you-access"),
+                t!(
+                    "network-your-groups-have-no-rules-to",
+                    groups = groups,
+                    value = peer.groups.first().unwrap_or(&peer.owner)
+                ),
+            );
             // Without a call to ask for access, only the explanation shows.
             let banner = if backend.offers(Feature::RequestAccess) {
                 banner.action(t!("network-ask-for-access"), move || {
                     let future = backend.request_access(id);
                     run(busy, future, move |r| {
                         store.snack(match r {
-                            Ok(()) => Snack::success("access", t!("network-request-sent-to-whoever-runs-network")),
-                            Err(e) => Snack::error("access", t!("network-couldn-t-ask-for-access", e = e)),
+                            Ok(()) => Snack::success(
+                                "access",
+                                t!("network-request-sent-to-whoever-runs-network"),
+                            ),
+                            Err(e) => {
+                                Snack::error("access", t!("network-couldn-t-ask-for-access", e = e))
+                            }
                         });
                     });
                 })
@@ -662,9 +707,11 @@ fn peer_body(
                     Some(v4) => FieldRow::new(t!("network-ipv4-on-this-device"), v4.clone())
                         .on_copy(copy(t!("network-address"), v4.clone()))
                         .into_element(),
-                    None => FieldRow::new(t!("network-ipv4-on-this-device"), t!("network-unassigned"))
-                        .color(p.ink_subtle)
-                        .into_element(),
+                    None => {
+                        FieldRow::new(t!("network-ipv4-on-this-device"), t!("network-unassigned"))
+                            .color(p.ink_subtle)
+                            .into_element()
+                    }
                 },
             ],
         )
@@ -680,7 +727,12 @@ fn peer_body(
                 .child(line(t!("network-you-can-use"), 12., 400, p.ink_subtle))
                 .child(
                     text(
-                        t!("network-through-rule-from-to", value = and_ports(&a.ports), rule_from = a.rule_from, rule_to = a.rule_to),
+                        t!(
+                            "network-through-rule-from-to",
+                            value = and_ports(&a.ports),
+                            rule_from = a.rule_from,
+                            rule_to = a.rule_to
+                        ),
                         14.,
                         400,
                         p.ink,
@@ -689,9 +741,13 @@ fn peer_body(
                 )
                 .into_element(),
         ),
-        (None, Some(true)) => {
-            Some(FieldRow::new(t!("network-from-your-groups"), t!("network-you-have-access")).into_element())
-        }
+        (None, Some(true)) => Some(
+            FieldRow::new(
+                t!("network-from-your-groups"),
+                t!("network-you-have-access"),
+            )
+            .into_element(),
+        ),
         (None, Some(false)) => Some(
             FieldRow::new(t!("network-from-your-groups"), t!("network-no-access"))
                 .color(p.danger)
@@ -725,29 +781,40 @@ fn peer_body(
         let id = peer.id;
         out.push(
             pair(
-                Btn::new(t!("network-test-connection")).secondary().on_press(move || {
-                    if *busy.read() {
-                        return;
-                    }
-                    let name = name.clone();
-                    let future = backend.ping(id);
-                    run(busy, future, move |answer| {
-                        store.snack(match answer {
-                            Ok(Some(ms)) => {
-                                Snack::success("ping", t!("network-answered-in-ms", name = name, ms = ms))
-                            }
-                            Ok(None) => Snack::error(
-                                "ping",
-                                t!("network-didn-t-answer-in-s", name = name, value = crate::backend::PING_WAIT_SECS),
-                            ),
-                            Err(e) => Snack::error("ping", t!("network-couldn-t-test-it", e = e)),
+                Btn::new(t!("network-test-connection"))
+                    .secondary()
+                    .on_press(move || {
+                        if *busy.read() {
+                            return;
+                        }
+                        let name = name.clone();
+                        let future = backend.ping(id);
+                        run(busy, future, move |answer| {
+                            store.snack(match answer {
+                                Ok(Some(ms)) => Snack::success(
+                                    "ping",
+                                    t!("network-answered-in-ms", name = name, ms = ms),
+                                ),
+                                Ok(None) => Snack::error(
+                                    "ping",
+                                    t!(
+                                        "network-didn-t-answer-in-s",
+                                        name = name,
+                                        value = crate::backend::PING_WAIT_SECS
+                                    ),
+                                ),
+                                Err(e) => {
+                                    Snack::error("ping", t!("network-couldn-t-test-it", e = e))
+                                }
+                            });
                         });
-                    });
-                }),
-                Btn::new(t!("network-copy-address")).ghost().on_press(move || {
-                    platform.copy(&fqdn);
-                    store.snack(Snack::success("copy", t!("network-address-copied")));
-                }),
+                    }),
+                Btn::new(t!("network-copy-address"))
+                    .ghost()
+                    .on_press(move || {
+                        platform.copy(&fqdn);
+                        store.snack(Snack::success("copy", t!("network-address-copied")));
+                    }),
             )
             .into_element(),
         );
@@ -802,10 +869,13 @@ impl Component for ExitNodeScreen {
                 run(busy, future, move |r| {
                     confirm.set(None);
                     store.snack(match (r, exit) {
-                        (Ok(()), Some(e)) => {
-                            Snack::success("exit", t!("network-your-traffic-goes-out-through", e = e.name))
+                        (Ok(()), Some(e)) => Snack::success(
+                            "exit",
+                            t!("network-your-traffic-goes-out-through", e = e.name),
+                        ),
+                        (Ok(()), None) => {
+                            Snack::success("exit", t!("network-you-go-out-through-your-own"))
                         }
-                        (Ok(()), None) => Snack::success("exit", t!("network-you-go-out-through-your-own")),
                         (Err(e), _) => {
                             Snack::error("exit", t!("network-couldn-t-change-exit-node", e = e))
                         }
@@ -870,25 +940,28 @@ impl Component for ExitNodeScreen {
                     out.push(
                         card(p)
                             .child(
-                                NavRow::new(IconName::Home, t!("network-access-to-my-local-network"))
-                                    .trailing(Trailing::Toggle {
-                                        on: *local.read(),
-                                        locked: false,
-                                    })
-                                    .on_press(move || {
-                                        let next = !*local.read();
-                                        local.set(next);
-                                        let future = backend.set_local_network(next);
-                                        crate::ui::store::detach(async move {
-                                            if let Err(e) = future.await {
-                                                local.set(!next);
-                                                store.snack(Snack::error(
-                                                    "lan",
-                                                    t!("network-couldn-t-change-it", e = e),
-                                                ));
-                                            }
-                                        });
-                                    }),
+                                NavRow::new(
+                                    IconName::Home,
+                                    t!("network-access-to-my-local-network"),
+                                )
+                                .trailing(Trailing::Toggle {
+                                    on: *local.read(),
+                                    locked: false,
+                                })
+                                .on_press(move || {
+                                    let next = !*local.read();
+                                    local.set(next);
+                                    let future = backend.set_local_network(next);
+                                    crate::ui::store::detach(async move {
+                                        if let Err(e) = future.await {
+                                            local.set(!next);
+                                            store.snack(Snack::error(
+                                                "lan",
+                                                t!("network-couldn-t-change-it", e = e),
+                                            ));
+                                        }
+                                    });
+                                }),
                             )
                             .into_element(),
                     );
@@ -907,7 +980,11 @@ impl Component for ExitNodeScreen {
             let e = exit.clone();
             ConfirmDialog {
                 title: t!("network-use-as-exit-node", exit = exit.name),
-                body: t!("network-all-your-internet-traffic-will-go", exit = exit.name, value = exit_region(&exit)),
+                body: t!(
+                    "network-all-your-internet-traffic-will-go",
+                    exit = exit.name,
+                    value = exit_region(&exit)
+                ),
                 confirm: t!("network-use-exit-node").into(),
                 danger: false,
                 busy: *busy.read(),
@@ -1025,32 +1102,59 @@ impl Component for PostureBlockedScreen {
                 let platform = platform.clone();
                 let backend = backend.clone();
                 vec![
-                verdict(Tone::Warning, IconName::Shield, t!("network-you-can-t-access-it-for"), &t!("network-your-device-doesn-t-meet-requirement", value = describe_unmet(&block.unmet)), p).into_element(),
-                card(p)
-                    .padding(12.)
-                    .spacing(8.)
-                    .child(line(t!("network-how-to-fix-it"), 14., 600, p.ink))
-                    .child(text(block.how_to.clone(), 14., 400, p.ink).width(Size::fill()))
-                    .child(hint(t!("network-acequia-checks-again-every-hour-or"), p))
+                    verdict(
+                        Tone::Warning,
+                        IconName::Shield,
+                        t!("network-you-can-t-access-it-for"),
+                        &t!(
+                            "network-your-device-doesn-t-meet-requirement",
+                            value = describe_unmet(&block.unmet)
+                        ),
+                        p,
+                    )
                     .into_element(),
-                Btn::new(block.settings_label.clone()).fill().on_press(move || platform.open("ms-settings:deviceencryption")).into_element(),
-                Btn::new(t!("network-check-now"))
-                    .secondary()
-                    .fill()
-                    .loading(*busy.read())
-                    .on_press(move || {
-                        let future = backend.check_posture();
-                        run(busy, future, move |r| {
-                            store.snack(match r {
-                                Ok(e) if e.unmet.is_empty() => Snack::success("posture", t!("network-you-meet-requirements-now")),
-                                Ok(_) => Snack::info("posture", t!("network-requirement-is-still-missing")),
-                                Err(e) => Snack::error("posture", t!("network-couldn-t-check", e = e)),
+                    card(p)
+                        .padding(12.)
+                        .spacing(8.)
+                        .child(line(t!("network-how-to-fix-it"), 14., 600, p.ink))
+                        .child(text(block.how_to.clone(), 14., 400, p.ink).width(Size::fill()))
+                        .child(hint(t!("network-acequia-checks-again-every-hour-or"), p))
+                        .into_element(),
+                    Btn::new(block.settings_label.clone())
+                        .fill()
+                        .on_press(move || platform.open("ms-settings:deviceencryption"))
+                        .into_element(),
+                    Btn::new(t!("network-check-now"))
+                        .secondary()
+                        .fill()
+                        .loading(*busy.read())
+                        .on_press(move || {
+                            let future = backend.check_posture();
+                            run(busy, future, move |r| {
+                                store.snack(match r {
+                                    Ok(e) if e.unmet.is_empty() => Snack::success(
+                                        "posture",
+                                        t!("network-you-meet-requirements-now"),
+                                    ),
+                                    Ok(_) => Snack::info(
+                                        "posture",
+                                        t!("network-requirement-is-still-missing"),
+                                    ),
+                                    Err(e) => {
+                                        Snack::error("posture", t!("network-couldn-t-check", e = e))
+                                    }
+                                });
                             });
-                        });
-                    })
+                        })
+                        .into_element(),
+                    ResultRow::new(
+                        IconName::Clock,
+                        t!("network-also-only-on-schedule"),
+                        block.schedule.unwrap_or_default(),
+                    )
+                    .end(ResultEnd::Nothing)
                     .into_element(),
-                ResultRow::new(IconName::Clock, t!("network-also-only-on-schedule"), block.schedule.unwrap_or_default()).end(ResultEnd::Nothing).into_element(),
-            ]
+                ]
             },
         );
         page(StackHeader::new(title, store.back_action()), body, None)

@@ -206,29 +206,34 @@ impl Component for ApprovalsScreen {
                         empty.push(
                             card(p)
                                 .child(
-                                    NavRow::new(IconName::Shield, t!("admin-approve-members-with-account"))
-                                        .trailing(Trailing::Toggle {
-                                            on: *members.read(),
-                                            locked: false,
-                                        })
-                                        .on_press(move || {
-                                            let next = !*members.read();
-                                            members.set(next);
-                                            let future = backend.set_approve_members(next);
-                                            crate::ui::store::detach(async move {
-                                                if let Err(e) = future.await {
-                                                    members.set(!next);
-                                                    store.snack(Snack::error(
-                                                        "approve-members",
-                                                        t!("admin-couldn-t-change-it", e = e),
-                                                    ));
-                                                }
-                                            });
-                                        }),
+                                    NavRow::new(
+                                        IconName::Shield,
+                                        t!("admin-approve-members-with-account"),
+                                    )
+                                    .trailing(Trailing::Toggle {
+                                        on: *members.read(),
+                                        locked: false,
+                                    })
+                                    .on_press(move || {
+                                        let next = !*members.read();
+                                        members.set(next);
+                                        let future = backend.set_approve_members(next);
+                                        crate::ui::store::detach(async move {
+                                            if let Err(e) = future.await {
+                                                members.set(!next);
+                                                store.snack(Snack::error(
+                                                    "approve-members",
+                                                    t!("admin-couldn-t-change-it", e = e),
+                                                ));
+                                            }
+                                        });
+                                    }),
                                 )
                                 .into_element(),
                         );
-                        empty.push(hint(t!("admin-with-this-on-only-devices-that"), p).into_element());
+                        empty.push(
+                            hint(t!("admin-with-this-on-only-devices-that"), p).into_element(),
+                        );
                     }
                     return empty;
                 }
@@ -285,7 +290,12 @@ impl Component for ApprovalsScreen {
                                             .spacing(2.)
                                             .child(line(a.name.clone(), 14., 600, p.ink))
                                             .child(line(
-                                                t!("admin-code", via = a.via, when = a.when, code = a.code),
+                                                t!(
+                                                    "admin-code",
+                                                    via = a.via,
+                                                    when = a.when,
+                                                    code = a.code
+                                                ),
                                                 12.,
                                                 400,
                                                 p.ink_subtle,
@@ -304,7 +314,10 @@ impl Component for ApprovalsScreen {
                             .into_element(),
                     );
                 }
-                vec![lead(t!("admin-compare-code-with-one-person-sees"), p).into_element(), rows(p, items).into_element()]
+                vec![
+                    lead(t!("admin-compare-code-with-one-person-sees"), p).into_element(),
+                    rows(p, items).into_element(),
+                ]
             },
         );
         page(
@@ -339,7 +352,8 @@ impl Component for UsersScreen {
                             || u.email.as_deref().is_some_and(|e| e.contains(&q))
                     })
                     .collect();
-                let mut out = vec![SearchField::new(query, t!("admin-search-users")).into_element()];
+                let mut out =
+                    vec![SearchField::new(query, t!("admin-search-users")).into_element()];
                 if matches.is_empty() {
                     out.push(
                         EmptyState::new(
@@ -381,7 +395,8 @@ impl Component for UsersScreen {
                         }
                         match u.state {
                             UserState::Guest => {
-                                chips = chips.child(ChipItem::new(t!("admin-guest")).tone(ChipTone::Info));
+                                chips = chips
+                                    .child(ChipItem::new(t!("admin-guest")).tone(ChipTone::Info));
                             }
                             UserState::Suspended => {
                                 chips = chips.child(
@@ -455,7 +470,11 @@ impl Component for UserScreen {
                 let s = &u.summary;
                 let guest = s.state == UserState::Guest;
                 let detail = if guest {
-                    vec![t!("admin-joined-with-invitation", invite = u.invite.clone().unwrap_or_default(), joined = u.joined)]
+                    vec![t!(
+                        "admin-joined-with-invitation",
+                        invite = u.invite.clone().unwrap_or_default(),
+                        joined = u.joined
+                    )]
                 } else {
                     vec![
                         s.email.clone().unwrap_or_default(),
@@ -487,7 +506,14 @@ impl Component for UserScreen {
                 let backend_admin = backend.clone();
                 let backend_suspend = backend.clone();
                 if guest {
-                    out.push(Banner::new(Tone::Info, t!("admin-hasn-t-linked-account-yet"), t!("admin-when-they-do-this-user-moves")).into_element());
+                    out.push(
+                        Banner::new(
+                            Tone::Info,
+                            t!("admin-hasn-t-linked-account-yet"),
+                            t!("admin-when-they-do-this-user-moves"),
+                        )
+                        .into_element(),
+                    );
                     let backend_rename = backend.clone();
                     let mut name_edit = name_edit;
                     if name_edit.read().is_empty() {
@@ -653,31 +679,45 @@ impl Component for UserScreen {
                 u.summary.devices,
             )
         });
-        page(StackHeader::new(title, store.back_action()), body, None).maybe_child((*confirm.read()).then_some(()).zip(who).map(|((), (who, devices))| {
-            let backend = backend.clone();
-            ConfirmDialog {
-                title: t!("admin-delete", who = who),
-                body: t!("admin-their-device-disconnects-and-loses-access", devices = devices),
-                confirm: t!("admin-delete-2").into(),
-                danger: true,
-                busy: *busy.read(),
-                on_confirm: Action::new(move || {
-                    let future = backend.delete_user(id);
-                    run(busy, future, move |r| {
-                        confirm.set(false);
-                        match r {
-                            Ok(()) => {
-                                store.back();
-                                store.bump();
-                                store.snack(Snack::success("delete", t!("admin-user-deleted")));
-                            }
-                            Err(e) => store.snack(Snack::error("delete", t!("admin-couldn-t-delete-it", e = e))),
-                        }
-                    });
+        page(StackHeader::new(title, store.back_action()), body, None).maybe_child(
+            (*confirm.read())
+                .then_some(())
+                .zip(who)
+                .map(|((), (who, devices))| {
+                    let backend = backend.clone();
+                    ConfirmDialog {
+                        title: t!("admin-delete", who = who),
+                        body: t!(
+                            "admin-their-device-disconnects-and-loses-access",
+                            devices = devices
+                        ),
+                        confirm: t!("admin-delete-2").into(),
+                        danger: true,
+                        busy: *busy.read(),
+                        on_confirm: Action::new(move || {
+                            let future = backend.delete_user(id);
+                            run(busy, future, move |r| {
+                                confirm.set(false);
+                                match r {
+                                    Ok(()) => {
+                                        store.back();
+                                        store.bump();
+                                        store.snack(Snack::success(
+                                            "delete",
+                                            t!("admin-user-deleted"),
+                                        ));
+                                    }
+                                    Err(e) => store.snack(Snack::error(
+                                        "delete",
+                                        t!("admin-couldn-t-delete-it", e = e),
+                                    )),
+                                }
+                            });
+                        }),
+                        on_cancel: Action::new(move || confirm.set(false)),
+                    }
                 }),
-                on_cancel: Action::new(move || confirm.set(false)),
-            }
-        }))
+        )
     }
 }
 
@@ -719,7 +759,10 @@ impl Component for GroupsScreen {
                         )
                     })
                     .collect();
-                vec![rows(p, items).into_element(), hint(t!("admin-group-brings-people-or-devices-together"), p).into_element()]
+                vec![
+                    rows(p, items).into_element(),
+                    hint(t!("admin-group-brings-people-or-devices-together"), p).into_element(),
+                ]
             },
         );
         let backend = use_backend();
@@ -837,8 +880,9 @@ impl Component for GroupScreen {
                     .people
                     .saturating_sub(u32::try_from(g.members.len()).unwrap_or(0));
                 if extra > 0 {
-                    members =
-                        members.child(ChipItem::new(t!("admin-more", extra = extra)).tone(ChipTone::Filled));
+                    members = members.child(
+                        ChipItem::new(t!("admin-more", extra = extra)).tone(ChipTone::Filled),
+                    );
                 }
                 members = members.child(AddLink {
                     label: t!("admin-add").into(),
@@ -868,7 +912,9 @@ impl Component for GroupScreen {
                         });
                     }
                 };
-                let field = TextField::new(name).label(t!("admin-name")).on_submit(rename);
+                let field = TextField::new(name)
+                    .label(t!("admin-name"))
+                    .on_submit(rename);
                 let field = if g.zone.is_empty() {
                     field.helper(t!("admin-enter-saves-name"))
                 } else {
@@ -877,9 +923,13 @@ impl Component for GroupScreen {
                 let mut out = vec![
                     field.into_element(),
                     section(
-                        t!("admin-members", value = g.summary
+                        t!(
+                            "admin-members",
+                            value = g
+                                .summary
                                 .people
-                                .max(u32::try_from(g.members.len()).unwrap_or(0))),
+                                .max(u32::try_from(g.members.len()).unwrap_or(0))
+                        ),
                         p,
                     )
                     .into_element(),
@@ -887,13 +937,7 @@ impl Component for GroupScreen {
                     section(t!("admin-rules-that-use-it"), p).into_element(),
                 ];
                 if g.rules.is_empty() {
-                    out.push(
-                        hint(
-                            t!("admin-no-rule-uses-this-group-its"),
-                            p,
-                        )
-                        .into_element(),
-                    );
+                    out.push(hint(t!("admin-no-rule-uses-this-group-its"), p).into_element());
                 }
                 for rule in &g.rules {
                     out.push(
@@ -930,9 +974,7 @@ impl Component for GroupScreen {
         page(StackHeader::new(title, store.back_action()), body, None).maybe(*confirm.read(), |r| {
             r.child(ConfirmDialog {
                 title: t!("admin-delete-group-2", group_name = group_name),
-                body:
-                    t!("admin-rules-that-use-it-stop-applying")
-                        .into(),
+                body: t!("admin-rules-that-use-it-stop-applying").into(),
                 confirm: t!("admin-delete-2").into(),
                 danger: true,
                 busy: *busy.read(),
@@ -946,8 +988,10 @@ impl Component for GroupScreen {
                                 store.bump();
                                 store.snack(Snack::success("group", t!("admin-group-deleted")));
                             }
-                            Err(e) => store
-                                .snack(Snack::error("group", t!("admin-couldn-t-delete-it", e = e))),
+                            Err(e) => store.snack(Snack::error(
+                                "group",
+                                t!("admin-couldn-t-delete-it", e = e),
+                            )),
                         }
                     });
                 }),
@@ -1084,46 +1128,39 @@ impl Component for PersonDeviceScreen {
                         ],
                     )
                     .into_element(),
-                    hint(
-                        t!("admin-revoking-it-disconnects-it-right-away"),
-                        p,
-                    )
-                    .into_element(),
+                    hint(t!("admin-revoking-it-disconnects-it-right-away"), p).into_element(),
                 ]
             },
         );
         let owner = found.map(|(owner, _)| owner).unwrap_or_default();
         let device_name = title.clone();
-        page(StackHeader::new(title, store.back_action()), body, None).maybe(
-            *confirm.read(),
-            |r| {
-                r.child(ConfirmDialog {
-                    title: t!("admin-revoke", device_name = device_name),
-                    body: t!("admin-s-device-disconnects-and-loses-access", owner = owner),
-                    confirm: t!("admin-revoke-2").into(),
-                    danger: true,
-                    busy: *busy.read(),
-                    on_confirm: Action::new(move || {
-                        let future = backend.revoke_device(device_id);
-                        run(busy, future, move |r| {
-                            confirm.set(false);
-                            match r {
-                                Ok(()) => {
-                                    store.back();
-                                    store.bump();
-                                    store.snack(Snack::success("device", t!("admin-device-revoked")));
-                                }
-                                Err(e) => store.snack(Snack::error(
-                                    "device",
-                                    t!("admin-couldn-t-revoke-it", e = e),
-                                )),
+        page(StackHeader::new(title, store.back_action()), body, None).maybe(*confirm.read(), |r| {
+            r.child(ConfirmDialog {
+                title: t!("admin-revoke", device_name = device_name),
+                body: t!("admin-s-device-disconnects-and-loses-access", owner = owner),
+                confirm: t!("admin-revoke-2").into(),
+                danger: true,
+                busy: *busy.read(),
+                on_confirm: Action::new(move || {
+                    let future = backend.revoke_device(device_id);
+                    run(busy, future, move |r| {
+                        confirm.set(false);
+                        match r {
+                            Ok(()) => {
+                                store.back();
+                                store.bump();
+                                store.snack(Snack::success("device", t!("admin-device-revoked")));
                             }
-                        });
-                    }),
-                    on_cancel: Action::new(move || confirm.set(false)),
-                })
-            },
-        )
+                            Err(e) => store.snack(Snack::error(
+                                "device",
+                                t!("admin-couldn-t-revoke-it", e = e),
+                            )),
+                        }
+                    });
+                }),
+                on_cancel: Action::new(move || confirm.set(false)),
+            })
+        })
     }
 }
 
@@ -1209,11 +1246,7 @@ impl Component for OrgSettingsScreen {
                         ],
                     )
                     .into_element(),
-                    hint(
-                        t!("admin-with-this-on-whoever-has-people"),
-                        p,
-                    )
-                    .into_element(),
+                    hint(t!("admin-with-this-on-whoever-has-people"), p).into_element(),
                 ];
                 if !owner {
                     out.push(
@@ -1253,7 +1286,10 @@ impl Component for OrgSettingsScreen {
                             run(busy, future, move |r| match r {
                                 Ok(_) => {
                                     settings.reload();
-                                    store.snack(Snack::success("settings", t!("admin-settings-saved")));
+                                    store.snack(Snack::success(
+                                        "settings",
+                                        t!("admin-settings-saved"),
+                                    ));
                                 }
                                 Err(e) => error.set(Some(e.to_string())),
                             });
@@ -1412,18 +1448,24 @@ impl Component for IdentityScreen {
                     })
                     .collect();
                 items.push(
-                    NavRow::new(IconName::Ticket, t!("admin-allow-invitations-without-account"))
-                        .trailing(Trailing::Toggle {
-                            on: *invites.read(),
-                            locked: false,
-                        })
-                        .on_press(move || {
-                            let next = !*invites.read();
-                            invites.set(next);
-                        })
-                        .into_element(),
+                    NavRow::new(
+                        IconName::Ticket,
+                        t!("admin-allow-invitations-without-account"),
+                    )
+                    .trailing(Trailing::Toggle {
+                        on: *invites.read(),
+                        locked: false,
+                    })
+                    .on_press(move || {
+                        let next = !*invites.read();
+                        invites.set(next);
+                    })
+                    .into_element(),
                 );
-                vec![rows(p, items).into_element(), hint(t!("admin-no-provider-is-required-accounts-don"), p).into_element()]
+                vec![
+                    rows(p, items).into_element(),
+                    hint(t!("admin-no-provider-is-required-accounts-don"), p).into_element(),
+                ]
             },
         );
         page(
@@ -1478,17 +1520,21 @@ impl Component for NewProviderScreen {
                 .helper(t!("admin-acequia-reads-configuration-from-well-known"))
                 .error(error.read().clone())
                 .into_element(),
-            TextField::new(client).label(t!("admin-client-id")).into_element(),
+            TextField::new(client)
+                .label(t!("admin-client-id"))
+                .into_element(),
             TextField::new(secret)
                 .label(t!("admin-client-secret"))
                 .password()
                 .helper(t!("admin-it-s-stored-encrypted-on-coordinator"))
                 .into_element(),
             pair(
-                Btn::new(t!("admin-test"))
-                    .secondary()
-                    .on_press(move || store.snack(Snack::success("probe", t!("admin-issuer-answered")))),
-                Btn::new(t!("admin-save")).loading(*busy.read()).on_press(save),
+                Btn::new(t!("admin-test")).secondary().on_press(move || {
+                    store.snack(Snack::success("probe", t!("admin-issuer-answered")));
+                }),
+                Btn::new(t!("admin-save"))
+                    .loading(*busy.read())
+                    .on_press(save),
             )
             .into_element(),
         ];
@@ -1514,7 +1560,8 @@ impl Component for FederationsScreen {
             p,
             move || list.reload(),
             |feds| {
-                let mut out = vec![lead(t!("admin-connect-parts-of-your-network-with"), p).into_element()];
+                let mut out =
+                    vec![lead(t!("admin-connect-parts-of-your-network-with"), p).into_element()];
                 for f in feds {
                     let chip = if f.active {
                         ChipItem::new(t!("admin-federation-active")).tone(ChipTone::Filled)
@@ -1700,7 +1747,11 @@ impl Component for DnsAdminScreen {
                     .map(|g| {
                         let id = g.id;
                         let detail = if g.allowed > 0 {
-                            t!("admin-allowed", filter = g.filter, value = t!("count-domains", count = g.allowed))
+                            t!(
+                                "admin-allowed",
+                                filter = g.filter,
+                                value = t!("count-domains", count = g.allowed)
+                            )
                         } else {
                             g.filter.clone()
                         };
@@ -1733,13 +1784,7 @@ impl Component for DnsAdminScreen {
                 }
                 out.push(section(t!("admin-by-group"), p).into_element());
                 if groups.is_empty() {
-                    out.push(
-                        hint(
-                            t!("admin-no-groups-yet-dns-filter-is"),
-                            p,
-                        )
-                        .into_element(),
-                    );
+                    out.push(hint(t!("admin-no-groups-yet-dns-filter-is"), p).into_element());
                 } else {
                     out.push(rows(p, groups).into_element());
                 }

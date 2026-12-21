@@ -40,7 +40,10 @@ impl Component for RequestsScreen {
             .spacing(6.)
             .width(Size::fill());
         for (m, label) in [
-            (Mailbox::ToApprove, t!("requests-to-approve", n_approve = n_approve)),
+            (
+                Mailbox::ToApprove,
+                t!("requests-to-approve", n_approve = n_approve),
+            ),
             (Mailbox::Mine, t!("requests-mine", n_mine = n_mine)),
             (Mailbox::Closed, t!("requests-closed").to_owned()),
         ] {
@@ -55,12 +58,36 @@ impl Component for RequestsScreen {
             );
         }
         let mut body = vec![chips.into_element()];
-        body.extend(loaded(&list.state.read(), p, move || list.reload(), |items| {
-            if items.is_empty() {
-                return vec![EmptyState::new(IconName::Check, t!("requests-no-requests-here"), t!("requests-change-requests-you-need-to-review")).into_element()];
-            }
-            items.iter().map(|r| RequestCard { request: r.clone(), action: Action::new({ let id = r.id; move || store.go(Route::Request(id)) }) }.into_element()).collect()
-        }));
+        body.extend(loaded(
+            &list.state.read(),
+            p,
+            move || list.reload(),
+            |items| {
+                if items.is_empty() {
+                    return vec![
+                        EmptyState::new(
+                            IconName::Check,
+                            t!("requests-no-requests-here"),
+                            t!("requests-change-requests-you-need-to-review"),
+                        )
+                        .into_element(),
+                    ];
+                }
+                items
+                    .iter()
+                    .map(|r| {
+                        RequestCard {
+                            request: r.clone(),
+                            action: Action::new({
+                                let id = r.id;
+                                move || store.go(Route::Request(id))
+                            }),
+                        }
+                        .into_element()
+                    })
+                    .collect()
+            },
+        ));
         body.push(hint(t!("requests-each-request-is-single-change-it"), p).into_element());
         page(
             StackHeader::new(t!("requests-change-requests"), store.back_action()),
@@ -102,11 +129,21 @@ impl Component for RequestCard {
             pills = pills.child(pill(t!("requests-nobody-loses"), PillTone::Neutral, p));
         }
         match item.status {
-            RequestStatus::Stale => pills = pills.child(pill(t!("requests-outdated"), PillTone::Wait, p)),
-            RequestStatus::Rejected => pills = pills.child(pill(t!("requests-rejected"), PillTone::Loss, p)),
-            RequestStatus::Approved => pills = pills.child(pill(t!("requests-approved"), PillTone::Gain, p)),
-            RequestStatus::Expired => pills = pills.child(pill(t!("requests-expired"), PillTone::Neutral, p)),
-            RequestStatus::Withdrawn => pills = pills.child(pill(t!("requests-withdrawn"), PillTone::Neutral, p)),
+            RequestStatus::Stale => {
+                pills = pills.child(pill(t!("requests-outdated"), PillTone::Wait, p));
+            }
+            RequestStatus::Rejected => {
+                pills = pills.child(pill(t!("requests-rejected"), PillTone::Loss, p));
+            }
+            RequestStatus::Approved => {
+                pills = pills.child(pill(t!("requests-approved"), PillTone::Gain, p));
+            }
+            RequestStatus::Expired => {
+                pills = pills.child(pill(t!("requests-expired"), PillTone::Neutral, p));
+            }
+            RequestStatus::Withdrawn => {
+                pills = pills.child(pill(t!("requests-withdrawn"), PillTone::Neutral, p));
+            }
             RequestStatus::Pending => {}
         }
         let el = card(p)
@@ -186,7 +223,10 @@ impl Component for RequestScreen {
             if d.request.mine {
                 t!("requests-my-request").to_owned()
             } else {
-                t!("requests-request-from", value = d.request.author.split_whitespace().next().unwrap_or(""))
+                t!(
+                    "requests-request-from",
+                    value = d.request.author.split_whitespace().next().unwrap_or("")
+                )
             }
         });
         let body = loaded(
@@ -217,7 +257,9 @@ impl Component for RequestScreen {
                                         decided(
                                             store,
                                             changed,
-                                            r.map(|v| t!("requests-approved-and-applied-as-v", v = v)),
+                                            r.map(|v| {
+                                                t!("requests-approved-and-applied-as-v", v = v)
+                                            }),
                                         );
                                     });
                                 })
@@ -248,7 +290,9 @@ impl Component for RequestScreen {
                                         decided(
                                             store,
                                             changed,
-                                            r.map(|()| t!("requests-you-asked-for-update").to_owned()),
+                                            r.map(|()| {
+                                                t!("requests-you-asked-for-update").to_owned()
+                                            }),
                                         );
                                     });
                                 })
@@ -376,7 +420,10 @@ fn decided(store: Store, mut changed: State<bool>, result: Result<String, Backen
                 t!("requests-rule-changed-in-v-it-can", current = current),
             ));
         }
-        Err(e) => store.snack(Snack::error("request", t!("requests-couldn-t-decide", e = e))),
+        Err(e) => store.snack(Snack::error(
+            "request",
+            t!("requests-couldn-t-decide", e = e),
+        )),
     }
 }
 
@@ -468,12 +515,20 @@ fn request_body(d: &RequestDetail, changed: bool, p: Palette, store: Store) -> V
     }
     if let Some(stale) = &d.stale {
         out.push(
-            Banner::new(Tone::Warning, t!("requests-rule-changed-since-it-was-requested"), t!("requests-applied-v-which-also-edited-this", by = stale.by, version = stale.version))
-                .action(t!("requests-see-v", version = stale.version), {
-                    let v = stale.version;
-                    move || store.go(Route::Version(v))
-                })
-                .into_element(),
+            Banner::new(
+                Tone::Warning,
+                t!("requests-rule-changed-since-it-was-requested"),
+                t!(
+                    "requests-applied-v-which-also-edited-this",
+                    by = stale.by,
+                    version = stale.version
+                ),
+            )
+            .action(t!("requests-see-v", version = stale.version), {
+                let v = stale.version;
+                move || store.go(Route::Version(v))
+            })
+            .into_element(),
         );
         for row in &d.diff {
             out.push(diff(&row.field, &row.before, &row.after, p).into_element());
@@ -487,7 +542,16 @@ fn request_body(d: &RequestDetail, changed: bool, p: Palette, store: Store) -> V
             )
             .into_element(),
         );
-        out.push(hint(t!("requests-if-v-had-changed-other-rules", version = stale.version), p).into_element());
+        out.push(
+            hint(
+                t!(
+                    "requests-if-v-had-changed-other-rules",
+                    version = stale.version
+                ),
+                p,
+            )
+            .into_element(),
+        );
         return out;
     }
     if !d.note.is_empty() {
@@ -505,7 +569,12 @@ fn request_body(d: &RequestDetail, changed: bool, p: Palette, store: Store) -> V
                 .spacing(4.)
                 .corner_radius(10.)
                 .background(p.sunken)
-                .child(line(t!("requests-note-from", first = first), 12., 600, p.ink_muted))
+                .child(line(
+                    t!("requests-note-from", first = first),
+                    12.,
+                    600,
+                    p.ink_muted,
+                ))
                 .child(text(d.note.clone(), 13., 400, p.ink).width(Size::fill()))
                 .into_element(),
         );
@@ -550,7 +619,10 @@ fn request_body(d: &RequestDetail, changed: bool, p: Palette, store: Store) -> V
     );
     out.push(
         note(
-            &t!("requests-calculated-on-current-version-v", current_version = d.current_version),
+            &t!(
+                "requests-calculated-on-current-version-v",
+                current_version = d.current_version
+            ),
             p,
         )
         .into_element(),

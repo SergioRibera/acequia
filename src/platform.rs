@@ -27,16 +27,19 @@ use istmo_notifications::{Action as NotificationAction, Notification, Notificati
 use istmo_opener::OpenerClient;
 use istmo_share::{ShareClient, ShareFile, ShareOutcome, ShareRequest};
 
-use crate::ui::language::Lang;
 use crate::backend::Notice;
 use crate::backend::offload::{detach, offload};
 use crate::ui::background::{BackgroundState, BatteryState, Later, NotificationAccess, SystemPage};
+use crate::ui::language::Lang;
 use crate::ui::shell::{Exported, PasteFuture, Platform, PlatformFuture};
 
 /// How long a copied secret stays on the clipboard: long enough to paste
 /// it into a message, short enough that it does not linger. The clear
 /// leaves anything copied since alone.
 pub const SECRET_CLEAR_AFTER: Duration = Duration::from_secs(120);
+
+/// What follows the interface's language outside the window.
+type LanguageHook = Rc<dyn Fn(Lang)>;
 
 /// The istmo-backed [`Platform`].
 pub struct IstmoPlatform {
@@ -52,7 +55,7 @@ pub struct IstmoPlatform {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     autostart: Option<Arc<istmo_autostart::AutostartClient>>,
     dismiss: RefCell<Option<Rc<dyn Fn()>>>,
-    language: RefCell<Option<Rc<dyn Fn(Lang)>>>,
+    language: RefCell<Option<LanguageHook>>,
 }
 
 impl std::fmt::Debug for IstmoPlatform {

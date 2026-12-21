@@ -180,7 +180,11 @@ fn resolve(lang: Lang, key: &str, args: Option<&FluentArgs<'_>>) -> Option<Strin
     let bundle = bundle(lang);
     let pattern = bundle.get_message(key)?.value()?;
     let mut errors = Vec::new();
-    Some(bundle.format_pattern(pattern, args, &mut errors).into_owned())
+    Some(
+        bundle
+            .format_pattern(pattern, args, &mut errors)
+            .into_owned(),
+    )
 }
 
 /// The message `key` in the current language, or the key itself when no
@@ -194,8 +198,7 @@ pub fn message(key: &'static str) -> &'static str {
 /// process (messages are few and small).
 #[must_use]
 pub fn message_in(lang: Lang, key: &'static str) -> &'static str {
-    static RESOLVED: OnceLock<Mutex<HashMap<(Lang, &'static str), &'static str>>> =
-        OnceLock::new();
+    static RESOLVED: OnceLock<Mutex<HashMap<(Lang, &'static str), &'static str>>> = OnceLock::new();
     let resolved = RESOLVED.get_or_init(Mutex::default);
     let mut resolved = resolved
         .lock()
@@ -279,7 +282,11 @@ pub mod __private {
     macro_rules! numbers {
         ($($ty:ty),*) => {$(
             impl Number for $ty {
-                #[expect(clippy::cast_precision_loss, clippy::cast_lossless, reason = "counts shown to people")]
+                #[allow(
+                    clippy::cast_precision_loss,
+                    clippy::cast_lossless,
+                    reason = "counts shown to people; which lint fires depends on the type"
+                )]
                 fn to_f64(self) -> f64 {
                     self as f64
                 }
@@ -287,7 +294,9 @@ pub mod __private {
         )*};
     }
 
-    numbers!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64);
+    numbers!(
+        u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64
+    );
 
     pub trait NumberArg {
         fn to_arg(&self) -> Arg;

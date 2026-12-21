@@ -150,15 +150,22 @@ impl Component for SettingsScreen {
         body.extend(system);
         body.extend([
             section(t!("settings-theme"), p).into_element(),
-            Segmented::new(&[t!("settings-system"), t!("settings-light"), t!("settings-dark")], selected)
-                .on_select(move |i| {
-                    theme.set(match i {
-                        1 => ThemeMode::Light,
-                        2 => ThemeMode::Dark,
-                        _ => ThemeMode::System,
-                    });
-                })
-                .into_element(),
+            Segmented::new(
+                &[
+                    t!("settings-system"),
+                    t!("settings-light"),
+                    t!("settings-dark"),
+                ],
+                selected,
+            )
+            .on_select(move |i| {
+                theme.set(match i {
+                    1 => ThemeMode::Light,
+                    2 => ThemeMode::Dark,
+                    _ => ThemeMode::System,
+                });
+            })
+            .into_element(),
             section(t!("settings-language"), p).into_element(),
             Segmented::new(
                 &[
@@ -225,16 +232,16 @@ impl Component for SettingsScreen {
                 ))
             })
             .maybe(*confirm_logout.read(), |r| {
-            r.child(ConfirmDialog {
-                title: t!("settings-sign-out-on-this-device").into(),
-                body: t!("settings-it-disconnects-from-network-and-you").into(),
-                confirm: t!("settings-sign-out").into(),
-                danger: true,
-                busy: *busy.read(),
-                on_confirm: logout,
-                on_cancel: Action::new(move || confirm_logout.set(false)),
+                r.child(ConfirmDialog {
+                    title: t!("settings-sign-out-on-this-device").into(),
+                    body: t!("settings-it-disconnects-from-network-and-you").into(),
+                    confirm: t!("settings-sign-out").into(),
+                    danger: true,
+                    busy: *busy.read(),
+                    on_confirm: logout,
+                    on_cancel: Action::new(move || confirm_logout.set(false)),
+                })
             })
-        })
     }
 }
 
@@ -320,7 +327,17 @@ impl Component for AccountScreen {
                     .into_element(),
                 ];
                 if a.guest {
-                    out.push(Banner::new(Tone::Info, t!("settings-link-account"), t!("settings-your-device-moves-to-your-real", devices = a.devices)).into_element());
+                    out.push(
+                        Banner::new(
+                            Tone::Info,
+                            t!("settings-link-account"),
+                            t!(
+                                "settings-your-device-moves-to-your-real",
+                                devices = a.devices
+                            ),
+                        )
+                        .into_element(),
+                    );
                     for provider in &a.providers {
                         let backend = backend.clone();
                         let name = provider.clone();
@@ -355,14 +372,24 @@ impl Component for AccountScreen {
                                 .into_element(),
                         );
                     }
-                    out.push(hint(t!("settings-your-organization-chose-these-providers-nothing"), p).into_element());
+                    out.push(
+                        hint(
+                            t!("settings-your-organization-chose-these-providers-nothing"),
+                            p,
+                        )
+                        .into_element(),
+                    );
                 } else {
                     out.push(account_banner(a).into_element());
                 }
                 out
             },
         );
-        page(StackHeader::new(t!("settings-account"), store.back_action()), body, None)
+        page(
+            StackHeader::new(t!("settings-account"), store.back_action()),
+            body,
+            None,
+        )
     }
 }
 
@@ -379,12 +406,19 @@ fn account_banner(a: &crate::backend::Account) -> Banner {
         (None, Some(provider)) => Banner::new(
             Tone::Success,
             t!("settings-account-linked"),
-            t!("settings-you-sign-in-with-your-stay", provider = provider, devices = devices),
+            t!(
+                "settings-you-sign-in-with-your-stay",
+                provider = provider,
+                devices = devices
+            ),
         ),
         (None, None) => Banner::new(
             Tone::Info,
             t!("settings-organization-account"),
-            t!("settings-network-administrator-created-it-your-are", devices = devices),
+            t!(
+                "settings-network-administrator-created-it-your-are",
+                devices = devices
+            ),
         ),
     }
 }
@@ -412,13 +446,17 @@ impl Component for MyDevicesScreen {
                 {
                     let days = expiring.key_expires_days.unwrap_or(0);
                     out.push(
-                    Banner::new(
-                        Tone::Warning,
-                        t!("settings-key-of-expires-soon", expiring = expiring.name),
-                        t!("settings-open-acequia-on-to-renew-it", expiring = expiring.name, days = days),
-                    )
-                    .into_element(),
-                );
+                        Banner::new(
+                            Tone::Warning,
+                            t!("settings-key-of-expires-soon", expiring = expiring.name),
+                            t!(
+                                "settings-open-acequia-on-to-renew-it",
+                                expiring = expiring.name,
+                                days = days
+                            ),
+                        )
+                        .into_element(),
+                    );
                 }
                 out
             },
@@ -485,67 +523,115 @@ impl Component for DiagnosticsScreen {
                 let backend_report = backend.clone();
                 let platform = platform.clone();
                 vec![
-                rows(
-                    p,
-                    vec![
-                        MetaField { label: "acequia-service".into(), parts: split(&d.service), color: if d.service_ok { Some(p.success) } else { Some(p.danger) } }.into_element(),
-                        MetaField { label: t!("settings-coordinator").into(), parts: split(&d.coordinator), color: None }.into_element(),
-                        MetaField { label: t!("settings-interface").into(), parts: split(&d.interface), color: None }.into_element(),
-                    ]
-                    .into_iter()
-                    .chain(d.nat.as_ref().map(|nat| MetaField { label: t!("settings-nat").into(), parts: split(nat), color: None }.into_element()))
-                    .chain(d.last_error.as_ref().map(|error| MetaField { label: t!("settings-last-error").into(), parts: split(error), color: Some(p.danger) }.into_element()))
-                    .collect(),
-                )
-                .into_element(),
-                Btn::new(t!("settings-export-log"))
-                    .secondary()
-                    .fill()
-                    .loading(*exporting.read())
-                    .on_press({
-                        let platform = platform.clone();
-                        move || {
-                            let mut exporting = exporting;
-                            exporting.set(true);
-                            let logs = backend_logs.export_logs();
+                    rows(
+                        p,
+                        vec![
+                            MetaField {
+                                label: "acequia-service".into(),
+                                parts: split(&d.service),
+                                color: if d.service_ok {
+                                    Some(p.success)
+                                } else {
+                                    Some(p.danger)
+                                },
+                            }
+                            .into_element(),
+                            MetaField {
+                                label: t!("settings-coordinator").into(),
+                                parts: split(&d.coordinator),
+                                color: None,
+                            }
+                            .into_element(),
+                            MetaField {
+                                label: t!("settings-interface").into(),
+                                parts: split(&d.interface),
+                                color: None,
+                            }
+                            .into_element(),
+                        ]
+                        .into_iter()
+                        .chain(d.nat.as_ref().map(|nat| {
+                            MetaField {
+                                label: t!("settings-nat").into(),
+                                parts: split(nat),
+                                color: None,
+                            }
+                            .into_element()
+                        }))
+                        .chain(d.last_error.as_ref().map(|error| {
+                            MetaField {
+                                label: t!("settings-last-error").into(),
+                                parts: split(error),
+                                color: Some(p.danger),
+                            }
+                            .into_element()
+                        }))
+                        .collect(),
+                    )
+                    .into_element(),
+                    Btn::new(t!("settings-export-log"))
+                        .secondary()
+                        .fill()
+                        .loading(*exporting.read())
+                        .on_press({
+                            let platform = platform.clone();
+                            move || {
+                                let mut exporting = exporting;
+                                exporting.set(true);
+                                let logs = backend_logs.export_logs();
+                                let platform = platform.clone();
+                                crate::ui::store::detach(async move {
+                                    let exported = match logs.await {
+                                        Ok(text) => {
+                                            platform.export_text("acequia-registro.txt", text).await
+                                        }
+                                        Err(e) => Err(e.to_string()),
+                                    };
+                                    exporting.set(false);
+                                    match exported {
+                                        Ok(Exported::Shared) => store.snack(Snack::success(
+                                            "logs",
+                                            t!("settings-log-shared"),
+                                        )),
+                                        Ok(Exported::Copied) => store.snack(Snack::success(
+                                            "logs",
+                                            t!("settings-log-copied-to-clipboard"),
+                                        )),
+                                        Ok(Exported::Dismissed) => {}
+                                        Err(e) => store.snack(Snack::error(
+                                            "logs",
+                                            t!("settings-couldn-t-export-it", e = e),
+                                        )),
+                                    }
+                                });
+                            }
+                        })
+                        .into_element(),
+                    Btn::new(t!("settings-copy-report-for-support"))
+                        .ghost()
+                        .fill()
+                        .on_press(move || {
+                            let future = backend_report.support_report();
                             let platform = platform.clone();
                             crate::ui::store::detach(async move {
-                                let exported = match logs.await {
-                                    Ok(text) => platform
-                                        .export_text("acequia-registro.txt", text)
-                                        .await,
-                                    Err(e) => Err(e.to_string()),
-                                };
-                                exporting.set(false);
-                                match exported {
-                                    Ok(Exported::Shared) => store.snack(Snack::success("logs", t!("settings-log-shared"))),
-                                    Ok(Exported::Copied) => store.snack(Snack::success("logs", t!("settings-log-copied-to-clipboard"))),
-                                    Ok(Exported::Dismissed) => {}
-                                    Err(e) => store.snack(Snack::error("logs", t!("settings-couldn-t-export-it", e = e))),
+                                match future.await {
+                                    Ok(report) => {
+                                        platform.copy(&report);
+                                        store.snack(Snack::success(
+                                            "report",
+                                            t!("settings-report-copied"),
+                                        ));
+                                    }
+                                    Err(e) => store.snack(Snack::error(
+                                        "report",
+                                        t!("settings-couldn-t-build-report", e = e),
+                                    )),
                                 }
                             });
-                        }
-                    })
-                    .into_element(),
-                Btn::new(t!("settings-copy-report-for-support"))
-                    .ghost()
-                    .fill()
-                    .on_press(move || {
-                        let future = backend_report.support_report();
-                        let platform = platform.clone();
-                        crate::ui::store::detach(async move {
-                            match future.await {
-                                Ok(report) => {
-                                    platform.copy(&report);
-                                    store.snack(Snack::success("report", t!("settings-report-copied")));
-                                }
-                                Err(e) => store.snack(Snack::error("report", t!("settings-couldn-t-build-report", e = e))),
-                            }
-                        });
-                    })
-                    .into_element(),
-                hint(t!("settings-service-keeps-its-last-1-000"), p).into_element(),
-            ]
+                        })
+                        .into_element(),
+                    hint(t!("settings-service-keeps-its-last-1-000"), p).into_element(),
+                ]
             },
         );
         page(

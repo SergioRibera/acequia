@@ -138,7 +138,10 @@ impl Draft {
             if port.from == 0 || port.to > 65_535 {
                 errors.push(FieldError {
                     field: Field::Ports,
-                    message: t!("rules-isn-t-port-they-go-from", value = port.to.max(port.from)),
+                    message: t!(
+                        "rules-isn-t-port-they-go-from",
+                        value = port.to.max(port.from)
+                    ),
                 });
             } else if port.from > port.to {
                 errors.push(FieldError {
@@ -195,10 +198,14 @@ impl Component for RulesScreen {
                 let mut out = Vec::new();
                 if l.read_only {
                     out.push(
-                    Banner::new(Tone::Info, t!("rules-read-only"), t!("rules-with-auditor-role-you-can-view"))
+                        Banner::new(
+                            Tone::Info,
+                            t!("rules-read-only"),
+                            t!("rules-with-auditor-role-you-can-view"),
+                        )
                         .action(t!("rules-ask-for-role"), move || store.go(Route::Roles))
                         .into_element(),
-                );
+                    );
                     out.push(
                         Btn::new(t!("rules-test-access"))
                             .secondary()
@@ -215,12 +222,14 @@ impl Component for RulesScreen {
                     let requests = l.requests_to_approve;
                     out.push(
                         pair(
-                            Btn::new(t!("rules-test-access")).secondary().on_press(move || {
-                                store.go(Route::CheckAccess {
-                                    from: None,
-                                    to: None,
-                                });
-                            }),
+                            Btn::new(t!("rules-test-access"))
+                                .secondary()
+                                .on_press(move || {
+                                    store.go(Route::CheckAccess {
+                                        from: None,
+                                        to: None,
+                                    });
+                                }),
                             Btn::new(t!("rules-requests", requests = requests))
                                 .secondary()
                                 .on_press(move || store.go(Route::Requests)),
@@ -229,7 +238,14 @@ impl Component for RulesScreen {
                     );
                 }
                 if l.rules.is_empty() {
-                    out.push(EmptyState::new(IconName::Filter, t!("rules-no-rules-yet"), t!("rules-everything-is-closed-no-device-reaches")).into_element());
+                    out.push(
+                        EmptyState::new(
+                            IconName::Filter,
+                            t!("rules-no-rules-yet"),
+                            t!("rules-everything-is-closed-no-device-reaches"),
+                        )
+                        .into_element(),
+                    );
                     out.push(caps(t!("rules-start-from-template"), p).into_element());
                     out.push(templates(store, p).into_element());
                     out.push(
@@ -241,7 +257,8 @@ impl Component for RulesScreen {
                     return out;
                 }
                 out.push(
-                    SearchField::new(query, t!("rules-search-rules-groups-or-people")).into_element(),
+                    SearchField::new(query, t!("rules-search-rules-groups-or-people"))
+                        .into_element(),
                 );
                 let matches: Vec<&Rule> = l
                     .rules
@@ -531,7 +548,11 @@ impl Component for EditorScreen {
                     error_for(&errors, Field::Who).is_none() && devices > 0,
                     |r| {
                         r.child(hint(
-                            t!("rules-from", value = t!("count-devices", count = devices), value2 = t!("count-people", count = people)),
+                            t!(
+                                "rules-from",
+                                value = t!("count-devices", count = devices),
+                                value2 = t!("count-people", count = people)
+                            ),
                             p,
                         ))
                     },
@@ -613,10 +634,13 @@ impl Component for EditorScreen {
                     .schedule
                     .as_ref()
                     .map_or_else(|| t!("rules-always").into(), describe_schedule),
-                helper: rule
-                    .schedule
-                    .as_ref()
-                    .map(|s| t!("rules-active-now-until", value = s.to.0, value2 = format!("{:02}", s.to.1))),
+                helper: rule.schedule.as_ref().map(|s| {
+                    t!(
+                        "rules-active-now-until",
+                        value = s.to.0,
+                        value2 = format!("{:02}", s.to.1)
+                    )
+                }),
                 helper_color: rule.schedule.as_ref().map(|_| p.success),
                 on_press: Action::new(move || store.go(Route::PickSchedule)),
             }
@@ -711,8 +735,7 @@ impl Component for EditorScreen {
             let original = d.original.clone();
             r.child(ConfirmDialog {
                 title: t!("rules-delete-this-rule").into(),
-                body: t!("rules-first-you-ll-see-who-loses")
-                    .into(),
+                body: t!("rules-first-you-ll-see-who-loses").into(),
                 confirm: t!("rules-review-deletion").into(),
                 danger: true,
                 busy: false,
@@ -753,12 +776,16 @@ fn target_people(target: &Target) -> u32 {
 pub fn sentence_of(rule: &Rule) -> String {
     let mut parts = vec![describe_rule(rule)];
     if !rule.who.except.is_empty() {
-        parts.push(t!("rules-except-2", value = rule.who
+        parts.push(t!(
+            "rules-except-2",
+            value = rule
+                .who
                 .except
                 .iter()
                 .map(Target::label)
                 .collect::<Vec<_>>()
-                .join(", ")));
+                .join(", ")
+        ));
     }
     if rule.effect == Effect::Allow {
         parts.push(describe_ports(&rule.ports).to_lowercase());
@@ -767,7 +794,10 @@ pub fn sentence_of(rule: &Rule) -> String {
         parts.push(describe_schedule(schedule).to_lowercase());
     }
     if !rule.requires.is_empty() {
-        parts.push(t!("rules-only-with", value = requirements(&rule.requires).to_lowercase()));
+        parts.push(t!(
+            "rules-only-with",
+            value = requirements(&rule.requires).to_lowercase()
+        ));
     }
     let mut s = parts.join(", ");
     s.push('.');
@@ -810,11 +840,7 @@ impl Component for ReviewScreen {
         let bar = ready.map(|pv| {
             let losing = pv.impact.lose > 0 && pv.impact.gain == 0;
             let info = (!pv.needs_approval).then(|| {
-                note(
-                    &t!("rules-you-re-only-person-with-role", role = pv.role),
-                    p,
-                )
-                .into_element()
+                note(&t!("rules-you-re-only-person-with-role", role = pv.role), p).into_element()
             });
             let primary = if updating.is_some() {
                 Btn::new(t!("rules-update-request"))
@@ -921,12 +947,12 @@ fn finish(store: Store, result: Result<Submitted, crate::backend::BackendError>)
             ));
         }
         Err(crate::backend::BackendError::CoordinatorUnreachable) => {
-            store.snack(Snack::error("rule", t!("rules-no-connection-to-coordinator-nothing-was")));
+            store.snack(Snack::error(
+                "rule",
+                t!("rules-no-connection-to-coordinator-nothing-was"),
+            ));
         }
-        Err(e) => store.snack(Snack::error(
-            "rule",
-            t!("rules-couldn-t-apply-rule", e = e),
-        )),
+        Err(e) => store.snack(Snack::error("rule", t!("rules-couldn-t-apply-rule", e = e))),
     }
 }
 
@@ -939,17 +965,15 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
             out.push(
                 RuleCard::new(rule.clone())
                     .mode(CardMode::Plain)
-                    .note(if is_new { t!("rules-new-rule-2") } else { t!("rules-edited") })
+                    .note(if is_new {
+                        t!("rules-new-rule-2")
+                    } else {
+                        t!("rules-edited")
+                    })
                     .into_element(),
             );
         } else {
-            out.push(
-                lead(
-                    t!("rules-nothing-was-applied-yet-this-is"),
-                    p,
-                )
-                .into_element(),
-            );
+            out.push(lead(t!("rules-nothing-was-applied-yet-this-is"), p).into_element());
             let summary = rect()
                 .horizontal()
                 .content(Content::flex())
@@ -970,8 +994,10 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
                             describe_rule(rule),
                             match change {
                                 Change::RuleDelete(_) => t!("rules-change-deleted"),
-                                Change::RuleEnable { enabled: true, .. } => t!("rules-change-turned-on"),
-                                Change::RuleEnable { enabled: false, .. } => t!("rules-change-turned-off"),
+                                Change::RuleEnable { enabled: true, .. } =>
+                                    t!("rules-change-turned-on"),
+                                Change::RuleEnable { enabled: false, .. } =>
+                                    t!("rules-change-turned-off"),
                                 _ => t!("rules-change-edited"),
                             }
                         ),
@@ -992,8 +1018,14 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
         out.push(
             Banner::new(
                 Tone::Danger,
-                t!("rules-1-device-loses-access-devices-lose", lose = impact.lose),
-                t!("rules-their-connections-are-cut-as-soon", connected_losing = impact.connected_losing),
+                t!(
+                    "rules-1-device-loses-access-devices-lose",
+                    lose = impact.lose
+                ),
+                t!(
+                    "rules-their-connections-are-cut-as-soon",
+                    connected_losing = impact.connected_losing
+                ),
             )
             .action(t!("rules-see", lose = impact.lose), move || {
                 store.go(Route::CheckAccess {
@@ -1008,9 +1040,15 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
         let (title, body) = match warning {
             Warning::NoEffect { covered_by } => (
                 t!("rules-this-rule-wouldn-t-change-anything").to_owned(),
-                t!("rules-rule-already-allows-all-of-this", covered_by = covered_by),
+                t!(
+                    "rules-rule-already-allows-all-of-this",
+                    covered_by = covered_by
+                ),
             ),
-            Warning::Overridden { by } => (t!("rules-block-already-covers-this").to_owned(), format!("{by}.")),
+            Warning::Overridden { by } => (
+                t!("rules-block-already-covers-this").to_owned(),
+                format!("{by}."),
+            ),
             Warning::NoDeviceMeetsRequirements => (
                 t!("rules-no-device-meets-these-requirements-today").to_owned(),
                 String::new(),
@@ -1115,24 +1153,26 @@ impl Component for ApprovalModal {
         let pv = &self.preview;
         let approver = pv.approvers.first().cloned().unwrap_or_default();
         let others = pv.role_members.saturating_sub(1);
-        let lead_text = match &self.change {
-            Change::RuleEnable {
-                rule,
-                enabled: true,
-            } => t!(
+        let lead_text = if let Change::RuleEnable {
+            rule,
+            enabled: true,
+        } = &self.change
+        {
+            t!(
                 "rules-enable-needs-approval",
                 rule = describe_rule(rule),
                 gain = pv.impact.gain,
                 members = pv.role_members,
                 role = pv.role,
                 others = others
-            ),
-            _ => t!(
+            )
+        } else {
+            t!(
                 "rules-change-needs-approval",
                 members = pv.role_members,
                 role = pv.role,
                 others = others
-            ),
+            )
         };
         let change = self.change.clone();
         let done = self.on_done.clone();

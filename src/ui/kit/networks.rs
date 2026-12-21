@@ -67,10 +67,7 @@ pub const fn row_tile(network: &SavedNetwork) -> TileLook {
 
 /// The state word of a row, with its icon and colour (never colour alone).
 #[must_use]
-pub fn state_label(
-    state: NetworkState,
-    p: Palette,
-) -> (Option<IconName>, &'static str, Color) {
+pub fn state_label(state: NetworkState, p: Palette) -> (Option<IconName>, &'static str, Color) {
     match state {
         NetworkState::Active => (Some(IconName::Check), t!("kit-active"), p.accent_ink),
         NetworkState::Dormant => (None, t!("kit-disconnected"), p.ink_subtle),
@@ -125,7 +122,11 @@ impl Component for NetworkRow {
                 (icon, word.to_owned(), color)
             }
             RowNote::Switching => (None, t!("kit-switching").to_owned(), p.warning),
-            RowNote::Unreachable => (Some(IconName::Alert), t!("kit-no-contact").to_owned(), p.danger),
+            RowNote::Unreachable => (
+                Some(IconName::Alert),
+                t!("kit-no-contact").to_owned(),
+                p.danger,
+            ),
             RowNote::Used(when) => (None, when.clone(), p.ink_subtle),
         };
         let status: Element = rect()

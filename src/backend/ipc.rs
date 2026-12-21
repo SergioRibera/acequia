@@ -229,10 +229,9 @@ async fn additional_outcome(
 /// of roles in the network.
 fn join_refusal(error: BackendError) -> BackendError {
     match error {
-        BackendError::Denied => BackendError::Refused(
-            t!("backend-another-account-on-this-computer-already")
-                .into(),
-        ),
+        BackendError::Denied => {
+            BackendError::Refused(t!("backend-another-account-on-this-computer-already").into())
+        }
         other => other,
     }
 }
@@ -978,7 +977,11 @@ impl Backend for IpcBackend {
                 SessionState::Stopped { .. } => t!("backend-session-ended"),
             };
             let coordinator = match &status.login {
-                LoginState::LoggedIn(me) => t!("backend-text-2", coordinator = me.coordinator, session = session),
+                LoginState::LoggedIn(me) => t!(
+                    "backend-text-2",
+                    coordinator = me.coordinator,
+                    session = session
+                ),
                 _ => t!("backend-no-network").into(),
             };
             Ok(Diagnostics {

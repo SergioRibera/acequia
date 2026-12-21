@@ -266,7 +266,11 @@ fn menu(
         .separator()
         .item(
             TrayAction::Toggle,
-            if connected { t!("app-disconnect") } else { t!("app-connect") },
+            if connected {
+                t!("app-disconnect")
+            } else {
+                t!("app-connect")
+            },
         )
         .shortcut("CmdOrCtrl+D")
         .item(TrayAction::ExitNode, t!("app-exit-node"))
@@ -583,7 +587,8 @@ pub fn run(app: &App) {
             });
     }
     let (language_tx, language_rx) = unbounded::<Vec<String>>();
-    let languages = app.system_languages(move |languages| language_tx.unbounded_send(languages).is_ok());
+    let languages =
+        app.system_languages(move |languages| language_tx.unbounded_send(languages).is_ok());
     crate::ui::language::apply(App::settings().load().local.language.resolve(&languages));
     // Notification taps and OS links arrive as istmo deep links.
     if let Ok(deep_links) = istmo::plugins::DeepLinks::from_runtime(&runtime) {

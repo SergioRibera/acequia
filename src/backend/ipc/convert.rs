@@ -1,8 +1,8 @@
 //! The coordinator's admin types (`acequia_core::control::admin`) as the
 //! screens show them, and back.
 
-use acequia_i18n::t;
 use crate::backend::types::{InviteInfo, InviteMembership, JoinProblem, PinnedKey};
+use acequia_i18n::t;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -194,7 +194,9 @@ impl Names<'_> {
                 );
                 Rule {
                     id: self.ids.rule(slot),
-                    name: name.clone().unwrap_or_else(|| t!("backend-advanced-rule").to_owned()),
+                    name: name
+                        .clone()
+                        .unwrap_or_else(|| t!("backend-advanced-rule").to_owned()),
                     description: summary.sentence.clone(),
                     effect: if source.trim_start().starts_with("forbid") {
                         Effect::Block
@@ -348,7 +350,12 @@ impl Names<'_> {
                         } else {
                             t!("backend-loses-access").to_owned()
                         },
-                        if example.gained { t!("backend-new") } else { t!("backend-removed") }.to_owned(),
+                        if example.gained {
+                            t!("backend-new")
+                        } else {
+                            t!("backend-removed")
+                        }
+                        .to_owned(),
                     )
                 })
                 .collect(),
@@ -405,7 +412,11 @@ impl Names<'_> {
             .collect();
         match names.as_slice() {
             [] | [_] => None,
-            [first, rest @ ..] => Some(t!("backend-is-in", first = first, value = rest.join(t!("backend-in")))),
+            [first, rest @ ..] => Some(t!(
+                "backend-is-in",
+                first = first,
+                value = rest.join(t!("backend-in"))
+            )),
         }
     }
 
@@ -428,15 +439,9 @@ impl Names<'_> {
                 1 => t!("backend-1-rule-opens-it-and-no").to_owned(),
                 n => t!("backend-rules-open-it-and-no-block", n = n),
             },
-            Verdict::BlockedByRule => {
-                t!("backend-block-always-wins-even-if-another").to_owned()
-            }
-            Verdict::NoRule => {
-                t!("backend-no-rule-allows-it-everything-not").to_owned()
-            }
-            Verdict::NotNow => {
-                t!("backend-rule-that-would-allow-it-has").to_owned()
-            }
+            Verdict::BlockedByRule => t!("backend-block-always-wins-even-if-another").to_owned(),
+            Verdict::NoRule => t!("backend-no-rule-allows-it-everything-not").to_owned(),
+            Verdict::NotNow => t!("backend-rule-that-would-allow-it-has").to_owned(),
         };
         let mut path = Vec::new();
         let mut conditions = Vec::new();
@@ -661,7 +666,10 @@ pub(super) fn validate(rule: &Rule) -> Vec<FieldError> {
         if port.to > 65_535 || port.from > 65_535 || port.from == 0 {
             errors.push(FieldError {
                 field: Field::Ports,
-                message: t!("backend-isn-t-port-they-go-from", value = port.to.max(port.from)),
+                message: t!(
+                    "backend-isn-t-port-they-go-from",
+                    value = port.to.max(port.from)
+                ),
             });
         } else if port.from > port.to {
             errors.push(FieldError {
@@ -718,13 +726,19 @@ pub(super) fn refusal(error: &core::AdminError) -> BackendError {
         core::AdminError::NotFound => refused(t!("backend-it-no-longer-exists")),
         core::AdminError::SelfApproval => refused(t!("backend-you-can-t-approve-your-own")),
         core::AdminError::NotPending(_) => refused(t!("backend-request-is-no-longer-pending")),
-        core::AdminError::TooManyPending { max } => BackendError::Refused(t!("backend-you-already-have-pending-requests-wait", max = max)),
+        core::AdminError::TooManyPending { max } => BackendError::Refused(t!(
+            "backend-you-already-have-pending-requests-wait",
+            max = max
+        )),
         core::AdminError::NameTaken => refused(t!("backend-that-name-is-already-in-use")),
         core::AdminError::LastOwner => refused(t!("backend-there-always-has-to-be-owner")),
         core::AdminError::NoChange => refused(t!("backend-there-s-nothing-to-change")),
         core::AdminError::Limited => refused(t!("backend-too-many-requests-in-row-try")),
         core::AdminError::Internal => refused(t!("backend-coordinator-had-error-try-again")),
-        core::AdminError::NamedByRules { rules } => BackendError::Refused(t!("backend-these-rules-name-it-edit-them", value = rules.join(", "))),
+        core::AdminError::NamedByRules { rules } => BackendError::Refused(t!(
+            "backend-these-rules-name-it-edit-them",
+            value = rules.join(", ")
+        )),
     }
 }
 
@@ -755,12 +769,20 @@ pub(super) fn diff(change: &app::Change, current_version: u64) -> Vec<DiffRow> {
     };
     match change {
         app::Change::RuleCreate(rule) => {
-            vec![row(t!("backend-rule"), t!("backend-didn-t-exist").into(), describe_rule(rule))]
+            vec![row(
+                t!("backend-rule"),
+                t!("backend-didn-t-exist").into(),
+                describe_rule(rule),
+            )]
         }
         app::Change::RuleUpdate { before, after } => {
             let mut rows = Vec::new();
             if before.name != after.name {
-                rows.push(row(t!("backend-name"), before.name.clone(), after.name.clone()));
+                rows.push(row(
+                    t!("backend-name"),
+                    before.name.clone(),
+                    after.name.clone(),
+                ));
             }
             if before.ports != after.ports {
                 rows.push(row(
@@ -792,12 +814,26 @@ pub(super) fn diff(change: &app::Change, current_version: u64) -> Vec<DiffRow> {
             rows
         }
         app::Change::RuleDelete(rule) => {
-            vec![row(t!("backend-rule"), describe_rule(rule), t!("backend-deleted-2").into())]
+            vec![row(
+                t!("backend-rule"),
+                describe_rule(rule),
+                t!("backend-deleted-2").into(),
+            )]
         }
         app::Change::RuleEnable { enabled, .. } => vec![row(
             t!("backend-state"),
-            if *enabled { t!("backend-off") } else { t!("backend-on") }.into(),
-            if *enabled { t!("backend-on") } else { t!("backend-off") }.into(),
+            if *enabled {
+                t!("backend-off")
+            } else {
+                t!("backend-on")
+            }
+            .into(),
+            if *enabled {
+                t!("backend-on")
+            } else {
+                t!("backend-off")
+            }
+            .into(),
         )],
         app::Change::Undo { version } | app::Change::Restore { version } => vec![row(
             t!("backend-version"),

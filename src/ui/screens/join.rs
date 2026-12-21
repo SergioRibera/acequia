@@ -206,10 +206,7 @@ impl Component for Opening {
                     }
                     Err(BackendError::Join(problem)) => JoinStep::Failed(None, problem),
                     Err(e) => {
-                        store.snack(Snack::error(
-                            "join",
-                            t!("join-couldn-t-read-link", e = e),
-                        ));
+                        store.snack(Snack::error("join", t!("join-couldn-t-read-link", e = e)));
                         JoinStep::Paste
                     }
                 };
@@ -287,12 +284,8 @@ impl Component for PasteInvite {
         let mut scanning = use_state(|| false);
         let submit = move || match classify(&value.read()) {
             Pasted::Empty => {}
-            Pasted::Incomplete => error.set(Some(
-                t!("join-code-is-missing-parts-copy-all").into(),
-            )),
-            Pasted::Mistyped => error.set(Some(
-                t!("join-code-has-error-copy-it-again").into(),
-            )),
+            Pasted::Incomplete => error.set(Some(t!("join-code-is-missing-parts-copy-all").into())),
+            Pasted::Mistyped => error.set(Some(t!("join-code-has-error-copy-it-again").into())),
             Pasted::Code(code) => {
                 // A bare code pins nothing: the coordinator address comes
                 // first (O2), then the code is redeemed (design 5).
@@ -638,10 +631,14 @@ impl Component for DeviceName {
             Some(
                 stack_bar(
                     vec![
-                        Btn::new(if phone { t!("join-continue") } else { t!("join-join-3") })
-                            .fill()
-                            .on_press(submit_button)
-                            .into_element(),
+                        Btn::new(if phone {
+                            t!("join-continue")
+                        } else {
+                            t!("join-join-3")
+                        })
+                        .fill()
+                        .on_press(submit_button)
+                        .into_element(),
                     ],
                     p,
                 )
@@ -702,7 +699,11 @@ impl Component for Permission {
                     .into_element(),
                 text(t!("join-system-permission-is-missing"), 22., 600, p.ink).into_element(),
                 text(
-                    t!("join-to-reach-devices-of-acequia-creates", org = org, os = os),
+                    t!(
+                        "join-to-reach-devices-of-acequia-creates",
+                        org = org,
+                        os = os
+                    ),
                     16.,
                     400,
                     p.ink_muted,
@@ -733,10 +734,14 @@ impl Component for Permission {
             ],
             Some(
                 stack_bar(
-                    vec![Btn::new(t!("join-continue"))
-                        .fill()
-                        .on_press(move || start_join(store, &backend, invite.clone(), name.clone()))
-                        .into_element()],
+                    vec![
+                        Btn::new(t!("join-continue"))
+                            .fill()
+                            .on_press(move || {
+                                start_join(store, &backend, invite.clone(), name.clone());
+                            })
+                            .into_element(),
+                    ],
                     p,
                 )
                 .into_element(),
@@ -855,7 +860,10 @@ impl Component for Connecting {
             .map(|reason| {
                 note(
                     IconName::Alert,
-                    &t!("join-coordinator-hasn-t-answered-yet-acequia", reason = reason),
+                    &t!(
+                        "join-coordinator-hasn-t-answered-yet-acequia",
+                        reason = reason
+                    ),
                     p.warning_subtle,
                     p.warning,
                 )
@@ -896,7 +904,11 @@ impl Component for Connecting {
                             } else {
                                 t!("join-redeeming-invitation")
                             },
-                            t!("join-registering-in", device = device, domain = self.invite.info.domain),
+                            t!(
+                                "join-registering-in",
+                                device = device,
+                                domain = self.invite.info.domain
+                            ),
                             p,
                         ),
                         progress(
@@ -970,7 +982,11 @@ impl Component for Done {
         let access = match groups.as_slice() {
             [] => String::new(),
             [one] => t!("join-with-access-from", one = one),
-            [rest @ .., last] => t!("join-with-access-from-and", value = rest.join(", "), last = last),
+            [rest @ .., last] => t!(
+                "join-with-access-from-and",
+                value = rest.join(", "),
+                last = last
+            ),
         };
         let row_height = if phone { 52. } else { 44. };
         let copy_address = address.clone();
@@ -997,7 +1013,12 @@ impl Component for Done {
                     )
                     .child(
                         text(
-                            t!("join-connected-to", device = device, domain = self.invite.info.domain, access = access),
+                            t!(
+                                "join-connected-to",
+                                device = device,
+                                domain = self.invite.info.domain,
+                                access = access
+                            ),
                             13.,
                             400,
                             p.ink_muted,
@@ -1087,7 +1108,11 @@ impl Component for Added {
             let address = status.as_ref().map(|s| s.ipv6.clone()).unwrap_or_default();
             (
                 t!("join-you-re-in", org = org),
-                t!("join-is-your-active-network-was-saved", org = org, previous = previous),
+                t!(
+                    "join-is-your-active-network-was-saved",
+                    org = org,
+                    previous = previous
+                ),
                 vec![
                     DetailRow::text(t!("join-active-network"), format!("{org}, {domain}")),
                     DetailRow::text(t!("join-saved"), format!("{previous}, {previous_domain}")),
@@ -1099,12 +1124,23 @@ impl Component for Added {
             (
                 t!("join-was-saved", org = org),
                 if pending {
-                    t!("join-you-re-still-in-when-admin", previous = previous, domain = domain)
+                    t!(
+                        "join-you-re-still-in-when-admin",
+                        previous = previous,
+                        domain = domain
+                    )
                 } else {
-                    t!("join-you-re-still-in-switch-to", previous = previous, org = org)
+                    t!(
+                        "join-you-re-still-in-switch-to",
+                        previous = previous,
+                        org = org
+                    )
                 },
                 vec![
-                    DetailRow::text(t!("join-active-network"), format!("{previous}, {previous_domain}")),
+                    DetailRow::text(
+                        t!("join-active-network"),
+                        format!("{previous}, {previous_domain}"),
+                    ),
                     DetailRow::text(t!("join-saved"), format!("{org}, {domain}")),
                     DetailRow::text(t!("join-this-device-in", org = org), device),
                 ],
@@ -1270,10 +1306,7 @@ impl Component for Failed {
                 ),
                 JoinProblem::UsedUp => (
                     t!("join-this-invitation-was-already-used").into(),
-                    plain(
-                        t!("join-it-was-accepted-on-every-device"),
-                        p,
-                    ),
+                    plain(t!("join-it-was-accepted-on-every-device"), p),
                     std::iter::once(network_row()).chain(selector_row).collect(),
                     vec![
                         Btn::new(t!("join-paste-another-invitation"))
@@ -1285,10 +1318,7 @@ impl Component for Failed {
                 ),
                 JoinProblem::Revoked => (
                     t!("join-invitation-was-revoked").into(),
-                    plain(
-                        &t!("join-whoever-runs-canceled-it-if-you", org = org),
-                        p,
-                    ),
+                    plain(&t!("join-whoever-runs-canceled-it-if-you", org = org), p),
                     vec![network_row()],
                     vec![
                         Btn::new(t!("join-paste-another-invitation"))
@@ -1308,16 +1338,28 @@ impl Component for Failed {
                         .as_ref()
                         .map(Invitation::coordinator)
                         .unwrap_or_default();
-                    let received = received.clone().unwrap_or_else(|| t!("join-not-reported").into());
+                    let received = received
+                        .clone()
+                        .unwrap_or_else(|| t!("join-not-reported").into());
                     let which = match key {
                         PinnedKey::Coordinator => t!("join-coordinator-key"),
                         PinnedKey::Organization => t!("join-organization-key"),
                     };
-                    let report = t!("join-acequia-coordinator-doesn-t-match-link", host = host, which = which, expected = expected, received = received);
+                    let report = t!(
+                        "join-acequia-coordinator-doesn-t-match-link",
+                        host = host,
+                        which = which,
+                        expected = expected,
+                        received = received
+                    );
                     (
                         t!("join-coordinator-isn-t-link-s").into(),
                         emphasis(
-                            &t!("join-answered-with-different-key-it-may", host = host, org = org),
+                            &t!(
+                                "join-answered-with-different-key-it-may",
+                                host = host,
+                                org = org
+                            ),
                             t!("join-you-didn-t-join"),
                             t!("join-and-nothing-was-sent"),
                             p,
@@ -1365,13 +1407,19 @@ impl Component for Failed {
                         emphasis(
                             t!("join-link-is-for"),
                             &org,
-                            &t!("join-acequia-keeps-several-networks-and-uses", domain = domain),
+                            &t!(
+                                "join-acequia-keeps-several-networks-and-uses",
+                                domain = domain
+                            ),
                             p,
                         ),
                         vec![
-                            DetailRow::text(t!("join-active-network"), format!("{active}, {active_domain}"))
-                                .height(40.)
-                                .into_element(),
+                            DetailRow::text(
+                                t!("join-active-network"),
+                                format!("{active}, {active_domain}"),
+                            )
+                            .height(40.)
+                            .into_element(),
                             DetailRow::text(t!("join-link-s-network"), format!("{org}, {domain}"))
                                 .height(40.)
                                 .into_element(),
@@ -1397,7 +1445,11 @@ impl Component for Failed {
                 JoinProblem::AlreadyMember { device } => (
                     t!("join-you-re-in", org = org),
                     plain(
-                        &t!("join-is-already-part-of-there-s", device = device, domain = domain),
+                        &t!(
+                            "join-is-already-part-of-there-s",
+                            device = device,
+                            domain = domain
+                        ),
                         p,
                     ),
                     vec![],
@@ -1414,10 +1466,7 @@ impl Component for Failed {
                 ),
                 JoinProblem::Damaged => (
                     t!("join-link-is-incomplete").into(),
-                    plain(
-                        t!("join-part-of-link-is-missing-or"),
-                        p,
-                    ),
+                    plain(t!("join-part-of-link-is-missing-or"), p),
                     vec![],
                     vec![
                         Btn::new(t!("join-paste-again"))
@@ -1429,10 +1478,7 @@ impl Component for Failed {
                 ),
                 JoinProblem::TooManyNetworks { limit, .. } => (
                     t!("join-you-already-saved-networks", limit = limit),
-                    plain(
-                        t!("join-remove-network-you-no-longer-use"),
-                        p,
-                    ),
+                    plain(t!("join-remove-network-you-no-longer-use"), p),
                     vec![],
                     vec![
                         Btn::new(t!("join-see-networks"))
@@ -1483,10 +1529,7 @@ impl Component for Failed {
                         .collect();
                     (
                         t!("join-no-contact-with-coordinator").into(),
-                        plain(
-                            &t!("join-didn-t-register-this-device-in", host = host),
-                            p,
-                        ),
+                        plain(&t!("join-didn-t-register-this-device-in", host = host), p),
                         details,
                         vec![
                             Btn::new(t!("join-try-again"))
@@ -1506,10 +1549,7 @@ impl Component for Failed {
                 }
                 JoinProblem::NewerVersion => (
                     t!("join-update-acequia-to-use-this-link").into(),
-                    plain(
-                        t!("join-link-uses-newer-format-than-this"),
-                        p,
-                    ),
+                    plain(t!("join-link-uses-newer-format-than-this"), p),
                     vec![],
                     vec![
                         Btn::new(t!("join-check-for-updates"))

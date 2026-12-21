@@ -22,9 +22,10 @@ pub(super) fn describe(
     fallback: &str,
 ) -> String {
     let rule_named = |id: &RuleId| {
-        rules
-            .get(id)
-            .map_or_else(|| t!("backend-rule-2").to_owned(), |name| t!("backend-rule-3", name = name))
+        rules.get(id).map_or_else(
+            || t!("backend-rule-2").to_owned(),
+            |name| t!("backend-rule-3", name = name),
+        )
     };
     let Some(change) = change else {
         return fallback.to_owned();
@@ -39,23 +40,54 @@ pub(super) fn describe(
         Change::RuleUpdate { rule, .. } => t!("backend-edited-rule", rule = rule.name),
         Change::RuleDelete { id } => t!("backend-deleted-3", value = rule_named(id)),
         Change::RuleEnable { id, enabled: true } => t!("backend-turned-on", value = rule_named(id)),
-        Change::RuleEnable { id, enabled: false } => t!("backend-turned-off", value = rule_named(id)),
-        Change::DnsProfileAssign { group, profile } => match profile {
-            Some(_) => t!("backend-changed-dns-profile-of", value = dir.group_name(*group)),
-            None => t!("backend-removed-dns-filter-of", value = dir.group_name(*group)),
-        },
-        Change::DnsAllowedDomains { group, domains } => t!("backend-left-allowed-in", value = t!("count-domains", count = u64::try_from(domains.len()).unwrap_or(u64::MAX)), value2 = dir.group_name(*group)),
+        Change::RuleEnable { id, enabled: false } => {
+            t!("backend-turned-off", value = rule_named(id))
+        }
+        Change::DnsProfileAssign { group, profile } => {
+            if profile.is_some() {
+                t!(
+                    "backend-changed-dns-profile-of",
+                    value = dir.group_name(*group)
+                )
+            } else {
+                t!(
+                    "backend-removed-dns-filter-of",
+                    value = dir.group_name(*group)
+                )
+            }
+        }
+        Change::DnsAllowedDomains { group, domains } => t!(
+            "backend-left-allowed-in",
+            value = t!(
+                "count-domains",
+                count = u64::try_from(domains.len()).unwrap_or(u64::MAX)
+            ),
+            value2 = dir.group_name(*group)
+        ),
         Change::ExitNodeApprove {
             device,
             approve: true,
-        } => t!("backend-approved-exit-node", value = dir.device_name(*device)),
+        } => t!(
+            "backend-approved-exit-node",
+            value = dir.device_name(*device)
+        ),
         Change::ExitNodeApprove {
             device,
             approve: false,
-        } => t!("backend-rejected-exit-node", value = dir.device_name(*device)),
-        Change::ShareCreate(share) => t!("backend-shared-with", value = dir.group_name(share.group), partner_domain = share.partner_domain),
+        } => t!(
+            "backend-rejected-exit-node",
+            value = dir.device_name(*device)
+        ),
+        Change::ShareCreate(share) => t!(
+            "backend-shared-with",
+            value = dir.group_name(share.group),
+            partner_domain = share.partner_domain
+        ),
         Change::ShareUpdate { share, .. } => {
-            t!("backend-edited-what-s-shared-with", partner_domain = share.partner_domain)
+            t!(
+                "backend-edited-what-s-shared-with",
+                partner_domain = share.partner_domain
+            )
         }
         Change::ShareEnable { enabled: true, .. } => t!("backend-turned-on-share").to_owned(),
         Change::ShareEnable { enabled: false, .. } => t!("backend-paused-share").to_owned(),

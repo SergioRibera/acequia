@@ -201,7 +201,11 @@ impl Component for PickTargetScreen {
                     );
                     body.push(
                         hint(
-                            t!("pickers-of-results-keep-typing-to-narrow", count = r.hits.len(), total = r.total),
+                            t!(
+                                "pickers-of-results-keep-typing-to-narrow",
+                                count = r.hits.len(),
+                                total = r.total
+                            ),
                             p,
                         )
                         .into_element(),
@@ -226,9 +230,9 @@ impl Component for PickTargetScreen {
             None,
             vec![
                 Btn::new(t!("pickers-done-chosen", n = n))
-                .fill()
-                .on_press(move || store.back())
-                .into_element(),
+                    .fill()
+                    .on_press(move || store.back())
+                    .into_element(),
             ],
             p,
         );
@@ -384,13 +388,9 @@ impl Component for PortsScreen {
             );
             match error.read().clone() {
                 Some(e) => body.push(FieldMessage::error(e).into_element()),
-                None => body.push(
-                    hint(
-                        t!("pickers-one-port-8080-range-8000-8100"),
-                        p,
-                    )
-                    .into_element(),
-                ),
+                None => {
+                    body.push(hint(t!("pickers-one-port-8080-range-8000-8100"), p).into_element());
+                }
             }
             if !ports.is_empty() {
                 body.push(
@@ -401,17 +401,24 @@ impl Component for PortsScreen {
                         .corner_radius(10.)
                         .background(p.accent_subtle)
                         .child(line(t!("pickers-chosen"), 12., 700, p.accent_ink))
-                        .child(text(t!("pickers-replies-always-come-back-nothing-needs", value = describe_ports(&ports)), 13., 400, p.ink).width(Size::fill()))
+                        .child(
+                            text(
+                                t!(
+                                    "pickers-replies-always-come-back-nothing-needs",
+                                    value = describe_ports(&ports)
+                                ),
+                                13.,
+                                400,
+                                p.ink,
+                            )
+                            .width(Size::fill()),
+                        )
                         .into_element(),
                 );
             }
         } else {
             body.push(
-                hint(
-                    t!("pickers-all-traffic-between-who-and-destination"),
-                    p,
-                )
-                .into_element(),
+                hint(t!("pickers-all-traffic-between-who-and-destination"), p).into_element(),
             );
         }
         let bar = action_bar(
@@ -521,7 +528,9 @@ impl Component for ScheduleScreen {
             }
             body.push(days.into_element());
             if !s.days.iter().any(|d| *d) {
-                body.push(FieldMessage::error(t!("pickers-choose-at-least-one-day")).into_element());
+                body.push(
+                    FieldMessage::error(t!("pickers-choose-at-least-one-day")).into_element(),
+                );
             }
             body.push(caps(t!("pickers-hours"), p).into_element());
             body.push(
@@ -562,7 +571,10 @@ impl Component for ScheduleScreen {
                     helper: Some(t!("pickers-organization-s-by-default-schedule-doesn").into()),
                     helper_color: None,
                     on_press: Action::new(move || {
-                        let next = ZONES.iter().position(|z| *z == zone).map_or(0, |i| (i + 1) % ZONES.len());
+                        let next = ZONES
+                            .iter()
+                            .position(|z| *z == zone)
+                            .map_or(0, |i| (i + 1) % ZONES.len());
                         if let Some(s) = draft.write().rule.schedule.as_mut() {
                             s.zone = ZONES[next].into();
                         }
@@ -599,10 +611,30 @@ fn active_now(s: &Schedule, p: Palette) -> Rect {
                 .horizontal()
                 .cross_align(Alignment::center())
                 .spacing(6.)
-                .child(rect().width(Size::px(8.)).height(Size::px(8.)).corner_radius(4.).background(p.status_connected))
+                .child(
+                    rect()
+                        .width(Size::px(8.))
+                        .height(Size::px(8.))
+                        .corner_radius(4.)
+                        .background(p.status_connected),
+                )
                 .child(line(t!("pickers-active-now"), 12., 600, p.success)),
         )
-        .child(text(t!("pickers-ends-today-at-and-comes-back", value = s.to.0, value2 = format!("{:02}", s.to.1), value3 = s.from.0, value4 = format!("{:02}", s.from.1)), 13., 400, p.ink).width(Size::fill()))
+        .child(
+            text(
+                t!(
+                    "pickers-ends-today-at-and-comes-back",
+                    value = s.to.0,
+                    value2 = format!("{:02}", s.to.1),
+                    value3 = s.from.0,
+                    value4 = format!("{:02}", s.from.1)
+                ),
+                13.,
+                400,
+                p.ink,
+            )
+            .width(Size::fill()),
+        )
 }
 
 /// P08 Requisitos del dispositivo.
@@ -673,7 +705,12 @@ impl Component for PostureScreen {
             card(p)
                 .padding(12.)
                 .spacing(6.)
-                .child(stat_row(t!("pickers-meet-it-today"), t!("pickers-of-48", meets = meets), p.success, p))
+                .child(stat_row(
+                    t!("pickers-meet-it-today"),
+                    t!("pickers-of-48", meets = meets),
+                    p.success,
+                    p,
+                ))
                 .child(hint(t!("pickers-each-device-reports-it-when-it"), p))
                 .into_element(),
         ];

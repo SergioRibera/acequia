@@ -60,7 +60,10 @@ fn dns_body(
     let enforced = info.enforced;
     let backend_toggle = backend.clone();
     let subtitle = if enforced {
-        vec![t!("dns-required-by-policy", policy_group = info.policy_group)]
+        vec![t!(
+            "dns-required-by-policy",
+            policy_group = info.policy_group
+        )]
     } else if enabled {
         vec![
             t!("dns-policy", policy_group = info.policy_group),
@@ -142,7 +145,10 @@ fn dns_body(
             Banner::new(
                 Tone::Info,
                 t!("dns-can-t-pause-it"),
-                t!("dns-your-organization-requires-filter-on-devices", policy_group = info.policy_group),
+                t!(
+                    "dns-your-organization-requires-filter-on-devices",
+                    policy_group = info.policy_group
+                ),
             )
             .action(t!("dns-see-policy"), move || {
                 platform.open("https://acme.example/politica-dns");
@@ -164,11 +170,7 @@ fn dns_body(
             )
             .into_element()
         } else {
-            hint(
-                t!("dns-this-device-counts-blocked-domains-but"),
-                p,
-            )
-            .into_element()
+            hint(t!("dns-this-device-counts-blocked-domains-but"), p).into_element()
         });
         return out;
     }
@@ -190,9 +192,10 @@ fn dns_body(
                         let domain = domain.clone();
                         crate::ui::store::detach(async move {
                             store.snack(match future.await {
-                                Ok(()) => {
-                                    Snack::success("unblock", t!("dns-you-asked-to-allow", domain = domain))
-                                }
+                                Ok(()) => Snack::success(
+                                    "unblock",
+                                    t!("dns-you-asked-to-allow", domain = domain),
+                                ),
                                 Err(e) => Snack::error("unblock", t!("dns-couldn-t-ask", e = e)),
                             });
                         });
@@ -243,7 +246,11 @@ impl Component for BlockedRow {
             .padding((0., 12.))
             .background(if hovered { p.sunken } else { p.surface })
             .a11y_alt(if self.action.is_some() {
-                t!("dns-ask-for-it-to-be-allowed", domain = self.domain, category = self.category)
+                t!(
+                    "dns-ask-for-it-to-be-allowed",
+                    domain = self.domain,
+                    category = self.category
+                )
             } else {
                 format!("{}, {}", self.domain, self.category)
             })
