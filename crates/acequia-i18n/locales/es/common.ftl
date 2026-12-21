@@ -15,6 +15,8 @@ month-short = { $month ->
     [11] nov.
    *[12] dic.
 }
+# Un día de un mes, "22 de dic."; $month es el nombre corto de arriba.
+date-day-month = { $day } de { $month }
 
 # Cantidades, con el sustantivo en el número que corresponde.
 count-devices = { $count ->
