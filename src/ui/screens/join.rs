@@ -19,7 +19,7 @@ use crate::ui::kit::{
 };
 use crate::ui::nav::{Route, Tab};
 use crate::ui::shell::use_platform;
-use crate::ui::store::{Store, use_backend, use_store};
+use crate::ui::store::{Store, detach, use_backend, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// Length of an invite code without `aq-` and dashes: 8 groups of 8.
@@ -561,7 +561,8 @@ fn start_join(
         JoinStep::Connecting(invite.clone(), name.clone(), false),
     );
     let future = backend.join(invite.link.clone(), name.clone(), invite.activate);
-    spawn(async move {
+    // J02 (whose button started this) is replaced by J03 right away.
+    detach(async move {
         match future.await {
             // Another network stays active or a switch follows: N15, N16.
             Ok(Enrollment::Enrolled) if invite.previous.is_some() => {
@@ -841,9 +842,30 @@ impl Component for Connecting {
         } else {
             self.name.clone()
         };
+        // The node keeps retrying the coordinator meanwhile; say why it has
+        // not answered yet.
+        let problem = (!registered)
+            .then(|| {
+                store
+                    .status
+                    .read()
+                    .as_ref()
+                    .and_then(|s| s.registration_problem.clone())
+            })
+            .flatten()
+            .map(|reason| {
+                note(
+                    IconName::Alert,
+                    &format!(
+                        "El coordinador todavía no respondió: {reason}. acequia sigue intentando."
+                    ),
+                    p.warning_subtle,
+                    p.warning,
+                )
+            });
         let cancel = move || {
             let future = backend.cancel_enrollment();
-            spawn(async move {
+            detach(async move {
                 let _ = future.await;
             });
             close(store).call();
@@ -897,7 +919,10 @@ impl Component for Connecting {
                 )
                 .width(Size::fill())
                 .into_element(),
-            ],
+            ]
+            .into_iter()
+            .chain(problem)
+            .collect(),
             Some(
                 stack_bar(
                     vec![
@@ -1172,7 +1197,9 @@ const fn mark(problem: &JoinProblem, p: Palette) -> (IconName, Color, Color) {
         JoinProblem::AlreadyMember { .. } => (IconName::CircleCheck, p.info_subtle, p.info),
         JoinProblem::Damaged => (IconName::Link, p.warning_subtle, p.warning),
         JoinProblem::NewerVersion => (IconName::Download, p.info_subtle, p.info),
-        JoinProblem::TooManyNetworks { .. } => (IconName::Alert, p.warning_subtle, p.warning),
+        JoinProblem::TooManyNetworks { .. } | JoinProblem::NoAnswer { .. } => {
+            (IconName::Alert, p.warning_subtle, p.warning)
+        }
     }
 }
 
@@ -1203,6 +1230,7 @@ impl Component for Failed {
         let p = use_look().palette;
         let store = use_store();
         let platform = use_platform();
+        let backend = use_backend();
         let org = self
             .invite
             .as_ref()
@@ -1436,6 +1464,67 @@ impl Component for Failed {
                         close_btn(),
                     ],
                 ),
+                JoinProblem::NoAnswer { reason } => {
+                    let host = self
+                        .invite
+                        .as_ref()
+                        .map(Invitation::coordinator)
+                        .filter(|host| !host.is_empty())
+                        .unwrap_or_else(|| "El coordinador".to_owned());
+                    // Only a first network registers on the active
+                    // session: giving up there stops its retries.
+                    let first = self.invite.as_ref().is_some_and(|i| i.previous.is_none());
+                    let give_up = move || {
+                        if first {
+                            let future = backend.cancel_enrollment();
+                            detach(async move {
+                                let _ = future.await;
+                            });
+                        }
+                    };
+                    let retry_invite = self.invite.clone();
+                    let retry = {
+                        let give_up = give_up.clone();
+                        move || {
+                            give_up();
+                            match retry_invite.clone() {
+                                Some(invite) => replace(store, JoinStep::Name(invite)),
+                                None => to_paste(),
+                            }
+                        }
+                    };
+                    let details = std::iter::once(network_row())
+                        .chain(reason.clone().map(|reason| {
+                            DetailRow::text("Último error", reason)
+                                .height(40.)
+                                .into_element()
+                        }))
+                        .collect();
+                    (
+                        "No hay contacto con el coordinador".into(),
+                        plain(
+                            &format!(
+                                "{host} no registró este equipo a tiempo. Revisá la conexión y volvé a intentar."
+                            ),
+                            p,
+                        ),
+                        details,
+                        vec![
+                            Btn::new("Volver a intentar")
+                                .fill()
+                                .on_press(retry)
+                                .into_element(),
+                            Btn::new("Cancelar")
+                                .ghost()
+                                .fill()
+                                .on_press(move || {
+                                    give_up();
+                                    close(store).call();
+                                })
+                                .into_element(),
+                        ],
+                    )
+                }
                 JoinProblem::NewerVersion => (
                     "Actualizá acequia para usar este enlace".into(),
                     plain(

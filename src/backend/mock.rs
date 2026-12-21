@@ -1111,6 +1111,7 @@ impl World {
             admin: roles,
             pending_approvals: u32::try_from(approvals.len()).unwrap_or(u32::MAX),
             version: "0.1.0".into(),
+            registration_problem: None,
         };
 
         Self {

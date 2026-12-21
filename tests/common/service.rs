@@ -50,6 +50,14 @@ pub struct World {
     pub switches: Vec<(OrgId, bool)>,
     /// Networks removed and whether the coordinator was asked first.
     pub removed: Vec<(OrgId, bool)>,
+    /// Joins asked for, in order.
+    pub joins: Vec<acequia_ipc::Join>,
+    /// A registration is under way: the coordinator has not answered.
+    pub registering: bool,
+    /// The last error the node met while registering.
+    pub registration_error: Option<String>,
+    /// Logouts asked for (cancelled registrations included).
+    pub logouts: usize,
 }
 
 /// The organization of the second saved network.
@@ -158,6 +166,10 @@ impl Default for World {
             networks: saved_networks(),
             switches: Vec::new(),
             removed: Vec::new(),
+            joins: Vec::new(),
+            registering: false,
+            registration_error: None,
+            logouts: 0,
         }
     }
 }
@@ -387,8 +399,14 @@ impl World {
 
 fn status_of(world: &Mutex<World>) -> Status {
     let mut status = status();
-    if world.lock().unwrap().logged_out {
+    let world = world.lock().unwrap();
+    if world.logged_out {
         status.login = LoginState::LoggedOut;
+    }
+    if world.registering {
+        status.login = LoginState::Registering;
+        status.session = SessionState::Idle;
+        status.last_error.clone_from(&world.registration_error);
     }
     status
 }
@@ -523,6 +541,34 @@ impl Service for Fake {
                     domain: acequia_core::OrgDomain::try_from("acme.example").unwrap(),
                     org_key: acequia_core::OrgSigningKey::from_secret(&[1; 32]).public_key(),
                 })))
+            }
+            Request::InspectInvite(link) => {
+                let networks = self.0.lock().unwrap().networks.clone();
+                Ok(Reply::Invite(Box::new(acequia_ipc::InvitePreview::new(
+                    &link,
+                    &status_of(&self.0).login,
+                    &networks,
+                ))))
+            }
+            // The coordinator does not answer: the registration stays
+            // under way.
+            Request::Join(join) => {
+                {
+                    let mut world = self.0.lock().unwrap();
+                    world.joins.push(*join);
+                    world.registering = true;
+                }
+                self.publish(&Event::State(Box::new(status_of(&self.0))));
+                Ok(Reply::Done)
+            }
+            Request::Logout => {
+                {
+                    let mut world = self.0.lock().unwrap();
+                    world.logouts += 1;
+                    world.registering = false;
+                    world.logged_out = true;
+                }
+                Ok(Reply::Done)
             }
             Request::Enroll(request) => {
                 {
