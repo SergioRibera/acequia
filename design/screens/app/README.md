@@ -48,6 +48,7 @@ of each board next to it, to compare with the Penpot file.
 | `C08-detail-row.png` | 01 | DetailRow: text, copy, badge, link, and the empty value "Sin asignar" |
 | `C09-keycap-chip-switch.png` | 01 | Keycap (Ctrl, D), Chip input, input error and chosen, Switch on, off, loading on and off, disabled |
 | `C10-toast.png` | 01 | Toast: success, success-undo, info, warning, loading, error |
+| `C11-secret-field-status-list-row.png` | 01 Componentes | SecretField revealed, reveal, reveal waiting and masked; StatusCode tiles (201, 403, 503, ERR); the `plug` and `webhook` icons; the ListRow of page 10 |
 | `A01-red-admin.png` | 04 - Tray - Admin | A01 Red - admin |
 | `A02-admin-inicio.png` | 04 | A02 Admin - inicio |
 | `A02-ajustes-de-la-organizacion.png` | none | Organization settings from A02 (no board; built with the kit) |

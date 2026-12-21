@@ -12,8 +12,9 @@ use std::time::Duration;
 use acequia::ui::icons::IconName;
 use acequia::ui::kit::{
     Action, BadgeTone, ChipItem, ChipTone, DetailRow, DetailValue, FieldMode, GoneTone, InviteLink,
-    LinkState, Mark, MarkState, PickKind, PickMode, PickerField, PickerRow, QrCard, QrState,
-    SelectCard, Snack, SnackView, Toggle, checkbox_box, keycap, radio_circle,
+    LinkState, ListLead, ListRow, Mark, MarkState, PickKind, PickMode, PickerField, PickerRow,
+    QrCard, QrState, SecretField, SecretShow, SelectCard, Snack, SnackView, Toggle, checkbox_box,
+    keycap, radio_circle,
 };
 use acequia::ui::theme::{FONTS, Insets, Look, Palette};
 use freya::prelude::*;
@@ -38,6 +39,7 @@ enum Family {
     DetailRow,
     Small,
     Toast,
+    Secret,
 }
 
 impl Component for Themed {
@@ -316,6 +318,41 @@ fn items(family: Family, p: Palette) -> Vec<Element> {
                 Toggle::new(true, "on").enabled(false).into_element(),
             ]),
         ],
+        Family::Secret => vec![
+            SecretField::new(SecretShow::Revealed(
+                "aqt_bgbzzc6gzhx6dsbecuxrbtksqgm4vtewugzeuhpzh2cq3pe5m2ka".into(),
+            ))
+            .on_press(|| {})
+            .into_element(),
+            SecretField::new(SecretShow::Reveal("aqt_".into()))
+                .on_press(|| {})
+                .into_element(),
+            SecretField::new(SecretShow::Reveal("aqt_".into()))
+                .busy(true)
+                .into_element(),
+            SecretField::new(SecretShow::Masked("whsec_".into())).into_element(),
+            strip(vec![
+                acequia::ui::kit::status_tile(Some(201), p).into_element(),
+                acequia::ui::kit::status_tile(Some(403), p).into_element(),
+                acequia::ui::kit::status_tile(Some(503), p).into_element(),
+                acequia::ui::kit::status_tile(None, p).into_element(),
+                acequia::ui::icons::Icon::new(IconName::Plug, 20., p.ink_muted).into_element(),
+                acequia::ui::icons::Icon::new(IconName::Webhook, 20., p.ink_muted)
+                    .into_element(),
+            ]),
+            ListRow::new(
+                ListLead::Icon {
+                    icon: IconName::Key,
+                    accent: true,
+                },
+                "terraform-red",
+            )
+            .mono()
+            .line("Admin de red, 2 permisos, de sergio")
+            .chip("Vence en 6 días", ChipTone::Warning)
+            .on_press(|| {})
+            .into_element(),
+        ],
         Family::Toast => {
             let toast = |snack: Snack| Toasted { snack }.into_element();
             vec![
@@ -395,4 +432,5 @@ fn page_01_families() {
     render("C08-detail-row", Family::DetailRow, 290.);
     render("C09-keycap-chip-switch", Family::Small, 150.);
     render("C10-toast", Family::Toast, 380.);
+    render("C11-secret-field-status-list-row", Family::Secret, 400.);
 }
