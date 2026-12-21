@@ -51,7 +51,7 @@ pub(super) fn compliance(checks: &[PostureCheck]) -> Compliance {
 
 /// The checks a stored class names; unknown items (never written) are
 /// skipped.
-pub(super) fn parse_class(class: &str) -> Vec<PostureCheck> {
+pub(crate) fn parse_class(class: &str) -> Vec<PostureCheck> {
     class
         .split(',')
         .filter(|item| !item.trim().is_empty())
@@ -60,7 +60,7 @@ pub(super) fn parse_class(class: &str) -> Vec<PostureCheck> {
 }
 
 /// The class a report gives: the satisfied checks, sorted, as text.
-pub(super) fn class_of(values: &[PostureValue]) -> (String, Vec<PostureCheck>) {
+pub(crate) fn class_of(values: &[PostureValue]) -> (String, Vec<PostureCheck>) {
     let mut checks: Vec<PostureCheck> = values
         .iter()
         .filter_map(|value| value.satisfied())

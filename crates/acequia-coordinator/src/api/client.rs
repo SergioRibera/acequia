@@ -24,7 +24,7 @@ pub enum ForwardedHeader {
 }
 
 /// The address allowlists, limits and logs use for a call from `peer`.
-pub(super) fn client_address(
+pub(crate) fn client_address(
     peer: IpAddr,
     headers: &HeaderMap,
     trusted: &[IpNetwork],

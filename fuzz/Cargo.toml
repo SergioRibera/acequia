@@ -1,0 +1,138 @@
+[package]
+name = "acequia-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# A workspace of its own: cargo-fuzz builds it with a nightly compiler and
+# sanitizer flags, which must never reach the main workspace's build.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+acequia-coordinator = { path = "../crates/acequia-coordinator", features = ["fuzzing"] }
+acequia-core        = { path = "../crates/acequia-core" }
+acequia-dns         = { path = "../crates/acequia-dns", default-features = false }
+acequia-ipc         = { path = "../crates/acequia-ipc" }
+acequia-session     = { path = "../crates/acequia-session", features = ["fuzzing"] }
+acequia-tunnel      = { path = "../crates/acequia-tunnel", features = ["test-support"] }
+
+hickory-proto = { version = "0.26", default-features = false, features = ["std"] }
+serde_json    = "1.0"
+tokio         = { version = "1.54", default-features = false, features = ["rt", "time", "net"] }
+
+# The main workspace's patches: the istmo crates come from git until their
+# next release (see the root Cargo.toml).
+[patch.crates-io]
+istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "fb5d2de24953f08c9f79d70ec29e2b8b37448fff" }
+istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "fb5d2de24953f08c9f79d70ec29e2b8b37448fff" }
+istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "fb5d2de24953f08c9f79d70ec29e2b8b37448fff" }
+istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "fb5d2de24953f08c9f79d70ec29e2b8b37448fff" }
+istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "fb5d2de24953f08c9f79d70ec29e2b8b37448fff" }
+istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "fb5d2de24953f08c9f79d70ec29e2b8b37448fff" }
+
+[profile.release]
+debug = 1
+
+# Writes the seed corpora from real encoders (`just fuzz-seeds`).
+[[bin]]
+name = "seeds"
+path = "src/seeds.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "control_envelope"
+path = "fuzz_targets/control_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_messages"
+path = "fuzz_targets/session_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "netmap"
+path = "fuzz_targets/netmap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipc"
+path = "fuzz_targets/ipc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "links"
+path = "fuzz_targets/links.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_token"
+path = "fuzz_targets/api_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_stub"
+path = "fuzz_targets/dns_stub.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blocklist"
+path = "fuzz_targets/blocklist.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "posture"
+path = "fuzz_targets/posture.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webhook_url"
+path = "fuzz_targets/webhook_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_jwt"
+path = "fuzz_targets/oidc_jwt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_http"
+path = "fuzz_targets/api_http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "packet_inbound"
+path = "fuzz_targets/packet_inbound.rs"
+test = false
+doc = false
+bench = false

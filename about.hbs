@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>acequia third-party notices</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: #1b1f23; background: #fff; }
+  pre { white-space: pre-wrap; background: #f4f5f6; padding: 1rem; border-radius: 6px; font-size: 13px; }
+  h2 { margin-top: 2.5rem; }
+  ul.crates { columns: 2; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #e6e8ea; background: #14171a; }
+    pre { background: #1e2226; }
+  }
+</style>
+</head>
+<body>
+<h1>Third-party notices</h1>
+<p>acequia is licensed under MIT OR Apache-2.0. It includes the following
+third-party software, each under the licence shown with its text.</p>
+<h2>Licences</h2>
+<ul>
+{{#each overview}}
+  <li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+{{#each licenses}}
+<h2 id="{{id}}">{{name}}</h2>
+<p>Used by:</p>
+<ul class="crates">
+{{#each used_by}}
+  <li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>

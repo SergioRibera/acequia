@@ -6,7 +6,7 @@
 
 mod admin;
 mod blocklists;
-mod convert;
+pub(crate) mod convert;
 mod devices;
 mod groups;
 mod invites;

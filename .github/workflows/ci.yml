@@ -1,5 +1,14 @@
 name: ci
 
+# What a green run means: the 1.0 platforms (Linux desktop and server,
+# Android, the Linux coordinator on SQLite and Postgres) build, lint and
+# pass every test, the end-to-end tests in network namespaces included;
+# the preview platforms (macOS, Windows) pass clippy from Linux and the
+# platform-neutral tests on macOS; iOS is checked for the tunnel core only
+# (the app does not compile there until Freya's rfd fix, docs/upstream.md).
+# Every job runs the same `just` recipe a developer runs, in the flake's dev
+# shell, so local and CI toolchains are one.
+
 on:
   push:
     branches: [main]
@@ -12,41 +21,130 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
 jobs:
-  test:
-    name: cargo test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --all-targets
-
-  msrv:
-    name: cargo check (MSRV 1.89)
+  lint:
+    name: fmt + clippy (Linux)
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.89
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo check --all-targets
-
-  # The release APK in the Android dev shell (`nix develop .#android`),
-  # signed with a throwaway debug key.
-  android:
-    name: android build
-    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-nix
+      - uses: Swatinem/rust-cache@v2
+      - run: nix develop -c just lint
+
+  test:
+    name: test (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [core, coordinator, tunnel, app]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-${{ matrix.group }}
+      - run: nix develop -c just test-group ${{ matrix.group }}
+
+  # Coordinator tests on Postgres, migration upgrades included, against a
+  # real server in a service container.
+  postgres:
+    name: coordinator on Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: postgres
+      - run: nix develop -c just test-postgres
+        env:
+          ACEQUIA_TEST_POSTGRES: postgres://postgres@localhost:5432/postgres
+
+  # The client service end to end: real daemons, TUN devices, routes,
+  # nftables and the zudp data plane in user and network namespaces.
+  netns:
+    name: end to end in network namespaces
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: netns
+      # Ubuntu's AppArmor keeps unprivileged users out of user namespaces;
+      # the tests need one (`unshare -rn`), and nothing else here runs as
+      # root.
+      - name: allow unprivileged user namespaces
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          test -c /dev/net/tun
+      - run: nix develop -c just test-netns
+
+  # Preview platforms: clippy for macOS and Windows from Linux.
+  cross:
+    name: clippy macOS + Windows (preview)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cross
+          workspaces: ". -> target/cross"
+      # The recipe picks aws-lc-sys's bindings from the registry sources.
+      - run: nix develop -c cargo fetch --locked
+      - run: nix develop -c just clippy-cross
+
+  # Preview platform: the platform-neutral crates' tests on macOS.
+  macos:
+    name: test macOS (preview)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - uses: Swatinem/rust-cache@v2
+      - run: nix develop -c just test-group core
+
+  # Android: clippy for every mobile target (the app for Android, the
+  # tunnel core and the iOS packet tunnel extension for iOS too) and the
+  # debug APK.
+  android:
+    name: android clippy + debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+          workspaces: ". -> target/cross"
+      - run: nix develop .#android -c cargo fetch --locked
+      - run: nix develop .#android -c just clippy-mobile
       - name: debug keystore
         run: |
           mkdir -p "$HOME/.android"
@@ -54,45 +152,46 @@ jobs:
             -keystore "$HOME/.android/debug.keystore" -storepass android -keypass android \
             -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
-      - name: assemble release APK
-        working-directory: android
-        run: nix develop ..#android -c gradle --console=plain assembleRelease
+      - run: nix develop .#android -c just build-android
       - uses: actions/upload-artifact@v4
         with:
-          name: app-release.apk
-          path: android/app/build/outputs/apk/release/*.apk
+          name: app-debug.apk
+          path: android/app/build/outputs/apk/debug/*.apk
 
-  ios:
-    name: ios build
-    runs-on: macos-latest
+  # Licences, advisories, bans and sources (deny.toml), and the notices
+  # every package ships.
+  deny:
+    name: cargo deny + notices
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: 'aarch64-apple-ios-sim,x86_64-apple-ios' }
+      - uses: ./.github/actions/setup-nix
+      - run: nix develop -c cargo fetch --locked
+      - run: nix develop -c just deny
+      - run: nix develop -c just notices
+
+  # The fuzz targets still build against the crates (they run nightly in
+  # fuzz.yml).
+  fuzz-build:
+    name: fuzz targets build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
       - uses: Swatinem/rust-cache@v2
-      - name: install xcodegen
-        run: brew install xcodegen
-      # build.rs writes the xcodegen fragment and ios/.istmo/.
-      - name: generate istmo files
-        run: cargo check
-      - name: generate xcodeproj
-        working-directory: ios
-        run: xcodegen generate
-      - name: xcodebuild
-        working-directory: ios
-        run: |
-          xcodebuild \
-            -project AcequiaApp.xcodeproj \
-            -scheme  AcequiaApp \
-            -destination 'generic/platform=iOS Simulator' \
-            -configuration Debug \
-            build
+        with:
+          key: fuzz
+          workspaces: fuzz
+      - run: nix develop .#fuzz -c bash -c 'cd fuzz && cargo fuzz check'
 
   # Every Linux installer of the three products, staged as the release
   # stages them, and the install scripts naming every system's artifacts.
   nix-bundle:
     name: nix bundles (x86_64-linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-nix

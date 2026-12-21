@@ -16,7 +16,7 @@
 mod event;
 pub mod secret;
 mod send;
-mod target;
+pub(crate) mod target;
 
 use std::collections::BTreeMap;
 

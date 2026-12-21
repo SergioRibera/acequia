@@ -18,6 +18,8 @@ workspace = true
 # A fake OpenID provider and a scripted browser for tests
 # (`acequia_coordinator::oidc::testing`), here and in the client service's.
 testing = ["tokio/io-util"]
+# Entry points into private parsers for the fuzz targets in `fuzz/`.
+fuzzing = []
 
 [dependencies]
 acequia-core.workspace       = true

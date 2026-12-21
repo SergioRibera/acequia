@@ -183,6 +183,13 @@ fn settings_theme_autostart_and_logout() {
     assert!(h.has("Oscuro"));
     h.click_toggle_of("Iniciar con el sistema");
     assert_eq!(h.platform.autostart.get(), Some(false));
+    // The last rows (Privacidad, Cerrar sesión) sit below the fold.
+    h.scroll(180., 300., -400.);
+    h.click("Privacidad");
+    assert_eq!(
+        h.platform.opened.borrow().last().map(String::as_str),
+        Some("https://github.com/SergioRibera/acequia/blob/main/PRIVACY.md")
+    );
     h.click("Cerrar sesión");
     assert!(h.has("¿Cerrar sesión en este dispositivo?"));
     h.click_last("Cerrar sesión");

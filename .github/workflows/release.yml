@@ -265,6 +265,11 @@ jobs:
             echo "ANDROID_RELEASE_KEY_PASSWORD=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')"
           } >> "$GITHUB_ENV"
 
+      # The APK's third-party notices read the crates offline, before
+      # Gradle's cargo build fetches them.
+      - name: fetch crates
+        run: nix develop .#android -c cargo fetch --locked
+
       - name: release APKs and bundle
         working-directory: android
         env:

@@ -1,0 +1,23 @@
+# Third-party notices (`just notices`, cargo-about): every crate the
+# binaries link, grouped by licence, with each licence's full text. Shipped
+# in every package and the APK as THIRD-PARTY-NOTICES.html. The accepted
+# licences are the ones deny.toml allows; a crate under any other fails the
+# build, as it fails `cargo deny check licenses`.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "NCSA",
+    "Unicode-3.0",
+    "Zlib",
+]
+# Our own crates carry the repository's licence files.
+private = { ignore = true }
+# Only what ships: build scripts and proc macros are not linked.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

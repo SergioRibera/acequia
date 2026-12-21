@@ -1,0 +1,4 @@
+# What a fuzzing run grows and finds; `seeds/` is the committed corpus.
+corpus/
+artifacts/
+coverage/

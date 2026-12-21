@@ -7,6 +7,20 @@ build:
 test:
     cargo test --workspace --all-targets
 
+# `just test` in the parts CI runs side by side; together they are every
+# package of the workspace.
+test-group group:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{group}}" in
+        core) packages="-p acequia-core -p acequia-ipc -p acequia-dns -p acequia-session -p acequia-policy" ;;
+        coordinator) packages="-p acequia-coordinator" ;;
+        tunnel) packages="-p acequia-tunnel -p acequia-service -p acequia-ios-tunnel" ;;
+        app) packages="-p acequia" ;;
+        *) echo "unknown group {{group}}: core, coordinator, tunnel or app" >&2; exit 2 ;;
+    esac
+    cargo test --locked --all-targets $packages
+
 fmt:
     cargo fmt --all
 
@@ -68,17 +82,65 @@ test-netns:
     cargo test -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns --no-run
     unshare -rn cargo test --offline -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns -- --ignored --test-threads=1 --nocapture
 
-# Coordinator tests against a throwaway Postgres (initdb in a temp dir,
-# Unix socket only, removed afterwards). Needs `initdb`/`pg_ctl` (dev shell).
+# Third-party notices (scripts/third-party-notices.sh): every package and
+# the APK ship them; this writes a copy to look at. `deny` checks the
+# licences, advisories, bans and sources policy of deny.toml.
+notices out="target/THIRD-PARTY-NOTICES.html":
+    scripts/third-party-notices.sh {{out}}
+
+deny:
+    cargo deny --all-features check
+
+# Fuzz targets of every parser of untrusted input (fuzz/, its own
+# workspace): `just fuzz <target> [seconds]` runs one with libFuzzer, from
+# the committed seeds (fuzz/seeds/<target>) into a local corpus
+# (fuzz/corpus/<target>); crashes land in fuzz/artifacts/<target>.
+# `just fuzz-all [seconds]` runs each in turn, `just fuzz-list` lists
+# them. A nightly compiler and cargo-fuzz come from `nix develop .#fuzz`,
+# entered here unless cargo-fuzz is already on PATH.
+fuzz target seconds="60":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd fuzz
+    mkdir -p "corpus/{{target}}"
+    run=(cargo fuzz run "{{target}}" "corpus/{{target}}" "seeds/{{target}}" -- \
+        -max_total_time={{seconds}} -rss_limit_mb=4096 -timeout=10)
+    if command -v cargo-fuzz >/dev/null; then "${run[@]}"; else nix develop ..#fuzz -c "${run[@]}"; fi
+
+fuzz-list:
+    @cd fuzz && sed -n 's/^name = "\([a-z_]*\)"$/\1/p' Cargo.toml | grep -vx -e acequia-fuzz -e seeds
+
+fuzz-all seconds="60":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for target in $(just fuzz-list); do just fuzz "$target" {{seconds}}; done
+
+# Rewrites fuzz/seeds from the real encoders (after a wire change).
+fuzz-seeds:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd fuzz
+    rm -rf seeds
+    if command -v cargo-fuzz >/dev/null; then cargo run -q --bin seeds; else nix develop ..#fuzz -c cargo run -q --bin seeds; fi
+
+# Coordinator tests on Postgres (the SQLite variants run in `just test`):
+# against the server ACEQUIA_TEST_POSTGRES names (CI's service container),
+# or else a throwaway one (initdb in a temp dir, Unix socket only, removed
+# afterwards; needs `initdb`/`pg_ctl` from the dev shell). The socket
+# directory is kept short: Unix socket paths are limited to 107 bytes.
+postgres_tests := "--lib --test coordinator --test control --test admin --test admin_security --test login --test leave --test api --test webhooks --test migrations"
+
 test-postgres:
     #!/usr/bin/env bash
     set -euo pipefail
-    dir=$(mktemp -d)
-    trap 'pg_ctl -D "$dir/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
-    initdb -D "$dir/data" -U postgres --auth=trust >/dev/null
-    pg_ctl -D "$dir/data" -o "-k $dir -c listen_addresses=''" -l "$dir/log" -w start >/dev/null
-    ACEQUIA_TEST_POSTGRES="postgres://postgres@localhost/postgres?host=$dir" \
-        cargo test -p acequia-coordinator --lib --test coordinator --test control --test admin --test admin_security --test login --test leave --test api --test webhooks -- --nocapture postgres::
+    if [ -z "${ACEQUIA_TEST_POSTGRES:-}" ]; then
+        dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/aqpg.XXXXXX")
+        trap 'pg_ctl -D "$dir/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+        initdb -D "$dir/data" -U postgres --auth=trust >/dev/null
+        pg_ctl -D "$dir/data" -o "-k $dir -c listen_addresses=''" -l "$dir/log" -w start >/dev/null
+        export ACEQUIA_TEST_POSTGRES="postgres://postgres@localhost/postgres?host=$dir"
+    fi
+    cargo test --locked -p acequia-coordinator {{postgres_tests}} -- --nocapture postgres::
 
 # Clippy for macOS and Windows from Linux, as istmo checks its desktop
 # backends: checking does not link, so the targets' standard libraries are

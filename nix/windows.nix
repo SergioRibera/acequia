@@ -122,6 +122,7 @@ pkgs.stdenv.mkDerivation {
     toolchain
     rustPlatform.cargoSetupHook
     ml64
+    pkgs.cargo-about
   ];
   # The setup hook points -sys crates (aws-lc, SQLite, zstd, ...) at
   # system libraries, which have no Windows build here: they compile their
@@ -161,6 +162,9 @@ pkgs.stdenv.mkDerivation {
     # Every bundle format copies `bin/` beside the executables and `share/`.
     install -Dm644 ${wintun}/bin/${wintunArch}/wintun.dll $out/bin/wintun.dll
     install -Dm644 ${wintun}/LICENSE.txt $out/share/licenses/wintun/LICENSE.txt
+    install -Dm644 -t $out/share/licenses/${pname} LICENSE-MIT LICENSE-APACHE
+    bash scripts/third-party-notices.sh $out/share/licenses/${pname}/THIRD-PARTY-NOTICES.html \
+      --workspace --all-features --target ${target}
     runHook postInstall
   '';
 

@@ -484,7 +484,10 @@
               just
               cargo-nextest
               cargo-deny
+              # Third-party licence notices (`just notices`).
+              cargo-about
               typos
+              actionlint
               pkg-config
               libGL
               wayland
@@ -583,6 +586,26 @@
               # run on NixOS; use the SDK's.
               GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdk}/build-tools/35.0.0/aapt2";
             };
+
+          # Fuzzing (`just fuzz <target>`): cargo-fuzz needs a nightly
+          # compiler for the sanitizer and coverage flags. The nightly is the
+          # one the locked rust-overlay revision carries, so it moves only
+          # with `nix flake update`.
+          devShells.fuzz = pkgs.mkShell {
+            packages = [
+              (pkgs.rust-bin.nightly.latest.minimal.override {
+                extensions = [
+                  "llvm-tools-preview"
+                  "clippy"
+                  "rustfmt"
+                ];
+              })
+              pkgs.cargo-fuzz
+              pkgs.just
+              pkgs.pkg-config
+              pkgs.sqlite
+            ];
+          };
 
           formatter = pkgs.nixfmt-rfc-style;
         }
