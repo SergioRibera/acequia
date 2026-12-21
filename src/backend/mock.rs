@@ -1312,6 +1312,8 @@ impl World {
                 posture_stale_hours: 24,
                 request_expiry_days: 7,
                 people_admins_create_tokens: false,
+                lock_connection: false,
+                lock_exempts_admins: true,
             },
             integrations: integrations::Integrations::seed(
                 if config.scenario == Scenario::SoleAdmin {

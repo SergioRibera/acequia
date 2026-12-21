@@ -42,7 +42,7 @@ use acequia_policy::{Change, Compiler, Directory, NodeView, Policy};
 use super::Coordinator;
 use crate::error::Error;
 use crate::model::{Clock, Device, GroupBlocklist, PolicyRevision};
-use crate::store::{Changed, Slot, Span, Tx};
+use crate::store::{Changed, LockPolicy, Slot, Span, Tx};
 
 /// Changed entities above which a replica reloads the whole directory
 /// instead of applying the change log: past this, re-reading every row costs
@@ -184,6 +184,15 @@ impl Cache {
             incremental_updates: AtomicU64::new(0),
             history: Mutex::default(),
         }
+    }
+
+    /// The connection lock the cached snapshot applies.
+    fn lock(&self) -> Option<LockPolicy> {
+        self.snapshot
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|snapshot| snapshot.lock.clone())
     }
 
     fn revision(&self) -> Option<u64> {
@@ -452,6 +461,9 @@ pub(super) struct Snapshot {
     group_names: HashMap<GroupId, String>,
     /// The schedule epoch the compiler's instant is at.
     pub(super) epoch: i64,
+    /// Whom the connection lock holds. Not in the change log: a replica
+    /// that reads another lock loads the whole snapshot again.
+    lock: LockPolicy,
     views: Mutex<ViewCache>,
 }
 
@@ -514,6 +526,7 @@ impl Snapshot {
         }
         let allowed = tx.allowed_domains(org, None).await?;
         let epoch = tx.schedule_epoch(org).await?;
+        let lock = tx.lock_policy(org).await?;
         let policy = parse_policy(tx.policy(org).await?.as_ref())?;
         let compiler = policy
             .compiler_at(&directory, instant(epoch))
@@ -536,6 +549,7 @@ impl Snapshot {
             user_names,
             group_names,
             epoch,
+            lock,
             views: Mutex::default(),
         })
     }
@@ -892,6 +906,7 @@ impl Snapshot {
                     exits,
                     exit_users,
                     own_posture: self.posture.get(&node).cloned().unwrap_or_default(),
+                    locked: self.lock.holds(self.directory.owner(node)),
                 },
                 names,
             },
@@ -1313,7 +1328,14 @@ impl<C: Clock> Coordinator<C> {
         revision: u64,
     ) -> Result<Update, Error> {
         let sign = |record| self.sign(record);
+        // Lock changes are not in the change log: another lock (switched,
+        // or a person gaining or losing an exempt role) reloads everything.
+        let same_lock = match self.netmaps.lock() {
+            Some(lock) => lock == tx.lock_policy(self.org).await?,
+            None => false,
+        };
         if let Some(after) = cached
+            && same_lock
             && after >= tx.changes_from(self.org).await?
         {
             let span = Span {

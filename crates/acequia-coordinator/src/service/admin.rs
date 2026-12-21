@@ -269,14 +269,15 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::SettingsSet { settings } => (
             "settings.set",
             format!(
-                "posture {} s, requests {} s{}",
+                "posture {} s, requests {} s{}{}",
                 settings.posture_stale_secs,
                 settings.request_expiry_secs,
                 if settings.people_admins_create_tokens {
                     ", people admins create tokens"
                 } else {
                     ""
-                }
+                },
+                lock_summary(&settings.connection_lock),
             ),
         ),
         AdminCall::WhoAmI
@@ -360,6 +361,23 @@ fn refused(error: Error) -> AdminError {
 }
 
 /// One problem with the request.
+/// How the audit log names a connection lock: nothing when off.
+fn lock_summary(lock: &acequia_core::control::admin::ConnectionLock) -> String {
+    if !lock.enabled {
+        return String::new();
+    }
+    let mut summary = ", connection locked".to_owned();
+    for role in &lock.exempt_roles {
+        summary.push_str(" except=");
+        summary.push_str(role.as_str());
+    }
+    for user in &lock.exempt_users {
+        summary.push_str(" except=");
+        summary.push_str(&user.to_string());
+    }
+    summary
+}
+
 fn invalid(field: Field, message: &str) -> AdminError {
     AdminError::Invalid(vec![Problem {
         field,

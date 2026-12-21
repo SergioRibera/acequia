@@ -1531,8 +1531,29 @@ pub struct SearchHit {
     pub partner_domain: Option<String>,
 }
 
+/// Most people a connection lock exempts by name.
+pub const LOCK_EXEMPT_USERS_MAX: usize = 64;
+
+/// "Conexión bloqueada": the organization keeps its members' connection on.
+///
+/// While enabled, the devices of everyone not exempt receive
+/// [`crate::NodeAccess::locked`] in their netmap, and their client refuses
+/// to disconnect, log out, leave or switch away from the network, or stop
+/// pointing the system resolver at the stub, to anyone but the machine's
+/// administrators. Exempt: the holders of `exempt_roles` and the people in
+/// `exempt_users`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionLock {
+    /// The lock applies.
+    pub enabled: bool,
+    /// Roles whose holders are exempt.
+    pub exempt_roles: Vec<Role>,
+    /// People exempt by name, at most [`LOCK_EXEMPT_USERS_MAX`].
+    pub exempt_users: Vec<UserId>,
+}
+
 /// Organization settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrgSettings {
     /// Posture reports older than this count as failing (seconds).
     pub posture_stale_secs: u32,
@@ -1541,6 +1562,8 @@ pub struct OrgSettings {
     /// People admins may create API tokens of their own role (with the
     /// approval rules of their role). Off by default.
     pub people_admins_create_tokens: bool,
+    /// Whether members may turn their connection off.
+    pub connection_lock: ConnectionLock,
 }
 
 /// The session's user.

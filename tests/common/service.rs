@@ -198,6 +198,7 @@ impl Default for World {
                 posture_stale_secs: 86_400,
                 request_expiry_secs: 7 * 86_400,
                 people_admins_create_tokens: false,
+                connection_lock: acequia_core::control::admin::ConnectionLock::default(),
             },
             peers: Vec::new(),
             pings: Vec::new(),
@@ -463,9 +464,9 @@ impl World {
                     owner_only: false,
                 })
             }
-            AdminCall::Settings => AdminReply::Settings(self.settings),
+            AdminCall::Settings => AdminReply::Settings(self.settings.clone()),
             AdminCall::SettingsSet { settings } => {
-                self.settings = settings;
+                self.settings = settings.clone();
                 AdminReply::Settings(settings)
             }
             AdminCall::PendingDevices => AdminReply::PendingDevices(self.pending.clone()),

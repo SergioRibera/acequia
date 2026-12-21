@@ -525,6 +525,10 @@ pub struct OrgSettings {
     pub request_expiry_days: u32,
     /// People admins may create API tokens of their own role.
     pub people_admins_create_tokens: bool,
+    /// "Conexión bloqueada": members cannot turn their connection off.
+    pub lock_connection: bool,
+    /// The lock leaves out whoever holds a role.
+    pub lock_exempts_admins: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

@@ -27,8 +27,8 @@ use acequia_coordinator::model::{Timestamp, UserName};
 use acequia_coordinator::web::WebServer;
 use acequia_core::control::RedeemInvite;
 use acequia_core::control::admin::{
-    AdminCall, AdminError, AdminEvent, AdminReply, Change, Notice, OrgSettings, Role, Scope,
-    TokenCreated, TokenLifetime, TokenSpec, TokenState, TokenView,
+    AdminCall, AdminError, AdminEvent, AdminReply, Change, ConnectionLock, Notice, OrgSettings,
+    Role, Scope, TokenCreated, TokenLifetime, TokenSpec, TokenState, TokenView,
 };
 use acequia_core::{
     ApiToken, CoordinatorEndpoint, DeviceId, DeviceName, HostName, InviteLink, IpNetwork, UserId,
@@ -807,15 +807,26 @@ async fn people_admins_create_tokens_when_owners_allow_it(h: Harness) {
         posture_stale_secs: 86_400,
         request_expiry_secs: 604_800,
         people_admins_create_tokens: true,
+        connection_lock: ConnectionLock::default(),
     };
     assert_eq!(
-        pia.call(&h, AdminCall::SettingsSet { settings: allow })
-            .await,
+        pia.call(
+            &h,
+            AdminCall::SettingsSet {
+                settings: allow.clone()
+            }
+        )
+        .await,
         Err(AdminError::Forbidden)
     );
-    olga.call(&h, AdminCall::SettingsSet { settings: allow })
-        .await
-        .unwrap();
+    olga.call(
+        &h,
+        AdminCall::SettingsSet {
+            settings: allow.clone(),
+        },
+    )
+    .await
+    .unwrap();
     // Now people admins create tokens of their own role only.
     let AdminReply::TokenDelegable(roles) = pia.call(&h, AdminCall::TokenDelegable).await.unwrap()
     else {
