@@ -60,6 +60,11 @@ impl Default for Prefs {
     }
 }
 
+/// The saved `want_up` of the device in `root`; on when unreadable.
+pub(super) fn saved_want_up(root: &StateDir) -> bool {
+    root.prefs::<Prefs>().map_or(true, |prefs| prefs.want_up)
+}
+
 /// What the user chose for one network, kept in its directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct NetworkPrefs {

@@ -31,8 +31,8 @@ use acequia_ipc::tunnel::StartOptions;
 use acequia_ipc::{MAX_REQUEST_BYTES, TunnelState, codec};
 use acequia_session::SocketHook;
 use istmo_vpn::{
-    DnsConfig, IpNet, LifecycleEvent, StartTrigger, StopReason, TokioTunDevice, TunnelClient,
-    TunnelConfig, TunnelError, TunnelHandler,
+    DnsConfig, ForegroundNotification, IpNet, LifecycleEvent, StartTrigger, StopReason,
+    TokioTunDevice, TunnelClient, TunnelConfig, TunnelError, TunnelHandler,
 };
 use tokio::task::JoinHandle;
 
@@ -40,6 +40,7 @@ use crate::dataplane::{ZudpDataPlane, ZudpSettings};
 use crate::engine::{FrameFormat, QueueReader, QueueWriter};
 use crate::logs::LogRing;
 use crate::node::{InterfacePlan, NodeConfig, TunnelHost, TunnelNode};
+use crate::ongoing::{self, OngoingNotice, OngoingTracker};
 use crate::packet::CoalesceConfig;
 
 /// How long [`TunnelHandler::start`] waits for the tunnel to come up
@@ -48,6 +49,10 @@ use crate::packet::CoalesceConfig;
 const START_WAIT: Duration = Duration::from_secs(20);
 /// Session name shown by Android for the VPN.
 const SESSION: &str = "acequia";
+/// How often the ongoing notification follows the node's status: Android
+/// rate-limits a package's notification updates, and peer counts that
+/// flap are not worth a redraw each.
+const NOTIFICATION_EVERY: Duration = Duration::from_secs(2);
 
 /// This process's running node and the runtime it runs on. An app that
 /// hosts the tunnel (Android) reaches it here directly: the VPN plugin's
@@ -83,6 +88,14 @@ pub mod local {
         })
     }
 
+    /// Whether the device was left on: a tunnel the person turned off
+    /// (from the app or the notification's button) is not started again
+    /// to answer a read.
+    #[must_use]
+    pub fn wants_up() -> bool {
+        crate::node::TunnelNode::saved_want_up(&super::state_dir())
+    }
+
     /// The node's encoded events from now on, until the receiver is
     /// dropped (a thread forwards them).
     ///
@@ -112,10 +125,53 @@ pub mod local {
     }
 }
 
+/// The tunnel's state directory in this process.
+fn state_dir() -> std::path::PathBuf {
+    istmo_core::path::state_dir().join("tunnel")
+}
+
+/// The ongoing notification showing `notice`.
+#[must_use]
+pub fn foreground(notice: &OngoingNotice) -> ForegroundNotification {
+    let mut notification =
+        ForegroundNotification::new(ongoing::CHANNEL_NAME, &notice.title, &notice.text)
+            .public_text(ongoing::PUBLIC_TEXT)
+            .since_ms(notice.since_ms)
+            .small_icon(ongoing::SMALL_ICON)
+            .open_uri(ongoing::OPEN_URI)
+            .stop_action(ongoing::STOP_ACTION);
+    if let Some(big_text) = &notice.big_text {
+        notification = notification.big_text(big_text);
+    }
+    if let Some(network) = &notice.network {
+        notification = notification.sub_text(network);
+    }
+    notification
+}
+
+/// The notification a start shows until the node reports its state: the
+/// service must be in the foreground from its first moment.
+#[must_use]
+pub fn connecting_notification() -> ForegroundNotification {
+    ForegroundNotification::new(ongoing::CHANNEL_NAME, "Conectando", "Un momento")
+        .public_text(ongoing::PUBLIC_TEXT)
+        .small_icon(ongoing::SMALL_ICON)
+        .open_uri(ongoing::OPEN_URI)
+        .stop_action(ongoing::STOP_ACTION)
+}
+
 /// The running node and what follows the OS for it.
 struct Running {
     node: Arc<TunnelNode>,
     underlay: JoinHandle<()>,
+    notification: JoinHandle<()>,
+}
+
+impl Running {
+    fn abort(&self) {
+        self.underlay.abort();
+        self.notification.abort();
+    }
 }
 
 /// The tunnel handler the host registers with istmo:
@@ -180,7 +236,7 @@ impl TunnelHandler for MobileTunnel {
             codec::decode::<StartOptions>(&options, MAX_REQUEST_BYTES)
                 .map_err(|error| TunnelError::InvalidConfig(format!("start options: {error}")))?
         };
-        let state_dir = istmo_core::path::state_dir().join("tunnel");
+        let state_dir = state_dir();
         let logs = Arc::clone(&self.logs);
         let runtime = self.runtime()?;
         let host = IstmoHost {
@@ -188,6 +244,11 @@ impl TunnelHandler for MobileTunnel {
             runtime: runtime.handle().clone(),
             socket_hook: protect_hook(&client)?,
         };
+        // The OS started the tunnel by itself (always-on at boot, or again
+        // after it killed the process): that is the person's choice of a
+        // VPN that is always on.
+        let resume_on =
+            trigger != StartTrigger::App && options.login.is_none() && options.join.is_none();
         let started = runtime.spawn(async move {
             let data_plane = ZudpDataPlane::new(ZudpSettings {
                 compact: true,
@@ -205,11 +266,18 @@ impl TunnelHandler for MobileTunnel {
             // it settles (a registration can take a while).
             *LOCAL.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some((Arc::clone(&node), tokio::runtime::Handle::current()));
-            let underlay = tokio::spawn(follow_underlay(client, Arc::clone(&node)));
+            if resume_on
+                && !node.status().want_up
+                && let Err(error) = node.set_up(true).await
+            {
+                tracing::info!(%error, "the device stays off");
+            }
+            let underlay = tokio::spawn(follow_underlay(Arc::clone(&client), Arc::clone(&node)));
+            let notification = tokio::spawn(follow_status(client, Arc::clone(&node)));
             let state = node.settled(START_WAIT).await;
-            Ok::<_, crate::node::NodeError>((node, underlay, state))
+            Ok::<_, crate::node::NodeError>((node, underlay, notification, state))
         });
-        let (node, underlay, state) = started
+        let (node, underlay, notification, state) = started
             .await
             .map_err(|error| TunnelError::Failed(format!("tunnel task: {error}")))?
             .map_err(|error| TunnelError::Failed(error.to_string()))?;
@@ -220,11 +288,12 @@ impl TunnelHandler for MobileTunnel {
             .replace(Running {
                 node: Arc::clone(&node),
                 underlay,
+                notification,
             });
         *LOCAL.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((node, runtime.handle().clone()));
         if let Some(previous) = previous {
-            previous.underlay.abort();
+            previous.abort();
             previous.node.stop().await;
         }
         match state {
@@ -242,9 +311,21 @@ impl TunnelHandler for MobileTunnel {
             .take();
         LOCAL.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let (Some(running), Some(runtime)) = (running, self.runtime.get()) {
-            running.underlay.abort();
+            running.abort();
             let node = running.node;
-            let _ = runtime.spawn(async move { node.stop().await }).await;
+            let _ = runtime
+                .spawn(async move {
+                    // The app turns the device off before it stops the
+                    // tunnel; the notification's "Desconectar" does not, so
+                    // the choice is saved here and the next start keeps it.
+                    if reason == StopReason::Requested
+                        && let Err(error) = node.set_up(false).await
+                    {
+                        tracing::warn!(%error, "turning the device off failed");
+                    }
+                    node.stop().await;
+                })
+                .await;
         }
     }
 
@@ -298,6 +379,29 @@ async fn follow_underlay(client: Arc<TunnelClient>, node: Arc<TunnelNode>) {
                 node.network_changed(upstreams).await;
             }
             Ok(_) | Err(_) => return,
+        }
+    }
+}
+
+/// Keeps the ongoing notification in step with the node's status, at
+/// most one update every [`NOTIFICATION_EVERY`] and only when its text
+/// changes.
+async fn follow_status(client: Arc<TunnelClient>, node: Arc<TunnelNode>) {
+    let mut tracker = OngoingTracker::default();
+    let mut every = tokio::time::interval(NOTIFICATION_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let notice = tracker.update(
+            &node.status(),
+            &node.networks(),
+            &node.exit_nodes(),
+            std::time::Instant::now(),
+        );
+        if let Some(notice) = notice
+            && let Err(error) = client.set_notification(Some(foreground(&notice))).await
+        {
+            tracing::debug!(%error, "the ongoing notification was not updated");
         }
     }
 }

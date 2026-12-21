@@ -38,6 +38,7 @@ pub mod mesh;
 #[cfg(all(feature = "mobile", unix))]
 pub mod mobile;
 pub mod node;
+pub mod ongoing;
 pub mod packet;
 pub mod requests;
 pub mod saved;

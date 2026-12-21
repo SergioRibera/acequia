@@ -298,6 +298,38 @@ impl TunnelNode {
         self.shared.status()
     }
 
+    /// The saved networks now.
+    #[must_use]
+    pub fn networks(&self) -> acequia_ipc::Networks {
+        self.shared.networks()
+    }
+
+    /// The exit nodes this device may use now.
+    #[must_use]
+    pub fn exit_nodes(&self) -> Vec<acequia_ipc::ExitNodeInfo> {
+        self.shared.exit_nodes()
+    }
+
+    /// Turns the device off or on, as `Down` and `Up` from the app do: the
+    /// choice is saved, so the next start keeps it.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError`] as the app's request would get it.
+    pub async fn set_up(&self, up: bool) -> Result<(), IpcError> {
+        let request = if up { Request::Up } else { Request::Down };
+        let (reply, answer) = oneshot::channel();
+        self.ask(Command::Request(request, reply), answer, CHANGE_WAIT)
+            .await
+    }
+
+    /// Whether the device saved in `state_dir` was left on: what a start
+    /// without options resumes. A device never turned off is on.
+    #[must_use]
+    pub fn saved_want_up(state_dir: &std::path::Path) -> bool {
+        driver::saved_want_up(&StateDir::from(state_dir.to_path_buf()))
+    }
+
     /// Answers a message from the app ([`AppMessage`], encoded): a
     /// [`Response`] to a request, the snapshot to a subscription.
     pub async fn app_message(&self, bytes: &[u8]) -> Vec<u8> {
