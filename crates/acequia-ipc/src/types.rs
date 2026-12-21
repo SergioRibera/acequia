@@ -1188,6 +1188,33 @@ impl Topics {
     pub const fn any(self) -> bool {
         self.state || self.peers || self.notices || self.posture
     }
+
+    /// Every topic asked for by `self` or `other`: what a node serving
+    /// several subscriptions of one app over a single channel (the mobile
+    /// tunnel) must publish.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            state: self.state || other.state,
+            peers: self.peers || other.peers,
+            notices: self.notices || other.notices,
+            posture: self.posture || other.posture,
+        }
+    }
+
+    /// Whether a subscriber to these topics receives `event`.
+    #[must_use]
+    pub const fn wants(self, event: &Event) -> bool {
+        match event {
+            Event::State(_)
+            | Event::NetworkSwitched { .. }
+            | Event::SwitchProgress(_)
+            | Event::NetworksChanged(_) => self.state,
+            Event::Peers { .. } => self.peers,
+            Event::Notice(_) => self.notices,
+            Event::Posture(_) => self.posture,
+        }
+    }
 }
 
 /// What subscribers receive. The subscription's snapshot is the first event

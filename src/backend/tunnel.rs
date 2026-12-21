@@ -24,7 +24,7 @@ use std::time::Duration;
 use acequia_ipc::transport::{BoxFuture, Subscription, Transport, TransportError};
 use acequia_ipc::tunnel::{AppMessage, StartOptions, answer_wait};
 use acequia_ipc::{
-    InvitePreview, IpcError, LoginState, MAX_ADMIN_REQUEST_BYTES, MAX_MESSAGE_BYTES, Reply,
+    Event, InvitePreview, IpcError, LoginState, MAX_ADMIN_REQUEST_BYTES, MAX_MESSAGE_BYTES, Reply,
     Request, Response, SessionState, Status, Topics, TunnelState, codec,
 };
 use futures_util::future::{Either, select};
@@ -77,6 +77,7 @@ impl TunnelTransport {
                 vpn,
                 last: Mutex::new(last),
                 cache,
+                topics: Mutex::new(Topics::default()),
             }),
         })
     }
@@ -89,9 +90,36 @@ struct Tunnel {
     /// The last status the tunnel reported, for reads while it is down.
     last: Mutex<Option<Status>>,
     cache: PathBuf,
+    /// Every topic the app's subscriptions asked for. The node keeps one
+    /// set of topics for the whole app, so each subscription sends the
+    /// union and filters what it receives, and a node started again is
+    /// told the union before anything else.
+    topics: Mutex<Topics>,
 }
 
 impl Tunnel {
+    /// Adds `topics` to the app's subscriptions; the union to send.
+    fn subscribe_to(&self, topics: Topics) -> Topics {
+        let mut union = self.topics.lock().unwrap_or_else(PoisonError::into_inner);
+        *union = union.union(topics);
+        *union
+    }
+
+    /// Tells a node that just started what the app subscribed to: a new
+    /// node publishes nothing until asked.
+    async fn resubscribe(&self) {
+        let topics = *self.topics.lock().unwrap_or_else(PoisonError::into_inner);
+        if !topics.any() {
+            return;
+        }
+        if let Err(error) = self
+            .send(&AppMessage::Subscribe(topics), answer_wait(&Request::Status))
+            .await
+        {
+            log::warn!("the tunnel was not told the app's topics: {error}");
+        }
+    }
+
     fn remember(&self, reply: &Response) {
         let Ok(Reply::Status(status)) = reply else {
             return;
@@ -210,7 +238,10 @@ impl Tunnel {
         let deadline = std::time::Instant::now() + START_WAIT;
         while std::time::Instant::now() < deadline {
             match self.send(&status, answer_wait(&Request::Status)).await {
-                Ok(_) => return Ok(()),
+                Ok(_) => {
+                    self.resubscribe().await;
+                    return Ok(());
+                }
                 Err(error) => log::debug!("the tunnel does not answer yet: {error}"),
             }
             sleep(START_POLL).await;
@@ -356,14 +387,21 @@ impl Transport for TunnelTransport {
     fn subscribe(&self, topics: &[u8]) -> Result<Box<dyn Subscription>, TransportError> {
         let topics = codec::decode::<Topics>(topics, MAX_ADMIN_REQUEST_BYTES)
             .map_err(TransportError::new)?;
+        let union = self.tunnel.subscribe_to(topics);
         let snapshot = pollster::block_on(self.tunnel.send(
-            &AppMessage::Subscribe(topics),
+            &AppMessage::Subscribe(union),
             answer_wait(&Request::Status),
         ))
         .map_err(TransportError::new)?;
+        let snapshot = codec::decode::<Vec<Event>>(&snapshot, MAX_MESSAGE_BYTES as usize)
+            .map_err(TransportError::new)?
+            .into_iter()
+            .filter(|event| topics.wants(event))
+            .collect::<Vec<_>>();
         Ok(Box::new(TunnelEvents {
-            snapshot,
+            snapshot: codec::encode(&snapshot).map_err(TransportError::new)?,
             events: self.tunnel.events()?,
+            topics,
         }))
     }
 }
@@ -423,6 +461,16 @@ impl Tunnel {
 struct TunnelEvents {
     snapshot: Vec<u8>,
     events: flume::Receiver<Vec<u8>>,
+    /// What this subscription asked for: the tunnel hands every
+    /// subscription each event any of them asked for.
+    topics: Topics,
+}
+
+impl TunnelEvents {
+    fn wanted(&self, bytes: &[u8]) -> bool {
+        codec::decode::<Event>(bytes, MAX_MESSAGE_BYTES as usize)
+            .is_ok_and(|event| self.topics.wants(&event))
+    }
 }
 
 impl Subscription for TunnelEvents {
@@ -431,20 +479,32 @@ impl Subscription for TunnelEvents {
     }
 
     fn recv_timeout(&self, timeout: Duration) -> Result<Option<Vec<u8>>, TransportError> {
-        match self.events.recv_timeout(timeout) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(flume::RecvTimeoutError::Timeout) => Ok(None),
-            Err(flume::RecvTimeoutError::Disconnected) => Err(TransportError::new(
-                TunnelUnreachable::Start("the tunnel stopped".to_owned()),
-            )),
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.events.recv_timeout(left) {
+                Ok(bytes) if self.wanted(&bytes) => return Ok(Some(bytes)),
+                Ok(_) => {}
+                Err(flume::RecvTimeoutError::Timeout) => return Ok(None),
+                Err(flume::RecvTimeoutError::Disconnected) => {
+                    return Err(TransportError::new(TunnelUnreachable::Start(
+                        "the tunnel stopped".to_owned(),
+                    )));
+                }
+            }
         }
     }
 
     fn recv_async(&self) -> BoxFuture<'_, Result<Vec<u8>, TransportError>> {
         Box::pin(async move {
-            self.events.recv_async().await.map_err(|_| {
-                TransportError::new(TunnelUnreachable::Start("the tunnel stopped".to_owned()))
-            })
+            loop {
+                let bytes = self.events.recv_async().await.map_err(|_| {
+                    TransportError::new(TunnelUnreachable::Start("the tunnel stopped".to_owned()))
+                })?;
+                if self.wanted(&bytes) {
+                    return Ok(bytes);
+                }
+            }
         })
     }
 }
