@@ -791,7 +791,12 @@ pub fn settings_rows(store: Store, platform: &PlatformHandle, always_on: Action)
 /// conexiones sin VPN" is asked for too: Android then lets no traffic out
 /// without acequia, as far as an app without device management can ask.
 #[must_use]
-pub fn always_on_sheet(platform: &PlatformHandle, close: Action, locked: bool, p: Palette) -> Element {
+pub fn always_on_sheet(
+    platform: &PlatformHandle,
+    close: Action,
+    locked: bool,
+    p: Palette,
+) -> Element {
     let platform = platform.clone();
     let lockdown = if locked {
         Banner::new(
