@@ -205,6 +205,7 @@ impl Component for SettingsScreen {
                 r.child(super::background::always_on_sheet(
                     &sheet_platform,
                     Action::new(move || always_on.set(false)),
+                    status.as_ref().is_some_and(|s| s.locked),
                     p,
                 ))
             })
