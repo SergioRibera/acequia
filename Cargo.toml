@@ -22,6 +22,7 @@ acequia-coordinator = { path = "crates/acequia-coordinator" }
 acequia-core = { path = "crates/acequia-core" }
 acequia-dns  = { path = "crates/acequia-dns" }
 acequia-ipc  = { path = "crates/acequia-ipc" }
+acequia-i18n = { path = "crates/acequia-i18n" }
 acequia-policy = { path = "crates/acequia-policy" }
 acequia-session = { path = "crates/acequia-session" }
 acequia-tunnel  = { path = "crates/acequia-tunnel" }
@@ -161,6 +162,7 @@ gui = [
     "dep:istmo-clipboard",
     "dep:istmo-web-auth",
     "dep:freya",
+    "dep:acequia-i18n",
     "dep:accesskit",
     "dep:async-io",
     "dep:futures-channel",
@@ -224,6 +226,8 @@ required-features = ["gui"]
 acequia-core.workspace = true
 acequia-ipc.workspace  = true
 thiserror.workspace = true
+# The app's English and Spanish text (the command line stays English).
+acequia-i18n = { workspace = true, optional = true }
 
 # `game-activity`: the Android host is `IstmoGameActivity`, a
 # `ComponentActivity`, so plugins whose backend needs the activity
