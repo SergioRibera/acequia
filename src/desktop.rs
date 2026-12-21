@@ -579,6 +579,7 @@ pub fn run(app: &App) {
         platform,
         FormFactor::Tray,
         Insets::default(),
+        Feed::none(),
         dark_now,
         Feed::new(theme_rx),
         Feed::new(link_rx),

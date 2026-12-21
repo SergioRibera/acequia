@@ -952,7 +952,9 @@ impl Component for TextField {
         } else {
             None
         };
+        let tracker = super::use_field_tracker();
         let mut input = Input::new(self.value)
+            .a11y_id(tracker.a11y)
             .placeholder(self.placeholder.clone())
             .enabled(editable)
             .auto_focus(self.auto_focus)
@@ -992,6 +994,7 @@ impl Component for TextField {
             .maybe(self.mono, |r| r.font_family(crate::ui::theme::MONO_FAMILY))
             .on_pointer_enter(move |_| hovered.set(true))
             .on_pointer_leave(move |_| hovered.set(false))
+            .on_sized(move |e: Event<SizedEventData>| tracker.sized(&e.area))
             .maybe(has_error, |r| {
                 r.border(
                     Border::new()
@@ -1096,7 +1099,9 @@ impl Component for SearchField {
         let filled = !value.read().is_empty();
         let loading = self.loading;
         let height = if look.form.is_phone() { 44. } else { 36. };
+        let tracker = super::use_field_tracker();
         let input = Input::new(value)
+            .a11y_id(tracker.a11y)
             .placeholder(self.placeholder.clone())
             .auto_focus(self.auto_focus)
             .enabled(self.enabled)
@@ -1150,6 +1155,7 @@ impl Component for SearchField {
             .opacity(if self.enabled { 1. } else { 0.45 })
             .on_pointer_enter(move |_| hovered.set(true))
             .on_pointer_leave(move |_| hovered.set(false))
+            .on_sized(move |e: Event<SizedEventData>| tracker.sized(&e.area))
             .child(input)
     }
 }

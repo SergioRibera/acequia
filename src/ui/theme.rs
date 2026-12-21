@@ -243,11 +243,31 @@ impl FormFactor {
     }
 }
 
-/// Safe-area insets on phones (status bar and home indicator).
+/// Safe-area insets on phones, in logical pixels: what covers the window
+/// at the top (status bar, cutout) and the bottom (navigation bar or
+/// gesture handle, home indicator), and the on-screen keyboard.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Insets {
     pub top: f32,
     pub bottom: f32,
+    /// Height of the keyboard above the window's bottom edge (0 when
+    /// hidden); it covers [`bottom`](Self::bottom) too.
+    pub keyboard: f32,
+}
+
+impl Insets {
+    /// What content must stay above at the bottom: the keyboard while it
+    /// shows, the system bar otherwise.
+    #[must_use]
+    pub const fn bottom_clear(self) -> f32 {
+        self.bottom.max(self.keyboard)
+    }
+
+    /// Whether the on-screen keyboard covers part of the window.
+    #[must_use]
+    pub fn keyboard_up(self) -> bool {
+        self.keyboard > self.bottom
+    }
 }
 
 /// Values every component reads: palette, form factor and insets.
