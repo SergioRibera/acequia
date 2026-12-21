@@ -238,15 +238,17 @@ impl Component for NetworkScreen {
                 .into_element(),
             );
         }
+        let locked = status.locked && status.connection.wants_up();
+        let subtitle = connection_subtitle(
+            &Status {
+                connection: connection.clone(),
+                ..status.clone()
+            },
+            others.len(),
+        );
         body.push(
             ConnectionCard {
-                subtitle: connection_subtitle(
-                    &Status {
-                        connection: connection.clone(),
-                        ..status.clone()
-                    },
-                    others.len(),
-                ),
+                subtitle,
                 connection,
                 address: (status.connection == Connection::Connected
                     && asked.is_none()
@@ -260,7 +262,8 @@ impl Component for NetworkScreen {
                         store.snack(Snack::success("copy", "Dirección copiada"));
                     }
                 })),
-                on_toggle: Some(toggle),
+                on_toggle: (!locked).then_some(toggle),
+                locked,
             }
             .into_element(),
         );

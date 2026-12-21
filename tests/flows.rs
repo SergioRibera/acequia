@@ -1228,3 +1228,27 @@ fn peers_ping_and_account_through_the_service() {
     assert!(h.has_part("Esperando aprobación"), "{:?}", h.texts());
     assert!(h.has_part("Este dispositivo"), "{:?}", h.texts());
 }
+
+/// The organization keeps the connection on: a lock instead of the
+/// switch, the reason on the card, and no logging out.
+#[test]
+fn a_locked_connection_has_no_switch_and_no_logout() {
+    let h = Harness::with(opts(Scenario::Member, None), |b| {
+        b.with_world(|w| w.lock_connection(true));
+    });
+    assert!(
+        h.has("Tu organización mantiene esta conexión activa"),
+        "{:?}",
+        h.texts()
+    );
+    let h = Harness::with(
+        opts(Scenario::Member, Some((Tab::Settings, Route::Settings))),
+        |b| b.with_world(|w| w.lock_connection(true)),
+    );
+    assert!(!h.has("Cerrar sesión"), "{:?}", h.texts());
+    let h = Harness::new(opts(
+        Scenario::Member,
+        Some((Tab::Settings, Route::Settings)),
+    ));
+    assert!(h.has("Cerrar sesión"), "{:?}", h.texts());
+}

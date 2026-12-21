@@ -251,6 +251,9 @@ fn map_error(err: ClientError) -> BackendError {
         }
         ClientError::Service(IpcError::Offline) => BackendError::CoordinatorUnreachable,
         ClientError::Service(IpcError::Network(error)) => networks::refusal(error),
+        ClientError::Service(IpcError::Locked(_)) => {
+            BackendError::Refused("Tu organización mantiene esta conexión activa.".into())
+        }
         ClientError::Service(other) => BackendError::Refused(other.to_string()),
     }
 }
@@ -361,6 +364,7 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
         } else {
             None
         },
+        locked: status.locked,
     }
 }
 
@@ -766,6 +770,7 @@ impl Backend for IpcBackend {
                     pending_approvals: 0,
                     version: String::new(),
                     registration_problem: None,
+                    locked: false,
                 }),
                 Err(err) => Err(err),
             }
