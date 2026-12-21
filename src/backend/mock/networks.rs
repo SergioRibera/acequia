@@ -231,7 +231,9 @@ fn profile(world: &mut World, domain: &str) {
         this_device: id == 1,
         path,
     };
-    let direct = |ms| PeerPath::Direct { latency_ms: ms };
+    let direct = |ms| PeerPath::Direct {
+        latency_ms: Some(ms),
+    };
     domain.clone_into(&mut world.status.org);
     world.status.connection = Connection::Connected;
     world.status.exit_node = None;
@@ -244,7 +246,7 @@ fn profile(world: &mut World, domain: &str) {
         }
         "cliente.example" => {
             world.status.ipv6 = "fd3b:91aa::7c20".into();
-            world.status.dns_blocked_today = 0;
+            world.status.dns_blocked_day = Some(0);
             world.status.dns_active = false;
             world.status.admin = None;
             world.status.pending_approvals = 0;
@@ -257,15 +259,15 @@ fn profile(world: &mut World, domain: &str) {
                     "cliente",
                     "datos",
                     PeerPath::Relay {
-                        region: "sa-east".into(),
-                        latency_ms: 63,
+                        region: Some("sa-east".into()),
+                        latency_ms: Some(63),
                     },
                 ),
             ];
         }
         "casa.sergio" => {
             world.status.ipv6 = "fd61:0e2c::19a4".into();
-            world.status.dns_blocked_today = 34;
+            world.status.dns_blocked_day = Some(34);
             world.status.dns_active = true;
             world.status.admin = Some(crate::backend::types::AdminRoles {
                 owner: true,
@@ -282,7 +284,9 @@ fn profile(world: &mut World, domain: &str) {
                     "tablet-ana",
                     "ana",
                     "familia",
-                    PeerPath::Offline { since: Ago(18_000) },
+                    PeerPath::Offline {
+                        since: Some(Ago(18_000)),
+                    },
                 ),
             ];
         }

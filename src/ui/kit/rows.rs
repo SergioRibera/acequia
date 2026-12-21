@@ -192,12 +192,16 @@ pub const fn device_icon(kind: DeviceKind) -> IconName {
 /// latency, which goes in its own right-aligned column.
 #[must_use]
 pub fn path_label(path: &PeerPath) -> (String, Option<String>) {
+    let ms = |latency: &Option<u32>| latency.map(|ms| format!("{ms} ms"));
     match path {
-        PeerPath::Direct { latency_ms } => ("Directo".into(), Some(format!("{latency_ms} ms"))),
-        PeerPath::Relay { latency_ms, .. } => ("Relay".into(), Some(format!("{latency_ms} ms"))),
+        PeerPath::Direct { latency_ms } => ("Directo".into(), ms(latency_ms)),
+        PeerPath::Relay { latency_ms, .. } => ("Relay".into(), ms(latency_ms)),
+        PeerPath::Online => ("En línea".into(), None),
         PeerPath::Connecting => ("Conectando".into(), None),
-        PeerPath::Offline { since } => (format!("Visto {since}"), None),
+        PeerPath::Offline { since: Some(since) } => (format!("Visto {since}"), None),
+        PeerPath::Offline { since: None } => ("Fuera de línea".into(), None),
         PeerPath::Blocked => ("Bloqueado".into(), None),
+        PeerPath::Unknown => (String::new(), None),
     }
 }
 
@@ -205,7 +209,10 @@ pub fn path_label(path: &PeerPath) -> (String, Option<String>) {
 #[must_use]
 pub fn path_parts(path: &PeerPath) -> Vec<String> {
     let (word, latency) = path_label(path);
-    std::iter::once(word).chain(latency).collect()
+    std::iter::once(word)
+        .chain(latency)
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 /// Who owns a peer and where it sits, as the boards phrase it: "De sergio,

@@ -44,20 +44,38 @@ pub enum DeviceKind {
     Phone,
 }
 
-/// How a peer is reached right now. Each state has its own shape.
+/// How a peer is reached right now. Each state has its own shape; a
+/// latency or a time is shown only when it was measured.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PeerPath {
-    Direct { latency_ms: u32 },
-    Relay { region: String, latency_ms: u32 },
+    /// A session straight to it.
+    Direct {
+        latency_ms: Option<u32>,
+    },
+    /// A session through a relay.
+    Relay {
+        region: Option<String>,
+        latency_ms: Option<u32>,
+    },
+    /// Online with the coordinator; no session with it yet (the first
+    /// packet opens one).
+    Online,
     Connecting,
-    Offline { since: Ago },
+    Offline {
+        since: Option<Ago>,
+    },
     Blocked,
+    /// Nothing is known about how it is reached (a directory listing).
+    Unknown,
 }
 
 impl PeerPath {
     #[must_use]
     pub const fn reachable(&self) -> bool {
-        matches!(self, Self::Direct { .. } | Self::Relay { .. })
+        matches!(
+            self,
+            Self::Direct { .. } | Self::Relay { .. } | Self::Online
+        )
     }
 }
 
@@ -77,13 +95,18 @@ pub struct Peer {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PeerDetail {
     pub peer: Peer,
+    /// Empty when unknown.
     pub os: String,
-    pub seen: Ago,
+    /// When it was last seen, when known.
+    pub seen: Option<Ago>,
     pub fqdn: String,
     pub ipv6: String,
     pub ipv4: Option<String>,
     /// What the viewer may use on it, e.g. "TCP 22, 443".
     pub access: Option<PeerAccess>,
+    /// Whether the viewer may reach it at all, when known (without the
+    /// ports and rule, which members are not told).
+    pub allowed: Option<bool>,
     /// The viewer's groups, named when explaining a block.
     pub my_groups: Vec<String>,
     /// Why the posture blocks access, when it does.
@@ -148,7 +171,8 @@ pub struct Status {
     pub ipv6: String,
     pub initials: String,
     pub exit_node: Option<ExitChoice>,
-    pub dns_blocked_today: u32,
+    /// Names the DNS filter blocked in the last 24 hours, when known.
+    pub dns_blocked_day: Option<u32>,
     pub dns_active: bool,
     /// Present when the viewer holds an admin role.
     pub admin: Option<AdminRoles>,
@@ -199,8 +223,11 @@ pub struct DnsInfo {
     pub enforced: bool,
     pub policy_group: String,
     pub lists: u32,
-    pub blocked_today: u32,
-    pub queries_today: u32,
+    /// Blocked in the last 24 hours.
+    pub blocked_day: u32,
+    /// Blocked and handled since the filter started.
+    pub blocked: u32,
+    pub queries: u32,
     pub recent: Vec<BlockedDomain>,
 }
 

@@ -41,10 +41,7 @@ impl Component for SettingsScreen {
                 let detail = if a.guest {
                     vec!["Entraste con una invitación".to_owned()]
                 } else {
-                    vec![
-                        a.email.clone().unwrap_or_default(),
-                        a.provider.clone().unwrap_or_default(),
-                    ]
+                    a.email.iter().chain(&a.provider).cloned().collect()
                 };
                 AccountCard {
                     name: a.name.clone(),
@@ -377,10 +374,8 @@ pub fn my_device_row(d: &MyDevice, store: crate::ui::store::Store) -> Element {
     if let Some(days) = d.key_expires_days {
         sub.push(format!("la clave vence en {days} días"));
     }
-    let path = match &d.path {
-        crate::backend::PeerPath::Direct { latency_ms: 0 } => vec!["directo".to_owned()],
-        other => path_parts(other),
-    };
+    let path = path_parts(&d.path);
+    let sub: Vec<String> = sub.into_iter().filter(|part| !part.is_empty()).collect();
     let id = d.id;
     PeerRow::new(Peer {
         id: d.id,

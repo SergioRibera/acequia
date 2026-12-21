@@ -213,7 +213,7 @@ fn member_dns() {
         "M15-dns-sin-bloqueos",
         member(Some((Tab::Dns, Route::Dns))),
         |b| b.with_world(|w| w.dns_empty()),
-        &["Nada bloqueado hoy"],
+        &["Nada bloqueado en 24 h"],
     );
     shoot(
         "M16-dns-exigido",

@@ -194,13 +194,20 @@ impl Component for NetworkScreen {
             Connection::Connected | Connection::Connecting { .. } | Connection::Degraded
         );
         let exit_value = match &status.exit_node {
-            Some(exit) => Trailing::Meta(vec![format!("{} ({})", exit.name, exit_region(exit))]),
+            Some(exit) => {
+                let region = exit_region(exit);
+                Trailing::Meta(if region.is_empty() {
+                    vec![exit.name.clone()]
+                } else {
+                    vec![exit.name.clone(), region]
+                })
+            }
             None => Trailing::Value("Ninguno".into()),
         };
-        let dns_value = if reachable && status.dns_active {
-            format!("{} bloqueados hoy", status.dns_blocked_today)
-        } else {
-            "En pausa".into()
+        let dns_value = match (reachable && status.dns_active, status.dns_blocked_day) {
+            (true, Some(blocked)) => format!("{blocked} bloqueados en 24 h"),
+            (true, None) => "Activo".into(),
+            (false, _) => "En pausa".into(),
         };
         body.push(
             rows(
@@ -375,7 +382,10 @@ impl Component for NetworkScreen {
 
 fn exit_region(exit: &ExitChoice) -> String {
     match &exit.path {
-        PeerPath::Relay { region, .. } => region.clone(),
+        PeerPath::Relay {
+            region: Some(region),
+            ..
+        } => region.clone(),
         _ => exit.region.clone(),
     }
 }
@@ -421,26 +431,42 @@ fn peer_body(
     admin: bool,
 ) -> Vec<Element> {
     let peer = &d.peer;
+    let seen = d.seen.map(|seen| format!("visto {seen}"));
+    let ms = |latency: &Option<u32>| latency.map(|ms| format!("{ms} ms"));
     let (state_line, detail): (Vec<String>, Vec<String>) = match &peer.path {
         PeerPath::Direct { latency_ms } => (
             vec!["Conectado por ruta directa".into()],
-            vec![
-                d.os.clone(),
-                format!("{latency_ms} ms"),
-                format!("visto {}", d.seen),
-            ],
+            [Some(d.os.clone()), ms(latency_ms), seen]
+                .into_iter()
+                .flatten()
+                .collect(),
         ),
         PeerPath::Relay { region, latency_ms } => (
-            vec![format!("Conectado por relay {region}")],
-            vec![format!(
-                "{latency_ms} ms; la ruta directa no está disponible"
-            )],
+            vec![match region {
+                Some(region) => format!("Conectado por relay {region}"),
+                None => "Conectado por relay".into(),
+            }],
+            vec![match ms(latency_ms) {
+                Some(ms) => format!("{ms}; la ruta directa no está disponible"),
+                None => "La ruta directa no está disponible".into(),
+            }],
+        ),
+        PeerPath::Online => (
+            vec!["En línea".into()],
+            vec![d.os.clone(), "se conecta con el primer paquete".into()],
         ),
         PeerPath::Connecting => (vec!["Conectando".into()], vec![d.os.clone()]),
         PeerPath::Offline { since } => (
             vec!["Fuera de línea".into()],
-            vec![format!("visto {since}"), d.os.clone()],
+            [
+                since.map(|since| format!("visto {since}")),
+                Some(d.os.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         ),
+        PeerPath::Unknown => (vec![peer.name.clone()], vec![d.os.clone()]),
         PeerPath::Blocked => (
             vec!["Bloqueado por la policy".into()],
             vec![if admin {
@@ -450,6 +476,7 @@ fn peer_body(
             }],
         ),
     };
+    let detail: Vec<String> = detail.into_iter().filter(|part| !part.is_empty()).collect();
     let mut out = Vec::new();
     out.push(
         card(p)
@@ -570,37 +597,45 @@ fn peer_body(
         .into_element(),
     );
     out.push(section("Acceso", p).into_element());
-    let access: Element = match &d.access {
-        Some(a) => rect()
-            .width(Size::fill())
-            .padding((8., 12.))
-            .spacing(2.)
-            .child(line("Podés usar", 12., 400, p.ink_subtle))
-            .child(
-                text(
-                    format!(
-                        "{}, por la regla de {} a {}",
-                        and_ports(&a.ports),
-                        a.rule_from,
-                        a.rule_to
-                    ),
-                    14.,
-                    400,
-                    p.ink,
+    let access: Option<Element> = match (&d.access, d.allowed) {
+        (Some(a), _) => Some(
+            rect()
+                .width(Size::fill())
+                .padding((8., 12.))
+                .spacing(2.)
+                .child(line("Podés usar", 12., 400, p.ink_subtle))
+                .child(
+                    text(
+                        format!(
+                            "{}, por la regla de {} a {}",
+                            and_ports(&a.ports),
+                            a.rule_from,
+                            a.rule_to
+                        ),
+                        14.,
+                        400,
+                        p.ink,
+                    )
+                    .width(Size::fill()),
                 )
-                .width(Size::fill()),
-            )
-            .into_element(),
-        None => FieldRow::new("Desde tus grupos", "Sin acceso")
-            .color(p.danger)
-            .into_element(),
+                .into_element(),
+        ),
+        (None, Some(true)) => {
+            Some(FieldRow::new("Desde tus grupos", "Tenés acceso").into_element())
+        }
+        (None, Some(false)) => Some(
+            FieldRow::new("Desde tus grupos", "Sin acceso")
+                .color(p.danger)
+                .into_element(),
+        ),
+        (None, None) => None,
     };
     out.push(
         rows(
             p,
-            vec![
-                access,
-                FieldRow::new(
+            access
+                .into_iter()
+                .chain([FieldRow::new(
                     "Grupos",
                     if peer.groups.is_empty() {
                         "Ninguno".into()
@@ -608,8 +643,8 @@ fn peer_body(
                         peer.groups.join(", ")
                     },
                 )
-                .into_element(),
-            ],
+                .into_element()])
+                .collect(),
         )
         .into_element(),
     );
@@ -617,10 +652,31 @@ fn peer_body(
         let fqdn = d.fqdn.clone();
         let platform = platform.clone();
         let name = peer.name.clone();
+        let backend = backend.clone();
+        let id = peer.id;
         out.push(
             pair(
                 Btn::new("Probar conexión").secondary().on_press(move || {
-                    store.snack(Snack::success("ping", format!("{name} respondió")));
+                    if *busy.read() {
+                        return;
+                    }
+                    let name = name.clone();
+                    let future = backend.ping(id);
+                    run(busy, future, move |answer| {
+                        store.snack(match answer {
+                            Ok(Some(ms)) => {
+                                Snack::success("ping", format!("{name} respondió en {ms} ms"))
+                            }
+                            Ok(None) => Snack::error(
+                                "ping",
+                                format!(
+                                    "{name} no respondió en {} s",
+                                    crate::backend::PING_WAIT_SECS
+                                ),
+                            ),
+                            Err(e) => Snack::error("ping", format!("No se pudo probar: {e}")),
+                        });
+                    });
                 }),
                 Btn::new("Copiar dirección").ghost().on_press(move || {
                     platform.copy(&fqdn);
@@ -712,12 +768,20 @@ impl Component for ExitNodeScreen {
                     let online = choice.path.reachable();
                     let mut detail = vec![choice.region.clone()];
                     match &choice.path {
-                        PeerPath::Direct { latency_ms } => detail.push(format!("{latency_ms} ms")),
-                        PeerPath::Relay { latency_ms, .. } => {
-                            detail.push(format!("{latency_ms} ms por relay"));
+                        PeerPath::Direct {
+                            latency_ms: Some(ms),
+                        } => detail.push(format!("{ms} ms")),
+                        PeerPath::Relay {
+                            latency_ms: Some(ms),
+                            ..
+                        } => detail.push(format!("{ms} ms por relay")),
+                        PeerPath::Direct { .. } | PeerPath::Online => {
+                            detail.push("en línea".into());
                         }
+                        PeerPath::Relay { .. } => detail.push("por relay".into()),
                         _ => detail.push("fuera de línea".into()),
                     }
+                    detail.retain(|part| !part.is_empty());
                     let c = choice.clone();
                     items.push(
                         exit_row(

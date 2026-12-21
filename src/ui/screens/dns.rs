@@ -114,10 +114,10 @@ fn dns_body(
                     });
                 }),
         );
-    let pct = if info.queries_today == 0 {
+    let pct = if info.queries == 0 {
         0
     } else {
-        u64::from(info.blocked_today) * 100 / u64::from(info.queries_today)
+        u64::from(info.blocked) * 100 / u64::from(info.queries)
     };
     let stat = |value: String, label: &str| {
         rect()
@@ -130,9 +130,10 @@ fn dns_body(
         .horizontal()
         .content(Content::flex())
         .padding((12., 16.))
-        .child(stat(thousands(info.blocked_today), "bloqueados hoy"))
-        .child(stat(thousands(info.queries_today), "consultas"))
+        .child(stat(thousands(info.blocked_day), "bloqueos, 24 h"))
+        .child(stat(thousands(info.queries), "consultas"))
         .child(stat(format!("{pct} %"), "filtrado"));
+    let since_start = hint("Consultas y filtrado, desde que arrancó el filtro.", p);
     let mut out = vec![header.into_element()];
     if enforced {
         let platform = platform.clone();
@@ -151,18 +152,26 @@ fn dns_body(
             .into_element(),
         );
         out.push(stats.into_element());
+        out.push(since_start.into_element());
         return out;
     }
     out.push(stats.into_element());
+    out.push(since_start.into_element());
     if info.recent.is_empty() {
-        out.push(
+        out.push(if info.blocked_day == 0 {
             EmptyState::new(
                 IconName::Filter,
-                "Nada bloqueado hoy",
+                "Nada bloqueado en 24 h",
                 "Los dominios que filtra tu política de DNS aparecen acá.",
             )
-            .into_element(),
-        );
+            .into_element()
+        } else {
+            hint(
+                "Este equipo cuenta los dominios bloqueados pero no guarda cuáles fueron.",
+                p,
+            )
+            .into_element()
+        });
         return out;
     }
     out.push(section("Bloqueados recientemente", p).into_element());

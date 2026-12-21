@@ -505,7 +505,9 @@ impl World {
             Scenario::ServiceMissing => Enrollment::ServiceMissing,
             _ => Enrollment::Enrolled,
         };
-        let path = |ms| PeerPath::Direct { latency_ms: ms };
+        let path = |ms| PeerPath::Direct {
+            latency_ms: Some(ms),
+        };
         let mut peers = vec![
             Peer {
                 id: DeviceId(1),
@@ -524,8 +526,8 @@ impl World {
                 groups: vec!["build-servers".into()],
                 this_device: false,
                 path: PeerPath::Relay {
-                    region: "sa-east".into(),
-                    latency_ms: 41,
+                    region: Some("sa-east".into()),
+                    latency_ms: Some(41),
                 },
             },
             Peer {
@@ -553,7 +555,9 @@ impl World {
                 owner: "sergio".into(),
                 groups: vec!["hogar".into()],
                 this_device: false,
-                path: PeerPath::Offline { since: Ago(7_200) },
+                path: PeerPath::Offline {
+                    since: Some(Ago(7_200)),
+                },
             },
             Peer {
                 id: DeviceId(6),
@@ -589,16 +593,18 @@ impl World {
             };
             let path = match i % 7 {
                 0..=2 => PeerPath::Direct {
-                    latency_ms: 4 + i % 30,
+                    latency_ms: Some(4 + i % 30),
                 },
                 3 => PeerPath::Relay {
-                    region: "us-east".into(),
-                    latency_ms: 80 + i % 40,
+                    region: Some("us-east".into()),
+                    latency_ms: Some(80 + i % 40),
                 },
                 4 => PeerPath::Offline {
-                    since: Ago(u64::from(i) * 600),
+                    since: Some(Ago(u64::from(i) * 600)),
                 },
-                5 => PeerPath::Direct { latency_ms: 18 },
+                5 => PeerPath::Direct {
+                    latency_ms: Some(18),
+                },
                 _ => PeerPath::Connecting,
             };
             peers.push(Peer {
@@ -617,22 +623,26 @@ impl World {
                 id: DeviceId(200),
                 name: "gw-ba".into(),
                 region: "Buenos Aires".into(),
-                path: PeerPath::Direct { latency_ms: 8 },
+                path: PeerPath::Direct {
+                    latency_ms: Some(8),
+                },
             },
             ExitChoice {
                 id: DeviceId(2),
                 name: "build-01".into(),
                 region: "San Pablo".into(),
                 path: PeerPath::Relay {
-                    region: "sa-east".into(),
-                    latency_ms: 41,
+                    region: Some("sa-east".into()),
+                    latency_ms: Some(41),
                 },
             },
             ExitChoice {
                 id: DeviceId(201),
                 name: "gw-us".into(),
                 region: "Virginia".into(),
-                path: PeerPath::Offline { since: Ago(10_800) },
+                path: PeerPath::Offline {
+                    since: Some(Ago(10_800)),
+                },
             },
         ];
 
@@ -1150,7 +1160,7 @@ impl World {
             ipv6: "fd7a:3c1e::4f12".into(),
             initials: if guest { String::new() } else { "SR".into() },
             exit_node: None,
-            dns_blocked_today: 128,
+            dns_blocked_day: Some(128),
             dns_active: true,
             admin: roles,
             pending_approvals: u32::try_from(approvals.len()).unwrap_or(u32::MAX),
@@ -1168,8 +1178,9 @@ impl World {
                 enforced: false,
                 policy_group: "devs".into(),
                 lists: 3,
-                blocked_today: 128,
-                queries_today: 3_112,
+                blocked_day: 128,
+                blocked: 128,
+                queries: 3_112,
                 recent: vec![
                     BlockedDomain {
                         domain: "ads.tracker.example".into(),
@@ -1716,7 +1727,7 @@ impl Backend for MockBackend {
                     DeviceKind::Server => "Linux".into(),
                     DeviceKind::Laptop => "macOS".into(),
                 },
-                seen: Ago(0),
+                seen: Some(Ago(0)),
                 fqdn: format!("{}.acme.example", peer.name),
                 ipv6: format!("fd7a:3c1e::{:x}", 0x9b00 + peer.id.0 * 37),
                 ipv4: (!blocked).then(|| format!("100.64.0.{last}")),
@@ -1725,6 +1736,7 @@ impl Backend for MockBackend {
                     rule_from: "devs".into(),
                     rule_to: peer.groups.first().cloned().unwrap_or_else(|| "hogar".into()),
                 }),
+                allowed: Some(!blocked),
                 my_groups: vec!["devs".into(), "hogar".into()],
                 posture_block: (peer.name == "staging-api" && w.status.admin.is_none()).then(|| SelfExplanation {
                     target: "build-servers".into(),
@@ -1734,6 +1746,17 @@ impl Backend for MockBackend {
                     schedule: Some("La regla funciona de lunes a viernes, de 8:00 a 20:00".into()),
                 }),
                 peer,
+            })
+        })
+    }
+
+    fn ping(&self, peer: DeviceId) -> Pending<Option<u32>> {
+        self.reply(move |w| {
+            let peer = device_named(w, peer)
+                .ok_or_else(|| BackendError::Refused("ese dispositivo ya no existe".into()))?;
+            Ok(match &peer.path {
+                PeerPath::Direct { latency_ms } | PeerPath::Relay { latency_ms, .. } => *latency_ms,
+                _ => None,
             })
         })
     }
@@ -1823,7 +1846,7 @@ impl Backend for MockBackend {
                     os: "Linux".into(),
                     this_device: true,
                     key_expires_days: None,
-                    path: PeerPath::Direct { latency_ms: 0 },
+                    path: PeerPath::Direct { latency_ms: None },
                 },
                 MyDevice {
                     id: DeviceId(3),
@@ -1832,7 +1855,9 @@ impl Backend for MockBackend {
                     os: "Android".into(),
                     this_device: false,
                     key_expires_days: Some(82),
-                    path: PeerPath::Direct { latency_ms: 12 },
+                    path: PeerPath::Direct {
+                        latency_ms: Some(12),
+                    },
                 },
                 MyDevice {
                     id: DeviceId(4),
@@ -1841,7 +1866,9 @@ impl Backend for MockBackend {
                     os: "Linux".into(),
                     this_device: false,
                     key_expires_days: Some(3),
-                    path: PeerPath::Offline { since: Ago(7_200) },
+                    path: PeerPath::Offline {
+                        since: Some(Ago(7_200)),
+                    },
                 },
             ]
         })
@@ -2241,7 +2268,9 @@ impl Backend for MockBackend {
                     os: "macOS, aprobado hoy".into(),
                     this_device: false,
                     key_expires_days: None,
-                    path: PeerPath::Direct { latency_ms: 6 },
+                    path: PeerPath::Direct {
+                        latency_ms: Some(6),
+                    },
                 },
                 MyDevice {
                     id: DeviceId(500 + id.0),
@@ -2250,7 +2279,9 @@ impl Backend for MockBackend {
                     os: "iOS, visto hace 3 días".into(),
                     this_device: false,
                     key_expires_days: None,
-                    path: PeerPath::Offline { since: Ago(7_200) },
+                    path: PeerPath::Offline {
+                        since: Some(Ago(7_200)),
+                    },
                 },
             ]
             .into_iter()
@@ -2462,7 +2493,9 @@ impl Backend for MockBackend {
                 InfraNode {
                     name: "coord-1, Buenos Aires".into(),
                     detail: "Líder, migrando de SQLite a Postgres, 18 ms".into(),
-                    path: PeerPath::Direct { latency_ms: 18 },
+                    path: PeerPath::Direct {
+                        latency_ms: Some(18),
+                    },
                     exit: false,
                 },
                 InfraNode {
@@ -2476,22 +2509,26 @@ impl Backend for MockBackend {
                 InfraNode {
                     name: "gw-ba".into(),
                     detail: "Relay y exit node, 142 sesiones".into(),
-                    path: PeerPath::Direct { latency_ms: 8 },
+                    path: PeerPath::Direct {
+                        latency_ms: Some(8),
+                    },
                     exit: false,
                 },
                 InfraNode {
                     name: "build-01".into(),
                     detail: "Exit node por relay".into(),
                     path: PeerPath::Relay {
-                        region: "sa-east".into(),
-                        latency_ms: 41,
+                        region: Some("sa-east".into()),
+                        latency_ms: Some(41),
                     },
                     exit: true,
                 },
                 InfraNode {
                     name: "gw-us".into(),
                     detail: "Fuera de línea hace 3 h".into(),
-                    path: PeerPath::Offline { since: Ago(10_800) },
+                    path: PeerPath::Offline {
+                        since: Some(Ago(10_800)),
+                    },
                     exit: false,
                 },
             ],
@@ -3296,9 +3333,10 @@ impl MockWorld<'_> {
     }
     pub fn dns_empty(&mut self) {
         self.0.dns.recent.clear();
-        self.0.dns.blocked_today = 0;
-        self.0.dns.queries_today = 214;
-        self.0.status.dns_blocked_today = 0;
+        self.0.dns.blocked_day = 0;
+        self.0.dns.blocked = 0;
+        self.0.dns.queries = 214;
+        self.0.status.dns_blocked_day = Some(0);
     }
     pub fn clear_approvals(&mut self) {
         self.0.approvals.clear();

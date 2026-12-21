@@ -1207,7 +1207,7 @@ pub fn badge(count: u32, alert: bool, palette: Palette) -> Rect {
 pub fn status_mark(path: &PeerPath, palette: Palette) -> Rect {
     let frame = rect().width(Size::px(12.)).height(Size::px(12.)).center();
     match path {
-        PeerPath::Direct { .. } => frame.child(
+        PeerPath::Direct { .. } | PeerPath::Online => frame.child(
             rect()
                 .width(Size::px(10.))
                 .height(Size::px(10.))
@@ -1238,6 +1238,7 @@ pub fn status_mark(path: &PeerPath, palette: Palette) -> Rect {
         PeerPath::Blocked => {
             frame.child(Icon::new(IconName::Ban, 12., palette.status_blocked).stroke(2.5))
         }
+        PeerPath::Unknown => frame,
     }
 }
 

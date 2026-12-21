@@ -62,6 +62,12 @@ pub struct World {
     pub created_groups: Vec<String>,
     /// Organization settings.
     pub settings: OrgSettings,
+    /// The node's peers.
+    pub peers: Vec<acequia_ipc::PeerInfo>,
+    /// Echoes asked for, by peer.
+    pub pings: Vec<DeviceId>,
+    /// Names the DNS filter blocked in the last day.
+    pub blocked_last_day: u64,
 }
 
 /// The organization of the second saved network.
@@ -80,6 +86,10 @@ fn saved_networks() -> acequia_ipc::Networks {
         state,
         last_active: None,
         attention: false,
+        coordinator: "192.0.2.1:7447".parse().unwrap(),
+        added: 1_766_000_000,
+        checked: None,
+        revoked_at: None,
     };
     acequia_ipc::Networks {
         networks: vec![
@@ -180,7 +190,27 @@ impl Default for World {
                 request_expiry_secs: 7 * 86_400,
                 people_admins_create_tokens: false,
             },
+            peers: Vec::new(),
+            pings: Vec::new(),
+            blocked_last_day: 0,
         }
+    }
+}
+
+/// The database server, a peer reached directly in 3 ms.
+pub fn db_peer() -> acequia_ipc::PeerInfo {
+    acequia_ipc::PeerInfo {
+        id: db(),
+        name: DeviceName::try_from("db").unwrap(),
+        fqdn: Some("db.acme.example".to_owned()),
+        ipv6: "fd00::db".parse().unwrap(),
+        ipv4: Some("100.64.0.9".parse().unwrap()),
+        online: true,
+        on_demand: false,
+        owner: Some("ana".to_owned()),
+        groups: vec!["devs".to_owned()],
+        path: acequia_ipc::PeerPath::Direct,
+        rtt: Some(std::time::Duration::from_micros(2_400)),
     }
 }
 
@@ -213,6 +243,33 @@ impl World {
                 policy_version: self.version,
             }),
             AdminCall::Requests { .. } => AdminReply::Requests(Vec::new()),
+            AdminCall::MyAccount => {
+                AdminReply::MyAccount(acequia_core::control::admin::MyAccount {
+                    user: alice(),
+                    name: "Alice".to_owned(),
+                    guest: false,
+                    provider: Some("Corp SSO".to_owned()),
+                    email: Some("alice@acme.example".to_owned()),
+                    devices: vec![
+                        acequia_core::control::admin::MyDevice {
+                            id: laptop(),
+                            name: DeviceName::try_from("laptop").unwrap(),
+                            created_at: 1,
+                            online: true,
+                            pending: false,
+                            this: true,
+                        },
+                        acequia_core::control::admin::MyDevice {
+                            id: tablet(),
+                            name: DeviceName::try_from("tablet").unwrap(),
+                            created_at: 2,
+                            online: false,
+                            pending: true,
+                            this: false,
+                        },
+                    ],
+                })
+            }
             AdminCall::Users { cursor: None, .. } => AdminReply::Users(vec![UserView {
                 id: alice(),
                 name: "Alice".to_owned(),
@@ -536,12 +593,36 @@ impl Service for Fake {
             ))),
             Request::SwitchNetwork { id, confirmed } => self.switch(id, confirmed),
             Request::RemoveNetwork { id, leave } => Ok(self.remove(id, leave)),
-            Request::Peers { offset, .. } => Ok(Reply::Peers(acequia_ipc::PeerPage {
-                netmap_version: 1,
-                total: 0,
-                offset,
-                peers: Vec::new(),
-            })),
+            Request::Peers { offset, .. } => {
+                let peers = self.0.lock().unwrap().peers.clone();
+                Ok(Reply::Peers(acequia_ipc::PeerPage {
+                    netmap_version: 1,
+                    total: u32::try_from(peers.len()).unwrap(),
+                    offset,
+                    peers: if offset == 0 { peers } else { Vec::new() },
+                }))
+            }
+            Request::Ping { peer } => {
+                self.0.lock().unwrap().pings.push(peer);
+                Ok(Reply::Pong(acequia_ipc::Pong {
+                    rtt: Some(std::time::Duration::from_micros(4_200)),
+                    path: acequia_ipc::PeerPath::Direct,
+                }))
+            }
+            Request::Dns => Ok(Reply::Dns(Box::new(acequia_ipc::DnsStatus {
+                stub: None,
+                system: acequia_ipc::SystemDns::Off,
+                domain: Some(OrgDomain::try_from("acme.example").unwrap()),
+                names: 2,
+                upstreams: Vec::new(),
+                blocklists: Vec::new(),
+                stats: acequia_ipc::DnsStats {
+                    queries: 40,
+                    blocked: 9,
+                    blocked_last_day: self.0.lock().unwrap().blocked_last_day,
+                    ..acequia_ipc::DnsStats::default()
+                },
+            }))),
             Request::Admin(call) => self
                 .0
                 .lock()

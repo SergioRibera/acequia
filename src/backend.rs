@@ -22,6 +22,9 @@ pub use types::*;
 
 pub(crate) use offload::sleep;
 
+/// How long a [`Backend::ping`] waits for its answer, in seconds.
+pub const PING_WAIT_SECS: u64 = 3;
+
 /// A future the UI awaits on its own executor.
 pub type Pending<T> = Pin<Box<dyn Future<Output = Result<T, BackendError>>>>;
 
@@ -100,6 +103,10 @@ pub trait Backend {
     fn status(&self) -> Pending<Status>;
     fn peers(&self) -> Pending<Vec<Peer>>;
     fn peer(&self, id: DeviceId) -> Pending<PeerDetail>;
+    /// Sends one echo to `peer` through the tunnel: its round trip in
+    /// milliseconds, or `None` when it did not answer within
+    /// [`PING_WAIT_SECS`].
+    fn ping(&self, peer: DeviceId) -> Pending<Option<u32>>;
     fn set_connected(&self, up: bool) -> Pending<()>;
     fn exit_nodes_available(&self) -> Pending<Vec<ExitChoice>>;
     fn set_exit_node(&self, exit: Option<DeviceId>) -> Pending<()>;

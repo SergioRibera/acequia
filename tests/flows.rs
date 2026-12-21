@@ -1127,3 +1127,53 @@ fn an_unanswered_join_can_be_retried() {
     h.wait_for("Cómo se llama este equipo");
     wait_for_logouts(&mut h, &service, 1);
 }
+
+/// M01, M10, M18 and M19 on the real backend: peers show their owner,
+/// groups and measured round trip, "Probar conexión" sends a real echo,
+/// and the account and devices come from the coordinator.
+#[cfg(unix)]
+#[test]
+fn peers_ping_and_account_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use common::service::{FakeService, db, db_peer};
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    {
+        let mut world = service.world.lock().unwrap();
+        world.peers = vec![db_peer()];
+        world.blocked_last_day = 7;
+    }
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
+    let mut h = Harness::with_backend(opts(Scenario::Member, None), backend.clone());
+    h.wait_for("db");
+    assert!(h.has_part("ana"), "{:?}", h.texts());
+    assert!(h.has_part("devs"), "{:?}", h.texts());
+    assert!(h.has("3 ms"), "{:?}", h.texts());
+    assert!(h.has_part("7 bloqueados en 24 h"), "{:?}", h.texts());
+    assert!(!h.has("0 ms"), "{:?}", h.texts());
+
+    h.click("db");
+    h.wait_for("Conectado por ruta directa");
+    h.click("Probar conexión");
+    h.wait_for("db respondió en 5 ms");
+    assert_eq!(service.world.lock().unwrap().pings, vec![db()]);
+
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Settings, Route::Settings))),
+        backend.clone(),
+    );
+    h.wait_for("Alice");
+    assert!(h.has_part("alice@acme.example"), "{:?}", h.texts());
+    assert!(h.has_part("Corp SSO"), "{:?}", h.texts());
+
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Settings, Route::MyDevices))),
+        backend,
+    );
+    h.wait_for("tablet");
+    assert!(h.has_part("Esperando aprobación"), "{:?}", h.texts());
+    assert!(h.has_part("Este dispositivo"), "{:?}", h.texts());
+}
