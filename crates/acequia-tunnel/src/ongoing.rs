@@ -7,7 +7,10 @@
 //! and answers only when the text changed; the host decides how often it
 //! asks (at most every two seconds, as Android rate-limits updates).
 
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use acequia_i18n::{Lang, t};
 
 use acequia_ipc::{ExitNodeInfo, ExitUse, LoginState, Networks, SessionState, Status, TunnelState};
 
@@ -15,13 +18,48 @@ use acequia_ipc::{ExitNodeInfo, ExitUse, LoginState, Networks, SessionState, Sta
 /// waiting for approval, which the app shows on its own).
 pub const OPEN_URI: &str = "acequia://network";
 /// Name of the notification's channel in the system settings.
-pub const CHANNEL_NAME: &str = "Estado de la VPN";
+#[must_use]
+pub fn channel_name() -> &'static str {
+    t!("ongoing-vpn-status")
+}
 /// What a secure lock screen shows instead of the notification.
-pub const PUBLIC_TEXT: &str = "acequia está activa";
+#[must_use]
+pub fn public_text() -> &'static str {
+    t!("ongoing-acequia-is-on")
+}
 /// Drawable of the status bar icon.
 pub const SMALL_ICON: &str = "ic_stat_acequia";
 /// Label of the button that turns the device off.
-pub const STOP_ACTION: &str = "Desconectar";
+#[must_use]
+pub fn stop_action() -> &'static str {
+    t!("ongoing-disconnect")
+}
+
+/// File of the tunnel's state directory naming the language the app shows
+/// (a BCP-47 tag): the tunnel runs in a process of its own and words its
+/// notification the same way.
+const LANGUAGE_FILE: &str = "language";
+
+/// Records `lang` as the language of the notification; the app calls it
+/// whenever the language it shows changes.
+///
+/// # Errors
+///
+/// When the file cannot be written.
+pub fn save_language(state_dir: &Path, lang: Lang) -> std::io::Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    let path = state_dir.join(LANGUAGE_FILE);
+    let temporary = path.with_extension("new");
+    std::fs::write(&temporary, lang.tag())?;
+    std::fs::rename(&temporary, &path)
+}
+
+/// The language the app last recorded in `state_dir`, if any.
+#[must_use]
+pub fn saved_language(state_dir: &Path) -> Option<Lang> {
+    let tag = std::fs::read_to_string(state_dir.join(LANGUAGE_FILE)).ok()?;
+    Lang::from_tag(tag.trim())
+}
 
 /// How long the coordinator may be gone, with the tunnel up, before the
 /// notice says so instead of "reconnecting".
@@ -147,13 +185,13 @@ fn copy(
     network: Option<&str>,
     exits: &[ExitNodeInfo],
 ) -> (String, String, Option<String>) {
-    let net = network.unwrap_or("tu red");
+    let net = network.unwrap_or(t!("ongoing-your-network"));
     let device = match &status.login {
         LoginState::LoggedIn(device) => Some(device),
         LoginState::LoggedOut | LoginState::Registering => None,
     };
     match state {
-        OngoingState::Connecting => (format!("Conectando a {net}"), "Un momento".to_owned(), None),
+        OngoingState::Connecting => (t!("ongoing-connecting-to", net = net), t!("ongoing-one-moment").to_owned(), None),
         OngoingState::Connected => {
             let online = status.netmap.map_or(0, |netmap| netmap.online);
             let text = online_line(online);
@@ -166,33 +204,31 @@ fn copy(
             };
             let big = match (exit, device) {
                 (Some(exit), _) => {
-                    format!("{text}. Tu tráfico de internet sale por {exit}.")
+                    t!("ongoing-your-internet-traffic-goes-out-through", text = text, exit = exit)
                 }
                 (None, Some(device)) => match device.ipv4 {
                     Some(ipv4) => {
-                        format!("{text}. Este equipo es {}, {ipv4}.", device.name.as_str())
+                        t!("ongoing-this-device-is", text = text, device = device.name.as_str(), ipv4 = ipv4)
                     }
-                    None => format!("{text}. Este equipo es {}.", device.name.as_str()),
+                    None => t!("ongoing-this-device-is-2", text = text, device = device.name.as_str()),
                 },
                 (None, None) => format!("{text}."),
             };
-            (format!("Conectado a {net}"), text, Some(big))
+            (t!("ongoing-connected-to", net = net), text, Some(big))
         }
         OngoingState::Reconnecting => (
-            format!("Reconectando a {net}"),
-            "Probando de nuevo".to_owned(),
+            t!("ongoing-reconnecting-to", net = net),
+            t!("ongoing-trying-again").to_owned(),
             Some(
-                "La red del teléfono cambió o se cortó. Las conexiones vuelven solas; no hace \
-                 falta hacer nada."
+                t!("ongoing-phone-s-network-changed-or-dropped")
                     .to_owned(),
             ),
         ),
         OngoingState::CoordinatorUnreachable => (
-            format!("{net}: coordinador sin conexión"),
-            "Tus dispositivos siguen conectados".to_owned(),
+            t!("ongoing-coordinator-offline", net = net),
+            t!("ongoing-your-devices-are-still-connected").to_owned(),
             Some(
-                "Tus dispositivos siguen conectados entre sí. Los cambios de la red llegan \
-                 cuando el coordinador vuelva."
+                t!("ongoing-your-devices-are-still-connected-to")
                     .to_owned(),
             ),
         ),
@@ -200,23 +236,20 @@ fn copy(
             let code = device.map(|device| approval_code(device.ipv6));
             match code {
                 Some(code) => (
-                    format!("Esperando aprobación en {net}"),
-                    format!("Código {code}"),
-                    Some(format!(
-                        "Un administrador de {net} tiene que aprobar este dispositivo. Dale \
-                         este código: {code}."
-                    )),
+                    t!("ongoing-waiting-for-approval-in", net = net),
+                    t!("ongoing-code", code = code),
+                    Some(t!("ongoing-administrator-of-has-to-approve-this", net = net, code = code)),
                 ),
                 None => (
-                    format!("Esperando aprobación en {net}"),
-                    "Un administrador tiene que aprobar este dispositivo".to_owned(),
+                    t!("ongoing-waiting-for-approval-in", net = net),
+                    t!("ongoing-administrator-has-to-approve-this-device").to_owned(),
                     None,
                 ),
             }
         }
         OngoingState::Stopped => (
-            format!("Sin conexión con {net}"),
-            "Abrí acequia para ver qué pasó".to_owned(),
+            t!("ongoing-no-connection-to", net = net),
+            t!("ongoing-open-acequia-to-see-what-happened").to_owned(),
             None,
         ),
     }
@@ -225,9 +258,9 @@ fn copy(
 /// "3 dispositivos en línea".
 fn online_line(online: u32) -> String {
     match online {
-        0 => "Ningún otro dispositivo en línea".to_owned(),
-        1 => "1 dispositivo en línea".to_owned(),
-        n => format!("{n} dispositivos en línea"),
+        0 => t!("ongoing-no-other-device-online").to_owned(),
+        1 => t!("ongoing-1-device-online").to_owned(),
+        n => t!("ongoing-devices-online", n = n),
     }
 }
 
@@ -255,6 +288,11 @@ mod tests {
     use acequia_ipc::{NetmapInfo, SelfDevice};
 
     use super::*;
+
+    /// The board's copy is Spanish.
+    fn spanish() {
+        acequia_i18n::set_thread_language(Some(Lang::Es));
+    }
 
     fn device() -> SelfDevice {
         SelfDevice {
@@ -288,6 +326,7 @@ mod tests {
 
     #[test]
     fn connected_names_the_count_and_the_device() {
+        spanish();
         let mut tracker = OngoingTracker::default();
         let now = Instant::now();
         let notice = tracker
@@ -328,6 +367,7 @@ mod tests {
 
     #[test]
     fn unchanged_text_is_not_shown_again() {
+        spanish();
         let mut tracker = OngoingTracker::default();
         let now = Instant::now();
         let connected = status(SessionState::Connected, 2);
@@ -345,6 +385,7 @@ mod tests {
 
     #[test]
     fn a_lost_session_reconnects_then_reports_the_coordinator_gone() {
+        spanish();
         let mut tracker = OngoingTracker::default();
         let start = Instant::now();
         let first = tracker
@@ -385,6 +426,7 @@ mod tests {
 
     #[test]
     fn waiting_for_approval_shows_the_code() {
+        spanish();
         let mut tracker = OngoingTracker::default();
         let notice = tracker
             .update(
@@ -400,6 +442,7 @@ mod tests {
 
     #[test]
     fn an_exit_node_in_use_is_named() {
+        spanish();
         let mut tracker = OngoingTracker::default();
         let exit = DeviceId::new(OrgId::from([1; 32]), LocalId::from([9; 16]));
         let mut connected = status(SessionState::Connected, 4);
@@ -417,5 +460,32 @@ mod tests {
             notice.big_text.as_deref(),
             Some("4 dispositivos en línea. Tu tráfico de internet sale por madrid-1.")
         );
+    }
+
+    #[test]
+    fn the_notice_follows_the_language_and_counts_devices_in_english() {
+        acequia_i18n::set_thread_language(Some(Lang::En));
+        let mut tracker = OngoingTracker::default();
+        let notice = tracker
+            .update(
+                &status(SessionState::Connected, 1),
+                &Networks::default(),
+                &[],
+                Instant::now(),
+            )
+            .unwrap();
+        assert_eq!(notice.title, "Connected to acme.example");
+        assert_eq!(notice.text, "1 device online");
+        assert_eq!(channel_name(), "VPN status");
+    }
+
+    #[test]
+    fn the_language_is_kept_in_the_state_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(saved_language(dir.path()), None);
+        save_language(dir.path(), Lang::Es).unwrap();
+        assert_eq!(saved_language(dir.path()), Some(Lang::Es));
+        save_language(dir.path(), Lang::En).unwrap();
+        assert_eq!(saved_language(dir.path()), Some(Lang::En));
     }
 }

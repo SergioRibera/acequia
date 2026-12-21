@@ -342,6 +342,7 @@ dependencies = [
  "acequia-coordinator",
  "acequia-core",
  "acequia-dns",
+ "acequia-i18n",
  "acequia-ipc",
  "acequia-session",
  "acequia-tunnel",

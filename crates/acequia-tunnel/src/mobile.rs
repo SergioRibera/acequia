@@ -36,6 +36,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use acequia_core::{CheckKind, PostureValue};
 
+use acequia_i18n::t;
 use acequia_ipc::tunnel::StartOptions;
 use acequia_ipc::{MAX_REQUEST_BYTES, TunnelState, codec};
 use acequia_session::SocketHook;
@@ -96,12 +97,12 @@ fn cache_dir() -> std::path::PathBuf {
 #[must_use]
 pub fn foreground(notice: &OngoingNotice) -> ForegroundNotification {
     let mut notification =
-        ForegroundNotification::new(ongoing::CHANNEL_NAME, &notice.title, &notice.text)
-            .public_text(ongoing::PUBLIC_TEXT)
+        ForegroundNotification::new(ongoing::channel_name(), &notice.title, &notice.text)
+            .public_text(ongoing::public_text())
             .since_ms(notice.since_ms)
             .small_icon(ongoing::SMALL_ICON)
             .open_uri(ongoing::OPEN_URI)
-            .stop_action(ongoing::STOP_ACTION);
+            .stop_action(ongoing::stop_action());
     if let Some(big_text) = &notice.big_text {
         notification = notification.big_text(big_text);
     }
@@ -115,11 +116,27 @@ pub fn foreground(notice: &OngoingNotice) -> ForegroundNotification {
 /// service must be in the foreground from its first moment.
 #[must_use]
 pub fn connecting_notification() -> ForegroundNotification {
-    ForegroundNotification::new(ongoing::CHANNEL_NAME, "Conectando", "Un momento")
-        .public_text(ongoing::PUBLIC_TEXT)
+    ForegroundNotification::new(ongoing::channel_name(), t!("ongoing-connecting"), t!("ongoing-one-moment"))
+        .public_text(ongoing::public_text())
         .small_icon(ongoing::SMALL_ICON)
         .open_uri(ongoing::OPEN_URI)
-        .stop_action(ongoing::STOP_ACTION)
+        .stop_action(ongoing::stop_action())
+}
+
+/// Words the notification in the language the app shows, which it records
+/// in the state directory every process of the app shares
+/// ([`ongoing::save_language`]); English until the app ran once.
+fn follow_language() {
+    acequia_i18n::set_language(ongoing::saved_language(&state_dir()).unwrap_or_default());
+}
+
+/// Records the language the app shows, for the tunnel's notification.
+///
+/// # Errors
+///
+/// When the state directory cannot be written.
+pub fn save_language(lang: acequia_i18n::Lang) -> std::io::Result<()> {
+    ongoing::save_language(&state_dir(), lang)
 }
 
 /// The running node and what follows the OS for it.
@@ -366,6 +383,7 @@ async fn follow_status(client: Arc<TunnelClient>, node: Arc<TunnelNode>) {
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
+        follow_language();
         let notice = tracker.update(
             &node.status(),
             &node.networks(),

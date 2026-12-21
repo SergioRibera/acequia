@@ -54,6 +54,8 @@ tracing-subscriber.workspace = true
 zudp.workspace         = true
 # The node key file text and secret are wiped once read.
 zeroize.workspace      = true
+# The ongoing notification of phones, in the language the app shows.
+acequia-i18n.workspace = true
 
 # Desktop: the engine's pumps read istmo's TUN queues on the tokio runtime
 # that polls them.
