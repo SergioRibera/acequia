@@ -28,6 +28,8 @@
 #![forbid(unsafe_code)]
 
 pub mod account;
+#[cfg(feature = "fetch")]
+pub mod blocklists;
 pub mod dataplane;
 pub mod dns;
 pub mod engine;

@@ -38,7 +38,7 @@ acequia-ipc.workspace        = true
 acequia-session.workspace    = true
 # Engine, filter, effective view and data plane, shared with the mobile
 # tunnel.
-acequia-tunnel.workspace     = true
+acequia-tunnel               = { workspace = true, features = ["fetch"] }
 clap.workspace               = true
 confex.workspace             = true
 istmo-core.workspace         = true

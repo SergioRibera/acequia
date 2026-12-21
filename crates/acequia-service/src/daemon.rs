@@ -51,7 +51,6 @@
 //!   anything else ([`tunnel::Journals::recover`]).
 
 mod account;
-mod blocklists;
 mod bypass;
 mod networks;
 mod on_demand;
@@ -79,7 +78,6 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
-use self::blocklists::{Blocklists, error_chain};
 use self::bypass::UnderlayBypass;
 use self::tunnel::{
     ExitRoute, Journals, SystemDnsWanted, Tunnel, TunnelEvent, TunnelParams, exit_resolver,
@@ -97,6 +95,8 @@ use crate::state::{
     StateError,
 };
 use acequia_tunnel::account::PendingJoin;
+use acequia_tunnel::blocklists::{BlocklistLimits, Blocklists};
+use acequia_tunnel::error_chain;
 use acequia_tunnel::mesh::Mesh;
 use acequia_tunnel::requests::{Answer, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
 use acequia_tunnel::view::ViewChanges;
@@ -385,7 +385,17 @@ fn start_blocklists(
     let fetcher = Fetcher::new(fetch)
         .inspect_err(|error| tracing::warn!(%error, "blocklists will not be downloaded"))
         .ok();
-    Blocklists::start(fetcher, Arc::clone(resolver), Arc::clone(shared))
+    let shared = Arc::clone(shared);
+    let report = Box::new(move |statuses| {
+        shared.update(|core| core.dns.blocklists = statuses);
+        shared.publish_state();
+    });
+    Blocklists::start(
+        fetcher,
+        BlocklistLimits::default(),
+        Arc::clone(resolver),
+        report,
+    )
 }
 
 /// The saved networks as the daemon starts from them.

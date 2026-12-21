@@ -34,13 +34,13 @@ use tokio::task::JoinSet;
 
 use super::bypass::UnderlayBypass;
 use crate::config::{ExitSettings, TunnelSettings};
-use crate::daemon::blocklists::error_chain;
 use crate::dataplane::PacketIo;
 use crate::dns::{DnsBackendChoice, DnsRouting, MeshRouting as _, STUB_ADDR, stub_socket};
 use crate::engine::{Engine, FrameFormat, GateConfig, PeerRequest};
 use crate::exit::{ExitMode, ForwardPolicy};
 use crate::filter::ConntrackConfig;
 use crate::netconf::{LinkConfig, NodeLink as _};
+use acequia_tunnel::error_chain;
 
 /// Why the tunnel could not come up.
 #[derive(Debug, thiserror::Error)]

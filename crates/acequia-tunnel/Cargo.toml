@@ -16,11 +16,12 @@ workspace = true
 # Netmap fixtures and packet builders for the tests of crates built on this
 # one (the desktop service's).
 test-support = []
-# Download the blocklists the netmap pins (desktop service).
+# Download the blocklists the netmap pins (`blocklists`).
 fetch = ["acequia-dns/fetch"]
 # The tunnel the OS runs on Android and iOS (`mobile::MobileTunnel`):
-# istmo-vpn's packet tunnel and its tokio device, istmo's state directory.
-mobile = ["dep:istmo-core", "istmo-vpn/tunnel", "istmo-vpn/tokio"]
+# istmo-vpn's packet tunnel and its tokio device, istmo's state and cache
+# directories, blocklist downloads.
+mobile = ["dep:istmo-core", "istmo-vpn/tunnel", "istmo-vpn/tokio", "fetch"]
 
 [dependencies]
 acequia-core.workspace = true
