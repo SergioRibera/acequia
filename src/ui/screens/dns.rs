@@ -4,7 +4,7 @@ use freya::prelude::*;
 
 use super::network::root_header;
 use super::{loaded, page};
-use crate::backend::DnsInfo;
+use crate::backend::{DnsInfo, Feature};
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Banner, EmptyState, Snack, Toggle, Tone, card, hint, interactive, line, meta, rows,
@@ -166,6 +166,7 @@ fn dns_body(
         return out;
     }
     out.push(section("Bloqueados recientemente", p).into_element());
+    let unblock = backend.offers(Feature::RequestUnblock);
     let items = info
         .recent
         .iter()
@@ -176,17 +177,19 @@ fn dns_body(
                 domain: d.domain.clone(),
                 category: d.category.clone(),
                 when: d.when.to_string(),
-                action: Action::new(move || {
-                    let future = backend.request_unblock(domain.clone());
-                    let domain = domain.clone();
-                    crate::ui::store::detach(async move {
-                        store.snack(match future.await {
-                            Ok(()) => {
-                                Snack::success("unblock", format!("Pediste habilitar {domain}"))
-                            }
-                            Err(e) => Snack::error("unblock", format!("No se pudo pedir: {e}")),
+                action: unblock.then(|| {
+                    Action::new(move || {
+                        let future = backend.request_unblock(domain.clone());
+                        let domain = domain.clone();
+                        crate::ui::store::detach(async move {
+                            store.snack(match future.await {
+                                Ok(()) => {
+                                    Snack::success("unblock", format!("Pediste habilitar {domain}"))
+                                }
+                                Err(e) => Snack::error("unblock", format!("No se pudo pedir: {e}")),
+                            });
                         });
-                    });
+                    })
                 }),
             }
             .into_element()
@@ -195,7 +198,11 @@ fn dns_body(
     out.push(rows(p, items).into_element());
     out.push(
         hint(
-            "¿Algo dejó de andar? Tocá un dominio para pedir que lo habiliten.",
+            if unblock {
+                "¿Algo dejó de andar? Tocá un dominio para pedir que lo habiliten."
+            } else {
+                "¿Algo dejó de andar? Pedile a quien administra la red que habilite el dominio."
+            },
             p,
         )
         .into_element(),
@@ -208,7 +215,9 @@ struct BlockedRow {
     domain: String,
     category: String,
     when: String,
-    action: Action,
+    /// Asks for the domain to be unblocked; `None` when nobody can be asked
+    /// from the app.
+    action: Option<Action>,
 }
 
 impl Component for BlockedRow {
@@ -226,10 +235,11 @@ impl Component for BlockedRow {
             .height(Size::px(if look.form.is_phone() { 52. } else { 48. }))
             .padding((0., 12.))
             .background(if hovered { p.sunken } else { p.surface })
-            .a11y_alt(format!(
-                "{}, {}. Pedir que lo habiliten",
-                self.domain, self.category
-            ))
+            .a11y_alt(if self.action.is_some() {
+                format!("{}, {}. Pedir que lo habiliten", self.domain, self.category)
+            } else {
+                format!("{}, {}", self.domain, self.category)
+            })
             .maybe(state.keyboard_focused(), |r| {
                 r.shadow(Shadow::new().inset().spread(2.).color(p.focus))
             })
@@ -244,9 +254,9 @@ impl Component for BlockedRow {
         interactive(
             el,
             state,
-            true,
+            self.action.is_some(),
             AccessibilityRole::Button,
-            Some(self.action.clone()),
+            self.action.clone(),
         )
     }
 }

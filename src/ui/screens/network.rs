@@ -3,7 +3,9 @@
 use freya::prelude::*;
 
 use super::{loaded, page, pair};
-use crate::backend::{Connection, DeviceId, ExitChoice, Peer, PeerDetail, PeerPath, Status};
+use crate::backend::{
+    Connection, DeviceId, ExitChoice, Feature, Peer, PeerDetail, PeerPath, Status,
+};
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Banner, Btn, ChipItem, ChipTone, ConfirmDialog, ConnectionCard, EmptyState, FieldRow,
@@ -518,19 +520,22 @@ fn peer_body(
             let backend = backend.clone();
             let id = peer.id;
             let groups = crate::ui::kit::and_list(&d.my_groups);
-            out.push(
-                Banner::new(Tone::Danger, "Ninguna regla te da acceso", format!("Tus grupos ({groups}) no tienen reglas hacia {}.", peer.groups.first().unwrap_or(&peer.owner)))
-                    .action("Pedir acceso", move || {
-                        let future = backend.request_access(id);
-                        run(busy, future, move |r| {
-                            store.snack(match r {
-                                Ok(()) => Snack::success("access", "Pedido enviado a quien administra la red"),
-                                Err(e) => Snack::error("access", format!("No se pudo pedir acceso: {e}")),
-                            });
+            let banner = Banner::new(Tone::Danger, "Ninguna regla te da acceso", format!("Tus grupos ({groups}) no tienen reglas hacia {}.", peer.groups.first().unwrap_or(&peer.owner)));
+            // Without a call to ask for access, only the explanation shows.
+            let banner = if backend.offers(Feature::RequestAccess) {
+                banner.action("Pedir acceso", move || {
+                    let future = backend.request_access(id);
+                    run(busy, future, move |r| {
+                        store.snack(match r {
+                            Ok(()) => Snack::success("access", "Pedido enviado a quien administra la red"),
+                            Err(e) => Snack::error("access", format!("No se pudo pedir acceso: {e}")),
                         });
-                    })
-                    .into_element(),
-            );
+                    });
+                })
+            } else {
+                banner
+            };
+            out.push(banner.into_element());
         }
         _ => {}
     }
@@ -727,22 +732,38 @@ impl Component for ExitNodeScreen {
                     );
                 }
                 let backend = backend.clone();
-                vec![
-                lead("Elegí por dónde sale tu tráfico a internet. Lo de la red acequia siempre va directo.", p).into_element(),
-                rows(p, items).into_element(),
-                card(p)
-                    .child(NavRow::new(IconName::Home, "Acceso a mi red local").trailing(Trailing::Toggle { on: *local.read(), locked: false }).on_press(move || {
-                        let next = !*local.read();
-                        local.set(next);
-                        let future = backend.set_local_network(next);
-                        crate::ui::store::detach(async move {
-                            if let Err(e) = future.await {
-                                store.snack(Snack::error("lan", format!("No se pudo cambiar: {e}")));
-                            }
-                        });
-                    }))
-                    .into_element(),
-            ]
+                let mut out = vec![
+                    lead("Elegí por dónde sale tu tráfico a internet. Lo de la red acequia siempre va directo.", p).into_element(),
+                    rows(p, items).into_element(),
+                ];
+                if backend.offers(Feature::LocalNetwork) {
+                    out.push(
+                        card(p)
+                            .child(
+                                NavRow::new(IconName::Home, "Acceso a mi red local")
+                                    .trailing(Trailing::Toggle {
+                                        on: *local.read(),
+                                        locked: false,
+                                    })
+                                    .on_press(move || {
+                                        let next = !*local.read();
+                                        local.set(next);
+                                        let future = backend.set_local_network(next);
+                                        crate::ui::store::detach(async move {
+                                            if let Err(e) = future.await {
+                                                local.set(!next);
+                                                store.snack(Snack::error(
+                                                    "lan",
+                                                    format!("No se pudo cambiar: {e}"),
+                                                ));
+                                            }
+                                        });
+                                    }),
+                            )
+                            .into_element(),
+                    );
+                }
+                out
             },
         );
         let pending = confirm.read().clone();

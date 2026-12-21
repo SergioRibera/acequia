@@ -3,7 +3,7 @@
 use freya::prelude::*;
 
 use super::{hero, page};
-use crate::backend::{BackendError, CoordinatorInfo};
+use crate::backend::{BackendError, CoordinatorInfo, Feature};
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
     Action, Btn, FieldRow, IconButton, Logo, Snack, Spinner, StackHeader, TextField, line, rows,
@@ -516,12 +516,14 @@ impl Component for ServiceMissing {
         let backend = use_backend();
         let platform = use_platform();
         let busy = use_state(|| false);
-        column(
-            p,
-            vec![
-                rect().height(Size::px(16.)).into_element(),
-                circle(IconName::Alert, p.danger_subtle, p.danger),
-                hero(None, "Falta el servicio de acequia", "La app necesita acequia-service para crear la interfaz de red. Se instala una vez, con permisos de administrador.", p).into_element(),
+        let guide = move || platform.open("https://github.com/SergioRibera/acequia#install");
+        let mut items = vec![
+            rect().height(Size::px(16.)).into_element(),
+            circle(IconName::Alert, p.danger_subtle, p.danger),
+        ];
+        if backend.offers(Feature::InstallService) {
+            items.push(hero(None, "Falta el servicio de acequia", "La app necesita acequia-service para crear la interfaz de red. Se instala una vez, con permisos de administrador.", p).into_element());
+            items.push(
                 Btn::new("Instalar servicio")
                     .fill()
                     .loading(*busy.read())
@@ -529,13 +531,31 @@ impl Component for ServiceMissing {
                         let future = backend.install_service();
                         run(busy, future, move |r| {
                             if let Err(e) = r {
-                                store.snack(Snack::error("install", format!("No se pudo instalar: {e}")));
+                                store.snack(Snack::error(
+                                    "install",
+                                    format!("No se pudo instalar: {e}"),
+                                ));
                             }
                         });
                     })
                     .into_element(),
-                Btn::new("Ver cómo instalarlo a mano").ghost().on_press(move || platform.open("https://github.com/SergioRibera/acequia#install")).into_element(),
-            ],
-        )
+            );
+            items.push(
+                Btn::new("Ver cómo instalarlo a mano")
+                    .ghost()
+                    .on_press(guide)
+                    .into_element(),
+            );
+        } else {
+            // The installer registers the service; the app cannot do it.
+            items.push(hero(None, "Falta el servicio de acequia", "La app necesita acequia-service para crear la interfaz de red. Lo instala el instalador de acequia de tu sistema, con permisos de administrador.", p).into_element());
+            items.push(
+                Btn::new("Ver cómo instalarlo")
+                    .fill()
+                    .on_press(guide)
+                    .into_element(),
+            );
+        }
+        column(p, items)
     }
 }
