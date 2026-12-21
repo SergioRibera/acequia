@@ -151,3 +151,5 @@ admin-count-organizations = { $n ->
         [one] 1 organization
        *[other] { $n } organizations
     }
+admin-suspended-word = suspended
+admin-federation-active = active

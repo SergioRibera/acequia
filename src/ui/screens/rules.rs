@@ -969,10 +969,10 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
                             "{}, {}",
                             describe_rule(rule),
                             match change {
-                                Change::RuleDelete(_) => "borrada",
-                                Change::RuleEnable { enabled: true, .. } => "activada",
-                                Change::RuleEnable { enabled: false, .. } => "desactivada",
-                                _ => "editada",
+                                Change::RuleDelete(_) => t!("rules-change-deleted"),
+                                Change::RuleEnable { enabled: true, .. } => t!("rules-change-turned-on"),
+                                Change::RuleEnable { enabled: false, .. } => t!("rules-change-turned-off"),
+                                _ => t!("rules-change-edited"),
                             }
                         ),
                         12.,
@@ -1059,7 +1059,7 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
             format!(
                 "{device}, {peers} ({})",
                 if *delta == 0 {
-                    "igual".to_owned()
+                    t!("rules-same").to_owned()
                 } else {
                     format!("{delta:+}")
                 }

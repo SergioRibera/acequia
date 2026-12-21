@@ -14,6 +14,7 @@ pub mod ipc;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub mod tunnel;
 
+use acequia_i18n::t;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -32,33 +33,33 @@ pub type Pending<T> = Pin<Box<dyn Future<Output = Result<T, BackendError>>>>;
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BackendError {
     /// The local acequia service does not answer.
-    #[error("el servicio de acequia no responde")]
+    #[error("{}", t!("error-service-down"))]
     ServiceDown,
     /// The service or the coordinator did not answer in time; the change
     /// may still have been applied.
-    #[error("acequia no respondió a tiempo")]
+    #[error("{}", t!("error-timed-out"))]
     TimedOut,
     /// The coordinator cannot be reached; nothing was applied.
-    #[error("no hay conexión con el coordinador")]
+    #[error("{}", t!("error-coordinator-unreachable"))]
     CoordinatorUnreachable,
     /// The coordinator or service refused the change.
     #[error("{0}")]
     Refused(String),
     /// The request failed validation.
-    #[error("hay errores en la regla")]
+    #[error("{}", t!("error-invalid"))]
     Invalid(Vec<FieldError>),
     /// A newer version changed the same rule.
-    #[error("la regla cambió en v{current}")]
+    #[error("{}", t!("error-stale-base", current = current))]
     StaleBase { current: u64 },
     /// The author updated the request after it was opened; nothing was
     /// decided.
-    #[error("la solicitud cambió mientras la revisabas")]
+    #[error("{}", t!("error-request-changed"))]
     RequestChanged { revision: u64 },
     /// The account cannot do this.
-    #[error("tu rol no permite este cambio")]
+    #[error("{}", t!("error-denied"))]
     Denied,
     /// Not implemented by this backend yet.
-    #[error("no disponible todavía")]
+    #[error("{}", t!("error-unavailable"))]
     Unavailable,
     /// Joining with an invite failed (design/invites.md E01 to E08).
     #[error("{0}")]

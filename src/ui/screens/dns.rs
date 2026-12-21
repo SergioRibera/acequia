@@ -132,8 +132,8 @@ fn dns_body(
         .content(Content::flex())
         .padding((12., 16.))
         .child(stat(thousands(info.blocked_day), t!("dns-blocked-24-h")))
-        .child(stat(thousands(info.queries), "consultas"))
-        .child(stat(format!("{pct} %"), "filtrado"));
+        .child(stat(thousands(info.queries), t!("dns-lookups")))
+        .child(stat(format!("{pct} %"), t!("dns-filtered")));
     let since_start = hint(t!("dns-lookups-and-filtering-since-filter-started"), p);
     let mut out = vec![header.into_element()];
     if enforced {

@@ -97,3 +97,4 @@ tokens-done-1-chosen = Listo, 1 elegido
 tokens-done-chosen = Listo, { $n } elegidos
 tokens-token-permissions = Permisos del token
 tokens-permissions-choose-only-ones-system-needs = Permisos de { $role }. Elegí solo los que el sistema necesita.
+tokens-you = vos

@@ -64,16 +64,16 @@ impl InviteLinks {
 pub enum ScanProblem {
     /// No camera scanner here (desktop, or Android without Play
     /// services): paste the link instead.
-    #[error("no hay escáner de códigos en este equipo")]
+    #[error("{}", t!("error-scan-unavailable"))]
     Unavailable,
     /// Camera access was refused.
-    #[error("sin permiso para usar la cámara")]
+    #[error("{}", t!("error-scan-permission-denied"))]
     PermissionDenied,
     /// The code read is not an invite link.
-    #[error("el código no es una invitación de acequia")]
+    #[error("{}", t!("error-scan-not-an-invite"))]
     NotAnInvite,
     /// The scanner failed.
-    #[error("el escáner falló: {0}")]
+    #[error("{}", t!("error-scan-failed", reason = _0))]
     Failed(String),
 }
 

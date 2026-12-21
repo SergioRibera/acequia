@@ -116,3 +116,8 @@ rules-change-needs-approval = There are { $members } people with the { $role } r
         [one] the other one
        *[other] another one
     } approves it; until then the rule stays as it is.
+rules-change-deleted = deleted
+rules-change-turned-on = turned on
+rules-change-turned-off = turned off
+rules-change-edited = edited
+rules-same = same

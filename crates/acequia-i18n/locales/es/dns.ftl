@@ -23,3 +23,5 @@ dns-couldn-t-ask = No se pudo pedir: { $e }
 dns-something-stopped-working-tap-domain-to = ¿Algo dejó de andar? Tocá un dominio para pedir que lo habiliten.
 dns-something-stopped-working-ask-whoever-runs = ¿Algo dejó de andar? Pedile a quien administra la red que habilite el dominio.
 dns-ask-for-it-to-be-allowed = { $domain }, { $category }. Pedir que lo habiliten
+dns-lookups = consultas
+dns-filtered = filtrado

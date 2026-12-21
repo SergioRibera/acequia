@@ -142,3 +142,5 @@ admin-no-groups-yet-dns-filter-is = Todavía no hay grupos. El filtro DNS se asi
 admin-count-with-warnings = { $n } con avisos
 admin-count-providers = { $n } proveedores
 admin-count-organizations = { $n } organización
+admin-suspended-word = suspendido
+admin-federation-active = activa

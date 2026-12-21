@@ -107,3 +107,8 @@ rules-change-needs-approval = Hay { $members } personas con el rol { $role }. Tu
         [one] la otra
        *[other] otra
     } lo apruebe; hasta entonces la regla sigue como está.
+rules-change-deleted = borrada
+rules-change-turned-on = activada
+rules-change-turned-off = desactivada
+rules-change-edited = editada
+rules-same = igual

@@ -970,11 +970,11 @@ impl Backend for IpcBackend {
                 return Err(unexpected());
             };
             let session = match &status.session {
-                SessionState::Connected => "conectado",
+                SessionState::Connected => t!("backend-session-connected"),
                 SessionState::PendingApproval => t!("backend-waiting-for-approval-2"),
-                SessionState::Connecting => "conectando",
+                SessionState::Connecting => t!("backend-session-connecting"),
                 SessionState::Idle => t!("backend-no-session"),
-                SessionState::Disconnected { .. } => "reconectando",
+                SessionState::Disconnected { .. } => t!("backend-session-reconnecting"),
                 SessionState::Stopped { .. } => t!("backend-session-ended"),
             };
             let coordinator = match &status.login {

@@ -331,17 +331,17 @@ pub enum InviteMembership {
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum JoinProblem {
     /// E01.
-    #[error("la invitación venció")]
+    #[error("{}", t!("error-join-expired"))]
     Expired,
     /// E02.
-    #[error("la invitación ya se usó")]
+    #[error("{}", t!("error-join-used-up"))]
     UsedUp,
     /// E03.
-    #[error("la invitación fue revocada")]
+    #[error("{}", t!("error-join-revoked"))]
     Revoked,
     /// E04: the coordinator answered with another key; fingerprints as
     /// [`InviteInfo::fingerprint`].
-    #[error("el coordinador respondió con otra clave")]
+    #[error("{}", t!("error-join-key-mismatch"))]
     KeyMismatch {
         key: PinnedKey,
         expected: String,
@@ -349,23 +349,23 @@ pub enum JoinProblem {
         received: Option<String>,
     },
     /// E05.
-    #[error("este equipo ya está en otra red ({domain})")]
+    #[error("{}", t!("error-join-other-network", domain = domain))]
     OtherNetwork { domain: String },
     /// E06.
-    #[error("este equipo ya está en esta red como {device}")]
+    #[error("{}", t!("error-join-already-member", device = device))]
     AlreadyMember { device: String },
     /// E07: the link is damaged, or the coordinator knows no such invite.
-    #[error("el enlace está dañado o incompleto")]
+    #[error("{}", t!("error-join-damaged"))]
     Damaged,
     /// E08.
-    #[error("el enlace es de una versión más nueva; actualizá acequia")]
+    #[error("{}", t!("error-join-newer-version"))]
     NewerVersion,
     /// N20: as many networks are saved as a device keeps.
-    #[error("ya guardaste {limit} redes")]
+    #[error("{}", t!("error-join-too-many-networks", limit = limit))]
     TooManyNetworks { saved: u32, limit: u32 },
     /// The coordinator did not register the device within the app's wait;
     /// `reason` is the last error the node met while retrying.
-    #[error("el coordinador no respondió")]
+    #[error("{}", t!("error-join-no-answer"))]
     NoAnswer { reason: Option<String> },
 }
 

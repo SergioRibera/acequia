@@ -122,7 +122,7 @@ fn pending_row(t: &PendingToken, store: Store) -> Element {
             t.name.clone(),
         )
         .mono()
-        .line(t!("tokens-requested-by", role = t.role.label(), value = permissions(t.scopes), value2 = if mine { "vos" } else { t.author.as_str() }))
+        .line(t!("tokens-requested-by", role = t.role.label(), value = permissions(t.scopes), value2 = if mine { t!("tokens-you") } else { t.author.as_str() }))
         .chip(t!("tokens-to-approve"), ChipTone::Warning)
         .on_press(move || {
             if mine {

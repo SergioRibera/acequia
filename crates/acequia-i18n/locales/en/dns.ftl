@@ -23,3 +23,5 @@ dns-couldn-t-ask = Couldn't ask: { $e }
 dns-something-stopped-working-tap-domain-to = Something stopped working? Tap a domain to ask for it to be allowed.
 dns-something-stopped-working-ask-whoever-runs = Something stopped working? Ask whoever runs the network to allow the domain.
 dns-ask-for-it-to-be-allowed = { $domain }, { $category }. Ask for it to be allowed
+dns-lookups = lookups
+dns-filtered = filtered

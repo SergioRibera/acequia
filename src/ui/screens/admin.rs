@@ -364,7 +364,7 @@ impl Component for UsersScreen {
                             ]),
                             UserState::Suspended => sentence(&[
                                 u.email.clone().unwrap_or_default(),
-                                "suspendido".into(),
+                                t!("admin-suspended-word").into(),
                             ]),
                             UserState::Active => sentence(&[
                                 u.email.clone().unwrap_or_default(),
@@ -1517,7 +1517,7 @@ impl Component for FederationsScreen {
                 let mut out = vec![lead(t!("admin-connect-parts-of-your-network-with"), p).into_element()];
                 for f in feds {
                     let chip = if f.active {
-                        ChipItem::new("activa").tone(ChipTone::Filled)
+                        ChipItem::new(t!("admin-federation-active")).tone(ChipTone::Filled)
                     } else {
                         ChipItem::new(t!("admin-pending")).tone(ChipTone::Warning)
                     };
