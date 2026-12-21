@@ -6,6 +6,7 @@
 //! Nothing is sent before the person taps "Unirme" on J01; reading a link
 //! never contacts its coordinator.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::page;
@@ -180,7 +181,7 @@ impl Component for Opening {
                             InviteMembership::Registering => {
                                 store.snack(Snack::info(
                                     "join",
-                                    "Este equipo ya se está registrando en una red",
+                                    t!("join-this-device-is-already-registering-in"),
                                 ));
                                 close(store).call();
                                 return;
@@ -207,7 +208,7 @@ impl Component for Opening {
                     Err(e) => {
                         store.snack(Snack::error(
                             "join",
-                            format!("No se pudo leer el enlace: {e}"),
+                            t!("join-couldn-t-read-link", e = e),
                         ));
                         JoinStep::Paste
                     }
@@ -216,7 +217,7 @@ impl Component for Opening {
             });
         });
         page(
-            StackHeader::closing("Unirse con invitación", close(store)),
+            StackHeader::closing(t!("join-join-with-invitation"), close(store)),
             vec![
                 rect()
                     .width(Size::fill())
@@ -224,7 +225,7 @@ impl Component for Opening {
                     .center()
                     .spacing(12.)
                     .child(Spinner::new(24., p.focus))
-                    .child(line("Leyendo la invitación", 14., 500, p.ink_muted))
+                    .child(line(t!("join-reading-invitation"), 14., 500, p.ink_muted))
                     .into_element(),
             ],
             None,
@@ -287,10 +288,10 @@ impl Component for PasteInvite {
         let submit = move || match classify(&value.read()) {
             Pasted::Empty => {}
             Pasted::Incomplete => error.set(Some(
-                "Le faltan partes al código: copialo completo, son 8 grupos".into(),
+                t!("join-code-is-missing-parts-copy-all").into(),
             )),
             Pasted::Mistyped => error.set(Some(
-                "El código tiene un error: copialo de nuevo, sin cambiar letras".into(),
+                t!("join-code-has-error-copy-it-again").into(),
             )),
             Pasted::Code(code) => {
                 // A bare code pins nothing: the coordinator address comes
@@ -329,7 +330,7 @@ impl Component for PasteInvite {
                     Ok(None) => {}
                     Err(problem) => store.snack(Snack::error(
                         "scan",
-                        format!("No se pudo escanear: {problem}"),
+                        t!("join-couldn-t-scan", problem = problem),
                     )),
                 }
             });
@@ -338,7 +339,7 @@ impl Component for PasteInvite {
             .horizontal()
             .spacing(8.)
             .child(
-                Btn::new("Pegar")
+                Btn::new(t!("join-paste"))
                     .secondary()
                     .small()
                     .icon(IconName::Paste)
@@ -346,7 +347,7 @@ impl Component for PasteInvite {
             )
             .maybe(phone, |r| {
                 r.child(
-                    Btn::new("Escanear QR")
+                    Btn::new(t!("join-scan-qr"))
                         .secondary()
                         .small()
                         .icon(IconName::Scan)
@@ -354,7 +355,7 @@ impl Component for PasteInvite {
                         .on_press(on_scan),
                 )
             });
-        let address = NavRow::new(IconName::Globe, "Conectarme por dirección del coordinador")
+        let address = NavRow::new(IconName::Globe, t!("join-connect-by-coordinator-address"))
             .on_press(move || {
                 close(store).call();
                 let mut nav = store.nav;
@@ -362,16 +363,16 @@ impl Component for PasteInvite {
             });
         let body = vec![
             text(
-                "Pegá el enlace o el código",
+                t!("join-paste-link-or-code"),
                 if phone { 20. } else { 16. },
                 600,
                 p.ink,
             )
             .into_element(),
             TextField::new(value)
-                .label("Enlace o código de invitación")
+                .label(t!("join-invitation-link-or-code"))
                 .placeholder("https://join.acequia.dev/invite#v=1&n=")
-                .helper("Sirve el enlace completo o el código aq- que te pasaron")
+                .helper(t!("join-full-link-works-or-aq-code"))
                 .error(error.read().clone())
                 .mono()
                 .auto_focus()
@@ -382,17 +383,17 @@ impl Component for PasteInvite {
                 .width(Size::fill())
                 .spacing(8.)
                 .padding((2., 0., 0., 0.))
-                .child(caps("SIN INVITACIÓN", p))
+                .child(caps(t!("join-no-invitation"), p))
                 .child(rows(p, vec![address.into_element()]))
                 .into_element(),
         ];
         page(
-            StackHeader::new("Unirse con invitación", close(store)),
+            StackHeader::new(t!("join-join-with-invitation"), close(store)),
             body,
             Some(
                 stack_bar(
                     vec![
-                        Btn::new("Continuar")
+                        Btn::new(t!("join-continue"))
                             .fill()
                             .enabled(!value.read().trim().is_empty())
                             .on_press(submit_button)
@@ -478,16 +479,16 @@ impl Component for Confirm {
         let details = rows(
             p,
             vec![
-                DetailRow::text("Coordinador", invite.coordinator())
+                DetailRow::text(t!("join-coordinator"), invite.coordinator())
                     .height(row_height)
                     .into_element(),
                 DetailRow::mono(
-                    "Huella del coordinador",
+                    t!("join-coordinator-fingerprint"),
                     invite.info.coordinator_fingerprint.clone(),
                 )
                 .height(row_height)
                 .into_element(),
-                DetailRow::mono("Invitación", invite.info.invite.clone())
+                DetailRow::mono(t!("join-invitation"), invite.info.invite.clone())
                     .height(row_height)
                     .into_element(),
             ],
@@ -495,35 +496,35 @@ impl Component for Confirm {
         let what = rect()
             .width(Size::fill())
             .spacing(10.)
-            .child(caps("QUÉ SIGNIFICA UNIRTE", p))
+            .child(caps(t!("join-what-joining-means"), p))
             .child(meaning(
                 IconName::Network,
-                format!("Este equipo recibe una dirección en la red de {org} y llega solo a lo que sus reglas permitan."),
+                t!("join-this-device-gets-address-on-network", org = org),
                 body_size,
                 p,
             ))
             .child(meaning(
                 IconName::Eye,
-                format!("Quien administra {org} ve el nombre de este equipo, su sistema y cuándo se conecta."),
+                t!("join-whoever-runs-sees-this-device-s", org = org),
                 body_size,
                 p,
             ))
             .child(meaning(
                 IconName::Globe,
-                "Tu tráfico de internet no cambia salvo que elijas un exit node.".into(),
+                t!("join-your-internet-traffic-doesn-t-change").into(),
                 body_size,
                 p,
             ));
         let next = invite;
         page(
-            StackHeader::closing("Unirse a una red", close(store)),
+            StackHeader::closing(t!("join-join-network"), close(store)),
             vec![
                 identity.into_element(),
                 details.into_element(),
                 what.into_element(),
                 note(
                     IconName::ShieldAlert,
-                    "Unite solo si esperabas esta invitación. El nombre lo escribió quien creó el enlace; acequia comprueba la clave del coordinador al conectar.",
+                    t!("join-join-only-if-you-were-expecting"),
                     p.warning_subtle,
                     p.warning,
                 ),
@@ -531,11 +532,11 @@ impl Component for Confirm {
             Some(
                 stack_bar(
                     vec![
-                        Btn::new(format!("Unirme a {org}"))
+                        Btn::new(t!("join-join", org = org))
                             .fill()
                             .on_press(move || push(store, JoinStep::Name(next.clone())))
                             .into_element(),
-                        Btn::new("No unirme")
+                        Btn::new(t!("join-don-t-join"))
                             .ghost()
                             .fill()
                             .on_press(move || close(store).call())
@@ -580,7 +581,7 @@ fn start_join(
             }
             Err(e) => {
                 back(store).call();
-                store.snack(Snack::error("join", format!("No se pudo unir: {e}")));
+                store.snack(Snack::error("join", t!("join-couldn-t-join", e = e)));
             }
         }
     });
@@ -622,16 +623,14 @@ impl Component for DeviceName {
         };
         let submit_button = submit.clone();
         page(
-            StackHeader::new(format!("Unirse a {org}"), back(store)),
+            StackHeader::new(t!("join-join-2", org = org), back(store)),
             vec![
                 rect().height(Size::px(4.)).into_element(),
-                text("Cómo se llama este equipo", 16., 600, p.ink).into_element(),
+                text(t!("join-what-this-device-is-called"), 16., 600, p.ink).into_element(),
                 TextField::new(name)
-                    .label("Nombre del dispositivo")
-                    .placeholder("El nombre del sistema")
-                    .helper(format!(
-                        "Así lo ven los demás en {org}. Podés cambiarlo después."
-                    ))
+                    .label(t!("join-device-name"))
+                    .placeholder(t!("join-system-s-name"))
+                    .helper(t!("join-this-is-how-others-in-see", org = org))
                     .auto_focus()
                     .on_submit(submit)
                     .into_element(),
@@ -639,7 +638,7 @@ impl Component for DeviceName {
             Some(
                 stack_bar(
                     vec![
-                        Btn::new(if phone { "Continuar" } else { "Unirme" })
+                        Btn::new(if phone { t!("join-continue") } else { t!("join-join-3") })
                             .fill()
                             .on_press(submit_button)
                             .into_element(),
@@ -690,7 +689,7 @@ impl Component for Permission {
         let invite = self.invite.clone();
         let name = self.name.clone();
         page(
-            StackHeader::new(format!("Unirse a {org}"), back(store)),
+            StackHeader::new(t!("join-join-2", org = org), back(store)),
             vec![
                 rect().height(Size::px(16.)).into_element(),
                 rect()
@@ -701,9 +700,9 @@ impl Component for Permission {
                     .center()
                     .child(Icon::new(IconName::Lock, 30., p.accent_ink))
                     .into_element(),
-                text("Falta un permiso del sistema", 22., 600, p.ink).into_element(),
+                text(t!("join-system-permission-is-missing"), 22., 600, p.ink).into_element(),
                 text(
-                    format!("Para llegar a los equipos de {org}, acequia crea una conexión VPN en este teléfono. {os} te va a pedir confirmarlo."),
+                    t!("join-to-reach-devices-of-acequia-creates", org = org, os = os),
                     16.,
                     400,
                     p.ink_muted,
@@ -715,18 +714,18 @@ impl Component for Permission {
                     vec![
                         fact(
                             IconName::ShieldCheck,
-                            format!("Solo el tráfico hacia {org} pasa por acequia"),
-                            "El resto de internet sale como siempre, salvo que elijas un exit node.",
+                            t!("join-only-traffic-to-goes-through-acequia", org = org),
+                            t!("join-rest-of-internet-goes-out-as"),
                         ),
                         fact(
                             IconName::Eye,
-                            "acequia no lee lo que mandás".into(),
-                            "El tráfico va cifrado de punta a punta entre equipos.",
+                            t!("join-acequia-doesn-t-read-what-you").into(),
+                            t!("join-traffic-is-encrypted-end-to-end"),
                         ),
                         fact(
                             IconName::X,
-                            "Podés desconectarte cuando quieras".into(),
-                            "Desde la app o desde los ajustes de VPN del sistema.",
+                            t!("join-you-can-disconnect-whenever-you-want").into(),
+                            t!("join-from-app-or-from-system-s"),
                         ),
                     ],
                 )
@@ -734,7 +733,7 @@ impl Component for Permission {
             ],
             Some(
                 stack_bar(
-                    vec![Btn::new("Continuar")
+                    vec![Btn::new(t!("join-continue"))
                         .fill()
                         .on_press(move || start_join(store, &backend, invite.clone(), name.clone()))
                         .into_element()],
@@ -838,7 +837,7 @@ impl Component for Connecting {
         };
         let org = self.invite.org();
         let device = if self.name.is_empty() {
-            "este equipo".to_owned()
+            t!("join-this-device").to_owned()
         } else {
             self.name.clone()
         };
@@ -856,9 +855,7 @@ impl Component for Connecting {
             .map(|reason| {
                 note(
                     IconName::Alert,
-                    &format!(
-                        "El coordinador todavía no respondió: {reason}. acequia sigue intentando."
-                    ),
+                    &t!("join-coordinator-hasn-t-answered-yet-acequia", reason = reason),
                     p.warning_subtle,
                     p.warning,
                 )
@@ -871,48 +868,48 @@ impl Component for Connecting {
             close(store).call();
         };
         page(
-            StackHeader::closing(format!("Unirse a {org}"), close(store)),
+            StackHeader::closing(t!("join-join-2", org = org), close(store)),
             vec![
                 rect().height(Size::px(4.)).into_element(),
-                text(format!("Uniéndote a {org}"), 16., 600, p.ink).into_element(),
+                text(t!("join-joining", org = org), 16., 600, p.ink).into_element(),
                 rows(
                     p,
                     vec![
                         progress(
                             first,
                             if registered {
-                                "Coordinador verificado"
+                                t!("join-coordinator-verified")
                             } else {
-                                "Verificando el coordinador"
+                                t!("join-verifying-coordinator")
                             },
                             if registered {
-                                "Su clave coincide con la del enlace".into()
+                                t!("join-its-key-matches-link-s").into()
                             } else {
-                                "Su clave tiene que coincidir con la del enlace".into()
+                                t!("join-its-key-has-to-match-link").into()
                             },
                             p,
                         ),
                         progress(
                             second,
                             if registered {
-                                "Invitación canjeada"
+                                t!("join-invitation-redeemed")
                             } else {
-                                "Canjeando la invitación"
+                                t!("join-redeeming-invitation")
                             },
-                            format!("Registrando {device} en {}", self.invite.info.domain),
+                            t!("join-registering-in", device = device, domain = self.invite.info.domain),
                             p,
                         ),
                         progress(
                             third,
-                            "Configurando la red",
-                            "Dirección, rutas y DNS de este equipo".into(),
+                            t!("join-setting-up-network"),
+                            t!("join-this-device-s-address-routes-and").into(),
                             p,
                         ),
                     ],
                 )
                 .into_element(),
                 text(
-                    "Tarda unos segundos. Si cerrás ahora, la invitación no se usa.",
+                    t!("join-it-takes-few-seconds-if-you"),
                     12.,
                     400,
                     p.ink_subtle,
@@ -926,7 +923,7 @@ impl Component for Connecting {
             Some(
                 stack_bar(
                     vec![
-                        Btn::new("Cancelar")
+                        Btn::new(t!("join-cancel"))
                             .ghost()
                             .fill()
                             .on_press(cancel)
@@ -972,8 +969,8 @@ impl Component for Done {
             .count();
         let access = match groups.as_slice() {
             [] => String::new(),
-            [one] => format!(" con acceso de {one}"),
-            [rest @ .., last] => format!(" con acceso de {} y {last}", rest.join(", ")),
+            [one] => t!("join-with-access-from", one = one),
+            [rest @ .., last] => t!("join-with-access-from-and", value = rest.join(", "), last = last),
         };
         let row_height = if phone { 52. } else { 44. };
         let copy_address = address.clone();
@@ -994,13 +991,13 @@ impl Component for Done {
                             .child(Icon::new(IconName::ShieldCheck, 32., p.accent_ink)),
                     )
                     .child(
-                        text(format!("Ya estás en {org}"), 20., 600, p.ink)
+                        text(t!("join-you-re-in", org = org), 20., 600, p.ink)
                             .text_align(TextAlign::Center)
                             .width(Size::fill()),
                     )
                     .child(
                         text(
-                            format!("{device} se conectó a {}{access}.", self.invite.info.domain),
+                            t!("join-connected-to", device = device, domain = self.invite.info.domain, access = access),
                             13.,
                             400,
                             p.ink_muted,
@@ -1013,17 +1010,17 @@ impl Component for Done {
                 rows(
                     p,
                     vec![
-                        DetailRow::new("Tu dirección", DetailValue::Copy(address))
+                        DetailRow::new(t!("join-your-address"), DetailValue::Copy(address))
                             .height(row_height)
                             .on_press(move || {
                                 platform.copy(&copy_address);
-                                store.snack(Snack::success("copy", "Dirección copiada"));
+                                store.snack(Snack::success("copy", t!("join-address-copied")));
                             })
                             .into_element(),
-                        DetailRow::text("Grupos", groups.join(", "))
+                        DetailRow::text(t!("join-groups"), groups.join(", "))
                             .height(row_height)
                             .into_element(),
-                        DetailRow::text("Dispositivos a tu alcance", reachable.to_string())
+                        DetailRow::text(t!("join-devices-within-reach"), reachable.to_string())
                             .height(row_height)
                             .into_element(),
                     ],
@@ -1033,7 +1030,7 @@ impl Component for Done {
             Some(
                 stack_bar(
                     vec![
-                        Btn::new("Ver la red")
+                        Btn::new(t!("join-see-network"))
                             .fill()
                             .on_press(move || {
                                 close(store).call();
@@ -1089,33 +1086,27 @@ impl Component for Added {
         let (title, body, details) = if switched {
             let address = status.as_ref().map(|s| s.ipv6.clone()).unwrap_or_default();
             (
-                format!("Ya estás en {org}"),
-                format!(
-                    "{org} es tu red activa. {previous} quedó guardada: volvé a ella desde el selector de redes, arriba de todo."
-                ),
+                t!("join-you-re-in", org = org),
+                t!("join-is-your-active-network-was-saved", org = org, previous = previous),
                 vec![
-                    DetailRow::text("Red activa", format!("{org}, {domain}")),
-                    DetailRow::text("Guardada", format!("{previous}, {previous_domain}")),
-                    DetailRow::text("Este equipo", device),
-                    DetailRow::text("Dirección", address),
+                    DetailRow::text(t!("join-active-network"), format!("{org}, {domain}")),
+                    DetailRow::text(t!("join-saved"), format!("{previous}, {previous_domain}")),
+                    DetailRow::text(t!("join-this-device-2"), device),
+                    DetailRow::text(t!("join-address"), address),
                 ],
             )
         } else {
             (
-                format!("{org} quedó guardada"),
+                t!("join-was-saved", org = org),
                 if pending {
-                    format!(
-                        "Seguís en {previous}. Cuando un admin de {domain} apruebe este equipo aparece un aviso en el selector de redes."
-                    )
+                    t!("join-you-re-still-in-when-admin", previous = previous, domain = domain)
                 } else {
-                    format!(
-                        "Seguís en {previous}. Cambiá a {org} cuando la necesites, desde el selector de redes."
-                    )
+                    t!("join-you-re-still-in-switch-to", previous = previous, org = org)
                 },
                 vec![
-                    DetailRow::text("Red activa", format!("{previous}, {previous_domain}")),
-                    DetailRow::text("Guardada", format!("{org}, {domain}")),
-                    DetailRow::text(format!("Este equipo en {org}"), device),
+                    DetailRow::text(t!("join-active-network"), format!("{previous}, {previous_domain}")),
+                    DetailRow::text(t!("join-saved"), format!("{org}, {domain}")),
+                    DetailRow::text(t!("join-this-device-in", org = org), device),
                 ],
             )
         };
@@ -1126,7 +1117,7 @@ impl Component for Added {
         let done = close(store);
         let buttons = if switched {
             vec![
-                Btn::new("Ver la red")
+                Btn::new(t!("join-see-network"))
                     .fill()
                     .on_press(move || {
                         done.call();
@@ -1137,7 +1128,7 @@ impl Component for Added {
         } else {
             let target = saved.as_ref().map(|n| n.id.clone());
             let mut out = vec![
-                Btn::new("Listo")
+                Btn::new(t!("join-done"))
                     .fill()
                     .on_press({
                         let done = done.clone();
@@ -1147,7 +1138,7 @@ impl Component for Added {
             ];
             if let Some(id) = target.filter(|_| !pending) {
                 out.push(
-                    Btn::new(format!("Cambiar a {org} ahora"))
+                    Btn::new(t!("join-switch-to-now", org = org))
                         .secondary()
                         .fill()
                         .on_press(move || {
@@ -1160,7 +1151,7 @@ impl Component for Added {
             out
         };
         page(
-            StackHeader::closing("Unirse con invitación", close(store)),
+            StackHeader::closing(t!("join-join-with-invitation"), close(store)),
             vec![
                 super::hero(
                     Some(
@@ -1234,19 +1225,19 @@ impl Component for Failed {
         let org = self
             .invite
             .as_ref()
-            .map_or_else(|| "la red".to_owned(), Invitation::org);
+            .map_or_else(|| t!("join-network").to_owned(), Invitation::org);
         let domain = self
             .invite
             .as_ref()
             .map(|i| i.info.domain.clone())
             .unwrap_or_default();
         let network_row = || {
-            DetailRow::text("Red", domain.clone())
+            DetailRow::text(t!("join-network-2"), domain.clone())
                 .height(40.)
                 .into_element()
         };
         let selector_row = self.invite.as_ref().map(|i| {
-            DetailRow::mono("Invitación", i.info.invite.clone())
+            DetailRow::mono(t!("join-invitation"), i.info.invite.clone())
                 .height(40.)
                 .into_element()
         });
@@ -1257,7 +1248,7 @@ impl Component for Failed {
         let closer = close(store);
         let close_btn = move || {
             let closer = closer.clone();
-            Btn::new("Cerrar")
+            Btn::new(t!("join-close"))
                 .ghost()
                 .fill()
                 .on_press(move || closer.call())
@@ -1266,11 +1257,11 @@ impl Component for Failed {
         let (title, body, details, buttons): (String, Element, Vec<Element>, Vec<Element>) =
             match &self.problem {
                 JoinProblem::Expired => (
-                    "Esta invitación venció".into(),
-                    plain(&format!("Pedile una nueva a quien te invitó a {org}."), p),
+                    t!("join-this-invitation-expired").into(),
+                    plain(&t!("join-ask-whoever-invited-you-to-for", org = org), p),
                     std::iter::once(network_row()).chain(selector_row).collect(),
                     vec![
-                        Btn::new("Pegar otra invitación")
+                        Btn::new(t!("join-paste-another-invitation"))
                             .fill()
                             .on_press(to_paste)
                             .into_element(),
@@ -1278,14 +1269,14 @@ impl Component for Failed {
                     ],
                 ),
                 JoinProblem::UsedUp => (
-                    "Esta invitación ya se usó".into(),
+                    t!("join-this-invitation-was-already-used").into(),
                     plain(
-                        "Se aceptó en todos los dispositivos que permitía. Cada invitación sirve para los usos que eligió quien la creó.",
+                        t!("join-it-was-accepted-on-every-device"),
                         p,
                     ),
                     std::iter::once(network_row()).chain(selector_row).collect(),
                     vec![
-                        Btn::new("Pegar otra invitación")
+                        Btn::new(t!("join-paste-another-invitation"))
                             .fill()
                             .on_press(to_paste)
                             .into_element(),
@@ -1293,16 +1284,14 @@ impl Component for Failed {
                     ],
                 ),
                 JoinProblem::Revoked => (
-                    "La invitación fue revocada".into(),
+                    t!("join-invitation-was-revoked").into(),
                     plain(
-                        &format!(
-                            "Quien administra {org} la anuló. Si todavía necesitás entrar, pedile una nueva."
-                        ),
+                        &t!("join-whoever-runs-canceled-it-if-you", org = org),
                         p,
                     ),
                     vec![network_row()],
                     vec![
-                        Btn::new("Pegar otra invitación")
+                        Btn::new(t!("join-paste-another-invitation"))
                             .fill()
                             .on_press(to_paste)
                             .into_element(),
@@ -1319,39 +1308,35 @@ impl Component for Failed {
                         .as_ref()
                         .map(Invitation::coordinator)
                         .unwrap_or_default();
-                    let received = received.clone().unwrap_or_else(|| "No la informó".into());
+                    let received = received.clone().unwrap_or_else(|| t!("join-not-reported").into());
                     let which = match key {
-                        PinnedKey::Coordinator => "clave del coordinador",
-                        PinnedKey::Organization => "clave de la organización",
+                        PinnedKey::Coordinator => t!("join-coordinator-key"),
+                        PinnedKey::Organization => t!("join-organization-key"),
                     };
-                    let report = format!(
-                        "acequia: el coordinador {host} no coincide con el enlace ({which}). Huella esperada: {expected}. Huella recibida: {received}."
-                    );
+                    let report = t!("join-acequia-coordinator-doesn-t-match-link", host = host, which = which, expected = expected, received = received);
                     (
-                        "El coordinador no es el del enlace".into(),
+                        t!("join-coordinator-isn-t-link-s").into(),
                         emphasis(
-                            &format!(
-                                "{host} respondió con otra clave. Puede ser un error de configuración o alguien haciéndose pasar por {org}. "
-                            ),
-                            "No te uniste",
-                            " y no se envió nada.",
+                            &t!("join-answered-with-different-key-it-may", host = host, org = org),
+                            t!("join-you-didn-t-join"),
+                            t!("join-and-nothing-was-sent"),
                             p,
                         ),
                         vec![
-                            DetailRow::mono("Huella esperada", expected.clone())
+                            DetailRow::mono(t!("join-expected-fingerprint"), expected.clone())
                                 .height(40.)
                                 .into_element(),
-                            DetailRow::mono("Huella recibida", received)
+                            DetailRow::mono(t!("join-received-fingerprint"), received)
                                 .height(40.)
                                 .into_element(),
                         ],
                         vec![
-                            Btn::new("Copiar detalles")
+                            Btn::new(t!("join-copy-details"))
                                 .secondary()
                                 .fill()
                                 .on_press(move || {
                                     platform.copy(&report);
-                                    store.snack(Snack::success("copy", "Detalles copiados"));
+                                    store.snack(Snack::success("copy", t!("join-details-copied")));
                                 })
                                 .into_element(),
                             close_btn(),
@@ -1376,34 +1361,32 @@ impl Component for Failed {
                         }
                     };
                     (
-                        format!("Este equipo ya está en {active}"),
+                        t!("join-this-device-is-already-in", active = active),
                         emphasis(
-                            "El enlace es para ",
+                            t!("join-link-is-for"),
                             &org,
-                            &format!(
-                                " ({domain}). acequia guarda varias redes y usa una a la vez."
-                            ),
+                            &t!("join-acequia-keeps-several-networks-and-uses", domain = domain),
                             p,
                         ),
                         vec![
-                            DetailRow::text("Red activa", format!("{active}, {active_domain}"))
+                            DetailRow::text(t!("join-active-network"), format!("{active}, {active_domain}"))
                                 .height(40.)
                                 .into_element(),
-                            DetailRow::text("Red del enlace", format!("{org}, {domain}"))
+                            DetailRow::text(t!("join-link-s-network"), format!("{org}, {domain}"))
                                 .height(40.)
                                 .into_element(),
                         ],
                         vec![
-                            Btn::new("Agregar y cambiar")
+                            Btn::new(t!("join-add-and-switch"))
                                 .fill()
                                 .on_press(next(true))
                                 .into_element(),
-                            Btn::new("Agregar sin cambiar")
+                            Btn::new(t!("join-add-without-switching"))
                                 .secondary()
                                 .fill()
                                 .on_press(next(false))
                                 .into_element(),
-                            Btn::new("Cancelar")
+                            Btn::new(t!("join-cancel"))
                                 .ghost()
                                 .fill()
                                 .on_press(move || close(store).call())
@@ -1412,16 +1395,14 @@ impl Component for Failed {
                     )
                 }
                 JoinProblem::AlreadyMember { device } => (
-                    format!("Ya estás en {org}"),
+                    t!("join-you-re-in", org = org),
                     plain(
-                        &format!(
-                            "{device} ya es parte de {domain}; no hace falta usar la invitación. Sigue disponible para otro equipo."
-                        ),
+                        &t!("join-is-already-part-of-there-s", device = device, domain = domain),
                         p,
                     ),
                     vec![],
                     vec![
-                        Btn::new(format!("Abrir {org}"))
+                        Btn::new(t!("join-open", org = org))
                             .fill()
                             .on_press(move || {
                                 close(store).call();
@@ -1432,14 +1413,14 @@ impl Component for Failed {
                     ],
                 ),
                 JoinProblem::Damaged => (
-                    "El enlace está incompleto".into(),
+                    t!("join-link-is-incomplete").into(),
                     plain(
-                        "Falta parte del enlace o se copió con espacios de más. Copialo de nuevo completo o escaneá el QR.",
+                        t!("join-part-of-link-is-missing-or"),
                         p,
                     ),
                     vec![],
                     vec![
-                        Btn::new("Pegar de nuevo")
+                        Btn::new(t!("join-paste-again"))
                             .fill()
                             .on_press(to_paste)
                             .into_element(),
@@ -1447,14 +1428,14 @@ impl Component for Failed {
                     ],
                 ),
                 JoinProblem::TooManyNetworks { limit, .. } => (
-                    format!("Ya guardaste {limit} redes"),
+                    t!("join-you-already-saved-networks", limit = limit),
                     plain(
-                        "Quitá una red que ya no uses desde Ajustes, Redes, y abrí el enlace de nuevo.",
+                        t!("join-remove-network-you-no-longer-use"),
                         p,
                     ),
                     vec![],
                     vec![
-                        Btn::new("Ver las redes")
+                        Btn::new(t!("join-see-networks"))
                             .fill()
                             .on_press(move || {
                                 close(store).call();
@@ -1470,7 +1451,7 @@ impl Component for Failed {
                         .as_ref()
                         .map(Invitation::coordinator)
                         .filter(|host| !host.is_empty())
-                        .unwrap_or_else(|| "El coordinador".to_owned());
+                        .unwrap_or_else(|| t!("join-coordinator-2").to_owned());
                     // Only a first network registers on the active
                     // session: giving up there stops its retries.
                     let first = self.invite.as_ref().is_some_and(|i| i.previous.is_none());
@@ -1495,26 +1476,24 @@ impl Component for Failed {
                     };
                     let details = std::iter::once(network_row())
                         .chain(reason.clone().map(|reason| {
-                            DetailRow::text("Último error", reason)
+                            DetailRow::text(t!("join-last-error"), reason)
                                 .height(40.)
                                 .into_element()
                         }))
                         .collect();
                     (
-                        "No hay contacto con el coordinador".into(),
+                        t!("join-no-contact-with-coordinator").into(),
                         plain(
-                            &format!(
-                                "{host} no registró este equipo a tiempo. Revisá la conexión y volvé a intentar."
-                            ),
+                            &t!("join-didn-t-register-this-device-in", host = host),
                             p,
                         ),
                         details,
                         vec![
-                            Btn::new("Volver a intentar")
+                            Btn::new(t!("join-try-again"))
                                 .fill()
                                 .on_press(retry)
                                 .into_element(),
-                            Btn::new("Cancelar")
+                            Btn::new(t!("join-cancel"))
                                 .ghost()
                                 .fill()
                                 .on_press(move || {
@@ -1526,14 +1505,14 @@ impl Component for Failed {
                     )
                 }
                 JoinProblem::NewerVersion => (
-                    "Actualizá acequia para usar este enlace".into(),
+                    t!("join-update-acequia-to-use-this-link").into(),
                     plain(
-                        "El enlace usa un formato más nuevo que esta versión de la app. Actualizá y volvé a abrirlo; la invitación sigue sirviendo.",
+                        t!("join-link-uses-newer-format-than-this"),
                         p,
                     ),
                     vec![],
                     vec![
-                        Btn::new("Buscar actualización")
+                        Btn::new(t!("join-check-for-updates"))
                             .fill()
                             .on_press(move || {
                                 platform.open("https://github.com/SergioRibera/acequia/releases");
@@ -1577,7 +1556,7 @@ impl Component for Failed {
             let active = previous.map_or_else(|| domain.clone(), |(label, _)| label);
             body_els.push(
                 text(
-                    format!("Si cambiás, este equipo sale de {active} hasta que vuelvas desde el selector de redes. El siguiente paso muestra la red nueva antes de unirte."),
+                    t!("join-if-you-switch-this-device-leaves", active = active),
                     12.,
                     400,
                     p.ink_subtle,
@@ -1587,7 +1566,7 @@ impl Component for Failed {
             );
         }
         page(
-            StackHeader::closing("Unirse con invitación", close(store)),
+            StackHeader::closing(t!("join-join-with-invitation"), close(store)),
             body_els,
             Some(stack_bar(buttons, p).into_element()),
         )
