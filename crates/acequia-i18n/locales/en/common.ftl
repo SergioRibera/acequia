@@ -38,3 +38,22 @@ count-people = { $count ->
 
 # The last two names of a list: "devs and home", "a, b and c".
 list-and = { $rest } and { $last }
+
+# How long ago something happened.
+ago-now = now
+ago-minutes = { $n } min ago
+ago-hours = { $n } h ago
+ago-yesterday = yesterday
+ago-days = { $n ->
+    [one] 1 day ago
+   *[other] { $n } days ago
+}
+ago-weeks = { $n ->
+    [one] 1 week ago
+   *[other] { $n } weeks ago
+}
+ago-months = { $n ->
+    [one] 1 month ago
+   *[other] { $n } months ago
+}
+ago-over-a-year = over a year ago

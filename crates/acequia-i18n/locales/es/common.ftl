@@ -44,3 +44,22 @@ count-people = { $count ->
 
 # Los dos últimos nombres de una lista: "devs y hogar", "a, b y c".
 list-and = { $rest } y { $last }
+
+# Cuánto hace que pasó algo.
+ago-now = ahora
+ago-minutes = hace { $n } min
+ago-hours = hace { $n } h
+ago-yesterday = ayer
+ago-days = hace { $n } { $n ->
+    [one] día
+   *[other] días
+}
+ago-weeks = hace { $n } { $n ->
+    [one] semana
+   *[other] semanas
+}
+ago-months = hace { $n } { $n ->
+    [one] mes
+   *[other] meses
+}
+ago-over-a-year = hace más de un año

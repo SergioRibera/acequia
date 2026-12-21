@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use acequia_i18n::t;
+
 mod integrations;
 mod networks;
 
@@ -20,7 +22,7 @@ ids!(
     DeviceId, UserId, GroupId, RuleId, RequestId, InviteId, ShareId, TokenId, WebhookId
 );
 
-/// Seconds elapsed since an event, rendered as "hace 2 h".
+/// Seconds elapsed since an event, rendered as "hace 2 h" or "2 h ago".
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub struct Ago(pub u64);
 
@@ -28,11 +30,11 @@ impl fmt::Display for Ago {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = self.0;
         match s {
-            0..=59 => f.write_str("ahora"),
-            60..=3_599 => write!(f, "hace {} min", s / 60),
-            3_600..=86_399 => write!(f, "hace {} h", s / 3_600),
-            86_400..=172_799 => f.write_str("ayer"),
-            _ => write!(f, "hace {} días", s / 86_400),
+            0..=59 => f.write_str(t!("ago-now")),
+            60..=3_599 => f.write_str(&t!("ago-minutes", n = s / 60)),
+            3_600..=86_399 => f.write_str(&t!("ago-hours", n = s / 3_600)),
+            86_400..=172_799 => f.write_str(t!("ago-yesterday")),
+            _ => f.write_str(&t!("ago-days", n = s / 86_400)),
         }
     }
 }
