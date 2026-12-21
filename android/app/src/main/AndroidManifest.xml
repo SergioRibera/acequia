@@ -7,11 +7,12 @@
         android:icon="${istmoIcon}"
         android:hasCode="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
-        <!-- IstmoGameActivity starts the runtime and registers every plugin
-             (generated `IstmoPluginRegistry`) before the Rust entry point
-             runs. Subclass it to add Kotlin behaviour. -->
+        <!-- AcequiaActivity is IstmoGameActivity, which starts the runtime
+             and registers every plugin (generated `IstmoPluginRegistry`)
+             before the Rust entry point runs, ending its process when it
+             is destroyed for good (winit cannot tear it down otherwise). -->
         <activity
-            android:name="dev.istmo.runtime.IstmoGameActivity"
+            android:name="rs.sergioribera.acequia.AcequiaActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|density|uiMode">
