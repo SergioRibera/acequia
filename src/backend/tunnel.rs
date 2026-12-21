@@ -78,6 +78,7 @@ impl TunnelTransport {
                 last: Mutex::new(last),
                 cache,
                 topics: Mutex::new(Topics::default()),
+                local: Mutex::new(Vec::new()),
             }),
         })
     }
@@ -95,6 +96,11 @@ struct Tunnel {
     /// union and filters what it receives, and a node started again is
     /// told the union before anything else.
     topics: Mutex<Topics>,
+    /// The app's live subscriptions, to hand them what a node started
+    /// again answers when it is told the topics: it publishes nothing of
+    /// what happened before, so without this the screens would keep the
+    /// state from before the start until the next change.
+    local: Mutex<Vec<flume::Sender<Vec<u8>>>>,
 }
 
 impl Tunnel {
@@ -112,15 +118,34 @@ impl Tunnel {
         if !topics.any() {
             return;
         }
-        if let Err(error) = self
+        let snapshot = match self
             .send(
                 &AppMessage::Subscribe(topics),
                 answer_wait(&Request::Status),
             )
             .await
         {
-            log::warn!("the tunnel was not told the app's topics: {error}");
-        }
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                log::warn!("the tunnel was not told the app's topics: {error}");
+                return;
+            }
+        };
+        let Ok(events) = codec::decode::<Vec<Event>>(&snapshot, MAX_MESSAGE_BYTES as usize) else {
+            return;
+        };
+        let encoded: Vec<Vec<u8>> = events
+            .iter()
+            .filter_map(|event| codec::encode(event).ok())
+            .collect();
+        self.local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|subscription| {
+                encoded
+                    .iter()
+                    .all(|event| subscription.send(event.clone()).is_ok())
+            });
     }
 
     fn remember(&self, reply: &Response) {
@@ -412,6 +437,10 @@ impl Tunnel {
             .tunnel_messages()
             .map_err(|error| TransportError::new(TunnelUnreachable::Plugin(error.to_string())))?;
         let (events, receiver) = flume::unbounded();
+        self.local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(events.clone());
         std::thread::Builder::new()
             .name("acequia-tunnel-events".into())
             .spawn(move || {
