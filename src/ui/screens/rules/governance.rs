@@ -38,17 +38,17 @@ impl Component for DevicePicker {
         let mut open = use_state(|| false);
         let hovered = *state.hovered.read();
         let (title, detail) = self.selected.as_ref().map_or_else(
-            || ("Elegí un dispositivo".to_owned(), String::new()),
+            || (t!("governance-choose-device").to_owned(), String::new()),
             |peer| {
                 (
                     peer.name.clone(),
-                    format!(
-                        "De {}, en {}",
-                        peer.owner,
-                        if peer.groups.is_empty() {
-                            "ningún grupo".into()
+                    t!(
+                        "governance-owner-in-groups",
+                        owner = peer.owner,
+                        groups = if peer.groups.is_empty() {
+                            t!("governance-no-group").to_owned()
                         } else {
-                            peer.groups.join(" y ")
+                            peer.groups.join(t!("governance-groups-joiner"))
                         }
                     ),
                 )
@@ -155,32 +155,32 @@ impl Component for CheckAccessScreen {
         let now = matches!(*moment.read(), Moment::Now);
         let mut body = vec![
             DevicePicker {
-                label: "Desde".into(),
+                label: t!("governance-from").into(),
                 selected: selected(*from.read()),
                 options: candidates.clone(),
                 on_pick: pick(from, candidates.clone()),
             }
             .into_element(),
             DevicePicker {
-                label: "Hacia".into(),
+                label: t!("governance-to").into(),
                 selected: selected(*to.read()),
                 options: candidates.clone(),
                 on_pick: pick(to, candidates),
             }
             .into_element(),
             ValueField {
-                label: "Momento".into(),
+                label: t!("governance-moment").into(),
                 icon: IconName::Clock,
                 value: if now {
-                    "Ahora".into()
+                    t!("governance-now").into()
                 } else {
-                    "Sábado 10:15".into()
+                    t!("governance-saturday-10-15").into()
                 },
                 helper: None,
                 helper_color: None,
                 on_press: Action::new(move || {
                     moment.set(if now {
-                        Moment::At("Sábado 10:15".into())
+                        Moment::At(t!("governance-saturday-10-15").into())
                     } else {
                         Moment::Now
                     });
@@ -196,19 +196,19 @@ impl Component for CheckAccessScreen {
                 |e| {
                     let mut out = Vec::new();
                     let (tone, icon, title) = match e.verdict {
-                        Verdict::Allowed => (Tone::Success, IconName::Check, "Permitido"),
+                        Verdict::Allowed => (Tone::Success, IconName::Check, t!("governance-allowed")),
                         Verdict::BlockedByRule => {
-                            (Tone::Danger, IconName::Ban, "Bloqueado por una regla")
+                            (Tone::Danger, IconName::Ban, t!("governance-blocked-by-rule"))
                         }
                         Verdict::NoRule => {
-                            (Tone::Danger, IconName::Alert, "Sin regla que lo permita")
+                            (Tone::Danger, IconName::Alert, t!("governance-no-rule-allows-it"))
                         }
-                        Verdict::NotNow => (Tone::Warning, IconName::Clock, "No permitido ahora"),
+                        Verdict::NotNow => (Tone::Warning, IconName::Clock, t!("governance-not-allowed-now")),
                     };
                     out.push(verdict(tone, icon, title, &e.summary, p).into_element());
                     match e.verdict {
                         Verdict::Allowed => {
-                            out.push(caps("Por qué", p).into_element());
+                            out.push(caps(t!("governance-why"), p).into_element());
                             for rule in &e.deciding {
                                 out.push(
                                     RuleCard::new(rule.clone())
@@ -242,7 +242,7 @@ impl Component for CheckAccessScreen {
                                 );
                             }
                             if !e.overridden.is_empty() {
-                                out.push(caps("Superada por el bloqueo", p).into_element());
+                                out.push(caps(t!("governance-overridden-by-block"), p).into_element());
                                 for rule in &e.overridden {
                                     out.push(
                                         RuleCard::new(rule.clone())
@@ -275,7 +275,7 @@ impl Component for CheckAccessScreen {
                         }
                         Verdict::NoRule => {
                             out.push(
-                                Btn::new("Crear regla")
+                                Btn::new(t!("governance-create-rule"))
                                     .fill()
                                     .on_press(move || {
                                         let mut draft = store.draft;
@@ -291,7 +291,7 @@ impl Component for CheckAccessScreen {
             ));
         }
         page(
-            StackHeader::new("Probar acceso", store.back_action()),
+            StackHeader::new(t!("governance-test-access"), store.back_action()),
             body,
             None,
         )
@@ -320,7 +320,7 @@ impl Component for HistoryScreen {
             .spacing(6.)
             .content(Content::wrap_spacing(6.))
             .width(Size::fill());
-        for (i, label) in ["Todo", "Hechos por mí", "De una regla"]
+        for (i, label) in [t!("governance-all"), t!("governance-made-by-me"), t!("governance-of-one-rule")]
             .into_iter()
             .enumerate()
         {
@@ -337,7 +337,7 @@ impl Component for HistoryScreen {
         let mut body = vec![chips.into_element()];
         body.extend(loaded(&history.state.read(), p, move || history.reload(), |list| {
             if list.is_empty() {
-                return vec![EmptyState::new(IconName::Clock, "Sin versiones", "No hay cambios con este filtro.").into_element()];
+                return vec![EmptyState::new(IconName::Clock, t!("governance-no-versions"), t!("governance-no-changes-with-this-filter")).into_element()];
             }
             let items = list
                 .iter()
@@ -345,18 +345,18 @@ impl Component for HistoryScreen {
                     let version = v.version;
                     let mut pills = rect().horizontal().spacing(6.);
                     if v.lose > 0 {
-                        pills = pills.child(pill(&format!("{} pierden acceso", v.lose), PillTone::Loss, p));
+                        pills = pills.child(pill(&t!("governance-1-loses-access-lose-access", lose = v.lose), PillTone::Loss, p));
                     }
                     if let Some(a) = &v.approver {
-                        pills = pills.child(pill(&format!("Aprobó {a}"), PillTone::Info, p));
+                        pills = pills.child(pill(&t!("governance-approved-by", a = a), PillTone::Info, p));
                     }
                     HistoryRow { version, author: format!("{}, {}", v.author, v.when), summary: v.summary.clone(), current: v.current, pills: pills.into_element(), action: Action::new(move || store.go(Route::Version(version))) }.into_element()
                 })
                 .collect();
-            vec![rows(p, items).into_element(), hint("Una versión por cambio. Se guardan todas; volver atrás crea una versión nueva.", p).into_element()]
+            vec![rows(p, items).into_element(), hint(t!("governance-one-version-per-change-they-re"), p).into_element()]
         }));
         page(
-            StackHeader::new("Historial de reglas", store.back_action()),
+            StackHeader::new(t!("governance-rule-history"), store.back_action()),
             body,
             None,
         )
@@ -396,7 +396,7 @@ impl Component for HistoryRow {
                     .child(line(self.author.clone(), 12., 400, p.ink_subtle).width(Size::flex(1.)))
                     .maybe(self.current, |r| {
                         r.child(
-                            ChipItem::new("Actual")
+                            ChipItem::new(t!("governance-current"))
                                 .tone(ChipTone::Selected)
                                 .icon(IconName::Shield),
                         )
@@ -432,53 +432,53 @@ impl Component for VersionScreen {
             move || version.reload(),
             |pv| {
                 let mut info = card(p).padding(12.).spacing(8.).child(stat_row(
-                    "Pidió",
+                    t!("governance-requested-by"),
                     pv.requested_at.clone(),
                     p.ink,
                     p,
                 ));
                 if let Some(a) = &pv.approved_at {
-                    info = info.child(stat_row("Aprobó", a.clone(), p.ink, p));
+                    info = info.child(stat_row(t!("governance-approved-by-2"), a.clone(), p.ink, p));
                 }
                 if let Some(n) = &pv.note {
-                    info = info.child(stat_row("Nota", n.clone(), p.ink, p));
+                    info = info.child(stat_row(t!("governance-note"), n.clone(), p.ink, p));
                 }
                 let mut out = vec![info.into_element()];
                 if let Some(rule) = &pv.rule {
                     out.push(
                         RuleCard::new(rule.clone())
                             .mode(CardMode::Plain)
-                            .note("Nueva en esta versión")
+                            .note(t!("governance-new-in-this-version"))
                             .into_element(),
                     );
                 }
                 let count = |n: u32| {
                     if n == 0 {
-                        "Nadie".to_owned()
+                        t!("governance-nobody").to_owned()
                     } else {
                         t!("count-devices", count = n)
                     }
                 };
-                out.push(caps("Al aplicarla", p).into_element());
+                out.push(caps(t!("governance-when-applied"), p).into_element());
                 out.push(
                     card(p)
                         .padding(12.)
                         .spacing(8.)
                         .child(stat_row(
-                            "Ganaron acceso",
+                            t!("governance-gained-access"),
                             count(pv.gain),
                             if pv.gain > 0 { p.success } else { p.ink },
                             p,
                         ))
                         .child(stat_row(
-                            "Perdieron acceso",
+                            t!("governance-lost-access"),
                             count(pv.lose),
                             if pv.lose > 0 { p.danger } else { p.ink },
                             p,
                         ))
                         .into_element(),
                 );
-                out.push(note("Deshacer muestra primero el impacto de hoy y, si hay más de un admin de red, se envía para aprobación.", p).into_element());
+                out.push(note(t!("governance-undo-first-shows-today-s-impact"), p).into_element());
                 out
             },
         );
@@ -492,12 +492,12 @@ impl Component for VersionScreen {
         let bar = action_bar(
             None,
             vec![
-                Btn::new("Deshacer este cambio")
+                Btn::new(t!("governance-undo-this-change"))
                     .secondary()
                     .fill()
                     .on_press(review(Change::Undo { version: v }))
                     .into_element(),
-                Btn::new(format!("Volver a v{v}"))
+                Btn::new(t!("governance-go-back-to-v", v = v))
                     .fill()
                     .on_press(review(Change::Restore { version: v }))
                     .into_element(),
@@ -542,7 +542,7 @@ impl Component for RolesScreen {
                             .on_press(move || store.go(Route::Role(role)));
                         if r.role == Role::NetworkAdmin && r.members > 1 {
                             row = row.extra(rect().padding((4., 0., 0., 0.)).child(pill(
-                                "Cambios con aprobación",
+                                t!("governance-changes-need-approval"),
                                 PillTone::Wait,
                                 p,
                             )));
@@ -551,13 +551,13 @@ impl Component for RolesScreen {
                     })
                     .collect();
                 vec![
-                lead("Cada rol decide qué puede ver y cambiar una persona. Una persona puede tener varios.", p).into_element(),
+                lead(t!("governance-each-role-decides-what-person-can"), p).into_element(),
                 rows(p, items).into_element(),
-                note("Solo un propietario asigna roles. Siempre queda al menos un propietario.", p).into_element(),
+                note(t!("governance-only-owner-assigns-roles-there-s"), p).into_element(),
             ]
             },
         );
-        page(StackHeader::new("Roles", store.back_action()), body, None)
+        page(StackHeader::new(t!("governance-roles"), store.back_action()), body, None)
     }
 }
 
@@ -603,12 +603,12 @@ impl Component for RoleScreen {
                                             detail.reload();
                                             store.snack(Snack::success(
                                                 "role",
-                                                "Persona quitada del rol",
+                                                t!("governance-person-removed-from-role"),
                                             ));
                                         }
                                         Err(e) => store.snack(Snack::error(
                                             "role",
-                                            format!("No se pudo quitar: {e}"),
+                                            t!("governance-couldn-t-remove", e = e),
                                         )),
                                     }
                                 });
@@ -620,7 +620,7 @@ impl Component for RoleScreen {
                 if d.can_assign {
                     let backend = backend.clone();
                     items.push(
-                        ResultRow::new(IconName::Plus, "Agregar persona", "")
+                        ResultRow::new(IconName::Plus, t!("governance-add-person"), "")
                             .tone(TileTone::Accent)
                             .end(ResultEnd::Nothing)
                             .on_press(move || {
@@ -631,7 +631,7 @@ impl Component for RoleScreen {
                                         detail.reload();
                                         store.snack(Snack::success(
                                             "role",
-                                            "Lucía Gómez agregada al rol",
+                                            t!("governance-lucia-gomez-added-to-role"),
                                         ));
                                     }
                                 });
@@ -645,7 +645,7 @@ impl Component for RoleScreen {
                     perms = perms.child(condition(IconName::Check, perm, p.ink));
                 }
                 vec![
-                caps(&format!("Personas ({})", d.members.len()), p).into_element(),
+                caps(&t!("governance-people", count = d.members.len()), p).into_element(),
                 rows(p, items).into_element(),
                 card(p)
                     .padding(12.)
@@ -656,11 +656,11 @@ impl Component for RoleScreen {
                             .cross_align(Alignment::center())
                             .spacing(6.)
                             .child(rect().width(Size::px(8.)).height(Size::px(8.)).corner_radius(4.).background(if active { p.status_connected } else { p.border_strong }))
-                            .child(line(if active { "Aprobación activa" } else { "Aprobación inactiva" }, 12., 600, if active { p.success } else { p.ink_muted })),
+                            .child(line(if active { t!("governance-approval-on") } else { t!("governance-approval-off") }, 12., 600, if active { p.success } else { p.ink_muted })),
                     )
-                    .child(hint("Con 2 o más personas, cada cambio lo aprueba otra persona de este rol o un propietario. Nadie aprueba sus propios cambios. Con una sola persona, los cambios se aplican al confirmar.", p))
+                    .child(hint(t!("governance-with-2-or-more-people-each"), p))
                     .into_element(),
-                caps("Puede", p).into_element(),
+                caps(t!("governance-can"), p).into_element(),
                 perms.into_element(),
             ]
             },
@@ -692,9 +692,9 @@ impl Component for ExitNodesScreen {
                 let pending: Vec<_> = with(ExitApproval::Pending).collect();
                 let active: Vec<_> = with(ExitApproval::Approved).collect();
                 let rejected: Vec<_> = with(ExitApproval::Rejected).collect();
-                let mut out = vec![lead("Dispositivos que ofrecen salir a internet. Quién los usa se decide con reglas.", p).into_element()];
+                let mut out = vec![lead(t!("governance-devices-that-offer-way-out-to"), p).into_element()];
                 if !pending.is_empty() {
-                    out.push(caps(&format!("Por aprobar ({})", pending.len()), p).into_element());
+                    out.push(caps(&t!("governance-to-approve", count = pending.len()), p).into_element());
                     for n in pending {
                         let decide = |approve: bool| {
                             let backend = backend.clone();
@@ -710,19 +710,19 @@ impl Component for ExitNodesScreen {
                                             store.snack(Snack::success(
                                                 "exit",
                                                 if approve {
-                                                    format!("{name} aprobado como exit node")
+                                                    t!("governance-approved-as-exit-node", name = name)
                                                 } else {
-                                                    format!("{name} rechazado")
+                                                    t!("governance-rejected", name = name)
                                                 },
                                             ));
                                         }
                                         Ok(_) => store.snack(Snack::info(
                                             "exit",
-                                            "Solicitud enviada para aprobación",
+                                            t!("governance-request-sent-for-approval"),
                                         )),
                                         Err(e) => store.snack(Snack::error(
                                             "exit",
-                                            format!("No se pudo decidir: {e}"),
+                                            t!("governance-couldn-t-decide", e = e),
                                         )),
                                     }
                                 });
@@ -737,7 +737,7 @@ impl Component for ExitNodesScreen {
                                         n.detail.clone(),
                                     )
                                     .tone(TileTone::Warning)
-                                    .end(ResultEnd::Pill("Por aprobar".into(), PillTone::Wait)),
+                                    .end(ResultEnd::Pill(t!("governance-to-approve-2").into(), PillTone::Wait)),
                                 )
                                 .child(
                                     rect()
@@ -745,12 +745,12 @@ impl Component for ExitNodesScreen {
                                         .spacing(8.)
                                         .padding((0., 12., 12., 12.))
                                         .child(
-                                            Btn::new("Rechazar")
+                                            Btn::new(t!("governance-reject"))
                                                 .secondary()
                                                 .small()
                                                 .on_press(decide(false)),
                                         )
-                                        .child(Btn::new("Aprobar").small().on_press(decide(true))),
+                                        .child(Btn::new(t!("governance-approve")).small().on_press(decide(true))),
                                 )
                                 .into_element(),
                         );
@@ -760,14 +760,14 @@ impl Component for ExitNodesScreen {
                     out.push(
                         EmptyState::new(
                             IconName::Globe,
-                            "Ningún dispositivo ofrece salida",
-                            "Un equipo de la red se ofrece con acequia exit advertise; después lo aprobás acá.",
+                            t!("governance-no-device-offers-exit"),
+                            t!("governance-device-of-network-offers-itself-with"),
                         )
                         .into_element(),
                     );
                     return out;
                 }
-                out.push(caps(&format!("Activos ({})", active.len()), p).into_element());
+                out.push(caps(&t!("governance-active", count = active.len()), p).into_element());
                 for n in active {
                     let status = rect()
                         .horizontal()
@@ -786,9 +786,9 @@ impl Component for ExitNodesScreen {
                         )
                         .child(line(
                             if n.online {
-                                "En línea"
+                                t!("governance-online")
                             } else {
-                                "Sin conexión"
+                                t!("governance-offline")
                             },
                             12.,
                             600,
@@ -815,26 +815,26 @@ impl Component for ExitNodesScreen {
                     if n.online {
                         c = c
                             .child(stat_row(
-                                "Latencia desde acá",
+                                t!("governance-latency-from-here"),
                                 n.latency_ms
-                                    .map_or_else(|| "Sin dato".into(), |l| format!("{l} ms")),
+                                    .map_or_else(|| t!("governance-no-data").into(), |l| format!("{l} ms")),
                                 p.ink,
                                 p,
                             ))
                             .child(stat_row(
-                                "Usándolo ahora",
+                                t!("governance-using-it-now"),
                                 t!("count-devices", count = n.users_now),
                                 p.ink,
                                 p,
                             ))
                             .child(stat_row(
-                                "Reglas que lo usan",
+                                t!("governance-rules-that-use-it"),
                                 n.rules.to_string(),
                                 p.ink,
                                 p,
                             ))
                             .child(TextLink::new(
-                                format!("Ver las {} reglas", n.rules),
+                                t!("governance-see-rules", rules = n.rules),
                                 p.accent_ink,
                                 Action::new(move || store.back_to_rules()),
                             ));
@@ -842,7 +842,7 @@ impl Component for ExitNodesScreen {
                     out.push(c.into_element());
                 }
                 if !rejected.is_empty() {
-                    out.push(caps(&format!("Rechazados ({})", rejected.len()), p).into_element());
+                    out.push(caps(&t!("governance-rejected-2", count = rejected.len()), p).into_element());
                     for n in rejected {
                         out.push(
                             card(p)
@@ -852,18 +852,18 @@ impl Component for ExitNodesScreen {
                                         n.name.clone(),
                                         n.detail.clone(),
                                     )
-                                    .end(ResultEnd::Pill("Rechazado".into(), PillTone::Neutral)),
+                                    .end(ResultEnd::Pill(t!("governance-rejected-3").into(), PillTone::Neutral)),
                                 )
                                 .into_element(),
                         );
                     }
-                    out.push(hint("Siguen rechazados aunque se vuelvan a ofrecer; si lo ofrecen en otra región, vuelve a pedir aprobación.", p).into_element());
+                    out.push(hint(t!("governance-they-stay-rejected-even-if-offered"), p).into_element());
                 }
                 out
             },
         );
         page(
-            StackHeader::new("Exit nodes", store.back_action()),
+            StackHeader::new(t!("governance-exit-nodes"), store.back_action()),
             body,
             None,
         )
@@ -894,8 +894,8 @@ impl Component for SharesScreen {
             move || shares.reload(),
             |list| {
                 let mut out = vec![
-                Segmented::new(&["Ofrecemos", "Recibimos"], tab).on_select(move |i| offered.set(i)).into_element(),
-                lead(if tab == 0 { "Grupos que otras organizaciones pueden usar en sus reglas. Ellos deciden quién de su lado accede; vos decidís qué se ofrece." } else { "Grupos que otras organizaciones nos ofrecen. Los usás como destino en tus reglas." }, p).into_element(),
+                Segmented::new(&[t!("governance-we-offer"), t!("governance-we-receive")], tab).on_select(move |i| offered.set(i)).into_element(),
+                lead(if tab == 0 { t!("governance-groups-other-organizations-can-use-in") } else { t!("governance-groups-other-organizations-offer-us-you") }, p).into_element(),
             ];
                 for s in list.iter().filter(|s| s.offered == (tab == 0)) {
                     let head = rect()
@@ -913,12 +913,12 @@ impl Component for SharesScreen {
                             ),
                         )
                         .child(
-                            Toggle::new(s.enabled, format!("Compartir {}", s.group))
+                            Toggle::new(s.enabled, t!("governance-share", group = s.group))
                                 .locked(s.pending)
                                 .on_change(move || {
                                     store.snack(Snack::info(
                                         "share",
-                                        "El cambio se envía para aprobación",
+                                        t!("governance-change-is-sent-for-approval"),
                                     ));
                                 }),
                         );
@@ -929,15 +929,12 @@ impl Component for SharesScreen {
                         p.ink,
                     ));
                     if s.pending {
-                        c = c.child(pill("Pendiente: nuevo compartido", PillTone::Wait, p));
+                        c = c.child(pill(t!("governance-pending-new-share"), PillTone::Wait, p));
                     } else {
                         c = c
                             .child(condition(
                                 IconName::Server,
-                                &format!(
-                                    "{} dispositivos, con los nombres que elegiste",
-                                    s.devices
-                                ),
+                                &t!("governance-1-device-with-names-you-chose", devices = s.devices),
                                 p.ink_muted,
                             ))
                             .child(condition(IconName::Users, &s.used_by, p.ink_muted));
@@ -948,9 +945,9 @@ impl Component for SharesScreen {
             },
         );
         page(
-            StackHeader::new("Compartidos", store.back_action()).action(
+            StackHeader::new(t!("governance-shares"), store.back_action()).action(
                 IconName::Plus,
-                "Nuevo compartido",
+                t!("governance-new-share"),
                 move || store.go(Route::NewFederation),
             ),
             body,
@@ -972,8 +969,8 @@ impl Component for DnsGroupScreen {
         let id = self.id;
         let group = use_load(move |b| b.dns_group(id));
         let title = group.state.read().ready().map_or_else(
-            || "Filtro DNS".to_owned(),
-            |g| format!("Filtro DNS de {}", g.group),
+            || t!("governance-dns-filter").to_owned(),
+            |g| t!("governance-dns-filter-2", group = g.group),
         );
         let body = loaded(
             &group.state.read(),
@@ -1000,7 +997,7 @@ impl Component for DnsGroupScreen {
                                 .width(Size::flex(1.)),
                             )
                             .child(
-                                ChipItem::new(if g.enabled { "Filtra" } else { "Sin filtro" })
+                                ChipItem::new(if g.enabled { t!("governance-filters") } else { t!("governance-no-filter") })
                                     .tone(if g.enabled {
                                         ChipTone::Selected
                                     } else {
@@ -1017,7 +1014,7 @@ impl Component for DnsGroupScreen {
                             .child(Icon::new(IconName::ChevronRight, 14., p.ink_subtle))
                             .child(
                                 ChipItem::new(if g.from_profile {
-                                    format!("Perfil {}", g.profile)
+                                    t!("governance-profile", profile = g.profile)
                                 } else {
                                     g.profile.clone()
                                 })
@@ -1041,17 +1038,13 @@ impl Component for DnsGroupScreen {
                             .into_element()
                     })
                     .collect();
-                let allowed = format!(
-                    "{} para {}",
-                    t!("count-domains", count = g.allowed),
-                    g.group
-                );
+                let allowed = t!("governance-for", value = t!("count-domains", count = g.allowed), group = g.group);
                 vec![
                 head.into_element(),
-                caps(if g.from_profile { "Listas del perfil" } else { "Listas" }, p).into_element(),
+                caps(if g.from_profile { t!("governance-profile-lists") } else { t!("governance-lists") }, p).into_element(),
                 rows(p, lists).into_element(),
-                card(p).child(ResultRow::new(IconName::Check, "Dominios siempre permitidos", allowed).tone(TileTone::Success).end(ResultEnd::Nothing)).into_element(),
-                Banner::new(Tone::Info, "Si un dispositivo está en varios grupos", "Recibe la suma de sus filtros. Un dominio permitido en cualquiera de sus grupos gana.")
+                card(p).child(ResultRow::new(IconName::Check, t!("governance-always-allowed-domains"), allowed).tone(TileTone::Success).end(ResultEnd::Nothing)).into_element(),
+                Banner::new(Tone::Info, t!("governance-if-device-is-in-several-groups"), t!("governance-it-gets-all-of-their-filters"))
                     .into_element(),
             ]
             },
@@ -1089,14 +1082,8 @@ impl Component for DevicePostureScreen {
                         verdict(
                             Tone::Warning,
                             IconName::Shield,
-                            &format!(
-                                "No cumple {failing} requisito{}",
-                                if failing == 1 { "" } else { "s" }
-                            ),
-                            &format!(
-                                "{} regla no aplica a este dispositivo mientras tanto.",
-                                d.rules_affected
-                            ),
+                            &t!("governance-fails-requirements", failing = failing),
+                            &t!("governance-rules-not-applying", rules_affected = d.rules_affected),
                             p,
                         )
                         .into_element(),
@@ -1106,7 +1093,7 @@ impl Component for DevicePostureScreen {
                         verdict(
                             Tone::Success,
                             IconName::ShieldCheck,
-                            "Cumple todos los requisitos",
+                            t!("governance-meets-every-requirement"),
                             "",
                             p,
                         )
@@ -1144,7 +1131,7 @@ impl Component for DevicePostureScreen {
                                     .child(line(i.detail.clone(), 12., 400, p.ink_subtle)),
                             )
                             .child(pill(
-                                if i.meets { "Cumple" } else { "No cumple" },
+                                if i.meets { t!("governance-meets") } else { t!("governance-doesn-t-meet") },
                                 if i.meets {
                                     PillTone::Gain
                                 } else {
@@ -1156,7 +1143,7 @@ impl Component for DevicePostureScreen {
                     })
                     .collect();
                 out.push(card(p).padding((4., 0.)).children(items).into_element());
-                out.push(note(&format!("Lo informó el dispositivo {}. Es lo que el dispositivo dice de sí mismo; todavía no hay verificación del sistema operativo.", d.reported), p).into_element());
+                out.push(note(&t!("governance-device-reported-it-it-s-what", reported = d.reported), p).into_element());
                 out
             },
         );
@@ -1191,7 +1178,7 @@ impl Component for AdvancedRuleScreen {
                     .child(effect_tag(Tag::Allow, p))
                     .child(
                         line(
-                            format!("Avanzada, desde v{}", r.version),
+                            t!("governance-advanced-since-v", version = r.version),
                             12.,
                             400,
                             p.ink_subtle,
@@ -1199,7 +1186,7 @@ impl Component for AdvancedRuleScreen {
                         .width(Size::flex(1.)),
                     )
                     .child(
-                        Toggle::new(r.enabled, "Activar regla avanzada").on_change(move || {
+                        Toggle::new(r.enabled, t!("governance-turn-on-advanced-rule")).on_change(move || {
                             let mut draft = store.draft;
                             draft.write().change = Some(Change::RuleEnable {
                                 rule: Box::new(toggle.clone()),
@@ -1219,11 +1206,11 @@ impl Component for AdvancedRuleScreen {
                             .width(Size::fill()),
                     );
                 vec![
-                Banner::new(Tone::Info, "Escrita como texto", "Usa condiciones que el editor visual no muestra. Podés probarla, activarla, desactivarla o borrarla; para editarla hace falta el texto.").into_element(),
+                Banner::new(Tone::Info, t!("governance-written-as-text"), t!("governance-it-uses-conditions-visual-editor-doesn")).into_element(),
                 card(p).padding(12.).spacing(10.).child(head).child(code).into_element(),
                 pair(
-                    Btn::new("Probar").secondary().on_press(move || store.go(Route::CheckAccess { from: None, to: None })),
-                    Btn::new("Borrar regla").danger().on_press(move || {
+                    Btn::new(t!("governance-test")).secondary().on_press(move || store.go(Route::CheckAccess { from: None, to: None })),
+                    Btn::new(t!("governance-delete-rule")).danger().on_press(move || {
                         let mut draft = store.draft;
                         draft.write().change = Some(Change::RuleDelete(Box::new(delete.clone())));
                         store.go(Route::Review);
@@ -1234,7 +1221,7 @@ impl Component for AdvancedRuleScreen {
             },
         );
         page(
-            StackHeader::new("Regla avanzada", store.back_action()),
+            StackHeader::new(t!("governance-advanced-rule"), store.back_action()),
             body,
             None,
         )
