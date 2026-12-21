@@ -743,7 +743,12 @@ impl Component for ExitNodesScreen {
                                         .horizontal()
                                         .spacing(8.)
                                         .padding((0., 12., 12., 12.))
-                                        .child(Btn::new("Rechazar").secondary().small().on_press(decide(false)))
+                                        .child(
+                                            Btn::new("Rechazar")
+                                                .secondary()
+                                                .small()
+                                                .on_press(decide(false)),
+                                        )
                                         .child(Btn::new("Aprobar").small().on_press(decide(true))),
                                 )
                                 .into_element(),
@@ -995,7 +1000,11 @@ impl Component for DnsGroupScreen {
                             )
                             .child(
                                 ChipItem::new(if g.enabled { "Filtra" } else { "Sin filtro" })
-                                    .tone(if g.enabled { ChipTone::Selected } else { ChipTone::Outline }),
+                                    .tone(if g.enabled {
+                                        ChipTone::Selected
+                                    } else {
+                                        ChipTone::Outline
+                                    }),
                             ),
                     )
                     .child(
@@ -1011,8 +1020,8 @@ impl Component for DnsGroupScreen {
                                 } else {
                                     g.profile.clone()
                                 })
-                                    .tone(ChipTone::Info)
-                                    .icon(IconName::Filter),
+                                .tone(ChipTone::Info)
+                                .icon(IconName::Filter),
                             ),
                     )
                     .child(text(g.summary.clone(), 13., 400, p.ink).width(Size::fill()));

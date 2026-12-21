@@ -113,7 +113,10 @@ impl Tunnel {
             return;
         }
         if let Err(error) = self
-            .send(&AppMessage::Subscribe(topics), answer_wait(&Request::Status))
+            .send(
+                &AppMessage::Subscribe(topics),
+                answer_wait(&Request::Status),
+            )
             .await
         {
             log::warn!("the tunnel was not told the app's topics: {error}");
@@ -388,10 +391,10 @@ impl Transport for TunnelTransport {
         let topics = codec::decode::<Topics>(topics, MAX_ADMIN_REQUEST_BYTES)
             .map_err(TransportError::new)?;
         let union = self.tunnel.subscribe_to(topics);
-        let snapshot = pollster::block_on(self.tunnel.send(
-            &AppMessage::Subscribe(union),
-            answer_wait(&Request::Status),
-        ))
+        let snapshot = pollster::block_on(
+            self.tunnel
+                .send(&AppMessage::Subscribe(union), answer_wait(&Request::Status)),
+        )
         .map_err(TransportError::new)?;
         let snapshot = codec::decode::<Vec<Event>>(&snapshot, MAX_MESSAGE_BYTES as usize)
             .map_err(TransportError::new)?

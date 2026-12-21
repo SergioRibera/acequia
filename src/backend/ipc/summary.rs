@@ -20,7 +20,7 @@ pub(super) fn describe(
     rules: &RuleNames,
     fallback: &str,
 ) -> String {
-    let rule = |id: &RuleId| {
+    let rule_named = |id: &RuleId| {
         rules
             .get(id)
             .map_or_else(|| "una regla".to_owned(), |name| format!("la regla {name}"))
@@ -36,9 +36,9 @@ pub(super) fn describe(
             format!("Creó la regla {}.", rule.name)
         }
         Change::RuleUpdate { rule, .. } => format!("Editó la regla {}.", rule.name),
-        Change::RuleDelete { id } => format!("Borró {}.", rule(id)),
-        Change::RuleEnable { id, enabled: true } => format!("Activó {}.", rule(id)),
-        Change::RuleEnable { id, enabled: false } => format!("Desactivó {}.", rule(id)),
+        Change::RuleDelete { id } => format!("Borró {}.", rule_named(id)),
+        Change::RuleEnable { id, enabled: true } => format!("Activó {}.", rule_named(id)),
+        Change::RuleEnable { id, enabled: false } => format!("Desactivó {}.", rule_named(id)),
         Change::DnsProfileAssign { group, profile } => match profile {
             Some(_) => format!("Cambió el perfil DNS de {}.", dir.group_name(*group)),
             None => format!("Quitó el filtro DNS de {}.", dir.group_name(*group)),
@@ -65,10 +65,9 @@ pub(super) fn describe(
             dir.group_name(share.group),
             share.partner_domain
         ),
-        Change::ShareUpdate { share, .. } => format!(
-            "Editó lo compartido con {}.",
-            share.partner_domain
-        ),
+        Change::ShareUpdate { share, .. } => {
+            format!("Editó lo compartido con {}.", share.partner_domain)
+        }
         Change::ShareEnable { enabled: true, .. } => "Activó un compartido.".to_owned(),
         Change::ShareEnable { enabled: false, .. } => "Pausó un compartido.".to_owned(),
         Change::ShareDelete { .. } => "Dejó de compartir un grupo.".to_owned(),

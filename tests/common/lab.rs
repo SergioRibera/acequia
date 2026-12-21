@@ -22,14 +22,13 @@ use acequia_coordinator::store::Store;
 use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
 use acequia_core::control::admin::{Change, Effect, Role, RuleSpec, Selector, Target};
 use acequia_core::{
-    BlocklistFormat, DeviceId, DeviceName, GroupId, OrgDomain, OrgPrefix,
-    StaticKeypair, UserId,
+    BlocklistFormat, DeviceId, DeviceName, GroupId, OrgDomain, OrgPrefix, StaticKeypair, UserId,
 };
 use acequia_ipc::transport::{BoxFuture, Subscription, Transport, TransportError};
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
 use acequia_ipc::{
-    Client, CoordinatorTarget, Event, LoginState, MAX_ADMIN_REQUEST_BYTES, Reply, Request, Response, Topics,
-    TunnelState, codec,
+    Client, CoordinatorTarget, Event, LoginState, MAX_ADMIN_REQUEST_BYTES, Reply, Request,
+    Response, Topics, TunnelState, codec,
 };
 use acequia_tunnel::dataplane::LoopbackHub;
 use acequia_tunnel::logs::LogRing;
@@ -50,7 +49,10 @@ struct Subscribers(Mutex<Vec<mpsc::Sender<Vec<u8>>>>);
 impl Subscribers {
     fn add(&self) -> mpsc::Receiver<Vec<u8>> {
         let (tx, rx) = mpsc::channel();
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(tx);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(tx);
         rx
     }
 
@@ -114,7 +116,8 @@ async fn ask(node: Arc<TunnelNode>, body: Vec<u8>) -> Result<Vec<u8>, TransportE
 
 impl Transport for LabTransport {
     fn request(&self, body: &[u8]) -> Result<Vec<u8>, TransportError> {
-        self.runtime.block_on(ask(Arc::clone(&self.node), body.to_vec()))
+        self.runtime
+            .block_on(ask(Arc::clone(&self.node), body.to_vec()))
     }
 
     fn request_async(&self, body: Vec<u8>) -> BoxFuture<'_, Result<Vec<u8>, TransportError>> {
@@ -202,8 +205,8 @@ impl Subscription for LabEvents {
 }
 
 /// One tunnel node of the lab.
-pub struct Node {
-    pub node: Arc<TunnelNode>,
+pub struct LabNode {
+    pub tunnel: Arc<TunnelNode>,
     pub flow: Arc<PacketFlow>,
     pub id: DeviceId,
     _dir: tempfile::TempDir,
@@ -216,8 +219,8 @@ pub struct Lab {
     pub target: CoordinatorTarget,
     pub owner: UserId,
     pub group: GroupId,
-    pub phone: Node,
-    pub pc: Node,
+    pub phone: LabNode,
+    pub pc: LabNode,
     subscribers: Arc<Subscribers>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     _dir: tempfile::TempDir,
@@ -258,7 +261,7 @@ impl Lab {
     #[must_use]
     pub fn backend(&self) -> BackendHandle {
         let transport: Arc<dyn Transport> = Arc::new(LabTransport {
-            node: Arc::clone(&self.phone.node),
+            node: Arc::clone(&self.phone.tunnel),
             runtime: self.runtime.handle().clone(),
             subscribers: Arc::clone(&self.subscribers),
             topics: Mutex::new(Topics::default()),
@@ -310,7 +313,7 @@ impl Drop for Lab {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        let (phone, pc) = (Arc::clone(&self.phone.node), Arc::clone(&self.pc.node));
+        let (phone, pc) = (Arc::clone(&self.phone.tunnel), Arc::clone(&self.pc.tunnel));
         self.runtime.block_on(async move {
             let _ = tokio::time::timeout(Duration::from_secs(5), phone.stop()).await;
             let _ = tokio::time::timeout(Duration::from_secs(5), pc.stop()).await;
@@ -371,7 +374,7 @@ async fn organization(
     coordinator: &Arc<Coordinator<SystemClock>>,
     target: CoordinatorTarget,
     subscribers: &Arc<Subscribers>,
-) -> (UserId, GroupId, Node, Node) {
+) -> (UserId, GroupId, LabNode, LabNode) {
     let owner = coordinator
         .create_user("sergio".try_into().expect("a name"), false, None)
         .await
@@ -457,7 +460,7 @@ async fn node(
     owner: UserId,
     name: &str,
     app: Option<&Arc<Subscribers>>,
-) -> Node {
+) -> LabNode {
     let (_, code) = coordinator
         .create_invite(NewInvite {
             target: NewInviteTarget::User(owner),
@@ -494,8 +497,8 @@ async fn node(
     let node = Arc::new(node);
     let id = registered(&node).await;
     let _ = OrgPrefix::device_address(id);
-    Node {
-        node,
+    LabNode {
+        tunnel: node,
         flow,
         id,
         _dir: dir,
@@ -522,10 +525,10 @@ async fn registered(node: &TunnelNode) -> DeviceId {
     }
 }
 
-async fn wait_peers(node: &Node, peers: u32) {
+async fn wait_peers(node: &LabNode, peers: u32) {
     let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
-        let status = status(&node.node).await;
+        let status = status(&node.tunnel).await;
         if status.netmap.is_some_and(|netmap| netmap.peers == peers)
             && matches!(status.tunnel, TunnelState::Up { .. })
         {

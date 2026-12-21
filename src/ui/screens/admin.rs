@@ -1726,7 +1726,13 @@ impl Component for DnsAdminScreen {
                 }
                 out.push(section("Por grupo", p).into_element());
                 if groups.is_empty() {
-                    out.push(hint("Todavía no hay grupos. El filtro DNS se asigna a un grupo.", p).into_element());
+                    out.push(
+                        hint(
+                            "Todavía no hay grupos. El filtro DNS se asigna a un grupo.",
+                            p,
+                        )
+                        .into_element(),
+                    );
                 } else {
                     out.push(rows(p, groups).into_element());
                 }

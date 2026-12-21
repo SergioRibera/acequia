@@ -337,9 +337,7 @@ impl Component for AccountScreen {
                     }
                     out.push(hint("Tu organización eligió estos proveedores. No se comparte nada hasta que confirmes.", p).into_element());
                 } else {
-                    out.push(
-                        account_banner(a).into_element(),
-                    );
+                    out.push(account_banner(a).into_element());
                 }
                 out
             },
@@ -361,7 +359,9 @@ fn account_banner(a: &crate::backend::Account) -> Banner {
         (None, Some(provider)) => Banner::new(
             Tone::Success,
             "Cuenta vinculada",
-            format!("Entrás con {provider}. Tus {devices} siguen a tu nombre desde cualquier equipo."),
+            format!(
+                "Entrás con {provider}. Tus {devices} siguen a tu nombre desde cualquier equipo."
+            ),
         ),
         (None, None) => Banner::new(
             Tone::Info,

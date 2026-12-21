@@ -526,8 +526,14 @@ fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> In
         },
         // Whole days left, counting a started one: a week-long invite reads
         // "7 días" until a full day has passed.
-        expires_days: i32::try_from(invite.expires_at.saturating_sub(now()).saturating_add(86_399) / 86_400)
-            .unwrap_or(i32::MAX),
+        expires_days: i32::try_from(
+            invite
+                .expires_at
+                .saturating_sub(now())
+                .saturating_add(86_399)
+                / 86_400,
+        )
+        .unwrap_or(i32::MAX),
         state: match invite.status {
             core::InviteStatus::Active => InviteState::Active,
             core::InviteStatus::Exhausted => InviteState::Used,
@@ -1247,15 +1253,15 @@ pub(super) fn changes_submit(
             return Err(unknown());
         };
         let submitted = a.submit_core(core_change, note).await?;
-        Ok(a.submitted(&me, submitted))
+        Ok(a.submitted(&me, &submitted))
     })
 }
 
 impl Admin {
     /// A submission as the screens show it: applied, or the request with
     /// who may approve it.
-    fn submitted(&self, me: &core::WhoAmI, submitted: core::Submitted) -> Submitted {
-        match submitted {
+    fn submitted(&self, me: &core::WhoAmI, submitted: &core::Submitted) -> Submitted {
+        match *submitted {
             core::Submitted::Applied { version } => Submitted::Applied { version },
             core::Submitted::Requested { id, .. } => {
                 let role = Self::acting_role(me);
@@ -1289,9 +1295,12 @@ pub(super) fn decide_exit_node(
         let me = a.me().await?;
         let device = a.remote_device(device)?;
         let submitted = a
-            .submit_core(core::Change::ExitNodeApprove { device, approve }, String::new())
+            .submit_core(
+                core::Change::ExitNodeApprove { device, approve },
+                String::new(),
+            )
             .await?;
-        Ok(a.submitted(&me, submitted))
+        Ok(a.submitted(&me, &submitted))
     })
 }
 
@@ -1310,7 +1319,16 @@ pub(super) fn access_devices(admin: &Admin) -> Pending<Vec<app::Peer>> {
                     name: d.name.to_string(),
                     kind: app::DeviceKind::Laptop,
                     owner: n.dir.user_name(d.owner),
-                    groups: d.groups.iter().map(|g| n.dir.group_name(*g)).collect(),
+                    // Its own groups and its owner's: both admit it.
+                    groups: {
+                        let mut groups: Vec<acequia_core::GroupId> = d.groups.clone();
+                        if let Some(owner) = n.dir.users.get(&d.owner) {
+                            groups.extend(owner.groups.iter().copied());
+                        }
+                        groups.sort_unstable();
+                        groups.dedup();
+                        groups.iter().map(|g| n.dir.group_name(*g)).collect()
+                    },
                     this_device: this == Some(d.id),
                     path: app::PeerPath::Unknown,
                 })
@@ -1936,11 +1954,7 @@ pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
                 if let Some(profile) = view.profile {
                     assigned.entry(profile).or_default().push(group);
                 }
-                filters.push((
-                    group,
-                    group_filter(profile, view.lists.len()),
-                    domains,
-                ));
+                filters.push((group, group_filter(profile, view.lists.len()), domains));
             }
         }
         Ok(a.names(None, |n| DnsAdmin {

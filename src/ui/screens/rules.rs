@@ -533,7 +533,11 @@ impl Component for EditorScreen {
                     error_for(&errors, Field::Who).is_none() && devices > 0,
                     |r| {
                         r.child(hint(
-                            format!("{} de {}", crate::ui::kit::count(devices, "dispositivo", "dispositivos"), crate::ui::kit::count(people, "persona", "personas")),
+                            format!(
+                                "{} de {}",
+                                crate::ui::kit::count(devices, "dispositivo", "dispositivos"),
+                                crate::ui::kit::count(people, "persona", "personas")
+                            ),
                             p,
                         ))
                     },
