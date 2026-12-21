@@ -11,37 +11,7 @@ use acequia::ui::nav::{Route, Tab};
 
 use crate::common::Harness;
 use crate::common::service::FakeService;
-use crate::opts;
-
-/// Waits real time, without any input, until `text` is on screen.
-fn shows_in_time(h: &mut Harness, text: &str, within: Duration) {
-    let start = std::time::Instant::now();
-    while start.elapsed() < within {
-        if h.has(text) {
-            return;
-        }
-        h.wait(20);
-    }
-    panic!(
-        "{text} did not show within {within:?} without input; texts: {:?}",
-        h.texts()
-    );
-}
-
-/// Waits real time, without any input, until some text contains `part`.
-fn shows_part_in_time(h: &mut Harness, part: &str, within: Duration) {
-    let start = std::time::Instant::now();
-    while start.elapsed() < within {
-        if h.has_part(part) {
-            return;
-        }
-        h.wait(20);
-    }
-    panic!(
-        "no text contains {part:?} within {within:?} without input; texts: {:?}",
-        h.texts()
-    );
-}
+use crate::{opts, shows_in_time, shows_part_in_time};
 
 fn desktop(route: Option<(Tab, Route)>) -> (tempfile::TempDir, FakeService, Harness) {
     let dir = tempfile::tempdir().unwrap();
@@ -62,6 +32,20 @@ fn the_home_follows_the_service_without_input() {
     shows_in_time(&mut h, "Desconectado", Duration::from_secs(3));
     service.set_up(true);
     shows_in_time(&mut h, "Conectado", Duration::from_secs(3));
+}
+
+/// A slow read the status line needs (DNS counters) never holds the
+/// state change behind it.
+#[cfg(unix)]
+#[test]
+fn a_slow_extra_read_does_not_hold_the_state() {
+    let (_dir, service, mut h) = desktop(None);
+    shows_in_time(&mut h, "Conectado", Duration::from_secs(10));
+    service.world.lock().unwrap().dns_delay = Some(Duration::from_secs(4));
+    service.set_up(false);
+    shows_in_time(&mut h, "Desconectado", Duration::from_secs(2));
+    service.set_up(true);
+    shows_in_time(&mut h, "Conectado", Duration::from_secs(2));
 }
 
 /// What the desktop shell's tray does next to the window: its own state
@@ -147,22 +131,4 @@ fn dns_counters_follow_the_resolver() {
     assert!(!h.has("6"), "{:?}", h.texts());
     service.world.lock().unwrap().blocked_last_day = 6;
     shows_in_time(&mut h, "6", Duration::from_secs(8));
-}
-
-/// The phone's tunnel (another process on Android) goes down from its
-/// notification and up again: M01 follows without input.
-#[test]
-fn the_phone_home_follows_the_tunnel_without_input() {
-    use acequia_ipc::{Reply, Request};
-
-    let lab = crate::common::lab::Lab::start();
-    let mut h = Harness::with_backend(
-        crate::lab::phone(Some((Tab::Network, Route::Network))),
-        lab.backend(),
-    );
-    shows_in_time(&mut h, "Conectado", Duration::from_secs(10));
-    assert!(matches!(lab.tell_phone(Request::Down), Ok(Reply::Done)));
-    shows_in_time(&mut h, "Desconectado", Duration::from_secs(3));
-    assert!(matches!(lab.tell_phone(Request::Up), Ok(Reply::Done)));
-    shows_in_time(&mut h, "Conectado", Duration::from_secs(10));
 }

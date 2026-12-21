@@ -12,7 +12,7 @@ use crate::common::{Harness, Opts};
 
 /// An Android phone that already allowed running in the background, so
 /// the first-connection flow stays closed.
-pub(crate) fn phone(start: Option<(Tab, Route)>) -> Opts {
+fn phone(start: Option<(Tab, Route)>) -> Opts {
     let dir = std::env::temp_dir().join(format!(
         "acequia-lab-{}-{:?}",
         std::process::id(),
@@ -377,4 +377,20 @@ fn lab_admin_dns_and_exit_nodes() {
         Route::ExitNodes,
         "Ningún dispositivo ofrece salida",
     );
+}
+
+/// The phone's tunnel (another process on Android) goes down from its
+/// notification and up again: M01 follows without input.
+#[test]
+fn lab_home_follows_the_tunnel_without_input() {
+    use acequia_ipc::{Reply, Request};
+    use std::time::Duration;
+
+    let lab = Lab::start();
+    let mut h = Harness::with_backend(phone(Some((Tab::Network, Route::Network))), lab.backend());
+    crate::shows_in_time(&mut h, "Conectado", Duration::from_secs(10));
+    assert!(matches!(lab.tell_phone(Request::Down), Ok(Reply::Done)));
+    crate::shows_in_time(&mut h, "Desconectado", Duration::from_secs(3));
+    assert!(matches!(lab.tell_phone(Request::Up), Ok(Reply::Done)));
+    crate::shows_in_time(&mut h, "Conectado", Duration::from_secs(10));
 }

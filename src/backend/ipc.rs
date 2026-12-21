@@ -537,6 +537,75 @@ fn relay_notices(client: &Client, ctx: &Context, tx: &UiSender<BackendEvent>) {
     }
 }
 
+/// How long the event thread waits before subscribing again when the
+/// service (or the phone's tunnel) is not there.
+const SUBSCRIBE_RETRY: Duration = Duration::from_secs(2);
+
+/// What the follower has to read again.
+enum Follow {
+    State(Box<acequia_ipc::Status>),
+    Peers,
+}
+
+/// Reads what an event implies but does not carry, off the event thread,
+/// so the next events are never held behind slow requests: the status
+/// line's extras and the account after a state event (sending the status
+/// again when they change what it shows), the peer list after a peers
+/// event. Work that piles up is done once, with the latest status.
+struct Follower(std::sync::mpsc::Sender<Follow>);
+
+impl Follower {
+    fn start(client: &Client, ctx: &Arc<Context>, tx: &UiSender<BackendEvent>) -> Self {
+        let (work, jobs) = std::sync::mpsc::channel::<Follow>();
+        let client = client.clone();
+        let ctx = Arc::clone(ctx);
+        let tx = tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("acequia-ipc-follow".into())
+            .spawn(move || {
+                while let Ok(first) = jobs.recv() {
+                    let mut latest = None;
+                    let mut peers = false;
+                    for job in std::iter::once(first).chain(jobs.try_iter()) {
+                        match job {
+                            Follow::State(status) => latest = Some(status),
+                            Follow::Peers => peers = true,
+                        }
+                    }
+                    if let Some(status) = latest {
+                        let before = map_status(&status, &ctx);
+                        if connected(&status) && !ctx.account().fresh() {
+                            refresh_account(&client, &ctx);
+                        }
+                        read_extras(&client, &status, &ctx);
+                        let after = map_status(&status, &ctx);
+                        if after != before && tx.send(BackendEvent::Status(after)).is_err() {
+                            return;
+                        }
+                    }
+                    if peers
+                        && let Some(list) = pollster_peers(&client, &ctx)
+                        && tx.send(BackendEvent::Peers(list)).is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        if let Err(err) = spawned {
+            log::error!("cannot follow the acequia service: {err}");
+        }
+        Self(work)
+    }
+
+    fn state(&self, status: acequia_ipc::Status) {
+        let _ = self.0.send(Follow::State(Box::new(status)));
+    }
+
+    fn peers(&self) {
+        let _ = self.0.send(Follow::Peers);
+    }
+}
+
 impl Backend for IpcBackend {
     /// Every feature the service and the coordinator answer; the rest
     /// have no call yet (see each method that answers `Unavailable`).
@@ -560,6 +629,7 @@ impl Backend for IpcBackend {
         let client = self.client.clone();
         let ctx = Arc::clone(&self.ctx);
         let state_tx = tx.clone();
+        let follow = Follower::start(&self.client, &self.ctx, &tx);
         let spawned = std::thread::Builder::new()
             .name("acequia-ipc-events".into())
             .spawn(move || {
@@ -576,7 +646,7 @@ impl Backend for IpcBackend {
                             if tx.is_closed() {
                                 return;
                             }
-                            std::thread::sleep(Duration::from_secs(5));
+                            std::thread::sleep(SUBSCRIBE_RETRY);
                             continue;
                         }
                     };
@@ -594,18 +664,19 @@ impl Backend for IpcBackend {
                                 }
                             }))
                     {
+                        // Forwarded at once: what needs more requests (the
+                        // status line's extras, the account, the peer list)
+                        // is read by the follower, which sends again.
                         let mapped = match event {
                             Ok(Event::State(status)) => {
-                                if connected(&status) && !ctx.account().fresh() {
-                                    refresh_account(&client, &ctx);
-                                }
-                                read_extras(&client, &status, &ctx);
-                                BackendEvent::Status(map_status(&status, &ctx))
+                                let mapped = BackendEvent::Status(map_status(&status, &ctx));
+                                follow.state(*status);
+                                mapped
                             }
-                            Ok(Event::Peers { .. }) => match pollster_peers(&client, &ctx) {
-                                Some(peers) => BackendEvent::Peers(peers),
-                                None => continue,
-                            },
+                            Ok(Event::Peers { .. }) => {
+                                follow.peers();
+                                continue;
+                            }
                             Ok(Event::NetworksChanged(list)) => {
                                 ctx.set_saved(list.networks.len());
                                 let owner = ctx.account().me.as_ref().map(|me| me.name.clone());

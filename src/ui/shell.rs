@@ -479,6 +479,10 @@ const PEERS_EVERY: u32 = 2;
 
 /// Reads the status (and the peers) again every [`REFRESH_EVERY`] while
 /// the window is in front. Runs until the window closes.
+#[expect(
+    clippy::future_not_send,
+    reason = "a task of the UI executor, which polls it on the window's thread"
+)]
 async fn refresh_while_open(backend: BackendHandle, store: Store, focused: State<bool>) {
     let mut tick = 0_u32;
     loop {
@@ -487,13 +491,17 @@ async fn refresh_while_open(backend: BackendHandle, store: Store, focused: State
             continue;
         }
         tick = tick.wrapping_add(1);
-        refresh_now(&backend, store, tick % PEERS_EVERY == 0).await;
+        refresh_now(&backend, store, tick.is_multiple_of(PEERS_EVERY)).await;
     }
 }
 
 /// Reads the status (and the peers when `with_peers`) again and bumps
 /// [`Store::live`] so live screens reload. Nothing happens before the
 /// first status or while a toggle follows the connection itself.
+#[expect(
+    clippy::future_not_send,
+    reason = "a task of the UI executor, which polls it on the window's thread"
+)]
 async fn refresh_now(backend: &BackendHandle, store: Store, with_peers: bool) {
     if store.status.peek().is_none() || store.asked_up.peek().is_some() {
         return;

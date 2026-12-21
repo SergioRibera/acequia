@@ -50,8 +50,9 @@ const FOLLOW_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 /// Between two reads while a toggle follows the connection.
 const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Asks the service to connect (`up`) or disconnect and follows it: the
-/// card shows the change at once ([`Store::asked_up`]), the status is
+/// Asks the service to connect (`up`) or disconnect and follows it.
+///
+/// The card shows the change at once ([`Store::asked_up`]), the status is
 /// read as soon as the service answered and then every second until the
 /// connection settles, whatever the events do; a refusal goes back to
 /// what the service reports and says why.
@@ -250,7 +251,7 @@ impl Component for NetworkScreen {
                 address: (status.connection == Connection::Connected
                     && asked.is_none()
                     && status.exit_node.is_none())
-                    .then(|| status.ipv6.clone()),
+                .then(|| status.ipv6.clone()),
                 on_copy: Some(Action::new({
                     let platform = platform;
                     let address = status.ipv6.clone();

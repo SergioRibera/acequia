@@ -73,6 +73,8 @@ pub struct World {
     /// `Up` and `Down` are answered this late (a tunnel that starts
     /// slowly, the VPN consent on a phone).
     pub up_delay: Option<std::time::Duration>,
+    /// `Dns` is answered this late (a busy service).
+    pub dns_delay: Option<std::time::Duration>,
     /// `Up` and `Down` are refused with this reason.
     pub up_refused: Option<String>,
 }
@@ -202,6 +204,7 @@ impl Default for World {
             blocked_last_day: 0,
             want_up: true,
             up_delay: None,
+            dns_delay: None,
             up_refused: None,
         }
     }
@@ -624,20 +627,26 @@ impl Service for Fake {
                     path: acequia_ipc::PeerPath::Direct,
                 }))
             }
-            Request::Dns => Ok(Reply::Dns(Box::new(acequia_ipc::DnsStatus {
-                stub: None,
-                system: acequia_ipc::SystemDns::Off,
-                domain: Some(OrgDomain::try_from("acme.example").unwrap()),
-                names: 2,
-                upstreams: Vec::new(),
-                blocklists: Vec::new(),
-                stats: acequia_ipc::DnsStats {
-                    queries: 40,
-                    blocked: 9,
-                    blocked_last_day: self.0.lock().unwrap().blocked_last_day,
-                    ..acequia_ipc::DnsStats::default()
-                },
-            }))),
+            Request::Dns => {
+                let delay = self.0.lock().unwrap().dns_delay;
+                if let Some(delay) = delay {
+                    std::thread::sleep(delay);
+                }
+                Ok(Reply::Dns(Box::new(acequia_ipc::DnsStatus {
+                    stub: None,
+                    system: acequia_ipc::SystemDns::Off,
+                    domain: Some(OrgDomain::try_from("acme.example").unwrap()),
+                    names: 2,
+                    upstreams: Vec::new(),
+                    blocklists: Vec::new(),
+                    stats: acequia_ipc::DnsStats {
+                        queries: 40,
+                        blocked: 9,
+                        blocked_last_day: self.0.lock().unwrap().blocked_last_day,
+                        ..acequia_ipc::DnsStats::default()
+                    },
+                })))
+            }
             Request::Admin(call) => self
                 .0
                 .lock()

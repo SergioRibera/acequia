@@ -28,6 +28,36 @@ mod integrations;
 mod live;
 use freya::prelude::{Key, NamedKey};
 
+/// Waits real time, without any input, until `text` is on screen.
+fn shows_in_time(h: &mut Harness, text: &str, within: Duration) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < within {
+        if h.has(text) {
+            return;
+        }
+        h.wait(20);
+    }
+    panic!(
+        "{text} did not show within {within:?} without input; texts: {:?}",
+        h.texts()
+    );
+}
+
+/// Waits real time, without any input, until some text contains `part`.
+fn shows_part_in_time(h: &mut Harness, part: &str, within: Duration) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < within {
+        if h.has_part(part) {
+            return;
+        }
+        h.wait(20);
+    }
+    panic!(
+        "no text contains {part:?} within {within:?} without input; texts: {:?}",
+        h.texts()
+    );
+}
+
 fn opts(scenario: Scenario, start: Option<(Tab, Route)>) -> Opts {
     Opts {
         mock: MockConfig::default().scenario(scenario),
