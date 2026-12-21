@@ -52,7 +52,11 @@ fn token_shown(name: &str, o: Opts) {
     let mut h = Harness::new(o);
     new_token(&mut h, "deploy-bot");
     h.click("Crear token");
-    assert!(h.has("Copialo ahora: se muestra una sola vez"), "{:?}", h.texts());
+    assert!(
+        h.has("Copialo ahora: se muestra una sola vez"),
+        "{:?}",
+        h.texts()
+    );
     h.shot(name);
 }
 
@@ -158,8 +162,16 @@ fn token_form() {
     h.click("Crear token");
     assert!(h.has("Poné un nombre al token."), "{:?}", h.texts());
     h.shot("K14-nuevo-token-errores");
-    never("K16-nuevo-token-nunca-vence-sin-confirmar", sole(Route::NewToken), false);
-    never("K17-nuevo-token-nunca-vence-confirmado", sole(Route::NewToken), true);
+    never(
+        "K16-nuevo-token-nunca-vence-sin-confirmar",
+        sole(Route::NewToken),
+        false,
+    );
+    never(
+        "K17-nuevo-token-nunca-vence-confirmado",
+        sole(Route::NewToken),
+        true,
+    );
     let mut h = Harness::with(admin(Route::Tokens), people);
     h.click_header_action();
     assert!(
@@ -169,7 +181,11 @@ fn token_form() {
     );
     h.shot("K20-nuevo-token-admin-de-personas");
     h.click("Elegir permisos");
-    assert!(h.has("No es de tu rol: es de Admin de red"), "{:?}", h.texts());
+    assert!(
+        h.has("No es de tu rol: es de Admin de red"),
+        "{:?}",
+        h.texts()
+    );
     h.scroll(180., 300., -600.);
     h.shot("K21-permisos-del-token-admin-de-personas");
 }
@@ -206,7 +222,12 @@ fn token_details() {
         "K08-token-detalle-y-actividad",
         admin(Route::Token(TokenId(2))),
         |_| {},
-        &["rrhh-onboarding", "ACTIVIDAD RECIENTE", "/api/v1/invites", "Revocar token"],
+        &[
+            "rrhh-onboarding",
+            "ACTIVIDAD RECIENTE",
+            "/api/v1/invites",
+            "Revocar token",
+        ],
     );
     let mut h = Harness::new(admin(Route::Token(TokenId(3))));
     h.click("Revocar token");
@@ -259,7 +280,11 @@ fn webhooks() {
     h.click("https://ops.acme.example/hooks/acequia");
     h.type_text("http://169.254.169.254/x");
     h.click("Crear webhook");
-    assert!(h.has("Ya hay un webhook con ese nombre."), "{:?}", h.texts());
+    assert!(
+        h.has("Ya hay un webhook con ese nombre."),
+        "{:?}",
+        h.texts()
+    );
     h.shot("W13-nuevo-webhook-errores");
     let mut h = Harness::new(sole(Route::Webhooks));
     h.click_header_action();
@@ -333,7 +358,10 @@ fn phone_and_dark() {
     );
     let mut h = Harness::new(phone(sole(Route::NewToken)));
     h.shot("MI03-nuevo-token");
-    token_shown("MI04-token-creado-se-muestra-una-vez", phone(sole(Route::NewToken)));
+    token_shown(
+        "MI04-token-creado-se-muestra-una-vez",
+        phone(sole(Route::NewToken)),
+    );
     let mut h = Harness::new(phone(admin(Route::Token(TokenId(3)))));
     h.click("Revocar token");
     h.shot("MI05-revocar-token");
@@ -343,14 +371,21 @@ fn phone_and_dark() {
         |_| {},
         &["exit.down"],
     );
-    never("MI10-nuevo-token-nunca-vence", phone(sole(Route::NewToken)), false);
+    never(
+        "MI10-nuevo-token-nunca-vence",
+        phone(sole(Route::NewToken)),
+        false,
+    );
     shoot(
         "DI01-integraciones",
         dark(admin(Route::Integrations)),
         |_| {},
         &["Admin de personas crea tokens"],
     );
-    token_shown("DI02-token-creado-se-muestra-una-vez", dark(sole(Route::NewToken)));
+    token_shown(
+        "DI02-token-creado-se-muestra-una-vez",
+        dark(sole(Route::NewToken)),
+    );
     shoot(
         "DI03-entregas",
         dark(admin(Route::Deliveries(WebhookId(1)))),
@@ -368,5 +403,9 @@ fn phone_and_dark() {
         |_| {},
         &["backup-nocturno"],
     );
-    never("DI10-nuevo-token-nunca-vence-confirmado", dark(sole(Route::NewToken)), true);
+    never(
+        "DI10-nuevo-token-nunca-vence-confirmado",
+        dark(sole(Route::NewToken)),
+        true,
+    );
 }

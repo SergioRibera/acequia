@@ -337,8 +337,7 @@ fn items(family: Family, p: Palette) -> Vec<Element> {
                 acequia::ui::kit::status_tile(Some(503), p).into_element(),
                 acequia::ui::kit::status_tile(None, p).into_element(),
                 acequia::ui::icons::Icon::new(IconName::Plug, 20., p.ink_muted).into_element(),
-                acequia::ui::icons::Icon::new(IconName::Webhook, 20., p.ink_muted)
-                    .into_element(),
+                acequia::ui::icons::Icon::new(IconName::Webhook, 20., p.ink_muted).into_element(),
             ]),
             ListRow::new(
                 ListLead::Icon {

@@ -230,7 +230,7 @@ fn deleting_a_webhook_asks_first() {
 #[test]
 fn a_paused_webhook_is_resumed() {
     let mut h = Harness::with(admin(Scenario::SoleAdmin, Route::Webhooks), |b| {
-        b.with_world(|w| w.webhook_paused_for_failures("alertas-ops"))
+        b.with_world(|w| w.webhook_paused_for_failures("alertas-ops"));
     });
     h.click("alertas-ops");
     assert!(h.has("Pausado por fallos"), "{:?}", h.texts());
@@ -292,7 +292,7 @@ fn people_admins_create_tokens_of_their_role_when_allowed() {
         people: true,
         ..AdminRoles::default()
     };
-    let mut h = Harness::with(admin(Scenario::Admin, Route::Admin), |b| {
+    let h = Harness::with(admin(Scenario::Admin, Route::Admin), |b| {
         b.with_world(|w| w.roles(people));
     });
     assert!(!h.has("Integraciones"), "{:?}", h.texts());
