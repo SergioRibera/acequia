@@ -90,8 +90,12 @@ pub const MAX_PEERS_PAGE: u32 = 256;
 /// Most log lines one [`Request::Logs`] returns.
 pub const MAX_LOG_LINES: u16 = 500;
 
-/// Requests one local user may have in flight (plus subscriptions).
-pub const MAX_CLIENTS_PER_USER: usize = 4;
+/// Connections one local user may hold at once, subscriptions included.
+/// The desktop app alone keeps three subscriptions open (the window's
+/// state, the coordinator's notices, the tray) and reads the status with
+/// five requests at once; with fewer, its requests and resubscriptions
+/// are turned away as busy while the window waits for them.
+pub const MAX_CLIENTS_PER_USER: usize = 12;
 
 /// Event subscriptions the service keeps at once.
 pub const MAX_SUBSCRIBERS: usize = 32;
