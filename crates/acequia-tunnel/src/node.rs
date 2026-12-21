@@ -16,19 +16,27 @@
 //! [`TunnelHost::send_to_app`]. The read model is the desktop service's
 //! ([`crate::status`]).
 //!
-//! Unlike the desktop service, the node does not serve exit traffic, use
-//! an exit node, download blocklists or report posture yet, and the OS
-//! owns routes and system DNS. The node's own sockets stay out of the
-//! tunnel whatever it routes: the host's [`TunnelHost::socket_hook`]
-//! (Android's `VpnService.protect`) runs on the control session's and the
-//! data plane's sockets, so a tunnel holding more than mesh prefixes (an
-//! exit node) does not carry its own underlay.
+//! Like the desktop service, the node downloads the blocklists its netmap
+//! pins (within [`BlocklistConfig`]'s budget), reports the posture checks
+//! the coordinator asks for that the host can tell
+//! ([`TunnelHost::posture`]) and sends its internet traffic through the
+//! exit node the person selects: the interface plan then takes the
+//! default routes and every name ([`InterfacePlan::for_node`]), and the
+//! stub forwards to the exit node's resolver. Unlike it, the node never
+//! serves as an exit node, and the OS owns routes and system DNS. The
+//! node's own sockets stay out of the tunnel whatever it routes: the
+//! host's [`TunnelHost::socket_hook`] (Android's `VpnService.protect`)
+//! runs on the control session's and the data plane's sockets, so a
+//! tunnel holding the default routes does not carry its own underlay.
+//! Blocklist downloads are not hooked (the HTTP client offers no socket
+//! hook): with an exit node in use they go through it, as every other
+//! connection of the device does.
 
 mod driver;
 
 use std::fmt;
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -37,8 +45,8 @@ use acequia_core::{AliasTable, Netmap, OrgPrefix};
 use acequia_dns::{MeshDomains, ResolverConfig};
 use acequia_ipc::tunnel::{ADMIN_WAIT, AppMessage, CHANGE_WAIT, RESOLVE_WAIT, StartOptions};
 use acequia_ipc::{
-    Event, InvitePreview, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES, MAX_PEERS_PAGE, Reply,
-    Request, Response, Topics, TunnelState, codec,
+    Event, ExitUse, InvitePreview, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES,
+    MAX_PEERS_PAGE, Reply, Request, Response, SwitchConfirmation, Topics, TunnelState, codec,
 };
 use acequia_session::{CoordinatorResolver, SocketHook};
 use istmo_vpn::IpPrefix;
@@ -51,6 +59,7 @@ use crate::dns::STUB_ADDR;
 use crate::engine::{BatchSize, GateConfig, QueueReader, QueueWriter};
 use crate::filter::ConntrackConfig;
 use crate::logs::LogRing;
+use crate::posture::{ClientOnly, PostureProbe};
 use crate::state::{StateDir, StateError};
 use crate::status::{Audience, EventSink, Shared};
 
@@ -85,6 +94,60 @@ pub struct NodeConfig {
     pub resolver: ResolverConfig,
     /// Packet batches of the pumps.
     pub batch: BatchSize,
+    /// Blocklist downloads; `None` leaves pinned lists unloaded.
+    pub blocklists: Option<BlocklistConfig>,
+    /// While the selected exit node is gone, keep the default routes and
+    /// drop internet traffic instead of sending it directly.
+    pub kill_switch: bool,
+    /// The stub's own upstream sockets enter the tunnel, so it can ask
+    /// the exit node's resolver for the device (Android: the app's
+    /// sockets follow its own VPN's routes). Where they never do (iOS: a
+    /// packet tunnel provider's sockets bypass its tunnel), the OS sends
+    /// names to the exit node's resolver itself while one is in use, and
+    /// mesh names resolve only by address meanwhile.
+    pub stub_upstreams_in_tunnel: bool,
+}
+
+/// Where and how much of the pinned blocklists a node downloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlocklistConfig {
+    /// Directory of the verified lists, one file per pinned hash.
+    pub cache_dir: PathBuf,
+    /// Largest list downloaded, bytes (held whole while it is parsed).
+    pub max_list_bytes: u64,
+    /// Most rules the stub's filter holds (8 bytes each); `None` takes
+    /// every list.
+    pub max_rules: Option<usize>,
+    /// Lists may come from private addresses (a LAN host, loopback);
+    /// otherwise only public ones are contacted.
+    pub from_private: bool,
+}
+
+impl BlocklistConfig {
+    /// The budget of a phone, caching in `cache_dir`. iOS's packet tunnel
+    /// extension shares about 50 MiB with the whole node, so a list is at
+    /// most 4 MiB and the filter at most 131 072 rules (1 MiB; about
+    /// 3 MiB at the peak of a replacement: the old filter, the parsed
+    /// lists and the new one). Android hosts the node in the app's
+    /// process and takes 32 MiB lists and a million rules (8 MiB).
+    #[must_use]
+    pub fn phone(cache_dir: PathBuf) -> Self {
+        if cfg!(target_os = "ios") {
+            Self {
+                cache_dir,
+                max_list_bytes: 4 << 20,
+                max_rules: Some(1 << 17),
+                from_private: false,
+            }
+        } else {
+            Self {
+                cache_dir,
+                max_list_bytes: 32 << 20,
+                max_rules: Some(1 << 20),
+                from_private: false,
+            }
+        }
+    }
 }
 
 impl NodeConfig {
@@ -108,7 +171,17 @@ impl NodeConfig {
             },
             resolver: ResolverConfig::compact(),
             batch: BatchSize::small(),
+            blocklists: None,
+            kill_switch: false,
+            stub_upstreams_in_tunnel: !cfg!(target_os = "ios"),
         }
+    }
+
+    /// Downloads the pinned blocklists as `blocklists` says.
+    #[must_use]
+    pub fn with_blocklists(mut self, blocklists: BlocklistConfig) -> Self {
+        self.blocklists = Some(blocklists);
+        self
     }
 }
 
@@ -119,13 +192,15 @@ pub struct InterfacePlan {
     /// (`/32`).
     pub addresses: Vec<IpPrefix>,
     /// The `/48` of every organization in the view and the alias range
-    /// `100.64.0.0/10` (which holds the DNS stub).
+    /// `100.64.0.0/10` (which holds the DNS stub); with a full tunnel also
+    /// the default routes `0.0.0.0/0` and `::/0`.
     pub routes: Vec<IpPrefix>,
     /// The resolver the OS sends names to: the stub.
     pub dns_server: IpAddr,
     /// The names the stub answers (mesh domains, reverse zones), for hosts
-    /// that send only those to it (iOS split DNS). Android sends it every
-    /// name and the stub forwards the others.
+    /// that send only those to it (iOS split DNS); empty with a full
+    /// tunnel, which sends the stub every name. Android sends it every
+    /// name either way and the stub forwards the others.
     pub dns_domains: Vec<String>,
     /// Interface MTU.
     pub mtu: u16,
@@ -136,13 +211,16 @@ const ALIAS_RANGE: (Ipv4Addr, u8) = (Ipv4Addr::new(100, 64, 0, 0), 10);
 
 impl InterfacePlan {
     /// The plan for the node of `netmap` (the effective view), with
-    /// `aliases` synced to it and its names under `domains`.
+    /// `aliases` synced to it and its names under `domains`; a
+    /// `full_tunnel` (an exit node in use, or the kill switch holding
+    /// internet traffic) takes the default routes and every name.
     #[must_use]
     pub fn for_node(
         netmap: &Netmap,
         aliases: &AliasTable,
         domains: &MeshDomains,
         mtu: u16,
+        full_tunnel: bool,
     ) -> Self {
         let own_v4 = aliases.get(netmap.node);
         let addresses = std::iter::once(IpAddr::V6(OrgPrefix::device_address(netmap.node)))
@@ -159,6 +237,17 @@ impl InterfacePlan {
                 IpAddr::V4(ALIAS_RANGE.0),
                 ALIAS_RANGE.1,
             )))
+            .chain(
+                full_tunnel
+                    .then(|| {
+                        [
+                            IpPrefix::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+                            IpPrefix::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+                        ]
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
             // The lengths are within their family's bits by construction.
             .filter_map(Result::ok)
             .collect();
@@ -166,9 +255,24 @@ impl InterfacePlan {
             addresses,
             routes,
             dns_server: IpAddr::V4(STUB_ADDR),
-            dns_domains: domains.zones(),
+            dns_domains: if full_tunnel {
+                Vec::new()
+            } else {
+                domains.zones()
+            },
             mtu,
         }
+    }
+}
+
+impl InterfacePlan {
+    /// The same plan with the OS sending every name to `resolver` instead
+    /// of the stub.
+    #[must_use]
+    pub fn resolving_through(mut self, resolver: IpAddr) -> Self {
+        self.dns_server = resolver;
+        self.dns_domains = Vec::new();
+        self
     }
 }
 
@@ -203,6 +307,12 @@ pub trait TunnelHost: Send + Sync + 'static {
     fn socket_hook(&self) -> Option<SocketHook> {
         None
     }
+
+    /// What the host tells about the posture checks the coordinator asks
+    /// for; the client's version alone by default.
+    fn posture(&self) -> Arc<dyn PostureProbe> {
+        Arc::new(ClientOnly)
+    }
 }
 
 /// Why the node could not start.
@@ -216,6 +326,7 @@ pub enum NodeError {
 /// The running node.
 pub struct TunnelNode {
     commands: mpsc::Sender<Command>,
+    kill_switch: bool,
     shared: Arc<Shared>,
     app: Arc<AppSink>,
     tunnel: watch::Receiver<TunnelState>,
@@ -254,6 +365,7 @@ impl TunnelNode {
         });
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let (tunnel_tx, tunnel) = watch::channel(TunnelState::Down);
+        let kill_switch = config.kill_switch;
         let driver = Driver::load(
             config,
             state,
@@ -267,6 +379,7 @@ impl TunnelNode {
         let task = tokio::spawn(driver.run(inbox, options));
         Ok(Self {
             commands,
+            kill_switch,
             shared,
             app,
             tunnel,
@@ -398,8 +511,10 @@ impl TunnelNode {
                     .await
                     .map(|()| Reply::Done)
             }
-            Request::SwitchNetwork { .. } => {
-                // Phones use no exit node: nothing to confirm.
+            Request::SwitchNetwork { confirmed, .. } => {
+                if !confirmed && let Some(confirmation) = self.switch_confirmation() {
+                    return Ok(Reply::NeedsConfirmation(Box::new(confirmation)));
+                }
                 let (reply, answer) = oneshot::channel();
                 self.ask(Command::Request(request, reply), answer, CHANGE_WAIT)
                     .await
@@ -454,6 +569,29 @@ impl TunnelNode {
                     .map(|()| Reply::Done)
             }
         }
+    }
+
+    /// What switching networks would stop: the exit node in use, and
+    /// with the kill switch, internet until the target is up.
+    fn switch_confirmation(&self) -> Option<SwitchConfirmation> {
+        let status = self.shared.status();
+        if matches!(status.tunnel, TunnelState::Down) {
+            return None;
+        }
+        let exit = match status.exit.using {
+            ExitUse::Active { exit } | ExitUse::Unavailable { exit, .. } => exit,
+            ExitUse::Direct => return None,
+        };
+        let exit_node = self
+            .shared
+            .exit_nodes()
+            .into_iter()
+            .find(|node| node.id == exit)
+            .map(|node| node.name);
+        Some(SwitchConfirmation {
+            exit_node,
+            kill_switch_blocks: self.kill_switch,
+        })
     }
 
     async fn login_command(&self, command: crate::account::LoginCommand) -> Response {

@@ -4,24 +4,26 @@
 mod networks;
 
 use std::collections::HashSet;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use acequia_core::control::admin::{AdminCall, AdminReply};
+use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
 use acequia_core::control::{Approval, Incoming, LookupKey, OnDemandPeer, PeerEndpoints};
-use acequia_core::{DeviceId, DeviceName, OrgDomain, OrgId, OrgName, Peer, StaticKeypair};
+use acequia_core::{
+    DeviceId, DeviceName, OrgDomain, OrgId, OrgName, OrgPrefix, Peer, StaticKeypair,
+};
 use acequia_dns::{MeshDomains, MeshLookup, Resolver, Upstreams};
 use acequia_ipc::tunnel::StartOptions;
 use acequia_ipc::{
-    CoordinatorTarget, ExitNode, ExitStatus, IpcError, Login, LoginState, Preferences, Request,
-    SessionState, SystemDns, TunnelState,
+    CoordinatorTarget, ExitNode, ExitStatus, ExitUse, IpcError, Login, LoginState, Preferences,
+    Request, SessionState, SystemDns, TunnelState,
 };
 use acequia_session::{
     CoordinatorResolver, Credentials, Event, Held, Session, SessionConfig, Stop,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use super::{InterfacePlan, NodeConfig, NodeError, TunnelHost};
@@ -29,8 +31,10 @@ use crate::account::PendingJoin;
 use crate::dataplane::{Attach, DataPlane, RelayTarget};
 use crate::dns::{LOCAL_QUERY_QUEUE, LocalDns};
 use crate::engine::{Engine, PeerRequest, QueueReader as _};
+use crate::exit::ExitMode;
 use crate::logs::LogRing;
 use crate::mesh::Mesh;
+use crate::posture::{PostureProbe, report_posture};
 use crate::requests::{Answer, Connected, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
 use crate::state::networks::{NetworkStore, SavedNetwork, Standing};
 use crate::state::{Identity, StateDir};
@@ -71,8 +75,60 @@ struct NetworkPrefs {
     /// Answer every name, not only mesh names (Android sends the stub
     /// every name either way).
     accept_dns: bool,
-    /// The exit node of that organization (not used on phones yet).
+    /// The exit node of that organization the device's internet traffic
+    /// goes through.
     exit_node: Option<DeviceId>,
+}
+
+/// The read model of a node that has not connected yet.
+fn initial_core(identity: Option<&Identity>, prefs: &Prefs, net: &NetworkPrefs) -> Core {
+    Core {
+        login: identity.map_or(LoginState::LoggedOut, |identity| {
+            LoginState::LoggedIn(Box::new(self_device(identity)))
+        }),
+        want_up: prefs.want_up,
+        session: SessionState::Idle,
+        tunnel: TunnelState::Down,
+        preferences: preferences(net),
+        operator: None,
+        last_error: None,
+        join_error: None,
+        enroll_error: None,
+        dns: DnsCore {
+            stub: Some(crate::dns::stub_socket()),
+            system: SystemDns::Off,
+            domain: identity.map(|identity| identity.domain.clone()),
+            names: 0,
+            upstreams: Vec::new(),
+            blocklists: Vec::new(),
+        },
+        exit: ExitStatus::default(),
+        networks: acequia_ipc::Networks::default(),
+        switch: None,
+    }
+}
+
+/// What the read model shows of `net`.
+const fn preferences(net: &NetworkPrefs) -> Preferences {
+    Preferences {
+        accept_dns: net.accept_dns,
+        exit_node: net.exit_node,
+    }
+}
+
+/// Where the node's internet traffic goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ExitRoute {
+    /// The exit node it goes through; `None` drops it in the engine.
+    via: Option<DeviceId>,
+    /// The tunnel takes the default routes (an exit node in use, or the
+    /// kill switch holding traffic while it is gone).
+    full_tunnel: bool,
+}
+
+/// The resolver an exit node answers its users on: its overlay address.
+fn exit_resolver(exit: DeviceId) -> SocketAddr {
+    SocketAddr::new(IpAddr::V6(OrgPrefix::device_address(exit)), 53)
 }
 
 impl Default for NetworkPrefs {
@@ -115,6 +171,7 @@ struct Running<I> {
     engine: Arc<Engine>,
     io: Arc<I>,
     plan: InterfacePlan,
+    route: ExitRoute,
     /// The pumps and the stub inside the tunnel; dropping it stops them.
     pumps: JoinSet<()>,
 }
@@ -159,6 +216,13 @@ pub(super) struct Driver<D: DataPlane, H: TunnelHost> {
     tunnel_state: watch::Sender<TunnelState>,
     relay: Option<SocketAddr>,
     online: HashSet<DeviceId>,
+    /// Peers the coordinator reported without endpoints: no session.
+    offline: HashSet<DeviceId>,
+    posture: Arc<dyn PostureProbe>,
+    /// Makes the posture reporter collect and report again now.
+    posture_wake: Arc<Notify>,
+    #[cfg(feature = "fetch")]
+    blocklists: Option<crate::blocklists::Blocklists>,
     system_upstreams: Vec<SocketAddr>,
     dirty: bool,
     failures_tx: mpsc::Sender<String>,
@@ -220,35 +284,15 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         resolver.set_mesh_lookup(Some(
             Arc::new(LazyNames::from(names_tx)) as Arc<dyn MeshLookup>
         ));
-        let core = Core {
-            login: identity.as_ref().map_or(LoginState::LoggedOut, |identity| {
-                LoginState::LoggedIn(Box::new(self_device(identity)))
-            }),
-            want_up: prefs.want_up,
-            session: SessionState::Idle,
-            tunnel: TunnelState::Down,
-            preferences: Preferences {
-                accept_dns: net.accept_dns,
-                exit_node: None,
-            },
-            operator: None,
-            last_error: None,
-            join_error: None,
-            enroll_error: None,
-            dns: DnsCore {
-                stub: Some(crate::dns::stub_socket()),
-                system: SystemDns::Off,
-                domain: identity.as_ref().map(|identity| identity.domain.clone()),
-                names: 0,
-                upstreams: Vec::new(),
-                blocklists: Vec::new(),
-            },
-            exit: ExitStatus::default(),
-            networks: acequia_ipc::Networks::default(),
-            switch: None,
-        };
+        let core = initial_core(identity.as_ref(), &prefs, &net);
         let shared = Arc::new(Shared::new(core, Arc::clone(&resolver), logs));
         shared.set_sink(sink);
+        #[cfg(feature = "fetch")]
+        let blocklists = config
+            .blocklists
+            .as_ref()
+            .map(|settings| start_blocklists(settings, &resolver, &shared));
+        let posture = host.posture();
         let (failures_tx, failures) = mpsc::channel(8);
         let (peer_requests_tx, peer_requests) = mpsc::channel(PEER_REQUEST_QUEUE);
         let mut driver = Self {
@@ -279,6 +323,11 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             tunnel_state,
             relay: None,
             online: HashSet::new(),
+            offline: HashSet::new(),
+            posture,
+            posture_wake: Arc::new(Notify::new()),
+            #[cfg(feature = "fetch")]
+            blocklists,
             system_upstreams: Vec::new(),
             dirty: false,
             failures_tx,
@@ -485,18 +534,30 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             Request::RemoveNetwork { id, leave } => self.remove_network(id, leave).await,
             Request::CheckNetwork { id } => self.check_network(id),
             Request::SetPreferences(update) => {
-                if let Some(ExitNode::Device(_)) = update.exit_node {
-                    return Err(IpcError::Invalid(
-                        "exit nodes are not available on this device yet".to_owned(),
-                    ));
+                if let Some(exit_node) = update.exit_node {
+                    self.net.exit_node = match exit_node {
+                        ExitNode::None => None,
+                        ExitNode::Device(device) => {
+                            if self.identity.is_none() {
+                                return Err(IpcError::NotLoggedIn);
+                            }
+                            if !self.shared.may_use_exit(device) {
+                                return Err(IpcError::Invalid(
+                                    "not an exit node this device may use".to_owned(),
+                                ));
+                            }
+                            Some(device)
+                        }
+                    };
                 }
                 if let Some(accept) = update.accept_dns {
                     self.net.accept_dns = accept;
-                    self.save_network_prefs()?;
-                    self.shared
-                        .update(|core| core.preferences.accept_dns = accept);
-                    self.apply_upstreams();
                 }
+                self.save_network_prefs()?;
+                let prefs = preferences(&self.net);
+                self.shared.update(|core| core.preferences = prefs);
+                self.apply_exit().await;
+                self.apply_upstreams();
                 Ok(())
             }
             Request::Status
@@ -711,14 +772,21 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.net = NetworkPrefs::default();
         self.mesh.clear();
         self.online.clear();
+        self.offline.clear();
         self.dirty = false;
+        #[cfg(feature = "fetch")]
+        if let Some(lists) = &self.blocklists {
+            lists.pin(&std::collections::BTreeSet::new());
+        }
         self.shared.clear_netmap();
         self.shared.update(|core| {
             core.login = LoginState::LoggedOut;
             core.last_error = None;
             core.dns.domain = None;
             core.dns.names = 0;
-            core.preferences.accept_dns = true;
+            core.dns.blocklists = Vec::new();
+            core.preferences = preferences(&NetworkPrefs::default());
+            core.exit = ExitStatus::default();
         });
         self.shared.publish_peers();
     }
@@ -806,6 +874,12 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             Arc::clone(&session),
             move |notice| shared.publish_notice(notice),
         ));
+        self.session_tasks.spawn(report_posture(
+            Arc::clone(&session),
+            Arc::clone(&self.shared),
+            Arc::clone(&self.posture),
+            Arc::clone(&self.posture_wake),
+        ));
         self.session = Some(session);
         self.identified = false;
         self.events = Some(events);
@@ -830,6 +904,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         while self.admin_calls.join_next().await.is_some() {}
         self.session_tasks.abort_all();
         while self.session_tasks.join_next().await.is_some() {}
+        self.shared
+            .update_posture(|state| state.required = acequia_core::PostureRequired::default());
         if let Some(session) = self.session.take().and_then(|s| Arc::try_unwrap(s).ok()) {
             // A session still dialing an unreachable coordinator ends on
             // its own once its handle is gone; nothing waits for it.
@@ -887,6 +963,9 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 self.identified = true;
                 self.shared
                     .update(|core| core.session = SessionState::Connected);
+                // A device that comes back (from sleep or a lost network) is
+                // judged on fresh values.
+                self.posture_wake.notify_one();
                 self.report_endpoints().await;
                 self.switch_up();
             }
@@ -930,7 +1009,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 return;
             }
             Event::PeerEndpoints(update) => {
-                self.peer_endpoints(&update);
+                self.peer_endpoints(&update).await;
                 return;
             }
             Event::Relay(address) => {
@@ -1049,6 +1128,12 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         let Some(view) = self.mesh.peers().view() else {
             return;
         };
+        #[cfg(feature = "fetch")]
+        if (changes.rebuilt || changes.netmap)
+            && let Some(lists) = &self.blocklists
+        {
+            lists.pin(&view.dns.blocklists);
+        }
         let peers = self.mesh.peers();
         self.shared
             .set_netmap(view, self.mesh.aliases(), &identity.domain, |id| {
@@ -1073,41 +1158,21 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 self.open_tunnel().await;
             }
         }
+        self.apply_exit().await;
         self.shared.publish_peers();
     }
 
     async fn update_tunnel(&mut self, changes: &ViewChanges) {
-        let (Some(view), Some(domains)) = (self.mesh.peers().view(), self.domains()) else {
-            return;
-        };
-        let Some(tunnel) = &mut self.tunnel else {
+        let (Some(view), Some(tunnel)) = (self.mesh.peers().view(), &self.tunnel) else {
             return;
         };
         tunnel.engine.update(view, self.mesh.aliases());
-        let plan = InterfacePlan::for_node(view, self.mesh.aliases(), &domains, self.config.mtu);
-        if plan != tunnel.plan {
-            // New addresses or routes (an organization appeared): the OS
-            // applies them, and the pumps move to the device it returns.
-            match self.host.open(&plan).await {
-                Ok((reader, writer)) => {
-                    tunnel.pumps = spawn_pumps(
-                        reader,
-                        writer,
-                        &tunnel.engine,
-                        &tunnel.io,
-                        self.mesh.resolver(),
-                        &self.failures_tx,
-                    );
-                    tunnel.plan = plan;
-                }
-                Err(reason) => {
-                    tracing::error!(%reason, "cannot reconfigure the tunnel");
-                    self.close_tunnel();
-                    self.set_tunnel(TunnelState::Failed { reason });
-                    return;
-                }
-            }
+        if !self.reconfigure().await {
+            return;
         }
+        let Some(tunnel) = &self.tunnel else {
+            return;
+        };
         let io = Arc::clone(&tunnel.io);
         self.mesh.follow_allowed(&self.data_plane, &io, changes);
         self.admit_connected_in(self.mesh.connected_in(changes))
@@ -1150,7 +1215,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 return;
             }
         };
-        let plan = InterfacePlan::for_node(view, self.mesh.aliases(), &domains, self.config.mtu);
+        let (_, route) = self.exit_plan();
+        let plan = self.plan(view, &domains, route);
         let (reader, writer) = match self.host.open(&plan).await {
             Ok(device) => device,
             Err(reason) => {
@@ -1169,6 +1235,10 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             .with_gate(self.config.gate, self.peer_requests_tx.clone())
             .with_batch(self.config.batch),
         );
+        engine.set_exit(ExitMode {
+            via: route.via,
+            serve: None,
+        });
         let pumps = spawn_pumps(
             reader,
             writer,
@@ -1184,6 +1254,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             engine,
             io: Arc::clone(&io),
             plan,
+            route,
             pumps,
         });
         self.mesh.forget_allowed();
@@ -1198,7 +1269,145 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             interface: self.host.name().to_owned(),
         });
         self.report_endpoints().await;
+        self.apply_exit().await;
         tracing::info!("tunnel up");
+    }
+
+    /// The interface plan of `view` with internet traffic routed as
+    /// `route` says.
+    fn plan(
+        &self,
+        view: &acequia_core::Netmap,
+        domains: &MeshDomains,
+        route: ExitRoute,
+    ) -> InterfacePlan {
+        let plan = InterfacePlan::for_node(
+            view,
+            self.mesh.aliases(),
+            domains,
+            self.config.mtu,
+            route.full_tunnel,
+        );
+        match route.via {
+            Some(exit) if !self.config.stub_upstreams_in_tunnel => {
+                plan.resolving_through(exit_resolver(exit).ip())
+            }
+            Some(_) | None => plan,
+        }
+    }
+
+    /// Where the node's internet traffic goes now, and the route for it:
+    /// through the selected exit node while the netmap lists it and the
+    /// coordinator did not report it gone; otherwise directly, or with the
+    /// kill switch, nowhere.
+    fn exit_plan(&self) -> (ExitUse, ExitRoute) {
+        let Some(exit) = self.net.exit_node else {
+            return (ExitUse::Direct, ExitRoute::default());
+        };
+        let listed = self.mesh.peers().view().is_some_and(|view| {
+            view.access.exits.contains(&exit) && view.peers.contains_key(&exit)
+        });
+        if !listed || self.offline.contains(&exit) {
+            let blocked = self.config.kill_switch;
+            let route = ExitRoute {
+                via: None,
+                full_tunnel: blocked,
+            };
+            return (ExitUse::Unavailable { exit, blocked }, route);
+        }
+        let route = ExitRoute {
+            via: Some(exit),
+            full_tunnel: true,
+        };
+        (ExitUse::Active { exit }, route)
+    }
+
+    /// Moves the running tunnel to the current internet route and
+    /// interface plan: the engine's exit, and when the plan changed (an
+    /// organization appeared, the default routes came or went) the OS
+    /// interface, whose new device the pumps move to. False when the OS
+    /// refused and the tunnel is down.
+    async fn reconfigure(&mut self) -> bool {
+        let (Some(view), Some(domains)) = (self.mesh.peers().view(), self.domains()) else {
+            return true;
+        };
+        let (_, route) = self.exit_plan();
+        let plan = self.plan(view, &domains, route);
+        let Some(tunnel) = &mut self.tunnel else {
+            return true;
+        };
+        if tunnel.route != route {
+            tunnel.route = route;
+            tunnel.engine.set_exit(ExitMode {
+                via: route.via,
+                serve: None,
+            });
+            tracing::info!(
+                via = ?route.via,
+                full_tunnel = route.full_tunnel,
+                "internet route changed"
+            );
+        }
+        if plan == tunnel.plan {
+            return true;
+        }
+        match self.host.open(&plan).await {
+            Ok((reader, writer)) => {
+                tunnel.pumps = spawn_pumps(
+                    reader,
+                    writer,
+                    &tunnel.engine,
+                    &tunnel.io,
+                    self.mesh.resolver(),
+                    &self.failures_tx,
+                );
+                tunnel.plan = plan;
+                true
+            }
+            Err(reason) => {
+                tracing::error!(%reason, "cannot reconfigure the tunnel");
+                self.close_tunnel();
+                self.set_tunnel(TunnelState::Failed { reason });
+                false
+            }
+        }
+    }
+
+    /// Follows the selected exit node: routes, engine and resolver, and
+    /// tells subscribers (with a notice when the exit node in use comes
+    /// or goes).
+    async fn apply_exit(&mut self) {
+        let (using, _) = self.exit_plan();
+        if self.tunnel.is_some() && !self.reconfigure().await {
+            return;
+        }
+        self.apply_upstreams();
+        let mut notice = None;
+        let mut changed = false;
+        self.shared.update(|core| {
+            notice = match (&core.exit.using, &using) {
+                (ExitUse::Active { exit }, ExitUse::Unavailable { exit: same, .. })
+                    if exit == same =>
+                {
+                    Some(AdminEvent::ExitNodeDown { device: *exit })
+                }
+                (ExitUse::Unavailable { exit, .. }, ExitUse::Active { exit: same })
+                    if exit == same =>
+                {
+                    Some(AdminEvent::ExitNodeUp { device: *exit })
+                }
+                _ => None,
+            };
+            changed = core.exit.using != using;
+            core.exit.using = using;
+        });
+        if let Some(event) = notice {
+            tracing::info!(?event, "exit node in use changed state");
+            self.shared.publish_notice(Notice::Admin(event));
+        }
+        if changed {
+            self.shared.publish_state();
+        }
     }
 
     fn close_tunnel(&mut self) {
@@ -1226,8 +1435,13 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
     /// The stub forwards names outside the mesh to the netmap's resolvers
     /// or the underlay's; with `accept_dns` off only mesh names resolve.
     fn apply_upstreams(&self) {
-        let upstreams = match (self.net.accept_dns, self.mesh.peers().view()) {
-            (true, Some(view)) => Upstreams::from_node(&view.dns, &self.system_upstreams),
+        let via = self.tunnel.as_ref().and_then(|tunnel| tunnel.route.via);
+        let upstreams = match (via, self.net.accept_dns, self.mesh.peers().view()) {
+            // Through the exit node, so no query leaves outside the tunnel.
+            (Some(exit), _, _) if self.config.stub_upstreams_in_tunnel => {
+                Upstreams::from(vec![exit_resolver(exit)])
+            }
+            (_, true, Some(view)) => Upstreams::from_node(&view.dns, &self.system_upstreams),
             _ => Upstreams::from(Vec::new()),
         };
         let addresses = upstreams.addresses().to_vec();
@@ -1242,6 +1456,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             self.data_plane.network_changed(&tunnel.io);
         }
         self.report_endpoints().await;
+        self.posture_wake.notify_one();
         self.shared.publish_state();
     }
 
@@ -1266,11 +1481,20 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.data_plane.set_relay(&tunnel.io, relay);
     }
 
-    fn peer_endpoints(&mut self, update: &PeerEndpoints) {
+    async fn peer_endpoints(&mut self, update: &PeerEndpoints) {
         if let Some(tunnel) = &self.tunnel {
             self.data_plane.peer_endpoints(&tunnel.io, update);
         }
         let online = !update.endpoints.is_empty();
+        let reachability_changed = if online {
+            self.offline.remove(&update.peer)
+        } else {
+            self.offline.insert(update.peer)
+        };
+        // The exit node in use may have come or gone.
+        if self.net.exit_node == Some(update.peer) && reachability_changed {
+            self.apply_exit().await;
+        }
         let changed = if online {
             self.online.insert(update.peer)
         } else {
@@ -1348,7 +1572,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                     self.peer_endpoints(&PeerEndpoints {
                         peer,
                         endpoints: connected.endpoints,
-                    });
+                    })
+                    .await;
                 }
                 self.connect_answered(peer, connected.introduced).await;
             }
@@ -1420,7 +1645,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             self.peer_endpoints(&PeerEndpoints {
                 peer,
                 endpoints: incoming.peer.endpoints,
-            });
+            })
+            .await;
         }
         self.admit_connected_in(vec![peer]).await;
     }
@@ -1515,6 +1741,41 @@ where
         let _ = report.send(reason).await;
     });
     pumps
+}
+
+/// The blocklist loader, downloading into the configured cache.
+#[cfg(feature = "fetch")]
+fn start_blocklists(
+    settings: &super::BlocklistConfig,
+    resolver: &Arc<Resolver>,
+    shared: &Arc<Shared>,
+) -> crate::blocklists::Blocklists {
+    use crate::blocklists::{BlocklistLimits, Blocklists};
+    let fetch = acequia_dns::FetchConfig {
+        max_bytes: settings.max_list_bytes,
+        destinations: if settings.from_private {
+            acequia_dns::Destinations::Any
+        } else {
+            acequia_dns::Destinations::Public
+        },
+        ..acequia_dns::FetchConfig::new(settings.cache_dir.clone())
+    };
+    let fetcher = acequia_dns::Fetcher::new(fetch)
+        .inspect_err(|error| tracing::warn!(%error, "blocklists will not be downloaded"))
+        .ok();
+    let shared = Arc::clone(shared);
+    let report = Box::new(move |statuses| {
+        shared.update(|core| core.dns.blocklists = statuses);
+        shared.publish_state();
+    });
+    Blocklists::start(
+        fetcher,
+        BlocklistLimits {
+            max_rules: settings.max_rules,
+        },
+        Arc::clone(resolver),
+        report,
+    )
 }
 
 /// Waits until `at`, or never without one.

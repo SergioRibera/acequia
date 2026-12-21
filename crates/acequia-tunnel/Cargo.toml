@@ -64,12 +64,14 @@ istmo-vpn = { workspace = true, features = ["tokio"] }
 # The end-to-end node test runs a coordinator in process.
 acequia-coordinator.workspace = true
 # Fixtures and the in-memory packet flow in integration tests.
-acequia-tunnel     = { path = ".", features = ["test-support"] }
+acequia-tunnel     = { path = ".", features = ["test-support", "fetch"] }
+# Pins of the blocklists the node tests serve.
+blake3.workspace   = true
 hickory-proto.workspace = true
 divan.workspace    = true
 proptest.workspace = true
 tempfile.workspace = true
-tokio              = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+tokio              = { workspace = true, features = ["io-util", "rt-multi-thread", "test-util"] }
 stats_alloc = "0.1"
 
 [[bench]]

@@ -59,6 +59,67 @@ impl PostureProbe for ClientOnly {
     }
 }
 
+/// How old a phone's security patch level may be and still count as
+/// current: Android's security bulletins are monthly, and vendors that
+/// support a phone ship them at least quarterly.
+pub const PATCH_CURRENT_WITHIN: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+
+/// What a phone's OS tells an unprivileged app about its protection
+/// (istmo-vpn's `DeviceSecurity`); `None` where it does not say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PhoneSecurity {
+    /// A PIN, pattern, password or passcode locks the screen.
+    pub secure_lock: Option<bool>,
+    /// Storage is encrypted with keys the lock protects (Android: file-
+    /// or full-disk encryption reported active; iOS: Data Protection,
+    /// so exactly when a passcode is set).
+    pub storage_encrypted: Option<bool>,
+    /// Android's security patch level, `YYYY-MM-DD`.
+    pub security_patch: Option<String>,
+}
+
+impl PhoneSecurity {
+    /// The value of `check` at `now`. The OS is current when the security
+    /// patch level is at most [`PATCH_CURRENT_WITHIN`] old (iOS has no
+    /// patch level, so it is unknown there); phones have no firewall
+    /// check.
+    #[must_use]
+    pub fn value(&self, check: CheckKind, now: SystemTime) -> Option<PostureValue> {
+        match check {
+            CheckKind::ClientVersion => Some(PostureValue::ClientVersion(client_version())),
+            CheckKind::ScreenLock => self.secure_lock.map(PostureValue::ScreenLock),
+            CheckKind::DiskEncrypted => self.storage_encrypted.map(PostureValue::DiskEncrypted),
+            CheckKind::OsCurrent => {
+                let patch = unix_days(self.security_patch.as_deref()?)?;
+                let today = now.duration_since(UNIX_EPOCH).ok()?.as_secs() / 86_400;
+                let today = i64::try_from(today).ok()?;
+                let within = i64::try_from(PATCH_CURRENT_WITHIN.as_secs() / 86_400).ok()?;
+                Some(PostureValue::OsCurrent(today - patch <= within))
+            }
+            CheckKind::Firewall => None,
+        }
+    }
+}
+
+/// Days since 1970-01-01 of a `YYYY-MM-DD` date; `None` when it is not
+/// one.
+fn unix_days(date: &str) -> Option<i64> {
+    let mut parts = date.trim().splitn(3, '-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(1970..=9999).contains(&year) {
+        return None;
+    }
+    // Howard Hinnant's days-from-civil.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Some(era * 146_097 + day_of_era - 719_468)
+}
+
 /// Collects `checks` from `source` into a report stamped now. Blocking:
 /// some checks read files, run a short command or ask the OS.
 #[must_use]
@@ -183,6 +244,61 @@ mod tests {
             ]
         );
         assert!(report.collected_at > 0);
+    }
+
+    #[test]
+    fn civil_dates_count_days_since_the_epoch() {
+        assert_eq!(unix_days("1970-01-01"), Some(0));
+        assert_eq!(unix_days("2000-03-01"), Some(11_017));
+        assert_eq!(unix_days("2026-12-21"), Some(20_808));
+        assert_eq!(unix_days("2026-13-01"), None);
+        assert_eq!(unix_days("yesterday"), None);
+    }
+
+    #[test]
+    fn a_phone_reports_what_its_os_tells_and_nothing_else() {
+        let today = UNIX_EPOCH + Duration::from_secs(20_808 * 86_400);
+        let phone = PhoneSecurity {
+            secure_lock: Some(true),
+            storage_encrypted: Some(true),
+            security_patch: Some("2026-11-05".into()),
+        };
+        let report = |phone: &PhoneSecurity| -> Vec<PostureValue> {
+            CheckKind::ALL
+                .into_iter()
+                .filter_map(|check| phone.value(check, today))
+                .collect()
+        };
+        assert_eq!(
+            report(&phone),
+            vec![
+                PostureValue::OsCurrent(true),
+                PostureValue::DiskEncrypted(true),
+                PostureValue::ScreenLock(true),
+                PostureValue::ClientVersion(client_version()),
+            ]
+        );
+        let stale = PhoneSecurity {
+            secure_lock: Some(false),
+            storage_encrypted: Some(false),
+            security_patch: Some("2026-08-01".into()),
+        };
+        assert_eq!(
+            report(&stale),
+            vec![
+                PostureValue::OsCurrent(false),
+                PostureValue::DiskEncrypted(false),
+                PostureValue::ScreenLock(false),
+                PostureValue::ClientVersion(client_version()),
+            ]
+        );
+        // An iPhone: no patch level, so whether its OS is current is
+        // unknown; nothing the OS did not say is reported.
+        let unknown = PhoneSecurity::default();
+        assert_eq!(
+            report(&unknown),
+            vec![PostureValue::ClientVersion(client_version())]
+        );
     }
 
     #[test]
