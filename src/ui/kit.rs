@@ -11,6 +11,7 @@ mod keyboard;
 mod networks;
 mod rows;
 mod rules;
+mod sheet;
 
 pub use choice::*;
 pub use chrome::*;
@@ -22,6 +23,7 @@ pub use keyboard::*;
 pub use networks::*;
 pub use rows::*;
 pub use rules::*;
+pub use sheet::*;
 
 use std::cell::RefCell;
 use std::rc::Rc;

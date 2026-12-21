@@ -360,38 +360,16 @@ impl Component for SwitcherPanel {
         let mut open = store.switcher;
         let close = move |_| open.set(false);
         if phone {
+            let mut open = store.switcher;
             return rect()
-                .position(Position::new_global().top(0.).left(0.))
-                .layer(Layer::Overlay)
-                .width(Size::window_percent(100.))
-                .height(Size::window_percent(100.))
-                .content(Content::flex())
                 .on_key_down(keys)
                 .child(
-                    rect()
-                        .width(Size::fill())
-                        .height(Size::flex(1.))
-                        .background(p.scrim)
-                        .on_press(close),
-                )
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .background(p.surface)
-                        .corner_radius(CornerRadius::new(16., 16., 0., 0.))
-                        .padding((8., 0., look.insets.bottom + 8., 0.))
-                        .shadow(p.elevation(-4., 24., 0.2))
-                        .a11y_role(AccessibilityRole::Dialog)
-                        .child(
-                            rect().width(Size::fill()).center().child(
-                                rect()
-                                    .width(Size::px(36.))
-                                    .height(Size::px(5.))
-                                    .corner_radius(3.)
-                                    .background(p.border),
-                            ),
-                        )
-                        .child(content),
+                    crate::ui::kit::BottomSheet::new(
+                        content.into_element(),
+                        Action::new(move || open.set(false)),
+                    )
+                    .inset(0.)
+                    .gap(0.),
                 )
                 .into_element();
         }

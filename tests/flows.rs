@@ -16,6 +16,8 @@ use common::{Harness, Opts};
 mod background;
 #[path = "flows/networks.rs"]
 mod networks;
+#[path = "flows/phone.rs"]
+mod phone;
 
 #[path = "flows/lab.rs"]
 mod lab;
