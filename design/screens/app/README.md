@@ -96,6 +96,12 @@ of each board next to it, to compare with the Penpot file.
 | `AS01-*.png` to `AS04-*.png` | 11 | AS01 to AS04 Ajustes, Segundo plano (AS03 the bottom sheet) |
 | `AH01-*.png`, `AH02-*.png` | 11 | AH01 home banner, AH02 after the fix (success snackbar) |
 | `AD-*.png` | 11 | dark copies of AP01 to AP06, AS02, AS03 and AH01 |
+| `G01-admin-inicio-con-integraciones.png` | 10 Admin - Integraciones | G01 Admin home with the Integraciones row (scrolled) |
+| `G02-*.png`, `G04-*.png` to `G06-*.png` | 10 | G02 hub (owner), G04 setting on with the undo snackbar, G05 people admin with tokens, G06 network admin read only |
+| `K01-*.png` to `K22-*.png` | 10 | Tokens: K01 empty, K02 list, K03 form, K04 role, K05 scopes, K06 shown once, K07 copied, K08 detail and activity, K09 revoke, K10 expired, K11 revoked, K12 waiting (author), K14 errors, K15 approved (one view), K16 and K17 never expires, K18 list with a token without expiry, K19 its detail, K20 form as people admin, K21 their scope picker, K22 read only |
+| `W01-*.png` to `W14-*.png` | 10 | Webhooks: W01 empty, W02 list, W03 form, W04 events, W05 secret once, W06 detail, W07 deliveries, W08 delivery, W09 test delivered, W10 test failed, W11 paused for failures, W12 delete, W13 errors, W14 read only |
+| `MI01-*.png` to `MI10-*.png` | 10 | MI01 hub, MI02 token list, MI03 new token, MI04 token shown, MI05 revoke, MI06 deliveries, MI10 never expires (phone) |
+| `DI01-*.png` to `DI10-*.png` | 10 | DI01 hub, DI02 token shown, DI03 deliveries, DI05 new token, DI06 revoke, DI08 phone token list, DI10 never expires acknowledged (dark) |
 
 Phone screenshots leave the status bar and home indicator areas empty: the
 OS draws them (the boards show a mock of them).
@@ -125,3 +131,10 @@ Known differences with the boards, all from data rather than layout:
   exit node choice, which the service does not report; N20 is reached from
   an invite link and keeps it in memory, removing a network reads the link
   again (E05 asks again before J01 while another network is active).
+- Page 10: the S boards (SCIM) and MI07 to MI09, DI04, DI07 and DI09 are
+  not rendered: the coordinator has no SCIM yet, so the app leaves it out.
+  K13 (approving a token) is the request screen of page 07, which shows a
+  token request as a card named by its summary. G02 has no list of recent
+  integration activity: the admin API reads activity per token only.
+  Penpot was not reachable when these were built; layouts follow
+  design/integrations.md and page 01.
