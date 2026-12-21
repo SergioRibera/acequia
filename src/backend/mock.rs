@@ -2229,12 +2229,10 @@ impl Backend for MockBackend {
                 .cloned()
                 .ok_or_else(|| BackendError::Refused("ese usuario ya no existe".into()))?;
             let guest = summary.state == UserState::Guest;
-            let first = summary
-                .name
-                .split_whitespace()
-                .next()
-                .unwrap_or("x")
-                .to_lowercase();
+            let first = acequia_core::DeviceName::from_host_name(
+                summary.name.split_whitespace().next().unwrap_or("x"),
+            )
+            .map_or_else(|| "x".to_owned(), String::from);
             let devices = [
                 MyDevice {
                     id: DeviceId(400 + id.0),

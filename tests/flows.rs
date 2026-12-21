@@ -14,6 +14,9 @@ use common::{Harness, Opts};
 
 #[path = "flows/networks.rs"]
 mod networks;
+
+#[path = "flows/admin.rs"]
+mod admin;
 use freya::prelude::{Key, NamedKey};
 
 fn opts(scenario: Scenario, start: Option<(Tab, Route)>) -> Opts {
@@ -948,6 +951,50 @@ fn approve_a_device_through_the_service() {
     assert_eq!(
         service.world.lock().unwrap().decided,
         vec![(tablet(), true)]
+    );
+}
+
+/// A11 and the organization settings on the real backend: the group and
+/// the settings reach the coordinator through the service.
+#[cfg(unix)]
+#[test]
+fn groups_and_settings_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use common::service::FakeService;
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::Groups))),
+        backend.clone(),
+    );
+    h.wait_for("devs");
+    h.click_header_action();
+    h.click("Por ejemplo, devs");
+    h.type_text("ventas");
+    h.click("Crear grupo");
+    h.wait_for("Grupo creado");
+    assert_eq!(
+        service.world.lock().unwrap().created_groups,
+        vec!["ventas".to_owned()]
+    );
+
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::OrgSettings))),
+        backend,
+    );
+    h.wait_for("24");
+    assert!(h.has("7"), "{:?}", h.texts());
+    h.click("7");
+    h.type_text("0");
+    h.click("Guardar");
+    h.wait_for("Ajustes guardados");
+    assert_eq!(
+        service.world.lock().unwrap().settings.request_expiry_secs,
+        70 * 86_400
     );
 }
 

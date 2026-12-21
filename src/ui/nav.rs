@@ -107,7 +107,7 @@ pub enum Route {
     NewProvider,
     Federations,
     NewFederation,
-    /// A24: one device of a person, to rename or revoke it.
+    /// One device of a person (from A09), to rename or revoke it.
     PersonDevice {
         user: UserId,
         device: DeviceId,

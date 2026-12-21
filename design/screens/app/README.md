@@ -50,10 +50,14 @@ of each board next to it, to compare with the Penpot file.
 | `C10-toast.png` | 01 | Toast: success, success-undo, info, warning, loading, error |
 | `A01-red-admin.png` | 04 - Tray - Admin | A01 Red - admin |
 | `A02-admin-inicio.png` | 04 | A02 Admin - inicio |
+| `A02-ajustes-de-la-organizacion.png` | none | Organization settings from A02 (no board; built with the kit) |
 | `A03-aprobaciones.png`, `A04-aprobaciones-vacio.png` | 04 | A03, A04 Aprobaciones |
 | `A05-invitaciones.png`, `A06-nueva-invitacion.png`, `A07-invitacion-creada.png` | 04 | A05 to A07 Invitaciones (A06 with two groups chosen, A07 with the link, its QR code and the details) |
+| `A05-invitaciones-revocada.png` | none | A05 after revoking an invitation from A07 (no board) |
 | `A08-usuarios.png`, `A09-usuario.png`, `A10-usuario-invitado.png`, `A23-eliminar-usuario.png` | 04 | A08 to A10, A23 Usuarios |
+| `A09-dispositivo-de-una-persona.png` | none | A device of a person from A09: rename and revoke (no board) |
 | `A11-grupos.png`, `A12-grupo.png` | 04 | A11, A12 Grupos |
+| `A11-nuevo-grupo.png` | none | A11 "+ Nuevo grupo" dialog (no board) |
 | `A17-filtro-dns-admin.png` | 04 | A17 Filtro DNS - admin |
 | `A18-infraestructura.png` | 04 | A18 Infraestructura |
 | `A19-identidad.png`, `A20-proveedor-oidc.png` | 04 | A19, A20 Identidad |

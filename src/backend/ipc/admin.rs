@@ -770,7 +770,7 @@ pub(super) fn rename_user(admin: &Admin, id: app::UserId, name: String) -> Pendi
     })
 }
 
-/// Renames a person's device (A09, A24).
+/// Renames a person's device (A09).
 pub(super) fn rename_device(admin: &Admin, id: app::DeviceId, name: String) -> Pending<()> {
     admin.run(async move |a| {
         a.directory().await?;

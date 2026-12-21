@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use acequia_core::control::admin::{
     AdminCall, AdminError, AdminReply, Change, DeviceView, Effect, Explanation, Finding, GroupView,
-    Impact, InviteStatus, InviteView, Notice, PendingDeviceView, PortRule, Preview, Role,
-    RoleMember, RuleKey, RuleSpec, RuleSummary, RuleView, ScheduleSpec, SearchHit, Selector,
+    Impact, InviteStatus, InviteView, Notice, OrgSettings, PendingDeviceView, PortRule, Preview,
+    Role, RoleMember, RuleKey, RuleSpec, RuleSummary, RuleView, ScheduleSpec, SearchHit, Selector,
     Submitted, Target, UserView, Verdict, VersionView, WhoAmI,
 };
 use acequia_core::{
@@ -58,6 +58,10 @@ pub struct World {
     pub registration_error: Option<String>,
     /// Logouts asked for (cancelled registrations included).
     pub logouts: usize,
+    /// Groups created, by name.
+    pub created_groups: Vec<String>,
+    /// Organization settings.
+    pub settings: OrgSettings,
 }
 
 /// The organization of the second saved network.
@@ -170,6 +174,12 @@ impl Default for World {
             registering: false,
             registration_error: None,
             logouts: 0,
+            created_groups: Vec::new(),
+            settings: OrgSettings {
+                posture_stale_secs: 86_400,
+                request_expiry_secs: 7 * 86_400,
+                people_admins_create_tokens: false,
+            },
         }
     }
 }
@@ -373,6 +383,21 @@ impl World {
                 }
             }
             AdminCall::Invites => AdminReply::Invites(Vec::new()),
+            AdminCall::GroupCreate { name } => {
+                self.created_groups.push(name.clone());
+                AdminReply::Group(GroupView {
+                    id: id(30),
+                    name,
+                    parents: Vec::new(),
+                    devices: 0,
+                    owner_only: false,
+                })
+            }
+            AdminCall::Settings => AdminReply::Settings(self.settings),
+            AdminCall::SettingsSet { settings } => {
+                self.settings = settings;
+                AdminReply::Settings(settings)
+            }
             AdminCall::PendingDevices => AdminReply::PendingDevices(self.pending.clone()),
             AdminCall::DeviceApprove { device } | AdminCall::DeviceReject { device } => {
                 let approve = matches!(call, AdminCall::DeviceApprove { .. });

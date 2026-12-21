@@ -938,7 +938,7 @@ impl Component for GroupScreen {
     }
 }
 
-/// One device of a person on A09: opens A24 to rename or revoke it.
+/// One device of a person on A09: opens it to rename or revoke it.
 fn person_device_row(user: UserId, device: &MyDevice, store: Store) -> Element {
     let id = device.id;
     let mut detail = Vec::new();
@@ -959,7 +959,7 @@ fn person_device_row(user: UserId, device: &MyDevice, store: Store) -> Element {
     )
 }
 
-/// A24 Dispositivo de una persona: rename or revoke it.
+/// Dispositivo de una persona (from A09): rename or revoke it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PersonDeviceScreen {
     pub user: UserId,
