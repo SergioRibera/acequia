@@ -30,6 +30,7 @@ use acequia_core::{DeviceId, DevicePublicKey};
 use zudp::{HandshakeMode, KeyPolicy, Keypair, RawBytes, RelayLimits, Zudp, ZudpSocket};
 
 use super::Router;
+use crate::metrics::Metrics;
 
 /// Default UDP port of the relay.
 pub const DEFAULT_RELAY_PORT: u16 = 7448;
@@ -40,6 +41,7 @@ pub(super) struct RelayClients {
     keys: RwLock<HashMap<[u8; 32], DeviceId>>,
     router: Arc<Router>,
     port: u16,
+    metrics: Arc<Metrics>,
 }
 
 impl std::fmt::Debug for RelayClients {
@@ -59,10 +61,11 @@ impl RelayClients {
     /// `device`'s session is identified here: its key may use the relay.
     pub(super) fn attach(&self, device: DeviceId, key: DevicePublicKey) {
         let key = *key.as_bytes();
-        self.keys
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, device);
+        {
+            let mut keys = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+            keys.insert(key, device);
+            self.metrics.relay_clients.set_count(keys.len());
+        }
         if let Err(error) = self.sender.allow_key(key) {
             tracing::error!(%error, "cannot allow a key on the relay");
         }
@@ -72,10 +75,11 @@ impl RelayClients {
     /// relayed sessions end now.
     pub(super) fn detach(&self, key: DevicePublicKey) {
         let key = *key.as_bytes();
-        self.keys
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key);
+        {
+            let mut keys = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+            keys.remove(&key);
+            self.metrics.relay_clients.set_count(keys.len());
+        }
         if let Err(error) = self.sender.revoke_key(key) {
             tracing::error!(%error, "cannot revoke a key on the relay");
         }
@@ -124,6 +128,7 @@ impl Relay {
         keypair: Keypair,
         settings: RelaySettings,
         router: Arc<Router>,
+        metrics: Arc<Metrics>,
     ) -> Result<Self, zudp::Error> {
         // The policy needs the clients, which need the socket's sender: the
         // socket starts relaying nothing and gets its policy once bound.
@@ -145,6 +150,7 @@ impl Relay {
             keys: RwLock::default(),
             router,
             port,
+            metrics,
         });
         let policy = Arc::clone(&clients);
         socket.set_relay_policy(Some(Arc::new(move |from: &[u8; 32], to: &[u8; 32]| {
@@ -168,9 +174,14 @@ impl Relay {
     /// whatever they do send is read and dropped so it cannot pile up.
     pub(super) async fn run(mut self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
+        let mut sample = super::sample_ticks();
         loop {
             tokio::select! {
                 () = &mut stop => break,
+                _ = sample.tick() => self
+                    .clients
+                    .metrics
+                    .sample_relay_socket(self.socket.engine_stats()),
                 received = self.socket.recv() => if let Err(error) = received {
                     tracing::error!(%error, "the relay stopped");
                     return;

@@ -475,6 +475,9 @@ pub(crate) enum CliError {
     /// The HTTP endpoint could not start.
     #[error(transparent)]
     Web(#[from] acequia_coordinator::web::WebError),
+    /// The metrics listener failed.
+    #[error(transparent)]
+    Metrics(#[from] acequia_coordinator::metrics::MetricsError),
     /// The log filter does not parse.
     #[error("invalid log filter `{filter}`")]
     LogFilter {

@@ -27,4 +27,4 @@ disallowed-macros = [
 ]
 
 # Identifiers that are not markdown mistakes in docs (pedantic `doc_markdown`).
-doc-valid-idents = ["..", "DoH", "GitHub", "WebAssembly", "iOS", "macOS"]
+doc-valid-idents = ["..", "DoH", "GitHub", "OpenMetrics", "WebAssembly", "iOS", "macOS"]

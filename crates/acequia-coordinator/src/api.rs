@@ -368,19 +368,60 @@ pub(crate) async fn serve<C: Clock>(
     request: Request<Incoming>,
     peer: IpAddr,
 ) -> Response<Full<Bytes>> {
-    let request_id = LocalId::random().map_or_else(|_| "0".repeat(32), |id| id.to_string());
     if !api.settings.enabled {
         // No hint that the API exists.
         return crate::web::text(StatusCode::NOT_FOUND, "not found");
     }
+    let Answered {
+        route,
+        problem,
+        response,
+    } = answer(api, coordinator, request, peer).await;
+    let metrics = coordinator.metrics();
+    metrics.api_requests.inc([
+        route,
+        crate::metrics::status_class(response.status().as_u16()),
+    ]);
+    if let Some(code) = problem {
+        metrics.api_problems.inc([code]);
+    }
+    response
+}
+
+/// An answer, with what metrics may say about it.
+struct Answered {
+    /// The route's template, `unmatched` when no route matched.
+    route: &'static str,
+    /// The problem code of a refusal.
+    problem: Option<&'static str>,
+    response: Response<Full<Bytes>>,
+}
+
+async fn answer<C: Clock>(
+    api: &Api,
+    coordinator: &Coordinator<C>,
+    request: Request<Incoming>,
+    peer: IpAddr,
+) -> Answered {
+    let request_id = LocalId::random().map_or_else(|_| "0".repeat(32), |id| id.to_string());
+    let failed = |route, fail: Fail| Answered {
+        route,
+        problem: Some(fail.code),
+        response: fail.response(&request_id),
+    };
     let (parts, body) = request.into_parts();
     let route = match routes::Route::parse(&parts.method, parts.uri.path(), coordinator.org_id()) {
         Ok(route) => route,
-        Err(fail) => return fail.response(&request_id),
+        Err(fail) => return failed("unmatched", fail),
     };
+    let template = route.template();
     if route == routes::Route::OpenApi {
         let document = ApiDoc::openapi().to_pretty_json().unwrap_or_default();
-        return json_response(StatusCode::OK, document.into_bytes(), &request_id);
+        return Answered {
+            route: template,
+            problem: None,
+            response: json_response(StatusCode::OK, document.into_bytes(), &request_id),
+        };
     }
     let client = client::client_address(
         peer,
@@ -389,7 +430,7 @@ pub(crate) async fn serve<C: Clock>(
         api.settings.forwarded_header,
     );
     if let Err(wait) = api.failures.check(client) {
-        return Fail::limited(wait).response(&request_id);
+        return failed(template, Fail::limited(wait));
     }
     let token = match authenticate(api, coordinator, &parts.headers, client).await {
         Ok(token) => token,
@@ -407,7 +448,7 @@ pub(crate) async fn serve<C: Clock>(
                 )
                 .await;
             }
-            return fail.response(&request_id);
+            return failed(template, fail);
         }
     };
     let result = call(api, coordinator, &route, &parts, body, &token).await;
@@ -422,14 +463,12 @@ pub(crate) async fn serve<C: Clock>(
     )
     .await;
     match result {
-        Ok(reply) => {
-            let status = reply.status;
-            match reply.body {
-                Some(body) => json_response(status, body, &request_id),
-                None => json_response(status, Vec::new(), &request_id),
-            }
-        }
-        Err(fail) => fail.response(&request_id),
+        Ok(reply) => Answered {
+            route: template,
+            problem: None,
+            response: json_response(reply.status, reply.body.unwrap_or_default(), &request_id),
+        },
+        Err(fail) => failed(template, fail),
     }
 }
 

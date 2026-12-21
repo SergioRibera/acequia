@@ -12,6 +12,7 @@ mod error;
 #[doc(hidden)]
 pub mod fuzzing;
 pub mod keys;
+pub mod metrics;
 pub mod model;
 pub mod oidc;
 pub mod server;
