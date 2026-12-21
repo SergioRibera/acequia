@@ -628,7 +628,7 @@ mod tests {
         assert_ne!(current.content_digest(), next.content_digest());
 
         let delta = current.diff(&next);
-        assert!(delta.upserts.is_empty());
+        assert_eq!(delta.upserts.len(), 0);
         assert_eq!(delta.names.as_ref(), Some(&next.names));
         current.apply(delta, &fx.trusted).unwrap();
         assert_eq!(current, next);

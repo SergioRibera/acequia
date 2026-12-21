@@ -1,4 +1,4 @@
-//! The node's own echoes ([`Engine::ping`](super::Engine::ping)): ICMPv6
+//! The node's own echoes ([`Engine::ping`](super::Engine::ping)): `ICMPv6`
 //! echo requests from the node's overlay address to a peer's, and the
 //! replies taken out of the inbound path before they reach the device.
 //!
@@ -23,7 +23,7 @@ use crate::packet::{IpHeader, ip};
 pub(crate) const IDENT: u16 = 0x6171;
 /// Echoes waiting at once; more are refused.
 const MAX_WAITING: usize = 32;
-/// ICMPv6 echo request and reply types.
+/// `ICMPv6` echo request and reply types.
 const ECHO_REQUEST: u8 = 128;
 const ECHO_REPLY: u8 = 129;
 const PAYLOAD: &[u8] = b"acequia\0";
@@ -134,7 +134,7 @@ impl Drop for Echo<'_> {
     }
 }
 
-/// An ICMPv6 echo request from `src` to `dst` with sequence `seq`.
+/// An `ICMPv6` echo request from `src` to `dst` with sequence `seq`.
 fn echo_request(src: Ipv6Addr, dst: Ipv6Addr, seq: u16) -> Vec<u8> {
     let mut icmp = Vec::with_capacity(8 + PAYLOAD.len());
     icmp.extend_from_slice(&[ECHO_REQUEST, 0, 0, 0]);
@@ -164,7 +164,7 @@ fn echo_request(src: Ipv6Addr, dst: Ipv6Addr, seq: u16) -> Vec<u8> {
     packet
 }
 
-/// The sequence of an echo reply to [`IDENT`], from its ICMPv6 message.
+/// The sequence of an echo reply to [`IDENT`], from its `ICMPv6` message.
 fn reply_seq(icmp: &[u8]) -> Option<u16> {
     let (&kind, rest) = icmp.split_first()?;
     let (&code, rest) = rest.split_first()?;

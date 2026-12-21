@@ -596,37 +596,31 @@ impl Snapshot {
                     compiled.push(Change::Device(id));
                 }
                 Changed::User(id) => {
-                    match users.remove(&id) {
-                        Some((groups, name)) => {
-                            self.directory.add_user(id, groups);
-                            if self.user_names.insert(id, name.clone()).as_ref() != Some(&name) {
-                                let directory = &self.directory;
-                                renamed.extend(
-                                    directory
-                                        .devices()
-                                        .filter(|&device| directory.owner(device) == Some(id)),
-                                );
-                            }
+                    if let Some((groups, name)) = users.remove(&id) {
+                        self.directory.add_user(id, groups);
+                        if self.user_names.insert(id, name.clone()).as_ref() != Some(&name) {
+                            let directory = &self.directory;
+                            renamed.extend(
+                                directory
+                                    .devices()
+                                    .filter(|&device| directory.owner(device) == Some(id)),
+                            );
                         }
-                        None => {
-                            self.directory.remove_user(id);
-                            self.user_names.remove(&id);
-                        }
+                    } else {
+                        self.directory.remove_user(id);
+                        self.user_names.remove(&id);
                     }
                     compiled.push(Change::User(id));
                 }
                 Changed::Group(id) => {
-                    match groups.remove(&id) {
-                        Some((parents, name)) => {
-                            self.directory.add_group(id, parents);
-                            if self.group_names.insert(id, name.clone()).as_ref() != Some(&name) {
-                                renamed.extend(self.compiler.devices_in(id));
-                            }
+                    if let Some((parents, name)) = groups.remove(&id) {
+                        self.directory.add_group(id, parents);
+                        if self.group_names.insert(id, name.clone()).as_ref() != Some(&name) {
+                            renamed.extend(self.compiler.devices_in(id));
                         }
-                        None => {
-                            self.directory.remove_group(id);
-                            self.group_names.remove(&id);
-                        }
+                    } else {
+                        self.directory.remove_group(id);
+                        self.group_names.remove(&id);
                     }
                     compiled.push(Change::Group(id));
                 }

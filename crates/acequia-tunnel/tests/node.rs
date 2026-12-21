@@ -440,7 +440,7 @@ async fn two_phones_talk_resolve_and_filter_through_the_tunnel_core() {
             // Its owner by name, from the netmap; the loopback is direct.
             let owner = peer.owner.as_deref().expect("the owner's name");
             assert!(owner.starts_with("guest-"), "{owner}");
-            assert!(peer.groups.is_empty());
+            assert_eq!(peer.groups.len(), 0);
             assert_eq!(peer.path, PeerPath::Direct);
         }
         other => panic!("not peers: {other:?}"),

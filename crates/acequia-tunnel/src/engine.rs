@@ -31,7 +31,7 @@
 //! daemon's answers release them ([`Engine::connected`],
 //! [`Engine::looked_up`]).
 //!
-//! [`Engine::ping`] sends an ICMPv6 echo from the node to a peer through the
+//! [`Engine::ping`] sends an `ICMPv6` echo from the node to a peer through the
 //! same path as the device's packets (gate, connection tracking, data
 //! plane) and takes the matching reply out of the inbound path ([`probe`]).
 //!
@@ -376,7 +376,7 @@ impl Engine {
         self.release(io, released).await
     }
 
-    /// Sends one ICMPv6 echo from the node to `peer` through the tunnel's
+    /// Sends one `ICMPv6` echo from the node to `peer` through the tunnel's
     /// own path (waiting for the coordinator's introduction like any first
     /// packet) and waits up to `wait` for the reply; `None` when none came,
     /// the peer is not routable, or too many echoes are in flight.

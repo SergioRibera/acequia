@@ -1516,12 +1516,12 @@ mod tests {
                 response
             );
         }
-        let ping = Request::Ping { peer: id };
-        assert_eq!(ping.access(), Access::Read);
-        let bytes = crate::codec::encode(&ping).unwrap();
+        let echo = Request::Ping { peer: id };
+        assert_eq!(echo.access(), Access::Read);
+        let bytes = crate::codec::encode(&echo).unwrap();
         assert_eq!(
             crate::codec::decode::<Request>(&bytes, crate::MAX_REQUEST_BYTES).unwrap(),
-            ping
+            echo
         );
     }
 }
