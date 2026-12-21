@@ -67,6 +67,7 @@ icons! {
     Paste => "paste" @ 16.,
     Pencil => "pencil" @ 24.,
     Phone => "phone" @ 18.,
+    Plug => "plug" @ 24.,
     Plus => "plus" @ 18.,
     Power => "power" @ 22.,
     Refresh => "refresh" @ 16.,
@@ -85,6 +86,7 @@ icons! {
     Trash => "trash" @ 18.,
     User => "user" @ 16.,
     Users => "users" @ 18.,
+    Webhook => "webhook" @ 24.,
     X => "x" @ 16.,
 }
 

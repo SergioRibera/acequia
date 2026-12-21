@@ -3,8 +3,10 @@
 
 use std::fmt;
 
+mod integrations;
 mod networks;
 
+pub use integrations::*;
 pub use networks::*;
 
 macro_rules! ids {
@@ -15,7 +17,7 @@ macro_rules! ids {
 }
 
 ids!(
-    DeviceId, UserId, GroupId, RuleId, RequestId, InviteId, ShareId
+    DeviceId, UserId, GroupId, RuleId, RequestId, InviteId, ShareId, TokenId, WebhookId
 );
 
 /// Seconds elapsed since an event, rendered as "hace 2 h".
@@ -507,6 +509,8 @@ pub enum Feature {
     IdentityProviders,
     /// Federation with other organizations (A21, A22).
     Federation,
+    /// API tokens and webhooks (design/integrations.md, page 10).
+    Integrations,
 }
 
 /// Organization settings (owners change them).
@@ -945,6 +949,14 @@ pub enum Field {
     Ports,
     Schedule,
     Name,
+    /// A webhook's URL.
+    Url,
+    /// A webhook's events.
+    Events,
+    /// A token's scopes.
+    Scopes,
+    /// A token's client networks.
+    Networks,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

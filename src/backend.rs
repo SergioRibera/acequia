@@ -239,6 +239,50 @@ pub trait Backend {
     fn dns_profiles(&self) -> Pending<DnsAdmin>;
     fn dns_group(&self, group: GroupId) -> Pending<DnsGroup>;
     fn posture(&self, device: DeviceId) -> Pending<DevicePosture>;
+
+    // ----- admin: integrations (design/integrations.md) -----
+    /// What the Integraciones row and hub show for the viewer's roles.
+    fn integrations(&self) -> Pending<IntegrationsSummary>;
+    /// Tokens the viewer may list and the ones waiting for approval.
+    fn tokens(&self) -> Pending<Tokens>;
+    fn token(&self, id: TokenId) -> Pending<Token>;
+    /// The latest calls made with a token.
+    fn token_activity(&self, id: TokenId) -> Pending<Vec<TokenCall>>;
+    /// Roles the viewer may delegate to a token, with their scopes.
+    fn token_delegable(&self) -> Pending<Vec<DelegableRole>>;
+    /// Creates a token: its secret once when applied, a request when
+    /// another owner must approve it.
+    fn create_token(&self, token: NewToken, note: String) -> Pending<Created<Token>>;
+    /// The secret of an approved token, once, for its author.
+    fn claim_token(&self, id: TokenId) -> Pending<Secret>;
+    fn revoke_token(&self, id: TokenId, reason: String) -> Pending<()>;
+    fn webhooks(&self) -> Pending<Vec<Webhook>>;
+    fn webhook(&self, id: WebhookId) -> Pending<Webhook>;
+    fn webhook_deliveries(
+        &self,
+        id: WebhookId,
+        state: Option<DeliveryState>,
+    ) -> Pending<Vec<Delivery>>;
+    fn webhook_delivery(&self, webhook: WebhookId, id: String) -> Pending<Delivery>;
+    /// Creates a webhook: its signing secret once when applied, a request
+    /// when another owner must approve it.
+    fn create_webhook(&self, webhook: NewWebhook, note: String) -> Pending<Created<Webhook>>;
+    /// Changes a webhook's name, URL, events or content (an expansion:
+    /// approved like a creation).
+    fn update_webhook(&self, id: WebhookId, webhook: NewWebhook, note: String)
+    -> Pending<Submitted>;
+    /// The signing secret of a webhook made through an approved request,
+    /// once, for its author.
+    fn claim_webhook_secret(&self, id: WebhookId) -> Pending<Secret>;
+    fn set_webhook_enabled(&self, id: WebhookId, enabled: bool) -> Pending<()>;
+    /// A new signing secret, shown once; the old one signs too for 24 h.
+    fn rotate_webhook_secret(&self, id: WebhookId) -> Pending<Secret>;
+    fn delete_webhook(&self, id: WebhookId) -> Pending<()>;
+    /// Sends a test event now and waits for the answer (W09, W10).
+    fn test_webhook(&self, id: WebhookId) -> Pending<Delivery>;
+    fn retry_delivery(&self, webhook: WebhookId, id: String) -> Pending<Delivery>;
+    /// Resumes a paused webhook and sends what queued; how many.
+    fn resume_webhook(&self, id: WebhookId) -> Pending<u32>;
 }
 
 /// Shared handle the components receive through context.

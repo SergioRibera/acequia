@@ -302,6 +302,12 @@ pub enum PickKind {
     Guest,
     Device,
     Org,
+    /// An admin role a token acts as.
+    Role,
+    /// A `resource:action` scope, titled in mono.
+    Scope,
+    /// A webhook event type.
+    Event,
 }
 
 impl PickKind {
@@ -312,6 +318,9 @@ impl PickKind {
             Self::Guest => (IconName::Ticket, p.warning_subtle, p.warning),
             Self::Device => (IconName::Laptop, p.sunken, p.ink_muted),
             Self::Org => (IconName::Building, p.accent_subtle, p.accent_ink),
+            Self::Role => (IconName::Shield, p.accent_subtle, p.accent_ink),
+            Self::Scope => (IconName::Key, p.sunken, p.ink_muted),
+            Self::Event => (IconName::Activity, p.sunken, p.ink_muted),
         }
     }
 }
@@ -442,7 +451,13 @@ impl Component for PickerRow {
                     .width(Size::flex(1.))
                     .spacing(1.)
                     .opacity(if enabled { 1. } else { 0.6 })
-                    .child(line(self.title.clone(), look.form.body(), 600, p.ink))
+                    .child(if self.kind == PickKind::Scope {
+                        super::mono(self.title.clone(), 13., p.ink)
+                            .font_weight(500)
+                            .into_element()
+                    } else {
+                        line(self.title.clone(), look.form.body(), 600, p.ink).into_element()
+                    })
                     .maybe(!subtitle.is_empty(), |r| {
                         r.child(line(subtitle.clone(), 12., 400, p.ink_subtle))
                     }),

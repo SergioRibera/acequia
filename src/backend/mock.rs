@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 
+mod integrations;
 mod networks;
 
 pub use networks::{DemoNetwork, LIMIT as NETWORK_LIMIT};
@@ -30,6 +31,10 @@ use crate::backend::types::{
     Selector, SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, SwitchOutcome,
     SwitchProgress, Target, TargetKind, UserDetail, UserId, UserState, UserSummary, Verdict,
     Warning,
+};
+use crate::backend::types::{
+    Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
+    Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
 };
 
 /// Starting state of the mock, one per family of boards.
@@ -130,6 +135,7 @@ const fn feature_bit(feature: Feature) -> u16 {
         Feature::InstallService => 6,
         Feature::IdentityProviders => 7,
         Feature::Federation => 8,
+        Feature::Integrations => 9,
     }
 }
 
@@ -189,6 +195,8 @@ struct World {
     revoked_devices: Vec<DeviceId>,
     renamed_devices: Vec<(DeviceId, String)>,
     settings: OrgSettings,
+    /// API tokens and webhooks (page 10).
+    integrations: integrations::Integrations,
 }
 
 /// The mock backend.
@@ -1305,6 +1313,9 @@ impl World {
                 request_expiry_days: 7,
                 people_admins_create_tokens: false,
             },
+            integrations: integrations::Integrations::seed(
+                if config.scenario == Scenario::SoleAdmin { 1 } else { 2 },
+            ),
         }
     }
 
@@ -2440,7 +2451,12 @@ impl Backend for MockBackend {
                         .into(),
                 ));
             }
+            let ends_tokens =
+                w.settings.people_admins_create_tokens && !settings.people_admins_create_tokens;
             w.settings = settings;
+            if ends_tokens {
+                w.end_people_admin_tokens();
+            }
             Ok(settings)
         })
     }
@@ -3244,6 +3260,98 @@ impl Backend for MockBackend {
             reported: Ago(7_200),
             rules_affected: 1,
         })
+    }
+    fn integrations(&self) -> Pending<IntegrationsSummary> {
+        self.read(World::integrations_summary)
+    }
+
+    fn tokens(&self) -> Pending<Tokens> {
+        self.reply(|w| w.tokens_list())
+    }
+
+    fn token(&self, id: TokenId) -> Pending<Token> {
+        self.reply(move |w| w.token_of(id))
+    }
+
+    fn token_activity(&self, id: TokenId) -> Pending<Vec<TokenCall>> {
+        self.reply(move |w| w.token_calls(id))
+    }
+
+    fn token_delegable(&self) -> Pending<Vec<DelegableRole>> {
+        self.reply(|w| w.delegable())
+    }
+
+    fn create_token(&self, token: NewToken, _note: String) -> Pending<Created<Token>> {
+        self.change(move |w| w.new_token(token))
+    }
+
+    fn claim_token(&self, id: TokenId) -> Pending<Secret> {
+        self.change(move |w| w.claim(id))
+    }
+
+    fn revoke_token(&self, id: TokenId, reason: String) -> Pending<()> {
+        self.change(move |w| w.revoke(id, reason))
+    }
+
+    fn webhooks(&self) -> Pending<Vec<Webhook>> {
+        self.reply(|w| w.webhooks_list())
+    }
+
+    fn webhook(&self, id: WebhookId) -> Pending<Webhook> {
+        self.reply(move |w| w.webhook_of(id))
+    }
+
+    fn webhook_deliveries(
+        &self,
+        id: WebhookId,
+        state: Option<DeliveryState>,
+    ) -> Pending<Vec<Delivery>> {
+        self.reply(move |w| w.deliveries_of(id, state))
+    }
+
+    fn webhook_delivery(&self, webhook: WebhookId, id: String) -> Pending<Delivery> {
+        self.reply(move |w| w.delivery_of(webhook, &id))
+    }
+
+    fn create_webhook(&self, webhook: NewWebhook, _note: String) -> Pending<Created<Webhook>> {
+        self.change(move |w| w.new_webhook(webhook))
+    }
+
+    fn update_webhook(
+        &self,
+        id: WebhookId,
+        webhook: NewWebhook,
+        _note: String,
+    ) -> Pending<Submitted> {
+        self.change(move |w| w.edit_webhook(id, webhook))
+    }
+
+    fn claim_webhook_secret(&self, id: WebhookId) -> Pending<Secret> {
+        self.change(move |w| w.webhook_claim(id))
+    }
+
+    fn set_webhook_enabled(&self, id: WebhookId, enabled: bool) -> Pending<()> {
+        self.change(move |w| w.webhook_enabled(id, enabled))
+    }
+
+    fn rotate_webhook_secret(&self, id: WebhookId) -> Pending<Secret> {
+        self.change(move |w| w.webhook_rotate(id))
+    }
+
+    fn delete_webhook(&self, id: WebhookId) -> Pending<()> {
+        self.change(move |w| w.webhook_delete(id))
+    }
+
+    fn test_webhook(&self, id: WebhookId) -> Pending<Delivery> {
+        self.change(move |w| w.webhook_test(id))
+    }
+
+    fn retry_delivery(&self, webhook: WebhookId, id: String) -> Pending<Delivery> {
+        self.change(move |w| w.delivery_retry(webhook, &id))
+    }
+
+    fn resume_webhook(&self, id: WebhookId) -> Pending<u32> {
+        self.change(move |w| w.webhook_resume(id))
     }
 }
 

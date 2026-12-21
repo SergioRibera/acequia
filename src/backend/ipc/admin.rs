@@ -10,6 +10,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod integrations;
+
+pub(super) use integrations::*;
+
 use acequia_core::control::admin::{
     self as core, AdminCall, AdminReply, PAGE_MAX, RequestBox, Role as CoreRole, WhoAmI,
 };
