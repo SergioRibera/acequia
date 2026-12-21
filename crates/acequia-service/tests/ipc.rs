@@ -366,6 +366,14 @@ async fn malformed_and_oversized_requests_are_refused() {
         Request::Logs {
             lines: acequia_ipc::MAX_LOG_LINES + 1,
         },
+        // An echo to a device that is no peer is refused before anything
+        // is sent.
+        Request::Ping {
+            peer: acequia_core::DeviceId::random(
+                OrgSigningKey::from_secret(&[9; 32]).public_key().org_id(),
+            )
+            .unwrap(),
+        },
     ] {
         let error = blocking({
             let c = c.clone();

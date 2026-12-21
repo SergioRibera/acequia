@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use acequia_core::OutboundMode;
 use acequia_ipc::{
-    DnsStatus, ExitNodeInfo, ExitServing, ExitUse, LoginState, PeerInfo, SessionState, Status,
-    SystemDns, TunnelState,
+    DnsStatus, ExitNodeInfo, ExitServing, ExitUse, LoginState, PeerInfo, PeerPath, Pong,
+    SessionState, Status, SystemDns, TunnelState,
 };
 
 /// A switch's step, as `status` words it.
@@ -183,12 +183,20 @@ pub fn peers_table(peers: &[PeerInfo]) -> String {
         let ipv4 = peer
             .ipv4
             .map_or_else(|| "-".to_owned(), |v4| v4.to_string());
-        let state = match (peer.online, peer.on_demand) {
+        let mut state = match (peer.online, peer.on_demand) {
             (true, false) => "online",
             (false, false) => "offline",
             (true, true) => "online, on demand",
             (false, true) => "offline, on demand",
-        };
+        }
+        .to_owned();
+        if peer.path != PeerPath::None {
+            state.push_str(", ");
+            state.push_str(path_word(peer.path));
+            if let Some(rtt) = peer.rtt {
+                let _ = write!(state, " {:.1} ms", rtt.as_secs_f64() * 1_000.0);
+            }
+        }
         let _ = writeln!(
             out,
             "{name:<name_width$}  {ipv4:<15}  {:<39}  {state}",
@@ -196,6 +204,31 @@ pub fn peers_table(peers: &[PeerInfo]) -> String {
         );
     }
     out
+}
+
+/// How a path reads in the command line's output.
+const fn path_word(path: PeerPath) -> &'static str {
+    match path {
+        PeerPath::None => "no session",
+        PeerPath::Direct => "direct",
+        PeerPath::Relayed => "relayed",
+    }
+}
+
+/// `ping` output: the round trip, or that no answer came.
+#[must_use]
+pub(super) fn pong_line(name: &str, pong: &Pong) -> String {
+    match pong.rtt {
+        Some(rtt) => format!(
+            "{name}: answered in {:.1} ms, {}\n",
+            rtt.as_secs_f64() * 1_000.0,
+            path_word(pong.path)
+        ),
+        None => format!(
+            "{name}: no answer within {} s\n",
+            acequia_ipc::PING_WAIT.as_secs()
+        ),
+    }
 }
 
 /// `dns status` output.
@@ -259,6 +292,10 @@ mod tests {
             ipv4: Some("100.64.0.7".parse().unwrap()),
             online,
             on_demand: false,
+            owner: None,
+            groups: Vec::new(),
+            path: PeerPath::None,
+            rtt: None,
         }
     }
 
@@ -276,6 +313,29 @@ mod tests {
             ..peer("web", true)
         };
         assert!(peers_table(&[looked_up]).contains("online, on demand"));
+        let relayed = PeerInfo {
+            path: PeerPath::Relayed,
+            rtt: Some(std::time::Duration::from_micros(2_500)),
+            ..peer("web", true)
+        };
+        assert!(peers_table(&[relayed]).contains("online, relayed 2.5 ms"));
+    }
+
+    #[test]
+    fn pings_read_as_a_round_trip_or_no_answer() {
+        let answered = Pong {
+            rtt: Some(std::time::Duration::from_micros(1_200)),
+            path: PeerPath::Direct,
+        };
+        assert_eq!(
+            pong_line("db.acme.example", &answered),
+            "db.acme.example: answered in 1.2 ms, direct\n"
+        );
+        let silent = Pong {
+            rtt: None,
+            path: PeerPath::None,
+        };
+        assert_eq!(pong_line("db", &silent), "db: no answer within 3 s\n");
     }
 
     #[test]
