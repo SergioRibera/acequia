@@ -14,8 +14,8 @@ use freya::prelude::*;
 use super::{loaded, page, pair};
 use crate::backend::mock::{describe_ports, describe_rule, describe_schedule};
 use crate::backend::{
-    Change, Effect, Field, FieldError, Preview, Rule, RuleId, RuleKind, Selector, Submitted,
-    Target, Warning,
+    Change, Effect, Field, FieldError, Preview, RequestId, Rule, RuleId, RuleKind, Selector,
+    Submitted, Target, Warning,
 };
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
@@ -39,6 +39,8 @@ pub struct Draft {
     pub change: Option<Change>,
     /// Invite code kept while the phone asks for the VPN permission.
     pub pending_invite: Option<String>,
+    /// The author's pending request this edit replaces, keeping it.
+    pub request: Option<RequestId>,
 }
 
 impl Default for Draft {
@@ -74,6 +76,7 @@ impl Draft {
             show_errors: false,
             change: None,
             pending_invite: None,
+            request: None,
         }
     }
 
@@ -793,10 +796,14 @@ impl Component for ReviewScreen {
         let mut approval = use_state(|| false);
         let busy = use_state(|| false);
         let submit_change = change.clone();
+        let updating = store.draft.read().request;
         let apply = {
             let backend = backend;
             move || {
-                let future = backend.changes_submit(submit_change.clone(), String::new());
+                let future = match updating {
+                    Some(id) => backend.update_request(id, submit_change.clone()),
+                    None => backend.changes_submit(submit_change.clone(), String::new()),
+                };
                 run(busy, future, move |r| finish(store, r));
             }
         };
@@ -819,7 +826,12 @@ impl Component for ReviewScreen {
                 )
                 .into_element()
             });
-            let primary = if pv.needs_approval {
+            let primary = if updating.is_some() {
+                Btn::new("Actualizar solicitud")
+                    .fill()
+                    .loading(*busy.read())
+                    .on_press(apply.clone())
+            } else if pv.needs_approval {
                 Btn::new("Enviar para aprobación")
                     .kind(if losing {
                         ButtonKind::Danger
@@ -883,6 +895,20 @@ fn finish(store: Store, result: Result<Submitted, crate::backend::BackendError>)
             store.snack(
                 Snack::success("rule", format!("Regla aplicada como v{version}"))
                     .action("Ver", move || store.go(Route::History)),
+            );
+        }
+        Ok(Submitted::Updated { .. }) => {
+            store.bump();
+            let mut draft = store.draft;
+            draft.write().request = None;
+            let mut nav = store.nav;
+            nav.write().back_to(|r| *r == Route::Requests);
+            store.snack(
+                Snack::success(
+                    "rule",
+                    "Solicitud actualizada; quien aprueba la revisa de nuevo",
+                )
+                .action("Ver", move || store.go(Route::Requests)),
             );
         }
         Ok(Submitted::Requested { approver, .. }) => {

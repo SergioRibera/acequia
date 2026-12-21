@@ -443,12 +443,54 @@ pub struct AdminOverview {
     pub groups: u32,
     pub rules: u32,
     pub requests: u32,
+    /// Lists the DNS profiles hold, each counted once.
     pub dns_lists: u32,
-    pub infra_warnings: u32,
-    pub providers: u32,
-    pub federations: u32,
+    /// Relays and coordinators with a warning; `None` when the backend
+    /// does not know.
+    pub infra_warnings: Option<u32>,
+    /// Identity providers; `None` when the backend cannot list them.
+    pub providers: Option<u32>,
+    /// Federated organizations; `None` when federation is not offered.
+    pub federations: Option<u32>,
+    /// Approved exit nodes.
     pub exit_nodes: u32,
     pub shares: u32,
+}
+
+/// Something the interface offers only when the backend can do it. A
+/// control whose feature is missing is hidden or disabled with a reason,
+/// never shown working.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Feature {
+    /// "Acceso a mi red local" while using an exit node (M13).
+    LocalNetwork,
+    /// "Pedir acceso" to a peer (M12).
+    RequestAccess,
+    /// Asking an admin to unblock a domain (M14).
+    RequestUnblock,
+    /// "Aprobar a miembros con cuenta" (A03, A04).
+    ApproveMembers,
+    /// Suspending and reactivating a person (A09).
+    SuspendUser,
+    /// "Pedir que la actualice" on an out-of-date request (P15).
+    AskUpdate,
+    /// Installing the service from the app (O7).
+    InstallService,
+    /// Identity providers (A19, A20).
+    IdentityProviders,
+    /// Federation with other organizations (A21, A22).
+    Federation,
+}
+
+/// Organization settings (owners change them).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OrgSettings {
+    /// Posture reports older than this many hours count as failing.
+    pub posture_stale_hours: u32,
+    /// Change requests expire after this many days.
+    pub request_expiry_days: u32,
+    /// People admins may create API tokens of their own role.
+    pub people_admins_create_tokens: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -473,6 +515,7 @@ pub enum InviteState {
     Active,
     Used,
     Expired,
+    Revoked,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -905,8 +948,18 @@ pub struct Preview {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Submitted {
-    Applied { version: u64 },
-    Requested { id: RequestId, approver: String },
+    Applied {
+        version: u64,
+    },
+    Requested {
+        id: RequestId,
+        approver: String,
+    },
+    /// An existing request now asks for the edited change; approvers are
+    /// told again.
+    Updated {
+        id: RequestId,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

@@ -33,13 +33,13 @@ use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
     Account, AdminOverview, Ago, Change, ChangeRequest, Connection, CoordinatorInfo,
     DeviceApproval, DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsAdmin, DnsGroup, DnsInfo,
-    Enrollment, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, GroupDetail,
-    GroupId, GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure, Invite,
-    InviteInfo, JoinProblem, Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite,
-    NewProvider, Peer, PeerDetail, PeerPath, PickScope, PolicyVersion, Preview, RequestDetail,
-    RequestId, Role, RoleDetail, RoleSummary, Rule, RuleFilter, RuleId, RuleList, SearchResults,
-    SelfExplanation, Share, Status, Submitted, SwitchOutcome, TargetKind, UserDetail, UserId,
-    UserSummary,
+    Enrollment, ExitChoice, ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview,
+    GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure,
+    Invite, InviteId, InviteInfo, JoinProblem, Mailbox, Moment, MyDevice, NetworkId, Networks,
+    NewInvite, NewProvider, OrgSettings, Peer, PeerDetail, PeerPath, PickScope, PolicyVersion,
+    Preview, RequestDetail, RequestId, Role, RoleDetail, RoleSummary, Rule, RuleFilter, RuleId,
+    RuleList, SearchResults, SelfExplanation, Share, Status, Submitted, SwitchOutcome, TargetKind,
+    UserDetail, UserId, UserSummary,
 };
 
 /// How long the notice relay waits before subscribing again after the
@@ -488,6 +488,22 @@ fn relay_notices(client: &Client, ctx: &Context, tx: &UiSender<BackendEvent>) {
 }
 
 impl Backend for IpcBackend {
+    /// Every feature the service and the coordinator answer; the rest
+    /// have no call yet (see each method that answers `Unavailable`).
+    fn offers(&self, feature: Feature) -> bool {
+        match feature {
+            Feature::LocalNetwork
+            | Feature::RequestAccess
+            | Feature::RequestUnblock
+            | Feature::ApproveMembers
+            | Feature::SuspendUser
+            | Feature::AskUpdate
+            | Feature::InstallService
+            | Feature::IdentityProviders
+            | Feature::Federation => false,
+        }
+    }
+
     fn events(&self) -> Events {
         let (tx, rx) = ui_channel();
         let client = self.client.clone();
@@ -995,6 +1011,9 @@ impl Backend for IpcBackend {
     fn create_invite(&self, invite: NewInvite) -> Pending<Invite> {
         admin::create_invite(&self.admin(), invite)
     }
+    fn revoke_invite(&self, id: InviteId) -> Pending<()> {
+        admin::revoke_invite(&self.admin(), id)
+    }
     fn users(&self, query: String) -> Pending<Vec<UserSummary>> {
         admin::users(&self.admin(), query)
     }
@@ -1013,14 +1032,32 @@ impl Backend for IpcBackend {
     fn rename_user(&self, id: UserId, name: String) -> Pending<()> {
         admin::rename_user(&self.admin(), id, name)
     }
+    fn rename_device(&self, id: DeviceId, name: String) -> Pending<()> {
+        admin::rename_device(&self.admin(), id, name)
+    }
+    fn revoke_device(&self, id: DeviceId) -> Pending<()> {
+        admin::revoke_device(&self.admin(), id)
+    }
     fn groups(&self) -> Pending<Vec<GroupSummary>> {
         admin::groups(&self.admin())
     }
     fn group(&self, id: GroupId) -> Pending<GroupDetail> {
         admin::group(&self.admin(), id)
     }
+    fn create_group(&self, name: String) -> Pending<GroupId> {
+        admin::create_group(&self.admin(), name)
+    }
+    fn rename_group(&self, id: GroupId, name: String) -> Pending<()> {
+        admin::rename_group(&self.admin(), id, name)
+    }
     fn delete_group(&self, id: GroupId) -> Pending<()> {
         admin::delete_group(&self.admin(), id)
+    }
+    fn org_settings(&self) -> Pending<OrgSettings> {
+        admin::org_settings(&self.admin())
+    }
+    fn set_org_settings(&self, settings: OrgSettings) -> Pending<OrgSettings> {
+        admin::set_org_settings(&self.admin(), settings)
     }
     fn infrastructure(&self) -> Pending<Infrastructure> {
         let call = self.call(Request::Status);
@@ -1097,6 +1134,9 @@ impl Backend for IpcBackend {
     }
     fn withdraw_request(&self, id: RequestId) -> Pending<()> {
         admin::withdraw_request(&self.admin(), id)
+    }
+    fn update_request(&self, id: RequestId, change: Change) -> Pending<Submitted> {
+        admin::update_request(&self.admin(), id, change)
     }
     /// The coordinator has no call to ask an author for an update; the
     /// author is told when their request goes stale.
