@@ -12,7 +12,7 @@ use crate::common::{Harness, Opts};
 
 /// An Android phone that already allowed running in the background, so
 /// the first-connection flow stays closed.
-fn phone(start: Option<(Tab, Route)>) -> Opts {
+pub(crate) fn phone(start: Option<(Tab, Route)>) -> Opts {
     let dir = std::env::temp_dir().join(format!(
         "acequia-lab-{}-{:?}",
         std::process::id(),

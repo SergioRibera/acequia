@@ -68,6 +68,13 @@ pub struct World {
     pub pings: Vec<DeviceId>,
     /// Names the DNS filter blocked in the last day.
     pub blocked_last_day: u64,
+    /// The person wants the tunnel up.
+    pub want_up: bool,
+    /// `Up` and `Down` are answered this late (a tunnel that starts
+    /// slowly, the VPN consent on a phone).
+    pub up_delay: Option<std::time::Duration>,
+    /// `Up` and `Down` are refused with this reason.
+    pub up_refused: Option<String>,
 }
 
 /// The organization of the second saved network.
@@ -193,6 +200,9 @@ impl Default for World {
             peers: Vec::new(),
             pings: Vec::new(),
             blocked_last_day: 0,
+            want_up: true,
+            up_delay: None,
+            up_refused: None,
         }
     }
 }
@@ -485,6 +495,11 @@ fn status_of(world: &Mutex<World>) -> Status {
     if world.logged_out {
         status.login = LoginState::LoggedOut;
     }
+    if !world.want_up {
+        status.want_up = false;
+        status.session = SessionState::Idle;
+        status.tunnel = TunnelState::Down;
+    }
     if world.registering {
         status.login = LoginState::Registering;
         status.session = SessionState::Idle;
@@ -667,6 +682,23 @@ impl Service for Fake {
                 self.publish(&Event::State(Box::new(status_of(&self.0))));
                 Ok(Reply::Done)
             }
+            Request::Up | Request::Down => {
+                let up = matches!(request, Request::Up);
+                let (refused, delay) = {
+                    let world = self.0.lock().unwrap();
+                    (world.up_refused.clone(), world.up_delay)
+                };
+                if let Some(delay) = delay {
+                    std::thread::sleep(delay);
+                }
+                if let Some(reason) = refused {
+                    Err(IpcError::Failed(reason))
+                } else {
+                    self.0.lock().unwrap().want_up = up;
+                    self.publish(&Event::State(Box::new(status_of(&self.0))));
+                    Ok(Reply::Done)
+                }
+            }
             Request::Logout => {
                 {
                     let mut world = self.0.lock().unwrap();
@@ -725,6 +757,22 @@ impl FakeService {
             .unwrap();
         let _ = publisher.set(server.publisher());
         Self { world, server }
+    }
+
+    /// The tunnel goes up or down from outside the app (the tray of
+    /// another session, `acequia down`), as the service publishes it.
+    pub fn set_up(&self, up: bool) {
+        {
+            let mut world = self.world.lock().unwrap();
+            world.want_up = up;
+        }
+        self.publish_state();
+    }
+
+    /// Publishes the current status to state subscribers.
+    pub fn publish_state(&self) {
+        let bytes = codec::encode(&Event::State(Box::new(status_of(&self.world)))).unwrap();
+        self.server.publisher().publish(&bytes).unwrap();
     }
 
     /// Pushes a coordinator notice to the subscribers.

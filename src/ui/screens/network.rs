@@ -4,7 +4,7 @@ use freya::prelude::*;
 
 use super::{loaded, page, pair};
 use crate::backend::{
-    Connection, DeviceId, ExitChoice, Feature, Peer, PeerDetail, PeerPath, Status,
+    BackendHandle, Connection, DeviceId, ExitChoice, Feature, Peer, PeerDetail, PeerPath, Status,
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
@@ -15,7 +15,7 @@ use crate::ui::kit::{
 };
 use crate::ui::nav::{Route, Tab};
 use crate::ui::shell::use_platform;
-use crate::ui::store::{run, use_backend, use_load, use_store};
+use crate::ui::store::{run, use_backend, use_live_load, use_load, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// Most rows drawn at once; the rest load on demand.
@@ -41,6 +41,60 @@ fn connection_subtitle(status: &Status, peers: usize) -> Vec<String> {
         Connection::SessionExpired => vec!["La sesión de este dispositivo expiró".into()],
         Connection::ServiceDown { retry_in } => vec![format!("Reintentando en {retry_in} s")],
     }
+}
+
+/// How long a toggle keeps reading the status after the service took
+/// it, until the connection settles.
+const FOLLOW_FOR: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Between two reads while a toggle follows the connection.
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Asks the service to connect (`up`) or disconnect and follows it: the
+/// card shows the change at once ([`Store::asked_up`]), the status is
+/// read as soon as the service answered and then every second until the
+/// connection settles, whatever the events do; a refusal goes back to
+/// what the service reports and says why.
+///
+/// [`Store::asked_up`]: crate::ui::store::Store::asked_up
+pub fn follow_toggle(store: crate::ui::store::Store, backend: &BackendHandle, up: bool) {
+    let mut asked = store.asked_up;
+    asked.set(Some(up));
+    let change = backend.set_connected(up);
+    let backend = backend.clone();
+    crate::ui::store::detach(async move {
+        let result = change.await;
+        let mut status = store.status;
+        if let Ok(now) = backend.status().await {
+            status.set(Some(now));
+        }
+        asked.set(None);
+        if let Err(err) = result {
+            store.snack(Snack::error(
+                "connection",
+                format!(
+                    "No se pudo {}: {err}",
+                    if up { "conectar" } else { "desconectar" }
+                ),
+            ));
+            return;
+        }
+        let start = std::time::Instant::now();
+        while start.elapsed() < FOLLOW_FOR
+            && status
+                .peek()
+                .as_ref()
+                .is_some_and(|s| matches!(s.connection, Connection::Connecting { .. }))
+        {
+            crate::backend::sleep(FOLLOW_EVERY).await;
+            if store.asked_up.peek().is_some() {
+                return;
+            }
+            if let Ok(now) = backend.status().await {
+                status.set_if_modified(Some(now));
+            }
+        }
+    });
 }
 
 /// The root header shared by tab roots.
@@ -78,7 +132,6 @@ impl Component for NetworkScreen {
         let query = use_state(String::new);
         let mut group = use_state(|| None::<String>);
         let mut shown = use_state(|| PAGE);
-        let busy = use_state(|| false);
         let is_admin = store
             .status
             .read()
@@ -106,23 +159,23 @@ impl Component for NetworkScreen {
         }
         let peers = store.peers.read().clone().unwrap_or_default();
         let others: Vec<&Peer> = peers.iter().filter(|peer| !peer.this_device).collect();
-        let on = status.connection.wants_up();
+        // What the person just asked for shows at once; the service's
+        // answer and its events take over from there.
+        let asked = *store.asked_up.read();
+        let connection = match asked {
+            Some(true) => Connection::Connecting { peers: 0 },
+            Some(false) => Connection::Disconnected,
+            None => status.connection.clone(),
+        };
+        let on = connection.wants_up();
 
         let toggle = {
             let backend = backend.clone();
             Action::new(move || {
-                let future = backend.set_connected(!on);
-                run(busy, future, move |result| {
-                    if let Err(err) = result {
-                        store.snack(Snack::error(
-                            "connection",
-                            format!(
-                                "No se pudo {}: {err}",
-                                if on { "desconectar" } else { "conectar" }
-                            ),
-                        ));
-                    }
-                });
+                if store.asked_up.peek().is_some() {
+                    return;
+                }
+                follow_toggle(store, &backend, !on);
             })
         };
 
@@ -186,9 +239,17 @@ impl Component for NetworkScreen {
         }
         body.push(
             ConnectionCard {
-                connection: status.connection.clone(),
-                subtitle: connection_subtitle(&status, others.len()),
-                address: (status.connection == Connection::Connected && status.exit_node.is_none())
+                subtitle: connection_subtitle(
+                    &Status {
+                        connection: connection.clone(),
+                        ..status.clone()
+                    },
+                    others.len(),
+                ),
+                connection,
+                address: (status.connection == Connection::Connected
+                    && asked.is_none()
+                    && status.exit_node.is_none())
                     .then(|| status.ipv6.clone()),
                 on_copy: Some(Action::new({
                     let platform = platform;
@@ -423,7 +484,7 @@ impl Component for PeerScreen {
         let platform = use_platform();
         let backend = use_backend();
         let id = self.id;
-        let detail = use_load(move |b| b.peer(id));
+        let detail = use_live_load(move |b| b.peer(id));
         let busy = use_state(|| false);
         let admin = store.status.read().as_ref().and_then(|s| s.admin).is_some();
         let title = detail
@@ -739,7 +800,7 @@ impl Component for ExitNodeScreen {
         let p = use_look().palette;
         let store = use_store();
         let backend = use_backend();
-        let choices = use_load(|b| b.exit_nodes_available());
+        let choices = use_live_load(|b| b.exit_nodes_available());
         let mut confirm = use_state(|| None::<ExitChoice>);
         let mut local = use_state(|| true);
         let busy = use_state(|| false);
@@ -958,7 +1019,7 @@ impl Component for PostureBlockedScreen {
         let platform = use_platform();
         let backend = use_backend();
         let id = self.id;
-        let detail = use_load(move |b| b.peer(id));
+        let detail = use_live_load(move |b| b.peer(id));
         let busy = use_state(|| false);
         let title = detail
             .state

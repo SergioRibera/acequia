@@ -243,6 +243,8 @@ impl Component for Root {
                 theme: State::create(saved.theme.unwrap_or(config.theme)),
                 settings: State::create(saved.local),
                 revision: State::create(0),
+                live: State::create(0),
+                asked_up: State::create(None),
                 join: State::create(Vec::new()),
                 invite: State::create(screens::invites::InviteDraft::blank()),
                 networks: State::create(None),
@@ -315,9 +317,16 @@ impl Component for Root {
         let focused = freya::prelude::Platform::get()
             .current_window()
             .is_app_focused;
+        let focus_backend = config.backend.clone();
         use_side_effect(move || {
-            if tray && !*focused.read() {
+            let in_front = *focused.read();
+            if tray && !in_front {
                 dismiss_platform.dismiss();
+            }
+            // Back in front: show what changed meanwhile at once.
+            if in_front {
+                let backend = focus_backend.clone();
+                crate::ui::store::detach(async move { refresh_now(&backend, store, true).await });
             }
         });
         let backend = config.backend.clone();
@@ -352,7 +361,9 @@ impl Component for Root {
                     networks.set(Some(n));
                 }
             });
+            spawn(refresh_while_open(backend.clone(), store, focused));
             let mut events = backend.events();
+            let mut live = store.live;
             let switcher_backend = backend.clone();
             let refetch_backend = backend.clone();
             spawn(async move {
@@ -365,7 +376,8 @@ impl Component for Root {
                             // arrive.
                             let missing =
                                 networks.peek().as_ref().is_none_or(|n| n.list.is_empty());
-                            status.set(Some(s));
+                            status.set_if_modified(Some(s));
+                            *live.write() += 1;
                             if missing {
                                 let again = refetch_backend.networks();
                                 let again_peers = refetch_backend.peers();
@@ -381,7 +393,10 @@ impl Component for Root {
                                 });
                             }
                         }
-                        BackendEvent::Peers(p) => peers.set(Some(p)),
+                        BackendEvent::Peers(p) => {
+                            peers.set_if_modified(Some(p));
+                            *live.write() += 1;
+                        }
                         BackendEvent::Approvals(n) => {
                             if let Some(s) = status.write().as_mut() {
                                 s.pending_approvals = n;
@@ -450,6 +465,55 @@ impl Component for Root {
             })
             .child(SnackHost)
     }
+}
+
+/// How often what the screens show of the device is read again while
+/// the window is in front: counters (DNS blocks, peers' paths and round
+/// trips) move without the service publishing anything, and an event
+/// lost on the way (a tunnel started by the OS, a subscription that was
+/// being made again) must not leave the screen behind for good.
+const REFRESH_EVERY: Duration = Duration::from_secs(5);
+
+/// The peer list is read every this many refreshes.
+const PEERS_EVERY: u32 = 2;
+
+/// Reads the status (and the peers) again every [`REFRESH_EVERY`] while
+/// the window is in front. Runs until the window closes.
+async fn refresh_while_open(backend: BackendHandle, store: Store, focused: State<bool>) {
+    let mut tick = 0_u32;
+    loop {
+        crate::backend::sleep(REFRESH_EVERY).await;
+        if !*focused.peek() {
+            continue;
+        }
+        tick = tick.wrapping_add(1);
+        refresh_now(&backend, store, tick % PEERS_EVERY == 0).await;
+    }
+}
+
+/// Reads the status (and the peers when `with_peers`) again and bumps
+/// [`Store::live`] so live screens reload. Nothing happens before the
+/// first status or while a toggle follows the connection itself.
+async fn refresh_now(backend: &BackendHandle, store: Store, with_peers: bool) {
+    if store.status.peek().is_none() || store.asked_up.peek().is_some() {
+        return;
+    }
+    let mut status = store.status;
+    let mut peers = store.peers;
+    let mut live = store.live;
+    let read = backend.status();
+    let read_peers = with_peers.then(|| backend.peers());
+    if let Ok(now) = read.await
+        && store.asked_up.peek().is_none()
+    {
+        status.set_if_modified(Some(now));
+    }
+    if let Some(read_peers) = read_peers
+        && let Ok(now) = read_peers.await
+    {
+        peers.set_if_modified(Some(now));
+    }
+    *live.write() += 1;
 }
 
 /// Android's back button or gesture: closes what is on top, or goes back

@@ -24,6 +24,8 @@ mod lab;
 mod admin;
 #[path = "flows/integrations.rs"]
 mod integrations;
+#[path = "flows/live.rs"]
+mod live;
 use freya::prelude::{Key, NamedKey};
 
 fn opts(scenario: Scenario, start: Option<(Tab, Route)>) -> Opts {

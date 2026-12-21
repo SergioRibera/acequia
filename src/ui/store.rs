@@ -80,6 +80,13 @@ pub struct Store {
     pub settings: State<LocalSettings>,
     /// Bumped when an admin change lands, so lists reload.
     pub revision: State<u64>,
+    /// Bumped whenever the service reports something new and on every
+    /// refresh tick, so what screens show of the device follows it
+    /// ([`use_live_load`]).
+    pub live: State<u64>,
+    /// The connection the person just asked for, shown until the service
+    /// answered: `Some(true)` connecting, `Some(false)` disconnecting.
+    pub asked_up: State<Option<bool>>,
     /// The invite-link flow over everything else; empty when closed.
     pub join: State<Vec<crate::ui::screens::join::JoinStep>>,
     /// The invitation being written (A06 and its pickers).
@@ -206,6 +213,49 @@ pub fn use_load<T: Clone + PartialEq + 'static>(
                 Ok(v) => Load::Ready(v),
                 Err(e) => Load::Failed(e),
             });
+        });
+    });
+    Loader { state, trigger }
+}
+
+/// Least time between two refreshes of a [`use_live_load`].
+const LIVE_SPACING: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Like [`use_load`], and loads again when the service reports something
+/// new or the refresh tick comes ([`Store::live`]), at most every few
+/// seconds; a result never goes back to loading, so nothing flickers.
+pub fn use_live_load<T: Clone + PartialEq + 'static>(
+    fetch: impl Fn(&BackendHandle) -> Pending<T> + 'static,
+) -> Loader<T> {
+    let backend = use_backend();
+    let store = use_store();
+    let mut state = use_state(|| Load::<T>::Loading);
+    let trigger = use_state(|| 0_u64);
+    let mut last = use_state(|| None::<(std::time::Instant, u64, u64)>);
+    use_side_effect(move || {
+        let asked = (*trigger.read(), *store.revision.read());
+        let _ = *store.live.read();
+        let now = std::time::Instant::now();
+        // A reload or an admin change loads at once; the service's own
+        // news at most every `LIVE_SPACING`.
+        let previous = *last.peek();
+        let recent = previous.is_some_and(|(at, was_trigger, was_revision)| {
+            (was_trigger, was_revision) == asked && now.duration_since(at) < LIVE_SPACING
+        });
+        if recent {
+            return;
+        }
+        last.set(Some((now, asked.0, asked.1)));
+        let future = fetch(&backend);
+        spawn(async move {
+            let result = future.await;
+            let next = match result {
+                Ok(v) => Load::Ready(v),
+                // A refresh that fails keeps what was shown.
+                Err(e) if state.peek().ready().is_none() => Load::Failed(e),
+                Err(_) => return,
+            };
+            state.set_if_modified(next);
         });
     });
     Loader { state, trigger }

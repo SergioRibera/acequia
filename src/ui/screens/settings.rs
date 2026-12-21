@@ -13,7 +13,7 @@ use crate::ui::kit::{
 };
 use crate::ui::nav::Route;
 use crate::ui::shell::{Exported, use_platform};
-use crate::ui::store::{detach, run, use_backend, use_load, use_store};
+use crate::ui::store::{detach, run, use_backend, use_live_load, use_load, use_store};
 use crate::ui::theme::{ThemeMode, use_look};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -379,7 +379,7 @@ impl Component for MyDevicesScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
-        let devices = use_load(|b| b.my_devices());
+        let devices = use_live_load(|b| b.my_devices());
         let body = loaded(
             &devices.state.read(),
             p,
@@ -455,7 +455,7 @@ impl Component for DiagnosticsScreen {
         let store = use_store();
         let backend = use_backend();
         let platform = use_platform();
-        let diagnostics = use_load(|b| b.diagnostics());
+        let diagnostics = use_live_load(|b| b.diagnostics());
         let exporting = use_state(|| false);
         let body = loaded(
             &diagnostics.state.read(),

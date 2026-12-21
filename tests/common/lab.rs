@@ -300,6 +300,17 @@ impl Lab {
         });
     }
 
+    /// Sends `request` to the phone's node from outside the app (the
+    /// notification's button, another client).
+    pub fn tell_phone(&self, request: Request) -> Response {
+        let bytes = codec::encode(&AppMessage::Request(request)).expect("encodes");
+        let node = Arc::clone(&self.phone.tunnel);
+        let answer = self
+            .runtime
+            .block_on(async move { node.app_message(&bytes).await });
+        codec::decode::<Response>(&answer, 1 << 20).expect("an answer")
+    }
+
     /// Applies `change` as the coordinator's operator.
     pub fn apply(&self, change: Change) {
         self.runtime

@@ -10,7 +10,7 @@ use crate::ui::kit::{
     Action, Banner, EmptyState, Snack, Toggle, Tone, card, hint, interactive, line, meta, rows,
     section, use_interaction,
 };
-use crate::ui::store::{Store, use_backend, use_load, use_store};
+use crate::ui::store::{Store, use_backend, use_live_load, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// Thousands separated by a thin space, as the boards show ("3 112").
@@ -34,7 +34,7 @@ impl Component for DnsScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
-        let dns = use_load(|b| b.dns());
+        let dns = use_live_load(|b| b.dns());
         let backend = use_backend();
         let platform = crate::ui::shell::use_platform();
         let body = loaded(
