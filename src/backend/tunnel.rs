@@ -2,8 +2,8 @@
 //! tunnel through istmo's VPN plugin.
 //!
 //! The backend is [`super::ipc::IpcBackend`]; the node is the tunnel the
-//! OS runs (in this process on Android, in the packet tunnel extension on
-//! iOS).
+//! OS runs in another process (`:tunnel` on Android, the packet tunnel
+//! extension on iOS), sharing no memory with this one.
 //!
 //! [`TunnelTransport`] sends `acequia_ipc::tunnel::AppMessage`s with
 //! `VpnClient::send_message` and turns `VpnClient::tunnel_messages` into the
@@ -28,7 +28,7 @@ use acequia_ipc::{
     Request, Response, SessionState, Status, Topics, TunnelState, codec,
 };
 use futures_util::future::{Either, select};
-use istmo_vpn::{Consent, VpnClient, VpnProfile};
+use istmo_vpn::{Consent, VpnClient, VpnError, VpnProfile};
 
 use super::offload::{WorkerGone, offload, sleep};
 
@@ -122,9 +122,10 @@ impl Tunnel {
                 !status.want_up && matches!(status.login, LoginState::LoggedIn(_))
             });
         // The notification's "Desconectar" turns the device off while the
-        // app may not hear it: the tunnel's own saved choice decides.
+        // app may not hear it: the tunnel's own saved choice decides (its
+        // process writes the same state directory this one reads).
         #[cfg(target_os = "android")]
-        let turned_off = turned_off || !acequia_tunnel::mobile::local::wants_up();
+        let turned_off = turned_off || !acequia_tunnel::mobile::wants_up();
         registered && !turned_off
     }
 
@@ -226,22 +227,16 @@ impl Tunnel {
         wait: Duration,
     ) -> Result<Vec<u8>, TunnelUnreachable> {
         let bytes = codec::encode(message).map_err(|_| TunnelUnreachable::Codec)?;
-        // Android runs the tunnel in this process: ask the node directly.
-        // The plugin's round trip back into this process never answers, so
-        // a node not running yet is reported as such and asked again.
-        #[cfg(target_os = "android")]
-        let answer = {
-            let Some(answer) = acequia_tunnel::mobile::local::request(bytes) else {
-                return Err(TunnelUnreachable::NotRunning);
-            };
-            async move { answer.await.ok_or(TunnelUnreachable::NotRunning) }
-        };
-        #[cfg(not(target_os = "android"))]
+        // The tunnel runs in another process (Android's `:tunnel`, iOS's
+        // extension); a tunnel not running answers at once.
         let answer = async move {
             self.vpn
                 .send_message(bytes)
                 .await
-                .map_err(|error| TunnelUnreachable::Plugin(error.to_string()))
+                .map_err(|error| match VpnError::from(error) {
+                    VpnError::NotRunning => TunnelUnreachable::NotRunning,
+                    other => TunnelUnreachable::Plugin(other.to_string()),
+                })
         };
         match select(Box::pin(answer), Box::pin(sleep(wait))).await {
             Either::Left((answer, _)) => answer,
@@ -369,31 +364,7 @@ impl Transport for TunnelTransport {
 }
 
 impl Tunnel {
-    /// The node's events: Android hosts the node in this process and hands
-    /// them over directly.
-    #[cfg(target_os = "android")]
-    #[expect(
-        clippy::unused_self,
-        reason = "the other platforms read them from the VPN plugin"
-    )]
-    fn events(&self) -> Result<flume::Receiver<Vec<u8>>, TransportError> {
-        let local = acequia_tunnel::mobile::local::subscribe().map_err(TransportError::new)?;
-        let (events, receiver) = flume::unbounded();
-        std::thread::Builder::new()
-            .name("acequia-tunnel-events".into())
-            .spawn(move || {
-                while let Ok(bytes) = local.recv() {
-                    if events.send(bytes).is_err() {
-                        return;
-                    }
-                }
-            })
-            .map_err(TransportError::new)?;
-        Ok(receiver)
-    }
-
     /// The node's events, as the VPN plugin carries its tunnel messages.
-    #[cfg(not(target_os = "android"))]
     fn events(&self) -> Result<flume::Receiver<Vec<u8>>, TransportError> {
         let stream = self
             .vpn

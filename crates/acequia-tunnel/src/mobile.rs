@@ -1,8 +1,9 @@
 //! The tunnel as the OS runs it on Android and iOS: istmo-vpn's
 //! [`TunnelHandler`] serving a [`TunnelNode`].
 //!
-//! The OS starts the tunnel in the app's process on Android (istmo's
-//! `IstmoVpnService`) and in the packet tunnel extension on iOS; both call
+//! The OS starts the tunnel in a process of its own on Android (istmo's
+//! `IstmoVpnService` in `:tunnel`, loading the app's library headless) and
+//! in the packet tunnel extension on iOS; both call
 //! [`MobileTunnel`]. It starts the node on a tokio runtime of its own (two
 //! workers) with the memory-conscious settings ([`NodeConfig::mobile`],
 //! compact zudp buffers, one decryption thread), its state in istmo's
@@ -14,8 +15,9 @@
 //! prefix), and changes of the underlying network (with its resolvers on
 //! Android) reach the node.
 //!
-//! The app talks to the node with [`acequia_ipc::tunnel`] messages through
-//! `VpnClient::send_message` / `tunnel_messages`, and starts it with
+//! The app shares no memory with it: it talks to the node with
+//! [`acequia_ipc::tunnel`] messages through `VpnClient::send_message` /
+//! `tunnel_messages` (a binder link on Android), and starts it with
 //! encoded [`StartOptions`] (Android always-on and iOS on-demand starts
 //! read the VPN profile's configuration instead, which the app saves with
 //! the same encoding, or start from the held state when it is empty).
@@ -68,78 +70,17 @@ const SECURITY_WAIT: Duration = Duration::from_secs(3);
 /// collection.
 const SECURITY_FRESH: Duration = Duration::from_secs(5);
 
-/// This process's running node and the runtime it runs on. An app that
-/// hosts the tunnel (Android) reaches it here directly: the VPN plugin's
-/// round trip (app, Kotlin, back into this handler) is not needed in one
-/// process.
-static LOCAL: Mutex<Option<(Arc<TunnelNode>, tokio::runtime::Handle)>> = Mutex::new(None);
-/// The node's events for an app in this process.
-static LOCAL_EVENTS: OnceLock<tokio::sync::broadcast::Sender<Vec<u8>>> = OnceLock::new();
-
-fn local_events() -> &'static tokio::sync::broadcast::Sender<Vec<u8>> {
-    LOCAL_EVENTS.get_or_init(|| tokio::sync::broadcast::channel(256).0)
+/// Whether the device was left on, as the tunnel saved it: a tunnel the
+/// person turned off (from the app or the notification's button) is not
+/// started again to answer a read. The app reads it from its own process:
+/// istmo gives every process of the app the same directories, and the
+/// node replaces the file whole (written aside, then renamed).
+#[must_use]
+pub fn wants_up() -> bool {
+    TunnelNode::saved_want_up(&state_dir())
 }
 
-/// The tunnel of this process, for the app hosting it.
-pub mod local {
-    use std::future::Future;
-    use std::sync::{Arc, PoisonError};
-
-    /// Answers an encoded `AppMessage` when this process runs the node;
-    /// `None` when it does not (the app then uses the VPN plugin).
-    #[must_use]
-    pub fn request(message: Vec<u8>) -> Option<impl Future<Output = Option<Vec<u8>>> + Send> {
-        let (node, runtime) = super::LOCAL
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|(node, runtime)| (Arc::clone(node), runtime.clone()))?;
-        Some(async move {
-            runtime
-                .spawn(async move { node.app_message(&message).await })
-                .await
-                .ok()
-        })
-    }
-
-    /// Whether the device was left on: a tunnel the person turned off
-    /// (from the app or the notification's button) is not started again
-    /// to answer a read.
-    #[must_use]
-    pub fn wants_up() -> bool {
-        crate::node::TunnelNode::saved_want_up(&super::state_dir())
-    }
-
-    /// The node's encoded events from now on, until the receiver is
-    /// dropped (a thread forwards them).
-    ///
-    /// # Errors
-    ///
-    /// When the forwarding thread cannot start.
-    pub fn subscribe() -> std::io::Result<std::sync::mpsc::Receiver<Vec<u8>>> {
-        use tokio::sync::broadcast::error::RecvError;
-        let mut events = super::local_events().subscribe();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .name("acequia-tunnel-local-events".into())
-            .spawn(move || {
-                loop {
-                    match events.blocking_recv() {
-                        Ok(event) => {
-                            if tx.send(event).is_err() {
-                                return;
-                            }
-                        }
-                        Err(RecvError::Lagged(_)) => {}
-                        Err(RecvError::Closed) => return,
-                    }
-                }
-            })?;
-        Ok(rx)
-    }
-}
-
-/// The tunnel's state directory in this process.
+/// The tunnel's state directory, the same in every process of the app.
 fn state_dir() -> std::path::PathBuf {
     istmo_core::path::state_dir().join("tunnel")
 }
@@ -201,6 +142,9 @@ impl Running {
 pub struct MobileTunnel {
     runtime: OnceLock<tokio::runtime::Runtime>,
     running: Mutex<Option<Running>>,
+    /// The node that answers the app: set as soon as a start made it, so
+    /// the app can follow a registration before the start returns.
+    serving: Arc<Mutex<Option<Arc<TunnelNode>>>>,
     logs: Arc<LogRing>,
 }
 
@@ -232,11 +176,10 @@ impl MobileTunnel {
     }
 
     fn node(&self) -> Option<Arc<TunnelNode>> {
-        self.running
+        self.serving
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|running| Arc::clone(&running.node))
+            .clone()
     }
 }
 
@@ -275,6 +218,7 @@ impl TunnelHandler for MobileTunnel {
         // VPN that is always on.
         let resume_on =
             trigger != StartTrigger::App && options.login.is_none() && options.join.is_none();
+        let serving = Arc::clone(&self.serving);
         let started = runtime.spawn(async move {
             let data_plane = ZudpDataPlane::new(ZudpSettings {
                 compact: true,
@@ -288,10 +232,9 @@ impl TunnelHandler for MobileTunnel {
                 options,
                 logs,
             )?);
-            // The app in this process reaches the node from now on, while
-            // it settles (a registration can take a while).
-            *LOCAL.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((Arc::clone(&node), tokio::runtime::Handle::current()));
+            // The app reaches the node from now on, while it settles (a
+            // registration can take a while).
+            *serving.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&node));
             if resume_on
                 && !node.status().want_up
                 && let Err(error) = node.set_up(true).await
@@ -312,12 +255,10 @@ impl TunnelHandler for MobileTunnel {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replace(Running {
-                node: Arc::clone(&node),
+                node,
                 underlay,
                 notification,
             });
-        *LOCAL.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((node, runtime.handle().clone()));
         if let Some(previous) = previous {
             previous.abort();
             previous.node.stop().await;
@@ -335,7 +276,10 @@ impl TunnelHandler for MobileTunnel {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        LOCAL.lock().unwrap_or_else(PoisonError::into_inner).take();
+        self.serving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         if let (Some(running), Some(runtime)) = (running, self.runtime.get()) {
             running.abort();
             let node = running.node;
@@ -561,7 +505,6 @@ impl TunnelHost for IstmoHost {
     }
 
     fn send_to_app(&self, event: Vec<u8>) {
-        let _ = local_events().send(event.clone());
         let client = Arc::clone(&self.client);
         self.runtime.spawn(async move {
             if let Err(error) = client.send_to_app(event).await {

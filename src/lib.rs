@@ -62,9 +62,11 @@ use istmo::plugins::{DeviceInfoClient, ThemePreferenceClient};
 
 // Plugin crates (`istmo-data-store`, `istmo-vpn`, …) are wired
 // automatically from their manifests; built-in `istmo::plugins` clients
-// are listed here. On Android the tunnel runs in this process, so the app
-// also hosts istmo-vpn's tunnel handler; on iOS the packet tunnel
-// extension (`crates/acequia-ios-tunnel`) hosts it.
+// are listed here. On Android this library also hosts istmo-vpn's tunnel
+// handler, which istmo calls in the `:tunnel` process it loads the
+// library into headless (the app's process registers it too and never
+// calls it); on iOS the packet tunnel extension
+// (`crates/acequia-ios-tunnel`) hosts it.
 // `Documents`: the desktop shell's launch arguments and single-instance
 // forwarding, through which `acequia://` invite links arrive.
 // `DeviceInfoClient`: the default device name; `ThemePreferenceClient`:
@@ -91,9 +93,27 @@ istmo::runtime!(
         SafeArea,
     ],
     hosts: [
-        istmo_vpn::TunnelHandler => acequia_tunnel::mobile::MobileTunnel::default(),
+        istmo_vpn::TunnelHandler => crate::tunnel_handler(),
     ],
 );
+
+/// The tunnel handler, with logcat set up: in the `:tunnel` process
+/// nothing else runs that would (`mobile_main` runs only with an
+/// activity).
+#[cfg(all(feature = "gui", target_os = "android"))]
+fn tunnel_handler() -> acequia_tunnel::mobile::MobileTunnel {
+    init_logcat();
+    acequia_tunnel::mobile::MobileTunnel::default()
+}
+
+/// Logs (the tunnel's `tracing` events too, through `log`) to logcat;
+/// the first call per process sets it up.
+#[cfg(all(feature = "gui", target_os = "android"))]
+fn init_logcat() {
+    android_logger::init_once(
+        android_logger::Config::default().with_max_level(log::LevelFilter::Info),
+    );
+}
 
 #[cfg(all(
     feature = "gui",
@@ -108,9 +128,7 @@ istmo::runtime!(
 #[istmo::mobile_app]
 fn mobile_main() {
     #[cfg(target_os = "android")]
-    android_logger::init_once(
-        android_logger::Config::default().with_max_level(log::LevelFilter::Info),
-    );
+    init_logcat();
 
     let runtime = match istmo::Runtime::global() {
         Ok(runtime) => runtime,

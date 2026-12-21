@@ -1,6 +1,7 @@
 //! The tunnel node: the driver of the tunnel core where the OS hands the
-//! node a packet device, as Android's `VpnService` (in the app's process)
-//! and iOS's packet tunnel provider (an extension of its own) do.
+//! node a packet device, as Android's `VpnService` (in a `:tunnel` process
+//! of its own) and iOS's packet tunnel provider (an extension of its own)
+//! do.
 //!
 //! One task owns the node: identity and device key in the state directory,
 //! the control session, the effective view ([`Mesh`](crate::mesh::Mesh)),
