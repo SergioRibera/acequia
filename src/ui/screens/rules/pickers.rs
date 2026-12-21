@@ -1,5 +1,6 @@
 //! Pickers of the rule editor: P04, P05 / MP05, P06, P07, P08.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::super::page;
@@ -120,7 +121,7 @@ impl Component for PickTargetScreen {
             r.into_element()
         };
         let mut body = vec![
-            SearchField::new(query, "Buscar grupos, personas o dispositivos")
+            SearchField::new(query, t!("pickers-search-groups-people-or-devices"))
                 .auto_focus()
                 .into_element(),
         ];
@@ -132,10 +133,10 @@ impl Component for PickTargetScreen {
                 .spacing(6.)
                 .width(Size::fill());
             for (k, label) in [
-                (TargetKind::All, "Todo"),
-                (TargetKind::Groups, "Grupos"),
-                (TargetKind::People, "Personas"),
-                (TargetKind::Devices, "Dispositivos"),
+                (TargetKind::All, t!("pickers-all")),
+                (TargetKind::Groups, t!("pickers-groups")),
+                (TargetKind::People, t!("pickers-people")),
+                (TargetKind::Devices, t!("pickers-devices")),
             ] {
                 chips = chips.child(
                     ChipItem::new(label)
@@ -153,12 +154,12 @@ impl Component for PickTargetScreen {
             None => body.push(loading(p).into_element()),
             Some(r) => {
                 if scope == PickFor::Reaches && query.read().is_empty() {
-                    body.push(caps("Atajos", p).into_element());
+                    body.push(caps(t!("pickers-shortcuts"), p).into_element());
                     body.push(
                         rows(p, r.shortcuts.iter().map(|h| row(h, false)).collect()).into_element(),
                     );
                     if !r.exits.is_empty() {
-                        body.push(caps("Internet por un exit node", p).into_element());
+                        body.push(caps(t!("pickers-internet-through-exit-node"), p).into_element());
                         body.push(
                             rows(
                                 p,
@@ -179,7 +180,7 @@ impl Component for PickTargetScreen {
                         );
                     }
                     if !r.partners.is_empty() {
-                        body.push(caps("Otras organizaciones", p).into_element());
+                        body.push(caps(t!("pickers-other-organizations"), p).into_element());
                         body.push(
                             rows(p, r.partners.iter().map(|h| row(h, false)).collect())
                                 .into_element(),
@@ -189,8 +190,8 @@ impl Component for PickTargetScreen {
                     body.push(
                         EmptyState::new(
                             IconName::Search,
-                            format!("Nada coincide con {}", query.read()),
-                            "Probá con otro nombre o cambiá el filtro.",
+                            t!("pickers-nothing-matches", read = query.read()),
+                            t!("pickers-try-another-name-or-change-filter"),
                         )
                         .into_element(),
                     );
@@ -200,17 +201,13 @@ impl Component for PickTargetScreen {
                     );
                     body.push(
                         hint(
-                            format!(
-                                "{} de {} resultados. Seguí escribiendo para acotar.",
-                                r.hits.len(),
-                                r.total
-                            ),
+                            t!("pickers-of-results-keep-typing-to-narrow", count = r.hits.len(), total = r.total),
                             p,
                         )
                         .into_element(),
                     );
                     if scope != PickFor::Reaches {
-                        body.push(caps("Atajos", p).into_element());
+                        body.push(caps(t!("pickers-shortcuts"), p).into_element());
                         body.push(
                             rows(p, r.shortcuts.iter().map(|h| row(h, false)).collect())
                                 .into_element(),
@@ -220,18 +217,15 @@ impl Component for PickTargetScreen {
             }
         }
         let title = match scope {
-            PickFor::Who { except: false } => "Quién",
-            PickFor::Who { except: true } => "Excepto",
-            PickFor::Reaches => "Puede acceder a",
+            PickFor::Who { except: false } => t!("pickers-who"),
+            PickFor::Who { except: true } => t!("pickers-except"),
+            PickFor::Reaches => t!("pickers-can-reach"),
         };
         let n = chosen.len();
         let bar = action_bar(
             None,
             vec![
-                Btn::new(format!(
-                    "Listo, {n} {}",
-                    if n == 1 { "elegido" } else { "elegidos" }
-                ))
+                Btn::new(t!("pickers-done-chosen", n = n))
                 .fill()
                 .on_press(move || store.back())
                 .into_element(),
@@ -269,23 +263,20 @@ fn parse_ports(input: &str, protocol: Protocol) -> Result<Vec<PortRange>, String
         };
         let from: u32 = from
             .parse()
-            .map_err(|_| format!("{part} no es un puerto ni un rango."))?;
+            .map_err(|_| t!("pickers-isn-t-port-or-range", part = part))?;
         let to: u32 = to
             .parse()
-            .map_err(|_| format!("{part} no es un puerto ni un rango."))?;
+            .map_err(|_| t!("pickers-isn-t-port-or-range", part = part))?;
         if from == 0 || to > 65_535 || from > 65_535 {
-            return Err(format!(
-                "{} no es un puerto: van de 1 a 65535.",
-                from.max(to)
-            ));
+            return Err(t!("pickers-isn-t-port-they-go-from", value = from.max(to)));
         }
         if from > to {
-            return Err("El rango va de menor a mayor, por ejemplo 8000-8100.".into());
+            return Err(t!("pickers-range-goes-from-low-to-high").into());
         }
         out.push(PortRange { protocol, from, to });
     }
     if out.is_empty() {
-        return Err("Escribí un puerto o un rango.".into());
+        return Err(t!("pickers-type-port-or-range").into());
     }
     Ok(out)
 }
@@ -306,7 +297,7 @@ impl Component for PortsScreen {
         let ports = draft.read().rule.ports.clone();
         let mut body = vec![
             Segmented::new(
-                &["Todo el tráfico", "Elegir puertos"],
+                &[t!("pickers-all-traffic"), t!("pickers-choose-ports")],
                 usize::from(*choose.read()),
             )
             .on_select(move |i| {
@@ -318,7 +309,7 @@ impl Component for PortsScreen {
             .into_element(),
         ];
         if *choose.read() {
-            body.push(caps("Comunes", p).into_element());
+            body.push(caps(t!("pickers-common"), p).into_element());
             let mut chips = rect()
                 .horizontal()
                 .content(Content::wrap_spacing(8.))
@@ -352,7 +343,7 @@ impl Component for PortsScreen {
                 );
             }
             body.push(chips.into_element());
-            body.push(caps("Otro puerto o rango", p).into_element());
+            body.push(caps(t!("pickers-another-port-or-range"), p).into_element());
             let add = move || {
                 let protocol = if *proto.read() == 0 {
                     Protocol::Tcp
@@ -377,7 +368,7 @@ impl Component for PortsScreen {
                     .spacing(8.)
                     .child(
                         rect().width(Size::px(110.)).child(
-                            Segmented::new(&["TCP", "UDP"], *proto.read())
+                            Segmented::new(&[t!("pickers-tcp"), t!("pickers-udp")], *proto.read())
                                 .on_select(move |i| proto.set(i)),
                         ),
                     )
@@ -388,14 +379,14 @@ impl Component for PortsScreen {
                                 .on_submit(add),
                         ),
                     )
-                    .child(Btn::new("Agregar").secondary().on_press(add2))
+                    .child(Btn::new(t!("pickers-add")).secondary().on_press(add2))
                     .into_element(),
             );
             match error.read().clone() {
                 Some(e) => body.push(FieldMessage::error(e).into_element()),
                 None => body.push(
                     hint(
-                        "Un puerto (8080), un rango (8000-8100) o varios separados por coma.",
+                        t!("pickers-one-port-8080-range-8000-8100"),
                         p,
                     )
                     .into_element(),
@@ -409,15 +400,15 @@ impl Component for PortsScreen {
                         .spacing(4.)
                         .corner_radius(10.)
                         .background(p.accent_subtle)
-                        .child(line("Elegidos", 12., 700, p.accent_ink))
-                        .child(text(format!("{}. Las respuestas siempre vuelven; no hace falta abrir nada del otro lado.", describe_ports(&ports)), 13., 400, p.ink).width(Size::fill()))
+                        .child(line(t!("pickers-chosen"), 12., 700, p.accent_ink))
+                        .child(text(t!("pickers-replies-always-come-back-nothing-needs", value = describe_ports(&ports)), 13., 400, p.ink).width(Size::fill()))
                         .into_element(),
                 );
             }
         } else {
             body.push(
                 hint(
-                    "Todo el tráfico entre quién y el destino. Las respuestas siempre vuelven.",
+                    t!("pickers-all-traffic-between-who-and-destination"),
                     p,
                 )
                 .into_element(),
@@ -426,7 +417,7 @@ impl Component for PortsScreen {
         let bar = action_bar(
             None,
             vec![
-                Btn::new("Listo")
+                Btn::new(t!("pickers-done"))
                     .fill()
                     .on_press(move || store.back())
                     .into_element(),
@@ -434,22 +425,25 @@ impl Component for PortsScreen {
             p,
         );
         page(
-            StackHeader::new("Puertos", store.back_action()),
+            StackHeader::new(t!("pickers-ports"), store.back_action()),
             body,
             Some(bar.into_element()),
         )
     }
 }
 
-const DAYS: [(&str, &str); 7] = [
-    ("Lu", "Lunes"),
-    ("Ma", "Martes"),
-    ("Mi", "Miércoles"),
-    ("Ju", "Jueves"),
-    ("Vi", "Viernes"),
-    ("Sá", "Sábado"),
-    ("Do", "Domingo"),
-];
+/// Short and full names of the week's days, Monday first.
+fn week_days() -> [(&'static str, &'static str); 7] {
+    [
+        (t!("pickers-mo"), t!("pickers-monday")),
+        (t!("pickers-tu"), t!("pickers-tuesday")),
+        (t!("pickers-we"), t!("pickers-wednesday")),
+        (t!("pickers-th"), t!("pickers-thursday")),
+        (t!("pickers-fr"), t!("pickers-friday")),
+        (t!("pickers-sa"), t!("pickers-saturday")),
+        (t!("pickers-su"), t!("pickers-sunday")),
+    ]
+}
 const ZONES: [&str; 4] = [
     "Buenos Aires (UTC-3)",
     "Madrid (UTC+1)",
@@ -497,7 +491,7 @@ impl Component for ScheduleScreen {
         });
         let mut body = vec![
             Segmented::new(
-                &["Siempre", "Solo en horario"],
+                &[t!("pickers-always"), t!("pickers-only-on-schedule")],
                 usize::from(schedule.is_some()),
             )
             .on_select(move |i| {
@@ -511,14 +505,14 @@ impl Component for ScheduleScreen {
             .into_element(),
         ];
         if let Some(s) = schedule {
-            body.push(caps("Días", p).into_element());
+            body.push(caps(t!("pickers-days"), p).into_element());
             let mut days = rect()
                 .horizontal()
                 .content(Content::flex())
                 .spacing(6.)
                 .width(Size::fill())
                 .a11y_role(AccessibilityRole::Group);
-            for (i, (short, full)) in DAYS.iter().enumerate() {
+            for (i, (short, full)) in week_days().iter().enumerate() {
                 days = days.child(DayToggle::new(short, full, s.days[i], move || {
                     if let Some(s) = draft.write().rule.schedule.as_mut() {
                         s.days[i] = !s.days[i];
@@ -527,9 +521,9 @@ impl Component for ScheduleScreen {
             }
             body.push(days.into_element());
             if !s.days.iter().any(|d| *d) {
-                body.push(FieldMessage::error("Elegí al menos un día.").into_element());
+                body.push(FieldMessage::error(t!("pickers-choose-at-least-one-day")).into_element());
             }
-            body.push(caps("Horas", p).into_element());
+            body.push(caps(t!("pickers-hours"), p).into_element());
             body.push(
                 rect()
                     .horizontal()
@@ -538,34 +532,34 @@ impl Component for ScheduleScreen {
                     .width(Size::fill())
                     .child(
                         rect().width(Size::flex(1.)).child(
-                            TextField::new(from).label("Desde").error(
+                            TextField::new(from).label(t!("pickers-from")).error(
                                 parse_time(&from.read())
                                     .is_none()
-                                    .then(|| "Usá HH:MM".to_owned()),
+                                    .then(|| t!("pickers-use-hh-mm").to_owned()),
                             ),
                         ),
                     )
                     .child(
                         rect().width(Size::flex(1.)).child(
-                            TextField::new(to).label("Hasta").error(
+                            TextField::new(to).label(t!("pickers-to")).error(
                                 parse_time(&to.read())
                                     .is_none()
-                                    .then(|| "Usá HH:MM".to_owned()),
+                                    .then(|| t!("pickers-use-hh-mm").to_owned()),
                             ),
                         ),
                     )
                     .into_element(),
             );
             if s.to < s.from {
-                body.push(hint("Termina al día siguiente.", p).into_element());
+                body.push(hint(t!("pickers-ends-next-day"), p).into_element());
             }
             let zone = s.zone.clone();
             body.push(
                 ValueField {
-                    label: "Zona horaria".into(),
+                    label: t!("pickers-time-zone").into(),
                     icon: IconName::Globe,
                     value: zone.clone(),
-                    helper: Some("Por defecto la de la organización. El horario no depende de la zona del dispositivo.".into()),
+                    helper: Some(t!("pickers-organization-s-by-default-schedule-doesn").into()),
                     helper_color: None,
                     on_press: Action::new(move || {
                         let next = ZONES.iter().position(|z| *z == zone).map_or(0, |i| (i + 1) % ZONES.len());
@@ -581,7 +575,7 @@ impl Component for ScheduleScreen {
         let bar = action_bar(
             None,
             vec![
-                Btn::new("Listo")
+                Btn::new(t!("pickers-done"))
                     .fill()
                     .on_press(move || store.back())
                     .into_element(),
@@ -589,7 +583,7 @@ impl Component for ScheduleScreen {
             p,
         );
         page(
-            StackHeader::new("Cuándo", store.back_action()),
+            StackHeader::new(t!("pickers-when"), store.back_action()),
             body,
             Some(bar.into_element()),
         )
@@ -606,9 +600,9 @@ fn active_now(s: &Schedule, p: Palette) -> Rect {
                 .cross_align(Alignment::center())
                 .spacing(6.)
                 .child(rect().width(Size::px(8.)).height(Size::px(8.)).corner_radius(4.).background(p.status_connected))
-                .child(line("Activa ahora", 12., 600, p.success)),
+                .child(line(t!("pickers-active-now"), 12., 600, p.success)),
         )
-        .child(text(format!("Termina hoy a las {}:{:02} y vuelve el lunes a las {}:{:02}. Al terminar, las conexiones abiertas se cortan.", s.to.0, s.to.1, s.from.0, s.from.1), 13., 400, p.ink).width(Size::fill()))
+        .child(text(t!("pickers-ends-today-at-and-comes-back", value = s.to.0, value2 = format!("{:02}", s.to.1), value3 = s.from.0, value4 = format!("{:02}", s.from.1)), 13., 400, p.ink).width(Size::fill()))
 }
 
 /// P08 Requisitos del dispositivo.
@@ -625,27 +619,27 @@ impl Component for PostureScreen {
             (
                 PostureCheck::OsCurrent,
                 IconName::Download,
-                "Actualizaciones de seguridad de los últimos 30 días",
+                t!("pickers-security-updates-from-last-30-days"),
             ),
             (
                 PostureCheck::DiskEncrypted,
                 IconName::Disk,
-                "FileVault, BitLocker, LUKS o el cifrado del teléfono",
+                t!("pickers-filevault-bitlocker-luks-or-phone-s"),
             ),
             (
                 PostureCheck::ScreenLock,
                 IconName::Lock,
-                "Con contraseña, PIN o biometría",
+                t!("pickers-with-password-pin-or-biometrics"),
             ),
             (
                 PostureCheck::Firewall,
                 IconName::Shield,
-                "Solo en computadoras",
+                t!("pickers-only-on-computers"),
             ),
             (
                 PostureCheck::ClientVersion,
                 IconName::Refresh,
-                "1.4 o más nueva",
+                t!("pickers-1-4-or-newer"),
             ),
         ];
         let items = details
@@ -674,19 +668,19 @@ impl Component for PostureScreen {
             .collect();
         let meets = 48 - 3 * u32::try_from(required.len()).unwrap_or(0).min(16);
         let body = vec![
-            lead("Solo los dispositivos que cumplen todos los requisitos marcados usan esta regla.", p).into_element(),
+            lead(t!("pickers-only-devices-that-meet-every-checked"), p).into_element(),
             rows(p, items).into_element(),
             card(p)
                 .padding(12.)
                 .spacing(6.)
-                .child(stat_row("Cumplen hoy", format!("{meets} de 48"), p.success, p))
-                .child(hint("Cada dispositivo lo informa al conectarse y cada hora. Un informe de más de 24 horas cuenta como que no cumple.", p))
+                .child(stat_row(t!("pickers-meet-it-today"), t!("pickers-of-48", meets = meets), p.success, p))
+                .child(hint(t!("pickers-each-device-reports-it-when-it"), p))
                 .into_element(),
         ];
         let bar = action_bar(
             None,
             vec![
-                Btn::new("Listo")
+                Btn::new(t!("pickers-done"))
                     .fill()
                     .on_press(move || store.back())
                     .into_element(),
@@ -694,7 +688,7 @@ impl Component for PostureScreen {
             p,
         );
         page(
-            StackHeader::new("Requisitos del dispositivo", store.back_action()),
+            StackHeader::new(t!("pickers-device-requirements"), store.back_action()),
             body,
             Some(bar.into_element()),
         )

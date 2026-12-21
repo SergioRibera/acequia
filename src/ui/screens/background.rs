@@ -7,6 +7,7 @@
 //! app comes to the front and when Ajustes or the Red tab open, because
 //! every fix happens in system settings outside the app.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::page;
@@ -176,7 +177,7 @@ pub fn refresh(store: Store, platform: &PlatformHandle) {
         {
             store.snack(Snack::success(
                 "background",
-                "Listo: acequia puede seguir activa en segundo plano",
+                t!("background-done-acequia-can-stay-on-in"),
             ));
         }
     });
@@ -229,7 +230,7 @@ fn next(store: Store) {
         store.open(Tab::Network, Route::Network);
         store.snack(Snack::success(
             "background",
-            "Todo listo para funcionar en segundo plano",
+            t!("background-all-set-to-run-in-background"),
         ));
     }
 }
@@ -270,7 +271,7 @@ impl Component for BackgroundFlow {
         let flow = store.background_flow.read().clone();
         let p = use_look().palette;
         let progress =
-            (flow.total > 1).then(|| format!("Paso {} de {}", flow.position, flow.total));
+            (flow.total > 1).then(|| t!("background-step-of", position = flow.position, total = flow.total));
         match flow.current {
             None => rect().into_element(),
             Some(Step::Notifications) => notifications(store, &platform, progress, p),
@@ -310,7 +311,7 @@ fn step_page(
     content.push(text(title.to_owned(), 22., 600, p.ink).into_element());
     content.append(&mut body);
     page(
-        StackHeader::closing("Segundo plano", Action::new(move || close(store))),
+        StackHeader::closing(t!("background-background"), Action::new(move || close(store))),
         content,
         Some(stack_bar(buttons, p).into_element()),
     )
@@ -349,22 +350,19 @@ fn notifications(
         store,
         progress,
         IconName::Bell,
-        "Avisos de acequia",
+        t!("background-acequia-notifications"),
         vec![
             paragraph(
-                "acequia te avisa cuando hay algo que hacer: un dispositivo esperando tu \
-                 aprobación, una regla que te quitó acceso o una revisión de seguridad que \
-                 falla. Además, Android muestra la VPN activa en la barra de notificaciones, \
-                 con un botón para desconectarla.",
+                t!("background-acequia-lets-you-know-when-there"),
                 p,
             ),
             muted(
-                "No usamos avisos para publicidad. Podés elegir cuáles recibir en Ajustes.",
+                t!("background-we-don-t-use-notifications-for"),
                 p,
             ),
         ],
         vec![
-            Btn::new("Permitir")
+            Btn::new(t!("background-allow"))
                 .fill()
                 .on_press(move || {
                     let asked = platform.request_notifications();
@@ -379,7 +377,7 @@ fn notifications(
                     });
                 })
                 .into_element(),
-            later_button("Ahora no", store),
+            later_button(t!("background-not-now"), store),
         ],
         p,
     )
@@ -397,26 +395,24 @@ fn notifications_denied(
         store,
         progress,
         IconName::Bell,
-        "Avisos de acequia",
+        t!("background-acequia-notifications"),
         vec![
             Banner::new(
                 Tone::Warning,
-                "Los avisos están bloqueados",
-                "La VPN sigue funcionando, pero no vas a ver aprobaciones pendientes ni \
-                 cambios de acceso hasta que abras la app, y Android puede esconder el aviso \
-                 de VPN activa.",
+                t!("background-notifications-are-blocked"),
+                t!("background-vpn-keeps-working-but-you-won"),
             )
             .into_element(),
         ],
         vec![
-            Btn::new("Abrir ajustes de notificaciones")
+            Btn::new(t!("background-open-notification-settings"))
                 .fill()
                 .on_press(move || {
                     platform.open_settings(SystemPage::AppNotifications);
                     next(store);
                 })
                 .into_element(),
-            later_button("Seguir sin avisos", store),
+            later_button(t!("background-continue-without-notifications"), store),
         ],
         p,
     )
@@ -434,18 +430,16 @@ fn battery(
         store,
         progress,
         IconName::Battery,
-        "Mantener la VPN activa",
+        t!("background-keep-vpn-on"),
         vec![
             paragraph(
-                "Para que tus dispositivos te sigan encontrando con la app cerrada, acequia \
-                 tiene que seguir funcionando en segundo plano. Android te va a preguntar si \
-                 la dejás sin restricciones de batería.",
+                t!("background-for-your-devices-to-keep-finding"),
                 p,
             ),
-            muted("Uso de batería: casi nada mientras no hay tráfico.", p),
+            muted(t!("background-battery-use-next-to-nothing-while"), p),
         ],
         vec![
-            Btn::new("Permitir")
+            Btn::new(t!("background-allow"))
                 .fill()
                 .on_press(move || {
                     let asked = platform.request_battery_exemption();
@@ -460,7 +454,7 @@ fn battery(
                     });
                 })
                 .into_element(),
-            later_button("Ahora no", store),
+            later_button(t!("background-not-now"), store),
         ],
         p,
     )
@@ -490,28 +484,24 @@ fn battery_limited(
         store,
         progress,
         IconName::Battery,
-        "Mantener la VPN activa",
+        t!("background-keep-vpn-on"),
         vec![
             Banner::new(
                 Tone::Warning,
-                "Android puede cerrar la VPN en segundo plano",
-                format!(
-                    "Con la batería {}, Android detiene acequia al rato de cerrar la app. Vas \
-                     a ver que tus dispositivos no te encuentran.",
-                    battery.word().to_lowercase()
-                ),
+                t!("background-android-may-close-vpn-in-background"),
+                t!("background-with-battery-android-stops-acequia-while", to_lowercase = battery.word().to_lowercase()),
             )
             .into_element(),
         ],
         vec![
-            Btn::new("Abrir ajustes de batería")
+            Btn::new(t!("background-open-battery-settings"))
                 .fill()
                 .on_press(move || {
                     platform.open_settings(battery_page(battery));
                     next(store);
                 })
                 .into_element(),
-            later_button("Seguir así", store),
+            later_button(t!("background-keep-it-like-this"), store),
         ],
         p,
     )
@@ -549,7 +539,7 @@ fn xiaomi(
     let platform = platform.clone();
     let mut flow = store.background_flow;
     let mut buttons = vec![
-        Btn::new("Abrir ajustes de Xiaomi")
+        Btn::new(t!("background-open-xiaomi-settings"))
             .fill()
             .on_press(move || {
                 platform.open_settings(SystemPage::VendorAutostart);
@@ -560,7 +550,7 @@ fn xiaomi(
     if opened {
         let mut settings = store.settings;
         buttons.push(
-            Btn::new("Ya lo hice")
+            Btn::new(t!("background-i-did-it"))
                 .secondary()
                 .fill()
                 .on_press(move || {
@@ -570,27 +560,25 @@ fn xiaomi(
                 .into_element(),
         );
     }
-    buttons.push(later_button("Ahora no", store));
+    buttons.push(later_button(t!("background-not-now"), store));
     step_page(
         store,
         progress,
         IconName::Power,
-        "Un paso más en Xiaomi",
+        t!("background-one-more-step-on-xiaomi"),
         vec![
             paragraph(
-                "MIUI y HyperOS cierran las apps que no tienen permiso de inicio automático, \
-                 aunque la VPN esté activa. Sin este permiso, acequia se desconecta cuando \
-                 cerrás la app o reiniciás el teléfono.",
+                t!("background-miui-and-hyperos-close-apps-without"),
                 p,
             ),
             rect()
                 .width(Size::fill())
                 .spacing(12.)
                 .padding((4., 0.))
-                .child(numbered(1, "Activá Inicio automático para acequia.", p))
+                .child(numbered(1, t!("background-turn-on-autostart-for-acequia"), p))
                 .child(numbered(
                     2,
-                    "En Ahorro de batería, elegí Sin restricciones.",
+                    t!("background-in-battery-saver-choose-no-restrictions"),
                     p,
                 ))
                 .into_element(),
@@ -601,11 +589,11 @@ fn xiaomi(
 }
 
 /// The value word and tone of the notification permission.
-const fn notifications_word(access: NotificationAccess) -> (&'static str, PillTone) {
+fn notifications_word(access: NotificationAccess) -> (&'static str, PillTone) {
     if access.allowed() {
-        ("Permitidas", PillTone::Gain)
+        (t!("background-allowed"), PillTone::Gain)
     } else {
-        ("Bloqueadas", PillTone::Loss)
+        (t!("background-blocked"), PillTone::Loss)
     }
 }
 
@@ -618,11 +606,11 @@ const fn battery_tone(battery: BatteryState) -> PillTone {
     }
 }
 
-const fn xiaomi_word(confirmed: bool) -> (&'static str, PillTone) {
+fn xiaomi_word(confirmed: bool) -> (&'static str, PillTone) {
     if confirmed {
-        ("Confirmado", PillTone::Gain)
+        (t!("background-confirmed"), PillTone::Gain)
     } else {
-        ("Sin confirmar", PillTone::Wait)
+        (t!("background-not-confirmed"), PillTone::Wait)
     }
 }
 
@@ -637,7 +625,7 @@ fn done(store: Store, shown: &[Step], p: Palette) -> Element {
         let allowed = state.notifications.allowed();
         items.push(result_row(
             IconName::Bell,
-            "Notificaciones",
+            t!("background-notifications"),
             word,
             tone,
             (!allowed).then_some(Step::NotificationsDenied),
@@ -647,7 +635,7 @@ fn done(store: Store, shown: &[Step], p: Palette) -> Element {
     if either(Step::Battery, Step::BatteryLimited) {
         items.push(result_row(
             IconName::Battery,
-            "Segundo plano",
+            t!("background-background"),
             state.battery.word(),
             battery_tone(state.battery),
             state.battery.limits().then_some(Step::BatteryLimited),
@@ -658,7 +646,7 @@ fn done(store: Store, shown: &[Step], p: Palette) -> Element {
         let (word, tone) = xiaomi_word(confirmed);
         items.push(result_row(
             IconName::Power,
-            "Inicio automático",
+            t!("background-autostart"),
             word,
             tone,
             (!confirmed).then_some(Step::Xiaomi),
@@ -666,13 +654,12 @@ fn done(store: Store, shown: &[Step], p: Palette) -> Element {
         ));
     }
     page(
-        StackHeader::closing("Segundo plano", Action::new(move || close(store))),
+        StackHeader::closing(t!("background-background"), Action::new(move || close(store))),
         vec![
             rect().height(Size::px(8.)).into_element(),
-            text("acequia está conectada", 22., 600, p.ink).into_element(),
+            text(t!("background-acequia-is-connected"), 22., 600, p.ink).into_element(),
             paragraph(
-                "Algunas cosas quedaron sin permitir. Podés cambiarlas cuando quieras desde \
-                 Ajustes.",
+                t!("background-some-things-weren-t-allowed-you"),
                 p,
             ),
             rows(p, items).into_element(),
@@ -680,7 +667,7 @@ fn done(store: Store, shown: &[Step], p: Palette) -> Element {
         Some(
             stack_bar(
                 vec![
-                    Btn::new("Ir a la red")
+                    Btn::new(t!("background-go-to-network"))
                         .fill()
                         .on_press(move || {
                             let mut flow = store.background_flow;
@@ -709,7 +696,7 @@ fn result_row(
     let row = NavRow::new(icon, label).trailing(Trailing::Pill {
         label: word.to_owned(),
         tone,
-        action: fix_with.map(|_| "Corregir".to_owned()),
+        action: fix_with.map(|_| t!("background-fix").to_owned()),
     });
     match fix_with {
         Some(step) => row.on_press(move || fix(store, step)).into_element(),
@@ -724,15 +711,15 @@ pub fn settings_rows(store: Store, platform: &PlatformHandle, always_on: Action)
     let state = store.background.read().unwrap_or_default();
     let settings = store.settings.read().clone();
     let mut items = vec![
-        NavRow::new(IconName::Shield, "VPN siempre activa")
+        NavRow::new(IconName::Shield, t!("background-always-on-vpn"))
             .value(if state.always_on == Some(true) {
-                "Activada"
+                t!("background-on")
             } else {
-                "Desactivada"
+                t!("background-off")
             })
             .on_press(move || always_on.call())
             .into_element(),
-        NavRow::new(IconName::Battery, "Ejecución en segundo plano")
+        NavRow::new(IconName::Battery, t!("background-background-activity"))
             .trailing(Trailing::Pill {
                 label: state.battery.word().to_owned(),
                 tone: battery_tone(state.battery),
@@ -744,7 +731,7 @@ pub fn settings_rows(store: Store, platform: &PlatformHandle, always_on: Action)
     if state.vendor_autostart {
         let (word, tone) = xiaomi_word(settings.xiaomi_autostart_confirmed);
         items.push(
-            NavRow::new(IconName::Power, "Inicio automático de Xiaomi")
+            NavRow::new(IconName::Power, t!("background-xiaomi-autostart"))
                 .trailing(Trailing::Pill {
                     label: word.to_owned(),
                     tone,
@@ -758,7 +745,7 @@ pub fn settings_rows(store: Store, platform: &PlatformHandle, always_on: Action)
     let notifications = state.notifications;
     let platform = platform.clone();
     items.push(
-        NavRow::new(IconName::Bell, "Notificaciones del sistema")
+        NavRow::new(IconName::Bell, t!("background-system-notifications"))
             .value(word)
             .on_press(move || match notifications {
                 NotificationAccess::Denied => fix(store, Step::NotificationsDenied),
@@ -771,7 +758,7 @@ pub fn settings_rows(store: Store, platform: &PlatformHandle, always_on: Action)
     );
     let mut local = store.settings;
     items.push(
-        NavRow::new(IconName::Bell, "Avisos de acequia")
+        NavRow::new(IconName::Bell, t!("background-acequia-notifications"))
             .trailing(Trailing::Toggle {
                 on: settings.notifications,
                 locked: false,
@@ -796,28 +783,26 @@ pub fn always_on_sheet(platform: &PlatformHandle, close: Action, p: Palette) -> 
         rect()
             .width(Size::fill())
             .spacing(14.)
-            .child(text("VPN siempre activa", 18., 600, p.ink))
+            .child(text(t!("background-always-on-vpn"), 18., 600, p.ink))
             .child(paragraph(
-                "Con VPN siempre activa, Android vuelve a conectar acequia cuando reiniciás el \
-                 teléfono o si el sistema la detiene.",
+                t!("background-with-always-on-vpn-android-connects"),
                 p,
             ))
             .child(
                 rect()
                     .width(Size::fill())
                     .spacing(10.)
-                    .child(numbered(1, "Tocá Abrir ajustes de VPN.", p))
-                    .child(numbered(2, "Tocá el engranaje junto a acequia.", p))
-                    .child(numbered(3, "Activá VPN siempre activa.", p)),
+                    .child(numbered(1, t!("background-tap-open-vpn-settings"), p))
+                    .child(numbered(2, t!("background-tap-gear-next-to-acequia"), p))
+                    .child(numbered(3, t!("background-turn-on-always-on-vpn"), p)),
             )
             .child(Banner::new(
                 Tone::Info,
-                "No hace falta activar Bloquear conexiones sin VPN",
-                "acequia solo lleva el tráfico de tu red, y con esa opción te quedarías sin \
-                 internet si acequia se detiene.",
+                t!("background-no-need-to-turn-on-block"),
+                t!("background-acequia-only-carries-your-network-s"),
             ))
             .child(
-                Btn::new("Abrir ajustes de VPN")
+                Btn::new(t!("background-open-vpn-settings"))
                     .fill()
                     .on_press(move || platform.open_settings(SystemPage::Vpn)),
             )
@@ -840,37 +825,35 @@ impl Component for BackgroundRunScreen {
         let banner = match state.battery {
             BatteryState::Unrestricted | BatteryState::NotApplicable => Banner::new(
                 Tone::Success,
-                "Sin restricciones",
-                "Android deja a acequia funcionar en segundo plano.",
+                t!("background-unrestricted"),
+                t!("background-android-lets-acequia-run-in-background"),
             ),
             BatteryState::Optimized => Banner::new(
                 Tone::Warning,
-                "Optimizada",
-                "Android puede cerrar la VPN al rato de cerrar la app.",
+                t!("background-optimized"),
+                t!("background-android-may-close-vpn-while-after"),
             ),
             BatteryState::Restricted => Banner::new(
                 Tone::Danger,
-                "Restringida",
-                "Android detiene acequia en segundo plano. Solo la página de batería de la app \
-                 lo cambia.",
+                t!("background-restricted"),
+                t!("background-android-stops-acequia-in-background-only"),
             ),
         };
         let battery = state.battery;
         let mut body = vec![
             banner.into_element(),
             paragraph(
-                "Para que tus dispositivos te sigan encontrando con la app cerrada, acequia \
-                 tiene que seguir funcionando en segundo plano.",
+                t!("background-for-your-devices-to-keep-finding-2"),
                 p,
             ),
-            note("Uso de batería: casi nada mientras no hay tráfico.", p).into_element(),
+            note(t!("background-battery-use-next-to-nothing-while"), p).into_element(),
         ];
         if state.vendor_autostart {
             body.push(
                 rows(
                     p,
                     vec![
-                        NavRow::new(IconName::Power, "Inicio automático de Xiaomi")
+                        NavRow::new(IconName::Power, t!("background-xiaomi-autostart"))
                             .on_press(move || fix(store, Step::Xiaomi))
                             .into_element(),
                     ],
@@ -879,12 +862,12 @@ impl Component for BackgroundRunScreen {
             );
         }
         page(
-            StackHeader::new("Ejecución en segundo plano", store.back_action()),
+            StackHeader::new(t!("background-background-activity"), store.back_action()),
             body,
             Some(
                 stack_bar(
                     vec![
-                        Btn::new("Abrir ajustes de batería")
+                        Btn::new(t!("background-open-battery-settings"))
                             .fill()
                             .on_press(move || platform.open_settings(battery_page(battery)))
                             .into_element(),
@@ -919,12 +902,12 @@ pub fn home_banner(store: Store, now: u64) -> Option<Element> {
     }
     let (body, step) = if state.battery.limits() {
         (
-            "Con la batería optimizada, acequia se detiene al cerrar la app.",
+            t!("background-with-battery-optimized-acequia-stops-when"),
             Step::Battery,
         )
     } else {
         (
-            "Falta el permiso de inicio automático de Xiaomi.",
+            t!("background-xiaomi-autostart-permission-is-missing"),
             Step::Xiaomi,
         )
     };
@@ -932,12 +915,12 @@ pub fn home_banner(store: Store, now: u64) -> Option<Element> {
     Some(
         Banner::new(
             Tone::Warning,
-            "Android puede cerrar la VPN en segundo plano",
+            t!("background-android-may-close-vpn-in-background"),
             body,
         )
         .icon(IconName::Alert)
-        .action("Corregir", move || fix(store, step))
-        .action("Más tarde", move || {
+        .action(t!("background-fix"), move || fix(store, step))
+        .action(t!("background-later"), move || {
             local.write().background_banner_snoozed_until = now.saturating_add(SNOOZE_SECS);
         })
         .into_element(),
