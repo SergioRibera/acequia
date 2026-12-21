@@ -101,3 +101,4 @@ tokens-done-chosen = Done, { $n } chosen
 tokens-token-permissions = Token permissions
 tokens-permissions-choose-only-ones-system-needs = { $role } permissions. Choose only the ones the system needs.
 tokens-you = you
+tokens-name-placeholder = terraform-network

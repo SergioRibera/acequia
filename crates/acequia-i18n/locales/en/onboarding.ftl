@@ -43,3 +43,4 @@ onboarding-couldn-t-install-it = Couldn't install it: { $e }
 onboarding-see-how-to-install-it-by = See how to install it by hand
 onboarding-app-needs-acequia-service-to-create-2 = The app needs acequia-service to create the network interface. Your system's acequia installer sets it up, with administrator rights.
 onboarding-see-how-to-install-it = See how to install it
+onboarding-coordinator-placeholder = acequia.your-domain.com

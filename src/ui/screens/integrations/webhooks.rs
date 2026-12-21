@@ -734,7 +734,7 @@ impl Component for WebhookFormScreen {
         let mut body = vec![
             TextField::new(drafts.webhook_name)
                 .label(t!("webhooks-name"))
-                .placeholder("alertas-ops")
+                .placeholder(t!("webhooks-name-placeholder"))
                 .mono()
                 .helper(t!("webhooks-lowercase-letters-numbers-and-hyphens"))
                 .error(error_of(Field::Name))
@@ -743,9 +743,7 @@ impl Component for WebhookFormScreen {
                 .label(t!("webhooks-url"))
                 .placeholder("https://ops.acme.example/hooks/acequia")
                 .mono()
-                .helper(
-                    "https:// a un servidor público, o la dirección de un dispositivo de la red.",
-                )
+                .helper(t!("webhooks-url-helper"))
                 .error(error_of(Field::Url))
                 .into_element(),
             events_field.into_element(),

@@ -187,7 +187,7 @@ impl Component for JoinAddress {
                 .child(
                     TextField::new(address)
                         .label(t!("onboarding-coordinator-address"))
-                        .placeholder("acequia.tu-dominio.com")
+                        .placeholder(t!("onboarding-coordinator-placeholder"))
                         .helper(t!("onboarding-whoever-runs-network-gives-it-to"))
                         .error(
                             failed.then(|| t!("onboarding-couldn-t-reach-coordinator").to_owned()),

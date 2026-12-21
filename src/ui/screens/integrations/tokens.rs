@@ -807,7 +807,7 @@ impl Component for NewTokenScreen {
         let mut body = vec![
             TextField::new(drafts.token_name)
                 .label(t!("tokens-name"))
-                .placeholder("terraform-red")
+                .placeholder(t!("tokens-name-placeholder"))
                 .mono()
                 .helper(t!("tokens-lowercase-letters-numbers-and-hyphens-name"))
                 .error(error_of(Field::Name))

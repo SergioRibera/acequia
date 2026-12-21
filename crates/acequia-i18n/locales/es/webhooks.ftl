@@ -111,3 +111,5 @@ webhooks-retry-now = Reintentar ahora
 webhooks-delivered-3 = Entregada: { $s }
 webhooks-it-failed-again = Volvió a fallar
 webhooks-couldn-t-retry = No se pudo reintentar: { $e }
+webhooks-url-helper = https:// a un servidor público, o la dirección de un dispositivo de la red.
+webhooks-name-placeholder = alertas-ops

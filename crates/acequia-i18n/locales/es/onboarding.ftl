@@ -43,3 +43,4 @@ onboarding-couldn-t-install-it = No se pudo instalar: { $e }
 onboarding-see-how-to-install-it-by = Ver cómo instalarlo a mano
 onboarding-app-needs-acequia-service-to-create-2 = La app necesita acequia-service para crear la interfaz de red. Lo instala el instalador de acequia de tu sistema, con permisos de administrador.
 onboarding-see-how-to-install-it = Ver cómo instalarlo
+onboarding-coordinator-placeholder = acequia.tu-dominio.com
