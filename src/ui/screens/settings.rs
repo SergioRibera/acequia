@@ -9,7 +9,7 @@ use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Banner, Btn, ChipItem, ChipTone, ConfirmDialog, NavRow, PeerRow, Segmented, Snack,
     StackHeader, Tone, Trailing, avatar, card, hint, interactive, line, loading, meta, path_parts,
-    rows, section, use_interaction,
+    rows, section, sentence, use_interaction,
 };
 use crate::ui::nav::Route;
 use crate::ui::shell::{Exported, use_platform};
@@ -246,7 +246,9 @@ impl Component for AccountCard {
                     .width(Size::flex(1.))
                     .spacing(2.)
                     .child(line(self.name.clone(), 15., 600, p.ink))
-                    .child(meta(&self.detail, 12., p.ink_subtle)),
+                    .maybe(!sentence(&self.detail).is_empty(), |r| {
+                        r.child(meta(&self.detail, 12., p.ink_subtle))
+                    }),
             )
             .maybe(self.guest, |r| {
                 r.child(ChipItem::new("Invitado").tone(ChipTone::Info))
@@ -285,10 +287,7 @@ impl Component for AccountScreen {
                 let detail = if a.guest {
                     vec!["Entraste con una invitación".to_owned()]
                 } else {
-                    vec![
-                        a.email.clone().unwrap_or_default(),
-                        a.provider.clone().unwrap_or_default(),
-                    ]
+                    a.email.iter().chain(&a.provider).cloned().collect()
                 };
                 let mut out = vec![
                     AccountCard {
@@ -339,21 +338,36 @@ impl Component for AccountScreen {
                     out.push(hint("Tu organización eligió estos proveedores. No se comparte nada hasta que confirmes.", p).into_element());
                 } else {
                     out.push(
-                        Banner::new(
-                            Tone::Success,
-                            "Cuenta vinculada",
-                            format!(
-                                "Tus dispositivos son de {}.",
-                                a.email.clone().unwrap_or_default()
-                            ),
-                        )
-                        .into_element(),
+                        account_banner(a).into_element(),
                     );
                 }
                 out
             },
         );
         page(StackHeader::new("Cuenta", store.back_action()), body, None)
+    }
+}
+
+/// What the account is tied to: the identity it signs in with, or the
+/// organization that made it.
+fn account_banner(a: &crate::backend::Account) -> Banner {
+    let devices = crate::ui::kit::count(a.devices, "dispositivo", "dispositivos");
+    match (&a.email, &a.provider) {
+        (Some(email), _) => Banner::new(
+            Tone::Success,
+            "Cuenta vinculada",
+            format!("Tus dispositivos son de {email}."),
+        ),
+        (None, Some(provider)) => Banner::new(
+            Tone::Success,
+            "Cuenta vinculada",
+            format!("Entrás con {provider}. Tus {devices} siguen a tu nombre desde cualquier equipo."),
+        ),
+        (None, None) => Banner::new(
+            Tone::Info,
+            "Cuenta de la organización",
+            format!("La creó un administrador de la red. Tus {devices} están a tu nombre."),
+        ),
     }
 }
 
@@ -458,9 +472,12 @@ impl Component for DiagnosticsScreen {
                     vec![
                         MetaField { label: "acequia-service".into(), parts: split(&d.service), color: if d.service_ok { Some(p.success) } else { Some(p.danger) } }.into_element(),
                         MetaField { label: "Coordinador".into(), parts: split(&d.coordinator), color: None }.into_element(),
-                        MetaField { label: "NAT".into(), parts: split(&d.nat), color: None }.into_element(),
                         MetaField { label: "Interfaz".into(), parts: split(&d.interface), color: None }.into_element(),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(d.nat.as_ref().map(|nat| MetaField { label: "NAT".into(), parts: split(nat), color: None }.into_element()))
+                    .chain(d.last_error.as_ref().map(|error| MetaField { label: "Último error".into(), parts: split(error), color: Some(p.danger) }.into_element()))
+                    .collect(),
                 )
                 .into_element(),
                 Btn::new("Exportar registro")

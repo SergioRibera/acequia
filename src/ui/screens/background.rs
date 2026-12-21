@@ -603,9 +603,9 @@ fn xiaomi(
 /// The value word and tone of the notification permission.
 const fn notifications_word(access: NotificationAccess) -> (&'static str, PillTone) {
     if access.allowed() {
-        ("Permitidos", PillTone::Gain)
+        ("Permitidas", PillTone::Gain)
     } else {
-        ("Bloqueados", PillTone::Loss)
+        ("Bloqueadas", PillTone::Loss)
     }
 }
 
@@ -812,7 +812,7 @@ pub fn always_on_sheet(platform: &PlatformHandle, close: Action, p: Palette) -> 
             )
             .child(Banner::new(
                 Tone::Info,
-                "No hace falta bloquear conexiones sin VPN",
+                "No hace falta activar Bloquear conexiones sin VPN",
                 "acequia solo lleva el tráfico de tu red, y con esa opción te quedarías sin \
                  internet si acequia se detiene.",
             ))

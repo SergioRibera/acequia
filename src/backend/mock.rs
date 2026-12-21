@@ -18,7 +18,7 @@ use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
     Account, AdminOverview, AdminRoles, Ago, BlockList, BlockedDomain, Change, ChangeRequest,
     Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceId, DeviceKind, DevicePosture,
-    Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsInfo, DnsProfile, Effect, Enrollment,
+    Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsGroupRow, DnsInfo, DnsProfile, Effect, Enrollment,
     ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview,
     Field, FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
     InfraNode, Infrastructure, Invite, InviteFor, InviteId, InviteInfo, InviteMembership,
@@ -1903,7 +1903,8 @@ impl Backend for MockBackend {
             service: format!("Corriendo, versión {}", w.status.version),
             service_ok: true,
             coordinator: "coord-1.acme.example, 18 ms".into(),
-            nat: "NAT de cono restringido: rutas directas posibles".into(),
+            nat: Some("NAT de cono restringido: rutas directas posibles".into()),
+            last_error: None,
             interface: "Interfaz acequia0, MTU 1380".into(),
         })
     }
@@ -3169,9 +3170,23 @@ impl Backend for MockBackend {
                     groups: vec![(GroupId(18), "qa".into())],
                 },
             ],
+            groups: vec![
+                DnsGroupRow {
+                    id: GroupId(10),
+                    name: "devs".into(),
+                    filter: "Estricto".into(),
+                    allowed: 12,
+                },
+                DnsGroupRow {
+                    id: GroupId(15),
+                    name: "hogar".into(),
+                    filter: "Familiar".into(),
+                    allowed: 0,
+                },
+            ],
             allowed_domains: 12,
-            unblock_requests: 3,
-            enforced: w.dns.enforced,
+            unblock_requests: Some(3),
+            enforced: Some(w.dns.enforced),
         })
     }
 
@@ -3187,6 +3202,7 @@ impl Backend for MockBackend {
                 devices: 48,
                 enabled: true,
                 profile: "Estricto".into(),
+                from_profile: true,
                 summary: "Publicidad y rastreo, malware y DoH externo".into(),
                 lists: vec![
                     BlockList {
@@ -3270,6 +3286,13 @@ impl MockWorld<'_> {
     /// This device's name in the status (empty: not named yet).
     pub fn device(&mut self, name: &str) {
         name.clone_into(&mut self.0.status.device);
+    }
+    /// Names this device `name` everywhere it shows (status and peers).
+    pub fn name_this_device(&mut self, name: &str) {
+        self.device(name);
+        for peer in self.0.peers.iter_mut().filter(|peer| peer.this_device) {
+            name.clone_into(&mut peer.name);
+        }
     }
     /// The next join is refused with `problem` (E01 to E04).
     pub fn join_fails(&mut self, problem: JoinProblem) {

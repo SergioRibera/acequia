@@ -77,7 +77,7 @@ fn the_first_connection_asks_once_for_each_permission() {
     );
     h.click("Ya lo hice");
     assert!(h.has("acequia está conectada"), "{:?}", h.texts());
-    assert!(h.has("Permitidos") && h.has("Optimizada") && h.has("Confirmado"));
+    assert!(h.has("Permitidas") && h.has("Optimizada") && h.has("Confirmado"));
     assert!(h.has("Corregir"));
     h.click("Ir a la red");
     assert!(h.has("12 dispositivos"), "{:?}", h.texts());
@@ -101,7 +101,7 @@ fn every_step_can_wait() {
     assert!(h.has("Un paso más en Xiaomi"), "{:?}", h.texts());
     h.click("Ahora no");
     assert!(h.has("acequia está conectada"), "{:?}", h.texts());
-    assert!(h.has("Bloqueados") && h.has("Sin confirmar"));
+    assert!(h.has("Bloqueadas") && h.has("Sin confirmar"));
 }
 
 /// Nothing to ask: no flow, and no banner.

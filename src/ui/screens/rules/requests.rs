@@ -523,7 +523,7 @@ fn request_body(d: &RequestDetail, changed: bool, p: Palette, store: Store) -> V
         if n == 0 {
             "Nadie".to_owned()
         } else {
-            format!("{n} dispositivos")
+            crate::ui::kit::count(n, "dispositivo", "dispositivos")
         }
     };
     out.push(

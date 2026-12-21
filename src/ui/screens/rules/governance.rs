@@ -470,7 +470,7 @@ impl Component for VersionScreen {
                     if n == 0 {
                         "Nadie".to_owned()
                     } else {
-                        format!("{n} dispositivos")
+                        crate::ui::kit::count(n, "dispositivo", "dispositivos")
                     }
                 };
                 out.push(caps("Al aplicarla", p).into_element());
@@ -789,7 +789,7 @@ impl Component for ExitNodesScreen {
                             ))
                             .child(stat_row(
                                 "Usándolo ahora",
-                                format!("{} dispositivos", n.users_now),
+                                crate::ui::kit::count(n.users_now, "dispositivo", "dispositivos"),
                                 p.ink,
                                 p,
                             ))
@@ -937,7 +937,6 @@ impl Component for DnsGroupScreen {
         let store = use_store();
         let id = self.id;
         let group = use_load(move |b| b.dns_group(id));
-        let mut enabled = use_state(|| None::<bool>);
         let title = group.state.read().ready().map_or_else(
             || "Filtro DNS".to_owned(),
             |g| format!("Filtro DNS de {}", g.group),
@@ -947,7 +946,6 @@ impl Component for DnsGroupScreen {
             p,
             move || group.reload(),
             |g| {
-                let on = enabled.read().unwrap_or(g.enabled);
                 let head = card(p)
                     .padding(12.)
                     .spacing(8.)
@@ -960,7 +958,7 @@ impl Component for DnsGroupScreen {
                             .child(effect_tag(Tag::Dns, p))
                             .child(
                                 line(
-                                    format!("{} dispositivos", g.devices),
+                                    crate::ui::kit::count(g.devices, "dispositivo", "dispositivos"),
                                     12.,
                                     400,
                                     p.ink_subtle,
@@ -968,8 +966,8 @@ impl Component for DnsGroupScreen {
                                 .width(Size::flex(1.)),
                             )
                             .child(
-                                Toggle::new(on, "Filtro DNS del grupo")
-                                    .on_change(move || enabled.set(Some(!on))),
+                                ChipItem::new(if g.enabled { "Filtra" } else { "Sin filtro" })
+                                    .tone(if g.enabled { ChipTone::Selected } else { ChipTone::Outline }),
                             ),
                     )
                     .child(
@@ -980,7 +978,11 @@ impl Component for DnsGroupScreen {
                             .child(ChipItem::new(g.group.clone()).tone(ChipTone::Filled))
                             .child(Icon::new(IconName::ChevronRight, 14., p.ink_subtle))
                             .child(
-                                ChipItem::new(format!("Perfil {}", g.profile))
+                                ChipItem::new(if g.from_profile {
+                                    format!("Perfil {}", g.profile)
+                                } else {
+                                    g.profile.clone()
+                                })
                                     .tone(ChipTone::Info)
                                     .icon(IconName::Filter),
                             ),
@@ -1001,14 +1003,17 @@ impl Component for DnsGroupScreen {
                             .into_element()
                     })
                     .collect();
-                let group_name = g.group.clone();
+                let allowed = format!(
+                    "{} para {}",
+                    crate::ui::kit::count(g.allowed, "dominio", "dominios"),
+                    g.group
+                );
                 vec![
                 head.into_element(),
-                caps("Listas del perfil", p).into_element(),
+                caps(if g.from_profile { "Listas del perfil" } else { "Listas" }, p).into_element(),
                 rows(p, lists).into_element(),
-                card(p).child(ResultRow::new(IconName::Check, "Dominios siempre permitidos", format!("{} dominios para {}", g.allowed, g.group)).tone(TileTone::Success).on_press(move || store.snack(Snack::info("allowed", format!("Dominios permitidos de {group_name}"))))).into_element(),
+                card(p).child(ResultRow::new(IconName::Check, "Dominios siempre permitidos", allowed).tone(TileTone::Success).end(ResultEnd::Nothing)).into_element(),
                 Banner::new(Tone::Info, "Si un dispositivo está en varios grupos", "Recibe la suma de sus filtros. Un dominio permitido en cualquiera de sus grupos gana.")
-                    .action("Probar un dominio", move || store.go(Route::CheckAccess { from: None, to: None }))
                     .into_element(),
             ]
             },
