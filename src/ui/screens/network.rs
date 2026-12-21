@@ -26,21 +26,18 @@ const PAGE: usize = 100;
 fn connection_subtitle(status: &Status, peers: usize) -> Vec<String> {
     match &status.connection {
         Connection::Connected => match &status.exit_node {
-            Some(exit) => vec![format!("Todo el tráfico sale por {}", exit.name)],
+            Some(exit) => vec![t!("network-all-traffic-goes-out-through", exit = exit.name)],
             None => vec![status.device.clone()],
         },
-        Connection::Connecting { peers: n } => vec![format!(
-            "Negociando rutas con {} dispositivos",
-            if *n == 0 {
+        Connection::Connecting { peers: n } => vec![t!("network-negotiating-routes-with-1-device-negotiating", value = if *n == 0 {
                 u32::try_from(peers).unwrap_or(u32::MAX)
             } else {
                 *n
-            }
-        )],
-        Connection::Degraded => vec!["Coordinador inaccesible; los peers siguen".into()],
-        Connection::Disconnected => vec!["Tu tráfico no pasa por acequia".into()],
-        Connection::SessionExpired => vec!["La sesión de este dispositivo expiró".into()],
-        Connection::ServiceDown { retry_in } => vec![format!("Reintentando en {retry_in} s")],
+            })],
+        Connection::Degraded => vec![t!("network-coordinator-unreachable-peers-keep-working").into()],
+        Connection::Disconnected => vec![t!("network-your-traffic-doesn-t-go-through").into()],
+        Connection::SessionExpired => vec![t!("network-this-device-s-session-expired").into()],
+        Connection::ServiceDown { retry_in } => vec![t!("network-retrying-in-s", retry_in = retry_in)],
     }
 }
 
@@ -74,10 +71,11 @@ pub fn follow_toggle(store: crate::ui::store::Store, backend: &BackendHandle, up
         if let Err(err) = result {
             store.snack(Snack::error(
                 "connection",
-                format!(
-                    "No se pudo {}: {err}",
-                    if up { "conectar" } else { "desconectar" }
-                ),
+                if up {
+                    t!("network-couldn-t-connect", err = err)
+                } else {
+                    t!("network-couldn-t-disconnect", err = err)
+                },
             ));
             return;
         }
@@ -186,10 +184,10 @@ impl Component for NetworkScreen {
             Connection::Degraded => body.push(
                 Banner::new(
                     Tone::Warning,
-                    "Coordinador inaccesible",
-                    "Los peers conocidos siguen conectados; los cambios de policy esperan.",
+                    t!("network-coordinator-unreachable"),
+                    t!("network-known-peers-stay-connected-policy-changes"),
                 )
-                .action("Ver detalles", move || {
+                .action(t!("network-see-details"), move || {
                     store.open(Tab::Settings, Route::Diagnostics);
                 })
                 .into_element(),
@@ -199,10 +197,10 @@ impl Component for NetworkScreen {
                 body.push(
                     Banner::new(
                         Tone::Danger,
-                        "El servicio de acequia no responde",
-                        "La app no puede hablar con acequia-service en este equipo.",
+                        t!("network-acequia-s-service-isn-t-responding"),
+                        t!("network-app-can-t-talk-to-acequia"),
                     )
-                    .action("Reintentar ahora", move || {
+                    .action(t!("network-retry-now"), move || {
                         let future = backend.status();
                         let mut status_state = store.status;
                         crate::ui::store::detach(async move {
@@ -217,10 +215,10 @@ impl Component for NetworkScreen {
             Connection::SessionExpired => body.push(
                 Banner::new(
                     Tone::Danger,
-                    "La sesión expiró",
-                    "Volvé a iniciar sesión para seguir conectado.",
+                    t!("network-session-expired"),
+                    t!("network-sign-in-again-to-stay-connected"),
                 )
-                .action("Iniciar sesión", move || {
+                .action(t!("network-sign-in"), move || {
                     store.open(Tab::Settings, Route::Account);
                 })
                 .into_element(),
@@ -232,10 +230,10 @@ impl Component for NetworkScreen {
             body.push(
                 Banner::new(
                     Tone::Info,
-                    format!("{} dispositivos esperan aprobación", list.len()),
+                    t!("network-1-device-is-waiting-for-approval", count = list.len()),
                     format!("{}.", crate::ui::kit::and_list(&names)),
                 )
-                .action("Revisar", move || store.open(Tab::Admin, Route::Approvals))
+                .action(t!("network-review"), move || store.open(Tab::Admin, Route::Approvals))
                 .into_element(),
             );
         }
@@ -258,7 +256,7 @@ impl Component for NetworkScreen {
                     let address = status.ipv6.clone();
                     move || {
                         platform.copy(&address);
-                        store.snack(Snack::success("copy", "Dirección copiada"));
+                        store.snack(Snack::success("copy", t!("network-address-copied")));
                     }
                 })),
                 on_toggle: Some(toggle),
@@ -281,22 +279,22 @@ impl Component for NetworkScreen {
                     vec![exit.name.clone(), region]
                 })
             }
-            None => Trailing::Value("Ninguno".into()),
+            None => Trailing::Value(t!("network-none").into()),
         };
         let dns_value = match (reachable && status.dns_active, status.dns_blocked_day) {
-            (true, Some(blocked)) => format!("{blocked} bloqueados en 24 h"),
-            (true, None) => "Activo".into(),
-            (false, _) => "En pausa".into(),
+            (true, Some(blocked)) => t!("network-blocked-in-24-h", blocked = blocked),
+            (true, None) => t!("network-on").into(),
+            (false, _) => t!("network-paused").into(),
         };
         body.push(
             rows(
                 p,
                 vec![
-                    NavRow::new(IconName::Exit, "Exit node")
+                    NavRow::new(IconName::Exit, t!("network-exit-node"))
                         .trailing(exit_value)
                         .on_press(move || store.go(Route::ExitNode))
                         .into_element(),
-                    NavRow::new(IconName::Filter, "Filtro DNS")
+                    NavRow::new(IconName::Filter, t!("network-dns-filter"))
                         .value(dns_value)
                         .on_press(move || store.open(Tab::Dns, Route::Dns))
                         .into_element(),
@@ -311,7 +309,7 @@ impl Component for NetworkScreen {
             } else {
                 store.snack(Snack::info(
                     "invite",
-                    "Pedile una invitación a quien administra la red",
+                    t!("network-ask-whoever-runs-network-for-invitation"),
                 ));
             }
         };
@@ -321,21 +319,21 @@ impl Component for NetworkScreen {
             | Connection::ServiceDown { .. } => {
                 let (title, text) = match &status.connection {
                     Connection::SessionExpired => (
-                        "Volvé a entrar para reconectar",
-                        "Tus dispositivos y grupos se mantienen.",
+                        t!("network-sign-in-again-to-reconnect"),
+                        t!("network-your-devices-and-groups-are-kept"),
                     ),
                     Connection::ServiceDown { .. } => (
-                        "Sin servicio, sin red",
-                        "Si el problema sigue, abrí Diagnóstico en Ajustes.",
+                        t!("network-no-service-no-network"),
+                        t!("network-if-problem-continues-open-diagnostics-in"),
                     ),
                     _ => (
-                        "Estás fuera de la red",
-                        "Activá la conexión para ver y alcanzar los dispositivos de tus grupos.",
+                        t!("network-you-re-off-network"),
+                        t!("network-turn-on-connection-to-see-and"),
                     ),
                 };
                 body.push(
                     EmptyState::new(IconName::Network, title, text)
-                        .button("Invitar a alguien", IconName::Ticket, invite)
+                        .button(t!("network-invite-someone"), IconName::Ticket, invite)
                         .into_element(),
                 );
             }
@@ -343,10 +341,10 @@ impl Component for NetworkScreen {
                 body.push(
                     EmptyState::new(
                         IconName::Network,
-                        "Todavía no ves otros dispositivos",
-                        "Cuando alguien de tus grupos se conecte, aparece acá.",
+                        t!("network-you-don-t-see-other-devices"),
+                        t!("network-when-someone-in-your-groups-connects"),
                     )
-                    .button("Invitar a alguien", IconName::Ticket, invite)
+                    .button(t!("network-invite-someone"), IconName::Ticket, invite)
                     .into_element(),
                 );
             }
@@ -373,14 +371,14 @@ impl Component for NetworkScreen {
                             || peer.owner.to_lowercase().contains(&q)
                     })
                     .collect();
-                body.push(SearchField::new(query, "Buscar dispositivos").into_element());
+                body.push(SearchField::new(query, t!("network-search-devices")).into_element());
                 let mut chips = rect()
                     .horizontal()
                     .content(Content::wrap_spacing(6.))
                     .spacing(6.)
                     .width(Size::fill());
                 chips = chips.child(
-                    ChipItem::new("Todos")
+                    ChipItem::new(t!("network-all"))
                         .tone(if selected.is_none() {
                             ChipTone::Selected
                         } else {
@@ -408,7 +406,7 @@ impl Component for NetworkScreen {
                 body.push(
                     section(
                         if filtering {
-                            format!("{} de {}", matches.len(), peers.len())
+                            t!("network-of", count = matches.len(), count2 = peers.len())
                         } else {
                             t!("count-devices", count = u64::try_from(peers.len()).unwrap_or(u64::MAX))
                         },
@@ -425,8 +423,8 @@ impl Component for NetworkScreen {
                     body.push(
                         EmptyState::new(
                             IconName::Search,
-                            format!("Nada coincide con {what}"),
-                            "Probá con otro nombre o quitá el filtro de grupo.",
+                            t!("network-nothing-matches", what = what),
+                            t!("network-try-another-name-or-remove-group"),
                         )
                         .into_element(),
                     );
@@ -445,7 +443,7 @@ impl Component for NetworkScreen {
                     body.push(rows(p, items).into_element());
                     if total > limit {
                         body.push(
-                            Btn::new(format!("Mostrar {} más", (total - limit).min(PAGE)))
+                            Btn::new(t!("network-show-more", value = (total - limit).min(PAGE)))
                                 .secondary()
                                 .fill()
                                 .on_press(move || *shown.write() += PAGE)
@@ -510,11 +508,11 @@ fn peer_body(
     admin: bool,
 ) -> Vec<Element> {
     let peer = &d.peer;
-    let seen = d.seen.map(|seen| format!("visto {seen}"));
+    let seen = d.seen.map(|seen| t!("network-seen", seen = seen));
     let ms = |latency: &Option<u32>| latency.map(|ms| format!("{ms} ms"));
     let (state_line, detail): (Vec<String>, Vec<String>) = match &peer.path {
         PeerPath::Direct { latency_ms } => (
-            vec!["Conectado por ruta directa".into()],
+            vec![t!("network-connected-over-direct-route").into()],
             [Some(d.os.clone()), ms(latency_ms), seen]
                 .into_iter()
                 .flatten()
@@ -522,23 +520,23 @@ fn peer_body(
         ),
         PeerPath::Relay { region, latency_ms } => (
             vec![match region {
-                Some(region) => format!("Conectado por relay {region}"),
-                None => "Conectado por relay".into(),
+                Some(region) => t!("network-connected-through-relay", region = region),
+                None => t!("network-connected-through-relay-2").into(),
             }],
             vec![match ms(latency_ms) {
-                Some(ms) => format!("{ms}; la ruta directa no está disponible"),
-                None => "La ruta directa no está disponible".into(),
+                Some(ms) => t!("network-direct-route-isn-t-available", ms = ms),
+                None => t!("network-direct-route-isn-t-available-2").into(),
             }],
         ),
         PeerPath::Online => (
-            vec!["En línea".into()],
-            vec![d.os.clone(), "se conecta con el primer paquete".into()],
+            vec![t!("network-online").into()],
+            vec![d.os.clone(), t!("network-connects-with-first-packet").into()],
         ),
-        PeerPath::Connecting => (vec!["Conectando".into()], vec![d.os.clone()]),
+        PeerPath::Connecting => (vec![t!("network-connecting").into()], vec![d.os.clone()]),
         PeerPath::Offline { since } => (
-            vec!["Fuera de línea".into()],
+            vec![t!("network-offline").into()],
             [
-                since.map(|since| format!("visto {since}")),
+                since.map(|since| t!("network-seen-2", since = since)),
                 Some(d.os.clone()),
             ]
             .into_iter()
@@ -547,11 +545,11 @@ fn peer_body(
         ),
         PeerPath::Unknown => (vec![peer.name.clone()], vec![d.os.clone()]),
         PeerPath::Blocked => (
-            vec!["Bloqueado por la policy".into()],
+            vec![t!("network-blocked-by-policy").into()],
             vec![if admin {
-                "Ningún grupo tuyo llega a oficina".into()
+                t!("network-none-of-your-groups-reaches-oficina").into()
             } else {
-                "Existe en la red, pero no tenés acceso".into()
+                t!("network-it-exists-on-network-but-you").into()
             }],
         ),
     };
@@ -591,14 +589,11 @@ fn peer_body(
         out.push(
             Banner::new(
                 Tone::Warning,
-                "No podés acceder por ahora",
-                format!(
-                    "Tu equipo no cumple un requisito de la regla que te da acceso: {}.",
-                    crate::ui::kit::requirements(&block.unmet).to_lowercase()
-                ),
+                t!("network-you-can-t-access-it-for"),
+                t!("network-your-device-doesn-t-meet-requirement", value = crate::ui::kit::requirements(&block.unmet).to_lowercase()),
             )
             .icon(IconName::Shield)
-            .action("Cómo resolverlo", move || {
+            .action(t!("network-how-to-fix-it"), move || {
                 store.go(Route::PostureBlocked(id));
             })
             .into_element(),
@@ -606,16 +601,16 @@ fn peer_body(
     }
     match &peer.path {
         PeerPath::Relay { .. } => out.push(
-            Banner::new(Tone::Info, "Va por un relay", "Hay un NAT estricto en el camino. acequia vuelve a la ruta directa apenas se pueda.")
-                .action("Qué significa", {
+            Banner::new(Tone::Info, t!("network-it-goes-through-relay"), t!("network-there-s-strict-nat-on-way"))
+                .action(t!("network-what-it-means"), {
                     let platform = platform.clone();
                     move || platform.open("https://github.com/SergioRibera/acequia/blob/main/docs/design.md")
                 })
                 .into_element(),
         ),
         PeerPath::Blocked if admin => out.push(
-            Banner::new(Tone::Danger, "Ninguna regla te da acceso", "Como admin podés abrir el acceso o probar quién llega.")
-                .action("Crear regla", move || {
+            Banner::new(Tone::Danger, t!("network-no-rule-gives-you-access"), t!("network-as-admin-you-can-open-access"))
+                .action(t!("network-create-rule"), move || {
                     let mut draft = store.draft;
                     draft.set(crate::ui::screens::rules::Draft::new_rule());
                     store.go(Route::RuleEditor);
@@ -626,15 +621,15 @@ fn peer_body(
             let backend = backend.clone();
             let id = peer.id;
             let groups = crate::ui::kit::and_list(&d.my_groups);
-            let banner = Banner::new(Tone::Danger, "Ninguna regla te da acceso", format!("Tus grupos ({groups}) no tienen reglas hacia {}.", peer.groups.first().unwrap_or(&peer.owner)));
+            let banner = Banner::new(Tone::Danger, t!("network-no-rule-gives-you-access"), t!("network-your-groups-have-no-rules-to", groups = groups, value = peer.groups.first().unwrap_or(&peer.owner)));
             // Without a call to ask for access, only the explanation shows.
             let banner = if backend.offers(Feature::RequestAccess) {
-                banner.action("Pedir acceso", move || {
+                banner.action(t!("network-ask-for-access"), move || {
                     let future = backend.request_access(id);
                     run(busy, future, move |r| {
                         store.snack(match r {
-                            Ok(()) => Snack::success("access", "Pedido enviado a quien administra la red"),
-                            Err(e) => Snack::error("access", format!("No se pudo pedir acceso: {e}")),
+                            Ok(()) => Snack::success("access", t!("network-request-sent-to-whoever-runs-network")),
+                            Err(e) => Snack::error("access", t!("network-couldn-t-ask-for-access", e = e)),
                         });
                     });
                 })
@@ -649,25 +644,25 @@ fn peer_body(
         let platform = platform.clone();
         move || {
             platform.copy(&value);
-            store.snack(Snack::success("copy", format!("{label} copiada")));
+            store.snack(Snack::success("copy", t!("network-copied", label = label)));
         }
     };
-    out.push(section("Direcciones", p).into_element());
+    out.push(section(t!("network-addresses"), p).into_element());
     out.push(
         rows(
             p,
             vec![
-                FieldRow::new("Nombre", d.fqdn.clone())
-                    .on_copy(copy("Dirección", d.fqdn.clone()))
+                FieldRow::new(t!("network-name"), d.fqdn.clone())
+                    .on_copy(copy(t!("network-address"), d.fqdn.clone()))
                     .into_element(),
-                FieldRow::new("IPv6", d.ipv6.clone())
-                    .on_copy(copy("Dirección", d.ipv6.clone()))
+                FieldRow::new(t!("network-ipv6"), d.ipv6.clone())
+                    .on_copy(copy(t!("network-address"), d.ipv6.clone()))
                     .into_element(),
                 match &d.ipv4 {
-                    Some(v4) => FieldRow::new("IPv4 en este equipo", v4.clone())
-                        .on_copy(copy("Dirección", v4.clone()))
+                    Some(v4) => FieldRow::new(t!("network-ipv4-on-this-device"), v4.clone())
+                        .on_copy(copy(t!("network-address"), v4.clone()))
                         .into_element(),
-                    None => FieldRow::new("IPv4 en este equipo", "Sin asignar")
+                    None => FieldRow::new(t!("network-ipv4-on-this-device"), t!("network-unassigned"))
                         .color(p.ink_subtle)
                         .into_element(),
                 },
@@ -675,22 +670,17 @@ fn peer_body(
         )
         .into_element(),
     );
-    out.push(section("Acceso", p).into_element());
+    out.push(section(t!("network-access"), p).into_element());
     let access: Option<Element> = match (&d.access, d.allowed) {
         (Some(a), _) => Some(
             rect()
                 .width(Size::fill())
                 .padding((8., 12.))
                 .spacing(2.)
-                .child(line("Podés usar", 12., 400, p.ink_subtle))
+                .child(line(t!("network-you-can-use"), 12., 400, p.ink_subtle))
                 .child(
                     text(
-                        format!(
-                            "{}, por la regla de {} a {}",
-                            and_ports(&a.ports),
-                            a.rule_from,
-                            a.rule_to
-                        ),
+                        t!("network-through-rule-from-to", value = and_ports(&a.ports), rule_from = a.rule_from, rule_to = a.rule_to),
                         14.,
                         400,
                         p.ink,
@@ -700,10 +690,10 @@ fn peer_body(
                 .into_element(),
         ),
         (None, Some(true)) => {
-            Some(FieldRow::new("Desde tus grupos", "Tenés acceso").into_element())
+            Some(FieldRow::new(t!("network-from-your-groups"), t!("network-you-have-access")).into_element())
         }
         (None, Some(false)) => Some(
-            FieldRow::new("Desde tus grupos", "Sin acceso")
+            FieldRow::new(t!("network-from-your-groups"), t!("network-no-access"))
                 .color(p.danger)
                 .into_element(),
         ),
@@ -715,9 +705,9 @@ fn peer_body(
             access
                 .into_iter()
                 .chain([FieldRow::new(
-                    "Grupos",
+                    t!("network-groups"),
                     if peer.groups.is_empty() {
-                        "Ninguno".into()
+                        t!("network-none").into()
                     } else {
                         peer.groups.join(", ")
                     },
@@ -735,7 +725,7 @@ fn peer_body(
         let id = peer.id;
         out.push(
             pair(
-                Btn::new("Probar conexión").secondary().on_press(move || {
+                Btn::new(t!("network-test-connection")).secondary().on_press(move || {
                     if *busy.read() {
                         return;
                     }
@@ -744,22 +734,19 @@ fn peer_body(
                     run(busy, future, move |answer| {
                         store.snack(match answer {
                             Ok(Some(ms)) => {
-                                Snack::success("ping", format!("{name} respondió en {ms} ms"))
+                                Snack::success("ping", t!("network-answered-in-ms", name = name, ms = ms))
                             }
                             Ok(None) => Snack::error(
                                 "ping",
-                                format!(
-                                    "{name} no respondió en {} s",
-                                    crate::backend::PING_WAIT_SECS
-                                ),
+                                t!("network-didn-t-answer-in-s", name = name, value = crate::backend::PING_WAIT_SECS),
                             ),
-                            Err(e) => Snack::error("ping", format!("No se pudo probar: {e}")),
+                            Err(e) => Snack::error("ping", t!("network-couldn-t-test-it", e = e)),
                         });
                     });
                 }),
-                Btn::new("Copiar dirección").ghost().on_press(move || {
+                Btn::new(t!("network-copy-address")).ghost().on_press(move || {
                     platform.copy(&fqdn);
-                    store.snack(Snack::success("copy", "Dirección copiada"));
+                    store.snack(Snack::success("copy", t!("network-address-copied")));
                 }),
             )
             .into_element(),
@@ -816,11 +803,11 @@ impl Component for ExitNodeScreen {
                     confirm.set(None);
                     store.snack(match (r, exit) {
                         (Ok(()), Some(e)) => {
-                            Snack::success("exit", format!("Tu tráfico sale por {}", e.name))
+                            Snack::success("exit", t!("network-your-traffic-goes-out-through", e = e.name))
                         }
-                        (Ok(()), None) => Snack::success("exit", "Salís por tu conexión"),
+                        (Ok(()), None) => Snack::success("exit", t!("network-you-go-out-through-your-own")),
                         (Err(e), _) => {
-                            Snack::error("exit", format!("No se pudo cambiar el exit node: {e}"))
+                            Snack::error("exit", t!("network-couldn-t-change-exit-node", e = e))
                         }
                     });
                 });
@@ -834,8 +821,8 @@ impl Component for ExitNodeScreen {
                 let none_apply = apply.clone();
                 let mut items = vec![
                     exit_row(
-                        "Ninguno".into(),
-                        vec!["Salís por tu conexión".into()],
+                        t!("network-none").into(),
+                        vec![t!("network-you-go-out-through-your-own").into()],
                         None,
                         current.is_none(),
                         true,
@@ -853,12 +840,12 @@ impl Component for ExitNodeScreen {
                         PeerPath::Relay {
                             latency_ms: Some(ms),
                             ..
-                        } => detail.push(format!("{ms} ms por relay")),
+                        } => detail.push(t!("network-ms-through-relay", ms = ms)),
                         PeerPath::Direct { .. } | PeerPath::Online => {
-                            detail.push("en línea".into());
+                            detail.push(t!("network-online-2").into());
                         }
-                        PeerPath::Relay { .. } => detail.push("por relay".into()),
-                        _ => detail.push("fuera de línea".into()),
+                        PeerPath::Relay { .. } => detail.push(t!("network-through-relay").into()),
+                        _ => detail.push(t!("network-offline-2").into()),
                     }
                     detail.retain(|part| !part.is_empty());
                     let c = choice.clone();
@@ -876,14 +863,14 @@ impl Component for ExitNodeScreen {
                 }
                 let backend = backend.clone();
                 let mut out = vec![
-                    lead("Elegí por dónde sale tu tráfico a internet. Lo de la red acequia siempre va directo.", p).into_element(),
+                    lead(t!("network-choose-where-your-internet-traffic-goes"), p).into_element(),
                     rows(p, items).into_element(),
                 ];
                 if backend.offers(Feature::LocalNetwork) {
                     out.push(
                         card(p)
                             .child(
-                                NavRow::new(IconName::Home, "Acceso a mi red local")
+                                NavRow::new(IconName::Home, t!("network-access-to-my-local-network"))
                                     .trailing(Trailing::Toggle {
                                         on: *local.read(),
                                         locked: false,
@@ -897,7 +884,7 @@ impl Component for ExitNodeScreen {
                                                 local.set(!next);
                                                 store.snack(Snack::error(
                                                     "lan",
-                                                    format!("No se pudo cambiar: {e}"),
+                                                    t!("network-couldn-t-change-it", e = e),
                                                 ));
                                             }
                                         });
@@ -911,7 +898,7 @@ impl Component for ExitNodeScreen {
         );
         let pending = confirm.read().clone();
         page(
-            StackHeader::new("Exit node", store.back_action()),
+            StackHeader::new(t!("network-exit-node"), store.back_action()),
             body,
             None,
         )
@@ -919,13 +906,9 @@ impl Component for ExitNodeScreen {
             let apply = apply.clone();
             let e = exit.clone();
             ConfirmDialog {
-                title: format!("¿Usar {} como exit node?", exit.name),
-                body: format!(
-                    "Todo tu tráfico a internet va a salir por {} ({}).",
-                    exit.name,
-                    exit_region(&exit)
-                ),
-                confirm: "Usar exit node".into(),
+                title: t!("network-use-as-exit-node", exit = exit.name),
+                body: t!("network-all-your-internet-traffic-will-go", exit = exit.name, value = exit_region(&exit)),
+                confirm: t!("network-use-exit-node").into(),
                 danger: false,
                 busy: *busy.read(),
                 on_confirm: Action::new(move || apply(Some(e.clone()))),
@@ -1033,8 +1016,8 @@ impl Component for PostureBlockedScreen {
                     return vec![
                         Banner::new(
                             Tone::Success,
-                            "Ya cumplís los requisitos",
-                            "Podés acceder a este dispositivo.",
+                            t!("network-you-meet-requirements-now"),
+                            t!("network-you-can-access-this-device"),
                         )
                         .into_element(),
                     ];
@@ -1042,16 +1025,16 @@ impl Component for PostureBlockedScreen {
                 let platform = platform.clone();
                 let backend = backend.clone();
                 vec![
-                verdict(Tone::Warning, IconName::Shield, "No podés acceder por ahora", &format!("Tu equipo no cumple un requisito de la regla que te da acceso: {}.", describe_unmet(&block.unmet)), p).into_element(),
+                verdict(Tone::Warning, IconName::Shield, t!("network-you-can-t-access-it-for"), &t!("network-your-device-doesn-t-meet-requirement", value = describe_unmet(&block.unmet)), p).into_element(),
                 card(p)
                     .padding(12.)
                     .spacing(8.)
-                    .child(line("Cómo resolverlo", 14., 600, p.ink))
+                    .child(line(t!("network-how-to-fix-it"), 14., 600, p.ink))
                     .child(text(block.how_to.clone(), 14., 400, p.ink).width(Size::fill()))
-                    .child(hint("acequia vuelve a comprobar cada hora, o cuando toques Comprobar ahora.", p))
+                    .child(hint(t!("network-acequia-checks-again-every-hour-or"), p))
                     .into_element(),
                 Btn::new(block.settings_label.clone()).fill().on_press(move || platform.open("ms-settings:deviceencryption")).into_element(),
-                Btn::new("Comprobar ahora")
+                Btn::new(t!("network-check-now"))
                     .secondary()
                     .fill()
                     .loading(*busy.read())
@@ -1059,14 +1042,14 @@ impl Component for PostureBlockedScreen {
                         let future = backend.check_posture();
                         run(busy, future, move |r| {
                             store.snack(match r {
-                                Ok(e) if e.unmet.is_empty() => Snack::success("posture", "Ya cumplís los requisitos"),
-                                Ok(_) => Snack::info("posture", "Todavía falta un requisito"),
-                                Err(e) => Snack::error("posture", format!("No se pudo comprobar: {e}")),
+                                Ok(e) if e.unmet.is_empty() => Snack::success("posture", t!("network-you-meet-requirements-now")),
+                                Ok(_) => Snack::info("posture", t!("network-requirement-is-still-missing")),
+                                Err(e) => Snack::error("posture", t!("network-couldn-t-check", e = e)),
                             });
                         });
                     })
                     .into_element(),
-                ResultRow::new(IconName::Clock, "Además, solo en horario", block.schedule.unwrap_or_default()).end(ResultEnd::Nothing).into_element(),
+                ResultRow::new(IconName::Clock, t!("network-also-only-on-schedule"), block.schedule.unwrap_or_default()).end(ResultEnd::Nothing).into_element(),
             ]
             },
         );
@@ -1078,20 +1061,20 @@ fn describe_unmet(unmet: &[crate::backend::PostureCheck]) -> String {
     unmet
         .iter()
         .map(|c| match c {
-            crate::backend::PostureCheck::DiskEncrypted => "el disco no está cifrado",
-            crate::backend::PostureCheck::OsCurrent => "el sistema no está al día",
-            crate::backend::PostureCheck::ScreenLock => "no hay bloqueo de pantalla",
-            crate::backend::PostureCheck::Firewall => "el firewall está apagado",
-            crate::backend::PostureCheck::ClientVersion => "acequia está desactualizado",
+            crate::backend::PostureCheck::DiskEncrypted => t!("network-disk-isn-t-encrypted"),
+            crate::backend::PostureCheck::OsCurrent => t!("network-system-isn-t-up-to-date"),
+            crate::backend::PostureCheck::ScreenLock => t!("network-there-s-no-screen-lock"),
+            crate::backend::PostureCheck::Firewall => t!("network-firewall-is-off"),
+            crate::backend::PostureCheck::ClientVersion => t!("network-acequia-is-out-of-date"),
         })
         .collect::<Vec<_>>()
-        .join(" y ")
+        .join(t!("governance-groups-joiner"))
 }
 
 /// "TCP 22, 443, 8080" as the boards write it: "TCP 22, 443 y 8080".
 fn and_ports(ports: &str) -> String {
     match ports.rsplit_once(", ") {
-        Some((head, last)) => format!("{head} y {last}"),
+        Some((head, last)) => t!("list-and", rest = head, last = last),
         None => ports.to_owned(),
     }
 }
