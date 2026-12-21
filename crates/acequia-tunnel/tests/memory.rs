@@ -69,6 +69,7 @@ fn a_mobile_node_at_its_outbound_budget_fits_the_ios_share() {
             standing: Standing::Ready,
             checked_at: None,
             account: None,
+            revoked_at: None,
         }])
         .unwrap();
     store.set_active(Some(org)).unwrap();

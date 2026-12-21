@@ -554,6 +554,23 @@ impl Tx {
         Ok(())
     }
 
+    /// The contact address the organization holds for `user`, if any.
+    pub(crate) async fn contact_email(
+        &mut self,
+        user: UserId,
+    ) -> Result<Option<String>, StoreError> {
+        let row = sqlx::query("SELECT contact_email FROM users WHERE org = $1 AND id = $2")
+            .bind(org_blob(user.org()))
+            .bind(local_blob(user))
+            .fetch_optional(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("read a user's contact address"))?;
+        match row {
+            Some(row) => row.get_opt_text("contact_email"),
+            None => Ok(None),
+        }
+    }
+
     /// The token (by name) and contact address of every user that has
     /// either.
     pub(crate) async fn user_origins(

@@ -33,9 +33,9 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use acequia_core::control::admin::ExitState;
 use acequia_core::control::{HeldPair, LookupKey, NetmapPayload, OnDemandPeer};
 use acequia_core::{
-    BlocklistRef, DeviceId, DeviceName, DeviceRecord, GroupId, InboundRule, Netmap, NetmapDelta,
-    NetmapVersion, NodeAccess, NodeDns, OrgId, OrgPrefix, OutboundMode, Peer, PostureCheck,
-    SignedDeviceRecord, UserId,
+    BlocklistRef, DeviceId, DeviceName, DeviceRecord, DirectoryNames, GroupId, InboundRule, Netmap,
+    NetmapDelta, NetmapVersion, NodeAccess, NodeDns, OrgId, OrgPrefix, OutboundMode, Peer,
+    PostureCheck, SignedDeviceRecord, UserId,
 };
 use acequia_policy::{Change, Compiler, Directory, NodeView, Policy};
 
@@ -287,10 +287,10 @@ struct Delta {
     changes: BTreeSet<Changed>,
     /// Changed devices that still exist, revoked ones included.
     devices: Vec<Device>,
-    /// Groups of the changed users that still exist.
-    users: BTreeMap<UserId, BTreeSet<GroupId>>,
-    /// Parents of the changed groups that still exist.
-    groups: BTreeMap<GroupId, BTreeSet<GroupId>>,
+    /// Groups and names of the changed users that still exist.
+    users: BTreeMap<UserId, (BTreeSet<GroupId>, String)>,
+    /// Parents and names of the changed groups that still exist.
+    groups: BTreeMap<GroupId, (BTreeSet<GroupId>, String)>,
     /// Current assignments of the groups whose blocklists changed.
     blocklists: Vec<GroupBlocklist>,
     /// The policy now, when a version was saved in the span.
@@ -362,7 +362,7 @@ impl Delta {
             tx.changed_users(span)
                 .await?
                 .into_iter()
-                .map(|user| (user.id, user.groups))
+                .map(|user| (user.id, (user.groups, user.name.as_str().to_owned())))
                 .collect()
         } else {
             BTreeMap::new()
@@ -371,7 +371,7 @@ impl Delta {
             tx.changed_groups(span)
                 .await?
                 .into_iter()
-                .map(|group| (group.id, group.parents))
+                .map(|group| (group.id, (group.parents, group.name.as_str().to_owned())))
                 .collect()
         } else {
             BTreeMap::new()
@@ -447,6 +447,9 @@ pub(super) struct Snapshot {
     allowed: BTreeMap<GroupId, BTreeSet<String>>,
     /// Posture each device is held to satisfy, for its own netmap.
     posture: HashMap<DeviceId, Vec<PostureCheck>>,
+    /// Names of users and groups, for the netmaps naming them.
+    user_names: HashMap<UserId, String>,
+    group_names: HashMap<GroupId, String>,
     /// The schedule epoch the compiler's instant is at.
     pub(super) epoch: i64,
     views: Mutex<ViewCache>,
@@ -473,10 +476,14 @@ impl Snapshot {
     ) -> Result<Self, Error> {
         let revision = tx.revision(org).await?;
         let mut directory = Directory::default();
+        let mut group_names = HashMap::new();
         for group in tx.groups(org).await? {
+            group_names.insert(group.id, group.name.as_str().to_owned());
             directory.add_group(group.id, group.parents);
         }
+        let mut user_names = HashMap::new();
         for user in tx.users(org).await? {
+            user_names.insert(user.id, user.name.as_str().to_owned());
             directory.add_user(user.id, user.groups);
         }
         let mut snapshot_records = Records::default();
@@ -526,6 +533,8 @@ impl Snapshot {
             blocklists,
             allowed,
             posture,
+            user_names,
+            group_names,
             epoch,
             views: Mutex::default(),
         })
@@ -563,6 +572,9 @@ impl Snapshot {
         let mut compiled = Vec::with_capacity(changes.len());
         let mut dropped = Vec::new();
         let mut regrouped = Vec::new();
+        // Devices whose owner or a group of theirs was renamed: whoever
+        // holds them gets the new name.
+        let mut renamed = Vec::new();
         for &change in &changes {
             match change {
                 Changed::Device(id) => {
@@ -584,16 +596,31 @@ impl Snapshot {
                     compiled.push(Change::Device(id));
                 }
                 Changed::User(id) => {
-                    match users.remove(&id) {
-                        Some(groups) => self.directory.add_user(id, groups),
-                        None => self.directory.remove_user(id),
+                    if let Some((groups, name)) = users.remove(&id) {
+                        self.directory.add_user(id, groups);
+                        if self.user_names.insert(id, name.clone()).as_ref() != Some(&name) {
+                            let directory = &self.directory;
+                            renamed.extend(
+                                directory
+                                    .devices()
+                                    .filter(|&device| directory.owner(device) == Some(id)),
+                            );
+                        }
+                    } else {
+                        self.directory.remove_user(id);
+                        self.user_names.remove(&id);
                     }
                     compiled.push(Change::User(id));
                 }
                 Changed::Group(id) => {
-                    match groups.remove(&id) {
-                        Some(parents) => self.directory.add_group(id, parents),
-                        None => self.directory.remove_group(id),
+                    if let Some((parents, name)) = groups.remove(&id) {
+                        self.directory.add_group(id, parents);
+                        if self.group_names.insert(id, name.clone()).as_ref() != Some(&name) {
+                            renamed.extend(self.compiler.devices_in(id));
+                        }
+                    } else {
+                        self.directory.remove_group(id);
+                        self.group_names.remove(&id);
                     }
                     compiled.push(Change::Group(id));
                 }
@@ -621,6 +648,10 @@ impl Snapshot {
                 Changed::Policy => compiled.push(Change::Policy),
             }
         }
+        // Holders of a device are what a device change reaches.
+        renamed.sort_unstable();
+        renamed.dedup();
+        compiled.extend(renamed.into_iter().map(Change::Device));
         let policy = policy.unwrap_or_else(|| self.compiler.policy().clone());
         let mut by_direction = self
             .compiler
@@ -726,6 +757,24 @@ impl Snapshot {
         })
     }
 
+    /// Names of the owners and groups `peers` name.
+    fn names_for<'a>(&self, peers: impl Iterator<Item = &'a Peer>) -> DirectoryNames {
+        let mut names = DirectoryNames::default();
+        for peer in peers {
+            if let Some(owner) = peer.owner
+                && let Some(name) = self.user_names.get(&owner)
+            {
+                names.users.entry(owner).or_insert_with(|| name.clone());
+            }
+            for &group in &peer.groups {
+                if let Some(name) = self.group_names.get(&group) {
+                    names.groups.entry(group).or_insert_with(|| name.clone());
+                }
+            }
+        }
+        names
+    }
+
     /// Whether `from` may connect to `to`, with the rules on `to` that
     /// admit it. Unknown or revoked devices are denied like any pair.
     fn allows(&self, from: DeviceId, to: DeviceId) -> Option<BTreeSet<InboundRule>> {
@@ -822,6 +871,11 @@ impl Snapshot {
             .flatten()
             .cloned()
             .collect();
+        let mut names = self.names_for(peers.values());
+        names.account = self
+            .directory
+            .owner(node)
+            .and_then(|owner| self.user_names.get(&owner).cloned());
         Ok(Built {
             netmap: Netmap {
                 node,
@@ -839,6 +893,7 @@ impl Snapshot {
                     exit_users,
                     own_posture: self.posture.get(&node).cloned().unwrap_or_default(),
                 },
+                names,
             },
             peers: peers_out,
         })

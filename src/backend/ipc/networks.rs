@@ -65,20 +65,54 @@ pub(super) fn networks(list: &acequia_ipc::Networks, account: Option<&str>) -> N
                     hue: NetworkHue::from_seed(&n.id.to_string()),
                     last_used: n.last_active.map(|at| Ago(now.saturating_sub(at))),
                     attention: n.attention,
-                    coordinator: String::new(),
-                    requested: None,
-                    checked: None,
+                    coordinator: n.coordinator.to_string(),
+                    requested: (n.state == acequia_ipc::NetworkState::Pending)
+                        .then(|| Ago(now.saturating_sub(n.added))),
+                    checked: n.checked.map(|at| Ago(now.saturating_sub(at))),
                     invite: None,
                     provider: None,
                     expired: None,
-                    revoked_on: None,
-                    last_connected: None,
+                    revoked_on: n.revoked_at.map(date),
+                    last_connected: n.revoked_at.and(n.last_active).map(date),
                 }
             })
             .collect(),
         active: list.active.map(id),
         limit: u32::try_from(acequia_ipc::MAX_NETWORKS).unwrap_or(u32::MAX),
     }
+}
+
+/// A day as the boards write it ("2 de diciembre"), UTC.
+fn date(unix_secs: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "mayo",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
+    ];
+    let day = i64::try_from(unix_secs / 86_400).unwrap_or(0);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let month = MONTHS
+        .get(usize::try_from(m - 1).unwrap_or(0))
+        .copied()
+        .unwrap_or("");
+    format!("{d} de {month}")
 }
 
 pub(super) fn progress(progress: acequia_ipc::SwitchProgress) -> SwitchProgress {
@@ -166,5 +200,17 @@ impl IpcBackend {
             Ok(id) => self.done(request(id)),
             Err(error) => Box::pin(async move { Err(error) }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_read_as_the_boards_write_them() {
+        // 2026-12-02 00:00 UTC.
+        assert_eq!(date(1_796_169_600), "2 de diciembre");
+        assert_eq!(date(0), "1 de enero");
     }
 }

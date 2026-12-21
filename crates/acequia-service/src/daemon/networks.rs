@@ -169,12 +169,29 @@ impl<D: DataPlane> Node<D> {
         }
     }
 
+    /// Records the account the active network's netmap names for the
+    /// device, when it changed.
+    pub(super) fn set_active_account(&mut self, account: Option<String>) {
+        let Some(active) = self.active else {
+            return;
+        };
+        if let Ok(network) = self.saved_mut(active)
+            && account.is_some()
+            && network.account != account
+        {
+            network.account = account;
+            if let Err(error) = self.save_index() {
+                tracing::warn!(%error, "the network's account is not saved");
+            }
+        }
+    }
+
     /// Records where the device stands with `id`.
     pub(super) fn set_standing(&mut self, id: OrgId, standing: Standing) {
         if let Ok(network) = self.saved_mut(id)
             && network.standing != standing
         {
-            network.standing = standing;
+            network.set_standing(standing, saved::now_secs());
             if let Err(error) = self.save_index() {
                 tracing::warn!(%error, "the network's state is not saved");
             }
@@ -236,6 +253,7 @@ impl<D: DataPlane> Node<D> {
             standing: Standing::Ready,
             checked_at: None,
             account: None,
+            revoked_at: None,
         });
         self.active = Some(org);
         self.store
@@ -469,6 +487,7 @@ impl<D: DataPlane> Node<D> {
             },
             checked_at: aside.pending.then(saved::now_secs),
             account: None,
+            revoked_at: None,
         });
         self.save_index()
     }
@@ -586,7 +605,7 @@ impl<D: DataPlane> Node<D> {
         if let Ok(network) = self.saved_mut(to) {
             network.last_active_at = Some(now);
             if network.standing == Standing::Approved {
-                network.standing = Standing::Ready;
+                network.set_standing(Standing::Ready, saved::now_secs());
             }
         }
         // Written last: a crash before this leaves the previous one active.
@@ -757,6 +776,11 @@ impl<D: DataPlane> Node<D> {
         }
         if let Some(tunnel) = &self.tunnel {
             self.shared.set_engine(Some(Arc::clone(tunnel.engine())));
+            self.shared
+                .set_probe(Some(acequia_tunnel::status::Running::probe(
+                    tunnel.engine(),
+                    tunnel.io(),
+                )));
             let (system, upstreams) = (tunnel.system_dns(), tunnel.upstreams());
             self.shared.update(|core| {
                 core.dns.system = system;
@@ -925,7 +949,7 @@ impl<D: DataPlane> Node<D> {
         tracing::info!(network = %id, ?standing, "saved network checked");
         if let Ok(network) = self.saved_mut(id) {
             network.checked_at = Some(saved::now_secs());
-            network.standing = standing;
+            network.set_standing(standing, saved::now_secs());
         }
         if let Err(error) = self.save_index() {
             tracing::warn!(%error, "the network's state is not saved");

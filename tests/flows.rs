@@ -16,6 +16,9 @@ use common::{Harness, Opts};
 mod background;
 #[path = "flows/networks.rs"]
 mod networks;
+
+#[path = "flows/admin.rs"]
+mod admin;
 use freya::prelude::{Key, NamedKey};
 
 fn opts(scenario: Scenario, start: Option<(Tab, Route)>) -> Opts {
@@ -953,6 +956,50 @@ fn approve_a_device_through_the_service() {
     );
 }
 
+/// A11 and the organization settings on the real backend: the group and
+/// the settings reach the coordinator through the service.
+#[cfg(unix)]
+#[test]
+fn groups_and_settings_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use common::service::FakeService;
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::Groups))),
+        backend.clone(),
+    );
+    h.wait_for("devs");
+    h.click_header_action();
+    h.click("Por ejemplo, devs");
+    h.type_text("ventas");
+    h.click("Crear grupo");
+    h.wait_for("Grupo creado");
+    assert_eq!(
+        service.world.lock().unwrap().created_groups,
+        vec!["ventas".to_owned()]
+    );
+
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::OrgSettings))),
+        backend,
+    );
+    h.wait_for("24");
+    assert!(h.has("7"), "{:?}", h.texts());
+    h.click("7");
+    h.type_text("0");
+    h.click("Guardar");
+    h.wait_for("Ajustes guardados");
+    assert_eq!(
+        service.world.lock().unwrap().settings.request_expiry_secs,
+        70 * 86_400
+    );
+}
+
 /// O2 and O4 on the real backend: the coordinator says how devices join
 /// (one provider, open enrollment) and joining as a guest asks the service
 /// to register without an invite.
@@ -1081,4 +1128,54 @@ fn an_unanswered_join_can_be_retried() {
     h.click("Volver a intentar");
     h.wait_for("Cómo se llama este equipo");
     wait_for_logouts(&mut h, &service, 1);
+}
+
+/// M01, M10, M18 and M19 on the real backend: peers show their owner,
+/// groups and measured round trip, "Probar conexión" sends a real echo,
+/// and the account and devices come from the coordinator.
+#[cfg(unix)]
+#[test]
+fn peers_ping_and_account_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use common::service::{FakeService, db, db_peer};
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    {
+        let mut world = service.world.lock().unwrap();
+        world.peers = vec![db_peer()];
+        world.blocked_last_day = 7;
+    }
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
+    let mut h = Harness::with_backend(opts(Scenario::Member, None), backend.clone());
+    h.wait_for("db");
+    assert!(h.has_part("ana"), "{:?}", h.texts());
+    assert!(h.has_part("devs"), "{:?}", h.texts());
+    assert!(h.has("3 ms"), "{:?}", h.texts());
+    assert!(h.has_part("7 bloqueados en 24 h"), "{:?}", h.texts());
+    assert!(!h.has("0 ms"), "{:?}", h.texts());
+
+    h.click("db");
+    h.wait_for("Conectado por ruta directa");
+    h.click("Probar conexión");
+    h.wait_for("db respondió en 5 ms");
+    assert_eq!(service.world.lock().unwrap().pings, vec![db()]);
+
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Settings, Route::Settings))),
+        backend.clone(),
+    );
+    h.wait_for("Alice");
+    assert!(h.has_part("alice@acme.example"), "{:?}", h.texts());
+    assert!(h.has_part("Corp SSO"), "{:?}", h.texts());
+
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Settings, Route::MyDevices))),
+        backend,
+    );
+    h.wait_for("tablet");
+    assert!(h.has_part("Esperando aprobación"), "{:?}", h.texts());
+    assert!(h.has_part("Este dispositivo"), "{:?}", h.texts());
 }

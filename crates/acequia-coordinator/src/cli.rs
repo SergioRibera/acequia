@@ -612,7 +612,7 @@ impl Cli {
             Command::Admin(command) => command,
         };
         let admin = open(&settings).await?;
-        let result = command.run(&admin, &settings).await;
+        let result = Box::pin(command.run(&admin, &settings)).await;
         admin.store().close().await;
         result
     }

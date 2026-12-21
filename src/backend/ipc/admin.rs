@@ -431,6 +431,18 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
             Ok(AdminReply::PendingDevices(pending)) => pending.len(),
             _ => 0,
         };
+        let dns_lists = match a.call(AdminCall::DnsProfiles).await {
+            Ok(AdminReply::DnsProfiles(profiles)) => {
+                let mut urls: Vec<&str> = profiles
+                    .iter()
+                    .flat_map(|p| p.profile.lists.iter().map(|l| l.url.as_str()))
+                    .collect();
+                urls.sort_unstable();
+                urls.dedup();
+                urls.len()
+            }
+            _ => 0,
+        };
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let dir = a.ctx.directory();
         let approvals = a.ctx.account().approvals;
@@ -441,11 +453,18 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
             groups: count(dir.groups.len()),
             rules: count(rules),
             requests: if me.roles.is_empty() { 0 } else { approvals },
-            dns_lists: 0,
-            infra_warnings: 0,
-            providers: 0,
-            federations: 0,
-            exit_nodes: count(dir.exits.len()),
+            dns_lists: count(dns_lists),
+            // The coordinator reports no relay health, lists no identity
+            // providers and has no federation yet.
+            infra_warnings: None,
+            providers: None,
+            federations: None,
+            exit_nodes: count(
+                dir.exits
+                    .values()
+                    .filter(|exit| exit.state == core::ExitState::Approved)
+                    .count(),
+            ),
             shares: count(shares),
         })
     })
@@ -490,7 +509,8 @@ fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> In
         state: match invite.status {
             core::InviteStatus::Active => InviteState::Active,
             core::InviteStatus::Exhausted => InviteState::Used,
-            core::InviteStatus::Expired | core::InviteStatus::Revoked => InviteState::Expired,
+            core::InviteStatus::Expired => InviteState::Expired,
+            core::InviteStatus::Revoked => InviteState::Revoked,
         },
         needs_approval: invite.approval,
     }
@@ -551,6 +571,16 @@ pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite>
         let mut created = a.names(None, |n| invite_view(n, &view, code.to_string()));
         created.link = link.map(|link| link.to_string());
         Ok(created)
+    })
+}
+
+/// Revokes an invitation: its code stops working at once (A05).
+pub(super) fn revoke_invite(admin: &Admin, id: app::InviteId) -> Pending<()> {
+    admin.run(async move |a| {
+        let Some(invite) = a.ctx.ids().invites.remote(id.0) else {
+            return Err(unknown());
+        };
+        a.done(AdminCall::InviteRevoke { invite }).await
     })
 }
 
@@ -648,7 +678,7 @@ fn my_device(
             .map_or_else(String::new, |_| "Revocado".to_owned()),
         this_device: this == Some(device.id),
         key_expires_days: None,
-        path: app::PeerPath::Connecting,
+        path: app::PeerPath::Unknown,
     }
 }
 
@@ -735,6 +765,53 @@ pub(super) fn rename_user(admin: &Admin, id: app::UserId, name: String) -> Pendi
                 a.ctx.invalidate();
                 Ok(())
             }
+            _ => Err(unexpected()),
+        }
+    })
+}
+
+/// Renames a person's device (A09).
+pub(super) fn rename_device(admin: &Admin, id: app::DeviceId, name: String) -> Pending<()> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let device = a.remote_device(id)?;
+        let Ok(name) = acequia_core::DeviceName::try_from(name.trim()) else {
+            return Err(BackendError::Refused(
+                "Usá letras minúsculas, números y guiones, sin espacios.".into(),
+            ));
+        };
+        let owner = a.ctx.directory().devices.get(&device).map(|d| d.owner);
+        let reply = a
+            .call(AdminCall::DeviceRename { device, name })
+            .await
+            .map_err(|error| match owner {
+                Some(owner) => a.person_refusal(owner, error),
+                None => error,
+            })?;
+        a.ctx.invalidate();
+        match reply {
+            AdminReply::Device(_) => Ok(()),
+            _ => Err(unexpected()),
+        }
+    })
+}
+
+/// Revokes a person's device: its sessions end and it leaves every netmap.
+pub(super) fn revoke_device(admin: &Admin, id: app::DeviceId) -> Pending<()> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let device = a.remote_device(id)?;
+        let owner = a.ctx.directory().devices.get(&device).map(|d| d.owner);
+        let reply =
+            a.call(AdminCall::DeviceRevoke { device })
+                .await
+                .map_err(|error| match owner {
+                    Some(owner) => a.person_refusal(owner, error),
+                    None => error,
+                })?;
+        a.ctx.invalidate();
+        match reply {
+            AdminReply::Device(_) => Ok(()),
             _ => Err(unexpected()),
         }
     })
@@ -839,6 +916,77 @@ pub(super) fn group(admin: &Admin, id: app::GroupId) -> Pending<GroupDetail> {
             })
         })
     })
+}
+
+/// Creates a group (A11).
+pub(super) fn create_group(admin: &Admin, name: String) -> Pending<app::GroupId> {
+    admin.run(async move |a| {
+        let AdminReply::Group(view) = a
+            .call(AdminCall::GroupCreate {
+                name: name.trim().to_owned(),
+            })
+            .await?
+        else {
+            return Err(unexpected());
+        };
+        a.ctx.invalidate();
+        Ok(a.ctx.ids().group(view.id))
+    })
+}
+
+/// Renames a group (A12).
+pub(super) fn rename_group(admin: &Admin, id: app::GroupId, name: String) -> Pending<()> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let group = a.remote_group(id)?;
+        match a
+            .call(AdminCall::GroupRename {
+                group,
+                name: name.trim().to_owned(),
+            })
+            .await?
+        {
+            AdminReply::Group(_) => {
+                a.ctx.invalidate();
+                Ok(())
+            }
+            _ => Err(unexpected()),
+        }
+    })
+}
+
+/// Organization settings, in the screens' units.
+pub(super) fn org_settings(admin: &Admin) -> Pending<app::OrgSettings> {
+    admin.run(async |a| match a.call(AdminCall::Settings).await? {
+        AdminReply::Settings(settings) => Ok(app_settings(settings)),
+        _ => Err(unexpected()),
+    })
+}
+
+/// Changes organization settings (owners).
+pub(super) fn set_org_settings(
+    admin: &Admin,
+    settings: app::OrgSettings,
+) -> Pending<app::OrgSettings> {
+    admin.run(async move |a| {
+        let settings = core::OrgSettings {
+            posture_stale_secs: settings.posture_stale_hours.saturating_mul(3_600),
+            request_expiry_secs: settings.request_expiry_days.saturating_mul(86_400),
+            people_admins_create_tokens: settings.people_admins_create_tokens,
+        };
+        match a.call(AdminCall::SettingsSet { settings }).await? {
+            AdminReply::Settings(settings) => Ok(app_settings(settings)),
+            _ => Err(unexpected()),
+        }
+    })
+}
+
+const fn app_settings(settings: core::OrgSettings) -> app::OrgSettings {
+    app::OrgSettings {
+        posture_stale_hours: settings.posture_stale_secs / 3_600,
+        request_expiry_days: settings.request_expiry_secs / 86_400,
+        people_admins_create_tokens: settings.people_admins_create_tokens,
+    }
 }
 
 pub(super) fn delete_group(admin: &Admin, id: app::GroupId) -> Pending<()> {
@@ -1318,6 +1466,38 @@ pub(super) fn withdraw_request(admin: &Admin, id: app::RequestId) -> Pending<()>
 
 // --------------------------------------------------------------- access
 
+/// Replaces the change of the author's pending request, keeping it.
+pub(super) fn update_request(
+    admin: &Admin,
+    id: app::RequestId,
+    change: app::Change,
+) -> Pending<Submitted> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let errors = local_errors(&change);
+        if !errors.is_empty() {
+            return Err(BackendError::Invalid(errors));
+        }
+        let remote = a.remote_request(id)?;
+        let me = a.me().await?;
+        let Some(core_change) = a.names(Some(me.device.org()), |n| n.change_back(&change)) else {
+            return Err(unknown());
+        };
+        let reply = a
+            .call(AdminCall::RequestUpdate {
+                id: remote,
+                change: core_change,
+                base_version: me.policy_version,
+            })
+            .await;
+        a.ctx.invalidate();
+        match reply? {
+            AdminReply::Done => Ok(Submitted::Updated { id }),
+            _ => Err(unexpected()),
+        }
+    })
+}
+
 pub(super) fn explain(
     admin: &Admin,
     from: app::DeviceId,
@@ -1790,55 +1970,59 @@ pub(super) fn posture(admin: &Admin, device: app::DeviceId) -> Pending<DevicePos
 
 pub(super) fn account(admin: &Admin) -> Pending<app::Account> {
     admin.run(async |a| {
-        let me = a.me().await?;
-        let _ = a.directory().await;
-        let dir = a.ctx.directory();
-        let devices = dir
-            .devices
-            .values()
-            .filter(|d| d.owner == me.user && d.revoked_at.is_none())
-            .count()
-            .max(1);
+        let me = my_account(&a).await?;
         Ok(app::Account {
             initials: initials(&me.name),
-            guest: dir.users.get(&me.user).is_some_and(|u| u.placeholder),
-            name: me.name.clone(),
-            email: None,
-            provider: None,
-            devices: u32::try_from(devices).unwrap_or(u32::MAX),
+            guest: me.guest,
+            devices: u32::try_from(me.devices.len()).unwrap_or(u32::MAX),
+            name: me.name,
+            email: me.email,
+            provider: me.provider,
             providers: Vec::new(),
         })
     })
 }
 
-pub(super) fn my_devices(admin: &Admin, this_name: String) -> Pending<Vec<MyDevice>> {
+async fn my_account(a: &Admin) -> Result<core::MyAccount, BackendError> {
+    match a.call(AdminCall::MyAccount).await? {
+        AdminReply::MyAccount(me) => Ok(me),
+        _ => Err(unexpected()),
+    }
+}
+
+/// The person's devices, with how each is reached when it is one of this
+/// device's peers (`peers`), else whether it has a coordinator session.
+pub(super) fn my_devices(
+    admin: &Admin,
+    peers: Vec<acequia_ipc::PeerInfo>,
+) -> Pending<Vec<MyDevice>> {
     admin.run(async move |a| {
-        let me = a.me().await?;
-        let _ = a.directory().await;
-        Ok(a.names(None, |n| {
-            let mut mine: Vec<core::DeviceView> = n
-                .dir
-                .devices
-                .values()
-                .filter(|d| d.owner == me.user && d.revoked_at.is_none())
-                .cloned()
-                .collect();
-            mine.sort_by(|x, y| x.name.as_str().cmp(y.name.as_str()));
-            if mine.is_empty() {
-                return vec![MyDevice {
-                    id: n.ids.device(me.device),
-                    name: this_name,
+        let me = my_account(&a).await?;
+        let mut ids = a.ctx.ids();
+        Ok(me
+            .devices
+            .into_iter()
+            .map(|device| {
+                let path = match peers.iter().find(|peer| peer.id == device.id) {
+                    Some(peer) => super::map_path(peer.path, peer.rtt, peer.online),
+                    None if device.online => app::PeerPath::Online,
+                    None => app::PeerPath::Offline { since: None },
+                };
+                MyDevice {
+                    id: ids.device(device.id),
+                    name: device.name.to_string(),
                     kind: app::DeviceKind::Laptop,
-                    os: String::new(),
-                    this_device: true,
+                    os: if device.pending {
+                        "Esperando aprobación".to_owned()
+                    } else {
+                        String::new()
+                    },
+                    this_device: device.this,
                     key_expires_days: None,
-                    path: app::PeerPath::Direct { latency_ms: 0 },
-                }];
-            }
-            mine.iter()
-                .map(|d| my_device(n, d, Some(me.device)))
-                .collect()
-        }))
+                    path,
+                }
+            })
+            .collect())
     })
 }
 
@@ -1882,11 +2066,13 @@ fn self_explanation(target: String, access: &core::SelfAccess) -> SelfExplanatio
 }
 
 /// Why this device cannot reach `target`; `None` when nothing is unmet.
+/// Why the device cannot reach `target`, when a posture requirement is
+/// what stops it, and whether it may reach it now.
 pub(super) async fn explain_self_remote(
     a: &Admin,
     target: acequia_core::DeviceId,
     name: String,
-) -> Result<Option<SelfExplanation>, BackendError> {
+) -> Result<(Option<SelfExplanation>, bool), BackendError> {
     let AdminReply::SelfAccess(access) = a
         .call(AdminCall::ExplainSelf {
             target: core::SelfTarget::Device(target),
@@ -1895,7 +2081,11 @@ pub(super) async fn explain_self_remote(
     else {
         return Err(unexpected());
     };
-    Ok(matches!(access, core::SelfAccess::Unmet { .. }).then(|| self_explanation(name, &access)))
+    let allowed = matches!(access, core::SelfAccess::Allowed);
+    Ok((
+        matches!(access, core::SelfAccess::Unmet { .. }).then(|| self_explanation(name, &access)),
+        allowed,
+    ))
 }
 
 pub(super) fn explain_self(

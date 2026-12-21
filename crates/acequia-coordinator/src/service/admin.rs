@@ -26,13 +26,14 @@ pub(super) use previews::Previews;
 use std::collections::BTreeSet;
 
 use acequia_core::control::admin::{
-    AdminCall, AdminError, AdminReply, Field, InviteTargetSpec, Notice, Problem, Role, WhoAmI,
+    AdminCall, AdminError, AdminReply, Field, InviteTargetSpec, MyAccount, MyDevice, Notice,
+    Problem, Role, WhoAmI,
 };
 use acequia_core::{DeviceId, TokenId, UserId};
 
 use super::{Coordinator, Reach};
 use crate::error::Error;
-use crate::model::Clock;
+use crate::model::{Clock, UserKind};
 
 pub use api::{
     ApiInvite, ApiInviteTarget, ApiUserOrigin, CONTACT_EMAIL_MAX, EXTERNAL_REF_MAX, InviteMade,
@@ -279,6 +280,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
             ),
         ),
         AdminCall::WhoAmI
+        | AdminCall::MyAccount
         | AdminCall::MyPosture
         | AdminCall::ExplainSelf { .. }
         | AdminCall::Users { .. }
@@ -421,6 +423,7 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::Users { query, cursor } => self.user_views(&query, cursor).await,
             AdminCall::PendingDevices => self.pending_device_views().await,
             AdminCall::WhoAmI
+            | AdminCall::MyAccount
             | AdminCall::MyPosture
             | AdminCall::ExplainSelf { .. }
             | AdminCall::ExitAdvertise { .. }
@@ -552,6 +555,7 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<AdminReply, AdminError> {
         match call {
             AdminCall::WhoAmI => self.who_am_i(caller).await,
+            AdminCall::MyAccount => self.my_account(caller, online).await,
             AdminCall::MyPosture => self.posture_view(caller.device()?).await,
             AdminCall::ExplainSelf { target } => self.explain_self(caller, target).await,
             AdminCall::ExitAdvertise { region } => {
@@ -829,6 +833,57 @@ impl<C: Clock> Coordinator<C> {
             roles: caller.roles.iter().copied().collect(),
             device: caller.device()?,
             policy_version: version,
+        }))
+    }
+
+    async fn my_account(
+        &self,
+        caller: &Caller,
+        online: &(dyn Fn(DeviceId) -> bool + Sync),
+    ) -> Result<AdminReply, AdminError> {
+        let this = caller.device()?;
+        let mut tx = self.store.read().await?;
+        let user = self
+            .load_user(&mut tx, caller.user)
+            .await
+            .map_err(refused)?;
+        let email = tx
+            .contact_email(caller.user)
+            .await
+            .map_err(Error::from)
+            .map_err(refused)?;
+        let devices = tx
+            .devices_owned_by(caller.user)
+            .await
+            .map_err(Error::from)
+            .map_err(refused)?;
+        tx.commit().await?;
+        let (guest, provider) = match &user.kind {
+            UserKind::Placeholder => (true, None),
+            UserKind::Member { identity } => (
+                false,
+                identity
+                    .as_ref()
+                    .and_then(|identity| self.provider_name(&identity.provider)),
+            ),
+        };
+        Ok(AdminReply::MyAccount(MyAccount {
+            user: caller.user,
+            name: user.name.to_string(),
+            guest,
+            provider,
+            email,
+            devices: devices
+                .into_iter()
+                .map(|device| MyDevice {
+                    id: device.id,
+                    name: device.name,
+                    created_at: device.created_at.0,
+                    online: online(device.id),
+                    pending: device.pending,
+                    this: device.id == this,
+                })
+                .collect(),
         }))
     }
 

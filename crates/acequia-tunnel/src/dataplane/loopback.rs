@@ -126,6 +126,18 @@ impl Drop for LoopbackIo {
     }
 }
 
+impl super::PeerPaths for LoopbackIo {
+    /// In memory: direct to every attached node, never measured.
+    fn path(&self, peer: DeviceId) -> super::PathInfo {
+        let path = if self.hub.lock().contains_key(&peer) {
+            acequia_ipc::PeerPath::Direct
+        } else {
+            acequia_ipc::PeerPath::None
+        };
+        super::PathInfo { path, rtt: None }
+    }
+}
+
 impl PacketIo for LoopbackIo {
     async fn recv_many(&self, batch: &mut PeerBatch) -> Result<(), PacketIoError> {
         let mut inbox = self.inbox.lock().await;

@@ -86,6 +86,36 @@ pub struct Netmap {
     pub outbound: OutboundMode,
     /// Exit nodes, forwarding and posture.
     pub access: NodeAccess,
+    /// Names of the owners and groups the peers name.
+    pub names: DirectoryNames,
+}
+
+/// Display names of the users and groups a netmap's peers name (owners and
+/// groups of its peers, and the node's own owner, nothing else), so a node
+/// can say whose a peer is without reading the directory. Unsigned, like
+/// owners and groups.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct DirectoryNames {
+    /// The name of the account the node belongs to.
+    pub account: Option<String>,
+    /// Owners by id.
+    pub users: BTreeMap<UserId, String>,
+    /// Groups by id.
+    pub groups: BTreeMap<GroupId, String>,
+}
+
+impl DirectoryNames {
+    /// The name of `user`, when a peer's owner.
+    #[must_use]
+    pub fn user(&self, user: UserId) -> Option<&str> {
+        self.users.get(&user).map(String::as_str)
+    }
+
+    /// The name of `group`, when a peer is in it.
+    #[must_use]
+    pub fn group(&self, group: GroupId) -> Option<&str> {
+        self.groups.get(&group).map(String::as_str)
+    }
 }
 
 /// What a node may do besides connecting to its peers, and how the
@@ -123,6 +153,8 @@ pub struct NetmapDelta {
     pub outbound: Option<OutboundMode>,
     /// New exit nodes, forwarding and posture, when they changed.
     pub access: Option<NodeAccess>,
+    /// New owner and group names, when they changed.
+    pub names: Option<DirectoryNames>,
 }
 
 /// Why a netmap or delta was rejected. Any error means the node must ask the
@@ -183,6 +215,11 @@ impl Netmap {
                 exits: BTreeSet::new(),
                 exit_users: BTreeSet::new(),
                 own_posture: Vec::new(),
+            },
+            names: DirectoryNames {
+                account: None,
+                users: BTreeMap::new(),
+                groups: BTreeMap::new(),
             },
         }
     }
@@ -286,6 +323,9 @@ impl Netmap {
         if let Some(access) = delta.access {
             self.access = access;
         }
+        if let Some(names) = delta.names {
+            self.names = names;
+        }
         self.version = delta.version;
         Ok(())
     }
@@ -310,6 +350,7 @@ impl Netmap {
         let dns = (self.dns != next.dns).then(|| next.dns.clone());
         let outbound = (self.outbound != next.outbound).then_some(next.outbound);
         let access = (self.access != next.access).then(|| next.access.clone());
+        let names = (self.names != next.names).then(|| next.names.clone());
         NetmapDelta {
             base: self.version,
             version: next.version,
@@ -319,6 +360,7 @@ impl Netmap {
             dns,
             outbound,
             access,
+            names,
         }
     }
 
@@ -357,6 +399,7 @@ impl Netmap {
             &self.dns,
             &self.outbound,
             &self.access,
+            &self.names,
         );
         wire::scoped(Some(self.node.org()), || {
             postcard::serialize_with_flavor(&content, Digest(blake3::Hasher::new()))
@@ -373,6 +416,7 @@ impl Netmap {
             && self.dns == other.dns
             && self.outbound == other.outbound
             && self.access == other.access
+            && self.names == other.names
     }
 
     /// Whether an inbound packet from peer `from` may reach this node.
@@ -562,6 +606,38 @@ mod tests {
         assert!(!current.admits(fx.device(2), Transport::Udp(53)));
     }
 
+    #[test]
+    fn names_travel_in_deltas_and_count_as_content() {
+        let fx = Fixture::new();
+        let node = fx.device(0);
+        let org = fx.key.public_key().org_id();
+        let owner = UserId::new(org, LocalId::from([7; 16]));
+        let group = GroupId::new(org, LocalId::from([8; 16]));
+        let mut current = Netmap::empty(node);
+        let mut peer = fx.peer(1);
+        peer.owner = Some(owner);
+        peer.groups.insert(group);
+        current.peers.insert(fx.device(1), peer);
+
+        let mut next = current.clone();
+        next.version = NetmapVersion(1);
+        next.names.users.insert(owner, "ana".to_owned());
+        next.names.groups.insert(group, "devs".to_owned());
+        next.names.account = Some("bea".to_owned());
+        assert!(!current.same_content(&next));
+        assert_ne!(current.content_digest(), next.content_digest());
+
+        let delta = current.diff(&next);
+        assert_eq!(delta.upserts.len(), 0);
+        assert_eq!(delta.names.as_ref(), Some(&next.names));
+        current.apply(delta, &fx.trusted).unwrap();
+        assert_eq!(current, next);
+        assert_eq!(current.names.user(owner), Some("ana"));
+        assert_eq!(current.names.group(group), Some("devs"));
+        let bytes = current.encode(Some(org)).unwrap();
+        assert_eq!(Netmap::decode(&bytes, Some(org)).unwrap(), current);
+    }
+
     /// A peer of organization `org` (0: the node's, 1: a foreign one).
     fn mixed_peer(keys: &[OrgSigningKey; 2], org: usize, n: u8, groups: &[(usize, u8)]) -> Peer {
         let key = &keys[org];
@@ -672,6 +748,7 @@ mod tests {
             dns: None,
             outbound: None,
             access: None,
+            names: None,
         };
         assert!(delta_target.apply(delta, &fx.trusted).is_err());
         assert_eq!(delta_target, held);
@@ -691,6 +768,7 @@ mod tests {
             dns: None,
             outbound: None,
             access: None,
+            names: None,
         };
         held.apply(delta, &fx.trusted).unwrap();
         assert_eq!(held.peers[&fx.device(3)], regrouped);
@@ -709,6 +787,7 @@ mod tests {
             dns: None,
             outbound: None,
             access: None,
+            names: None,
         };
         assert!(matches!(
             netmap.apply(delta, &fx.trusted),
@@ -730,6 +809,7 @@ mod tests {
             dns: None,
             outbound: None,
             access: None,
+            names: None,
         };
         assert!(matches!(
             netmap.apply(delta(fx.peer(0)), &fx.trusted),

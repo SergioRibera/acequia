@@ -73,6 +73,10 @@ pub struct Recorder {
     pub opened: RefCell<Vec<String>>,
     pub shared: RefCell<Vec<String>>,
     pub autostart: Cell<Option<bool>>,
+    /// The OS refuses autostart changes.
+    pub autostart_fails: Cell<bool>,
+    /// Text files handed to the share sheet, by name.
+    pub exported: RefCell<Vec<(String, String)>>,
     pub background: Cell<bool>,
     pub dismissed: Cell<u32>,
     /// What the OS allows in the background; `Some` makes this an Android
@@ -116,8 +120,20 @@ impl Platform for Recorder {
     fn share(&self, text: &str) {
         self.shared.borrow_mut().push(text.to_owned());
     }
-    fn set_autostart(&self, on: bool) {
+    fn set_autostart(&self, on: bool) -> acequia::ui::shell::PlatformFuture<Result<(), String>> {
+        if self.autostart_fails.get() {
+            return Box::pin(async { Err("el sistema lo rechazó".to_owned()) });
+        }
         self.autostart.set(Some(on));
+        Box::pin(async { Ok(()) })
+    }
+    fn export_text(
+        &self,
+        name: &str,
+        text: String,
+    ) -> acequia::ui::shell::PlatformFuture<Result<acequia::ui::shell::Exported, String>> {
+        self.exported.borrow_mut().push((name.to_owned(), text));
+        Box::pin(async { Ok(acequia::ui::shell::Exported::Shared) })
     }
     fn foreground(&self) -> bool {
         !self.background.get()

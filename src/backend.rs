@@ -22,6 +22,9 @@ pub use types::*;
 
 pub(crate) use offload::sleep;
 
+/// How long a [`Backend::ping`] waits for its answer, in seconds.
+pub const PING_WAIT_SECS: u64 = 3;
+
 /// A future the UI awaits on its own executor.
 pub type Pending<T> = Pin<Box<dyn Future<Output = Result<T, BackendError>>>>;
 
@@ -89,6 +92,10 @@ pub type Events = futures_channel::mpsc::UnboundedReceiver<BackendEvent>;
 
 /// Everything the interface can ask for.
 pub trait Backend {
+    /// Whether the backend can do `feature`; screens hide or disable the
+    /// controls of a feature it cannot.
+    fn offers(&self, feature: Feature) -> bool;
+
     /// Subscribes to pushed events.
     fn events(&self) -> Events;
 
@@ -96,6 +103,10 @@ pub trait Backend {
     fn status(&self) -> Pending<Status>;
     fn peers(&self) -> Pending<Vec<Peer>>;
     fn peer(&self, id: DeviceId) -> Pending<PeerDetail>;
+    /// Sends one echo to `peer` through the tunnel: its round trip in
+    /// milliseconds, or `None` when it did not answer within
+    /// [`PING_WAIT_SECS`].
+    fn ping(&self, peer: DeviceId) -> Pending<Option<u32>>;
     fn set_connected(&self, up: bool) -> Pending<()>;
     fn exit_nodes_available(&self) -> Pending<Vec<ExitChoice>>;
     fn set_exit_node(&self, exit: Option<DeviceId>) -> Pending<()>;
@@ -162,15 +173,24 @@ pub trait Backend {
     fn set_approve_members(&self, on: bool) -> Pending<()>;
     fn invites(&self) -> Pending<Vec<Invite>>;
     fn create_invite(&self, invite: NewInvite) -> Pending<Invite>;
+    fn revoke_invite(&self, id: InviteId) -> Pending<()>;
     fn users(&self, query: String) -> Pending<Vec<UserSummary>>;
     fn user(&self, id: UserId) -> Pending<UserDetail>;
     fn set_user_admin(&self, id: UserId, admin: bool) -> Pending<()>;
     fn suspend_user(&self, id: UserId, suspended: bool) -> Pending<()>;
     fn delete_user(&self, id: UserId) -> Pending<()>;
     fn rename_user(&self, id: UserId, name: String) -> Pending<()>;
+    /// Renames a person's device (people admins and owners).
+    fn rename_device(&self, id: DeviceId, name: String) -> Pending<()>;
+    /// Revokes a person's device: it leaves the network at once.
+    fn revoke_device(&self, id: DeviceId) -> Pending<()>;
     fn groups(&self) -> Pending<Vec<GroupSummary>>;
     fn group(&self, id: GroupId) -> Pending<GroupDetail>;
+    fn create_group(&self, name: String) -> Pending<GroupId>;
+    fn rename_group(&self, id: GroupId, name: String) -> Pending<()>;
     fn delete_group(&self, id: GroupId) -> Pending<()>;
+    fn org_settings(&self) -> Pending<OrgSettings>;
+    fn set_org_settings(&self, settings: OrgSettings) -> Pending<OrgSettings>;
     fn infrastructure(&self) -> Pending<Infrastructure>;
     fn identity(&self) -> Pending<IdentitySettings>;
     fn save_provider(&self, provider: NewProvider) -> Pending<()>;
@@ -198,6 +218,9 @@ pub trait Backend {
     /// Rejects the request at `revision`, like [`Backend::approve_request`].
     fn reject_request(&self, id: RequestId, revision: u64, reason: String) -> Pending<()>;
     fn withdraw_request(&self, id: RequestId) -> Pending<()>;
+    /// The author replaces the change of a pending (or out-of-date)
+    /// request, keeping the request; approvers are told again.
+    fn update_request(&self, id: RequestId, change: Change) -> Pending<Submitted>;
     fn ask_update(&self, id: RequestId) -> Pending<()>;
     fn explain(
         &self,

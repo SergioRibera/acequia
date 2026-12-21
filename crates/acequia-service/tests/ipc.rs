@@ -71,6 +71,7 @@ fn seed_network(root: &Path, operator: Option<&Caller>) {
             standing: Standing::Ready,
             checked_at: None,
             account: None,
+            revoked_at: None,
         }])
         .unwrap();
     store.set_active(Some(org)).unwrap();
@@ -110,6 +111,7 @@ fn add_saved(root: &Path, seed: u8, standing: Standing) -> acequia_core::OrgId {
         standing,
         checked_at: None,
         account: None,
+        revoked_at: None,
     });
     store.save_index(&index).unwrap();
     org
@@ -363,6 +365,14 @@ async fn malformed_and_oversized_requests_are_refused() {
         Request::Logs { lines: 0 },
         Request::Logs {
             lines: acequia_ipc::MAX_LOG_LINES + 1,
+        },
+        // An echo to a device that is no peer is refused before anything
+        // is sent.
+        Request::Ping {
+            peer: acequia_core::DeviceId::random(
+                OrgSigningKey::from_secret(&[9; 32]).public_key().org_id(),
+            )
+            .unwrap(),
         },
     ] {
         let error = blocking({

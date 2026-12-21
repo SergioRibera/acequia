@@ -13,10 +13,10 @@ use crate::backend::{
 };
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
-    Action, Btn, ChipItem, ChipTone, DetailRow, DetailValue, GoneTone, InviteLink, LinkState, Mark,
-    NavRow, PickKind, PickMode, PickerField, PickerRow, QrCard, QrState, RadioOption, SearchField,
-    Segmented, SelectCard, Snack, StackHeader, TextField, Trailing, keyed, line, mono, rows,
-    stack_bar, text,
+    Action, Btn, ChipItem, ChipTone, ConfirmDialog, DetailRow, DetailValue, GoneTone, InviteLink,
+    LinkState, Mark, NavRow, PickKind, PickMode, PickerField, PickerRow, QrCard, QrState,
+    RadioOption, SearchField, Segmented, SelectCard, Snack, StackHeader, TextField, Trailing,
+    keyed, line, mono, rows, stack_bar, text,
 };
 use crate::ui::nav::Route;
 use crate::ui::shell::use_platform;
@@ -183,6 +183,12 @@ impl Component for InviteRow {
             InviteState::Used => Some(ChipItem::new("Usada").tone(ChipTone::Filled).into_element()),
             InviteState::Expired => Some(
                 ChipItem::new("Vencida")
+                    .tone(ChipTone::Danger)
+                    .icon(IconName::Ban)
+                    .into_element(),
+            ),
+            InviteState::Revoked => Some(
+                ChipItem::new("Revocada")
                     .tone(ChipTone::Danger)
                     .icon(IconName::Ban)
                     .into_element(),
@@ -788,6 +794,9 @@ impl Component for InviteCreatedScreen {
         let phone = look.form.is_phone();
         let store = use_store();
         let platform = use_platform();
+        let backend = use_backend();
+        let mut confirm = use_state(|| false);
+        let busy = use_state(|| false);
         let invite = &self.invite;
         let row_height = if phone { 44. } else { 40. };
         let uses = match invite.uses {
@@ -797,6 +806,8 @@ impl Component for InviteCreatedScreen {
         };
         let expires = if invite.state == InviteState::Expired {
             "Vencida".to_owned()
+        } else if invite.state == InviteState::Revoked {
+            "Revocada".to_owned()
         } else {
             let days = invite.expires_days.max(0);
             format!(
@@ -841,6 +852,15 @@ impl Component for InviteCreatedScreen {
                 })
                 .into_element(),
             ),
+            (_, InviteState::Revoked) => body.push(
+                QrCard::new(QrState::Gone {
+                    icon: IconName::Ban,
+                    tone: GoneTone::Danger,
+                    title: "Invitación revocada".into(),
+                    caption: "Ya no sirve para entrar".into(),
+                })
+                .into_element(),
+            ),
             (None, InviteState::Active) => body.push(
                 crate::ui::kit::Banner::new(
                     crate::ui::kit::Tone::Info,
@@ -877,6 +897,20 @@ impl Component for InviteCreatedScreen {
             )
             .into_element(),
         );
+        if live {
+            body.push(
+                rows(
+                    p,
+                    vec![
+                        NavRow::new(IconName::Ban, "Revocar invitación")
+                            .destructive()
+                            .on_press(move || confirm.set(true))
+                            .into_element(),
+                    ],
+                )
+                .into_element(),
+            );
+        }
         let done = Btn::new("Listo")
             .fill()
             .on_press(move || store.back())
@@ -907,11 +941,39 @@ impl Component for InviteCreatedScreen {
                     .into_element(),
             );
         }
+        let id = invite.id;
         page(
             StackHeader::new("Invitación lista", store.back_action()),
             centered,
             Some(stack_bar(bar, p).into_element()),
         )
+        .maybe(*confirm.read(), |r| {
+            r.child(ConfirmDialog {
+                title: "¿Revocar la invitación?".into(),
+                body: "Deja de servir enseguida, aunque le queden usos. Los dispositivos que ya entraron siguen en la red.".into(),
+                confirm: "Revocar".into(),
+                danger: true,
+                busy: *busy.read(),
+                on_confirm: Action::new(move || {
+                    let future = backend.revoke_invite(id);
+                    run(busy, future, move |r| {
+                        confirm.set(false);
+                        match r {
+                            Ok(()) => {
+                                store.back();
+                                store.bump();
+                                store.snack(Snack::success("invite", "Invitación revocada"));
+                            }
+                            Err(e) => store.snack(Snack::error(
+                                "invite",
+                                format!("No se pudo revocar: {e}"),
+                            )),
+                        }
+                    });
+                }),
+                on_cancel: Action::new(move || confirm.set(false)),
+            })
+        })
     }
 }
 

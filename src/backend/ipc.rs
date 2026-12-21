@@ -31,15 +31,15 @@ use self::notices::PostureShown;
 use self::state::Context;
 use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
-    Account, AdminOverview, Ago, Change, ChangeRequest, Connection, CoordinatorInfo,
-    DeviceApproval, DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsAdmin, DnsGroup, DnsInfo,
-    Enrollment, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, GroupDetail,
+    Account, AdminOverview, Change, ChangeRequest, Connection, CoordinatorInfo, DeviceApproval,
+    DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsAdmin, DnsGroup, DnsInfo, Enrollment,
+    ExitChoice, ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview, GroupDetail,
     GroupId, GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure, Invite,
-    InviteInfo, JoinProblem, Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite,
-    NewProvider, Peer, PeerDetail, PeerPath, PickScope, PolicyVersion, Preview, RequestDetail,
-    RequestId, Role, RoleDetail, RoleSummary, Rule, RuleFilter, RuleId, RuleList, SearchResults,
-    SelfExplanation, Share, Status, Submitted, SwitchOutcome, TargetKind, UserDetail, UserId,
-    UserSummary,
+    InviteId, InviteInfo, JoinProblem, Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite,
+    NewProvider, OrgSettings, Peer, PeerDetail, PeerPath, PickScope, PolicyVersion, Preview,
+    RequestDetail, RequestId, Role, RoleDetail, RoleSummary, Rule, RuleFilter, RuleId, RuleList,
+    SearchResults, SelfExplanation, Share, Status, Submitted, SwitchOutcome, TargetKind,
+    UserDetail, UserId, UserSummary,
 };
 
 /// How long the notice relay waits before subscribing again after the
@@ -310,28 +310,43 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
         (SessionState::Disconnected { .. }, TunnelState::Up { .. }, true) => Connection::Degraded,
         _ => Connection::Connecting { peers },
     };
-    let (admin, approvals) = {
+    let (admin, approvals, person) = {
         let account = ctx.account();
-        (account.roles(), account.approvals)
+        (
+            account.roles(),
+            account.approvals,
+            account.me.as_ref().map(|me| me.name.clone()),
+        )
     };
+    let extras = ctx.extras();
     Status {
         enrollment,
         connection,
         org,
-        initials: device.chars().take(2).collect::<String>().to_uppercase(),
+        // The person's initials once the coordinator named them.
+        initials: person
+            .as_deref()
+            .unwrap_or(&device)
+            .chars()
+            .take(2)
+            .collect::<String>()
+            .to_uppercase(),
         device,
         ipv6,
-        exit_node: status.preferences.exit_node.map(|id| ExitChoice {
-            id: local_id(ctx, id),
-            name: String::new(),
-            region: String::new(),
-            path: match status.exit.using {
-                acequia_ipc::ExitUse::Active { .. } => PeerPath::Direct { latency_ms: 0 },
-                acequia_ipc::ExitUse::Unavailable { .. } => PeerPath::Offline { since: Ago(0) },
-                acequia_ipc::ExitUse::Direct => PeerPath::Connecting,
-            },
+        exit_node: status.preferences.exit_node.map(|id| {
+            let known = extras.exits.iter().find(|exit| exit.id == id);
+            ExitChoice {
+                id: local_id(ctx, id),
+                name: known.map_or_else(String::new, |exit| exit.name.to_string()),
+                region: String::new(),
+                path: match status.exit.using {
+                    acequia_ipc::ExitUse::Active { .. } => PeerPath::Online,
+                    acequia_ipc::ExitUse::Unavailable { .. } => PeerPath::Offline { since: None },
+                    acequia_ipc::ExitUse::Direct => PeerPath::Connecting,
+                },
+            }
         }),
-        dns_blocked_today: 0,
+        dns_blocked_day: extras.blocked_day,
         dns_active: status.preferences.accept_dns,
         admin,
         pending_approvals: if admin.is_some() { approvals } else { 0 },
@@ -355,15 +370,45 @@ fn map_peer(info: &PeerInfo, ctx: &Context) -> Peer {
         id: local_id(ctx, info.id),
         name: info.name.to_string(),
         kind: DeviceKind::Laptop,
-        owner: info.fqdn.clone().unwrap_or_default(),
-        groups: vec![],
+        owner: info.owner.clone().unwrap_or_default(),
+        groups: info.groups.clone(),
         this_device: false,
-        path: if info.online {
-            PeerPath::Direct { latency_ms: 0 }
-        } else {
-            PeerPath::Offline { since: Ago(0) }
-        },
+        path: map_path(info.path, info.rtt, info.online),
     }
+}
+
+/// How a peer is reached: the data plane's session and its measured round
+/// trip, or whether it has a coordinator session at all.
+fn map_path(path: acequia_ipc::PeerPath, rtt: Option<Duration>, online: bool) -> PeerPath {
+    let latency_ms =
+        rtt.map(|rtt| u32::try_from(rtt.as_micros().div_ceil(1_000)).unwrap_or(u32::MAX));
+    match path {
+        acequia_ipc::PeerPath::Direct => PeerPath::Direct { latency_ms },
+        acequia_ipc::PeerPath::Relayed => PeerPath::Relay {
+            region: None,
+            latency_ms,
+        },
+        acequia_ipc::PeerPath::None if online => PeerPath::Online,
+        acequia_ipc::PeerPath::None => PeerPath::Offline { since: None },
+    }
+}
+
+/// Reads what the status shows besides the service's status (blocking,
+/// from an event thread).
+fn read_extras(client: &Client, status: &acequia_ipc::Status, ctx: &Context) {
+    let exits = if status.preferences.exit_node.is_some() {
+        match client.request(&Request::ExitNodes) {
+            Ok(Reply::ExitNodes(exits)) => exits,
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let blocked_day = match client.request(&Request::Dns) {
+        Ok(Reply::Dns(dns)) => Some(u32::try_from(dns.stats.blocked_last_day).unwrap_or(u32::MAX)),
+        _ => None,
+    };
+    ctx.set_extras(state::StatusExtras { exits, blocked_day });
 }
 
 async fn all_peers(client: Client, ctx: Arc<Context>) -> Result<Vec<PeerInfo>, BackendError> {
@@ -488,6 +533,22 @@ fn relay_notices(client: &Client, ctx: &Context, tx: &UiSender<BackendEvent>) {
 }
 
 impl Backend for IpcBackend {
+    /// Every feature the service and the coordinator answer; the rest
+    /// have no call yet (see each method that answers `Unavailable`).
+    fn offers(&self, feature: Feature) -> bool {
+        match feature {
+            Feature::LocalNetwork
+            | Feature::RequestAccess
+            | Feature::RequestUnblock
+            | Feature::ApproveMembers
+            | Feature::SuspendUser
+            | Feature::AskUpdate
+            | Feature::InstallService
+            | Feature::IdentityProviders
+            | Feature::Federation => false,
+        }
+    }
+
     fn events(&self) -> Events {
         let (tx, rx) = ui_channel();
         let client = self.client.clone();
@@ -532,6 +593,7 @@ impl Backend for IpcBackend {
                                 if connected(&status) && !ctx.account().fresh() {
                                     refresh_account(&client, &ctx);
                                 }
+                                read_extras(&client, &status, &ctx);
                                 BackendEvent::Status(map_status(&status, &ctx))
                             }
                             Ok(Event::Peers { .. }) => match pollster_peers(&client, &ctx) {
@@ -584,12 +646,27 @@ impl Backend for IpcBackend {
         let call = self.call(Request::Status);
         let admin = self.admin();
         let saved = self.call(Request::Networks);
+        let exits = self.call(Request::ExitNodes);
+        let dns = self.call(Request::Dns);
         Box::pin(async move {
             match call.await {
                 Ok(Reply::Status(status)) => {
                     if let Ok(Reply::Networks(list)) = saved.await {
                         admin.ctx.set_saved(list.networks.len());
                     }
+                    let exits = match exits.await {
+                        Ok(Reply::ExitNodes(exits)) => exits,
+                        _ => Vec::new(),
+                    };
+                    let blocked_day = match dns.await {
+                        Ok(Reply::Dns(dns)) => {
+                            Some(u32::try_from(dns.stats.blocked_last_day).unwrap_or(u32::MAX))
+                        }
+                        _ => None,
+                    };
+                    admin
+                        .ctx
+                        .set_extras(state::StatusExtras { exits, blocked_day });
                     if connected(&status) && !admin.ctx.account().fresh() {
                         // Roles decide whether the Admin tab shows; a member
                         // or a user who is not the operator has none.
@@ -606,7 +683,7 @@ impl Backend for IpcBackend {
                     ipv6: String::new(),
                     initials: String::new(),
                     exit_node: None,
-                    dns_blocked_today: 0,
+                    dns_blocked_day: None,
                     dns_active: false,
                     admin: None,
                     pending_approvals: 0,
@@ -639,22 +716,39 @@ impl Backend for IpcBackend {
                 .find(|p| p.id == wanted)
                 .ok_or(BackendError::Unavailable)?;
             // Only the operator may ask the coordinator; anyone else sees
-            // the peer without the explanation.
-            let posture_block = admin::explain_self_remote(&admin, wanted, info.name.to_string())
-                .await
-                .ok()
-                .flatten();
+            // the peer without whether it is reachable or why not.
+            let (posture_block, allowed) =
+                match admin::explain_self_remote(&admin, wanted, info.name.to_string()).await {
+                    Ok((block, allowed)) => (block, Some(allowed)),
+                    Err(_) => (None, None),
+                };
             Ok(PeerDetail {
                 peer: map_peer(info, &ctx),
                 os: String::new(),
-                seen: Ago(0),
+                seen: None,
                 fqdn: info.fqdn.clone().unwrap_or_default(),
                 ipv6: info.ipv6.to_string(),
                 ipv4: info.ipv4.map(|v| v.to_string()),
                 access: None,
+                allowed,
                 my_groups: vec![],
                 posture_block,
             })
+        })
+    }
+
+    fn ping(&self, peer: DeviceId) -> Pending<Option<u32>> {
+        let Some(remote) = remote_id(&self.ctx, peer) else {
+            return unavailable();
+        };
+        let call = self.call(Request::Ping { peer: remote });
+        Box::pin(async move {
+            let Reply::Pong(pong) = call.await? else {
+                return Err(unexpected());
+            };
+            Ok(pong
+                .rtt
+                .map(|rtt| u32::try_from(rtt.as_micros().div_ceil(1_000)).unwrap_or(u32::MAX)))
         })
     }
 
@@ -678,9 +772,9 @@ impl Backend for IpcBackend {
                     name: exit.name.to_string(),
                     region: String::new(),
                     path: if exit.online {
-                        PeerPath::Direct { latency_ms: 0 }
+                        PeerPath::Online
                     } else {
-                        PeerPath::Offline { since: Ago(0) }
+                        PeerPath::Offline { since: None }
                     },
                 })
                 .collect())
@@ -718,8 +812,9 @@ impl Backend for IpcBackend {
                 enforced: false,
                 policy_group: dns.domain.map(|d| d.to_string()).unwrap_or_default(),
                 lists: u32::try_from(dns.blocklists.len()).unwrap_or(u32::MAX),
-                blocked_today: u32::try_from(dns.stats.blocked).unwrap_or(u32::MAX),
-                queries_today: u32::try_from(dns.stats.queries).unwrap_or(u32::MAX),
+                blocked_day: u32::try_from(dns.stats.blocked_last_day).unwrap_or(u32::MAX),
+                blocked: u32::try_from(dns.stats.blocked).unwrap_or(u32::MAX),
+                queries: u32::try_from(dns.stats.queries).unwrap_or(u32::MAX),
                 // The service keeps no query history (names stay at DEBUG).
                 recent: vec![],
             })
@@ -757,17 +852,13 @@ impl Backend for IpcBackend {
     }
 
     fn my_devices(&self) -> Pending<Vec<MyDevice>> {
-        let status = self.call(Request::Status);
+        let client = self.client.clone();
         let admin = self.admin();
         Box::pin(async move {
-            let name = match status.await? {
-                Reply::Status(status) => match &status.login {
-                    LoginState::LoggedIn(me) => me.name.to_string(),
-                    LoginState::LoggedOut | LoginState::Registering => String::new(),
-                },
-                _ => String::new(),
-            };
-            admin::my_devices(&admin, name).await
+            let peers = all_peers(client, Arc::clone(&admin.ctx))
+                .await
+                .unwrap_or_default();
+            admin::my_devices(&admin, peers).await
         })
     }
 
@@ -995,6 +1086,9 @@ impl Backend for IpcBackend {
     fn create_invite(&self, invite: NewInvite) -> Pending<Invite> {
         admin::create_invite(&self.admin(), invite)
     }
+    fn revoke_invite(&self, id: InviteId) -> Pending<()> {
+        admin::revoke_invite(&self.admin(), id)
+    }
     fn users(&self, query: String) -> Pending<Vec<UserSummary>> {
         admin::users(&self.admin(), query)
     }
@@ -1013,14 +1107,32 @@ impl Backend for IpcBackend {
     fn rename_user(&self, id: UserId, name: String) -> Pending<()> {
         admin::rename_user(&self.admin(), id, name)
     }
+    fn rename_device(&self, id: DeviceId, name: String) -> Pending<()> {
+        admin::rename_device(&self.admin(), id, name)
+    }
+    fn revoke_device(&self, id: DeviceId) -> Pending<()> {
+        admin::revoke_device(&self.admin(), id)
+    }
     fn groups(&self) -> Pending<Vec<GroupSummary>> {
         admin::groups(&self.admin())
     }
     fn group(&self, id: GroupId) -> Pending<GroupDetail> {
         admin::group(&self.admin(), id)
     }
+    fn create_group(&self, name: String) -> Pending<GroupId> {
+        admin::create_group(&self.admin(), name)
+    }
+    fn rename_group(&self, id: GroupId, name: String) -> Pending<()> {
+        admin::rename_group(&self.admin(), id, name)
+    }
     fn delete_group(&self, id: GroupId) -> Pending<()> {
         admin::delete_group(&self.admin(), id)
+    }
+    fn org_settings(&self) -> Pending<OrgSettings> {
+        admin::org_settings(&self.admin())
+    }
+    fn set_org_settings(&self, settings: OrgSettings) -> Pending<OrgSettings> {
+        admin::set_org_settings(&self.admin(), settings)
     }
     fn infrastructure(&self) -> Pending<Infrastructure> {
         let call = self.call(Request::Status);
@@ -1032,10 +1144,10 @@ impl Backend for IpcBackend {
                 LoginState::LoggedIn(me) => vec![InfraNode {
                     name: me.coordinator.to_string(),
                     detail: "Coordinador".into(),
-                    path: if matches!(status.session, SessionState::Connected) {
-                        PeerPath::Direct { latency_ms: 0 }
-                    } else {
-                        PeerPath::Connecting
+                    path: match status.session {
+                        SessionState::Connected => PeerPath::Online,
+                        SessionState::Connecting | SessionState::Idle => PeerPath::Connecting,
+                        _ => PeerPath::Offline { since: None },
                     },
                     exit: false,
                 }],
@@ -1097,6 +1209,9 @@ impl Backend for IpcBackend {
     }
     fn withdraw_request(&self, id: RequestId) -> Pending<()> {
         admin::withdraw_request(&self.admin(), id)
+    }
+    fn update_request(&self, id: RequestId, change: Change) -> Pending<Submitted> {
+        admin::update_request(&self.admin(), id, change)
     }
     /// The coordinator has no call to ask an author for an update; the
     /// author is told when their request goes stale.

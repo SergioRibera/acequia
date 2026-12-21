@@ -31,6 +31,12 @@ use super::{
 
 const INDEX: Kind = Kind {
     name: "index",
+    magic: b"acequia-networks v2\n",
+};
+/// The index before networks kept when they were revoked; read once and
+/// written back as [`INDEX`].
+const INDEX_V1: Kind = Kind {
+    name: "index",
     magic: b"acequia-networks v1\n",
 };
 const ACTIVE: Kind = Kind {
@@ -76,6 +82,51 @@ pub struct SavedNetwork {
     pub checked_at: Option<u64>,
     /// The account the device belongs to there, once known.
     pub account: Option<String>,
+    /// When the device learned the organization revoked or rejected it
+    /// (Unix seconds).
+    pub revoked_at: Option<u64>,
+}
+
+impl SavedNetwork {
+    /// Records that the device stands as `standing` there since `now`
+    /// (Unix seconds); a revocation keeps the time it was first learned.
+    pub fn set_standing(&mut self, standing: Standing, now: u64) {
+        if standing == Standing::Revoked {
+            self.revoked_at.get_or_insert(now);
+        } else {
+            self.revoked_at = None;
+        }
+        self.standing = standing;
+    }
+}
+
+/// [`SavedNetwork`] as the first index layout stored it.
+#[derive(Deserialize)]
+struct SavedNetworkV1 {
+    id: OrgId,
+    label: NetworkLabel,
+    org_name: Option<OrgName>,
+    added_at: u64,
+    last_active_at: Option<u64>,
+    standing: Standing,
+    checked_at: Option<u64>,
+    account: Option<String>,
+}
+
+impl From<SavedNetworkV1> for SavedNetwork {
+    fn from(v1: SavedNetworkV1) -> Self {
+        Self {
+            id: v1.id,
+            label: v1.label,
+            org_name: v1.org_name,
+            added_at: v1.added_at,
+            last_active_at: v1.last_active_at,
+            standing: v1.standing,
+            checked_at: v1.checked_at,
+            account: v1.account,
+            revoked_at: None,
+        }
+    }
 }
 
 /// The `networks/` directory of a state directory.
@@ -106,7 +157,17 @@ impl NetworkStore {
     ///
     /// [`StateError`] when the index exists but cannot be used.
     pub fn index(&self) -> Result<Vec<SavedNetwork>, StateError> {
-        Ok(optional(read_file(&self.file(INDEX), MAX_SMALL_FILE))?.unwrap_or_default())
+        match optional(read_file(&self.file(INDEX), MAX_SMALL_FILE)) {
+            Ok(index) => Ok(index.unwrap_or_default()),
+            Err(error @ StateError::Malformed { .. }) => {
+                let Ok(v1) = read_file::<Vec<SavedNetworkV1>>(&self.file(INDEX_V1), MAX_SMALL_FILE)
+                else {
+                    return Err(error);
+                };
+                Ok(v1.into_iter().map(SavedNetwork::from).collect())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Replaces the index.
@@ -233,7 +294,44 @@ mod tests {
             standing: Standing::Ready,
             checked_at: None,
             account: None,
+            revoked_at: None,
         }
+    }
+
+    #[test]
+    fn a_first_layout_index_is_read() {
+        #[derive(Serialize)]
+        struct V1 {
+            id: OrgId,
+            label: NetworkLabel,
+            org_name: Option<OrgName>,
+            added_at: u64,
+            last_active_at: Option<u64>,
+            standing: Standing,
+            checked_at: Option<u64>,
+            account: Option<String>,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateDir::from(dir.path().join("state"));
+        let store = NetworkStore::of(&state);
+        let old = vec![V1 {
+            id: org(1),
+            label: NetworkLabel::try_from("Trabajo").unwrap(),
+            org_name: None,
+            added_at: 1_000,
+            last_active_at: Some(2_000),
+            standing: Standing::Revoked,
+            checked_at: Some(3_000),
+            account: Some("ana".to_owned()),
+        }];
+        write_file(&store.file(INDEX_V1), &old).unwrap();
+        let read = store.index().unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].account.as_deref(), Some("ana"));
+        assert_eq!(read[0].standing, Standing::Revoked);
+        assert_eq!(read[0].revoked_at, None);
+        store.save_index(&read).unwrap();
+        assert_eq!(store.index().unwrap(), read);
     }
 
     #[test]

@@ -513,7 +513,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::Enrollment(_)
             | Request::LoginStart(_)
             | Request::LinkLogin(_)
-            | Request::Networks => Err(IpcError::Malformed),
+            | Request::Networks
+            | Request::Ping { .. } => Err(IpcError::Malformed),
         }
     }
 
@@ -915,6 +916,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                     peers = netmap.peers.len(),
                     "netmap applied"
                 );
+                self.set_active_account(netmap.names.account.clone());
                 let changes = self.mesh.peers_mut().set_netmap(netmap, changes.as_ref());
                 self.apply_view(&changes).await;
             }
@@ -1176,6 +1178,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             &self.failures_tx,
         );
         self.shared.set_engine(Some(Arc::clone(&engine)));
+        self.shared
+            .set_probe(Some(crate::status::Running::probe(&engine, &io)));
         self.tunnel = Some(Running {
             engine,
             io: Arc::clone(&io),
@@ -1200,6 +1204,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
     fn close_tunnel(&mut self) {
         if self.tunnel.take().is_some() {
             self.shared.set_engine(None);
+            self.shared.set_probe(None);
         }
         self.mesh.forget_allowed();
         while self.failures.try_recv().is_ok() {}

@@ -4,16 +4,18 @@ use freya::prelude::*;
 
 use super::network::root_header;
 use super::{loaded, page, pair};
-use crate::backend::{GroupId, NewProvider, UserId, UserState};
+use crate::backend::{
+    DeviceId, Feature, GroupId, MyDevice, NewProvider, OrgSettings, UserId, UserState,
+};
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
     Action, AddLink, Banner, Btn, CardMode, ChipItem, ChipTone, ConfirmDialog, EmptyState, NavRow,
     ResultRow, RuleCard, SearchField, Snack, StackHeader, TextField, TileTone, Tone, Trailing,
-    avatar, card, device_icon, hint, keyed, lead, line, meta, rows, section, sentence, status_mark,
-    text, tile,
+    action_bar, avatar, card, device_icon, hint, keyed, lead, line, meta, modal, rows, section,
+    sentence, status_mark, text, tile,
 };
 use crate::ui::nav::Route;
-use crate::ui::store::{run, use_backend, use_load, use_store};
+use crate::ui::store::{Store, run, use_backend, use_load, use_store};
 use crate::ui::theme::use_look;
 
 /// A02 Admin inicio.
@@ -25,6 +27,15 @@ impl Component for AdminHome {
         let p = use_look().palette;
         let store = use_store();
         let overview = use_load(|b| b.admin_overview());
+        let backend = use_backend();
+        let identity = backend.offers(Feature::IdentityProviders);
+        let federation = backend.offers(Feature::Federation);
+        let owner = store
+            .status
+            .read()
+            .as_ref()
+            .and_then(|s| s.admin)
+            .is_some_and(|roles| roles.owner);
         let body = loaded(
             &overview.state.read(),
             p,
@@ -77,18 +88,34 @@ impl Component for AdminHome {
                                 .value(format!("{} activos", o.exit_nodes))
                                 .on_press(go(Route::ExitNodes))
                                 .into_element(),
-                            NavRow::new(IconName::Server, "Infraestructura")
-                                .value(format!("{} con avisos", o.infra_warnings))
-                                .on_press(go(Route::Infrastructure))
-                                .into_element(),
-                            NavRow::new(IconName::Key, "Identidad")
-                                .value(format!("{} proveedores", o.providers))
-                                .on_press(go(Route::Identity))
-                                .into_element(),
-                            NavRow::new(IconName::Share, "Federación")
-                                .value(format!("{} organización", o.federations))
-                                .on_press(go(Route::Federations))
-                                .into_element(),
+                            counted(
+                                NavRow::new(IconName::Server, "Infraestructura"),
+                                o.infra_warnings,
+                                "con avisos",
+                            )
+                            .on_press(go(Route::Infrastructure))
+                            .into_element(),
+                        ]
+                        .into_iter()
+                        .chain(identity.then(|| {
+                            counted(
+                                NavRow::new(IconName::Key, "Identidad"),
+                                o.providers,
+                                "proveedores",
+                            )
+                            .on_press(go(Route::Identity))
+                            .into_element()
+                        }))
+                        .chain(federation.then(|| {
+                            counted(
+                                NavRow::new(IconName::Share, "Federación"),
+                                o.federations,
+                                "organización",
+                            )
+                            .on_press(go(Route::Federations))
+                            .into_element()
+                        }))
+                        .chain([
                             NavRow::new(IconName::Building, "Compartidos")
                                 .trailing(Trailing::Count(o.shares))
                                 .on_press(go(Route::Shares))
@@ -96,13 +123,31 @@ impl Component for AdminHome {
                             NavRow::new(IconName::Shield, "Roles")
                                 .on_press(go(Route::Roles))
                                 .into_element(),
-                        ],
+                            if owner {
+                                NavRow::new(IconName::Sliders, "Ajustes de la organización")
+                            } else {
+                                NavRow::new(IconName::Sliders, "Ajustes de la organización")
+                                    .value("Solo lectura")
+                            }
+                            .on_press(go(Route::OrgSettings))
+                            .into_element(),
+                        ])
+                        .collect(),
                     )
                     .into_element(),
                 ]
             },
         );
         page(root_header(store), body, None)
+    }
+}
+
+/// `row` with `count` and its noun as value, or a plain link when the
+/// backend has no count.
+fn counted(row: NavRow, count: Option<u32>, noun: &str) -> NavRow {
+    match count {
+        Some(n) => row.value(format!("{n} {noun}")),
+        None => row,
     }
 }
 
@@ -125,22 +170,43 @@ impl Component for ApprovalsScreen {
             |list| {
                 if list.is_empty() {
                     let backend = backend.clone();
-                    return vec![
-                    EmptyState::new(IconName::Check, "No hay dispositivos esperando", "Los nuevos ingresos que necesiten aprobación aparecen acá.").into_element(),
-                    card(p)
-                        .child(NavRow::new(IconName::Shield, "Aprobar a miembros con cuenta").trailing(Trailing::Toggle { on: *members.read(), locked: false }).on_press(move || {
-                            let next = !*members.read();
-                            members.set(next);
-                            crate::ui::store::detach({
-                                let f = backend.set_approve_members(next);
-                                async move {
-                                    let _ = f.await;
-                                }
-                            });
-                        }))
+                    let mut empty = vec![
+                        EmptyState::new(
+                            IconName::Check,
+                            "No hay dispositivos esperando",
+                            "Los nuevos ingresos que necesiten aprobación aparecen acá.",
+                        )
                         .into_element(),
-                    hint("Con esto activo, solo los dispositivos que entran por invitación esperan aprobación.", p).into_element(),
-                ];
+                    ];
+                    if backend.offers(Feature::ApproveMembers) {
+                        empty.push(
+                            card(p)
+                                .child(
+                                    NavRow::new(IconName::Shield, "Aprobar a miembros con cuenta")
+                                        .trailing(Trailing::Toggle {
+                                            on: *members.read(),
+                                            locked: false,
+                                        })
+                                        .on_press(move || {
+                                            let next = !*members.read();
+                                            members.set(next);
+                                            let future = backend.set_approve_members(next);
+                                            crate::ui::store::detach(async move {
+                                                if let Err(e) = future.await {
+                                                    members.set(!next);
+                                                    store.snack(Snack::error(
+                                                        "approve-members",
+                                                        format!("No se pudo cambiar: {e}"),
+                                                    ));
+                                                }
+                                            });
+                                        }),
+                                )
+                                .into_element(),
+                        );
+                        empty.push(hint("Con esto activo, solo los dispositivos que entran por invitación esperan aprobación.", p).into_element());
+                    }
+                    return empty;
                 }
                 let mut items = Vec::new();
                 for a in list {
@@ -461,18 +527,23 @@ impl Component for UserScreen {
                 });
                 out.push(chips.into_element());
                 out.push(section("Dispositivos", p).into_element());
-                out.push(
-                    rows(
-                        p,
-                        u.devices
-                            .iter()
-                            .map(|d| super::settings::my_device_row(d, store))
-                            .collect(),
-                    )
-                    .into_element(),
-                );
+                if u.devices.is_empty() {
+                    out.push(hint("No tiene dispositivos en la red.", p).into_element());
+                } else {
+                    out.push(
+                        rows(
+                            p,
+                            u.devices
+                                .iter()
+                                .map(|d| person_device_row(id, d, store))
+                                .collect(),
+                        )
+                        .into_element(),
+                    );
+                }
                 let admin = s.admin;
                 let suspended = s.state == UserState::Suspended;
+                let can_suspend = backend_suspend.offers(Feature::SuspendUser);
                 out.push(
                     rows(
                         p,
@@ -505,6 +576,9 @@ impl Component for UserScreen {
                                     });
                                 })
                                 .into_element(),
+                        ]
+                        .into_iter()
+                        .chain(can_suspend.then(|| {
                             NavRow::new(
                                 IconName::Ban,
                                 if suspended {
@@ -535,12 +609,13 @@ impl Component for UserScreen {
                                     }
                                 });
                             })
-                            .into_element(),
-                            NavRow::new(IconName::Trash, "Eliminar usuario")
-                                .destructive()
-                                .on_press(move || confirm.set(true))
-                                .into_element(),
-                        ],
+                            .into_element()
+                        }))
+                        .chain([NavRow::new(IconName::Trash, "Eliminar usuario")
+                            .destructive()
+                            .on_press(move || confirm.set(true))
+                            .into_element()])
+                        .collect(),
                     )
                     .into_element(),
                 );
@@ -625,20 +700,75 @@ impl Component for GroupsScreen {
                 vec![rows(p, items).into_element(), hint("Un grupo junta personas o dispositivos. Las reglas dicen a qué llega cada grupo; sin regla, no hay acceso.", p).into_element()]
             },
         );
+        let backend = use_backend();
+        let look = use_look();
+        let mut creating = use_state(|| false);
+        let name = use_state(String::new);
+        let busy = use_state(|| false);
+        let error = use_state(|| None::<String>);
         page(
             StackHeader::new("Grupos", store.back_action()).action(
                 IconName::Plus,
                 "Nuevo grupo",
                 move || {
-                    store.snack(Snack::info(
-                        "group",
-                        "Creá grupos desde el editor de reglas",
-                    ));
+                    let (mut name, mut error) = (name, error);
+                    name.set(String::new());
+                    error.set(None);
+                    creating.set(true);
                 },
             ),
             body,
             None,
         )
+        .maybe(*creating.read(), |r| {
+            let create = move || {
+                let mut error = error;
+                let wanted = name.read().trim().to_owned();
+                if wanted.is_empty() {
+                    error.set(Some("Poné un nombre para el grupo.".into()));
+                    return;
+                }
+                let future = backend.create_group(wanted);
+                run(busy, future, move |r| match r {
+                    Ok(id) => {
+                        creating.set(false);
+                        groups.reload();
+                        store.bump();
+                        store.snack(Snack::success("group", "Grupo creado"));
+                        store.go(Route::Group(id));
+                    }
+                    Err(e) => error.set(Some(e.to_string())),
+                });
+            };
+            let submit = create.clone();
+            let content = rect()
+                .width(Size::fill())
+                .spacing(16.)
+                .child(line("Nuevo grupo", 16., 600, p.ink))
+                .child(
+                    TextField::new(name)
+                        .label("Nombre")
+                        .placeholder("Por ejemplo, devs")
+                        .helper("Después sumás personas y lo usás en las reglas")
+                        .error(error.read().clone())
+                        .auto_focus()
+                        .on_submit(submit),
+                )
+                .child(pair(
+                    Btn::new("Cancelar")
+                        .secondary()
+                        .on_press(move || creating.set(false)),
+                    Btn::new("Crear grupo")
+                        .loading(*busy.read())
+                        .on_press(create),
+                ));
+            r.child(modal(
+                p,
+                look.form.is_phone(),
+                Action::new(move || creating.set(false)),
+                content.into_element(),
+            ))
+        })
     }
 }
 
@@ -692,11 +822,38 @@ impl Component for GroupScreen {
                     label: "Agregar".into(),
                     on_press: Action::new(move || store.go(Route::Users)),
                 });
+                let rename = {
+                    let backend = backend.clone();
+                    let current = g.summary.name.clone();
+                    move || {
+                        let wanted = name.read().trim().to_owned();
+                        if wanted.is_empty() || wanted == current {
+                            return;
+                        }
+                        let future = backend.rename_group(id, wanted);
+                        crate::ui::store::detach(async move {
+                            match future.await {
+                                Ok(()) => {
+                                    group.reload();
+                                    store.bump();
+                                    store.snack(Snack::success("group", "Nombre guardado"));
+                                }
+                                Err(e) => store.snack(Snack::error(
+                                    "group",
+                                    format!("No se pudo renombrar: {e}"),
+                                )),
+                            }
+                        });
+                    }
+                };
+                let field = TextField::new(name).label("Nombre").on_submit(rename);
+                let field = if g.zone.is_empty() {
+                    field.helper("Enter para guardar el nombre")
+                } else {
+                    field.helper(format!("También es su zona DNS: {}", g.zone))
+                };
                 let mut out = vec![
-                    TextField::new(name)
-                        .label("Nombre")
-                        .helper(format!("También es su zona DNS: {}", g.zone))
-                        .into_element(),
+                    field.into_element(),
                     section(
                         format!(
                             "Miembros, {}",
@@ -764,16 +921,337 @@ impl Component for GroupScreen {
                     let future = backend.delete_group(id);
                     run(busy, future, move |r| {
                         confirm.set(false);
-                        if r.is_ok() {
-                            store.back();
-                            store.bump();
-                            store.snack(Snack::success("group", "Grupo eliminado"));
+                        match r {
+                            Ok(()) => {
+                                store.back();
+                                store.bump();
+                                store.snack(Snack::success("group", "Grupo eliminado"));
+                            }
+                            Err(e) => store
+                                .snack(Snack::error("group", format!("No se pudo eliminar: {e}"))),
                         }
                     });
                 }),
                 on_cancel: Action::new(move || confirm.set(false)),
             })
         })
+    }
+}
+
+/// One device of a person on A09: opens it to rename or revoke it.
+fn person_device_row(user: UserId, device: &MyDevice, store: Store) -> Element {
+    let id = device.id;
+    let mut detail = Vec::new();
+    if device.this_device {
+        detail.push("Este dispositivo".to_owned());
+    }
+    if !device.os.is_empty() {
+        detail.push(device.os.clone());
+    }
+    keyed(
+        id.0,
+        ResultRow::new(
+            device_icon(device.kind),
+            device.name.clone(),
+            sentence(&detail),
+        )
+        .on_press(move || store.go(Route::PersonDevice { user, device: id })),
+    )
+}
+
+/// Dispositivo de una persona (from A09): rename or revoke it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PersonDeviceScreen {
+    pub user: UserId,
+    pub device: DeviceId,
+}
+
+impl Component for PersonDeviceScreen {
+    fn render(&self) -> impl IntoElement {
+        let p = use_look().palette;
+        let store = use_store();
+        let backend = use_backend();
+        let (user_id, device_id) = (self.user, self.device);
+        let user = use_load(move |b| b.user(user_id));
+        let name = use_state(String::new);
+        let mut confirm = use_state(|| false);
+        let busy = use_state(|| false);
+        let found = user.state.read().ready().map(|u| {
+            (
+                u.summary.name.clone(),
+                u.devices.iter().find(|d| d.id == device_id).cloned(),
+            )
+        });
+        let title = found
+            .as_ref()
+            .and_then(|(_, d)| d.as_ref().map(|d| d.name.clone()))
+            .unwrap_or_default();
+        let rename_backend = backend.clone();
+        let body = loaded(
+            &user.state.read(),
+            p,
+            move || user.reload(),
+            |u| {
+                let Some(device) = u.devices.iter().find(|d| d.id == device_id) else {
+                    return vec![
+                        EmptyState::new(
+                            IconName::Laptop,
+                            "Ya no está en la red",
+                            "Este dispositivo fue revocado o eliminado.",
+                        )
+                        .into_element(),
+                    ];
+                };
+                let mut name = name;
+                if name.read().is_empty() {
+                    name.set(device.name.clone());
+                }
+                let current = device.name.clone();
+                let backend = rename_backend.clone();
+                let rename = move || {
+                    let wanted = name.read().trim().to_owned();
+                    if wanted.is_empty() || wanted == current {
+                        return;
+                    }
+                    let future = backend.rename_device(device_id, wanted);
+                    crate::ui::store::detach(async move {
+                        match future.await {
+                            Ok(()) => {
+                                user.reload();
+                                store.bump();
+                                store.snack(Snack::success("device", "Nombre guardado"));
+                            }
+                            Err(e) => store.snack(Snack::error(
+                                "device",
+                                format!("No se pudo renombrar: {e}"),
+                            )),
+                        }
+                    });
+                };
+                let mut detail = vec![format!("De {}", u.summary.name)];
+                if !device.os.is_empty() {
+                    detail.push(device.os.clone());
+                }
+                vec![
+                    rect()
+                        .horizontal()
+                        .content(Content::flex())
+                        .cross_align(Alignment::center())
+                        .spacing(12.)
+                        .padding(12.)
+                        .width(Size::fill())
+                        .background(p.surface)
+                        .child(tile(device_icon(device.kind), TileTone::Neutral, p))
+                        .child(
+                            rect()
+                                .width(Size::flex(1.))
+                                .spacing(2.)
+                                .child(line(device.name.clone(), 14., 600, p.ink))
+                                .child(meta(&detail, 12., p.ink_subtle)),
+                        )
+                        .into_element(),
+                    TextField::new(name)
+                        .label("Nombre del dispositivo")
+                        .helper("Letras minúsculas, números y guiones. Enter para guardar")
+                        .on_submit(rename)
+                        .into_element(),
+                    rows(
+                        p,
+                        vec![
+                            NavRow::new(IconName::Trash, "Revocar dispositivo")
+                                .destructive()
+                                .on_press(move || confirm.set(true))
+                                .into_element(),
+                        ],
+                    )
+                    .into_element(),
+                    hint(
+                        "Al revocarlo se desconecta enseguida y pierde acceso a la red. Para volver tiene que entrar de nuevo con una invitación.",
+                        p,
+                    )
+                    .into_element(),
+                ]
+            },
+        );
+        let owner = found.map(|(owner, _)| owner).unwrap_or_default();
+        let device_name = title.clone();
+        page(StackHeader::new(title, store.back_action()), body, None).maybe(
+            *confirm.read(),
+            |r| {
+                r.child(ConfirmDialog {
+                    title: format!("¿Revocar {device_name}?"),
+                    body: format!(
+                        "El dispositivo de {owner} se desconecta y pierde acceso a la red. No se puede deshacer."
+                    ),
+                    confirm: "Revocar".into(),
+                    danger: true,
+                    busy: *busy.read(),
+                    on_confirm: Action::new(move || {
+                        let future = backend.revoke_device(device_id);
+                        run(busy, future, move |r| {
+                            confirm.set(false);
+                            match r {
+                                Ok(()) => {
+                                    store.back();
+                                    store.bump();
+                                    store.snack(Snack::success("device", "Dispositivo revocado"));
+                                }
+                                Err(e) => store.snack(Snack::error(
+                                    "device",
+                                    format!("No se pudo revocar: {e}"),
+                                )),
+                            }
+                        });
+                    }),
+                    on_cancel: Action::new(move || confirm.set(false)),
+                })
+            },
+        )
+    }
+}
+
+/// Ajustes de la organización: owners change them, other roles read them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct OrgSettingsScreen;
+
+impl Component for OrgSettingsScreen {
+    fn render(&self) -> impl IntoElement {
+        let p = use_look().palette;
+        let store = use_store();
+        let backend = use_backend();
+        let settings = use_load(|b| b.org_settings());
+        let stale = use_state(String::new);
+        let expiry = use_state(String::new);
+        let busy = use_state(|| false);
+        let error = use_state(|| None::<String>);
+        let owner = store
+            .status
+            .read()
+            .as_ref()
+            .and_then(|s| s.admin)
+            .is_some_and(|roles| roles.owner);
+        let current = settings.state.read().ready().copied();
+        let body = loaded(
+            &settings.state.read(),
+            p,
+            move || settings.reload(),
+            |s| {
+                let (mut stale, mut expiry) = (stale, expiry);
+                if stale.read().is_empty() {
+                    stale.set(s.posture_stale_hours.to_string());
+                }
+                if expiry.read().is_empty() {
+                    expiry.set(s.request_expiry_days.to_string());
+                }
+                let base = *s;
+                let tokens = base.people_admins_create_tokens;
+                let backend = backend.clone();
+                let field = |value: State<String>, label: &str, helper: &str| {
+                    let field = TextField::new(value).label(label).helper(helper);
+                    if owner { field } else { field.read_only() }
+                };
+                let mut out = vec![
+                    field(
+                        stale,
+                        "Postura vencida después de (horas)",
+                        "Un informe de postura más viejo cuenta como no cumplido. De 1 a 720.",
+                    )
+                    .error(error.read().clone())
+                    .into_element(),
+                    field(
+                        expiry,
+                        "Las solicitudes vencen a los (días)",
+                        "De 1 a 90. Una solicitud vencida ya no se puede aprobar.",
+                    )
+                    .into_element(),
+                    rows(
+                        p,
+                        vec![
+                            NavRow::new(IconName::Key, "Admin de personas crea tokens")
+                                .trailing(Trailing::Toggle {
+                                    on: tokens,
+                                    locked: !owner,
+                                })
+                                .enabled(owner)
+                                .on_press(move || {
+                                    let future = backend.set_org_settings(OrgSettings {
+                                        people_admins_create_tokens: !tokens,
+                                        ..base
+                                    });
+                                    crate::ui::store::detach(async move {
+                                        match future.await {
+                                            Ok(_) => settings.reload(),
+                                            Err(e) => store.snack(Snack::error(
+                                                "settings",
+                                                format!("No se pudo cambiar: {e}"),
+                                            )),
+                                        }
+                                    });
+                                })
+                                .into_element(),
+                        ],
+                    )
+                    .into_element(),
+                    hint(
+                        "Con esto activo, quien tenga el rol Admin de personas puede crear tokens de API de su propio rol.",
+                        p,
+                    )
+                    .into_element(),
+                ];
+                if !owner {
+                    out.push(
+                        Banner::new(
+                            Tone::Info,
+                            "Solo lectura",
+                            "Solo un propietario cambia los ajustes de la organización.",
+                        )
+                        .into_element(),
+                    );
+                }
+                out
+            },
+        );
+        let bar = current.filter(|_| owner).map(|base| {
+            action_bar(
+                None,
+                vec![
+                    Btn::new("Guardar")
+                        .fill()
+                        .loading(*busy.read())
+                        .on_press(move || {
+                            let mut error = error;
+                            let (Ok(hours), Ok(days)) = (
+                                stale.read().trim().parse::<u32>(),
+                                expiry.read().trim().parse::<u32>(),
+                            ) else {
+                                error.set(Some("Escribí números enteros.".into()));
+                                return;
+                            };
+                            error.set(None);
+                            let future = backend.set_org_settings(OrgSettings {
+                                posture_stale_hours: hours,
+                                request_expiry_days: days,
+                                ..base
+                            });
+                            run(busy, future, move |r| match r {
+                                Ok(_) => {
+                                    settings.reload();
+                                    store.snack(Snack::success("settings", "Ajustes guardados"));
+                                }
+                                Err(e) => error.set(Some(e.to_string())),
+                            });
+                        })
+                        .into_element(),
+                ],
+                p,
+            )
+            .into_element()
+        });
+        page(
+            StackHeader::new("Ajustes de la organización", store.back_action()),
+            body,
+            bar,
+        )
     }
 }
 

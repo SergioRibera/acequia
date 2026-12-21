@@ -49,8 +49,8 @@ pub use types::{
     EnrollmentView, Event, ExitNode, ExitNodeInfo, ExitServing, ExitStatus, ExitUse, InvitePreview,
     IpcError, Join, JoinError, Login, LoginStartRequest, LoginState, MAX_NETWORKS, Membership,
     NetmapInfo, NetworkError, NetworkInfo, NetworkLabel, NetworkLabelError, NetworkState, Networks,
-    OperatorName, OperatorNameError, PeerInfo, PeerPage, PinMismatch, PostureState, Preferences,
-    PreferencesUpdate, Reply, Request, Response, SelfDevice, SessionState, Status,
+    OperatorName, OperatorNameError, PeerInfo, PeerPage, PeerPath, PinMismatch, Pong, PostureState,
+    Preferences, PreferencesUpdate, Reply, Request, Response, SelfDevice, SessionState, Status,
     SwitchConfirmation, SwitchProgress, SwitchStep, SystemDns, Topics, Traffic, TunnelState,
     UNREACHABLE_AFTER_SECS,
 };
@@ -71,6 +71,10 @@ pub const MAX_ADMIN_REQUEST_BYTES: usize = 256 * 1024;
 /// before answering [`IpcError::Timeout`]; below [`REPLY_WAIT`] so the
 /// requester gets that answer instead of a dropped connection.
 pub const ADMIN_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// How long the service waits for the answer to a [`Request::Ping`]
+/// before answering it unanswered.
+pub const PING_WAIT: Duration = Duration::from_secs(3);
 
 /// Admin calls the service relays at once; more are answered
 /// [`IpcError::Busy`].

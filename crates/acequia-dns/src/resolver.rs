@@ -240,6 +240,9 @@ impl Resolver {
             }
             Verdict::Block => {
                 Counters::bump(&self.counters.blocked);
+                self.counters
+                    .blocked_hourly
+                    .bump(crate::stats::current_hour());
                 tracing::debug!(name = %query.name(), qtype = %query.query_type(), "blocked");
                 blocked(&mut response, query, &filter);
                 return response;

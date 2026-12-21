@@ -24,12 +24,12 @@ use istmo::Runtime;
 use istmo_clipboard::{ClipboardClient, CopyText};
 use istmo_notifications::{Action as NotificationAction, Notification, NotificationsClient};
 use istmo_opener::OpenerClient;
-use istmo_share::{ShareClient, ShareRequest};
+use istmo_share::{ShareClient, ShareFile, ShareOutcome, ShareRequest};
 
 use crate::backend::Notice;
 use crate::backend::offload::{detach, offload};
 use crate::ui::background::{BackgroundState, BatteryState, Later, NotificationAccess, SystemPage};
-use crate::ui::shell::{PasteFuture, Platform};
+use crate::ui::shell::{Exported, PasteFuture, Platform, PlatformFuture};
 
 /// How long a copied secret stays on the clipboard: long enough to paste
 /// it into a message, short enough that it does not linger. The clear
@@ -217,10 +217,20 @@ impl Platform for IstmoPlatform {
         });
     }
 
-    fn set_autostart(&self, on: bool) {
+    fn autostart_available(&self) -> bool {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if let Some(client) = self.autostart.clone() {
-            detach("acequia-autostart", move || async move {
+        return self.autostart.is_some();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        false
+    }
+
+    fn set_autostart(&self, on: bool) -> PlatformFuture<Result<(), String>> {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let Some(client) = self.autostart.clone() else {
+                return Box::pin(async { Err("no disponible en este sistema".to_owned()) });
+            };
+            let changed = offload("acequia-autostart", move || async move {
                 let result = if on {
                     client
                         .enable(istmo_autostart::AutostartOptions::default())
@@ -229,13 +239,59 @@ impl Platform for IstmoPlatform {
                 } else {
                     client.disable().await.map(|_| ())
                 };
-                if let Err(e) = result {
+                result.map_err(|e| {
                     log::warn!("autostart not changed: {e}");
-                }
+                    e.to_string()
+                })
             });
+            Box::pin(async move {
+                changed
+                    .await
+                    .unwrap_or_else(|_| Err("el sistema no respondió".to_owned()))
+            })
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        log::debug!("autostart is a desktop setting; asked for {on}");
+        {
+            log::debug!("autostart is a desktop setting; asked for {on}");
+            Box::pin(async { Err("solo en escritorio".to_owned()) })
+        }
+    }
+
+    fn export_text(&self, name: &str, text: String) -> PlatformFuture<Result<Exported, String>> {
+        let share = self.share.clone();
+        let clipboard = self.clipboard.clone();
+        let name = name.to_owned();
+        let fallback = text.clone();
+        let work = offload("acequia-export", move || async move {
+            if let Some(share) = share {
+                let file =
+                    ShareFile::bytes(name, text.clone().into_bytes()).with_mime_type("text/plain");
+                match share.share(ShareRequest::files([file])).await {
+                    Ok(ShareOutcome::Dismissed) => return Some(Ok(Exported::Dismissed)),
+                    Ok(_) => return Some(Ok(Exported::Shared)),
+                    // Linux has no share sheet: the clipboard takes it.
+                    Err(e) => log::info!("share sheet cannot take the file: {e}"),
+                }
+            }
+            let clipboard = clipboard?;
+            Some(
+                clipboard
+                    .copy_text(CopyText::plain(text))
+                    .await
+                    .map(|()| Exported::Copied)
+                    .map_err(|e| e.to_string()),
+            )
+        });
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(result)) => result,
+                // No clipboard plugin: Freya's, on this thread.
+                Ok(None) => Clipboard::set(fallback)
+                    .map(|()| Exported::Copied)
+                    .map_err(|e| format!("{e:?}")),
+                Err(_) => Err("el sistema no respondió".to_owned()),
+            }
+        })
     }
 
     fn foreground(&self) -> bool {

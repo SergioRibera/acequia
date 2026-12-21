@@ -11,21 +11,84 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use acequia_core::control::admin::Notice;
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgId, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
 use acequia_ipc::{
-    BlocklistStatus, DnsStats, DnsStatus, Event, ExitNodeInfo, ExitStatus, JoinError, LoginState,
-    NetmapInfo, Networks, PeerInfo, PeerPage, PostureState, Preferences, SelfDevice, SessionState,
-    Status, SwitchProgress, SystemDns, Topics, Traffic, TunnelState,
+    BlocklistStatus, DnsStats, DnsStatus, Event, ExitNodeInfo, ExitStatus, IpcError, JoinError,
+    LoginState, NetmapInfo, Networks, PeerInfo, PeerPage, Pong, PostureState, Preferences,
+    SelfDevice, SessionState, Status, SwitchProgress, SystemDns, Topics, Traffic, TunnelState,
 };
 use tokio::sync::watch;
 
+use crate::dataplane::{PacketIo, PathInfo, PeerPaths};
 use crate::engine::Engine;
 use crate::logs::LogRing;
+
+/// What the read model asks the running tunnel: how packets reach each
+/// peer, and an echo to one of them.
+pub trait TunnelProbe: Send + Sync + fmt::Debug {
+    /// The path to `peer` now.
+    fn path(&self, peer: DeviceId) -> PathInfo;
+
+    /// Sends one echo to `peer` and waits up to
+    /// [`acequia_ipc::PING_WAIT`] for its reply.
+    fn ping(&self, peer: DeviceId) -> Pin<Box<dyn Future<Output = Pong> + Send + '_>>;
+}
+
+/// The [`TunnelProbe`] of a running engine and its data plane.
+pub struct Running<P> {
+    engine: Arc<Engine>,
+    io: Arc<P>,
+}
+
+impl<P> fmt::Debug for Running<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Running").finish_non_exhaustive()
+    }
+}
+
+impl<P: PacketIo + PeerPaths + 'static> Running<P> {
+    /// The probe of `engine` sending through `io`.
+    #[must_use]
+    pub fn probe(engine: &Arc<Engine>, io: &Arc<P>) -> Arc<dyn TunnelProbe> {
+        Arc::new(Self {
+            engine: Arc::clone(engine),
+            io: Arc::clone(io),
+        })
+    }
+}
+
+impl<P: PacketIo + PeerPaths + 'static> TunnelProbe for Running<P> {
+    fn path(&self, peer: DeviceId) -> PathInfo {
+        self.io.path(peer)
+    }
+
+    fn ping(&self, peer: DeviceId) -> Pin<Box<dyn Future<Output = Pong> + Send + '_>> {
+        Box::pin(async move {
+            let rtt = match self
+                .engine
+                .ping(&*self.io, peer, acequia_ipc::PING_WAIT)
+                .await
+            {
+                Ok(rtt) => rtt,
+                Err(error) => {
+                    tracing::debug!(%error, "echo not sent");
+                    None
+                }
+            };
+            Pong {
+                rtt,
+                path: self.io.path(peer).path,
+            }
+        })
+    }
+}
 
 /// Who may read an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +160,7 @@ pub struct Shared {
     peers: RwLock<Arc<PeerList>>,
     online: RwLock<HashSet<DeviceId>>,
     engine: RwLock<Option<Arc<Engine>>>,
+    probe: RwLock<Option<Arc<dyn TunnelProbe>>>,
     posture: RwLock<PostureState>,
     resolver: Arc<Resolver>,
     logs: Arc<LogRing>,
@@ -123,6 +187,7 @@ impl Shared {
             peers: RwLock::default(),
             online: RwLock::default(),
             engine: RwLock::new(None),
+            probe: RwLock::new(None),
             posture: RwLock::default(),
             resolver,
             logs,
@@ -145,6 +210,28 @@ impl Shared {
 
     pub fn set_engine(&self, engine: Option<Arc<Engine>>) {
         *write(&self.engine) = engine;
+    }
+
+    /// What paths and echoes are asked of from now on (`None`: the tunnel
+    /// is down).
+    pub fn set_probe(&self, probe: Option<Arc<dyn TunnelProbe>>) {
+        *write(&self.probe) = probe;
+    }
+
+    /// Sends one echo to `peer` through the tunnel and waits for it.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::Invalid`] when `peer` is not a peer of the node,
+    /// [`IpcError::Failed`] while the tunnel is down.
+    pub async fn ping(&self, peer: DeviceId) -> Result<Pong, IpcError> {
+        if !read(&self.peers).peers.iter().any(|known| known.id == peer) {
+            return Err(IpcError::Invalid("not a peer of this device".to_owned()));
+        }
+        let Some(probe) = read(&self.probe).clone() else {
+            return Err(IpcError::Failed("the tunnel is down".to_owned()));
+        };
+        Ok(probe.ping(peer).await)
     }
 
     /// Posture reporting now.
@@ -196,6 +283,13 @@ impl Shared {
             .map(|(&id, peer)| {
                 let name = peer.record.unverified().name.clone();
                 let fqdn = (id.org() == netmap.node.org()).then(|| format!("{name}.{domain}"));
+                let mut groups: Vec<String> = peer
+                    .groups
+                    .iter()
+                    .filter_map(|&group| netmap.names.group(group))
+                    .map(str::to_owned)
+                    .collect();
+                groups.sort();
                 PeerInfo {
                     id,
                     name,
@@ -204,6 +298,13 @@ impl Shared {
                     ipv4: aliases.get(id),
                     online: false,
                     on_demand: on_demand(id),
+                    owner: peer
+                        .owner
+                        .and_then(|owner| netmap.names.user(owner))
+                        .map(str::to_owned),
+                    groups,
+                    path: acequia_ipc::PeerPath::None,
+                    rtt: None,
                 }
             })
             .collect();
@@ -374,6 +475,7 @@ impl Shared {
     /// A page of peers.
     pub fn peers(&self, offset: u32, limit: u32) -> PeerPage {
         let list = Arc::clone(&read(&self.peers));
+        let probe = read(&self.probe).clone();
         let online = read(&self.online);
         let start = usize::try_from(offset).unwrap_or(usize::MAX);
         let count = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -382,9 +484,17 @@ impl Shared {
             .iter()
             .skip(start)
             .take(count)
-            .map(|peer| PeerInfo {
-                online: online.contains(&peer.id),
-                ..peer.clone()
+            .map(|peer| {
+                let path = probe
+                    .as_ref()
+                    .map(|probe| probe.path(peer.id))
+                    .unwrap_or_default();
+                PeerInfo {
+                    online: online.contains(&peer.id),
+                    path: path.path,
+                    rtt: path.rtt,
+                    ..peer.clone()
+                }
             })
             .collect();
         PeerPage {
@@ -410,6 +520,7 @@ impl Shared {
                 queries: stats.queries,
                 mesh: stats.mesh,
                 blocked: stats.blocked,
+                blocked_last_day: stats.blocked_last_day,
                 cache_hits: stats.cache_hits,
                 forwarded: stats.forwarded,
                 upstream_failures: stats.upstream_failures,

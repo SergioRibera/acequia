@@ -231,6 +231,7 @@ impl Fixture {
             },
             outbound: OutboundMode::Ahead,
             access: acequia_core::NodeAccess::default(),
+            names: acequia_core::DirectoryNames::default(),
         };
 
         let next = |change: &dyn Fn(&mut Netmap)| {

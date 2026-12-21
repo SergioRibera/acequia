@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acequia_core::{DeviceId, DeviceName, DevicePublicKey, GroupId, InviteId, OrgId};
+use acequia_core::{DeviceId, DeviceName, DevicePublicKey, GroupId, InviteId, OrgId, UserId};
 use sqlx::any::AnyRow;
 
 use super::{Changed, RowExt as _, StoreError, Tx, local_blob, org_blob};
@@ -228,6 +228,26 @@ impl Tx {
             self.record(Changed::Device(id));
         }
         Ok(rejected)
+    }
+
+    /// The devices `owner` holds (not revoked; waiting for approval
+    /// included), by name.
+    pub(crate) async fn devices_owned_by(
+        &mut self,
+        owner: UserId,
+    ) -> Result<Vec<Device>, StoreError> {
+        let org = owner.org();
+        let rows = sqlx::query(
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
+             FROM devices WHERE org = $1 AND owner = $2 AND revoked_at IS NULL \
+             ORDER BY name, id",
+        )
+        .bind(org_blob(org))
+        .bind(local_blob(owner))
+        .fetch_all(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("list a user's devices"))?;
+        rows.iter().map(|row| device_from_row(org, row)).collect()
     }
 
     /// Live devices waiting for approval, oldest first.

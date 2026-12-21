@@ -208,6 +208,15 @@ impl Account {
     }
 }
 
+/// What the status line shows besides the service's status, read with it
+/// (and on every state event): the selected exit node's name and the
+/// names the DNS filter blocked in the last day.
+#[derive(Debug, Clone, Default)]
+pub(super) struct StatusExtras {
+    pub(super) exits: Vec<acequia_ipc::ExitNodeInfo>,
+    pub(super) blocked_day: Option<u32>,
+}
+
 /// Everything the backend shares between calls and its event threads.
 #[derive(Debug, Default)]
 pub(super) struct Context {
@@ -219,6 +228,7 @@ pub(super) struct Context {
     /// Saved networks, as the service listed them last: with networks
     /// saved and none active the app shows the switcher, not onboarding.
     saved: Mutex<usize>,
+    extras: Mutex<StatusExtras>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -253,6 +263,12 @@ impl Context {
     }
     pub(super) fn set_saved(&self, saved: usize) {
         *lock(&self.saved) = saved;
+    }
+    pub(super) fn extras(&self) -> StatusExtras {
+        lock(&self.extras).clone()
+    }
+    pub(super) fn set_extras(&self, extras: StatusExtras) {
+        *lock(&self.extras) = extras;
     }
     /// Forgets what the coordinator said, so the next read asks again.
     pub(super) fn invalidate(&self) {

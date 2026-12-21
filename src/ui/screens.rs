@@ -58,6 +58,10 @@ pub fn screen(route: &Route) -> Element {
         Route::User(id) => admin::UserScreen { id }.into_element(),
         Route::Groups => admin::GroupsScreen.into_element(),
         Route::Group(id) => admin::GroupScreen { id }.into_element(),
+        Route::PersonDevice { user, device } => {
+            admin::PersonDeviceScreen { user, device }.into_element()
+        }
+        Route::OrgSettings => admin::OrgSettingsScreen.into_element(),
         Route::Infrastructure => admin::InfrastructureScreen.into_element(),
         Route::Identity => admin::IdentityScreen.into_element(),
         Route::NewProvider => admin::NewProviderScreen.into_element(),

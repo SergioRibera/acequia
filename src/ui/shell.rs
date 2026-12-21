@@ -49,8 +49,15 @@ pub trait Platform {
     fn open(&self, url: &str);
     /// Shares text through the system share sheet.
     fn share(&self, text: &str);
-    /// Turns start-at-login on or off.
-    fn set_autostart(&self, on: bool);
+    /// Whether this platform can start the app at login.
+    fn autostart_available(&self) -> bool {
+        true
+    }
+    /// Turns start-at-login on or off; resolves once the OS answered.
+    fn set_autostart(&self, on: bool) -> PlatformFuture<Result<(), String>>;
+    /// Hands a text file to the system share sheet, or the clipboard where
+    /// there is no share sheet; resolves with what happened.
+    fn export_text(&self, name: &str, text: String) -> PlatformFuture<Result<Exported, String>>;
     /// Whether the app is in front, which decides snackbar or OS notification.
     fn foreground(&self) -> bool;
     /// Hides the tray popover (Escape at a root screen, focus lost).
@@ -85,6 +92,20 @@ pub trait Platform {
     fn open_settings(&self, page: SystemPage) {
         log::debug!("no system settings page {page:?} here");
     }
+}
+
+/// A platform call the UI awaits.
+pub type PlatformFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T>>>;
+
+/// Where [`Platform::export_text`] put the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exported {
+    /// The person picked a target in the share sheet.
+    Shared,
+    /// The person closed the share sheet.
+    Dismissed,
+    /// Copied to the clipboard (no share sheet on this system).
+    Copied,
 }
 
 /// What [`Platform::paste`] resolves to: the clipboard's text, if any.

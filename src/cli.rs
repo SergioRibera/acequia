@@ -185,8 +185,8 @@ pub enum Command {
         #[command(subcommand)]
         command: DnsCommand,
     },
-    /// Show a peer's addresses to check it answers (the service has no
-    /// ping request yet: use the system `ping` with them).
+    /// Send one echo to a peer through the tunnel and show its round trip
+    /// and path.
     Ping {
         /// Peer name, mesh name or address.
         peer: String,
@@ -304,6 +304,9 @@ pub enum CliError {
     /// No peer matches.
     #[error("no peer matches `{0}`")]
     NoSuchPeer(String),
+    /// A peer did not answer an echo.
+    #[error("{0} did not answer")]
+    NoAnswer(String),
     /// The command needs a part that is not built yet.
     #[error("{0}")]
     Unavailable(&'static str),
@@ -389,10 +392,18 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
         Command::Ping { peer } => {
             let peers = all_peers(&client)?;
             let found = find_peer(&peers, &peer).ok_or(CliError::NoSuchPeer(peer))?;
-            write(out, &peers_table(std::slice::from_ref(found)))?;
-            Err(CliError::Unavailable(
-                "the service has no ping request yet; ping the addresses above with the system ping",
-            ))
+            let id = found.id;
+            let name = found.fqdn.clone().unwrap_or_else(|| found.name.to_string());
+            match client.request(&Request::Ping { peer: id })? {
+                Reply::Pong(pong) => {
+                    write(out, &format::pong_line(&name, &pong))?;
+                    if pong.rtt.is_none() {
+                        return Err(CliError::NoAnswer(name));
+                    }
+                    Ok(())
+                }
+                _ => Err(CliError::UnexpectedReply),
+            }
         }
         Command::Set { setting } => {
             let request = setting_request(setting)?;

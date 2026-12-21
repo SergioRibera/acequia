@@ -19,16 +19,17 @@ use crate::backend::types::{
     Account, AdminOverview, AdminRoles, Ago, BlockList, BlockedDomain, Change, ChangeRequest,
     Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceId, DeviceKind, DevicePosture,
     Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsInfo, DnsProfile, Effect, Enrollment,
-    ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Federation, FederationPreview, Field,
-    FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
+    ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview,
+    Field, FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
     InfraNode, Infrastructure, Invite, InviteFor, InviteId, InviteInfo, InviteMembership,
     InviteState, InviteUses, JoinProblem, ListTone, Mailbox, Moment, MyDevice, NetworkId, Networks,
-    NewInvite, NewProvider, Notice, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction,
-    PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider,
-    RequestDetail, RequestId, RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule,
-    RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit, SearchResults, Selector,
-    SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, SwitchOutcome, SwitchProgress,
-    Target, TargetKind, UserDetail, UserId, UserState, UserSummary, Verdict, Warning,
+    NewInvite, NewProvider, Notice, OrgSettings, Peer, PeerAccess, PeerDetail, PeerPath,
+    PendingAction, PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview,
+    Protocol, Provider, RequestDetail, RequestId, RequestStatus, Role, RoleDetail, RoleMember,
+    RoleSummary, Rule, RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit, SearchResults,
+    Selector, SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, SwitchOutcome,
+    SwitchProgress, Target, TargetKind, UserDetail, UserId, UserState, UserSummary, Verdict,
+    Warning,
 };
 
 /// Starting state of the mock, one per family of boards.
@@ -61,6 +62,8 @@ pub struct MockConfig {
     pub scale: u32,
     /// Delay of every call.
     pub latency: Duration,
+    /// Features answered as missing, one bit per [`Feature`].
+    missing: u16,
 }
 
 impl Default for MockConfig {
@@ -69,6 +72,7 @@ impl Default for MockConfig {
             scenario: Scenario::Member,
             scale: 0,
             latency: Duration::ZERO,
+            missing: 0,
         }
     }
 }
@@ -90,6 +94,42 @@ impl MockConfig {
     pub const fn latency(mut self, latency: Duration) -> Self {
         self.latency = latency;
         self
+    }
+
+    /// Answers `feature` as missing, as the real backend does for calls
+    /// with no coordinator support yet.
+    #[must_use]
+    pub const fn without(mut self, feature: Feature) -> Self {
+        self.missing |= feature_bit(feature);
+        self
+    }
+
+    /// Every feature the real backend does not offer yet missing.
+    #[must_use]
+    pub const fn as_service(self) -> Self {
+        self.without(Feature::LocalNetwork)
+            .without(Feature::RequestAccess)
+            .without(Feature::RequestUnblock)
+            .without(Feature::ApproveMembers)
+            .without(Feature::SuspendUser)
+            .without(Feature::AskUpdate)
+            .without(Feature::InstallService)
+            .without(Feature::IdentityProviders)
+            .without(Feature::Federation)
+    }
+}
+
+const fn feature_bit(feature: Feature) -> u16 {
+    1 << match feature {
+        Feature::LocalNetwork => 0,
+        Feature::RequestAccess => 1,
+        Feature::RequestUnblock => 2,
+        Feature::ApproveMembers => 3,
+        Feature::SuspendUser => 4,
+        Feature::AskUpdate => 5,
+        Feature::InstallService => 6,
+        Feature::IdentityProviders => 7,
+        Feature::Federation => 8,
     }
 }
 
@@ -145,6 +185,10 @@ struct World {
     approves_on_check: bool,
     /// Networks joined from now on wait for approval.
     join_pending: bool,
+    /// Devices of people revoked from the admin screens, and renamed ones.
+    revoked_devices: Vec<DeviceId>,
+    renamed_devices: Vec<(DeviceId, String)>,
+    settings: OrgSettings,
 }
 
 /// The mock backend.
@@ -461,7 +505,9 @@ impl World {
             Scenario::ServiceMissing => Enrollment::ServiceMissing,
             _ => Enrollment::Enrolled,
         };
-        let path = |ms| PeerPath::Direct { latency_ms: ms };
+        let path = |ms| PeerPath::Direct {
+            latency_ms: Some(ms),
+        };
         let mut peers = vec![
             Peer {
                 id: DeviceId(1),
@@ -480,8 +526,8 @@ impl World {
                 groups: vec!["build-servers".into()],
                 this_device: false,
                 path: PeerPath::Relay {
-                    region: "sa-east".into(),
-                    latency_ms: 41,
+                    region: Some("sa-east".into()),
+                    latency_ms: Some(41),
                 },
             },
             Peer {
@@ -509,7 +555,9 @@ impl World {
                 owner: "sergio".into(),
                 groups: vec!["hogar".into()],
                 this_device: false,
-                path: PeerPath::Offline { since: Ago(7_200) },
+                path: PeerPath::Offline {
+                    since: Some(Ago(7_200)),
+                },
             },
             Peer {
                 id: DeviceId(6),
@@ -545,16 +593,18 @@ impl World {
             };
             let path = match i % 7 {
                 0..=2 => PeerPath::Direct {
-                    latency_ms: 4 + i % 30,
+                    latency_ms: Some(4 + i % 30),
                 },
                 3 => PeerPath::Relay {
-                    region: "us-east".into(),
-                    latency_ms: 80 + i % 40,
+                    region: Some("us-east".into()),
+                    latency_ms: Some(80 + i % 40),
                 },
                 4 => PeerPath::Offline {
-                    since: Ago(u64::from(i) * 600),
+                    since: Some(Ago(u64::from(i) * 600)),
                 },
-                5 => PeerPath::Direct { latency_ms: 18 },
+                5 => PeerPath::Direct {
+                    latency_ms: Some(18),
+                },
                 _ => PeerPath::Connecting,
             };
             peers.push(Peer {
@@ -573,22 +623,26 @@ impl World {
                 id: DeviceId(200),
                 name: "gw-ba".into(),
                 region: "Buenos Aires".into(),
-                path: PeerPath::Direct { latency_ms: 8 },
+                path: PeerPath::Direct {
+                    latency_ms: Some(8),
+                },
             },
             ExitChoice {
                 id: DeviceId(2),
                 name: "build-01".into(),
                 region: "San Pablo".into(),
                 path: PeerPath::Relay {
-                    region: "sa-east".into(),
-                    latency_ms: 41,
+                    region: Some("sa-east".into()),
+                    latency_ms: Some(41),
                 },
             },
             ExitChoice {
                 id: DeviceId(201),
                 name: "gw-us".into(),
                 region: "Virginia".into(),
-                path: PeerPath::Offline { since: Ago(10_800) },
+                path: PeerPath::Offline {
+                    since: Some(Ago(10_800)),
+                },
             },
         ];
 
@@ -1106,7 +1160,7 @@ impl World {
             ipv6: "fd7a:3c1e::4f12".into(),
             initials: if guest { String::new() } else { "SR".into() },
             exit_node: None,
-            dns_blocked_today: 128,
+            dns_blocked_day: Some(128),
             dns_active: true,
             admin: roles,
             pending_approvals: u32::try_from(approvals.len()).unwrap_or(u32::MAX),
@@ -1124,8 +1178,9 @@ impl World {
                 enforced: false,
                 policy_group: "devs".into(),
                 lists: 3,
-                blocked_today: 128,
-                queries_today: 3_112,
+                blocked_day: 128,
+                blocked: 128,
+                queries: 3_112,
                 recent: vec![
                     BlockedDomain {
                         domain: "ads.tracker.example".into(),
@@ -1243,6 +1298,13 @@ impl World {
             left: Vec::new(),
             approves_on_check: false,
             join_pending: false,
+            revoked_devices: Vec::new(),
+            renamed_devices: Vec::new(),
+            settings: OrgSettings {
+                posture_stale_hours: 24,
+                request_expiry_days: 7,
+                people_admins_create_tokens: false,
+            },
         }
     }
 
@@ -1636,6 +1698,10 @@ fn device_named(world: &World, id: DeviceId) -> Option<&Peer> {
 }
 
 impl Backend for MockBackend {
+    fn offers(&self, feature: Feature) -> bool {
+        self.config.get().missing & feature_bit(feature) == 0
+    }
+
     fn events(&self) -> Events {
         let (tx, rx) = unbounded();
         self.listeners.borrow_mut().push(tx);
@@ -1661,7 +1727,7 @@ impl Backend for MockBackend {
                     DeviceKind::Server => "Linux".into(),
                     DeviceKind::Laptop => "macOS".into(),
                 },
-                seen: Ago(0),
+                seen: Some(Ago(0)),
                 fqdn: format!("{}.acme.example", peer.name),
                 ipv6: format!("fd7a:3c1e::{:x}", 0x9b00 + peer.id.0 * 37),
                 ipv4: (!blocked).then(|| format!("100.64.0.{last}")),
@@ -1670,6 +1736,7 @@ impl Backend for MockBackend {
                     rule_from: "devs".into(),
                     rule_to: peer.groups.first().cloned().unwrap_or_else(|| "hogar".into()),
                 }),
+                allowed: Some(!blocked),
                 my_groups: vec!["devs".into(), "hogar".into()],
                 posture_block: (peer.name == "staging-api" && w.status.admin.is_none()).then(|| SelfExplanation {
                     target: "build-servers".into(),
@@ -1679,6 +1746,17 @@ impl Backend for MockBackend {
                     schedule: Some("La regla funciona de lunes a viernes, de 8:00 a 20:00".into()),
                 }),
                 peer,
+            })
+        })
+    }
+
+    fn ping(&self, peer: DeviceId) -> Pending<Option<u32>> {
+        self.reply(move |w| {
+            let peer = device_named(w, peer)
+                .ok_or_else(|| BackendError::Refused("ese dispositivo ya no existe".into()))?;
+            Ok(match &peer.path {
+                PeerPath::Direct { latency_ms } | PeerPath::Relay { latency_ms, .. } => *latency_ms,
+                _ => None,
             })
         })
     }
@@ -1768,7 +1846,7 @@ impl Backend for MockBackend {
                     os: "Linux".into(),
                     this_device: true,
                     key_expires_days: None,
-                    path: PeerPath::Direct { latency_ms: 0 },
+                    path: PeerPath::Direct { latency_ms: None },
                 },
                 MyDevice {
                     id: DeviceId(3),
@@ -1777,7 +1855,9 @@ impl Backend for MockBackend {
                     os: "Android".into(),
                     this_device: false,
                     key_expires_days: Some(82),
-                    path: PeerPath::Direct { latency_ms: 12 },
+                    path: PeerPath::Direct {
+                        latency_ms: Some(12),
+                    },
                 },
                 MyDevice {
                     id: DeviceId(4),
@@ -1786,7 +1866,9 @@ impl Backend for MockBackend {
                     os: "Linux".into(),
                     this_device: false,
                     key_expires_days: Some(3),
-                    path: PeerPath::Offline { since: Ago(7_200) },
+                    path: PeerPath::Offline {
+                        since: Some(Ago(7_200)),
+                    },
                 },
             ]
         })
@@ -1827,7 +1909,14 @@ impl Backend for MockBackend {
     }
 
     fn export_logs(&self) -> Pending<String> {
-        self.reply(|_| Ok("acequia-registro.txt".into()))
+        self.read(|w| {
+            format!(
+                "acequia {} en {}: servicio corriendo\ntúnel arriba, {} peers",
+                w.status.version,
+                w.status.org,
+                w.peers.len()
+            )
+        })
     }
 
     fn support_report(&self) -> Pending<String> {
@@ -2044,9 +2133,9 @@ impl Backend for MockBackend {
             )
             .unwrap_or(0),
             dns_lists: 3,
-            infra_warnings: 1,
-            providers: 2,
-            federations: 1,
+            infra_warnings: Some(1),
+            providers: Some(2),
+            federations: Some(1),
             exit_nodes: 2,
             shares: u32::try_from(w.shares.len()).unwrap_or(0),
         })
@@ -2131,6 +2220,18 @@ impl Backend for MockBackend {
         })
     }
 
+    fn revoke_invite(&self, id: InviteId) -> Pending<()> {
+        self.change(move |w| {
+            let invite = w
+                .invites
+                .iter_mut()
+                .find(|i| i.id == id)
+                .ok_or_else(|| BackendError::Refused("Ya no existe.".into()))?;
+            invite.state = InviteState::Revoked;
+            Ok(())
+        })
+    }
+
     fn users(&self, query: String) -> Pending<Vec<UserSummary>> {
         self.read(move |w| {
             let q = query.to_lowercase();
@@ -2155,37 +2256,49 @@ impl Backend for MockBackend {
                 .cloned()
                 .ok_or_else(|| BackendError::Refused("ese usuario ya no existe".into()))?;
             let guest = summary.state == UserState::Guest;
-            let first = summary
-                .name
-                .split_whitespace()
-                .next()
-                .unwrap_or("x")
-                .to_lowercase();
+            let first = acequia_core::DeviceName::from_host_name(
+                summary.name.split_whitespace().next().unwrap_or("x"),
+            )
+            .map_or_else(|| "x".to_owned(), String::from);
+            let devices = [
+                MyDevice {
+                    id: DeviceId(400 + id.0),
+                    name: format!("{first}-mbp"),
+                    kind: DeviceKind::Laptop,
+                    os: "macOS, aprobado hoy".into(),
+                    this_device: false,
+                    key_expires_days: None,
+                    path: PeerPath::Direct {
+                        latency_ms: Some(6),
+                    },
+                },
+                MyDevice {
+                    id: DeviceId(500 + id.0),
+                    name: format!("{first}-phone"),
+                    kind: DeviceKind::Phone,
+                    os: "iOS, visto hace 3 días".into(),
+                    this_device: false,
+                    key_expires_days: None,
+                    path: PeerPath::Offline {
+                        since: Some(Ago(7_200)),
+                    },
+                },
+            ]
+            .into_iter()
+            .filter(|d| !w.revoked_devices.contains(&d.id))
+            .map(|mut d| {
+                if let Some((_, name)) = w.renamed_devices.iter().find(|(r, _)| *r == d.id) {
+                    d.name.clone_from(name);
+                }
+                d
+            })
+            .collect();
             Ok(UserDetail {
                 provider: (!guest).then(|| "GitHub".into()),
                 since: "desde marzo".into(),
                 invite: guest.then(|| "aq-pl4q11zx".into()),
                 joined: Ago(172_800),
-                devices: vec![
-                    MyDevice {
-                        id: DeviceId(400 + id.0),
-                        name: format!("{first}-mbp"),
-                        kind: DeviceKind::Laptop,
-                        os: "macOS, aprobado hoy".into(),
-                        this_device: false,
-                        key_expires_days: None,
-                        path: PeerPath::Direct { latency_ms: 6 },
-                    },
-                    MyDevice {
-                        id: DeviceId(500 + id.0),
-                        name: format!("{first}-phone"),
-                        kind: DeviceKind::Phone,
-                        os: "iOS, visto hace 3 días".into(),
-                        this_device: false,
-                        key_expires_days: None,
-                        path: PeerPath::Offline { since: Ago(7_200) },
-                    },
-                ],
+                devices,
                 summary,
             })
         })
@@ -2229,8 +2342,107 @@ impl Backend for MockBackend {
         })
     }
 
+    fn rename_device(&self, id: DeviceId, name: String) -> Pending<()> {
+        self.change(move |w| {
+            let name = name.trim().to_owned();
+            if acequia_core::DeviceName::try_from(name.as_str()).is_err() {
+                return Err(BackendError::Refused(
+                    "Usá letras minúsculas, números y guiones, sin espacios.".into(),
+                ));
+            }
+            w.renamed_devices.retain(|(d, _)| *d != id);
+            w.renamed_devices.push((id, name));
+            Ok(())
+        })
+    }
+
+    fn revoke_device(&self, id: DeviceId) -> Pending<()> {
+        self.change(move |w| {
+            w.revoked_devices.push(id);
+            if let Some(user) = w.users.iter_mut().find(|u| u.id.0 == id.0 % 100) {
+                user.devices = user.devices.saturating_sub(1);
+            }
+            Ok(())
+        })
+    }
+
     fn groups(&self) -> Pending<Vec<GroupSummary>> {
         self.read(|w| w.groups.clone())
+    }
+
+    fn create_group(&self, name: String) -> Pending<GroupId> {
+        self.change(move |w| {
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err(BackendError::Refused(
+                    "Poné un nombre para el grupo.".into(),
+                ));
+            }
+            if w.groups.iter().any(|g| g.name.eq_ignore_ascii_case(&name)) {
+                return Err(BackendError::Refused(
+                    "Ya hay un grupo con ese nombre.".into(),
+                ));
+            }
+            let id = GroupId(w.fresh_id());
+            w.groups.push(GroupSummary {
+                id,
+                name,
+                people: 0,
+                devices: 0,
+                rules: 0,
+                dns_profile: None,
+                owner_only: false,
+            });
+            Ok(id)
+        })
+    }
+
+    fn rename_group(&self, id: GroupId, name: String) -> Pending<()> {
+        self.change(move |w| {
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err(BackendError::Refused(
+                    "Poné un nombre para el grupo.".into(),
+                ));
+            }
+            if w.groups
+                .iter()
+                .any(|g| g.id != id && g.name.eq_ignore_ascii_case(&name))
+            {
+                return Err(BackendError::Refused(
+                    "Ya hay un grupo con ese nombre.".into(),
+                ));
+            }
+            let group = w
+                .groups
+                .iter_mut()
+                .find(|g| g.id == id)
+                .ok_or_else(|| BackendError::Refused("ese grupo ya no existe".into()))?;
+            group.name = name;
+            Ok(())
+        })
+    }
+
+    fn org_settings(&self) -> Pending<OrgSettings> {
+        self.read(|w| w.settings)
+    }
+
+    fn set_org_settings(&self, settings: OrgSettings) -> Pending<OrgSettings> {
+        self.change(move |w| {
+            if w.status.admin.is_some_and(|r| !r.owner) {
+                return Err(BackendError::Denied);
+            }
+            if !(1..=720).contains(&settings.posture_stale_hours)
+                || !(1..=90).contains(&settings.request_expiry_days)
+            {
+                return Err(BackendError::Refused(
+                    "La postura vence entre 1 hora y 30 días; las solicitudes, entre 1 y 90 días."
+                        .into(),
+                ));
+            }
+            w.settings = settings;
+            Ok(settings)
+        })
     }
 
     fn group(&self, id: GroupId) -> Pending<GroupDetail> {
@@ -2281,7 +2493,9 @@ impl Backend for MockBackend {
                 InfraNode {
                     name: "coord-1, Buenos Aires".into(),
                     detail: "Líder, migrando de SQLite a Postgres, 18 ms".into(),
-                    path: PeerPath::Direct { latency_ms: 18 },
+                    path: PeerPath::Direct {
+                        latency_ms: Some(18),
+                    },
                     exit: false,
                 },
                 InfraNode {
@@ -2295,22 +2509,26 @@ impl Backend for MockBackend {
                 InfraNode {
                     name: "gw-ba".into(),
                     detail: "Relay y exit node, 142 sesiones".into(),
-                    path: PeerPath::Direct { latency_ms: 8 },
+                    path: PeerPath::Direct {
+                        latency_ms: Some(8),
+                    },
                     exit: false,
                 },
                 InfraNode {
                     name: "build-01".into(),
                     detail: "Exit node por relay".into(),
                     path: PeerPath::Relay {
-                        region: "sa-east".into(),
-                        latency_ms: 41,
+                        region: Some("sa-east".into()),
+                        latency_ms: Some(41),
                     },
                     exit: true,
                 },
                 InfraNode {
                     name: "gw-us".into(),
                     detail: "Fuera de línea hace 3 h".into(),
-                    path: PeerPath::Offline { since: Ago(10_800) },
+                    path: PeerPath::Offline {
+                        since: Some(Ago(10_800)),
+                    },
                     exit: false,
                 },
             ],
@@ -2662,6 +2880,41 @@ impl Backend for MockBackend {
                 r.status = RequestStatus::Withdrawn;
             }
             Ok(())
+        })
+    }
+
+    fn update_request(&self, id: RequestId, change: Change) -> Pending<Submitted> {
+        self.change(move |w| {
+            let preview = w.preview(&change, w.status.admin);
+            if !preview.errors.is_empty() {
+                return Err(BackendError::Invalid(preview.errors));
+            }
+            let version = w.version;
+            let (request, detail) = w
+                .requests
+                .iter_mut()
+                .find(|(r, _)| r.id == id && r.mine)
+                .ok_or_else(|| BackendError::Refused("esa solicitud ya no existe".into()))?;
+            if !matches!(
+                request.status,
+                RequestStatus::Pending | RequestStatus::Stale
+            ) {
+                return Err(BackendError::Refused(
+                    "Solo se edita una solicitud pendiente.".into(),
+                ));
+            }
+            request.status = RequestStatus::Pending;
+            request.when = Ago(0);
+            request.summary = change.rule().map_or_else(String::new, describe_rule);
+            request.gain = preview.impact.gain;
+            request.lose = preview.impact.lose;
+            detail.diff = preview.diff;
+            detail.impact = preview.impact;
+            detail.current_version = version;
+            detail.revision += 1;
+            detail.change = change;
+            detail.stale = None;
+            Ok(Submitted::Updated { id })
         })
     }
 
@@ -3080,9 +3333,10 @@ impl MockWorld<'_> {
     }
     pub fn dns_empty(&mut self) {
         self.0.dns.recent.clear();
-        self.0.dns.blocked_today = 0;
-        self.0.dns.queries_today = 214;
-        self.0.status.dns_blocked_today = 0;
+        self.0.dns.blocked_day = 0;
+        self.0.dns.blocked = 0;
+        self.0.dns.queries = 214;
+        self.0.status.dns_blocked_day = Some(0);
     }
     pub fn clear_approvals(&mut self) {
         self.0.approvals.clear();

@@ -168,6 +168,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             standing: Standing::Ready,
             checked_at: None,
             account: None,
+            revoked_at: None,
         });
         self.store.save_index(&self.saved)?;
         self.store.set_active(Some(org))?;
@@ -175,6 +176,24 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.publish_networks();
         self.shared.publish_switched(from, Some(org));
         Ok(())
+    }
+
+    /// Records the account the active network's netmap names for the
+    /// device, when it changed.
+    pub(super) fn set_active_account(&mut self, account: Option<String>) {
+        let Some(active) = self.active else {
+            return;
+        };
+        let Some(network) = self.saved_mut(active) else {
+            return;
+        };
+        if account.is_none() || network.account == account {
+            return;
+        }
+        network.account = account;
+        if let Err(error) = self.save_index() {
+            tracing::warn!(%error, "the network's account is not saved");
+        }
     }
 
     /// Records where the device stands with the active network.
@@ -188,7 +207,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         if network.standing == standing {
             return;
         }
-        network.standing = standing;
+        network.set_standing(standing, saved::now_secs());
         if let Err(error) = self.save_index() {
             tracing::warn!(%error, "the network's standing is not saved");
         }
@@ -319,6 +338,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             },
             checked_at: None,
             account: None,
+            revoked_at: None,
         });
         if let Err(error) = self.save_index() {
             tracing::error!(%error, "cannot save the network index");
@@ -401,7 +421,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         if let Some(network) = self.saved_mut(to) {
             network.last_active_at = Some(now);
             if network.standing == Standing::Approved {
-                network.standing = Standing::Ready;
+                network.set_standing(Standing::Ready, saved::now_secs());
             }
         }
         self.active = Some(to);
@@ -672,7 +692,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         let Some(network) = self.saved_mut(org) else {
             return;
         };
-        network.standing = standing;
+        network.set_standing(standing, saved::now_secs());
         tracing::info!(%org, ?standing, "pending network checked");
         if let Err(error) = self.save_index() {
             tracing::warn!(%error, "the network's standing is not saved");

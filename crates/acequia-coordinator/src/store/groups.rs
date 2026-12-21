@@ -37,6 +37,8 @@ impl Tx {
             .execute(&mut *self.inner)
             .await
             .map_err(StoreError::query("rename a group"))?;
+        // Netmaps carry the names of their peers' groups.
+        self.record(Changed::Group(id));
         Ok(())
     }
 

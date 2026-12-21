@@ -22,8 +22,8 @@ use acequia_core::{
 };
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
 use acequia_ipc::{
-    CoordinatorTarget, Event, LoginState, Reply, Request, Response, Status, Topics, TunnelState,
-    codec,
+    CoordinatorTarget, Event, LoginState, PeerPath, Reply, Request, Response, Status, Topics,
+    TunnelState, codec,
 };
 use acequia_tunnel::dataplane::LoopbackHub;
 use acequia_tunnel::dns::STUB_ADDR;
@@ -261,11 +261,14 @@ async fn two_phones_talk_resolve_and_filter_through_the_tunnel_core() {
     let b = Phone::start(&control, &hub, "phone-b", true).await;
     let (a_id, b_id) = (a.device().await, b.device().await);
 
-    // a may send UDP to b's port 9999 only; b may not open anything.
+    // a may send UDP to b's port 9999 and echoes only; b may not open
+    // anything.
     control
         .admin
         .set_policy(&format!(
             "@protocol(\"udp\")\n@ports(\"9999\")\npermit (principal == Acequia::Device::\"{a_id}\", \
+             action == Acequia::Action::\"connect\", resource == Acequia::Device::\"{b_id}\");\n\
+             @protocol(\"icmp\")\npermit (principal == Acequia::Device::\"{a_id}\", \
              action == Acequia::Action::\"connect\", resource == Acequia::Device::\"{b_id}\");\n"
         ))
         .await
@@ -327,6 +330,47 @@ async fn two_phones_talk_resolve_and_filter_through_the_tunnel_core() {
             .is_none(),
         "the filter drops what the policy does not allow"
     );
+
+    // An echo from a crosses the tunnel; b's OS answers it and the reply
+    // is taken before it reaches a's OS.
+    let (pong, answered) = tokio::join!(a.request(Request::Ping { peer: b_id }), async {
+        let request = b
+            .flow
+            .next_written(PATIENCE, |packet| {
+                IpHeader::parse(packet).is_ok_and(|header| {
+                    header.protocol == ip::proto::ICMPV6 && header.l4(packet).first() == Some(&128)
+                })
+            })
+            .await
+            .expect("b's OS gets the echo");
+        let header = IpHeader::parse(&request).unwrap();
+        assert_eq!(header.src, IpAddr::V6(a_v6));
+        let mut l4 = header.l4(&request).to_vec();
+        l4[0] = 129;
+        b.flow.inject(ipv6(b_v6, a_v6, ip::proto::ICMPV6, &l4));
+    });
+    let () = answered;
+    match pong {
+        Reply::Pong(pong) => {
+            assert!(pong.rtt.is_some(), "{pong:?}");
+            assert_eq!(pong.path, PeerPath::Direct);
+        }
+        other => panic!("not a pong: {other:?}"),
+    }
+    assert!(
+        a.flow
+            .next_written(Duration::from_millis(300), |packet| {
+                IpHeader::parse(packet).is_ok_and(|header| header.protocol == ip::proto::ICMPV6)
+            })
+            .await
+            .is_none(),
+        "the reply is the node's, not the OS's"
+    );
+    // b may not echo a: its echo goes unanswered.
+    match b.request(Request::Ping { peer: a_id }).await {
+        Reply::Pong(pong) => assert_eq!(pong.rtt, None),
+        other => panic!("not a pong: {other:?}"),
+    }
 
     // A query to the stub inside the tunnel is answered as a packet from
     // the stub: b's name, with b's IPv4 alias as a knows it.
@@ -391,7 +435,13 @@ async fn two_phones_talk_resolve_and_filter_through_the_tunnel_core() {
     {
         Reply::Peers(page) => {
             assert_eq!(page.peers.len(), 1);
-            assert_eq!(page.peers[0].id, b_id);
+            let peer = &page.peers[0];
+            assert_eq!(peer.id, b_id);
+            // Its owner by name, from the netmap; the loopback is direct.
+            let owner = peer.owner.as_deref().expect("the owner's name");
+            assert!(owner.starts_with("guest-"), "{owner}");
+            assert_eq!(peer.groups.len(), 0);
+            assert_eq!(peer.path, PeerPath::Direct);
         }
         other => panic!("not peers: {other:?}"),
     }

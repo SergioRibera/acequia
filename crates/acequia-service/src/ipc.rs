@@ -219,6 +219,10 @@ impl IpcHandler {
             Request::Admin(call) => self.admin(call),
             Request::Posture => Ok(Reply::Posture(Box::new(self.shared.posture()))),
             Request::ExitNodes => Ok(Reply::ExitNodes(self.shared.exit_nodes())),
+            Request::Ping { peer } => self
+                .runtime
+                .block_on(self.shared.ping(peer))
+                .map(Reply::Pong),
             Request::InspectInvite(link) => Ok(Reply::Invite(Box::new(InvitePreview::new(
                 &link,
                 &self.shared.status().login,

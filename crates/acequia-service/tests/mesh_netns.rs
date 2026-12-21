@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use acequia_coordinator::model::InviteApproval;
-use acequia_ipc::{LoginState, PeerInfo, SessionState, TunnelState};
+use acequia_ipc::{LoginState, PeerInfo, PeerPath, Reply, Request, SessionState, TunnelState};
 use hickory_proto::rr::{RData, RecordType};
 
 use self::mesh::{
@@ -107,6 +107,30 @@ async fn two_daemons_over_the_zudp_data_plane() {
     assert!(bulk(alpha.pid, v6_tcp, 1 << 20).await.is_some());
     assert!(bulk(alpha.pid, v4_tcp, 1 << 20).await.is_some());
 
+    // The service's own echo crosses the direct path; the peer list shows
+    // its owner, the path and, once the data plane measured it, the round
+    // trip.
+    let out = alpha.cli(&["ping", "beta"]).await;
+    assert!(
+        out.contains("answered in") && out.contains("direct"),
+        "{out}"
+    );
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let peers = alpha.peers().await;
+        let seen = peers.iter().find(|peer| peer.id == me_beta.id).unwrap();
+        assert!(seen.owner.is_some(), "{seen:?}");
+        assert_eq!(seen.path, PeerPath::Direct, "{seen:?}");
+        if seen.rtt.is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no round trip measured: {seen:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
     // Mesh names resolve on alpha's stub.
     let answer = alpha.ask("beta.acme.example.", RecordType::AAAA).await;
     assert!(
@@ -176,6 +200,10 @@ async fn two_daemons_over_the_zudp_data_plane() {
         assert!(Instant::now() < deadline, "UDP never denied");
     }
     assert!(!alpha.ping(IpAddr::V6(beta_v6)).await, "ICMP denied");
+    match alpha.request(Request::Ping { peer: me_beta.id }).await {
+        Reply::Pong(pong) => assert_eq!(pong.rtt, None, "the service's echo is denied too"),
+        other => panic!("{other:?}"),
+    }
     assert!(
         bulk(alpha.pid, v6_tcp, 1 << 20).await.is_some(),
         "TCP {TCP_PORT} allowed"

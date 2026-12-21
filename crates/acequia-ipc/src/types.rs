@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::control::{
@@ -148,6 +149,12 @@ pub enum Request {
         /// The network.
         id: OrgId,
     },
+    /// Send one echo to a peer through the tunnel and wait for its answer
+    /// ([`Reply::Pong`]).
+    Ping {
+        /// The peer.
+        peer: DeviceId,
+    },
 }
 
 impl Request {
@@ -162,7 +169,8 @@ impl Request {
             | Self::ExitNodes
             | Self::InspectInvite(_)
             | Self::Networks
-            | Self::CheckNetwork { .. } => Access::Read,
+            | Self::CheckNetwork { .. }
+            | Self::Ping { .. } => Access::Read,
             Self::Login(_)
             | Self::Join(_)
             | Self::Enrollment(_)
@@ -219,6 +227,7 @@ impl Request {
             Self::RenameNetwork { .. } => "rename-network",
             Self::RemoveNetwork { .. } => "remove-network",
             Self::CheckNetwork { .. } => "check-network",
+            Self::Ping { .. } => "ping",
         }
     }
 }
@@ -684,6 +693,19 @@ pub enum Reply {
     /// For [`Request::SwitchNetwork`]: the switch started (or the network
     /// is already the active one).
     Switching,
+    /// For [`Request::Ping`].
+    Pong(Pong),
+}
+
+/// How a [`Request::Ping`] went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pong {
+    /// The round trip of the echo; `None` when no answer came within
+    /// [`crate::PING_WAIT`] (the peer is offline, does not answer echoes,
+    /// or its rules do not let them in).
+    pub rtt: Option<Duration>,
+    /// How packets to the peer travel now.
+    pub path: PeerPath,
 }
 
 /// An exit node this device may use.
@@ -1037,6 +1059,28 @@ pub struct PeerInfo {
     /// Whether it is known through an on-demand pair (looked up, or it
     /// connected to the node) rather than the netmap.
     pub on_demand: bool,
+    /// Its owner's name, when the netmap names it (devices of other
+    /// organizations never disclose their owner).
+    pub owner: Option<String>,
+    /// Names of the groups it belongs to, directly or through its owner,
+    /// sorted.
+    pub groups: Vec<String>,
+    /// How packets to it travel now.
+    pub path: PeerPath,
+    /// The data plane's smoothed round trip to it, once measured.
+    pub rtt: Option<Duration>,
+}
+
+/// How packets to a peer travel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PeerPath {
+    /// No session with it now (it is dialed on the next packet).
+    #[default]
+    None,
+    /// Straight to it.
+    Direct,
+    /// Through the coordinator's relay.
+    Relayed,
 }
 
 /// DNS state.
@@ -1099,6 +1143,9 @@ pub struct DnsStats {
     pub mesh: u64,
     /// Blocked.
     pub blocked: u64,
+    /// Of `blocked`, those in the last 24 hours (the current hour and the
+    /// 23 before it).
+    pub blocked_last_day: u64,
     /// Answered from the cache.
     pub cache_hits: u64,
     /// Forwarded upstream.
@@ -1347,6 +1394,10 @@ mod tests {
                 state: NetworkState::Dormant,
                 last_active: None,
                 attention: false,
+                coordinator: "192.0.2.1:7447".parse().unwrap(),
+                added: 1_000,
+                checked: None,
+                revoked_at: None,
             }],
             active: None,
         };
@@ -1403,6 +1454,74 @@ mod tests {
         assert_eq!(
             crate::codec::decode::<Request>(&bytes, crate::MAX_ADMIN_REQUEST_BYTES).unwrap(),
             request
+        );
+    }
+
+    #[test]
+    fn peers_pings_and_networks_round_trip() {
+        let org = acequia_core::OrgSigningKey::from_secret(&[3; 32])
+            .public_key()
+            .org_id();
+        let id = DeviceId::new(org, acequia_core::LocalId::from([4; 16]));
+        let peer = PeerInfo {
+            id,
+            name: DeviceName::try_from("db").unwrap(),
+            fqdn: Some("db.acme.example".to_owned()),
+            ipv6: acequia_core::OrgPrefix::device_address(id),
+            ipv4: Some(Ipv4Addr::new(100, 64, 0, 9)),
+            online: true,
+            on_demand: false,
+            owner: Some("ana".to_owned()),
+            groups: vec!["devs".to_owned(), "ñandú".to_owned()],
+            path: PeerPath::Relayed,
+            rtt: Some(Duration::from_micros(1_250)),
+        };
+        let page: Response = Ok(Reply::Peers(PeerPage {
+            netmap_version: 3,
+            total: 1,
+            offset: 0,
+            peers: vec![peer],
+        }));
+        let pong: Response = Ok(Reply::Pong(Pong {
+            rtt: Some(Duration::from_millis(12)),
+            path: PeerPath::Direct,
+        }));
+        let silent: Response = Ok(Reply::Pong(Pong {
+            rtt: None,
+            path: PeerPath::None,
+        }));
+        let networks: Response = Ok(Reply::Networks(Box::new(Networks {
+            networks: vec![NetworkInfo {
+                id: org,
+                label: NetworkLabel::try_from("Trabajo").unwrap(),
+                org_name: None,
+                domain: OrgDomain::try_from("acme.example").unwrap(),
+                account: Some("ana".to_owned()),
+                device_name: DeviceName::try_from("portatil").unwrap(),
+                state: NetworkState::Revoked,
+                last_active: Some(5),
+                attention: false,
+                coordinator: "[2001:db8::1]:7447".parse().unwrap(),
+                added: 1,
+                checked: Some(2),
+                revoked_at: Some(3),
+            }],
+            active: None,
+        })));
+        for response in [page, pong, silent, networks] {
+            let bytes = crate::codec::encode(&response).unwrap();
+            assert_eq!(
+                crate::codec::decode::<Response>(&bytes, crate::MAX_MESSAGE_BYTES as usize)
+                    .unwrap(),
+                response
+            );
+        }
+        let echo = Request::Ping { peer: id };
+        assert_eq!(echo.access(), Access::Read);
+        let bytes = crate::codec::encode(&echo).unwrap();
+        assert_eq!(
+            crate::codec::decode::<Request>(&bytes, crate::MAX_REQUEST_BYTES).unwrap(),
+            echo
         );
     }
 }

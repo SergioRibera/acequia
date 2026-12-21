@@ -5,7 +5,7 @@
 
 use acequia_core::control::admin::{
     AdminCall, AdminReply, Change, ChangeRequestView, DeviceView, DnsGroupView, DnsProfileSpec,
-    DnsProfileView, ExitNodeView, Explanation, GroupView, InviteTargetSpec, InviteView,
+    DnsProfileView, ExitNodeView, Explanation, GroupView, InviteTargetSpec, InviteView, MyAccount,
     OrgSettings, PendingDeviceView, PostureView, Preview, RequestBox, RequestDetail, RoleMember,
     RuleFilter, RuleSummary, SearchHit, SearchScope, SelfAccess, SelfTarget, ShareView, Submitted,
     UserView, VersionView, WhoAmI,
@@ -45,6 +45,8 @@ macro_rules! calls {
 calls! {
     /// Who the session's user is, their roles and the policy version.
     fn who_am_i() -> WhoAmI { AdminCall::WhoAmI, AdminReply::WhoAmI(me) => me }
+    /// The session's user's account and devices.
+    fn my_account() -> MyAccount { AdminCall::MyAccount, AdminReply::MyAccount(me) => me }
     /// This device's posture as the coordinator holds it.
     fn my_posture() -> PostureView {
         AdminCall::MyPosture, AdminReply::Posture(view) => *view

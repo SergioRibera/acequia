@@ -914,6 +914,7 @@ mod tests {
                 },
                 outbound: acequia_core::OutboundMode::Ahead,
                 access: acequia_core::NodeAccess::default(),
+                names: acequia_core::DirectoryNames::default(),
             }
         }
 

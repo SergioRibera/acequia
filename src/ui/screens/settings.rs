@@ -12,7 +12,7 @@ use crate::ui::kit::{
     rows, section, use_interaction,
 };
 use crate::ui::nav::Route;
-use crate::ui::shell::use_platform;
+use crate::ui::shell::{Exported, use_platform};
 use crate::ui::store::{detach, run, use_backend, use_load, use_store};
 use crate::ui::theme::{ThemeMode, use_look};
 
@@ -41,10 +41,7 @@ impl Component for SettingsScreen {
                 let detail = if a.guest {
                     vec!["Entraste con una invitación".to_owned()]
                 } else {
-                    vec![
-                        a.email.clone().unwrap_or_default(),
-                        a.provider.clone().unwrap_or_default(),
-                    ]
+                    a.email.iter().chain(&a.provider).cloned().collect()
                 };
                 AccountCard {
                     name: a.name.clone(),
@@ -113,7 +110,7 @@ impl Component for SettingsScreen {
             ]
         } else {
             let mut general = general;
-            general.extend([
+            general.extend(platform.autostart_available().then(|| {
                 NavRow::new(IconName::Power, "Iniciar con el sistema")
                     .trailing(Trailing::Toggle {
                         on: settings.autostart,
@@ -122,20 +119,29 @@ impl Component for SettingsScreen {
                     .on_press(move || {
                         let next = !settings_state.read().autostart;
                         settings_state.write().autostart = next;
-                        autostart_platform.set_autostart(next);
+                        let changed = autostart_platform.set_autostart(next);
+                        detach(async move {
+                            if let Err(e) = changed.await {
+                                settings_state.write().autostart = !next;
+                                store.snack(Snack::error(
+                                    "autostart",
+                                    format!("No se pudo cambiar: {e}"),
+                                ));
+                            }
+                        });
                     })
-                    .into_element(),
-                NavRow::new(IconName::Bell, "Notificaciones")
-                    .trailing(Trailing::Toggle {
-                        on: settings.notifications,
-                        locked: false,
-                    })
-                    .on_press(move || {
-                        let next = !settings_state.read().notifications;
-                        settings_state.write().notifications = next;
-                    })
-                    .into_element(),
-            ]);
+                    .into_element()
+            }));
+            general.extend([NavRow::new(IconName::Bell, "Notificaciones")
+                .trailing(Trailing::Toggle {
+                    on: settings.notifications,
+                    locked: false,
+                })
+                .on_press(move || {
+                    let next = !settings_state.read().notifications;
+                    settings_state.write().notifications = next;
+                })
+                .into_element()]);
             vec![rows(p, general).into_element()]
         };
         let mut body = vec![account_card];
@@ -407,10 +413,8 @@ pub fn my_device_row(d: &MyDevice, store: crate::ui::store::Store) -> Element {
     if let Some(days) = d.key_expires_days {
         sub.push(format!("la clave vence en {days} días"));
     }
-    let path = match &d.path {
-        crate::backend::PeerPath::Direct { latency_ms: 0 } => vec!["directo".to_owned()],
-        other => path_parts(other),
-    };
+    let path = path_parts(&d.path);
+    let sub: Vec<String> = sub.into_iter().filter(|part| !part.is_empty()).collect();
     let id = d.id;
     PeerRow::new(Peer {
         id: d.id,
@@ -463,14 +467,29 @@ impl Component for DiagnosticsScreen {
                     .secondary()
                     .fill()
                     .loading(*exporting.read())
-                    .on_press(move || {
-                        let future = backend_logs.export_logs();
-                        run(exporting, future, move |r| {
-                            store.snack(match r {
-                                Ok(_) => Snack::success("logs", "Registro exportado"),
-                                Err(e) => Snack::error("logs", format!("No se pudo exportar: {e}")),
+                    .on_press({
+                        let platform = platform.clone();
+                        move || {
+                            let mut exporting = exporting;
+                            exporting.set(true);
+                            let logs = backend_logs.export_logs();
+                            let platform = platform.clone();
+                            crate::ui::store::detach(async move {
+                                let exported = match logs.await {
+                                    Ok(text) => platform
+                                        .export_text("acequia-registro.txt", text)
+                                        .await,
+                                    Err(e) => Err(e.to_string()),
+                                };
+                                exporting.set(false);
+                                match exported {
+                                    Ok(Exported::Shared) => store.snack(Snack::success("logs", "Registro compartido")),
+                                    Ok(Exported::Copied) => store.snack(Snack::success("logs", "Registro copiado al portapapeles")),
+                                    Ok(Exported::Dismissed) => {}
+                                    Err(e) => store.snack(Snack::error("logs", format!("No se pudo exportar: {e}"))),
+                                }
                             });
-                        });
+                        }
                     })
                     .into_element(),
                 Btn::new("Copiar informe para soporte")
@@ -490,7 +509,7 @@ impl Component for DiagnosticsScreen {
                         });
                     })
                     .into_element(),
-                hint("El registro guarda los últimos 30 minutos en este equipo. No incluye el contenido de tu tráfico.", p).into_element(),
+                hint("El servicio guarda sus últimas 1 000 líneas de registro en este equipo; se exportan las últimas 500. No incluye el contenido de tu tráfico.", p).into_element(),
             ]
             },
         );
