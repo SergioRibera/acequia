@@ -1,6 +1,7 @@
 //! The coordinator's admin types (`acequia_core::control::admin`) as the
 //! screens show them, and back.
 
+use acequia_i18n::t;
 use crate::backend::types::{InviteInfo, InviteMembership, JoinProblem, PinnedKey};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -174,7 +175,7 @@ impl Names<'_> {
                 shown.pending = pending;
                 shown.error = summary
                     .broken
-                    .then(|| "Nombra algo que ya no existe.".to_owned());
+                    .then(|| t!("backend-it-names-something-that-no-longer").to_owned());
                 shown
             }
             core::RuleView::Advanced {
@@ -193,7 +194,7 @@ impl Names<'_> {
                 );
                 Rule {
                     id: self.ids.rule(slot),
-                    name: name.clone().unwrap_or_else(|| "Regla avanzada".to_owned()),
+                    name: name.clone().unwrap_or_else(|| t!("backend-advanced-rule").to_owned()),
                     description: summary.sentence.clone(),
                     effect: if source.trim_start().starts_with("forbid") {
                         Effect::Block
@@ -343,11 +344,11 @@ impl Names<'_> {
                             self.dir.device_name(example.to)
                         ),
                         if example.gained {
-                            "Ahora puede acceder".to_owned()
+                            t!("backend-can-access-now").to_owned()
                         } else {
-                            "Pierde el acceso".to_owned()
+                            t!("backend-loses-access").to_owned()
                         },
-                        if example.gained { "Nuevo" } else { "Se quita" }.to_owned(),
+                        if example.gained { t!("backend-new") } else { t!("backend-removed") }.to_owned(),
                     )
                 })
                 .collect(),
@@ -404,7 +405,7 @@ impl Names<'_> {
             .collect();
         match names.as_slice() {
             [] | [_] => None,
-            [first, rest @ ..] => Some(format!("{first} está en {}", rest.join(", en "))),
+            [first, rest @ ..] => Some(t!("backend-is-in", first = first, value = rest.join(t!("backend-in")))),
         }
     }
 
@@ -424,17 +425,17 @@ impl Names<'_> {
         };
         let summary = match verdict {
             Verdict::Allowed => match explanation.deciding.len() {
-                1 => "Lo abre 1 regla y ningún bloqueo aplica.".to_owned(),
-                n => format!("Lo abren {n} reglas y ningún bloqueo aplica."),
+                1 => t!("backend-1-rule-opens-it-and-no").to_owned(),
+                n => t!("backend-rules-open-it-and-no-block", n = n),
             },
             Verdict::BlockedByRule => {
-                "Un bloqueo siempre gana, aunque otra regla lo permita.".to_owned()
+                t!("backend-block-always-wins-even-if-another").to_owned()
             }
             Verdict::NoRule => {
-                "Ninguna regla lo permite. Todo lo no permitido queda cerrado.".to_owned()
+                t!("backend-no-rule-allows-it-everything-not").to_owned()
             }
             Verdict::NotNow => {
-                "La regla que lo permitiría tiene condiciones que no se cumplen.".to_owned()
+                t!("backend-rule-that-would-allow-it-has").to_owned()
             }
         };
         let mut path = Vec::new();
@@ -444,17 +445,17 @@ impl Names<'_> {
             path.extend(self.path(&finding.resource_path));
             if let Some(state) = &finding.schedule {
                 conditions.push(if state.active {
-                    Condition::Met("Dentro del horario de la regla.".to_owned())
+                    Condition::Met(t!("backend-inside-rule-s-schedule").to_owned())
                 } else {
-                    Condition::OutsideSchedule("Fuera del horario de la regla.".to_owned())
+                    Condition::OutsideSchedule(t!("backend-outside-rule-s-schedule").to_owned())
                 });
             }
             for (check, met) in &finding.requirements {
                 let label = check_label(*check);
                 conditions.push(if *met {
-                    Condition::Met(format!("Cumple: {label}."))
+                    Condition::Met(t!("backend-meets", label = label))
                 } else {
-                    Condition::Unmet(format!("No cumple: {label}."))
+                    Condition::Unmet(t!("backend-doesn-t-meet", label = label))
                 });
             }
         }
@@ -538,7 +539,7 @@ pub(super) fn app_version() -> ClientVersion {
 
 fn check_label(check: acequia_core::PostureCheck) -> String {
     match check {
-        acequia_core::PostureCheck::ClientVersion(min) => format!("acequia {min} o más nuevo"),
+        acequia_core::PostureCheck::ClientVersion(min) => t!("backend-acequia-or-newer", min = min),
         other => app_check(other).phrase().to_owned(),
     }
 }
@@ -636,20 +637,20 @@ pub(super) fn validate(rule: &Rule) -> Vec<FieldError> {
     if rule.who.any_of.is_empty() {
         errors.push(FieldError {
             field: Field::Who,
-            message: "Elegí al menos un grupo, persona o dispositivo.".into(),
+            message: t!("backend-choose-at-least-one-group-person").into(),
         });
     }
     if rule.reaches.any_of.is_empty() {
         errors.push(FieldError {
             field: Field::Reaches,
-            message: "Elegí al menos un destino.".into(),
+            message: t!("backend-choose-at-least-one-destination").into(),
         });
     }
     for target in rule.who.any_of.iter().chain(&rule.reaches.any_of) {
         if let Target::Missing { name } = target {
             errors.push(FieldError {
                 field: Field::Reaches,
-                message: format!("{name} ya no existe. Quitalo o elegí otro."),
+                message: t!("backend-no-longer-exists-remove-it-or", name = name),
             });
         }
     }
@@ -660,15 +661,12 @@ pub(super) fn validate(rule: &Rule) -> Vec<FieldError> {
         if port.to > 65_535 || port.from > 65_535 || port.from == 0 {
             errors.push(FieldError {
                 field: Field::Ports,
-                message: format!(
-                    "{} no es un puerto: van de 1 a 65535.",
-                    port.to.max(port.from)
-                ),
+                message: t!("backend-isn-t-port-they-go-from", value = port.to.max(port.from)),
             });
         } else if port.from > port.to {
             errors.push(FieldError {
                 field: Field::Ports,
-                message: "El rango va de menor a mayor, por ejemplo 8000-8100.".into(),
+                message: t!("backend-range-goes-from-low-to-high").into(),
             });
         }
     }
@@ -677,7 +675,7 @@ pub(super) fn validate(rule: &Rule) -> Vec<FieldError> {
     {
         errors.push(FieldError {
             field: Field::Schedule,
-            message: "Elegí al menos un día.".into(),
+            message: t!("backend-choose-at-least-one-day").into(),
         });
     }
     errors
@@ -717,21 +715,16 @@ pub(super) fn refusal(error: &core::AdminError) -> BackendError {
         core::AdminError::Stale { changed_in } => BackendError::StaleBase {
             current: *changed_in,
         },
-        core::AdminError::NotFound => refused("Ya no existe."),
-        core::AdminError::SelfApproval => refused("No podés aprobar tu propia solicitud."),
-        core::AdminError::NotPending(_) => refused("La solicitud ya no está pendiente."),
-        core::AdminError::TooManyPending { max } => BackendError::Refused(format!(
-            "Ya tenés {max} solicitudes pendientes. Esperá a que se decidan."
-        )),
-        core::AdminError::NameTaken => refused("Ese nombre ya está en uso."),
-        core::AdminError::LastOwner => refused("Siempre tiene que haber un propietario."),
-        core::AdminError::NoChange => refused("No hay nada que cambiar."),
-        core::AdminError::Limited => refused("Demasiados pedidos seguidos. Probá en un momento."),
-        core::AdminError::Internal => refused("El coordinador tuvo un error. Probá de nuevo."),
-        core::AdminError::NamedByRules { rules } => BackendError::Refused(format!(
-            "Estas reglas lo nombran: {}. Editalas primero.",
-            rules.join(", ")
-        )),
+        core::AdminError::NotFound => refused(t!("backend-it-no-longer-exists")),
+        core::AdminError::SelfApproval => refused(t!("backend-you-can-t-approve-your-own")),
+        core::AdminError::NotPending(_) => refused(t!("backend-request-is-no-longer-pending")),
+        core::AdminError::TooManyPending { max } => BackendError::Refused(t!("backend-you-already-have-pending-requests-wait", max = max)),
+        core::AdminError::NameTaken => refused(t!("backend-that-name-is-already-in-use")),
+        core::AdminError::LastOwner => refused(t!("backend-there-always-has-to-be-owner")),
+        core::AdminError::NoChange => refused(t!("backend-there-s-nothing-to-change")),
+        core::AdminError::Limited => refused(t!("backend-too-many-requests-in-row-try")),
+        core::AdminError::Internal => refused(t!("backend-coordinator-had-error-try-again")),
+        core::AdminError::NamedByRules { rules } => BackendError::Refused(t!("backend-these-rules-name-it-edit-them", value = rules.join(", "))),
     }
 }
 
@@ -749,11 +742,11 @@ pub(super) fn diff(change: &app::Change, current_version: u64) -> Vec<DiffRow> {
     let when = |rule: &Rule| {
         rule.schedule
             .as_ref()
-            .map_or_else(|| "Siempre".to_owned(), describe_schedule)
+            .map_or_else(|| t!("backend-always").to_owned(), describe_schedule)
     };
     let effect = |effect: Effect| match effect {
-        Effect::Allow => "Permite",
-        Effect::Block => "Bloquea",
+        Effect::Allow => t!("backend-allows"),
+        Effect::Block => t!("backend-blocks"),
     };
     let row = |field: &str, before: String, after: String| DiffRow {
         field: field.to_owned(),
@@ -762,36 +755,36 @@ pub(super) fn diff(change: &app::Change, current_version: u64) -> Vec<DiffRow> {
     };
     match change {
         app::Change::RuleCreate(rule) => {
-            vec![row("Regla", "No existía".into(), describe_rule(rule))]
+            vec![row(t!("backend-rule"), t!("backend-didn-t-exist").into(), describe_rule(rule))]
         }
         app::Change::RuleUpdate { before, after } => {
             let mut rows = Vec::new();
             if before.name != after.name {
-                rows.push(row("Nombre", before.name.clone(), after.name.clone()));
+                rows.push(row(t!("backend-name"), before.name.clone(), after.name.clone()));
             }
             if before.ports != after.ports {
                 rows.push(row(
-                    "Puertos",
+                    t!("backend-ports"),
                     describe_ports(&before.ports),
                     describe_ports(&after.ports),
                 ));
             }
             if before.who != after.who {
-                rows.push(row("Quién", join(&before.who), join(&after.who)));
+                rows.push(row(t!("backend-who"), join(&before.who), join(&after.who)));
             }
             if before.reaches != after.reaches {
                 rows.push(row(
-                    "Puede acceder a",
+                    t!("backend-can-reach"),
                     join(&before.reaches),
                     join(&after.reaches),
                 ));
             }
             if before.schedule != after.schedule {
-                rows.push(row("Cuándo", when(before), when(after)));
+                rows.push(row(t!("backend-when"), when(before), when(after)));
             }
             if before.effect != after.effect {
                 rows.push(row(
-                    "Efecto",
+                    t!("backend-effect"),
                     effect(before.effect).into(),
                     effect(after.effect).into(),
                 ));
@@ -799,17 +792,17 @@ pub(super) fn diff(change: &app::Change, current_version: u64) -> Vec<DiffRow> {
             rows
         }
         app::Change::RuleDelete(rule) => {
-            vec![row("Regla", describe_rule(rule), "Borrada".into())]
+            vec![row(t!("backend-rule"), describe_rule(rule), t!("backend-deleted-2").into())]
         }
         app::Change::RuleEnable { enabled, .. } => vec![row(
-            "Estado",
-            if *enabled { "Desactivada" } else { "Activada" }.into(),
-            if *enabled { "Activada" } else { "Desactivada" }.into(),
+            t!("backend-state"),
+            if *enabled { t!("backend-off") } else { t!("backend-on") }.into(),
+            if *enabled { t!("backend-on") } else { t!("backend-off") }.into(),
         )],
         app::Change::Undo { version } | app::Change::Restore { version } => vec![row(
-            "Versión",
+            t!("backend-version"),
             format!("v{current_version}"),
-            format!("Como en v{version}"),
+            t!("backend-as-in-v", version = version),
         )],
     }
 }
