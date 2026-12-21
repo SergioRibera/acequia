@@ -17,6 +17,7 @@ mod sign_in;
 mod state;
 mod summary;
 
+use acequia_i18n::t;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -80,7 +81,7 @@ fn unavailable<T: 'static>() -> Pending<T> {
 }
 
 fn unexpected() -> BackendError {
-    BackendError::Refused("respuesta inesperada del servicio".into())
+    BackendError::Refused(t!("backend-unexpected-answer-from-service").into())
 }
 
 impl IpcBackend {
@@ -169,7 +170,7 @@ async fn join_outcome(client: &Client, wait: Duration) -> Result<Enrollment, Bac
                         }
                         (None, None, Some(reason)) => BackendError::Refused(reason.clone()),
                         (None, None, None) => {
-                            BackendError::Refused("No se pudo unir a la red.".into())
+                            BackendError::Refused(t!("backend-couldn-t-join-network").into())
                         }
                     },
                 );
@@ -228,11 +229,9 @@ async fn additional_outcome(
 /// of roles in the network.
 fn join_refusal(error: BackendError) -> BackendError {
     match error {
-        BackendError::Denied => BackendError::Refused(
-            "Otra cuenta de esta computadora ya registró este equipo, o un administrador lo reservó. \
-             Esa cuenta o un administrador tiene que cerrar la sesión primero."
-                .into(),
-        ),
+        BackendError::Denied => {
+            BackendError::Refused(t!("backend-another-account-on-this-computer-already").into())
+        }
         other => other,
     }
 }
@@ -252,7 +251,7 @@ fn map_error(err: ClientError) -> BackendError {
         ClientError::Service(IpcError::Offline) => BackendError::CoordinatorUnreachable,
         ClientError::Service(IpcError::Network(error)) => networks::refusal(error),
         ClientError::Service(IpcError::Locked(_)) => {
-            BackendError::Refused("Tu organización mantiene esta conexión activa.".into())
+            BackendError::Refused(t!("backend-organization-keeps-connection-on").into())
         }
         ClientError::Service(other) => BackendError::Refused(other.to_string()),
     }
@@ -975,26 +974,30 @@ impl Backend for IpcBackend {
                 return Err(unexpected());
             };
             let session = match &status.session {
-                SessionState::Connected => "conectado",
-                SessionState::PendingApproval => "esperando aprobación",
-                SessionState::Connecting => "conectando",
-                SessionState::Idle => "sin sesión",
-                SessionState::Disconnected { .. } => "reconectando",
-                SessionState::Stopped { .. } => "sesión terminada",
+                SessionState::Connected => t!("backend-session-connected"),
+                SessionState::PendingApproval => t!("backend-waiting-for-approval-2"),
+                SessionState::Connecting => t!("backend-session-connecting"),
+                SessionState::Idle => t!("backend-no-session"),
+                SessionState::Disconnected { .. } => t!("backend-session-reconnecting"),
+                SessionState::Stopped { .. } => t!("backend-session-ended"),
             };
             let coordinator = match &status.login {
-                LoginState::LoggedIn(me) => format!("{}, {session}", me.coordinator),
-                _ => "Sin red".into(),
+                LoginState::LoggedIn(me) => t!(
+                    "backend-text-2",
+                    coordinator = me.coordinator,
+                    session = session
+                ),
+                _ => t!("backend-no-network").into(),
             };
             Ok(Diagnostics {
-                service: format!("Corriendo, versión {}", status.version),
+                service: t!("backend-running-version", version = status.version),
                 service_ok: true,
                 coordinator,
                 nat: None,
                 last_error: status.last_error.clone(),
                 interface: match &status.tunnel {
                     TunnelState::Up { interface } => interface.clone(),
-                    TunnelState::Down => "Apagada".into(),
+                    TunnelState::Down => t!("backend-off-2").into(),
                     TunnelState::Failed { reason } => reason.clone(),
                 },
             })
@@ -1063,7 +1066,7 @@ impl Backend for IpcBackend {
         let parsed = code.trim().parse::<acequia_core::InviteCode>();
         let Ok(code) = parsed else {
             return Box::pin(async {
-                Err(BackendError::Refused("El código no es válido.".into()))
+                Err(BackendError::Refused(t!("backend-code-isn-t-valid").into()))
             });
         };
         let call = self.call(Request::Login(Box::new(Login {
@@ -1107,7 +1110,7 @@ impl Backend for IpcBackend {
                 Err(_) => {
                     return Box::pin(async {
                         Err(BackendError::Refused(
-                            "El nombre del dispositivo no es válido.".into(),
+                            t!("backend-device-name-isn-t-valid").into(),
                         ))
                     });
                 }
@@ -1232,7 +1235,7 @@ impl Backend for IpcBackend {
             let coordinators = match &status.login {
                 LoginState::LoggedIn(me) => vec![InfraNode {
                     name: me.coordinator.to_string(),
-                    detail: "Coordinador".into(),
+                    detail: t!("backend-coordinator").into(),
                     path: match status.session {
                         SessionState::Connected => PeerPath::Online,
                         SessionState::Connecting | SessionState::Idle => PeerPath::Connecting,
@@ -1248,7 +1251,7 @@ impl Backend for IpcBackend {
                     .iter()
                     .map(|exit| InfraNode {
                         name: exit.name.to_string(),
-                        detail: "Exit node".into(),
+                        detail: t!("backend-exit-node").into(),
                         path: if exit.online {
                             PeerPath::Online
                         } else {

@@ -1,5 +1,6 @@
 //! Onboarding: O1 to O7 and Mo03 (VPN permission), Mo06 on phones.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{hero, page};
@@ -108,10 +109,31 @@ impl Component for Welcome {
             vec![
                 rect().height(Size::px(16.)).into_element(),
                 Logo { size: 48. }.into_element(),
-                hero(None, "Tu red privada, a tu manera", "Conectá tus dispositivos entre sí sin abrir puertos. Tu organización decide quién llega a qué.", p).into_element(),
-                Btn::new("Unirme a una red").fill().on_press(move || push(store, Route::JoinAddress)).into_element(),
-                Btn::new("Tengo un enlace o código de invitación").secondary().fill().on_press(move || super::join::paste(store)).into_element(),
-                text("¿Querés montar tu propia red? Instalá acequia-coordinator en un servidor.", 12., 400, p.ink_subtle).text_align(TextAlign::Center).width(Size::fill()).into_element(),
+                hero(
+                    None,
+                    t!("onboarding-your-private-network-your-way"),
+                    t!("onboarding-connect-your-devices-to-each-other"),
+                    p,
+                )
+                .into_element(),
+                Btn::new(t!("onboarding-join-network"))
+                    .fill()
+                    .on_press(move || push(store, Route::JoinAddress))
+                    .into_element(),
+                Btn::new(t!("onboarding-i-have-invitation-link-or-code"))
+                    .secondary()
+                    .fill()
+                    .on_press(move || super::join::paste(store))
+                    .into_element(),
+                text(
+                    t!("onboarding-want-to-run-your-own-network"),
+                    12.,
+                    400,
+                    p.ink_subtle,
+                )
+                .text_align(TextAlign::Center)
+                .width(Size::fill())
+                .into_element(),
             ],
         )
     }
@@ -154,8 +176,8 @@ impl Component for JoinAddress {
                 .padding((8., 8., 0., 8.))
                 .child(hero(
                     None,
-                    "¿Dónde vive tu red?",
-                    "Escribí la dirección del coordinador o pegá un enlace de invitación.",
+                    t!("onboarding-where-does-your-network-live"),
+                    t!("onboarding-type-coordinator-s-address-or-paste"),
                     p,
                 ))
                 .into_element(),
@@ -164,10 +186,12 @@ impl Component for JoinAddress {
                 .padding((0., 8.))
                 .child(
                     TextField::new(address)
-                        .label("Dirección del coordinador")
+                        .label(t!("onboarding-coordinator-address"))
                         .placeholder("acequia.tu-dominio.com")
-                        .helper("Te lo da quien administra la red")
-                        .error(failed.then(|| "No se pudo contactar al coordinador".to_owned()))
+                        .helper(t!("onboarding-whoever-runs-network-gives-it-to"))
+                        .error(
+                            failed.then(|| t!("onboarding-couldn-t-reach-coordinator").to_owned()),
+                        )
                         .auto_focus()
                         .on_submit(submit),
                 )
@@ -176,19 +200,37 @@ impl Component for JoinAddress {
                 .width(Size::fill())
                 .padding((0., 8.))
                 .child(
-                    Btn::new(if failed { "Reintentar" } else { "Continuar" })
-                        .fill()
-                        .loading(*busy.read())
-                        .enabled(!address.read().trim().is_empty())
-                        .on_press(submit_button),
+                    Btn::new(if failed {
+                        t!("onboarding-retry")
+                    } else {
+                        t!("onboarding-continue")
+                    })
+                    .fill()
+                    .loading(*busy.read())
+                    .enabled(!address.read().trim().is_empty())
+                    .on_press(submit_button),
                 )
                 .into_element(),
         ];
         let mut body = body;
         if failed {
-            body.push(text("Revisá la dirección o preguntale a quien administra la red. ¿Estás detrás de un proxy?", 12., 400, p.ink_subtle).text_align(TextAlign::Center).width(Size::fill()).into_element());
+            body.push(
+                text(
+                    t!("onboarding-check-address-or-ask-whoever-runs"),
+                    12.,
+                    400,
+                    p.ink_subtle,
+                )
+                .text_align(TextAlign::Center)
+                .width(Size::fill())
+                .into_element(),
+            );
         }
-        page(StackHeader::new("Unirme a una red", on_back), body, None)
+        page(
+            StackHeader::new(t!("onboarding-join-network"), on_back),
+            body,
+            None,
+        )
     }
 }
 
@@ -210,8 +252,8 @@ impl Component for ChooseAccess {
                 .padding((8., 8., 0., 8.))
                 .child(hero(
                     Some(circle(IconName::Shield, p.accent_subtle, p.accent_ink)),
-                    &format!("Entrá a {}", self.info.domain),
-                    "Elegí cómo identificarte. Este dispositivo queda a tu nombre.",
+                    &t!("onboarding-sign-in-to", domain = self.info.domain),
+                    t!("onboarding-choose-how-to-identify-yourself-this"),
                     p,
                 ))
                 .into_element(),
@@ -226,7 +268,7 @@ impl Component for ChooseAccess {
                     .width(Size::fill())
                     .padding((0., 8.))
                     .child(
-                        Btn::new(format!("Continuar con {provider}"))
+                        Btn::new(t!("onboarding-continue-with", provider = provider))
                             .secondary()
                             .fill()
                             .loading(loading)
@@ -239,7 +281,7 @@ impl Component for ChooseAccess {
                                     if let Err(e) = r {
                                         store.snack(Snack::error(
                                             "signin",
-                                            format!("No se pudo iniciar sesión: {e}"),
+                                            t!("onboarding-couldn-t-sign-in", e = e),
                                         ));
                                     }
                                 });
@@ -256,7 +298,7 @@ impl Component for ChooseAccess {
                     .width(Size::fill())
                     .padding((0., 8.))
                     .child(
-                        Btn::new("Entrar como invitado")
+                        Btn::new(t!("onboarding-join-as-guest"))
                             .secondary()
                             .fill()
                             .loading(busy.read().as_deref() == Some("guest"))
@@ -269,7 +311,7 @@ impl Component for ChooseAccess {
                                     if let Err(e) = r {
                                         store.snack(Snack::error(
                                             "guest",
-                                            format!("No se pudo entrar a la red: {e}"),
+                                            t!("onboarding-couldn-t-join-network", e = e),
                                         ));
                                     }
                                 });
@@ -283,9 +325,9 @@ impl Component for ChooseAccess {
             let redeem = backend;
             let mut busy = busy;
             let label = if pending.is_some() {
-                "Usar la invitación"
+                t!("onboarding-use-invitation")
             } else {
-                "Usar un enlace o código de invitación"
+                t!("onboarding-use-invitation-link-or-code")
             };
             body.push(
                 rect()
@@ -306,7 +348,7 @@ impl Component for ChooseAccess {
                                         if let Err(e) = r {
                                             store.snack(Snack::error(
                                                 "invite",
-                                                format!("No se pudo usar la invitación: {e}"),
+                                                t!("onboarding-couldn-t-use-invitation", e = e),
                                             ));
                                         }
                                     });
@@ -363,15 +405,24 @@ impl Component for InviteCode {
         };
         let s2 = submit.clone();
         let body = vec![
-            rect().width(Size::fill()).padding((8., 8., 0., 8.)).child(hero(None, "Pegá el enlace o el código", "Te lo pasa quien te invitó. Si lo abrís desde el enlace, acequia lo completa solo.", p)).into_element(),
+            rect()
+                .width(Size::fill())
+                .padding((8., 8., 0., 8.))
+                .child(hero(
+                    None,
+                    t!("onboarding-paste-link-or-code"),
+                    t!("onboarding-person-who-invited-you-sends-it"),
+                    p,
+                ))
+                .into_element(),
             rect()
                 .width(Size::fill())
                 .padding((0., 8.))
                 .child(
                     TextField::new(code)
-                        .label("Enlace o código de invitación")
+                        .label(t!("onboarding-invitation-link-or-code"))
                         .placeholder("aq-rs3bbeap-ty2h7lui-nxdfa54v")
-                        .helper("Sirve el enlace completo o el código aq- de 8 grupos")
+                        .helper(t!("onboarding-full-link-works-or-8-group"))
                         .mono()
                         .error(error.read().clone())
                         .auto_focus()
@@ -381,10 +432,20 @@ impl Component for InviteCode {
             rect()
                 .width(Size::fill())
                 .padding((0., 8.))
-                .child(Btn::new("Continuar").fill().loading(*busy.read()).enabled(code.read().trim().len() >= 6).on_press(s2))
+                .child(
+                    Btn::new(t!("onboarding-continue"))
+                        .fill()
+                        .loading(*busy.read())
+                        .enabled(code.read().trim().len() >= 6)
+                        .on_press(s2),
+                )
                 .into_element(),
         ];
-        page(StackHeader::new("Invitación", back(store)), body, None)
+        page(
+            StackHeader::new(t!("onboarding-invitation"), back(store)),
+            body,
+            None,
+        )
     }
 }
 
@@ -413,7 +474,7 @@ impl Component for VpnPermission {
             let future = backend.redeem_invite(code);
             run(busy, future, move |r| {
                 if let Err(e) = r {
-                    store.snack(Snack::error("vpn", format!("No se pudo entrar: {e}")));
+                    store.snack(Snack::error("vpn", t!("onboarding-couldn-t-join", e = e)));
                 }
             });
         };
@@ -426,15 +487,30 @@ impl Component for VpnPermission {
                     .width(Size::fill())
                     .height(Size::flex(1.))
                     .padding((48., 24., 0., 24.))
-                    .child(hero(Some(circle(IconName::Lock, p.accent_subtle, p.accent_ink)), "Permití la conexión VPN", &format!("{os} va a pedirte permiso para que acequia cree la conexión. Solo pasa por acequia el tráfico de tu red y, si lo elegís, el del exit node."), p)),
+                    .child(hero(
+                        Some(circle(IconName::Lock, p.accent_subtle, p.accent_ink)),
+                        t!("onboarding-allow-vpn-connection"),
+                        &t!("onboarding-will-ask-you-to-let-acequia", os = os),
+                        p,
+                    )),
             )
             .child(
                 rect()
                     .width(Size::fill())
                     .padding((0., 24., 24., 24.))
                     .spacing(8.)
-                    .child(Btn::new("Continuar").fill().loading(*busy.read()).on_press(go))
-                    .child(Btn::new("Ahora no").ghost().fill().on_press(move || back(store).call())),
+                    .child(
+                        Btn::new(t!("onboarding-continue"))
+                            .fill()
+                            .loading(*busy.read())
+                            .on_press(go),
+                    )
+                    .child(
+                        Btn::new(t!("onboarding-not-now"))
+                            .ghost()
+                            .fill()
+                            .on_press(move || back(store).call()),
+                    ),
             )
     }
 }
@@ -464,28 +540,59 @@ impl Component for Waiting {
             p,
             vec![
                 rect().height(Size::px(16.)).into_element(),
-                rect().width(Size::px(64.)).height(Size::px(64.)).corner_radius(32.).background(p.warning_subtle).center().child(Spinner::new(26., p.status_connecting)).into_element(),
-                hero(None, "Esperando aprobación", &format!("Un admin de {org} tiene que aprobar este dispositivo. Te avisamos cuando pase."), p).into_element(),
+                rect()
+                    .width(Size::px(64.))
+                    .height(Size::px(64.))
+                    .corner_radius(32.)
+                    .background(p.warning_subtle)
+                    .center()
+                    .child(Spinner::new(26., p.status_connecting))
+                    .into_element(),
+                hero(
+                    None,
+                    t!("onboarding-waiting-for-approval"),
+                    &t!("onboarding-admin-of-has-to-approve-this", org = org),
+                    p,
+                )
+                .into_element(),
                 rows(
                     p,
                     vec![
-                        FieldRow::new("Dispositivo", self.device.clone()).into_element(),
+                        FieldRow::new(t!("onboarding-device"), self.device.clone()).into_element(),
                         rect()
                             .horizontal()
                             .content(Content::flex())
                             .cross_align(Alignment::center())
                             .width(Size::fill())
                             .padding((8., 4., 8., 12.))
-                            .child(rect().width(Size::flex(1.)).spacing(2.).child(line("Código para el admin", 12., 400, p.ink_subtle)).child(crate::ui::kit::mono(parts.join(" "), 14., p.ink)))
-                            .child(IconButton::new(IconName::Copy, "Copiar código").icon_size(16.).on_press(move || {
-                                platform.copy(&code);
-                                store.snack(Snack::success("copy", "Código copiado"));
-                            }))
+                            .child(
+                                rect()
+                                    .width(Size::flex(1.))
+                                    .spacing(2.)
+                                    .child(line(
+                                        t!("onboarding-code-for-admin"),
+                                        12.,
+                                        400,
+                                        p.ink_subtle,
+                                    ))
+                                    .child(crate::ui::kit::mono(parts.join(" "), 14., p.ink)),
+                            )
+                            .child(
+                                IconButton::new(IconName::Copy, t!("onboarding-copy-code"))
+                                    .icon_size(16.)
+                                    .on_press(move || {
+                                        platform.copy(&code);
+                                        store.snack(Snack::success(
+                                            "copy",
+                                            t!("onboarding-code-copied"),
+                                        ));
+                                    }),
+                            )
                             .into_element(),
                     ],
                 )
                 .into_element(),
-                Btn::new("Cancelar solicitud")
+                Btn::new(t!("onboarding-cancel-request"))
                     .ghost()
                     .loading(*busy.read())
                     .on_press(move || {
@@ -520,9 +627,17 @@ impl Component for ServiceMissing {
             circle(IconName::Alert, p.danger_subtle, p.danger),
         ];
         if backend.offers(Feature::InstallService) {
-            items.push(hero(None, "Falta el servicio de acequia", "La app necesita acequia-service para crear la interfaz de red. Se instala una vez, con permisos de administrador.", p).into_element());
             items.push(
-                Btn::new("Instalar servicio")
+                hero(
+                    None,
+                    t!("onboarding-acequia-s-service-is-missing"),
+                    t!("onboarding-app-needs-acequia-service-to-create"),
+                    p,
+                )
+                .into_element(),
+            );
+            items.push(
+                Btn::new(t!("onboarding-install-service"))
                     .fill()
                     .loading(*busy.read())
                     .on_press(move || {
@@ -531,7 +646,7 @@ impl Component for ServiceMissing {
                             if let Err(e) = r {
                                 store.snack(Snack::error(
                                     "install",
-                                    format!("No se pudo instalar: {e}"),
+                                    t!("onboarding-couldn-t-install-it", e = e),
                                 ));
                             }
                         });
@@ -539,16 +654,24 @@ impl Component for ServiceMissing {
                     .into_element(),
             );
             items.push(
-                Btn::new("Ver cómo instalarlo a mano")
+                Btn::new(t!("onboarding-see-how-to-install-it-by"))
                     .ghost()
                     .on_press(guide)
                     .into_element(),
             );
         } else {
             // The installer registers the service; the app cannot do it.
-            items.push(hero(None, "Falta el servicio de acequia", "La app necesita acequia-service para crear la interfaz de red. Lo instala el instalador de acequia de tu sistema, con permisos de administrador.", p).into_element());
             items.push(
-                Btn::new("Ver cómo instalarlo")
+                hero(
+                    None,
+                    t!("onboarding-acequia-s-service-is-missing"),
+                    t!("onboarding-app-needs-acequia-service-to-create-2"),
+                    p,
+                )
+                .into_element(),
+            );
+            items.push(
+                Btn::new(t!("onboarding-see-how-to-install-it"))
                     .fill()
                     .on_press(guide)
                     .into_element(),

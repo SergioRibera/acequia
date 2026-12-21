@@ -23,6 +23,13 @@ One UI everywhere. On desktop it is the tray popover (360 by 600) of the
   Behaviour contract: `design/networks.md`.
 - **Stacks:** each tab pushes detail screens with a back header. No sidebar,
   no nested tabs.
+- **Language:** the boards are written in Spanish; the app also speaks
+  English. It follows the system's interface language (the first of the
+  person's preferred languages it has, English otherwise) and changes
+  live; Ajustes offers "Idioma" (Sistema, English, Español) below "Tema".
+  Copy lives in the catalogs of `crates/acequia-i18n/locales`, never in
+  screens; the English copy is written for the product, not translated
+  word for word, and follows the same no-glyph rule.
 - **Tray icon:** monochrome template icon with five states (connected,
   connecting, disconnected, needs attention, error). Click opens the popover;
   right-click opens the native menu (connect/disconnect, network, exit node,

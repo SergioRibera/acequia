@@ -2,6 +2,7 @@
 //! (design/policy-editor.md 3.4): the text, where a tap leads, and whether
 //! it goes to the OS or a snackbar.
 
+use acequia_i18n::t;
 use std::collections::HashMap;
 
 use acequia_core::control::admin::{AccessEvent, AdminEvent, Notice as CoreNotice, WebhookPause};
@@ -75,9 +76,13 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let local = ids.request(*id).0;
             notice(
                 format!("request:{local}"),
-                "Solicitud de cambio",
-                format!("{} pide: {summary}", dir.user_name(*author)),
-                Some("Revisar"),
+                t!("notices-change-request"),
+                t!(
+                    "notices-asks",
+                    value = dir.user_name(*author),
+                    summary = summary
+                ),
+                Some(t!("notices-review")),
                 format!("acequia://requests/{local}"),
                 NoticeChannel::Os,
             )
@@ -93,25 +98,28 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let by = dir.user_name(*by);
             let (title, body) = if *approved {
                 (
-                    "Solicitud aprobada",
+                    t!("notices-request-approved"),
                     version.map_or_else(
-                        || format!("{by} aprobó tu cambio."),
-                        |v| format!("{by} aprobó tu cambio. Ya está aplicado como v{v}."),
+                        || t!("notices-approved-your-change", by = by),
+                        |v| t!("notices-approved-your-change-it-s-applied", by = by, v = v),
                     ),
                 )
             } else if reason.is_empty() {
-                ("Solicitud rechazada", format!("{by} rechazó tu cambio."))
+                (
+                    t!("notices-request-rejected"),
+                    t!("notices-rejected-your-change", by = by),
+                )
             } else {
                 (
-                    "Solicitud rechazada",
-                    format!("{by} rechazó tu cambio: {reason}"),
+                    t!("notices-request-rejected"),
+                    t!("notices-rejected-your-change-2", by = by, reason = reason),
                 )
             };
             notice(
                 format!("request:{local}"),
                 title,
                 body,
-                Some("Ver"),
+                Some(t!("notices-view")),
                 format!("acequia://requests/{local}"),
                 NoticeChannel::Adaptive,
             )
@@ -120,9 +128,12 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let local = ids.request(*id).0;
             notice(
                 format!("request:{local}"),
-                "Tu solicitud quedó desactualizada",
-                format!("La regla cambió en v{changed_in}. Actualizala para que se pueda aprobar."),
-                Some("Actualizar"),
+                t!("notices-your-request-is-out-of-date"),
+                t!(
+                    "notices-rule-changed-in-v-update-it",
+                    changed_in = changed_in
+                ),
+                Some(t!("notices-update")),
                 format!("acequia://requests/{local}"),
                 NoticeChannel::Os,
             )
@@ -131,9 +142,9 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let local = ids.request(*id).0;
             notice(
                 format!("request:{local}"),
-                "Venció tu solicitud de cambio",
+                t!("notices-your-change-request-expired"),
                 String::new(),
-                Some("Ver"),
+                Some(t!("notices-view")),
                 format!("acequia://requests/{local}"),
                 NoticeChannel::Snackbar,
             )
@@ -143,9 +154,13 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let name = dir.device_name(*device);
             notice(
                 format!("exit:{local}"),
-                "Nuevo exit node para aprobar",
-                format!("{name} ofrece salir a internet desde {region}."),
-                Some("Revisar"),
+                t!("notices-new-exit-node-to-approve"),
+                t!(
+                    "notices-offers-way-out-to-internet-from",
+                    name = name,
+                    region = region
+                ),
+                Some(t!("notices-review")),
                 "acequia://exit-nodes".to_owned(),
                 NoticeChannel::Os,
             )
@@ -155,9 +170,9 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let name = dir.device_name(*device);
             notice(
                 format!("exit:{local}"),
-                &format!("{name} sin conexión"),
-                "El exit node no responde.".to_owned(),
-                Some("Ver"),
+                &t!("notices-offline", name = name),
+                t!("notices-exit-node-isn-t-responding").to_owned(),
+                Some(t!("notices-view")),
                 "acequia://exit-nodes".to_owned(),
                 NoticeChannel::Os,
             )
@@ -167,8 +182,8 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let name = dir.device_name(*device);
             notice(
                 format!("exit:{local}"),
-                &format!("{name} volvió"),
-                "El exit node responde otra vez.".to_owned(),
+                &t!("notices-is-back", name = name),
+                t!("notices-exit-node-is-responding-again").to_owned(),
                 None,
                 "acequia://exit-nodes".to_owned(),
                 NoticeChannel::Adaptive,
@@ -182,9 +197,13 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let local = ids.device(*device).0;
             notice(
                 format!("approval:{local}"),
-                "Dispositivo para aprobar",
-                format!("{name} de {} espera aprobación.", dir.user_name(*owner)),
-                Some("Revisar"),
+                t!("notices-device-to-approve"),
+                t!(
+                    "notices-from-is-waiting-for-approval",
+                    name = name,
+                    value = dir.user_name(*owner)
+                ),
+                Some(t!("notices-review")),
                 "acequia://approvals".to_owned(),
                 NoticeChannel::Os,
             )
@@ -193,9 +212,13 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let local = ids.token(*token).0;
             notice(
                 format!("token:{local}"),
-                "Token sin vencimiento",
-                format!("{} creó {name}, que no vence nunca.", dir.user_name(*by)),
-                Some("Ver"),
+                t!("notices-token-without-expiry"),
+                t!(
+                    "notices-created-which-never-expires",
+                    value = dir.user_name(*by),
+                    name = name
+                ),
+                Some(t!("notices-view")),
                 format!("acequia://integrations/tokens/{local}"),
                 NoticeChannel::Os,
             )
@@ -209,12 +232,12 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let local = ids.webhook(*webhook).0;
             notice(
                 format!("webhook:{local}"),
-                &format!("{name} falla"),
+                &t!("notices-is-failing", name = name),
                 match status {
-                    Some(status) => format!("Responde {status} desde hace 1 hora."),
-                    None => "No responde desde hace 1 hora.".to_owned(),
+                    Some(status) => t!("notices-it-has-answered-for-1-hour", status = status),
+                    None => t!("notices-it-hasn-t-answered-for-1").to_owned(),
                 },
-                Some("Ver entregas"),
+                Some(t!("notices-see-deliveries")),
                 format!("acequia://integrations/webhooks/{local}/deliveries"),
                 NoticeChannel::Os,
             )
@@ -227,14 +250,16 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             let local = ids.webhook(*webhook).0;
             notice(
                 format!("webhook:{local}"),
-                &format!("{name} pausado"),
+                &t!("notices-paused", name = name),
                 match pause {
-                    WebhookPause::Gone => "El receptor respondió 410: ya no existe.".to_owned(),
+                    WebhookPause::Gone => {
+                        t!("notices-receiver-answered-410-it-no-longer").to_owned()
+                    }
                     WebhookPause::Failing { .. } | WebhookPause::Manual => {
-                        "Falló durante 3 días; los eventos se guardan.".to_owned()
+                        t!("notices-it-failed-for-3-days-events").to_owned()
                     }
                 },
-                Some("Ver"),
+                Some(t!("notices-view")),
                 format!("acequia://integrations/webhooks/{local}"),
                 NoticeChannel::Os,
             )
@@ -259,16 +284,19 @@ fn access(
             }
             Some(notice(
                 "posture:self".to_owned(),
-                "Falta un requisito",
-                format!("Sin {} perdés acceso a una regla.", names.join(" ni ")),
-                Some("Cómo resolverlo"),
+                t!("notices-requirement-is-missing"),
+                t!(
+                    "notices-without-you-lose-access-to-rule",
+                    value = names.join(t!("notices-or"))
+                ),
+                Some(t!("notices-how-to-fix-it")),
                 "acequia://posture".to_owned(),
                 NoticeChannel::Os,
             ))
         }
         AccessEvent::PostureOk => Some(notice(
             "posture:self".to_owned(),
-            "Ya cumplís los requisitos",
+            t!("notices-you-meet-requirements-now"),
             String::new(),
             None,
             "acequia://posture".to_owned(),
@@ -276,32 +304,35 @@ fn access(
         )),
         AccessEvent::AccessRevoked { peer } => Some(notice(
             "access:self".to_owned(),
-            "Cambió tu acceso",
-            format!("Ya no podés acceder a {}.", dir.device_name(*peer)),
-            Some("Ver detalles"),
+            t!("notices-your-access-changed"),
+            t!(
+                "notices-you-can-no-longer-access",
+                value = dir.device_name(*peer)
+            ),
+            Some(t!("notices-see-details")),
             "acequia://network".to_owned(),
             NoticeChannel::Os,
         )),
         AccessEvent::ScheduleEnding { .. } => Some(notice(
             "access:self".to_owned(),
-            "Tu acceso termina pronto",
-            "Las conexiones de una regla con horario se cortan en 5 minutos.".to_owned(),
+            t!("notices-your-access-ends-soon"),
+            t!("notices-connections-of-scheduled-rule-are-cut").to_owned(),
             None,
             "acequia://network".to_owned(),
             NoticeChannel::Os,
         )),
         AccessEvent::DeviceApproved => Some(notice(
             "approval:self".to_owned(),
-            "Dispositivo aprobado",
-            "Un admin aprobó este dispositivo. Ya estás en la red.".to_owned(),
+            t!("notices-device-approved"),
+            t!("notices-admin-approved-this-device-you-re").to_owned(),
             None,
             "acequia://network".to_owned(),
             NoticeChannel::Adaptive,
         )),
         AccessEvent::DeviceRejected => Some(notice(
             "approval:self".to_owned(),
-            "Dispositivo rechazado",
-            "Un admin rechazó este dispositivo.".to_owned(),
+            t!("notices-device-rejected"),
+            t!("notices-admin-rejected-this-device").to_owned(),
             None,
             "acequia://network".to_owned(),
             NoticeChannel::Os,

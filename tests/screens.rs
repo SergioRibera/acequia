@@ -1,6 +1,8 @@
 //! Renders every screen and variant of the boards to PNG at the boards'
 //! 2x scale; `SCREENSHOT_DIR` picks the output directory. Each test also
-//! asserts the content that defines its board.
+//! asserts the content that defines its board. Boards shot with `shoot`
+//! are also rendered in English into `en/`, to review the English copy
+//! for overflow (no assertions on its text beyond the glyph rule).
 
 #![allow(
     clippy::redundant_closure_for_method_calls,
@@ -53,7 +55,12 @@ fn dark(mut o: Opts) -> Opts {
     o
 }
 
-fn shoot(name: &str, o: Opts, setup: impl FnOnce(&MockBackend), expect: &[&str]) -> Harness {
+fn shoot(name: &str, o: Opts, setup: impl Fn(&MockBackend), expect: &[&str]) -> Harness {
+    let english = Opts {
+        languages: vec!["en-US".to_owned()],
+        ..o.clone()
+    };
+    Harness::with(english, &setup).shot(&format!("en/{name}"));
     let mut h = Harness::with(o, setup);
     for text in expect {
         assert!(

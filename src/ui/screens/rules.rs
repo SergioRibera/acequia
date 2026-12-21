@@ -9,6 +9,7 @@ pub use governance::*;
 pub use pickers::*;
 pub use requests::*;
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{loaded, page, pair};
@@ -116,20 +117,20 @@ impl Draft {
         if rule.who.any_of.is_empty() {
             errors.push(FieldError {
                 field: Field::Who,
-                message: "Elegí al menos un grupo, persona o dispositivo.".into(),
+                message: t!("rules-choose-at-least-one-group-person").into(),
             });
         }
         if rule.reaches.any_of.is_empty() && rule.dns_profile.is_none() {
             errors.push(FieldError {
                 field: Field::Reaches,
-                message: "Elegí al menos un destino.".into(),
+                message: t!("rules-choose-at-least-one-destination").into(),
             });
         }
         for target in &rule.reaches.any_of {
             if let Target::Missing { name } = target {
                 errors.push(FieldError {
                     field: Field::Reaches,
-                    message: format!("El grupo {name} ya no existe. Quitalo o elegí otro."),
+                    message: t!("rules-group-no-longer-exists-remove-it", name = name),
                 });
             }
         }
@@ -137,15 +138,15 @@ impl Draft {
             if port.from == 0 || port.to > 65_535 {
                 errors.push(FieldError {
                     field: Field::Ports,
-                    message: format!(
-                        "{} no es un puerto: van de 1 a 65535.",
-                        port.to.max(port.from)
+                    message: t!(
+                        "rules-isn-t-port-they-go-from",
+                        value = port.to.max(port.from)
                     ),
                 });
             } else if port.from > port.to {
                 errors.push(FieldError {
                     field: Field::Ports,
-                    message: "El rango va de menor a mayor, por ejemplo 8000-8100.".into(),
+                    message: t!("rules-range-goes-from-low-to-high").into(),
                 });
             }
         }
@@ -156,7 +157,7 @@ impl Draft {
         {
             errors.push(FieldError {
                 field: Field::Schedule,
-                message: "Elegí al menos un día.".into(),
+                message: t!("rules-choose-at-least-one-day").into(),
             });
         }
         errors
@@ -197,12 +198,16 @@ impl Component for RulesScreen {
                 let mut out = Vec::new();
                 if l.read_only {
                     out.push(
-                    Banner::new(Tone::Info, "Solo lectura", "Con el rol Auditor podés ver, probar acceso y leer el historial. Para cambiar reglas hace falta el rol Admin de red.")
-                        .action("Pedir el rol", move || store.go(Route::Roles))
+                        Banner::new(
+                            Tone::Info,
+                            t!("rules-read-only"),
+                            t!("rules-with-auditor-role-you-can-view"),
+                        )
+                        .action(t!("rules-ask-for-role"), move || store.go(Route::Roles))
                         .into_element(),
-                );
+                    );
                     out.push(
-                        Btn::new("Probar acceso")
+                        Btn::new(t!("rules-test-access"))
                             .secondary()
                             .fill()
                             .on_press(move || {
@@ -217,13 +222,15 @@ impl Component for RulesScreen {
                     let requests = l.requests_to_approve;
                     out.push(
                         pair(
-                            Btn::new("Probar acceso").secondary().on_press(move || {
-                                store.go(Route::CheckAccess {
-                                    from: None,
-                                    to: None,
-                                });
-                            }),
-                            Btn::new(format!("Solicitudes ({requests})"))
+                            Btn::new(t!("rules-test-access"))
+                                .secondary()
+                                .on_press(move || {
+                                    store.go(Route::CheckAccess {
+                                        from: None,
+                                        to: None,
+                                    });
+                                }),
+                            Btn::new(t!("rules-requests", requests = requests))
                                 .secondary()
                                 .on_press(move || store.go(Route::Requests)),
                         )
@@ -231,11 +238,18 @@ impl Component for RulesScreen {
                     );
                 }
                 if l.rules.is_empty() {
-                    out.push(EmptyState::new(IconName::Filter, "Todavía no hay reglas", "Todo está cerrado: ningún dispositivo llega a otro hasta que una regla lo permita.").into_element());
-                    out.push(caps("Empezá con una plantilla", p).into_element());
+                    out.push(
+                        EmptyState::new(
+                            IconName::Filter,
+                            t!("rules-no-rules-yet"),
+                            t!("rules-everything-is-closed-no-device-reaches"),
+                        )
+                        .into_element(),
+                    );
+                    out.push(caps(t!("rules-start-from-template"), p).into_element());
                     out.push(templates(store, p).into_element());
                     out.push(
-                        Btn::new("Crear regla desde cero")
+                        Btn::new(t!("rules-create-rule-from-scratch"))
                             .fill()
                             .on_press(new_rule)
                             .into_element(),
@@ -243,7 +257,8 @@ impl Component for RulesScreen {
                     return out;
                 }
                 out.push(
-                    SearchField::new(query, "Buscar reglas, grupos o personas").into_element(),
+                    SearchField::new(query, t!("rules-search-rules-groups-or-people"))
+                        .into_element(),
                 );
                 let matches: Vec<&Rule> = l
                     .rules
@@ -258,8 +273,8 @@ impl Component for RulesScreen {
                     out.push(
                         EmptyState::new(
                             IconName::Search,
-                            format!("Nada coincide con {}", query.read()),
-                            "Probá con un grupo, una persona o un dispositivo.",
+                            t!("rules-nothing-matches", read = query.read()),
+                            t!("rules-try-group-person-or-device"),
                         )
                         .into_element(),
                     );
@@ -315,7 +330,7 @@ impl Component for RulesScreen {
                                         Ok(preview) => approval.set(Some((change, preview))),
                                         Err(e) => store.snack(Snack::error(
                                             "preview",
-                                            format!("No se pudo calcular el impacto: {e}"),
+                                            t!("rules-couldn-t-calculate-impact", e = e),
                                         )),
                                     }
                                 });
@@ -324,15 +339,15 @@ impl Component for RulesScreen {
                     keyed(key, card)
                 };
                 if !blocks.is_empty() {
-                    out.push(caps("Bloqueos, siempre ganan", p).into_element());
+                    out.push(caps(t!("rules-blocks-always-win"), p).into_element());
                     out.extend(blocks.into_iter().map(card_for));
                 }
                 if !allows.is_empty() {
-                    out.push(caps("Permisos, el orden no importa", p).into_element());
+                    out.push(caps(t!("rules-allows-order-doesn-t-matter"), p).into_element());
                     out.extend(allows.into_iter().take(80).map(card_for));
                 }
                 out.push(
-                    Btn::new("Historial de reglas")
+                    Btn::new(t!("rules-rule-history"))
                         .ghost()
                         .fill()
                         .icon(IconName::Clock)
@@ -342,9 +357,9 @@ impl Component for RulesScreen {
                 out
             },
         );
-        let mut header = StackHeader::new("Reglas de acceso", store.back_action());
+        let mut header = StackHeader::new(t!("rules-access-rules"), store.back_action());
         if !read_only {
-            header = header.action(IconName::Plus, "Nueva regla", new_rule);
+            header = header.action(IconName::Plus, t!("rules-new-rule"), new_rule);
         }
         page(header, body, None).maybe_child(approval.read().clone().map(|(change, preview)| {
             ApprovalModal {
@@ -424,24 +439,24 @@ fn templates(store: Store, p: Palette) -> Rect {
         vec![
             ResultRow::new(
                 IconName::User,
-                "Cada persona a sus propios dispositivos",
-                "Toda la organización puede acceder a sus propios dispositivos",
+                t!("rules-everyone-to-their-own-devices"),
+                t!("rules-whole-organization-can-reach-their-own"),
             )
             .tone(TileTone::Info)
             .on_press(pick(own))
             .into_element(),
             ResultRow::new(
                 IconName::Shield,
-                "Admins a toda la red",
-                "admins puede acceder a toda la organización",
+                t!("rules-admins-to-whole-network"),
+                t!("rules-admins-can-reach-whole-organization"),
             )
             .tone(TileTone::Accent)
             .on_press(pick(admins))
             .into_element(),
             ResultRow::new(
                 IconName::Server,
-                "Un equipo a sus servidores",
-                "Elegís el grupo y los servidores; SSH y HTTPS",
+                t!("rules-team-to-its-servers"),
+                t!("rules-you-choose-group-and-servers-ssh"),
             )
             .on_press(pick(team))
             .into_element(),
@@ -484,7 +499,7 @@ impl Component for EditorScreen {
             .collect();
         let who_count = rule.who.any_of.len();
         let mut body = vec![
-            Segmented::new(&["Permitir", "Bloquear"], effect)
+            Segmented::new(&[t!("rules-allow"), t!("rules-block")], effect)
                 .on_select(move |i| {
                     let mut d = draft.write();
                     d.rule.effect = if i == 1 { Effect::Block } else { Effect::Allow };
@@ -505,9 +520,9 @@ impl Component for EditorScreen {
                         .content(Content::flex())
                         .width(Size::fill())
                         .cross_align(Alignment::center())
-                        .child(line("Quién", 13., 500, p.ink_muted).width(Size::flex(1.)))
+                        .child(line(t!("rules-who"), 13., 500, p.ink_muted).width(Size::flex(1.)))
                         .child(AddLink {
-                            label: "Excepto".into(),
+                            label: t!("rules-except").into(),
                             on_press: Action::new(move || {
                                 store.go(Route::PickWho { except: true });
                             }),
@@ -533,10 +548,10 @@ impl Component for EditorScreen {
                     error_for(&errors, Field::Who).is_none() && devices > 0,
                     |r| {
                         r.child(hint(
-                            format!(
-                                "{} de {}",
-                                crate::ui::kit::count(devices, "dispositivo", "dispositivos"),
-                                crate::ui::kit::count(people, "persona", "personas")
+                            t!(
+                                "rules-from",
+                                value = t!("count-devices", count = devices),
+                                value2 = t!("count-people", count = people)
                             ),
                             p,
                         ))
@@ -547,15 +562,15 @@ impl Component for EditorScreen {
         if rule.effect == Effect::Allow {
             body.push(
                 ValueField {
-                    label: "Requisitos del dispositivo".into(),
+                    label: t!("rules-device-requirements").into(),
                     icon: IconName::ShieldCheck,
                     value: if rule.requires.is_empty() {
-                        "Ninguno".into()
+                        t!("rules-none").into()
                     } else {
                         requirements(&rule.requires)
                     },
                     helper: (!rule.requires.is_empty())
-                        .then(|| format!("3 de los {} no cumplen hoy", devices.max(3))),
+                        .then(|| t!("rules-3-of-don-t-meet-them", value = devices.max(3))),
                     helper_color: None,
                     on_press: Action::new(move || store.go(Route::PickPosture)),
                 }
@@ -566,7 +581,7 @@ impl Component for EditorScreen {
             rect()
                 .width(Size::fill())
                 .spacing(6.)
-                .child(line("Puede acceder a", 13., 500, p.ink_muted))
+                .child(line(t!("rules-can-reach"), 13., 500, p.ink_muted))
                 .child(ChipField {
                     chips: chips_reach,
                     error: error_for(&errors, Field::Reaches).is_some(),
@@ -583,9 +598,9 @@ impl Component for EditorScreen {
                     |r| {
                         r.child(hint(
                             if reach_devices == 1 {
-                                "1 dispositivo".to_owned()
+                                t!("rules-1-device").to_owned()
                             } else {
-                                format!("{reach_devices} dispositivos")
+                                t!("rules-devices", reach_devices = reach_devices)
                             },
                             p,
                         ))
@@ -597,13 +612,13 @@ impl Component for EditorScreen {
             let port_error = error_for(&errors, Field::Ports);
             body.push(
                 ValueField {
-                    label: "Puertos".into(),
+                    label: t!("rules-ports").into(),
                     icon: IconName::Network,
                     value: describe_ports(&rule.ports),
                     helper: port_error.clone().or_else(|| {
                         rule.ports
                             .is_empty()
-                            .then(|| "Si lo dejás vacío, todo el tráfico".to_owned())
+                            .then(|| t!("rules-if-you-leave-it-empty-all").to_owned())
                     }),
                     helper_color: port_error.map(|_| p.danger),
                     on_press: Action::new(move || store.go(Route::PickPorts)),
@@ -613,16 +628,19 @@ impl Component for EditorScreen {
         }
         body.push(
             ValueField {
-                label: "Cuándo".into(),
+                label: t!("rules-when").into(),
                 icon: IconName::Clock,
                 value: rule
                     .schedule
                     .as_ref()
-                    .map_or_else(|| "Siempre".into(), describe_schedule),
-                helper: rule
-                    .schedule
-                    .as_ref()
-                    .map(|s| format!("Activa ahora, hasta las {}:{:02}", s.to.0, s.to.1)),
+                    .map_or_else(|| t!("rules-always").into(), describe_schedule),
+                helper: rule.schedule.as_ref().map(|s| {
+                    t!(
+                        "rules-active-now-until",
+                        value = s.to.0,
+                        value2 = format!("{:02}", s.to.1)
+                    )
+                }),
                 helper_color: rule.schedule.as_ref().map(|_| p.success),
                 on_press: Action::new(move || store.go(Route::PickSchedule)),
             }
@@ -637,16 +655,16 @@ impl Component for EditorScreen {
         });
         body.push(
             TextField::new(description)
-                .label("Descripción")
-                .helper("Para que otros admins entiendan para qué está")
+                .label(t!("rules-description"))
+                .helper(t!("rules-so-other-admins-understand-what-it"))
                 .into_element(),
         );
         if !errors.is_empty() {
             body.push(
                 Banner::new(
                     Tone::Warning,
-                    "Revisá los campos marcados",
-                    "No se aplicó nada; tu borrador queda guardado mientras lo corregís.",
+                    t!("rules-check-marked-fields"),
+                    t!("rules-nothing-was-applied-your-draft-is"),
                 )
                 .into_element(),
             );
@@ -655,14 +673,14 @@ impl Component for EditorScreen {
                 card(p)
                     .padding(12.)
                     .spacing(4.)
-                    .child(line("En palabras", 12., 600, p.ink_subtle))
+                    .child(line(t!("rules-in-words"), 12., 600, p.ink_subtle))
                     .child(text(sentence_of(rule), 13., 400, p.ink).width(Size::fill()))
                     .into_element(),
             );
         }
         if editing {
             body.push(
-                NavRow::new(IconName::Trash, "Borrar regla")
+                NavRow::new(IconName::Trash, t!("rules-delete-rule"))
                     .destructive()
                     .on_press(move || confirm_delete.set(true))
                     .into_element(),
@@ -682,7 +700,7 @@ impl Component for EditorScreen {
         let bar = action_bar(
             None,
             vec![
-                Btn::new("Probar")
+                Btn::new(t!("rules-test"))
                     .secondary()
                     .fill()
                     .enabled(!blocked)
@@ -693,7 +711,7 @@ impl Component for EditorScreen {
                         });
                     })
                     .into_element(),
-                Btn::new("Revisar cambios")
+                Btn::new(t!("rules-review-changes"))
                     .fill()
                     .enabled(!blocked && !unchanged)
                     .on_press(review)
@@ -704,9 +722,9 @@ impl Component for EditorScreen {
         page(
             StackHeader::new(
                 if editing {
-                    "Editar regla"
+                    t!("rules-edit-rule")
                 } else {
-                    "Nueva regla"
+                    t!("rules-new-rule")
                 },
                 store.back_action(),
             ),
@@ -716,10 +734,9 @@ impl Component for EditorScreen {
         .maybe(*confirm_delete.read(), |r| {
             let original = d.original.clone();
             r.child(ConfirmDialog {
-                title: "¿Borrar esta regla?".into(),
-                body: "Primero vas a ver quién pierde acceso; nada se aplica hasta que confirmes."
-                    .into(),
-                confirm: "Revisar borrado".into(),
+                title: t!("rules-delete-this-rule").into(),
+                body: t!("rules-first-you-ll-see-who-loses").into(),
+                confirm: t!("rules-review-deletion").into(),
                 danger: true,
                 busy: false,
                 on_confirm: Action::new(move || {
@@ -759,9 +776,10 @@ fn target_people(target: &Target) -> u32 {
 pub fn sentence_of(rule: &Rule) -> String {
     let mut parts = vec![describe_rule(rule)];
     if !rule.who.except.is_empty() {
-        parts.push(format!(
-            "excepto {}",
-            rule.who
+        parts.push(t!(
+            "rules-except-2",
+            value = rule
+                .who
                 .except
                 .iter()
                 .map(Target::label)
@@ -776,9 +794,9 @@ pub fn sentence_of(rule: &Rule) -> String {
         parts.push(describe_schedule(schedule).to_lowercase());
     }
     if !rule.requires.is_empty() {
-        parts.push(format!(
-            "solo con {}",
-            requirements(&rule.requires).to_lowercase()
+        parts.push(t!(
+            "rules-only-with",
+            value = requirements(&rule.requires).to_lowercase()
         ));
     }
     let mut s = parts.join(", ");
@@ -822,22 +840,15 @@ impl Component for ReviewScreen {
         let bar = ready.map(|pv| {
             let losing = pv.impact.lose > 0 && pv.impact.gain == 0;
             let info = (!pv.needs_approval).then(|| {
-                note(
-                    &format!(
-                        "Sos la única persona con el rol {}: el cambio se aplica al confirmar.",
-                        pv.role
-                    ),
-                    p,
-                )
-                .into_element()
+                note(&t!("rules-you-re-only-person-with-role", role = pv.role), p).into_element()
             });
             let primary = if updating.is_some() {
-                Btn::new("Actualizar solicitud")
+                Btn::new(t!("rules-update-request"))
                     .fill()
                     .loading(*busy.read())
                     .on_press(apply.clone())
             } else if pv.needs_approval {
-                Btn::new("Enviar para aprobación")
+                Btn::new(t!("rules-send-for-approval"))
                     .kind(if losing {
                         ButtonKind::Danger
                     } else {
@@ -846,7 +857,7 @@ impl Component for ReviewScreen {
                     .fill()
                     .on_press(move || approval.set(true))
             } else {
-                Btn::new("Aplicar")
+                Btn::new(t!("rules-apply"))
                     .kind(if losing {
                         ButtonKind::Danger
                     } else {
@@ -859,7 +870,7 @@ impl Component for ReviewScreen {
             action_bar(
                 info,
                 vec![
-                    Btn::new("Volver")
+                    Btn::new(t!("rules-back"))
                         .secondary()
                         .fill()
                         .on_press(move || store.back())
@@ -873,7 +884,7 @@ impl Component for ReviewScreen {
         let modal_preview = preview.state.read().ready().cloned();
         let change = store.draft.read().change();
         page(
-            StackHeader::new("Revisar cambios", store.back_action()),
+            StackHeader::new(t!("rules-review-changes"), store.back_action()),
             body,
             bar,
         )
@@ -898,8 +909,8 @@ fn finish(store: Store, result: Result<Submitted, crate::backend::BackendError>)
             let mut nav = store.nav;
             nav.write().back_to(|r| *r == Route::Rules);
             store.snack(
-                Snack::success("rule", format!("Regla aplicada como v{version}"))
-                    .action("Ver", move || store.go(Route::History)),
+                Snack::success("rule", t!("rules-rule-applied-as-v", version = version))
+                    .action(t!("rules-view"), move || store.go(Route::History)),
             );
         }
         Ok(Submitted::Updated { .. }) => {
@@ -911,9 +922,9 @@ fn finish(store: Store, result: Result<Submitted, crate::backend::BackendError>)
             store.snack(
                 Snack::success(
                     "rule",
-                    "Solicitud actualizada; quien aprueba la revisa de nuevo",
+                    t!("rules-request-updated-approver-reviews-it-again"),
                 )
-                .action("Ver", move || store.go(Route::Requests)),
+                .action(t!("rules-view"), move || store.go(Route::Requests)),
             );
         }
         Ok(Submitted::Requested { approver, .. }) => {
@@ -921,8 +932,8 @@ fn finish(store: Store, result: Result<Submitted, crate::backend::BackendError>)
             let mut nav = store.nav;
             nav.write().back_to(|r| *r == Route::Rules);
             store.snack(
-                Snack::success("rule", format!("Solicitud enviada a {approver}"))
-                    .action("Ver", move || store.go(Route::Requests)),
+                Snack::success("rule", t!("rules-request-sent-to", approver = approver))
+                    .action(t!("rules-view"), move || store.go(Route::Requests)),
             );
         }
         Err(crate::backend::BackendError::Invalid(errors)) => {
@@ -932,16 +943,16 @@ fn finish(store: Store, result: Result<Submitted, crate::backend::BackendError>)
                 "rule",
                 errors
                     .first()
-                    .map_or_else(|| "La regla tiene errores".into(), |e| e.message.clone()),
+                    .map_or_else(|| t!("rules-rule-has-errors").into(), |e| e.message.clone()),
             ));
         }
         Err(crate::backend::BackendError::CoordinatorUnreachable) => {
-            store.snack(Snack::error("rule", "No hay conexión con el coordinador. No se aplicó nada; tu borrador queda guardado."));
+            store.snack(Snack::error(
+                "rule",
+                t!("rules-no-connection-to-coordinator-nothing-was"),
+            ));
         }
-        Err(e) => store.snack(Snack::error(
-            "rule",
-            format!("No se pudo aplicar la regla: {e}"),
-        )),
+        Err(e) => store.snack(Snack::error("rule", t!("rules-couldn-t-apply-rule", e = e))),
     }
 }
 
@@ -954,17 +965,15 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
             out.push(
                 RuleCard::new(rule.clone())
                     .mode(CardMode::Plain)
-                    .note(if is_new { "Regla nueva" } else { "Editada" })
+                    .note(if is_new {
+                        t!("rules-new-rule-2")
+                    } else {
+                        t!("rules-edited")
+                    })
                     .into_element(),
             );
         } else {
-            out.push(
-                lead(
-                    "Todavía no se aplicó nada. Así queda la red si confirmás.",
-                    p,
-                )
-                .into_element(),
-            );
+            out.push(lead(t!("rules-nothing-was-applied-yet-this-is"), p).into_element());
             let summary = rect()
                 .horizontal()
                 .content(Content::flex())
@@ -984,10 +993,12 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
                             "{}, {}",
                             describe_rule(rule),
                             match change {
-                                Change::RuleDelete(_) => "borrada",
-                                Change::RuleEnable { enabled: true, .. } => "activada",
-                                Change::RuleEnable { enabled: false, .. } => "desactivada",
-                                _ => "editada",
+                                Change::RuleDelete(_) => t!("rules-change-deleted"),
+                                Change::RuleEnable { enabled: true, .. } =>
+                                    t!("rules-change-turned-on"),
+                                Change::RuleEnable { enabled: false, .. } =>
+                                    t!("rules-change-turned-off"),
+                                _ => t!("rules-change-edited"),
                             }
                         ),
                         12.,
@@ -1007,13 +1018,16 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
         out.push(
             Banner::new(
                 Tone::Danger,
-                format!("{} dispositivos pierden acceso", impact.lose),
-                format!(
-                    "Se cortan sus conexiones en cuanto se aplique. {} están conectados ahora.",
-                    impact.connected_losing
+                t!(
+                    "rules-1-device-loses-access-devices-lose",
+                    lose = impact.lose
+                ),
+                t!(
+                    "rules-their-connections-are-cut-as-soon",
+                    connected_losing = impact.connected_losing
                 ),
             )
-            .action(format!("Ver los {}", impact.lose), move || {
+            .action(t!("rules-see", lose = impact.lose), move || {
                 store.go(Route::CheckAccess {
                     from: None,
                     to: None,
@@ -1025,61 +1039,65 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
     for warning in &impact.warnings {
         let (title, body) = match warning {
             Warning::NoEffect { covered_by } => (
-                "Esta regla no cambiaría nada".to_owned(),
-                format!(
-                    "La regla {covered_by} ya permite todo esto. Podés guardarla igual o editar la otra."
+                t!("rules-this-rule-wouldn-t-change-anything").to_owned(),
+                t!(
+                    "rules-rule-already-allows-all-of-this",
+                    covered_by = covered_by
                 ),
             ),
-            Warning::Overridden { by } => ("Un bloqueo ya cubre esto".to_owned(), format!("{by}.")),
+            Warning::Overridden { by } => (
+                t!("rules-block-already-covers-this").to_owned(),
+                format!("{by}."),
+            ),
             Warning::NoDeviceMeetsRequirements => (
-                "Ningún dispositivo cumple hoy estos requisitos".to_owned(),
+                t!("rules-no-device-meets-these-requirements-today").to_owned(),
                 String::new(),
             ),
             Warning::PeerBudget { device, peers, cap } => (
-                format!("{device} tendría {peers} peers"),
-                format!("Un teléfono recibe hasta unos {cap}."),
+                t!("rules-would-have-peers", device = device, peers = peers),
+                t!("rules-phone-gets-up-to-about", cap = cap),
             ),
             Warning::TooManyExceptions => (
-                "Demasiadas excepciones".to_owned(),
-                "Usá un grupo para las excepciones.".to_owned(),
+                t!("rules-too-many-exceptions").to_owned(),
+                t!("rules-use-group-for-exceptions").to_owned(),
             ),
         };
         out.push(Banner::new(Tone::Warning, title, body).into_element());
     }
-    out.push(caps("Qué cambia", p).into_element());
+    out.push(caps(t!("rules-what-changes"), p).into_element());
     let mut stats = card(p).padding(12.).spacing(8.);
     let count = |n: u32| {
         if n == 0 {
-            "Nadie".to_owned()
+            t!("rules-nobody").to_owned()
         } else {
-            format!("{n} dispositivos")
+            t!("rules-1-device-devices", n = n)
         }
     };
     stats = stats.child(stat_row(
-        "Ganan acceso",
+        t!("rules-gain-access"),
         count(impact.gain),
         if impact.gain > 0 { p.success } else { p.ink },
         p,
     ));
     stats = stats.child(stat_row(
-        "Pierden acceso",
+        t!("rules-lose-access"),
         count(impact.lose),
         if impact.lose > 0 { p.danger } else { p.ink },
         p,
     ));
     stats = stats.child(stat_row(
-        "Reciben una actualización",
+        t!("rules-get-update"),
         count(impact.updated),
         p.ink,
         p,
     ));
     if let Some((device, peers, delta)) = &impact.max_outbound {
         stats = stats.child(stat_row(
-            "Más peers en un equipo",
+            t!("rules-more-peers-on-one-device"),
             format!(
                 "{device}, {peers} ({})",
                 if *delta == 0 {
-                    "igual".to_owned()
+                    t!("rules-same").to_owned()
                 } else {
                     format!("{delta:+}")
                 }
@@ -1090,7 +1108,7 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
     }
     out.push(stats.into_element());
     if !impact.wins_over.is_empty() {
-        out.push(caps("Gana sobre", p).into_element());
+        out.push(caps(t!("rules-wins-over"), p).into_element());
         for rule in &impact.wins_over {
             out.push(
                 RuleCard::new(rule.clone())
@@ -1100,7 +1118,7 @@ fn review_body(change: &Change, pv: &Preview, p: Palette, store: Store) -> Vec<E
         }
     }
     if !impact.examples.is_empty() {
-        out.push(caps("Ejemplos", p).into_element());
+        out.push(caps(t!("rules-examples"), p).into_element());
         let items = impact
             .examples
             .iter()
@@ -1135,24 +1153,26 @@ impl Component for ApprovalModal {
         let pv = &self.preview;
         let approver = pv.approvers.first().cloned().unwrap_or_default();
         let others = pv.role_members.saturating_sub(1);
-        let lead_text = match &self.change {
-            Change::RuleEnable {
-                rule,
-                enabled: true,
-            } => format!(
-                "Activar {}: {} dispositivos ganan acceso. Hay {} personas con el rol {}, así que se aplica cuando {} lo apruebe.",
-                describe_rule(rule),
-                pv.impact.gain,
-                pv.role_members,
-                pv.role,
-                if others == 1 { "la otra" } else { "otra" }
-            ),
-            _ => format!(
-                "Hay {} personas con el rol {}. Tu cambio se aplica cuando {} lo apruebe; hasta entonces la regla sigue como está.",
-                pv.role_members,
-                pv.role,
-                if others == 1 { "la otra" } else { "otra" }
-            ),
+        let lead_text = if let Change::RuleEnable {
+            rule,
+            enabled: true,
+        } = &self.change
+        {
+            t!(
+                "rules-enable-needs-approval",
+                rule = describe_rule(rule),
+                gain = pv.impact.gain,
+                members = pv.role_members,
+                role = pv.role,
+                others = others
+            )
+        } else {
+            t!(
+                "rules-change-needs-approval",
+                members = pv.role_members,
+                role = pv.role,
+                others = others
+            )
         };
         let change = self.change.clone();
         let done = self.on_done.clone();
@@ -1182,7 +1202,7 @@ impl Component for ApprovalModal {
                             .center()
                             .child(Icon::new(IconName::Send, 16., p.accent_ink)),
                     )
-                    .child(line("Enviar para aprobación", 16., 600, p.ink)),
+                    .child(line(t!("rules-send-for-approval"), 16., 600, p.ink)),
             )
             .child(text(lead_text, 14., 400, p.ink).width(Size::fill()))
             .child(
@@ -1192,7 +1212,7 @@ impl Component for ApprovalModal {
                     .spacing(8.)
                     .child(avatar(&approver.1, 32., p))
                     .child(line(
-                        format!("Puede aprobar: {}", approver.0),
+                        t!("rules-can-approve", value = approver.0),
                         13.,
                         400,
                         p.ink_muted,
@@ -1200,15 +1220,15 @@ impl Component for ApprovalModal {
             )
             .child(
                 TextField::new(note_text)
-                    .label("Nota para quien aprueba (opcional)")
-                    .placeholder("Por ejemplo, para qué es el cambio")
-                    .helper("La ven quien aprueba y el historial"),
+                    .label(t!("rules-note-for-approver-optional"))
+                    .placeholder(t!("rules-for-example-what-change-is-for"))
+                    .helper(t!("rules-seen-by-approver-and-in-history")),
             )
             .child(pair(
-                Btn::new("Cancelar")
+                Btn::new(t!("rules-cancel"))
                     .secondary()
                     .on_press(move || cancel.call()),
-                Btn::new("Enviar solicitud")
+                Btn::new(t!("rules-send-request"))
                     .loading(*busy.read())
                     .on_press(send),
             ));

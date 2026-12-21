@@ -1,6 +1,7 @@
 //! Access-rule pieces of page 07: `RuleCard`, `EffectTag`, `TargetChip`,
 //! `ValueField`, chip fields, Diff and condition lines.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{
@@ -22,9 +23,19 @@ pub enum Tag {
 #[must_use]
 pub fn effect_tag(tag: Tag, p: Palette) -> Rect {
     let (bg, ink, icon, word) = match tag {
-        Tag::Allow => (p.accent_subtle, p.accent_ink, IconName::Check, "Permite"),
-        Tag::Block => (p.danger, p.on_danger, IconName::Ban, "Bloquea"),
-        Tag::Dns => (p.info_subtle, p.info, IconName::Filter, "Filtra DNS"),
+        Tag::Allow => (
+            p.accent_subtle,
+            p.accent_ink,
+            IconName::Check,
+            t!("kit-allows"),
+        ),
+        Tag::Block => (p.danger, p.on_danger, IconName::Ban, t!("kit-blocks")),
+        Tag::Dns => (
+            p.info_subtle,
+            p.info,
+            IconName::Filter,
+            t!("kit-filters-dns"),
+        ),
     };
     rect()
         .horizontal()
@@ -48,9 +59,11 @@ pub fn target_chip(target: &Target, except: bool) -> ChipItem {
         Target::Internet { .. } => ChipItem::new(label)
             .tone(ChipTone::Exit)
             .icon(IconName::Globe),
-        Target::Shared { partner, .. } => ChipItem::new(format!("{label} de {partner}"))
-            .tone(ChipTone::Partner)
-            .icon(IconName::Building),
+        Target::Shared { partner, .. } => {
+            ChipItem::new(t!("kit-from", label = label, partner = partner))
+                .tone(ChipTone::Partner)
+                .icon(IconName::Building)
+        }
         Target::Missing { .. } => ChipItem::new(label)
             .tone(ChipTone::Danger)
             .icon(IconName::Ban),
@@ -86,7 +99,7 @@ pub fn subject_line(rule: &Rule, p: Palette) -> Rect {
     )));
     if let Some(profile) = &rule.dns_profile {
         row.child(
-            ChipItem::new(format!("Perfil {profile}"))
+            ChipItem::new(t!("kit-profile", profile = profile))
                 .tone(ChipTone::Info)
                 .icon(IconName::Filter),
         )
@@ -192,22 +205,19 @@ impl Component for RuleCard {
         let count = match (self.mode, rule.kind) {
             (CardMode::ReadOnly, _) => {
                 let state = if rule.enabled {
-                    "Activa"
+                    t!("kit-enabled")
                 } else {
-                    "Desactivada"
+                    t!("kit-disabled")
                 };
                 if rule.devices > 0 && !block {
-                    format!(
-                        "{state}, {}",
-                        crate::ui::kit::count(rule.devices, "dispositivo", "dispositivos")
-                    )
+                    format!("{state}, {}", t!("count-devices", count = rule.devices))
                 } else {
                     state.to_owned()
                 }
             }
-            (_, RuleKind::Advanced) => format!("Avanzada, desde v{}", rule.version),
+            (_, RuleKind::Advanced) => t!("kit-advanced-since-v", version = rule.version),
             _ if rule.devices > 0 && !block => {
-                crate::ui::kit::count(rule.devices, "dispositivo", "dispositivos")
+                t!("count-devices", count = rule.devices)
             }
             _ => String::new(),
         };
@@ -222,7 +232,7 @@ impl Component for RuleCard {
             .child(line(count, 12., 400, p.ink_subtle).width(Size::flex(1.)))
             .maybe(self.mode == CardMode::Editable, |r| {
                 r.child(
-                    Toggle::new(rule.enabled, format!("Activar regla {}", rule.name))
+                    Toggle::new(rule.enabled, t!("kit-turn-on-rule", rule = rule.name))
                         .enabled(pending.is_none() && toggle.is_some())
                         .on_change(move || {
                             if let Some(t) = &toggle {
@@ -317,7 +327,11 @@ pub fn requirements(checks: &[PostureCheck]) -> String {
     let mut out = match words.len() {
         0 => String::new(),
         1 => words[0].to_owned(),
-        n => format!("{} y {}", words[..n - 1].join(", "), words[n - 1]),
+        n => t!(
+            "list-and",
+            rest = words[..n - 1].join(", "),
+            last = words[n - 1]
+        ),
     };
     if let Some(first) = out.get_mut(0..1) {
         first.make_ascii_uppercase();
@@ -329,14 +343,14 @@ pub fn requirements(checks: &[PostureCheck]) -> String {
 #[must_use]
 pub fn card_name(rule: &Rule) -> String {
     let effect = if rule.effect == Effect::Block {
-        "Bloquea"
+        t!("kit-blocks")
     } else {
-        "Permite"
+        t!("kit-allows")
     };
     let state = if rule.enabled {
-        "Activa"
+        t!("kit-enabled")
     } else {
-        "Desactivada"
+        t!("kit-disabled")
     };
     format!(
         "{effect}: {}, {}. {state}",
@@ -460,7 +474,7 @@ impl Component for ChipField {
             wrap = wrap.child(chip);
         }
         wrap.child(AddLink {
-            label: "Agregar".into(),
+            label: t!("kit-add").into(),
             on_press: self.on_add.clone(),
         })
     }
@@ -531,7 +545,7 @@ pub fn diff(field: &str, before: &str, after: &str, p: Palette) -> Rect {
                 .content(Content::flex())
                 .width(Size::fill())
                 .spacing(8.)
-                .child(column("ANTES", before, p.sunken, p.ink_muted))
-                .child(column("AHORA", after, p.accent_subtle, p.accent_ink)),
+                .child(column(t!("kit-before"), before, p.sunken, p.ink_muted))
+                .child(column(t!("kit-now"), after, p.accent_subtle, p.accent_ink)),
         )
 }

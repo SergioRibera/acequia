@@ -1,5 +1,6 @@
 //! DNS tab: M14, M15, M16 (and the M23 snackbar).
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::network::root_header;
@@ -59,14 +60,17 @@ fn dns_body(
     let enforced = info.enforced;
     let backend_toggle = backend.clone();
     let subtitle = if enforced {
-        vec![format!("Lo exige la política de {}", info.policy_group)]
+        vec![t!(
+            "dns-required-by-policy",
+            policy_group = info.policy_group
+        )]
     } else if enabled {
         vec![
-            format!("Política de {}", info.policy_group),
-            format!("{} listas", info.lists),
+            t!("dns-policy", policy_group = info.policy_group),
+            t!("dns-1-list-lists", lists = info.lists),
         ]
     } else {
-        vec!["En pausa: tus consultas no se filtran".into()]
+        vec![t!("dns-paused-your-lookups-aren-t-filtered").into()]
     };
     let header = card(p)
         .horizontal()
@@ -78,7 +82,7 @@ fn dns_body(
             rect()
                 .width(Size::flex(1.))
                 .spacing(2.)
-                .child(line("Filtro DNS", 16., 600, p.ink))
+                .child(line(t!("dns-dns-filter"), 16., 600, p.ink))
                 .child(meta(&subtitle, 12., p.ink_subtle)),
         )
         .maybe(enforced, |r| {
@@ -89,7 +93,7 @@ fn dns_body(
             ))
         })
         .child(
-            Toggle::new(enabled, "Filtro DNS")
+            Toggle::new(enabled, t!("dns-dns-filter"))
                 .locked(enforced)
                 .on_change(move || {
                     let future = backend_toggle.set_dns_enabled(!enabled);
@@ -100,15 +104,15 @@ fn dns_body(
                                 store.snack(Snack::success(
                                     "dns",
                                     if enabled {
-                                        "Filtro DNS en pausa"
+                                        t!("dns-dns-filter-paused")
                                     } else {
-                                        "Filtro DNS activo"
+                                        t!("dns-dns-filter-on")
                                     },
                                 ));
                             }
                             Err(e) => store.snack(Snack::error(
                                 "dns",
-                                format!("No se pudo cambiar el filtro: {e}"),
+                                t!("dns-couldn-t-change-filter", e = e),
                             )),
                         }
                     });
@@ -130,23 +134,23 @@ fn dns_body(
         .horizontal()
         .content(Content::flex())
         .padding((12., 16.))
-        .child(stat(thousands(info.blocked_day), "bloqueos, 24 h"))
-        .child(stat(thousands(info.queries), "consultas"))
-        .child(stat(format!("{pct} %"), "filtrado"));
-    let since_start = hint("Consultas y filtrado, desde que arrancó el filtro.", p);
+        .child(stat(thousands(info.blocked_day), t!("dns-blocked-24-h")))
+        .child(stat(thousands(info.queries), t!("dns-lookups")))
+        .child(stat(format!("{pct} %"), t!("dns-filtered")));
+    let since_start = hint(t!("dns-lookups-and-filtering-since-filter-started"), p);
     let mut out = vec![header.into_element()];
     if enforced {
         let platform = platform.clone();
         out.push(
             Banner::new(
                 Tone::Info,
-                "No se puede pausar",
-                format!(
-                    "Tu organización exige el filtro en los dispositivos de {}.",
-                    info.policy_group
+                t!("dns-can-t-pause-it"),
+                t!(
+                    "dns-your-organization-requires-filter-on-devices",
+                    policy_group = info.policy_group
                 ),
             )
-            .action("Ver política", move || {
+            .action(t!("dns-see-policy"), move || {
                 platform.open("https://acme.example/politica-dns");
             })
             .into_element(),
@@ -161,20 +165,16 @@ fn dns_body(
         out.push(if info.blocked_day == 0 {
             EmptyState::new(
                 IconName::Filter,
-                "Nada bloqueado en 24 h",
-                "Los dominios que filtra tu política de DNS aparecen acá.",
+                t!("dns-nothing-blocked-in-24-h"),
+                t!("dns-domains-your-dns-policy-filters-show"),
             )
             .into_element()
         } else {
-            hint(
-                "Este equipo cuenta los dominios bloqueados pero no guarda cuáles fueron.",
-                p,
-            )
-            .into_element()
+            hint(t!("dns-this-device-counts-blocked-domains-but"), p).into_element()
         });
         return out;
     }
-    out.push(section("Bloqueados recientemente", p).into_element());
+    out.push(section(t!("dns-recently-blocked"), p).into_element());
     let unblock = backend.offers(Feature::RequestUnblock);
     let items = info
         .recent
@@ -192,10 +192,11 @@ fn dns_body(
                         let domain = domain.clone();
                         crate::ui::store::detach(async move {
                             store.snack(match future.await {
-                                Ok(()) => {
-                                    Snack::success("unblock", format!("Pediste habilitar {domain}"))
-                                }
-                                Err(e) => Snack::error("unblock", format!("No se pudo pedir: {e}")),
+                                Ok(()) => Snack::success(
+                                    "unblock",
+                                    t!("dns-you-asked-to-allow", domain = domain),
+                                ),
+                                Err(e) => Snack::error("unblock", t!("dns-couldn-t-ask", e = e)),
                             });
                         });
                     })
@@ -208,9 +209,9 @@ fn dns_body(
     out.push(
         hint(
             if unblock {
-                "¿Algo dejó de andar? Tocá un dominio para pedir que lo habiliten."
+                t!("dns-something-stopped-working-tap-domain-to")
             } else {
-                "¿Algo dejó de andar? Pedile a quien administra la red que habilite el dominio."
+                t!("dns-something-stopped-working-ask-whoever-runs")
             },
             p,
         )
@@ -245,7 +246,11 @@ impl Component for BlockedRow {
             .padding((0., 12.))
             .background(if hovered { p.sunken } else { p.surface })
             .a11y_alt(if self.action.is_some() {
-                format!("{}, {}. Pedir que lo habiliten", self.domain, self.category)
+                t!(
+                    "dns-ask-for-it-to-be-allowed",
+                    domain = self.domain,
+                    category = self.category
+                )
             } else {
                 format!("{}, {}", self.domain, self.category)
             })

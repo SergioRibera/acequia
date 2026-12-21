@@ -6,6 +6,7 @@
 //! ([`super::state::Directory`], read page by page and reused for a few
 //! seconds); this module turns them into the coordinator's ids and back.
 
+use acequia_i18n::t;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -51,11 +52,11 @@ pub(super) fn client_error(error: ClientError) -> BackendError {
 }
 
 fn unexpected() -> BackendError {
-    BackendError::Refused("respuesta inesperada del coordinador".into())
+    BackendError::Refused(t!("backend-unexpected-answer-from-coordinator").into())
 }
 
 fn unknown() -> BackendError {
-    BackendError::Refused("Ya no existe.".into())
+    BackendError::Refused(t!("backend-it-no-longer-exists").into())
 }
 
 const fn core_role(role: Role) -> CoreRole {
@@ -115,12 +116,12 @@ impl Admin {
     fn person_refusal(&self, user: acequia_core::UserId, error: BackendError) -> BackendError {
         let holds_role = self.ctx.directory().roles.iter().any(|m| m.user == user);
         match error {
-            BackendError::Denied if holds_role => BackendError::Refused(
-                "Tiene un rol de administración: solo un propietario puede cambiarlo.".into(),
-            ),
-            BackendError::Invalid(_) if holds_role => BackendError::Refused(
-                "Tiene un rol de administración: quitáselo antes de eliminarlo.".into(),
-            ),
+            BackendError::Denied if holds_role => {
+                BackendError::Refused(t!("backend-they-have-admin-role-only-owner").into())
+            }
+            BackendError::Invalid(_) if holds_role => {
+                BackendError::Refused(t!("backend-they-have-admin-role-remove-it").into())
+            }
             other => other,
         }
     }
@@ -516,7 +517,7 @@ fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> In
         link: None,
         target: invite
             .user
-            .map_or_else(|| "Invitado".to_owned(), |u| n.dir.user_name(u)),
+            .map_or_else(|| t!("backend-guest").to_owned(), |u| n.dir.user_name(u)),
         groups: invite
             .groups
             .iter()
@@ -556,7 +557,7 @@ pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite>
         for group in &invite.groups {
             let Some(id) = a.ctx.ids().groups.remote(group.0) else {
                 return Err(BackendError::Refused(
-                    "Uno de los grupos ya no existe.".into(),
+                    t!("backend-one-of-groups-no-longer-exists").into(),
                 ));
             };
             groups.push(id);
@@ -570,7 +571,7 @@ pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite>
             InviteFor::Existing(user) => {
                 let Some(id) = a.ctx.ids().users.remote(user.0) else {
                     return Err(BackendError::Refused(
-                        "Esa persona ya no está en la red.".into(),
+                        t!("backend-that-person-is-no-longer-on").into(),
                     ));
                 };
                 core::InviteTargetSpec::User(id)
@@ -646,7 +647,7 @@ pub(super) fn decide_approval(admin: &Admin, device: app::DeviceId, approve: boo
     admin.run(async move |a| {
         let Some(id) = a.ctx.ids().devices.remote(device.0) else {
             return Err(BackendError::Refused(
-                "Ese dispositivo ya no está en la lista.".into(),
+                t!("backend-that-device-is-no-longer-on").into(),
             ));
         };
         let call = if approve {
@@ -707,7 +708,7 @@ fn my_device(
         kind: app::DeviceKind::Laptop,
         os: device
             .revoked_at
-            .map_or_else(String::new, |_| "Revocado".to_owned()),
+            .map_or_else(String::new, |_| t!("backend-revoked").to_owned()),
         this_device: this == Some(device.id),
         key_expires_days: None,
         path: app::PeerPath::Unknown,
@@ -809,7 +810,7 @@ pub(super) fn rename_device(admin: &Admin, id: app::DeviceId, name: String) -> P
         let device = a.remote_device(id)?;
         let Ok(name) = acequia_core::DeviceName::try_from(name.trim()) else {
             return Err(BackendError::Refused(
-                "Usá letras minúsculas, números y guiones, sin espacios.".into(),
+                t!("backend-use-lowercase-letters-numbers-and-hyphens").into(),
             ));
         };
         let owner = a.ctx.directory().devices.get(&device).map(|d| d.owner);
@@ -1116,13 +1117,13 @@ pub(super) fn directory_search(
             };
             for hit in &hits {
                 let detail = match (hit.devices, hit.people) {
-                    (d, 0) => format!("{d} dispositivos"),
-                    (d, p) => format!("{p} personas, {d} dispositivos"),
+                    (d, 0) => t!("backend-1-device-devices", d = d),
+                    (d, p) => t!("backend-1-person-people-1-device-devices", p = p, d = d),
                 };
                 let detail = hit
                     .partner_domain
                     .as_ref()
-                    .map_or(detail, |partner| format!("Compartido por {partner}"));
+                    .map_or(detail, |partner| t!("backend-shared-by", partner = partner));
                 let mut target = n.target(&hit.target);
                 // The hit's own name is authoritative.
                 match &mut target {
@@ -1168,7 +1169,7 @@ pub(super) fn directory_search(
                     0,
                     SearchHit {
                         target: Target::OwnDevices,
-                        detail: "Cada persona llega a los dispositivos que son suyos".into(),
+                        detail: t!("backend-each-person-reaches-devices-that-are").into(),
                     },
                 );
             }
@@ -1519,7 +1520,7 @@ pub(super) fn request(admin: &Admin, id: app::RequestId) -> Pending<RequestDetai
                     by: String::new(),
                     version: changed_in,
                     today: diff.first().cloned().unwrap_or_else(|| app::DiffRow {
-                        field: "Regla".into(),
+                        field: t!("backend-rule").into(),
                         before: String::new(),
                         after: String::new(),
                     }),
@@ -1653,7 +1654,7 @@ pub(super) fn explain(
             })
             .collect();
         let label = match at {
-            Moment::Now => "Ahora".to_owned(),
+            Moment::Now => t!("backend-now").to_owned(),
             Moment::At(label) => label,
         };
         Ok(a.names(Some(me.device.org()), |n| {
@@ -1677,9 +1678,10 @@ fn version_view(
     latest: u64,
     rules: &summary::RuleNames,
 ) -> PolicyVersion {
-    let author = view
-        .author
-        .map_or_else(|| "Coordinador".to_owned(), |u| n.dir.user_name(u));
+    let author = view.author.map_or_else(
+        || t!("backend-coordinator").to_owned(),
+        |u| n.dir.user_name(u),
+    );
     let when = ago(view.created_at).to_string();
     let rule = match &view.change {
         Some(core::Change::RuleCreate(spec)) => Some(n.spec(None, spec)),
@@ -1688,7 +1690,7 @@ fn version_view(
     };
     PolicyVersion {
         version: view.version,
-        requested_at: format!("{author}, {when}"),
+        requested_at: t!("backend-text", author = author, when = when),
         author,
         when: when.clone(),
         summary: summary::describe(view.change.as_ref(), n.dir, rules, &view.summary),
@@ -1746,34 +1748,38 @@ pub(super) fn version(admin: &Admin, version: u64) -> Pending<PolicyVersion> {
     })
 }
 
-const fn role_description(role: Role) -> &'static str {
+fn role_description(role: Role) -> &'static str {
     match role {
-        Role::Owner => "Todo, incluidos los roles y la organización",
-        Role::NetworkAdmin => "Reglas, exit nodes, compartidos y filtro DNS",
-        Role::PeopleAdmin => "Usuarios, grupos, invitaciones y dispositivos",
-        Role::Auditor => "Ve todo y prueba acceso; no cambia nada",
+        Role::Owner => t!("backend-everything-including-roles-and-organization"),
+        Role::NetworkAdmin => t!("backend-rules-exit-nodes-shares-and-dns"),
+        Role::PeopleAdmin => t!("backend-users-groups-invitations-and-devices"),
+        Role::Auditor => t!("backend-sees-everything-and-tests-access-changes"),
     }
 }
 
 fn permissions(role: Role) -> Vec<String> {
     let list: &[&str] = match role {
         Role::Owner => &[
-            "Todo lo de los demás roles",
-            "Asignar roles",
-            "Configurar la organización",
+            t!("backend-everything-other-roles-do"),
+            t!("backend-assign-roles"),
+            t!("backend-configure-organization"),
         ],
         Role::NetworkAdmin => &[
-            "Crear, editar, activar y desactivar reglas",
-            "Exit nodes y compartidos con otras organizaciones",
-            "Filtro DNS de los grupos",
-            "Aprobar cambios de otros admins de red",
+            t!("backend-create-edit-turn-on-and-turn"),
+            t!("backend-exit-nodes-and-shares-with-other"),
+            t!("backend-groups-dns-filter"),
+            t!("backend-approve-other-network-admins-changes"),
         ],
         Role::PeopleAdmin => &[
-            "Usuarios y grupos",
-            "Invitaciones",
-            "Dispositivos de la organización",
+            t!("backend-users-and-groups"),
+            t!("backend-invitations"),
+            t!("backend-organization-s-devices"),
         ],
-        Role::Auditor => &["Ver todo", "Probar acceso", "Leer el historial"],
+        Role::Auditor => &[
+            t!("backend-view-everything"),
+            t!("backend-test-access"),
+            t!("backend-read-history"),
+        ],
     };
     list.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -1809,7 +1815,7 @@ pub(super) fn role(admin: &Admin, role: Role) -> Pending<RoleDetail> {
                         user: n.ids.user(m.user),
                         initials: initials(&name),
                         name,
-                        detail: format!("Desde {}", ago(m.since)),
+                        detail: t!("backend-since", value = ago(m.since)),
                     }
                 })
                 .collect();
@@ -1863,14 +1869,16 @@ pub(super) fn exit_node_admin(admin: &Admin) -> Pending<Vec<ExitNodeAdmin>> {
                         device: n.ids.device(exit.device),
                         name: exit.name.to_string(),
                         detail: match approval {
-                            ExitApproval::Pending => format!(
-                                "Lo ofrece {} en {}, {}",
-                                exit.name,
-                                exit.region,
-                                ago(exit.advertised_at)
+                            ExitApproval::Pending => t!(
+                                "backend-offered-by-in",
+                                exit = exit.name,
+                                region = exit.region,
+                                value = ago(exit.advertised_at)
                             ),
                             ExitApproval::Approved => exit.region.clone(),
-                            ExitApproval::Rejected => format!("Rechazado en {}", exit.region),
+                            ExitApproval::Rejected => {
+                                t!("backend-rejected-in", region = exit.region)
+                            }
                         },
                         approval,
                         online: exit.online,
@@ -2019,8 +2027,8 @@ pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
 /// What filters a group's DNS: its profile, else its own lists.
 fn group_filter(profile: Option<String>, lists: usize) -> String {
     profile.unwrap_or_else(|| match lists {
-        0 => "Sin filtro".to_owned(),
-        n => crate::ui::kit::count(u64::try_from(n).unwrap_or(u64::MAX), "lista", "listas"),
+        0 => t!("backend-no-filter").to_owned(),
+        n => t!("count-lists", count = u64::try_from(n).unwrap_or(u64::MAX)),
     })
 }
 
@@ -2049,8 +2057,8 @@ pub(super) fn dns_group(admin: &Admin, group: app::GroupId) -> Pending<DnsGroup>
             .map(|state| BlockList {
                 name: list_name(&state.list.url),
                 detail: state.pinned_at.map_or_else(
-                    || "Sin descargar todavía".to_owned(),
-                    |at| format!("Actualizada {}", ago(at)),
+                    || t!("backend-not-downloaded-yet").to_owned(),
+                    |at| t!("backend-updated", value = ago(at)),
                 ),
                 tone: if state.list.url.contains("doh") {
                     app::ListTone::Doh
@@ -2085,14 +2093,19 @@ fn posture_items(view: &core::PostureView) -> Vec<PostureItem> {
             let value = view.values.iter().find(|v| v.kind() == kind);
             let meets = view.satisfied.iter().any(|c| c.kind() == kind) && !view.stale;
             let detail = match value {
-                None => "Sin informar".to_owned(),
+                None => t!("backend-not-reported").to_owned(),
                 Some(acequia_core::PostureValue::ClientVersion(v)) => v.to_string(),
                 Some(
                     acequia_core::PostureValue::OsCurrent(on)
                     | acequia_core::PostureValue::DiskEncrypted(on)
                     | acequia_core::PostureValue::ScreenLock(on)
                     | acequia_core::PostureValue::Firewall(on),
-                ) => if *on { "Sí" } else { "No" }.to_owned(),
+                ) => if *on {
+                    t!("backend-yes")
+                } else {
+                    t!("backend-no")
+                }
+                .to_owned(),
             };
             PostureItem {
                 check: app_kind(kind),
@@ -2166,7 +2179,7 @@ pub(super) fn my_devices(
                     name: device.name.to_string(),
                     kind: app::DeviceKind::Laptop,
                     os: if device.pending {
-                        "Esperando aprobación".to_owned()
+                        t!("backend-waiting-for-approval").to_owned()
                     } else {
                         String::new()
                     },
@@ -2183,13 +2196,13 @@ fn how_to(unmet: &[PostureCheck]) -> String {
     let steps: Vec<&str> = unmet
         .iter()
         .map(|check| match check {
-            PostureCheck::OsCurrent => "Instalá las actualizaciones pendientes del sistema.",
+            PostureCheck::OsCurrent => t!("backend-install-system-s-pending-updates"),
             PostureCheck::DiskEncrypted => {
-                "Cifrá el disco del sistema (LUKS, FileVault o BitLocker)."
+                t!("backend-encrypt-system-disk-luks-filevault-or")
             }
-            PostureCheck::ScreenLock => "Activá el bloqueo de pantalla con contraseña o PIN.",
-            PostureCheck::Firewall => "Encendé el firewall del sistema.",
-            PostureCheck::ClientVersion => "Actualizá acequia.",
+            PostureCheck::ScreenLock => t!("backend-turn-on-screen-lock-with-password"),
+            PostureCheck::Firewall => t!("backend-turn-on-system-firewall"),
+            PostureCheck::ClientVersion => t!("backend-update-acequia"),
         })
         .collect();
     steps.join(" ")
@@ -2202,9 +2215,9 @@ fn self_explanation(target: String, access: &core::SelfAccess) -> SelfExplanatio
             checks.iter().map(|c| app_check(*c)).collect::<Vec<_>>(),
             schedule.as_ref().map(|state| {
                 if state.active {
-                    "La regla está en horario ahora".to_owned()
+                    t!("backend-rule-is-on-schedule-now").to_owned()
                 } else {
-                    "La regla funciona solo en su horario".to_owned()
+                    t!("backend-rule-works-only-on-its-schedule").to_owned()
                 }
             }),
         ),
@@ -2213,7 +2226,7 @@ fn self_explanation(target: String, access: &core::SelfAccess) -> SelfExplanatio
         target,
         how_to: how_to(&unmet),
         unmet,
-        settings_label: "Abrir configuración".to_owned(),
+        settings_label: t!("backend-open-settings").to_owned(),
         schedule,
     }
 }
@@ -2275,10 +2288,10 @@ pub(super) fn check_posture(
             .map(|kind| app_kind(*kind))
             .collect();
         Ok(SelfExplanation {
-            target: "este dispositivo".to_owned(),
+            target: t!("backend-this-device").to_owned(),
             how_to: how_to(&unmet),
             unmet,
-            settings_label: "Abrir configuración".to_owned(),
+            settings_label: t!("backend-open-settings").to_owned(),
             schedule: None,
         })
     })

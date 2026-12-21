@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use acequia_i18n::t;
+
 mod integrations;
 mod networks;
 
@@ -20,7 +22,7 @@ ids!(
     DeviceId, UserId, GroupId, RuleId, RequestId, InviteId, ShareId, TokenId, WebhookId
 );
 
-/// Seconds elapsed since an event, rendered as "hace 2 h".
+/// Seconds elapsed since an event, rendered as "hace 2 h" or "2 h ago".
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub struct Ago(pub u64);
 
@@ -28,11 +30,11 @@ impl fmt::Display for Ago {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = self.0;
         match s {
-            0..=59 => f.write_str("ahora"),
-            60..=3_599 => write!(f, "hace {} min", s / 60),
-            3_600..=86_399 => write!(f, "hace {} h", s / 3_600),
-            86_400..=172_799 => f.write_str("ayer"),
-            _ => write!(f, "hace {} días", s / 86_400),
+            0..=59 => f.write_str(t!("ago-now")),
+            60..=3_599 => f.write_str(&t!("ago-minutes", n = s / 60)),
+            3_600..=86_399 => f.write_str(&t!("ago-hours", n = s / 3_600)),
+            86_400..=172_799 => f.write_str(t!("ago-yesterday")),
+            _ => f.write_str(&t!("ago-days", n = s / 86_400)),
         }
     }
 }
@@ -332,17 +334,17 @@ pub enum InviteMembership {
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum JoinProblem {
     /// E01.
-    #[error("la invitación venció")]
+    #[error("{}", t!("error-join-expired"))]
     Expired,
     /// E02.
-    #[error("la invitación ya se usó")]
+    #[error("{}", t!("error-join-used-up"))]
     UsedUp,
     /// E03.
-    #[error("la invitación fue revocada")]
+    #[error("{}", t!("error-join-revoked"))]
     Revoked,
     /// E04: the coordinator answered with another key; fingerprints as
     /// [`InviteInfo::fingerprint`].
-    #[error("el coordinador respondió con otra clave")]
+    #[error("{}", t!("error-join-key-mismatch"))]
     KeyMismatch {
         key: PinnedKey,
         expected: String,
@@ -350,23 +352,23 @@ pub enum JoinProblem {
         received: Option<String>,
     },
     /// E05.
-    #[error("este equipo ya está en otra red ({domain})")]
+    #[error("{}", t!("error-join-other-network", domain = domain))]
     OtherNetwork { domain: String },
     /// E06.
-    #[error("este equipo ya está en esta red como {device}")]
+    #[error("{}", t!("error-join-already-member", device = device))]
     AlreadyMember { device: String },
     /// E07: the link is damaged, or the coordinator knows no such invite.
-    #[error("el enlace está dañado o incompleto")]
+    #[error("{}", t!("error-join-damaged"))]
     Damaged,
     /// E08.
-    #[error("el enlace es de una versión más nueva; actualizá acequia")]
+    #[error("{}", t!("error-join-newer-version"))]
     NewerVersion,
     /// N20: as many networks are saved as a device keeps.
-    #[error("ya guardaste {limit} redes")]
+    #[error("{}", t!("error-join-too-many-networks", limit = limit))]
     TooManyNetworks { saved: u32, limit: u32 },
     /// The coordinator did not register the device within the app's wait;
     /// `reason` is the last error the node met while retrying.
-    #[error("el coordinador no respondió")]
+    #[error("{}", t!("error-join-no-answer"))]
     NoAnswer { reason: Option<String> },
 }
 
@@ -410,25 +412,25 @@ impl PostureCheck {
     ];
 
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::OsCurrent => "Sistema al día",
-            Self::DiskEncrypted => "Disco cifrado",
-            Self::ScreenLock => "Bloqueo de pantalla",
-            Self::Firewall => "Firewall del sistema activo",
-            Self::ClientVersion => "Versión de acequia",
+            Self::OsCurrent => t!("backend-system-up-to-date"),
+            Self::DiskEncrypted => t!("backend-disk-encrypted"),
+            Self::ScreenLock => t!("backend-screen-lock"),
+            Self::Firewall => t!("backend-system-firewall-on"),
+            Self::ClientVersion => t!("backend-acequia-version"),
         }
     }
 
     /// Lower-case form used inside sentences.
     #[must_use]
-    pub const fn phrase(self) -> &'static str {
+    pub fn phrase(self) -> &'static str {
         match self {
-            Self::OsCurrent => "sistema al día",
-            Self::DiskEncrypted => "disco cifrado",
-            Self::ScreenLock => "bloqueo de pantalla",
-            Self::Firewall => "firewall activo",
-            Self::ClientVersion => "acequia al día",
+            Self::OsCurrent => t!("backend-system-up-to-date-2"),
+            Self::DiskEncrypted => t!("backend-disk-encrypted-2"),
+            Self::ScreenLock => t!("backend-screen-lock-2"),
+            Self::Firewall => t!("backend-firewall-on"),
+            Self::ClientVersion => t!("backend-acequia-up-to-date"),
         }
     }
 }
@@ -751,14 +753,14 @@ impl Target {
     #[must_use]
     pub fn label(&self) -> String {
         match self {
-            Self::Org { .. } => "Toda la organización".into(),
+            Self::Org { .. } => t!("backend-whole-organization").into(),
             Self::Group { name, .. }
             | Self::User { name, .. }
             | Self::Device { name, .. }
             | Self::Shared { name, .. } => name.clone(),
-            Self::OwnDevices => "Sus propios dispositivos".into(),
-            Self::Internet { name, .. } => format!("Internet por {name}"),
-            Self::Missing { name } => format!("{name} (eliminado)"),
+            Self::OwnDevices => t!("backend-their-own-devices").into(),
+            Self::Internet { name, .. } => t!("backend-internet-through", name = name),
+            Self::Missing { name } => t!("backend-deleted", name = name),
         }
     }
 
@@ -833,12 +835,12 @@ pub enum PendingAction {
 
 impl PendingAction {
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Enable => "Pendiente: activar",
-            Self::Disable => "Pendiente: desactivar",
-            Self::Edit => "Pendiente: editar",
-            Self::Delete => "Pendiente: borrar",
+            Self::Enable => t!("backend-pending-turn-on"),
+            Self::Disable => t!("backend-pending-turn-off"),
+            Self::Edit => t!("backend-pending-edit"),
+            Self::Delete => t!("backend-pending-delete"),
         }
     }
 }
@@ -1139,12 +1141,12 @@ impl Role {
     ];
 
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Owner => "Propietario",
-            Self::NetworkAdmin => "Admin de red",
-            Self::PeopleAdmin => "Admin de personas",
-            Self::Auditor => "Auditor",
+            Self::Owner => t!("backend-owner"),
+            Self::NetworkAdmin => t!("backend-network-admin"),
+            Self::PeopleAdmin => t!("backend-people-admin"),
+            Self::Auditor => t!("backend-auditor"),
         }
     }
 }

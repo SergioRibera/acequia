@@ -1,6 +1,7 @@
 //! Desktop shell: the istmo runtime with its Rust hosts, the tray icon
 //! (istmo-tray) and the 360 by 600 popover window it opens.
 
+use acequia_i18n::t;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -254,11 +255,11 @@ fn menu(
         locked,
     } = *shown;
     let header = match state {
-        TrayState::Connected => format!("Conectado a {org}"),
-        TrayState::Connecting => "Conectando".to_owned(),
-        TrayState::Attention => "Requiere atención".to_owned(),
-        TrayState::Error => "Servicio no disponible".to_owned(),
-        TrayState::Disconnected => "Desconectado".to_owned(),
+        TrayState::Connected => t!("app-connected-to", org = org),
+        TrayState::Connecting => t!("app-connecting").to_owned(),
+        TrayState::Attention => t!("app-needs-attention").to_owned(),
+        TrayState::Error => t!("app-service-unavailable").to_owned(),
+        TrayState::Disconnected => t!("app-disconnected").to_owned(),
     };
     let connected = matches!(
         state,
@@ -267,9 +268,9 @@ fn menu(
     // The organization keeps the connection on: nothing here turns it
     // off, and quitting closes the window only (the tray stays).
     let toggle = match (locked && connected, connected) {
-        (true, _) => "Conexión bloqueada por tu organización",
-        (false, true) => "Desconectar",
-        (false, false) => "Conectar",
+        (true, _) => t!("app-connection-locked-by-organization"),
+        (false, true) => t!("app-disconnect"),
+        (false, false) => t!("app-connect"),
     };
     Menu::new()
         .header(header)
@@ -277,10 +278,10 @@ fn menu(
         .item(TrayAction::Toggle, toggle)
         .enabled(!(locked && connected))
         .shortcut("CmdOrCtrl+D")
-        .item(TrayAction::ExitNode, "Exit node")
-        .check(TrayAction::Dns, "Filtro DNS activo", dns)
+        .item(TrayAction::ExitNode, t!("app-exit-node"))
+        .check(TrayAction::Dns, t!("app-dns-filter-on"), dns)
         .enabled(!(locked && dns))
-        .submenu("Red", |m| {
+        .submenu(t!("app-network"), |m| {
             m.each(networks.iter().cloned(), |m, network| {
                 m.check(
                     TrayAction::Network(network.id),
@@ -292,17 +293,17 @@ fn menu(
             })
         })
         .separator()
-        .item(TrayAction::Open, "Abrir acequia")
+        .item(TrayAction::Open, t!("app-open-acequia"))
         .shortcut("CmdOrCtrl+O")
-        .item(TrayAction::Settings, "Ajustes")
+        .item(TrayAction::Settings, t!("app-settings"))
         .shortcut("CmdOrCtrl+,")
         .separator()
         .item(
             TrayAction::Quit,
             if locked {
-                "Cerrar ventana"
+                t!("app-close-window")
             } else {
-                "Salir de acequia"
+                t!("app-quit-acequia")
             },
         )
         .shortcut("CmdOrCtrl+Q")
@@ -435,6 +436,23 @@ fn tray(
         .ok()?;
     watch_service(tray.handle());
     Some(tray)
+}
+
+/// Builds the tray menu again, in the language the interface now shows.
+fn rebuild_menu(handle: istmo_tray::TrayHandle<TrayAction>) {
+    let lang = acequia_i18n::language();
+    let spawned = std::thread::Builder::new()
+        .name("acequia-tray-menu".into())
+        .spawn(move || {
+            acequia_i18n::set_thread_language(Some(lang));
+            let client = Client::default();
+            let shown = tray_state(&client);
+            let networks = tray_networks(&client);
+            let _ = handle.set_menu(menu(&shown, &networks));
+        });
+    if let Err(e) = spawned {
+        log::warn!("the tray menu keeps its language: {e}");
+    }
 }
 
 /// Keeps the tray icon and menu in step with the service's state events.
@@ -592,6 +610,25 @@ pub fn run(app: &App) {
                 }
             });
     }
+    // The system's interface languages through istmo: the desktop
+    // publisher samples them (environment, Foundation, Win32), the client
+    // streams feed the interface. The tray is built in the language the
+    // window will open in.
+    if let Ok(mut publisher) = istmo::plugins::SystemInfoPublisher::install(&runtime) {
+        publisher.tick();
+        let _ = std::thread::Builder::new()
+            .name("acequia-system-info".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    publisher.tick();
+                }
+            });
+    }
+    let (language_tx, language_rx) = unbounded::<Vec<String>>();
+    let languages =
+        app.system_languages(move |languages| language_tx.unbounded_send(languages).is_ok());
+    crate::ui::language::apply(App::settings().load().local.language.resolve(&languages));
     // Notification taps and OS links arrive as istmo deep links.
     if let Ok(deep_links) = istmo::plugins::DeepLinks::from_runtime(&runtime) {
         let stream = deep_links.stream();
@@ -612,6 +649,10 @@ pub fn run(app: &App) {
         let _ = hide.unbounded_send(PopoverCommand::Hide);
     });
     let tray = tray(popover_tx, link_tx);
+    if let Some(tray) = &tray {
+        let handle = tray.handle();
+        platform.on_language(move |_| rebuild_menu(handle.clone()));
+    }
     // Without a tray host the popover is the only way in: show it. Debug
     // builds also open it with `ACEQUIA_POPOVER=open`.
     let open =
@@ -626,6 +667,8 @@ pub fn run(app: &App) {
         dark_now,
         Feed::new(theme_rx),
         Feed::new(link_rx),
+        languages,
+        Feed::new(language_rx),
     );
     // The popover window, built again when the tray reopens it after it was
     // closed: Wayland cannot hide a window, so closing destroys it.

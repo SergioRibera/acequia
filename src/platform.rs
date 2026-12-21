@@ -14,6 +14,7 @@
 //! Android they wait on the Java side, which the UI thread must never
 //! block.
 
+use acequia_i18n::t;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -29,12 +30,16 @@ use istmo_share::{ShareClient, ShareFile, ShareOutcome, ShareRequest};
 use crate::backend::Notice;
 use crate::backend::offload::{detach, offload};
 use crate::ui::background::{BackgroundState, BatteryState, Later, NotificationAccess, SystemPage};
+use crate::ui::language::Lang;
 use crate::ui::shell::{Exported, PasteFuture, Platform, PlatformFuture};
 
 /// How long a copied secret stays on the clipboard: long enough to paste
 /// it into a message, short enough that it does not linger. The clear
 /// leaves anything copied since alone.
 pub const SECRET_CLEAR_AFTER: Duration = Duration::from_secs(120);
+
+/// What follows the interface's language outside the window.
+type LanguageHook = Rc<dyn Fn(Lang)>;
 
 /// The istmo-backed [`Platform`].
 pub struct IstmoPlatform {
@@ -50,6 +55,7 @@ pub struct IstmoPlatform {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     autostart: Option<Arc<istmo_autostart::AutostartClient>>,
     dismiss: RefCell<Option<Rc<dyn Fn()>>>,
+    language: RefCell<Option<LanguageHook>>,
 }
 
 impl std::fmt::Debug for IstmoPlatform {
@@ -95,12 +101,19 @@ impl IstmoPlatform {
                 .ok()
                 .map(Arc::new),
             dismiss: RefCell::new(None),
+            language: RefCell::new(None),
         }
     }
 
     /// What hides the tray popover (desktop only).
     pub fn on_dismiss(&self, dismiss: impl Fn() + 'static) {
         self.dismiss.replace(Some(Rc::new(dismiss)));
+    }
+
+    /// What follows the interface's language outside the window (the
+    /// desktop tray menu).
+    pub fn on_language(&self, changed: impl Fn(Lang) + 'static) {
+        self.language.replace(Some(Rc::new(changed)));
     }
 }
 
@@ -228,7 +241,7 @@ impl Platform for IstmoPlatform {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let Some(client) = self.autostart.clone() else {
-                return Box::pin(async { Err("no disponible en este sistema".to_owned()) });
+                return Box::pin(async { Err(t!("app-not-available-on-this-system").to_owned()) });
             };
             let changed = offload("acequia-autostart", move || async move {
                 let result = if on {
@@ -247,13 +260,13 @@ impl Platform for IstmoPlatform {
             Box::pin(async move {
                 changed
                     .await
-                    .unwrap_or_else(|_| Err("el sistema no respondió".to_owned()))
+                    .unwrap_or_else(|_| Err(t!("app-system-didn-t-answer").to_owned()))
             })
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             log::debug!("autostart is a desktop setting; asked for {on}");
-            Box::pin(async { Err("solo en escritorio".to_owned()) })
+            Box::pin(async { Err(t!("app-desktop-only").to_owned()) })
         }
     }
 
@@ -289,7 +302,7 @@ impl Platform for IstmoPlatform {
                 Ok(None) => Clipboard::set(fallback)
                     .map(|()| Exported::Copied)
                     .map_err(|e| format!("{e:?}")),
-                Err(_) => Err("el sistema no respondió".to_owned()),
+                Err(_) => Err(t!("app-system-didn-t-answer").to_owned()),
             }
         })
     }
@@ -305,6 +318,19 @@ impl Platform for IstmoPlatform {
         let dismiss = self.dismiss.borrow().clone();
         if let Some(dismiss) = dismiss {
             dismiss();
+        }
+    }
+
+    fn language_changed(&self, lang: Lang) {
+        // The phone's tunnel runs in a process of its own and reads the
+        // language of its notification from the state both share.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Err(error) = acequia_tunnel::mobile::save_language(lang) {
+            log::warn!("the tunnel's language was not saved: {error}");
+        }
+        let changed = self.language.borrow().clone();
+        if let Some(changed) = changed {
+            changed(lang);
         }
     }
 

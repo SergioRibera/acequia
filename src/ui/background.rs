@@ -2,6 +2,7 @@
 //! what the OS allows the app, as the platform reports it, and the system
 //! pages that change it.
 
+use acequia_i18n::t;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -51,11 +52,11 @@ impl BatteryState {
 
     /// The value word the boards show ("Sin restricciones").
     #[must_use]
-    pub const fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
-            Self::Unrestricted | Self::NotApplicable => "Sin restricciones",
-            Self::Optimized => "Optimizada",
-            Self::Restricted => "Restringida",
+            Self::Unrestricted | Self::NotApplicable => t!("app-unrestricted"),
+            Self::Optimized => t!("app-optimized"),
+            Self::Restricted => t!("app-restricted"),
         }
     }
 }

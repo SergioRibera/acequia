@@ -1,5 +1,6 @@
 //! Ajustes tab: M17 to M21 and D06.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::network::root_header;
@@ -11,6 +12,7 @@ use crate::ui::kit::{
     StackHeader, Tone, Trailing, avatar, card, hint, interactive, line, loading, meta, path_parts,
     rows, section, sentence, use_interaction,
 };
+use crate::ui::language::LanguageChoice;
 use crate::ui::nav::Route;
 use crate::ui::shell::{Exported, use_platform};
 use crate::ui::store::{detach, run, use_backend, use_live_load, use_load, use_store};
@@ -42,7 +44,7 @@ impl Component for SettingsScreen {
         let account_card: Element = match account.state.read().ready() {
             Some(a) => {
                 let detail = if a.guest {
-                    vec!["Entraste con una invitación".to_owned()]
+                    vec![t!("settings-you-joined-with-invitation").to_owned()]
                 } else {
                     a.email.iter().chain(&a.provider).cloned().collect()
                 };
@@ -88,11 +90,11 @@ impl Component for SettingsScreen {
             });
         });
         let general = vec![
-            NavRow::new(IconName::Laptop, "Mis dispositivos")
+            NavRow::new(IconName::Laptop, t!("settings-my-devices"))
                 .trailing(Trailing::Count(devices))
                 .on_press(move || store.go(Route::MyDevices))
                 .into_element(),
-            NavRow::new(IconName::Network, "Redes")
+            NavRow::new(IconName::Network, t!("settings-networks"))
                 .value(org)
                 .on_press(move || store.go(Route::Networks))
                 .into_element(),
@@ -100,7 +102,7 @@ impl Component for SettingsScreen {
         let system: Vec<Element> = if background {
             vec![
                 rows(p, general).into_element(),
-                section("Segundo plano", p).into_element(),
+                section(t!("settings-background"), p).into_element(),
                 rows(
                     p,
                     super::background::settings_rows(
@@ -115,7 +117,7 @@ impl Component for SettingsScreen {
             let mut general = general;
             let locked = status.as_ref().is_some_and(|s| s.locked);
             general.extend(platform.autostart_available().then(|| {
-                NavRow::new(IconName::Power, "Iniciar con el sistema")
+                NavRow::new(IconName::Power, t!("settings-start-with-system"))
                     .trailing(Trailing::Toggle {
                         on: settings.autostart || locked,
                         locked,
@@ -130,14 +132,14 @@ impl Component for SettingsScreen {
                                 settings_state.write().autostart = !next;
                                 store.snack(Snack::error(
                                     "autostart",
-                                    format!("No se pudo cambiar: {e}"),
+                                    t!("settings-couldn-t-change-it", e = e),
                                 ));
                             }
                         });
                     })
                     .into_element()
             }));
-            general.extend([NavRow::new(IconName::Bell, "Notificaciones")
+            general.extend([NavRow::new(IconName::Bell, t!("settings-notifications"))
                 .trailing(Trailing::Toggle {
                     on: settings.notifications,
                     locked: false,
@@ -150,17 +152,17 @@ impl Component for SettingsScreen {
             vec![rows(p, general).into_element()]
         };
         let mut more = vec![
-            NavRow::new(IconName::Activity, "Diagnóstico")
+            NavRow::new(IconName::Activity, t!("settings-diagnostics"))
                 .on_press(move || store.go(Route::Diagnostics))
                 .into_element(),
-            NavRow::new(IconName::Info, "Acerca de")
+            NavRow::new(IconName::Info, t!("settings-about"))
                 .value(version)
                 .on_press({
                     let platform = platform.clone();
                     move || platform.open("https://github.com/SergioRibera/acequia")
                 })
                 .into_element(),
-            NavRow::new(IconName::Lock, "Privacidad")
+            NavRow::new(IconName::Lock, t!("settings-privacy"))
                 .on_press({
                     let platform = platform;
                     move || platform.open(PRIVACY_POLICY_URL)
@@ -170,7 +172,7 @@ impl Component for SettingsScreen {
         // The organization keeps the connection on: no logging out.
         if !status.as_ref().is_some_and(|s| s.locked) {
             more.push(
-                NavRow::new(IconName::Logout, "Cerrar sesión")
+                NavRow::new(IconName::Logout, t!("settings-sign-out"))
                     .destructive()
                     .on_press(move || confirm_logout.set(true))
                     .into_element(),
@@ -179,16 +181,41 @@ impl Component for SettingsScreen {
         let mut body = vec![account_card];
         body.extend(system);
         body.extend([
-            section("Tema", p).into_element(),
-            Segmented::new(&["Sistema", "Claro", "Oscuro"], selected)
-                .on_select(move |i| {
-                    theme.set(match i {
-                        1 => ThemeMode::Light,
-                        2 => ThemeMode::Dark,
-                        _ => ThemeMode::System,
-                    });
-                })
-                .into_element(),
+            section(t!("settings-theme"), p).into_element(),
+            Segmented::new(
+                &[
+                    t!("settings-system"),
+                    t!("settings-light"),
+                    t!("settings-dark"),
+                ],
+                selected,
+            )
+            .on_select(move |i| {
+                theme.set(match i {
+                    1 => ThemeMode::Light,
+                    2 => ThemeMode::Dark,
+                    _ => ThemeMode::System,
+                });
+            })
+            .into_element(),
+            section(t!("settings-language"), p).into_element(),
+            Segmented::new(
+                &[
+                    t!("settings-language-system"),
+                    t!("language-name-en"),
+                    t!("language-name-es"),
+                ],
+                LanguageChoice::ALL
+                    .iter()
+                    .position(|c| *c == settings.language)
+                    .unwrap_or(0),
+            )
+            .on_select(move |i| {
+                if let Some(choice) = LanguageChoice::ALL.get(i) {
+                    settings_state.write().language = *choice;
+                }
+            })
+            .into_element(),
             rows(p, more).into_element(),
         ]);
         let logout = {
@@ -202,7 +229,7 @@ impl Component for SettingsScreen {
                         Ok(()) => nav.write().reset_onboarding(),
                         Err(e) => store.snack(Snack::error(
                             "logout",
-                            format!("No se pudo cerrar sesión: {e}"),
+                            t!("settings-couldn-t-sign-out", e = e),
                         )),
                     }
                 });
@@ -219,16 +246,16 @@ impl Component for SettingsScreen {
                 ))
             })
             .maybe(*confirm_logout.read(), |r| {
-            r.child(ConfirmDialog {
-                title: "¿Cerrar sesión en este dispositivo?".into(),
-                body: "Se desconecta de la red y vas a necesitar entrar de nuevo. Tus otros dispositivos siguen conectados.".into(),
-                confirm: "Cerrar sesión".into(),
-                danger: true,
-                busy: *busy.read(),
-                on_confirm: logout,
-                on_cancel: Action::new(move || confirm_logout.set(false)),
+                r.child(ConfirmDialog {
+                    title: t!("settings-sign-out-on-this-device").into(),
+                    body: t!("settings-it-disconnects-from-network-and-you").into(),
+                    confirm: t!("settings-sign-out").into(),
+                    danger: true,
+                    busy: *busy.read(),
+                    on_confirm: logout,
+                    on_cancel: Action::new(move || confirm_logout.set(false)),
+                })
             })
-        })
     }
 }
 
@@ -265,7 +292,7 @@ impl Component for AccountCard {
                     }),
             )
             .maybe(self.guest, |r| {
-                r.child(ChipItem::new("Invitado").tone(ChipTone::Info))
+                r.child(ChipItem::new(t!("settings-guest")).tone(ChipTone::Info))
             })
             .child(crate::ui::icons::Icon::new(
                 IconName::ChevronRight,
@@ -299,7 +326,7 @@ impl Component for AccountScreen {
             move || account.reload(),
             |a| {
                 let detail = if a.guest {
-                    vec!["Entraste con una invitación".to_owned()]
+                    vec![t!("settings-you-joined-with-invitation").to_owned()]
                 } else {
                     a.email.iter().chain(&a.provider).cloned().collect()
                 };
@@ -314,14 +341,24 @@ impl Component for AccountScreen {
                     .into_element(),
                 ];
                 if a.guest {
-                    out.push(Banner::new(Tone::Info, "Vinculá una cuenta", format!("Tus {} dispositivos pasan a tu cuenta real y los recuperás desde cualquier equipo.", a.devices)).into_element());
+                    out.push(
+                        Banner::new(
+                            Tone::Info,
+                            t!("settings-link-account"),
+                            t!(
+                                "settings-your-device-moves-to-your-real",
+                                devices = a.devices
+                            ),
+                        )
+                        .into_element(),
+                    );
                     for provider in &a.providers {
                         let backend = backend.clone();
                         let name = provider.clone();
                         let mut busy = busy;
                         let loading = busy.read().as_deref() == Some(provider.as_str());
                         out.push(
-                            Btn::new(format!("Continuar con {provider}"))
+                            Btn::new(t!("settings-continue-with", provider = provider))
                                 .secondary()
                                 .fill()
                                 .loading(loading)
@@ -336,12 +373,12 @@ impl Component for AccountScreen {
                                                 account.reload();
                                                 store.snack(Snack::success(
                                                     "link",
-                                                    "Cuenta vinculada",
+                                                    t!("settings-account-linked"),
                                                 ));
                                             }
                                             Err(e) => store.snack(Snack::error(
                                                 "link",
-                                                format!("No se pudo vincular: {e}"),
+                                                t!("settings-couldn-t-link-it", e = e),
                                             )),
                                         }
                                     });
@@ -349,38 +386,53 @@ impl Component for AccountScreen {
                                 .into_element(),
                         );
                     }
-                    out.push(hint("Tu organización eligió estos proveedores. No se comparte nada hasta que confirmes.", p).into_element());
+                    out.push(
+                        hint(
+                            t!("settings-your-organization-chose-these-providers-nothing"),
+                            p,
+                        )
+                        .into_element(),
+                    );
                 } else {
                     out.push(account_banner(a).into_element());
                 }
                 out
             },
         );
-        page(StackHeader::new("Cuenta", store.back_action()), body, None)
+        page(
+            StackHeader::new(t!("settings-account"), store.back_action()),
+            body,
+            None,
+        )
     }
 }
 
 /// What the account is tied to: the identity it signs in with, or the
 /// organization that made it.
 fn account_banner(a: &crate::backend::Account) -> Banner {
-    let devices = crate::ui::kit::count(a.devices, "dispositivo", "dispositivos");
+    let devices = t!("count-devices", count = a.devices);
     match (&a.email, &a.provider) {
         (Some(email), _) => Banner::new(
             Tone::Success,
-            "Cuenta vinculada",
-            format!("Tus dispositivos son de {email}."),
+            t!("settings-account-linked"),
+            t!("settings-your-devices-belong-to", email = email),
         ),
         (None, Some(provider)) => Banner::new(
             Tone::Success,
-            "Cuenta vinculada",
-            format!(
-                "Entrás con {provider}. Tus {devices} siguen a tu nombre desde cualquier equipo."
+            t!("settings-account-linked"),
+            t!(
+                "settings-you-sign-in-with-your-stay",
+                provider = provider,
+                devices = devices
             ),
         ),
         (None, None) => Banner::new(
             Tone::Info,
-            "Cuenta de la organización",
-            format!("La creó un administrador de la red. Tus {devices} están a tu nombre."),
+            t!("settings-organization-account"),
+            t!(
+                "settings-network-administrator-created-it-your-are",
+                devices = devices
+            ),
         ),
     }
 }
@@ -408,19 +460,23 @@ impl Component for MyDevicesScreen {
                 {
                     let days = expiring.key_expires_days.unwrap_or(0);
                     out.push(
-                    Banner::new(
-                        Tone::Warning,
-                        format!("La clave de {} vence pronto", expiring.name),
-                        format!("Abrí acequia en {} para renovarla, o se desconecta en {days} días.", expiring.name),
-                    )
-                    .into_element(),
-                );
+                        Banner::new(
+                            Tone::Warning,
+                            t!("settings-key-of-expires-soon", expiring = expiring.name),
+                            t!(
+                                "settings-open-acequia-on-to-renew-it",
+                                expiring = expiring.name,
+                                days = days
+                            ),
+                        )
+                        .into_element(),
+                    );
                 }
                 out
             },
         );
         page(
-            StackHeader::new("Mis dispositivos", store.back_action()),
+            StackHeader::new(t!("settings-my-devices"), store.back_action()),
             body,
             None,
         )
@@ -431,7 +487,7 @@ impl Component for MyDevicesScreen {
 #[must_use]
 pub fn my_device_row(d: &MyDevice, store: crate::ui::store::Store) -> Element {
     let mut sub = vec![if d.this_device {
-        "Este dispositivo".to_owned()
+        t!("settings-this-device").to_owned()
     } else {
         d.os.clone()
     }];
@@ -439,7 +495,7 @@ pub fn my_device_row(d: &MyDevice, store: crate::ui::store::Store) -> Element {
         sub.push(d.os.clone());
     }
     if let Some(days) = d.key_expires_days {
-        sub.push(format!("la clave vence en {days} días"));
+        sub.push(t!("settings-key-expires-in-1-day-days", days = days));
     }
     let path = path_parts(&d.path);
     let sub: Vec<String> = sub.into_iter().filter(|part| !part.is_empty()).collect();
@@ -481,71 +537,119 @@ impl Component for DiagnosticsScreen {
                 let backend_report = backend.clone();
                 let platform = platform.clone();
                 vec![
-                rows(
-                    p,
-                    vec![
-                        MetaField { label: "acequia-service".into(), parts: split(&d.service), color: if d.service_ok { Some(p.success) } else { Some(p.danger) } }.into_element(),
-                        MetaField { label: "Coordinador".into(), parts: split(&d.coordinator), color: None }.into_element(),
-                        MetaField { label: "Interfaz".into(), parts: split(&d.interface), color: None }.into_element(),
-                    ]
-                    .into_iter()
-                    .chain(d.nat.as_ref().map(|nat| MetaField { label: "NAT".into(), parts: split(nat), color: None }.into_element()))
-                    .chain(d.last_error.as_ref().map(|error| MetaField { label: "Último error".into(), parts: split(error), color: Some(p.danger) }.into_element()))
-                    .collect(),
-                )
-                .into_element(),
-                Btn::new("Exportar registro")
-                    .secondary()
-                    .fill()
-                    .loading(*exporting.read())
-                    .on_press({
-                        let platform = platform.clone();
-                        move || {
-                            let mut exporting = exporting;
-                            exporting.set(true);
-                            let logs = backend_logs.export_logs();
+                    rows(
+                        p,
+                        vec![
+                            MetaField {
+                                label: "acequia-service".into(),
+                                parts: split(&d.service),
+                                color: if d.service_ok {
+                                    Some(p.success)
+                                } else {
+                                    Some(p.danger)
+                                },
+                            }
+                            .into_element(),
+                            MetaField {
+                                label: t!("settings-coordinator").into(),
+                                parts: split(&d.coordinator),
+                                color: None,
+                            }
+                            .into_element(),
+                            MetaField {
+                                label: t!("settings-interface").into(),
+                                parts: split(&d.interface),
+                                color: None,
+                            }
+                            .into_element(),
+                        ]
+                        .into_iter()
+                        .chain(d.nat.as_ref().map(|nat| {
+                            MetaField {
+                                label: t!("settings-nat").into(),
+                                parts: split(nat),
+                                color: None,
+                            }
+                            .into_element()
+                        }))
+                        .chain(d.last_error.as_ref().map(|error| {
+                            MetaField {
+                                label: t!("settings-last-error").into(),
+                                parts: split(error),
+                                color: Some(p.danger),
+                            }
+                            .into_element()
+                        }))
+                        .collect(),
+                    )
+                    .into_element(),
+                    Btn::new(t!("settings-export-log"))
+                        .secondary()
+                        .fill()
+                        .loading(*exporting.read())
+                        .on_press({
+                            let platform = platform.clone();
+                            move || {
+                                let mut exporting = exporting;
+                                exporting.set(true);
+                                let logs = backend_logs.export_logs();
+                                let platform = platform.clone();
+                                crate::ui::store::detach(async move {
+                                    let exported = match logs.await {
+                                        Ok(text) => {
+                                            platform.export_text("acequia-registro.txt", text).await
+                                        }
+                                        Err(e) => Err(e.to_string()),
+                                    };
+                                    exporting.set(false);
+                                    match exported {
+                                        Ok(Exported::Shared) => store.snack(Snack::success(
+                                            "logs",
+                                            t!("settings-log-shared"),
+                                        )),
+                                        Ok(Exported::Copied) => store.snack(Snack::success(
+                                            "logs",
+                                            t!("settings-log-copied-to-clipboard"),
+                                        )),
+                                        Ok(Exported::Dismissed) => {}
+                                        Err(e) => store.snack(Snack::error(
+                                            "logs",
+                                            t!("settings-couldn-t-export-it", e = e),
+                                        )),
+                                    }
+                                });
+                            }
+                        })
+                        .into_element(),
+                    Btn::new(t!("settings-copy-report-for-support"))
+                        .ghost()
+                        .fill()
+                        .on_press(move || {
+                            let future = backend_report.support_report();
                             let platform = platform.clone();
                             crate::ui::store::detach(async move {
-                                let exported = match logs.await {
-                                    Ok(text) => platform
-                                        .export_text("acequia-registro.txt", text)
-                                        .await,
-                                    Err(e) => Err(e.to_string()),
-                                };
-                                exporting.set(false);
-                                match exported {
-                                    Ok(Exported::Shared) => store.snack(Snack::success("logs", "Registro compartido")),
-                                    Ok(Exported::Copied) => store.snack(Snack::success("logs", "Registro copiado al portapapeles")),
-                                    Ok(Exported::Dismissed) => {}
-                                    Err(e) => store.snack(Snack::error("logs", format!("No se pudo exportar: {e}"))),
+                                match future.await {
+                                    Ok(report) => {
+                                        platform.copy(&report);
+                                        store.snack(Snack::success(
+                                            "report",
+                                            t!("settings-report-copied"),
+                                        ));
+                                    }
+                                    Err(e) => store.snack(Snack::error(
+                                        "report",
+                                        t!("settings-couldn-t-build-report", e = e),
+                                    )),
                                 }
                             });
-                        }
-                    })
-                    .into_element(),
-                Btn::new("Copiar informe para soporte")
-                    .ghost()
-                    .fill()
-                    .on_press(move || {
-                        let future = backend_report.support_report();
-                        let platform = platform.clone();
-                        crate::ui::store::detach(async move {
-                            match future.await {
-                                Ok(report) => {
-                                    platform.copy(&report);
-                                    store.snack(Snack::success("report", "Informe copiado"));
-                                }
-                                Err(e) => store.snack(Snack::error("report", format!("No se pudo armar el informe: {e}"))),
-                            }
-                        });
-                    })
-                    .into_element(),
-                hint("El servicio guarda sus últimas 1 000 líneas de registro en este equipo; se exportan las últimas 500. No incluye el contenido de tu tráfico.", p).into_element(),
-            ]
+                        })
+                        .into_element(),
+                    hint(t!("settings-service-keeps-its-last-1-000"), p).into_element(),
+                ]
             },
         );
         page(
-            StackHeader::new("Diagnóstico", store.back_action()),
+            StackHeader::new(t!("settings-diagnostics"), store.back_action()),
             body,
             None,
         )

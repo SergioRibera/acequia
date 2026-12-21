@@ -1,6 +1,7 @@
 //! Values that are read, compared and copied: `InviteLink`, `QRCode`,
 //! `DetailRow` and `Keycap`, plus the fade that cuts long values.
 
+use acequia_i18n::t;
 use std::time::Duration;
 
 use freya::prelude::*;
@@ -152,20 +153,20 @@ impl Component for InviteLink {
                 .padding((2., 8., 2., 8.))
                 .corner_radius(6.)
                 .background(p.danger_subtle)
-                .child(line("Vencida", 11., 600, p.danger))
+                .child(line(t!("kit-expired"), 11., 600, p.danger))
                 .into_element()
         } else {
             let (icon, label, ink, fill) = if is_copied {
                 (
                     IconName::Check,
-                    "Copiado",
+                    t!("kit-copied"),
                     p.accent_ink,
                     Some(p.accent_subtle),
                 )
             } else {
                 (
                     IconName::Copy,
-                    "Copiar",
+                    t!("kit-copy"),
                     p.ink_muted,
                     hovered.then_some(p.sunken),
                 )
@@ -195,11 +196,11 @@ impl Component for InviteLink {
             .border(border)
             .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
             .a11y_alt(if expired {
-                "Enlace de invitación vencido".to_owned()
+                t!("kit-expired-invitation-link").to_owned()
             } else if is_copied {
-                "Enlace copiado".to_owned()
+                t!("kit-link-copied").to_owned()
             } else {
-                "Copiar el enlace de invitación".to_owned()
+                t!("kit-copy-invitation-link").to_owned()
             })
             .child(Icon::new(
                 IconName::Link,
@@ -354,7 +355,7 @@ pub fn qr(data: &str, size: f32, color: Color) -> Rect {
     let mut grid = rect()
         .width(Size::px(edge))
         .height(Size::px(edge))
-        .a11y_alt("Código QR de la invitación".to_owned());
+        .a11y_alt(t!("kit-invitation-qr-code").to_owned());
     for (y, row) in colors.chunks(width).enumerate() {
         let mut line_el = rect().horizontal().height(Size::px(module));
         let mut x = 0;
@@ -455,7 +456,7 @@ impl Component for DetailRow {
         let value: Element = match &self.value {
             DetailValue::Text(v) | DetailValue::Link(v) => {
                 let (shown, color) = if v.is_empty() {
-                    ("Sin asignar".to_owned(), p.ink_subtle)
+                    (t!("kit-unassigned").to_owned(), p.ink_subtle)
                 } else {
                     (v.clone(), p.ink)
                 };

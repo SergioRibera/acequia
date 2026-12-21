@@ -1,5 +1,6 @@
 //! Webhooks: W01 to W14.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{SecretOf, Shown, Waiting, WebhookDraft, access, test_snack};
@@ -23,27 +24,28 @@ use crate::ui::theme::use_look;
 
 fn events_phrase(events: &EventSelection) -> String {
     match events {
-        EventSelection::All => "Todos los eventos".to_owned(),
-        EventSelection::Only(kinds) if kinds.len() == 1 => "1 evento".to_owned(),
-        EventSelection::Only(kinds) => format!("{} eventos", kinds.len()),
+        EventSelection::All => t!("webhooks-all-events").to_owned(),
+        EventSelection::Only(kinds) if kinds.len() == 1 => t!("webhooks-1-event").to_owned(),
+        EventSelection::Only(kinds) => t!("webhooks-events", count = kinds.len()),
     }
 }
 
-const fn content_label(content: WebhookContent) -> &'static str {
+fn content_label(content: WebhookContent) -> &'static str {
     match content {
-        WebhookContent::Identifiers => "Solo identificadores",
-        WebhookContent::Full => "Detalles completos",
+        WebhookContent::Identifiers => t!("webhooks-identifiers-only"),
+        WebhookContent::Full => t!("webhooks-full-details"),
     }
 }
 
 /// The state chip of a webhook in lists (W02).
 fn state_chip(w: &Webhook) -> Option<(String, ChipTone)> {
     match (w.paused, w.failing_since) {
-        (Some(Paused::Failing | Paused::Gone), _) => {
-            Some(("Pausado por fallos".into(), ChipTone::Danger))
-        }
-        (Some(Paused::Manual), _) => Some(("Pausado".into(), ChipTone::Filled)),
-        (None, Some(since)) => Some((format!("Fallando {since}"), ChipTone::Danger)),
+        (Some(Paused::Failing | Paused::Gone), _) => Some((
+            t!("webhooks-paused-after-failures").into(),
+            ChipTone::Danger,
+        )),
+        (Some(Paused::Manual), _) => Some((t!("webhooks-paused").into(), ChipTone::Filled)),
+        (None, Some(since)) => Some((t!("webhooks-failing", since = since), ChipTone::Danger)),
         (None, None) => None,
     }
 }
@@ -80,13 +82,16 @@ fn toggle(store: Store, backend: &crate::backend::BackendHandle, w: &Webhook) {
                 store.snack(Snack::success(
                     "webhook",
                     if on {
-                        format!("{name} activo")
+                        t!("webhooks-active", name = name)
                     } else {
-                        format!("{name} pausado: los eventos no se guardan")
+                        t!("webhooks-paused-events-aren-t-kept", name = name)
                     },
                 ));
             }
-            Err(e) => store.snack(Snack::error("webhook", format!("No se pudo cambiar: {e}"))),
+            Err(e) => store.snack(Snack::error(
+                "webhook",
+                t!("webhooks-couldn-t-change-it", e = e),
+            )),
         }
     });
 }
@@ -112,8 +117,8 @@ impl Component for WebhooksScreen {
                     out.push(
                         Banner::new(
                             Tone::Info,
-                            "Solo lectura",
-                            "Ves los webhooks y sus entregas. Los propietarios los crean, pausan y borran.",
+                            t!("webhooks-read-only"),
+                            t!("webhooks-you-see-webhooks-and-their-deliveries"),
                         )
                         .into_element(),
                     );
@@ -121,13 +126,14 @@ impl Component for WebhooksScreen {
                 if list.is_empty() {
                     let mut empty = EmptyState::new(
                         IconName::Webhook,
-                        "Todavía no hay webhooks",
-                        "Un webhook le avisa a otro sistema lo que pasa en la red: ingresos, aprobaciones, exit nodes. Cada aviso va firmado y nunca lleva direcciones ni secretos.",
+                        t!("webhooks-no-webhooks-yet"),
+                        t!("webhooks-webhook-tells-another-system-what-happens"),
                     );
                     if a.owner {
-                        empty = empty.button("Nuevo webhook", IconName::Plus, move || {
-                            start_form(store, None);
-                        });
+                        empty =
+                            empty.button(t!("webhooks-new-webhook"), IconName::Plus, move || {
+                                start_form(store, None);
+                            });
                     }
                     out.push(card(p).child(empty).into_element());
                     return out;
@@ -146,8 +152,8 @@ impl Component for WebhooksScreen {
                         .mono()
                         .line(format!("{}, {}", events_phrase(&w.events), w.host()))
                         .line(w.last_success.map_or_else(
-                            || "Sin entregas todavía".to_owned(),
-                            |at| format!("Última entrega {at}"),
+                            || t!("webhooks-no-deliveries-yet").to_owned(),
+                            |at| t!("webhooks-last-delivery", at = at),
                         ))
                         .on_press(move || store.go(Route::Webhook(id)));
                         if let Some((label, tone)) = state_chip(w) {
@@ -168,9 +174,9 @@ impl Component for WebhooksScreen {
                 out
             },
         );
-        let mut header = StackHeader::new("Webhooks", store.back_action());
+        let mut header = StackHeader::new(t!("webhooks-webhooks"), store.back_action());
         if a.owner {
-            header = header.action(IconName::Plus, "Nuevo webhook", move || {
+            header = header.action(IconName::Plus, t!("webhooks-new-webhook"), move || {
                 start_form(store, None);
             });
         }
@@ -221,12 +227,12 @@ impl Component for WebhookScreen {
                     (Some(Paused::Failing), _) => {
                         let banner = Banner::new(
                             Tone::Danger,
-                            "Pausado por fallos",
-                            format!(
-                                "Falló durante 3 días. Los eventos se guardan: hay {} esperando{}.",
-                                w.queued,
-                                if w.dropped > 0 {
-                                    format!(" y se descartaron {} por antiguos", w.dropped)
+                            t!("webhooks-paused-after-failures"),
+                            t!(
+                                "webhooks-it-failed-for-3-days-events",
+                                queued = w.queued,
+                                value = if w.dropped > 0 {
+                                    t!("webhooks-and-were-dropped-as-too-old", dropped = w.dropped)
                                 } else {
                                     String::new()
                                 }
@@ -236,7 +242,7 @@ impl Component for WebhookScreen {
                             let backend = backend.clone();
                             let queued = w.queued;
                             banner
-                                .action(format!("Reactivar y reenviar {queued}"), move || {
+                                .action(t!("webhooks-turn-back-on-and-resend", queued = queued), move || {
                                     let future = backend.resume_webhook(id);
                                     detach(async move {
                                         match future.await {
@@ -244,12 +250,12 @@ impl Component for WebhookScreen {
                                                 store.bump();
                                                 store.snack(Snack::success(
                                                     "webhook",
-                                                    format!("Reactivado: se reenvían {n} eventos"),
+                                                    t!("webhooks-turned-back-on-events-are-being", n = n),
                                                 ));
                                             }
                                             Err(e) => store.snack(Snack::error(
                                                 "webhook",
-                                                format!("No se pudo reactivar: {e}"),
+                                                t!("webhooks-couldn-t-turn-it-back-on", e = e),
                                             )),
                                         }
                                     });
@@ -262,34 +268,37 @@ impl Component for WebhookScreen {
                     (Some(Paused::Gone), _) => out.push(
                         Banner::new(
                             Tone::Danger,
-                            "El receptor respondió 410",
-                            "Dijo que ya no existe, así que el webhook se pausó y no guarda eventos. Revisá la URL antes de reactivarlo.",
+                            t!("webhooks-receiver-answered-410"),
+                            t!("webhooks-it-said-it-no-longer-exists"),
                         )
                         .into_element(),
                     ),
                     (_, Some(since)) => out.push(
                         Banner::new(
                             Tone::Warning,
-                            format!("Falla desde {since}"),
-                            "Los eventos se guardan y se reintentan. El acceso de nadie cambia.",
+                            t!("webhooks-failing-since", since = since),
+                            t!("webhooks-events-are-kept-and-retried-nobody"),
                         )
-                        .action("Ver entregas", move || store.go(Route::Deliveries(id)))
+                        .action(t!("webhooks-see-deliveries"), move || {
+                            store.go(Route::Deliveries(id));
+                        })
                         .into_element(),
                     ),
                     _ => {}
                 }
                 if let Some(test) = failed_test.read().as_ref() {
                     let cause = match (test.status, test.error) {
-                        (Some(status), _) => format!("Respondió {status}."),
+                        (Some(status), _) => t!("webhooks-it-answered", status = status),
                         (None, Some(error)) => format!("{}.", delivery_error_text(error)),
                         (None, None) => String::new(),
                     };
                     out.push(
                         Banner::new(
                             Tone::Danger,
-                            "La prueba no se entregó",
-                            format!(
-                                "{cause} Las redirecciones no se siguen y el certificado tiene que ser válido."
+                            t!("webhooks-test-wasn-t-delivered"),
+                            t!(
+                                "webhooks-redirects-aren-t-followed-and-certificate",
+                                cause = cause
                             ),
                         )
                         .into_element(),
@@ -299,8 +308,8 @@ impl Component for WebhookScreen {
                     out.push(
                         Banner::new(
                             Tone::Info,
-                            "Solo lectura",
-                            "Ves su estado, eventos y entregas. Los propietarios lo pausan, prueban, rotan y borran.",
+                            t!("webhooks-read-only"),
+                            t!("webhooks-you-see-its-state-events-and"),
                         )
                         .into_element(),
                     );
@@ -309,10 +318,10 @@ impl Component for WebhookScreen {
                     out.push(
                         Banner::new(
                             Tone::Success,
-                            "Webhook aprobado",
-                            format!(
-                                "Podés ver su secreto de firma una vez en las próximas {} horas.",
-                                (left / 3_600).max(1)
+                            t!("webhooks-webhook-approved"),
+                            t!(
+                                "webhooks-you-can-view-its-signing-secret",
+                                value = (left / 3_600).max(1)
                             ),
                         )
                         .into_element(),
@@ -341,7 +350,7 @@ impl Component for WebhookScreen {
                                     }
                                     Err(e) => store.snack(Snack::error(
                                         "webhook",
-                                        format!("No se pudo mostrar: {e}"),
+                                        t!("webhooks-couldn-t-show-it", e = e),
                                     )),
                                 },
                             );
@@ -359,7 +368,7 @@ impl Component for WebhookScreen {
                 let state_row = if a.owner {
                     let backend = backend.clone();
                     let w2 = w.clone();
-                    NavRow::new(IconName::Power, "Activo")
+                    NavRow::new(IconName::Power, t!("webhooks-active-2"))
                         .trailing(Trailing::Toggle {
                             on: w.paused.is_none(),
                             locked: false,
@@ -368,12 +377,12 @@ impl Component for WebhookScreen {
                         .into_element()
                 } else {
                     let (label, tone) = match (w.paused, w.failing_since) {
-                        (Some(_), _) => ("Pausado", BadgeTone::Warning),
-                        (None, Some(_)) => ("Fallando", BadgeTone::Danger),
-                        (None, None) => ("Activo", BadgeTone::Success),
+                        (Some(_), _) => (t!("webhooks-paused"), BadgeTone::Warning),
+                        (None, Some(_)) => (t!("webhooks-failing-2"), BadgeTone::Danger),
+                        (None, None) => (t!("webhooks-active-2"), BadgeTone::Success),
                     };
                     DetailRow::new(
-                        "Estado",
+                        t!("webhooks-state"),
                         DetailValue::Badge {
                             label: label.into(),
                             icon: (tone == BadgeTone::Success).then_some(IconName::Check),
@@ -387,15 +396,21 @@ impl Component for WebhookScreen {
                         p,
                         vec![
                             state_row,
-                            DetailRow::text("Eventos", events_phrase(&w.events)).into_element(),
-                            DetailRow::text("Contenido", content_label(w.content)).into_element(),
-                            DetailRow::text("Secreto", format!("Creado {}", w.secret_age))
+                            DetailRow::text(t!("webhooks-events-2"), events_phrase(&w.events))
                                 .into_element(),
+                            DetailRow::text(t!("webhooks-content"), content_label(w.content))
+                                .into_element(),
+                            DetailRow::text(
+                                t!("webhooks-secret"),
+                                t!("webhooks-created", secret_age = w.secret_age),
+                            )
+                            .into_element(),
                             DetailRow::new(
-                                "Entregas en 24 h",
-                                DetailValue::Link(format!(
-                                    "{} entregadas, {} fallidas",
-                                    w.succeeded_24h, w.failed_24h
+                                t!("webhooks-deliveries-in-24-h"),
+                                DetailValue::Link(t!(
+                                    "webhooks-delivered-failed",
+                                    succeeded_24h = w.succeeded_24h,
+                                    failed_24h = w.failed_24h
                                 )),
                             )
                             .on_press(move || store.go(Route::Deliveries(id)))
@@ -410,13 +425,16 @@ impl Component for WebhookScreen {
                         rows(
                             p,
                             vec![
-                                NavRow::new(IconName::Pencil, "Cambiar URL, eventos o contenido")
-                                    .on_press(move || start_form(store, Some(&w2)))
-                                    .into_element(),
-                                NavRow::new(IconName::Refresh, "Rotar el secreto")
+                                NavRow::new(
+                                    IconName::Pencil,
+                                    t!("webhooks-change-url-events-or-content"),
+                                )
+                                .on_press(move || start_form(store, Some(&w2)))
+                                .into_element(),
+                                NavRow::new(IconName::Refresh, t!("webhooks-rotate-secret"))
                                     .on_press(move || confirm.set(Some(Confirm::Rotate)))
                                     .into_element(),
-                                NavRow::new(IconName::Trash, "Borrar webhook")
+                                NavRow::new(IconName::Trash, t!("webhooks-delete-webhook"))
                                     .destructive()
                                     .on_press(move || confirm.set(Some(Confirm::Delete)))
                                     .into_element(),
@@ -429,7 +447,7 @@ impl Component for WebhookScreen {
                         rows(
                             p,
                             vec![
-                                NavRow::new(IconName::Activity, "Ver entregas")
+                                NavRow::new(IconName::Activity, t!("webhooks-see-deliveries"))
                                     .on_press(move || store.go(Route::Deliveries(id)))
                                     .into_element(),
                             ],
@@ -438,7 +456,7 @@ impl Component for WebhookScreen {
                     );
                 }
                 if let EventSelection::Only(kinds) = &w.events {
-                    out.push(caps("Eventos", p).into_element());
+                    out.push(caps(t!("webhooks-events-2"), p).into_element());
                     out.push(
                         rows(p, kinds.iter().map(|k| event_row(*k, p)).collect()).into_element(),
                     );
@@ -450,7 +468,7 @@ impl Component for WebhookScreen {
             let backend = backend.clone();
             stack_bar(
                 vec![
-                    Btn::new("Enviar una prueba")
+                    Btn::new(t!("webhooks-send-test"))
                         .secondary()
                         .icon(IconName::Send)
                         .fill()
@@ -474,81 +492,84 @@ impl Component for WebhookScreen {
         });
         let title = current
             .as_ref()
-            .map_or_else(|| "Webhook".to_owned(), |w| w.name.clone());
+            .map_or_else(|| t!("webhooks-webhook").to_owned(), |w| w.name.clone());
         let ask = *confirm.read();
         let name = current.map(|w| w.name).unwrap_or_default();
         let backend = backend;
-        page(StackHeader::new(title, store.back_action()), body, test_bar).map(ask, move |r, ask| {
-            let backend = backend.clone();
-            let name = name.clone();
-            let (title, body, label) = match ask {
-                Confirm::Rotate => (
-                    format!("Rotar el secreto de {name}"),
-                    "Se crea un secreto nuevo y se muestra una vez. Durante 24 horas las entregas llevan las dos firmas, para que el receptor cambie sin perder eventos.".to_owned(),
-                    "Rotar",
-                ),
-                Confirm::Delete => (
-                    format!("Borrar {name}"),
-                    "Deja de recibir eventos y se borran sus entregas. Los eventos que esperaban no se envían. No se puede deshacer.".to_owned(),
-                    "Borrar",
-                ),
-            };
-            r.child(ConfirmDialog {
-                title,
-                body,
-                confirm: label.into(),
-                danger: ask == Confirm::Delete,
-                busy: *working.read(),
-                on_confirm: Action::new(move || {
-                    let name = name.clone();
-                    match ask {
-                        Confirm::Rotate => {
-                            run(working, backend.rotate_webhook_secret(id), move |r| {
-                                confirm.set(None);
-                                match r {
-                                    Ok(secret) => {
-                                        store.bump();
-                                        store.go(Route::SecretShown(Shown {
-                                            of: SecretOf::Webhook(id),
-                                            name,
-                                            secret,
-                                            details: vec![(
-                                                "El anterior".into(),
-                                                "Firma 24 horas más".into(),
-                                            )],
-                                        }));
-                                    }
-                                    Err(e) => store.snack(Snack::error(
-                                        "webhook",
-                                        format!("No se pudo rotar: {e}"),
-                                    )),
-                                }
-                            });
-                        }
-                        Confirm::Delete => {
-                            run(working, backend.delete_webhook(id), move |r| {
-                                confirm.set(None);
-                                match r {
-                                    Ok(()) => {
-                                        store.bump();
-                                        store.back();
-                                        store.snack(Snack::success(
+        page(StackHeader::new(title, store.back_action()), body, test_bar).map(
+            ask,
+            move |r, ask| {
+                let backend = backend.clone();
+                let name = name.clone();
+                let (title, body, label) = match ask {
+                    Confirm::Rotate => (
+                        t!("webhooks-rotate-secret-of", name = name),
+                        t!("webhooks-new-secret-is-created-and-shown").to_owned(),
+                        t!("webhooks-rotate"),
+                    ),
+                    Confirm::Delete => (
+                        t!("webhooks-delete", name = name),
+                        t!("webhooks-it-stops-getting-events-and-its").to_owned(),
+                        t!("webhooks-delete-2"),
+                    ),
+                };
+                r.child(ConfirmDialog {
+                    title,
+                    body,
+                    confirm: label.into(),
+                    danger: ask == Confirm::Delete,
+                    busy: *working.read(),
+                    on_confirm: Action::new(move || {
+                        let name = name.clone();
+                        match ask {
+                            Confirm::Rotate => {
+                                run(working, backend.rotate_webhook_secret(id), move |r| {
+                                    confirm.set(None);
+                                    match r {
+                                        Ok(secret) => {
+                                            store.bump();
+                                            store.go(Route::SecretShown(Shown {
+                                                of: SecretOf::Webhook(id),
+                                                name,
+                                                secret,
+                                                details: vec![(
+                                                    t!("webhooks-previous-one").into(),
+                                                    t!("webhooks-signs-for-24-more-hours").into(),
+                                                )],
+                                            }));
+                                        }
+                                        Err(e) => store.snack(Snack::error(
                                             "webhook",
-                                            format!("{name} borrado"),
-                                        ));
+                                            t!("webhooks-couldn-t-rotate-it", e = e),
+                                        )),
                                     }
-                                    Err(e) => store.snack(Snack::error(
-                                        "webhook",
-                                        format!("No se pudo borrar: {e}"),
-                                    )),
-                                }
-                            });
+                                });
+                            }
+                            Confirm::Delete => {
+                                run(working, backend.delete_webhook(id), move |r| {
+                                    confirm.set(None);
+                                    match r {
+                                        Ok(()) => {
+                                            store.bump();
+                                            store.back();
+                                            store.snack(Snack::success(
+                                                "webhook",
+                                                t!("webhooks-deleted", name = name),
+                                            ));
+                                        }
+                                        Err(e) => store.snack(Snack::error(
+                                            "webhook",
+                                            t!("webhooks-couldn-t-delete-it", e = e),
+                                        )),
+                                    }
+                                });
+                            }
                         }
-                    }
-                }),
-                on_cancel: Action::new(move || confirm.set(None)),
-            })
-        })
+                    }),
+                    on_cancel: Action::new(move || confirm.set(None)),
+                })
+            },
+        )
     }
 }
 
@@ -606,7 +627,7 @@ impl Component for WebhookFormScreen {
             if !d.all && d.events.is_empty() {
                 errors.set(vec![crate::backend::FieldError {
                     field: Field::Events,
-                    message: "Elegí al menos un evento.".into(),
+                    message: t!("webhooks-choose-at-least-one-event").into(),
                 }]);
                 return;
             }
@@ -614,8 +635,8 @@ impl Component for WebhookFormScreen {
             let mut fail = move |e: BackendError| match e {
                 BackendError::Invalid(found) => errors.set(found),
                 e => store.snack(
-                    Snack::error("webhook", format!("No se pudo guardar: {e}"))
-                        .action("Reintentar", move || *resend.write() += 1),
+                    Snack::error("webhook", t!("webhooks-couldn-t-save-it", e = e))
+                        .action(t!("webhooks-retry"), move || *resend.write() += 1),
                 ),
             };
             if let Some(id) = d.editing {
@@ -626,7 +647,7 @@ impl Component for WebhookFormScreen {
                         Ok(Submitted::Applied { .. } | Submitted::Updated { .. }) => {
                             store.bump();
                             store.back();
-                            store.snack(Snack::success("webhook", "Cambios guardados"));
+                            store.snack(Snack::success("webhook", t!("webhooks-changes-saved")));
                         }
                         Ok(Submitted::Requested { .. }) => {
                             store.bump();
@@ -653,8 +674,11 @@ impl Component for WebhookFormScreen {
                                 name: item.name.clone(),
                                 secret,
                                 details: vec![
-                                    ("Eventos".into(), events_phrase(&item.events)),
-                                    ("Contenido".into(), content_label(item.content).into()),
+                                    (t!("webhooks-events-2").into(), events_phrase(&item.events)),
+                                    (
+                                        t!("webhooks-content").into(),
+                                        content_label(item.content).into(),
+                                    ),
                                 ],
                             }));
                         }
@@ -672,21 +696,22 @@ impl Component for WebhookFormScreen {
                 );
             }
         });
-        let mut events_field = PickerField::new("Eventos", "Elegir eventos")
-            .count(if d.all {
-                "Todos".to_owned()
-            } else {
-                match d.events.len() {
-                    0 => String::new(),
-                    1 => "1 elegido".to_owned(),
-                    n => format!("{n} elegidos"),
-                }
-            })
-            .helper("Solo se envía lo que elijas.")
-            .error(error_of(Field::Events))
-            .on_press(move || store.go(Route::PickWebhookEvents));
+        let mut events_field =
+            PickerField::new(t!("webhooks-events-2"), t!("webhooks-choose-events"))
+                .count(if d.all {
+                    t!("webhooks-all").to_owned()
+                } else {
+                    match d.events.len() {
+                        0 => String::new(),
+                        1 => t!("webhooks-1-chosen").to_owned(),
+                        n => t!("webhooks-chosen", n = n),
+                    }
+                })
+                .helper(t!("webhooks-only-what-you-choose-is-sent"))
+                .error(error_of(Field::Events))
+                .on_press(move || store.go(Route::PickWebhookEvents));
         if d.all {
-            events_field = events_field.chosen("Todos los eventos", None);
+            events_field = events_field.chosen(t!("webhooks-all-events"), None);
         } else {
             for kind in &d.events {
                 let kind = *kind;
@@ -700,22 +725,22 @@ impl Component for WebhookFormScreen {
         }
         let content_hint = match d.content {
             WebhookContent::Identifiers => {
-                "Recomendado. Envía el tipo, la hora y los ids, sin nombres ni correos; el receptor lee los detalles con un token de API."
+                t!("webhooks-recommended-sends-type-time-and-ids")
             }
             WebhookContent::Full => {
-                "Incluye nombres de personas, dispositivos y grupos. Nunca direcciones, secretos ni enlaces de invitación."
+                t!("webhooks-includes-names-of-people-devices-and")
             }
         };
         let mut body = vec![
             TextField::new(drafts.webhook_name)
-                .label("Nombre")
+                .label(t!("webhooks-name"))
                 .placeholder("alertas-ops")
                 .mono()
-                .helper("Letras minúsculas, números y guiones.")
+                .helper(t!("webhooks-lowercase-letters-numbers-and-hyphens"))
                 .error(error_of(Field::Name))
                 .into_element(),
             TextField::new(drafts.webhook_url)
-                .label("URL")
+                .label(t!("webhooks-url"))
                 .placeholder("https://ops.acme.example/hooks/acequia")
                 .mono()
                 .helper(
@@ -724,7 +749,7 @@ impl Component for WebhookFormScreen {
                 .error(error_of(Field::Url))
                 .into_element(),
             events_field.into_element(),
-            line("Contenido", 13., 500, p.ink_muted).into_element(),
+            line(t!("webhooks-content"), 13., 500, p.ink_muted).into_element(),
             Segmented::new(
                 &[
                     content_label(WebhookContent::Identifiers),
@@ -747,7 +772,7 @@ impl Component for WebhookFormScreen {
                 rows(
                     p,
                     vec![
-                        NavRow::new(IconName::Power, "Activo desde ya")
+                        NavRow::new(IconName::Power, t!("webhooks-active-right-away"))
                             .trailing(Trailing::Toggle {
                                 on: d.enabled,
                                 locked: false,
@@ -773,9 +798,9 @@ impl Component for WebhookFormScreen {
         page(
             StackHeader::new(
                 if editing.is_some() {
-                    "Cambiar webhook"
+                    t!("webhooks-change-webhook")
                 } else {
-                    "Nuevo webhook"
+                    t!("webhooks-new-webhook")
                 },
                 store.back_action(),
             ),
@@ -784,9 +809,9 @@ impl Component for WebhookFormScreen {
                 stack_bar(
                     vec![
                         Btn::new(if editing.is_some() {
-                            "Guardar cambios"
+                            t!("webhooks-save-changes")
                         } else {
-                            "Crear webhook"
+                            t!("webhooks-create-webhook")
                         })
                         .fill()
                         .loading(*busy.read())
@@ -821,9 +846,9 @@ impl Component for PickEventsScreen {
             PickerRow::new(
                 PickMode::Multi(if is_all { Mark::On } else { Mark::Off }),
                 PickKind::Event,
-                "Todos los eventos",
+                t!("webhooks-all-events"),
             )
-            .subtitle("También los que se agreguen más adelante")
+            .subtitle(t!("webhooks-also-ones-added-later"))
             .on_press(move || {
                 let next = !*all.peek();
                 all.set(next);
@@ -839,7 +864,7 @@ impl Component for PickEventsScreen {
             )
             .subtitle(event_sentence(kind));
             if is_all {
-                row = row.locked("Incluido en todos los eventos");
+                row = row.locked(t!("webhooks-included-in-all-events"));
             } else {
                 row = row.on_press(move || {
                     let mut c = chosen.write();
@@ -853,16 +878,16 @@ impl Component for PickEventsScreen {
             items.push(keyed(kind.as_str(), row));
         }
         let label = if is_all {
-            "Listo, todos".to_owned()
+            t!("webhooks-done-all").to_owned()
         } else {
             match picked.len() {
-                0 => "Listo".to_owned(),
-                1 => "Listo, 1 elegido".to_owned(),
-                n => format!("Listo, {n} elegidos"),
+                0 => t!("webhooks-done").to_owned(),
+                1 => t!("webhooks-done-1-chosen").to_owned(),
+                n => t!("webhooks-done-chosen", n = n),
             }
         };
         page(
-            StackHeader::new("Eventos del webhook", store.back_action()),
+            StackHeader::new(t!("webhooks-webhook-events"), store.back_action()),
             vec![rows(p, items).into_element()],
             Some(
                 stack_bar(
@@ -889,12 +914,14 @@ impl Component for PickEventsScreen {
 }
 
 /// Filters of W07, in order.
-const FILTERS: [(&str, Option<DeliveryState>); 4] = [
-    ("Todas", None),
-    ("Reintentando", Some(DeliveryState::Retrying)),
-    ("Fallidas", Some(DeliveryState::Failed)),
-    ("Entregadas", Some(DeliveryState::Succeeded)),
-];
+fn filters() -> [(&'static str, Option<DeliveryState>); 4] {
+    [
+        (t!("webhooks-all-2"), None),
+        (t!("webhooks-retrying"), Some(DeliveryState::Retrying)),
+        (t!("webhooks-failed"), Some(DeliveryState::Failed)),
+        (t!("webhooks-delivered"), Some(DeliveryState::Succeeded)),
+    ]
+}
 
 /// W07 Entregas.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -911,7 +938,7 @@ impl Component for DeliveriesScreen {
         let list = use_load(move |b| b.webhook_deliveries(id, *filter.read()));
         let current = *filter.read();
         let mut chips = rect().horizontal().spacing(6.).width(Size::fill());
-        for (label, state) in FILTERS {
+        for (label, state) in filters() {
             let mut filter = filter;
             chips = chips.child(
                 ChipItem::new(label)
@@ -930,8 +957,9 @@ impl Component for DeliveriesScreen {
             move || list.reload(),
             |list| {
                 if list.is_empty() {
-                    return vec![hint("No hay entregas con este filtro en los últimos 30 días.", p)
-                        .into_element()];
+                    return vec![
+                        hint(t!("webhooks-no-deliveries-with-this-filter-in"), p).into_element(),
+                    ];
                 }
                 vec![
                     rows(
@@ -939,21 +967,26 @@ impl Component for DeliveriesScreen {
                         list.iter()
                             .map(|d| {
                                 let delivery = d.id.clone();
-                                let mut row = ListRow::new(ListLead::Status(d.status), d.event_type.as_str())
-                                    .mono()
-                                    .line(format!("Intento {} de 8, {}", d.attempt, d.at))
-                                    .line(match (d.state, d.next_in) {
-                                        (DeliveryState::Retrying, Some(s)) => {
-                                            format!("Próximo intento {}", within(s))
-                                        }
-                                        _ => String::new(),
-                                    })
-                                    .on_press(move || {
-                                        store.go(Route::Delivery {
-                                            webhook: id,
-                                            id: delivery.clone(),
+                                let mut row =
+                                    ListRow::new(ListLead::Status(d.status), d.event_type.as_str())
+                                        .mono()
+                                        .line(t!(
+                                            "webhooks-attempt-of-8",
+                                            attempt = d.attempt,
+                                            at = d.at
+                                        ))
+                                        .line(match (d.state, d.next_in) {
+                                            (DeliveryState::Retrying, Some(s)) => {
+                                                t!("webhooks-next-attempt", value = within(s))
+                                            }
+                                            _ => String::new(),
+                                        })
+                                        .on_press(move || {
+                                            store.go(Route::Delivery {
+                                                webhook: id,
+                                                id: delivery.clone(),
+                                            });
                                         });
-                                    });
                                 if d.state != DeliveryState::Succeeded {
                                     row = row.chip(
                                         delivery_state_text(d.state),
@@ -969,13 +1002,12 @@ impl Component for DeliveriesScreen {
                             .collect(),
                     )
                     .into_element(),
-                    hint("Las entregas se guardan 30 días. Cada una se intenta hasta 8 veces en unas 27 horas.", p)
-                        .into_element(),
+                    hint(t!("webhooks-deliveries-are-kept-for-30-days"), p).into_element(),
                 ]
             },
         ));
         page(
-            StackHeader::new("Entregas", store.back_action()),
+            StackHeader::new(t!("webhooks-deliveries"), store.back_action()),
             body,
             None,
         )
@@ -1007,27 +1039,27 @@ impl Component for DeliveryScreen {
             move || data.reload(),
             |d| {
                 let (badge, tone) = match d.state {
-                    DeliveryState::Succeeded => ("Entregada", BadgeTone::Success),
-                    DeliveryState::Retrying => ("Reintentando", BadgeTone::Warning),
-                    DeliveryState::Pending => ("Pendiente", BadgeTone::Neutral),
-                    DeliveryState::Failed => ("Fallida", BadgeTone::Danger),
-                    DeliveryState::Dropped => ("Descartada", BadgeTone::Danger),
+                    DeliveryState::Succeeded => (t!("webhooks-delivered-2"), BadgeTone::Success),
+                    DeliveryState::Retrying => (t!("webhooks-retrying"), BadgeTone::Warning),
+                    DeliveryState::Pending => (t!("webhooks-pending"), BadgeTone::Neutral),
+                    DeliveryState::Failed => (t!("webhooks-failed-2"), BadgeTone::Danger),
+                    DeliveryState::Dropped => (t!("webhooks-dropped"), BadgeTone::Danger),
                 };
                 let answer = match (d.status, d.error) {
                     (Some(status), _) => format!(
                         "{status}{}",
                         d.duration_ms
-                            .map(|ms| format!(" en {ms} ms"))
+                            .map(|ms| t!("webhooks-in-ms", ms = ms))
                             .unwrap_or_default()
                     ),
                     (None, Some(error)) => delivery_error_text(error).to_owned(),
-                    (None, None) => "Sin intentos todavía".to_owned(),
+                    (None, None) => t!("webhooks-no-attempts-yet").to_owned(),
                 };
                 let copy_id = d.id.clone();
                 let copier = platform.clone();
                 let mut details = vec![
                     DetailRow::new(
-                        "Estado",
+                        t!("webhooks-state"),
                         DetailValue::Badge {
                             label: badge.into(),
                             icon: (tone == BadgeTone::Success).then_some(IconName::Check),
@@ -1035,19 +1067,25 @@ impl Component for DeliveryScreen {
                         },
                     )
                     .into_element(),
-                    DetailRow::new("Entrega", DetailValue::Copy(d.id.clone()))
+                    DetailRow::new(t!("webhooks-delivery"), DetailValue::Copy(d.id.clone()))
                         .on_press(move || copier.copy(&copy_id))
                         .into_element(),
-                    DetailRow::mono("Evento", d.event_type.as_str()).into_element(),
-                    DetailRow::text("Intento", format!("{} de 8", d.attempt)).into_element(),
-                    DetailRow::text("Respuesta", answer).into_element(),
+                    DetailRow::mono(t!("webhooks-event"), d.event_type.as_str()).into_element(),
+                    DetailRow::text(
+                        t!("webhooks-attempt"),
+                        t!("webhooks-of-8", attempt = d.attempt),
+                    )
+                    .into_element(),
+                    DetailRow::text(t!("webhooks-response"), answer).into_element(),
                 ];
                 if let (DeliveryState::Retrying, Some(s)) = (d.state, d.next_in) {
-                    details.push(DetailRow::text("Próximo intento", within(s)).into_element());
+                    details.push(
+                        DetailRow::text(t!("webhooks-next-attempt-2"), within(s)).into_element(),
+                    );
                 }
                 let mut out = vec![rows(p, details).into_element()];
                 if !d.excerpt.is_empty() {
-                    out.push(caps("Primer KB de la respuesta", p).into_element());
+                    out.push(caps(t!("webhooks-first-kb-of-response"), p).into_element());
                     out.push(
                         card(p)
                             .child(
@@ -1061,11 +1099,7 @@ impl Component for DeliveryScreen {
                     );
                 }
                 out.push(
-                    hint(
-                        "Cada intento lleva el mismo webhook-id: el receptor descarta duplicados con él.",
-                        p,
-                    )
-                    .into_element(),
+                    hint(t!("webhooks-each-attempt-carries-same-webhook-id"), p).into_element(),
                 );
                 out
             },
@@ -1078,7 +1112,7 @@ impl Component for DeliveryScreen {
             let id = id.clone();
             stack_bar(
                 vec![
-                    Btn::new("Reintentar ahora")
+                    Btn::new(t!("webhooks-retry-now"))
                         .fill()
                         .loading(*busy.read())
                         .on_press(move || {
@@ -1091,14 +1125,17 @@ impl Component for DeliveryScreen {
                                         store.snack(match d.status {
                                             Some(s) if (200..300).contains(&s) => Snack::success(
                                                 "delivery",
-                                                format!("Entregada: {s}"),
+                                                t!("webhooks-delivered-3", s = s),
                                             ),
-                                            _ => Snack::error("delivery", "Volvió a fallar"),
+                                            _ => Snack::error(
+                                                "delivery",
+                                                t!("webhooks-it-failed-again"),
+                                            ),
                                         });
                                     }
                                     Err(e) => store.snack(Snack::error(
                                         "delivery",
-                                        format!("No se pudo reintentar: {e}"),
+                                        t!("webhooks-couldn-t-retry", e = e),
                                     )),
                                 },
                             );
@@ -1109,6 +1146,10 @@ impl Component for DeliveryScreen {
             )
             .into_element()
         });
-        page(StackHeader::new("Entrega", store.back_action()), body, bar)
+        page(
+            StackHeader::new(t!("webhooks-delivery"), store.back_action()),
+            body,
+            bar,
+        )
     }
 }

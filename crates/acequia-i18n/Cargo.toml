@@ -1,0 +1,22 @@
+[package]
+name = "acequia-i18n"
+description = "acequia translations: the English and Spanish catalogs (Fluent) the app and the phone tunnel show"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Messages with plural rules (CLDR, through intl_pluralrules), selectors
+# and variables; the `concurrent` bundle is shared by every thread.
+fluent-bundle = "0.16"
+# Reading the catalogs' syntax tree: which variables each message takes.
+fluent-syntax = "0.12"
+# The bundles' language identifiers.
+unic-langid = "0.9"

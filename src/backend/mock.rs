@@ -4,6 +4,7 @@
 //! screenshots and interaction tests, selectable at run time in debug
 //! builds, and serving the admin side until the coordinator admin API exists.
 
+use acequia_i18n::t;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -58,9 +59,6 @@ pub enum Scenario {
     /// Guest that came in with an invite (M18).
     Guest,
 }
-
-/// What a locked connection answers to turning it off.
-const LOCKED: &str = "Tu organización mantiene esta conexión activa.";
 
 /// Knobs of the mock.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1796,7 +1794,9 @@ impl Backend for MockBackend {
                 return Err(BackendError::ServiceDown);
             }
             if !up && this.world.borrow().status.locked {
-                return Err(BackendError::Refused(LOCKED.into()));
+                return Err(BackendError::Refused(
+                    t!("backend-organization-keeps-connection-on").into(),
+                ));
             }
             if up {
                 if !latency.is_zero() {
@@ -1958,7 +1958,9 @@ impl Backend for MockBackend {
     fn logout(&self) -> Pending<()> {
         self.deferred(|this| {
             if this.world.borrow().status.locked {
-                return Err(BackendError::Refused(LOCKED.into()));
+                return Err(BackendError::Refused(
+                    t!("backend-organization-keeps-connection-on").into(),
+                ));
             }
             let active = this.world.borrow().networks.active.clone();
             if let Some(id) = active {

@@ -1,6 +1,7 @@
 //! Invitations (admin): A05 list, A06 new invite with the I01 to I03
 //! pickers, A07 created (Mo05 on phones) with the link and its QR code.
 
+use acequia_i18n::t;
 use std::cell::Cell;
 use std::time::{Duration, SystemTime};
 
@@ -85,7 +86,7 @@ impl InviteDraft {
                 .as_ref()
                 .map(|(_, n)| n.clone())
                 .unwrap_or_default(),
-            Who::Guest => "Invitado anónimo por uso".into(),
+            Who::Guest => t!("invites-anonymous-guest-per-use").into(),
         }
     }
 }
@@ -119,16 +120,13 @@ fn guest_name() -> String {
         .get(usize::try_from(n).unwrap_or(0) % WORDS.len())
         .copied()
         .unwrap_or("ámbar");
-    format!("invitado-{word}-{}", 42 + (n * 17) % 58)
+    t!("invites-guest", word = word, value = 42 + (n * 17) % 58)
 }
 
-/// Spanish date `days` from now, as the boards write it ("22 de dic.").
+/// The date `days` from now, as the boards write it ("22 de dic.",
+/// "Dec 22").
 #[must_use]
 pub fn date_in(days: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "ene.", "feb.", "mar.", "abr.", "may.", "jun.", "jul.", "ago.", "sept.", "oct.", "nov.",
-        "dic.",
-    ];
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or(Duration::ZERO)
@@ -143,18 +141,18 @@ pub fn date_in(days: i64) -> String {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let month = MONTHS
-        .get(usize::try_from(m - 1).unwrap_or(0))
-        .copied()
-        .unwrap_or("");
-    format!("{d} de {month}")
+    t!(
+        "date-day-month",
+        day = d,
+        month = t!("month-short", month = m)
+    )
 }
 
 fn uses_phrase(invite: &Invite) -> String {
     match invite.uses {
-        InviteUses::One => format!("{} de 1 uso", invite.used),
-        InviteUses::Many(n) => format!("{} de {n} usos", invite.used),
-        InviteUses::Unlimited => format!("{} usos, sin límite", invite.used),
+        InviteUses::One => t!("invites-of-1-use", used = invite.used),
+        InviteUses::Many(n) => t!("invites-of-uses", used = invite.used, n = n),
+        InviteUses::Unlimited => t!("invites-uses-no-limit", used = invite.used),
     }
 }
 
@@ -171,24 +169,26 @@ impl Component for InviteRow {
         let p = look.palette;
         let state = crate::ui::kit::use_interaction();
         let i = &self.invite;
-        let mut phrase = format!("Para {}. {}", i.target, uses_phrase(i));
+        let mut phrase = t!("invites-for", target = i.target, value = uses_phrase(i));
         if i.state == InviteState::Active {
             let days = i.expires_days.max(0);
-            phrase.push_str("; vence en ");
-            phrase.push_str(&days.to_string());
-            phrase.push_str(if days == 1 { " día" } else { " días" });
+            phrase.push_str(&t!("invites-expires-in", days = days));
         }
         let chip: Option<Element> = match i.state {
             InviteState::Active => None,
-            InviteState::Used => Some(ChipItem::new("Usada").tone(ChipTone::Filled).into_element()),
+            InviteState::Used => Some(
+                ChipItem::new(t!("invites-used"))
+                    .tone(ChipTone::Filled)
+                    .into_element(),
+            ),
             InviteState::Expired => Some(
-                ChipItem::new("Vencida")
+                ChipItem::new(t!("invites-expired"))
                     .tone(ChipTone::Danger)
                     .icon(IconName::Ban)
                     .into_element(),
             ),
             InviteState::Revoked => Some(
-                ChipItem::new("Revocada")
+                ChipItem::new(t!("invites-revoked"))
                     .tone(ChipTone::Danger)
                     .icon(IconName::Ban)
                     .into_element(),
@@ -273,7 +273,7 @@ impl Component for InvitesScreen {
                     .collect();
                 vec![
                     rows(p, items).into_element(),
-                    Btn::new("Nueva invitación")
+                    Btn::new(t!("invites-new-invitation"))
                         .fill()
                         .on_press(start)
                         .into_element(),
@@ -281,9 +281,9 @@ impl Component for InvitesScreen {
             },
         );
         page(
-            StackHeader::new("Invitaciones", store.back_action()).action(
+            StackHeader::new(t!("invites-invitations"), store.back_action()).action(
                 IconName::Plus,
-                "Nueva invitación",
+                t!("invites-new-invitation"),
                 start_header,
             ),
             body,
@@ -315,7 +315,7 @@ impl Component for NewInviteScreen {
                     if let Some((id, _)) = d.user {
                         InviteFor::Existing(id)
                     } else {
-                        error.set(Some("Elegí a quién suma el dispositivo".into()));
+                        error.set(Some(t!("invites-choose-who-device-is-added-for").into()));
                         return;
                     }
                 }
@@ -331,7 +331,7 @@ impl Component for NewInviteScreen {
                 expires_days: d.days,
                 needs_approval: d.approval,
             };
-            store.snack(Snack::loading("invite", "Creando invitación"));
+            store.snack(Snack::loading("invite", t!("invites-creating-invitation")));
             let future = backend.create_invite(invite);
             run(busy, future, move |r| match r {
                 Ok(invite) => {
@@ -347,16 +347,19 @@ impl Component for NewInviteScreen {
                     snacks.write().dismiss_subject("invite");
                     error.set(errs.first().map(|e| e.message.clone()));
                 }
-                Err(e) => store.snack(Snack::error("invite", format!("No se pudo crear: {e}"))),
+                Err(e) => store.snack(Snack::error(
+                    "invite",
+                    t!("invites-couldn-t-create-it", e = e),
+                )),
             });
         };
-        let mut field = PickerField::new("Grupos", "Elegir grupos")
+        let mut field = PickerField::new(t!("invites-groups"), t!("invites-choose-groups"))
             .count(match d.groups.len() {
-                0 => "Opcional".to_owned(),
-                1 => "1 elegido".to_owned(),
-                n => format!("{n} elegidos"),
+                0 => t!("invites-optional").to_owned(),
+                1 => t!("invites-1-chosen").to_owned(),
+                n => t!("invites-chosen", n = n),
             })
-            .helper("Define qué ve y a qué llega el dispositivo")
+            .helper(t!("invites-sets-what-device-sees-and-reaches"))
             .on_press(move || store.go(Route::PickInviteGroups));
         for (id, name) in &d.groups {
             let id = *id;
@@ -370,7 +373,7 @@ impl Component for NewInviteScreen {
         let who = rows(
             p,
             vec![
-                DetailRow::new("Para quién", DetailValue::Link(d.target_label()))
+                DetailRow::new(t!("invites-for-whom"), DetailValue::Link(d.target_label()))
                     .on_press(move || store.go(Route::PickInviteTarget))
                     .into_element(),
             ],
@@ -378,11 +381,11 @@ impl Component for NewInviteScreen {
         let options = rows(
             p,
             vec![
-                NavRow::new(IconName::Clock, "Vence")
+                NavRow::new(IconName::Clock, t!("invites-expires"))
                     .value(expiry_label(d.days))
                     .on_press(move || store.go(Route::PickInviteExpiry))
                     .into_element(),
-                NavRow::new(IconName::ShieldCheck, "Requiere aprobación")
+                NavRow::new(IconName::ShieldCheck, t!("invites-requires-approval"))
                     .trailing(Trailing::Toggle {
                         on: d.approval,
                         locked: false,
@@ -400,19 +403,26 @@ impl Component for NewInviteScreen {
         }
         body.extend([
             field.into_element(),
-            line("Usos", 13., 500, p.ink_muted).into_element(),
-            Segmented::new(&["1 dispositivo", "Varios", "Sin límite"], d.uses)
-                .on_select(move |i| draft.write().uses = i)
-                .into_element(),
+            line(t!("invites-uses"), 13., 500, p.ink_muted).into_element(),
+            Segmented::new(
+                &[
+                    t!("invites-1-device"),
+                    t!("invites-several"),
+                    t!("invites-no-limit"),
+                ],
+                d.uses,
+            )
+            .on_select(move |i| draft.write().uses = i)
+            .into_element(),
             options.into_element(),
         ]);
         page(
-            StackHeader::new("Nueva invitación", store.back_action()),
+            StackHeader::new(t!("invites-new-invitation"), store.back_action()),
             body,
             Some(
                 stack_bar(
                     vec![
-                        Btn::new("Crear invitación")
+                        Btn::new(t!("invites-create-invitation"))
                             .fill()
                             .loading(*busy.read())
                             .on_press(create)
@@ -428,8 +438,8 @@ impl Component for NewInviteScreen {
 
 fn expiry_label(days: u32) -> String {
     match days {
-        1 => "En 1 día".into(),
-        n => format!("En {n} días"),
+        1 => t!("invites-in-1-day").into(),
+        n => t!("invites-in-days", n = n),
     }
 }
 
@@ -461,11 +471,11 @@ impl Component for PickTargetScreen {
             Who::Existing => {
                 body.push(card(
                     Who::Existing,
-                    "Alguien que ya está en la red",
-                    "Suma un dispositivo a una persona existente.",
+                    t!("invites-someone-already-on-network"),
+                    t!("invites-adds-device-to-existing-person"),
                 ));
                 body.push(
-                    SearchField::new(query, "Buscar personas")
+                    SearchField::new(query, t!("invites-search-people"))
                         .loading(matches!(
                             *users.state.read(),
                             crate::ui::store::Load::Loading
@@ -506,7 +516,7 @@ impl Component for PickTargetScreen {
                         vec![
                             rows(p, items).into_element(),
                             line(
-                                format!("{} de {total} personas", shown.len()),
+                                t!("invites-of-people", count = shown.len(), total = total),
                                 12.,
                                 400,
                                 p.ink_subtle,
@@ -519,32 +529,32 @@ impl Component for PickTargetScreen {
             Who::NewPerson | Who::Guest => {
                 body.push(card(
                     Who::NewPerson,
-                    "Persona nueva con nombre",
-                    "Crea un usuario provisional; si después inicia sesión, conserva sus dispositivos.",
+                    t!("invites-new-person-with-name"),
+                    t!("invites-creates-provisional-user-if-they-sign"),
                 ));
                 if current == Who::NewPerson {
                     body.push(
                         TextField::new(name)
-                            .label("Nombre")
-                            .helper("Generado al azar; podés escribir otro.")
+                            .label(t!("invites-name"))
+                            .helper(t!("invites-randomly-generated-you-can-type-another"))
                             .into_element(),
                     );
                 }
                 body.push(card(
                     Who::Existing,
-                    "Alguien que ya está en la red",
-                    "Suma un dispositivo a una persona existente.",
+                    t!("invites-someone-already-on-network"),
+                    t!("invites-adds-device-to-existing-person"),
                 ));
                 body.push(card(
                     Who::Guest,
-                    "Invitado anónimo por cada uso",
-                    "Cada dispositivo que la use entra como un invitado distinto.",
+                    t!("invites-anonymous-guest-per-use-2"),
+                    t!("invites-each-device-that-uses-it-joins"),
                 ));
             }
         }
         let label = match (current, chosen.read().as_ref()) {
-            (Who::Existing, Some((_, n))) => format!("Listo, {n}"),
-            _ => "Listo".to_owned(),
+            (Who::Existing, Some((_, n))) => t!("invites-done", n = n),
+            _ => t!("invites-done-2").to_owned(),
         };
         let ready = current != Who::Existing || chosen.read().is_some();
         let done = move || {
@@ -556,7 +566,7 @@ impl Component for PickTargetScreen {
             store.back();
         };
         page(
-            StackHeader::new("Para quién", store.back_action()),
+            StackHeader::new(t!("invites-for-whom"), store.back_action()),
             body,
             Some(
                 stack_bar(
@@ -577,11 +587,11 @@ impl Component for PickTargetScreen {
 
 fn person_phrase(u: &UserSummary) -> String {
     let devices = match u.devices {
-        1 => "1 dispositivo".to_owned(),
-        n => format!("{n} dispositivos"),
+        1 => t!("invites-1-device").to_owned(),
+        n => t!("invites-devices", n = n),
     };
     match (&u.email, u.state) {
-        (_, UserState::Guest) => format!("Invitado sin cuenta, {devices}"),
+        (_, UserState::Guest) => t!("invites-guest-without-account", devices = devices),
         (Some(email), _) => format!("{email}, {devices}"),
         (None, _) => devices,
     }
@@ -590,19 +600,19 @@ fn person_phrase(u: &UserSummary) -> String {
 fn group_phrase(g: &GroupSummary) -> String {
     let people = match g.people {
         0 => None,
-        1 => Some("1 persona".to_owned()),
-        n => Some(format!("{n} personas")),
+        1 => Some(t!("invites-1-person").to_owned()),
+        n => Some(t!("invites-people", n = n)),
     };
     let devices = match g.devices {
         0 => None,
-        1 => Some("1 dispositivo".to_owned()),
-        n => Some(format!("{n} dispositivos")),
+        1 => Some(t!("invites-1-device").to_owned()),
+        n => Some(t!("invites-devices", n = n)),
     };
     let parts: Vec<String> = people.into_iter().chain(devices).collect();
     if parts.is_empty() {
-        "Grupo vacío".into()
+        t!("invites-empty-group").into()
     } else {
-        format!("Grupo: {}", parts.join(", "))
+        t!("invites-group", value = parts.join(", "))
     }
 }
 
@@ -632,7 +642,7 @@ impl Component for PickGroupsScreen {
             .cross_align(Alignment::center())
             .spacing(6.)
             .width(Size::fill())
-            .child(line("Elegidos", 12., 500, p.ink_subtle));
+            .child(line(t!("invites-chosen-2"), 12., 500, p.ink_subtle));
         for (id, name) in &picked {
             let id = *id;
             chips = chips.child(
@@ -643,7 +653,7 @@ impl Component for PickGroupsScreen {
         }
         let q = query.read().to_lowercase();
         let state = groups.state.read().clone();
-        let mut body = vec![SearchField::new(query, "Buscar grupos").into_element()];
+        let mut body = vec![SearchField::new(query, t!("invites-search-groups")).into_element()];
         if !picked.is_empty() {
             body.push(chips.into_element());
         }
@@ -666,7 +676,7 @@ impl Component for PickGroupsScreen {
                         )
                         .subtitle(group_phrase(g));
                         if g.owner_only && !owner {
-                            row = row.locked("Solo quien es dueño puede asignarlo");
+                            row = row.locked(t!("invites-only-owner-can-assign-it"));
                         } else {
                             row = row.on_press(move || {
                                 let mut c = chosen.write();
@@ -683,7 +693,7 @@ impl Component for PickGroupsScreen {
                 if items.is_empty() {
                     vec![
                         line(
-                            "Ningún grupo coincide con la búsqueda",
+                            t!("invites-no-group-matches-search"),
                             13.,
                             400,
                             p.ink_subtle,
@@ -694,7 +704,7 @@ impl Component for PickGroupsScreen {
                     vec![
                         rows(p, items).into_element(),
                         text(
-                            "Los grupos deciden qué ve el dispositivo y a qué llega.",
+                            t!("invites-groups-decide-what-device-sees-and"),
                             12.,
                             400,
                             p.ink_subtle,
@@ -706,12 +716,12 @@ impl Component for PickGroupsScreen {
             },
         ));
         let label = match picked.len() {
-            0 => "Listo".to_owned(),
-            1 => "Listo, 1 elegido".to_owned(),
-            n => format!("Listo, {n} elegidos"),
+            0 => t!("invites-done-2").to_owned(),
+            1 => t!("invites-done-1-chosen").to_owned(),
+            n => t!("invites-done-chosen", n = n),
         };
         page(
-            StackHeader::new("Grupos", store.back_action()),
+            StackHeader::new(t!("invites-groups"), store.back_action()),
             body,
             Some(
                 stack_bar(
@@ -751,7 +761,11 @@ impl Component for PickExpiryScreen {
                     .child(
                         RadioOption::new(
                             n == days,
-                            format!("{}, el {}", expiry_label(n), date_in(i64::from(n))),
+                            t!(
+                                "invites-on",
+                                value = expiry_label(n),
+                                value2 = date_in(i64::from(n))
+                            ),
                         )
                         .on_press(move || {
                             draft.write().days = n;
@@ -762,11 +776,11 @@ impl Component for PickExpiryScreen {
             })
             .collect();
         page(
-            StackHeader::new("Vence", store.back_action()),
+            StackHeader::new(t!("invites-expires"), store.back_action()),
             vec![
                 rows(p, items).into_element(),
                 text(
-                    "Una invitación sirve hasta esa fecha o hasta agotar sus usos. Podés revocarla antes.",
+                    t!("invites-invitation-works-until-that-date-or"),
                     12.,
                     400,
                     p.ink_subtle,
@@ -800,20 +814,20 @@ impl Component for InviteCreatedScreen {
         let invite = &self.invite;
         let row_height = if phone { 44. } else { 40. };
         let uses = match invite.uses {
-            InviteUses::One => format!("{} de 1", invite.used),
-            InviteUses::Many(n) => format!("{} de {n}", invite.used),
-            InviteUses::Unlimited => format!("{}, sin límite", invite.used),
+            InviteUses::One => t!("invites-of-1", used = invite.used),
+            InviteUses::Many(n) => t!("invites-of", used = invite.used, n = n),
+            InviteUses::Unlimited => t!("invites-no-limit-2", used = invite.used),
         };
         let expires = if invite.state == InviteState::Expired {
-            "Vencida".to_owned()
+            t!("invites-expired").to_owned()
         } else if invite.state == InviteState::Revoked {
-            "Revocada".to_owned()
+            t!("invites-revoked").to_owned()
         } else {
             let days = invite.expires_days.max(0);
-            format!(
-                "{}, el {}",
-                expiry_label(u32::try_from(days).unwrap_or(0)),
-                date_in(i64::from(days))
+            t!(
+                "invites-on",
+                value = expiry_label(u32::try_from(days).unwrap_or(0)),
+                value2 = date_in(i64::from(days))
             )
         };
         let mut body: Vec<Element> = Vec::new();
@@ -838,8 +852,8 @@ impl Component for InviteCreatedScreen {
                 QrCard::new(QrState::Gone {
                     icon: IconName::CircleCheck,
                     tone: GoneTone::Success,
-                    title: "Usos agotados".into(),
-                    caption: format!("{uses} dispositivo ya se unió"),
+                    title: t!("invites-uses-ran-out").into(),
+                    caption: t!("invites-device-already-joined", uses = uses),
                 })
                 .into_element(),
             ),
@@ -847,8 +861,8 @@ impl Component for InviteCreatedScreen {
                 QrCard::new(QrState::Gone {
                     icon: IconName::Clock,
                     tone: GoneTone::Danger,
-                    title: "Invitación vencida".into(),
-                    caption: "Creá una nueva para compartir".into(),
+                    title: t!("invites-invitation-expired").into(),
+                    caption: t!("invites-create-new-one-to-share").into(),
                 })
                 .into_element(),
             ),
@@ -856,8 +870,8 @@ impl Component for InviteCreatedScreen {
                 QrCard::new(QrState::Gone {
                     icon: IconName::Ban,
                     tone: GoneTone::Danger,
-                    title: "Invitación revocada".into(),
-                    caption: "Ya no sirve para entrar".into(),
+                    title: t!("invites-invitation-revoked").into(),
+                    caption: t!("invites-it-no-longer-works-to-join").into(),
                 })
                 .into_element(),
             ),
@@ -873,18 +887,15 @@ impl Component for InviteCreatedScreen {
                         .into_element(),
                 );
                 body.push(
-                    crate::ui::kit::hint(
-                        "Sin enlace: el coordinador no publica una dirección para invitaciones. La otra persona lo pega en Tengo un enlace o código, junto con la dirección del coordinador.",
-                        p,
-                    )
-                    .into_element(),
+                    crate::ui::kit::hint(t!("invites-no-link-coordinator-doesn-t-publish"), p)
+                        .into_element(),
                 );
             }
             (None, InviteState::Active) => body.push(
                 crate::ui::kit::Banner::new(
                     crate::ui::kit::Tone::Info,
-                    "El enlace se mostró una sola vez",
-                    "Por seguridad no se guarda. Si se perdió, revocala y creá otra.",
+                    t!("invites-link-was-shown-only-once"),
+                    t!("invites-for-security-it-isn-t-stored"),
                 )
                 .into_element(),
             ),
@@ -900,16 +911,16 @@ impl Component for InviteCreatedScreen {
             rows(
                 p,
                 vec![
-                    DetailRow::text("Para", invite.target.clone())
+                    DetailRow::text(t!("invites-for-2"), invite.target.clone())
                         .height(row_height)
                         .into_element(),
-                    DetailRow::text("Grupos", invite.groups.join(", "))
+                    DetailRow::text(t!("invites-groups"), invite.groups.join(", "))
                         .height(row_height)
                         .into_element(),
-                    DetailRow::text("Usos", uses)
+                    DetailRow::text(t!("invites-uses"), uses)
                         .height(row_height)
                         .into_element(),
-                    DetailRow::text("Vence", expires)
+                    DetailRow::text(t!("invites-expires"), expires)
                         .height(row_height)
                         .into_element(),
                 ],
@@ -921,7 +932,7 @@ impl Component for InviteCreatedScreen {
                 rows(
                     p,
                     vec![
-                        NavRow::new(IconName::Ban, "Revocar invitación")
+                        NavRow::new(IconName::Ban, t!("invites-revoke-invitation"))
                             .destructive()
                             .on_press(move || confirm.set(true))
                             .into_element(),
@@ -930,18 +941,18 @@ impl Component for InviteCreatedScreen {
                 .into_element(),
             );
         }
-        let done = Btn::new("Listo")
+        let done = Btn::new(t!("invites-done-2"))
             .fill()
             .on_press(move || store.back())
             .into_element();
         let bar = match (&invite.link, phone && live) {
             (Some(link), true) => {
                 let link = link.clone();
-                let share = Btn::new("Compartir")
+                let share = Btn::new(t!("invites-share"))
                     .fill()
                     .on_press(move || platform.share(&link))
                     .into_element();
-                let done = Btn::new("Listo")
+                let done = Btn::new(t!("invites-done-2"))
                     .ghost()
                     .fill()
                     .on_press(move || store.back())
@@ -964,9 +975,9 @@ impl Component for InviteCreatedScreen {
         page(
             StackHeader::new(
                 if invite.link.is_some() || invite.code.len() > 11 {
-                    "Invitación lista"
+                    t!("invites-invitation-ready")
                 } else {
-                    "Invitación"
+                    t!("invites-invitation")
                 },
                 store.back_action(),
             ),
@@ -975,9 +986,9 @@ impl Component for InviteCreatedScreen {
         )
         .maybe(*confirm.read(), |r| {
             r.child(ConfirmDialog {
-                title: "¿Revocar la invitación?".into(),
-                body: "Deja de servir enseguida, aunque le queden usos. Los dispositivos que ya entraron siguen en la red.".into(),
-                confirm: "Revocar".into(),
+                title: t!("invites-revoke-invitation-2").into(),
+                body: t!("invites-it-stops-working-right-away-even").into(),
+                confirm: t!("invites-revoke").into(),
                 danger: true,
                 busy: *busy.read(),
                 on_confirm: Action::new(move || {
@@ -988,11 +999,14 @@ impl Component for InviteCreatedScreen {
                             Ok(()) => {
                                 store.back();
                                 store.bump();
-                                store.snack(Snack::success("invite", "Invitación revocada"));
+                                store.snack(Snack::success(
+                                    "invite",
+                                    t!("invites-invitation-revoked"),
+                                ));
                             }
                             Err(e) => store.snack(Snack::error(
                                 "invite",
-                                format!("No se pudo revocar: {e}"),
+                                t!("invites-couldn-t-revoke-it", e = e),
                             )),
                         }
                     });
@@ -1020,7 +1034,7 @@ fn once_note(p: Palette, phone: bool) -> Element {
         .child(Icon::new(IconName::Alert, 16., p.warning))
         .child(
             text(
-                "Se muestra una sola vez. Compartila ahora; después solo vas a poder revocarla.",
+                t!("invites-it-s-shown-only-once-share"),
                 if phone { 13. } else { 12. },
                 500,
                 p.warning,
@@ -1042,6 +1056,7 @@ mod tests {
 
     #[test]
     fn dates_read_like_the_boards() {
+        acequia_i18n::set_thread_language(Some(acequia_i18n::Lang::Es));
         let today = date_in(0);
         assert!(today.contains(" de "), "{today}");
         assert!(today.ends_with('.'), "{today}");

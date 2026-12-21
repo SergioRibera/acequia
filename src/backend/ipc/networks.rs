@@ -1,6 +1,7 @@
 //! Saved networks over IPC: the service's list, switch steps and the
 //! requests that change them (design/networks.md section 5).
 
+use acequia_i18n::t;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use acequia_core::OrgId;
@@ -19,7 +20,7 @@ pub(super) fn id(org: OrgId) -> NetworkId {
 
 fn org(id: &NetworkId) -> Result<OrgId, BackendError> {
     id.0.parse()
-        .map_err(|_| BackendError::Refused("Esa red ya no está guardada.".into()))
+        .map_err(|_| BackendError::Refused(t!("backend-that-network-is-no-longer-saved").into()))
 }
 
 fn now() -> u64 {
@@ -82,22 +83,8 @@ pub(super) fn networks(list: &acequia_ipc::Networks, account: Option<&str>) -> N
     }
 }
 
-/// A day as the boards write it ("2 de diciembre"), UTC.
+/// A day as the boards write it ("2 de diciembre", "December 2"), UTC.
 fn date(unix_secs: u64) -> String {
-    const MONTHS: [&str; 12] = [
-        "enero",
-        "febrero",
-        "marzo",
-        "abril",
-        "mayo",
-        "junio",
-        "julio",
-        "agosto",
-        "septiembre",
-        "octubre",
-        "noviembre",
-        "diciembre",
-    ];
     let day = i64::try_from(unix_secs / 86_400).unwrap_or(0);
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = day + 719_468;
@@ -108,11 +95,11 @@ fn date(unix_secs: u64) -> String {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let month = MONTHS
-        .get(usize::try_from(m - 1).unwrap_or(0))
-        .copied()
-        .unwrap_or("");
-    format!("{d} de {month}")
+    t!(
+        "date-day-month",
+        day = d,
+        month = t!("month-long", month = m)
+    )
 }
 
 pub(super) fn progress(progress: acequia_ipc::SwitchProgress) -> SwitchProgress {
@@ -135,11 +122,11 @@ pub(super) fn progress(progress: acequia_ipc::SwitchProgress) -> SwitchProgress 
 pub(super) fn refusal(error: acequia_ipc::NetworkError) -> BackendError {
     BackendError::Refused(
         match error {
-            acequia_ipc::NetworkError::Unknown => "Esa red ya no está guardada.",
-            acequia_ipc::NetworkError::Pending => "Esa red todavía no aprobó este equipo.",
-            acequia_ipc::NetworkError::NeedsLogin => "Iniciá sesión en esa red antes de cambiar.",
-            acequia_ipc::NetworkError::Revoked => "Esa red dio de baja este equipo.",
-            acequia_ipc::NetworkError::TooSoon => "Ya se consultó hace menos de un minuto.",
+            acequia_ipc::NetworkError::Unknown => t!("backend-that-network-is-no-longer-saved"),
+            acequia_ipc::NetworkError::Pending => t!("backend-that-network-hasn-t-approved-this"),
+            acequia_ipc::NetworkError::NeedsLogin => t!("backend-sign-in-to-that-network-before"),
+            acequia_ipc::NetworkError::Revoked => t!("backend-that-network-removed-this-device"),
+            acequia_ipc::NetworkError::TooSoon => t!("backend-it-was-already-checked-less-than"),
         }
         .into(),
     )
@@ -181,9 +168,7 @@ impl IpcBackend {
         let request = org(target).and_then(|id| {
             NetworkLabel::try_from(label)
                 .map(|label| Request::RenameNetwork { id, label })
-                .map_err(|_| {
-                    BackendError::Refused("El nombre tiene que tener de 1 a 32 caracteres.".into())
-                })
+                .map_err(|_| BackendError::Refused(t!("backend-name-has-to-be-1-to").into()))
         });
         match request {
             Ok(request) => self.done(request),
@@ -209,8 +194,11 @@ mod tests {
 
     #[test]
     fn dates_read_as_the_boards_write_them() {
+        acequia_i18n::set_thread_language(Some(acequia_i18n::Lang::Es));
         // 2026-12-02 00:00 UTC.
         assert_eq!(date(1_796_169_600), "2 de diciembre");
         assert_eq!(date(0), "1 de enero");
+        acequia_i18n::set_thread_language(Some(acequia_i18n::Lang::En));
+        assert_eq!(date(1_796_169_600), "December 2");
     }
 }

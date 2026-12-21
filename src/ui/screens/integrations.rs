@@ -11,6 +11,7 @@ mod webhooks;
 pub use tokens::*;
 pub use webhooks::*;
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{loaded, page};
@@ -223,7 +224,7 @@ pub fn open_link(store: Store, path: &str) {
 pub fn row_value(summary: &IntegrationsSummary, access: Access) -> String {
     let failing = summary.webhooks_failing.len();
     if failing > 0 && access.sees_webhooks() {
-        return format!("{failing} con fallos");
+        return t!("integrations-failing", failing = failing);
     }
     let active = if access.people_creator {
         summary.tokens_mine
@@ -236,9 +237,9 @@ pub fn row_value(summary: &IntegrationsSummary, access: Access) -> String {
             }
     };
     match active {
-        0 => "Ninguna".to_owned(),
-        1 => "1 activa".to_owned(),
-        n => format!("{n} activas"),
+        0 => t!("integrations-none").to_owned(),
+        1 => t!("integrations-1-active").to_owned(),
+        n => t!("integrations-active", n = n),
     }
 }
 
@@ -270,15 +271,15 @@ impl Component for IntegrationsScreen {
                         Banner::new(
                             Tone::Warning,
                             if n == 1 {
-                                "1 webhook con fallos".to_owned()
+                                t!("integrations-1-webhook-failing").to_owned()
                             } else {
-                                format!("{n} webhooks con fallos")
+                                t!("integrations-webhooks-failing", n = n)
                             },
-                            format!(
-                                "{names} no recibe los eventos. Se guardan y se reintentan; el acceso de nadie cambia."
-                            ),
+                            t!("integrations-isn-t-getting-events-they-re", names = names),
                         )
-                        .action("Ver webhooks", move || store.go(Route::Webhooks))
+                        .action(t!("integrations-see-webhooks"), move || {
+                            store.go(Route::Webhooks);
+                        })
                         .into_element(),
                     );
                 }
@@ -286,8 +287,8 @@ impl Component for IntegrationsScreen {
                     out.push(
                         Banner::new(
                             Tone::Info,
-                            "Podés crear tokens",
-                            "Solo de tu rol, Admin de personas, y nunca con más permisos que él. Los webhooks siguen siendo de los propietarios.",
+                            t!("integrations-you-can-create-tokens"),
+                            t!("integrations-only-of-your-role-people-admin"),
                         )
                         .into_element(),
                     );
@@ -295,23 +296,23 @@ impl Component for IntegrationsScreen {
                     out.push(
                         Banner::new(
                             Tone::Info,
-                            "Solo lectura",
-                            "Ves los tokens con su actividad y los webhooks con sus entregas. Los propietarios los crean, cambian y revocan.",
+                            t!("integrations-read-only"),
+                            t!("integrations-you-see-tokens-with-their-activity"),
                         )
                         .into_element(),
                     );
                 }
                 let mut entries = vec![
-                    NavRow::new(IconName::Key, "Tokens de API")
+                    NavRow::new(IconName::Key, t!("integrations-api-tokens"))
                         .value(if a.people_creator {
                             match s.tokens_mine {
-                                1 => "1 tuyo".to_owned(),
-                                n => format!("{n} tuyos"),
+                                1 => t!("integrations-1-yours").to_owned(),
+                                n => t!("integrations-yours", n = n),
                             }
                         } else {
                             match s.tokens_active {
-                                1 => "1 activo".to_owned(),
-                                n => format!("{n} activos"),
+                                1 => t!("integrations-1-active-2").to_owned(),
+                                n => t!("integrations-active-2", n = n),
                             }
                         })
                         .on_press(move || store.go(Route::Tokens))
@@ -319,10 +320,10 @@ impl Component for IntegrationsScreen {
                 ];
                 if a.sees_webhooks() {
                     entries.push(
-                        NavRow::new(IconName::Webhook, "Webhooks")
+                        NavRow::new(IconName::Webhook, t!("integrations-webhooks"))
                             .value(match s.webhooks_failing.len() {
                                 0 => s.webhooks.to_string(),
-                                n => format!("{n} con fallos"),
+                                n => t!("integrations-failing-2", n = n),
                             })
                             .on_press(move || store.go(Route::Webhooks))
                             .into_element(),
@@ -332,36 +333,35 @@ impl Component for IntegrationsScreen {
                 if a.owner {
                     let on = s.people_admins_create_tokens;
                     let backend = backend.clone();
-                    out.push(caps("Permisos de los administradores", p).into_element());
+                    out.push(caps(t!("integrations-administrator-permissions"), p).into_element());
                     out.push(
                         rows(
                             p,
                             vec![
-                                NavRow::new(IconName::Users, "Admin de personas crea tokens")
-                                    .trailing(Trailing::Toggle { on, locked: false })
-                                    .enabled(base.is_some() && !*busy.read())
-                                    .on_press(move || {
-                                        let Some(base) = base else { return };
-                                        set_people_tokens(store, &backend, base, !on, busy, true);
-                                    })
-                                    .into_element(),
+                                NavRow::new(
+                                    IconName::Users,
+                                    t!("integrations-people-admins-create-tokens"),
+                                )
+                                .trailing(Trailing::Toggle { on, locked: false })
+                                .enabled(base.is_some() && !*busy.read())
+                                .on_press(move || {
+                                    let Some(base) = base else { return };
+                                    set_people_tokens(store, &backend, base, !on, busy, true);
+                                })
+                                .into_element(),
                             ],
                         )
                         .into_element(),
                     );
                     out.push(
-                        hint(
-                            "Con esto activo, quien tenga el rol Admin de personas crea tokens solo con los permisos de su rol. Al apagarlo, los tokens que crearon dejan de funcionar.",
-                            p,
-                        )
-                        .into_element(),
+                        hint(t!("integrations-with-this-on-whoever-has-people"), p).into_element(),
                     );
                 }
                 out
             },
         );
         page(
-            StackHeader::new("Integraciones", store.back_action()),
+            StackHeader::new(t!("integrations-integrations"), store.back_action()),
             body,
             None,
         )
@@ -392,13 +392,13 @@ fn set_people_tokens(
                 let mut snack = Snack::success(
                     "people-tokens",
                     if on {
-                        "Admin de personas crea tokens"
+                        t!("integrations-people-admins-create-tokens")
                     } else {
-                        "Admin de personas ya no crea tokens"
+                        t!("integrations-people-admins-no-longer-create-tokens")
                     },
                 );
                 if undo {
-                    snack = snack.action("Deshacer", move || {
+                    snack = snack.action(t!("integrations-undo"), move || {
                         set_people_tokens(store, &backend, saved, !on, busy, false);
                     });
                 }
@@ -406,7 +406,7 @@ fn set_people_tokens(
             }
             Err(e) => store.snack(Snack::error(
                 "people-tokens",
-                format!("No se pudo cambiar: {e}"),
+                t!("integrations-couldn-t-change-it", e = e),
             )),
         }
     });
@@ -428,14 +428,14 @@ impl Component for SecretScreen {
         let shown = &self.shown;
         let (title, what, copied) = match shown.of {
             SecretOf::Token => (
-                "Token creado",
-                "el token",
-                "Token copiado. Se borra en 2 min",
+                t!("integrations-token-created"),
+                t!("integrations-token"),
+                t!("integrations-token-copied-it-s-cleared-in"),
             ),
             SecretOf::Webhook(_) => (
-                "Secreto del webhook",
-                "el secreto de firma",
-                "Secreto copiado. Se borra en 2 min",
+                t!("integrations-webhook-secret"),
+                t!("integrations-signing-secret"),
+                t!("integrations-secret-copied-it-s-cleared-in"),
             ),
         };
         let secret = shown.secret.clone();
@@ -443,7 +443,8 @@ impl Component for SecretScreen {
             platform.copy_secret(secret.expose());
             store.snack(Snack::success("secret", copied));
         };
-        let mut details = vec![DetailRow::text("Nombre", shown.name.clone()).into_element()];
+        let mut details =
+            vec![DetailRow::text(t!("integrations-name"), shown.name.clone()).into_element()];
         details.extend(
             shown
                 .details
@@ -453,10 +454,8 @@ impl Component for SecretScreen {
         let body = vec![
             Banner::new(
                 Tone::Warning,
-                "Copialo ahora: se muestra una sola vez",
-                format!(
-                    "Guardá {what} en el gestor de secretos del sistema que lo usa. No se puede volver a ver: si se pierde, hay que crear otro."
-                ),
+                t!("integrations-copy-it-now-it-s-shown"),
+                t!("integrations-keep-in-secret-manager-of-system", what = what),
             )
             .into_element(),
             SecretField::new(SecretShow::Revealed(shown.secret.expose().to_owned()))
@@ -467,7 +466,7 @@ impl Component for SecretScreen {
         let mut buttons = Vec::new();
         if let SecretOf::Webhook(id) = shown.of {
             buttons.push(
-                Btn::new("Enviar una prueba")
+                Btn::new(t!("integrations-send-test"))
                     .secondary()
                     .fill()
                     .loading(*testing.read())
@@ -485,7 +484,7 @@ impl Component for SecretScreen {
         }
         let webhook = matches!(shown.of, SecretOf::Webhook(_));
         buttons.push(
-            Btn::new("Ya lo guardé")
+            Btn::new(t!("integrations-i-saved-it"))
                 .fill()
                 .on_press(move || {
                     let mut nav = store.nav;
@@ -513,24 +512,24 @@ fn test_snack(result: Result<crate::backend::Delivery, crate::backend::BackendEr
     match result {
         Ok(d) if d.status.is_some_and(|s| (200..300).contains(&s)) => Snack::success(
             "webhook-test",
-            format!(
-                "Prueba entregada: {} en {} ms",
-                d.status.unwrap_or_default(),
-                d.duration_ms.unwrap_or_default()
+            t!(
+                "integrations-test-delivered-in-ms",
+                status = d.status.unwrap_or_default(),
+                duration_ms = d.duration_ms.unwrap_or_default()
             ),
         ),
         Ok(d) => Snack::error(
             "webhook-test",
             match (d.status, d.error) {
-                (Some(status), _) => format!("La prueba falló: respondió {status}"),
-                (None, Some(error)) => format!(
-                    "La prueba falló: {}",
-                    crate::backend::delivery_error_text(error).to_lowercase()
+                (Some(status), _) => t!("integrations-test-failed-it-answered", status = status),
+                (None, Some(error)) => t!(
+                    "integrations-test-failed",
+                    value = crate::backend::delivery_error_text(error).to_lowercase()
                 ),
-                (None, None) => "La prueba falló".to_owned(),
+                (None, None) => t!("integrations-test-failed-2").to_owned(),
             },
         ),
-        Err(e) => Snack::error("webhook-test", format!("No se pudo probar: {e}")),
+        Err(e) => Snack::error("webhook-test", t!("integrations-couldn-t-test-it", e = e)),
     }
 }
 
@@ -547,36 +546,32 @@ impl Component for WaitingScreen {
         let w = &self.waiting;
         let (title, body) = if w.webhook {
             (
-                "Esperando la aprobación de otro propietario",
-                format!(
-                    "{} se crea cuando otro propietario lo apruebe. Después ves su secreto de firma una vez, durante 24 horas; quien aprueba nunca lo ve.",
-                    w.name
+                t!("integrations-waiting-for-another-owner-s-approval"),
+                t!(
+                    "integrations-is-created-when-another-owner-approves",
+                    w = w.name
                 ),
             )
         } else {
             (
-                "Esperando la aprobación de otro propietario",
-                format!(
-                    "El token {} se crea cuando otro propietario lo apruebe. Después lo ves una vez, durante 24 horas; quien aprueba nunca lo ve.",
-                    w.name
+                t!("integrations-waiting-for-another-owner-s-approval"),
+                t!(
+                    "integrations-token-is-created-when-another-owner",
+                    w = w.name
                 ),
             )
         };
         let webhook = w.webhook;
         let body = vec![
             Banner::new(Tone::Info, title, body).into_element(),
-            hint(
-                "Te avisamos cuando se decida. Si nadie lo aprueba en 7 días, la solicitud vence.",
-                p,
-            )
-            .into_element(),
+            hint(t!("integrations-we-ll-let-you-know-when"), p).into_element(),
         ];
         page(
             StackHeader::new(
                 if webhook {
-                    "Webhook por aprobar"
+                    t!("integrations-webhook-awaiting-approval")
                 } else {
-                    "Token por aprobar"
+                    t!("integrations-token-awaiting-approval")
                 },
                 store.back_action(),
             ),
@@ -584,15 +579,15 @@ impl Component for WaitingScreen {
             Some(
                 stack_bar(
                     vec![
-                        Btn::new("Ver solicitudes")
+                        Btn::new(t!("integrations-see-requests"))
                             .secondary()
                             .fill()
                             .on_press(move || store.go(Route::Requests))
                             .into_element(),
                         Btn::new(if webhook {
-                            "Volver a los webhooks"
+                            t!("integrations-back-to-webhooks")
                         } else {
-                            "Volver a los tokens"
+                            t!("integrations-back-to-tokens")
                         })
                         .fill()
                         .on_press(move || {
@@ -622,8 +617,8 @@ pub(crate) const fn days_left(seconds: i64) -> i64 {
 #[must_use]
 pub(crate) fn in_days(days: i64) -> String {
     match days {
-        ..=0 => "hoy".to_owned(),
-        1 => "mañana".to_owned(),
-        n => format!("en {n} días"),
+        ..=0 => t!("integrations-today").to_owned(),
+        1 => t!("integrations-tomorrow").to_owned(),
+        n => t!("integrations-in-days", n = n),
     }
 }

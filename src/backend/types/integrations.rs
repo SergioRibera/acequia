@@ -3,6 +3,7 @@
 //! happens. Scopes, event types, lifetimes and delivery states are the
 //! coordinator's own enums; the rest is shaped for the boards.
 
+use acequia_i18n::t;
 use std::fmt;
 
 use acequia_core::control::admin::Role as CoreRole;
@@ -39,22 +40,22 @@ impl Role {
 
 /// What a scope allows, worded for the scope picker (K05).
 #[must_use]
-pub const fn scope_sentence(scope: Scope) -> &'static str {
+pub fn scope_sentence(scope: Scope) -> &'static str {
     match scope {
-        Scope::InvitesRead => "Ver invitaciones, nunca sus enlaces",
-        Scope::InvitesCreate => "Crear invitaciones y recibir el enlace una vez",
-        Scope::InvitesRevoke => "Revocar invitaciones",
-        Scope::UsersRead => "Ver personas, sus grupos y dispositivos",
-        Scope::UsersWrite => "Crear personas provisionales y su correo de contacto",
-        Scope::GroupsRead => "Ver grupos y sus miembros",
-        Scope::GroupsWrite => "Cambiar los miembros de los grupos",
-        Scope::DevicesRead => "Ver dispositivos y su estado",
-        Scope::DevicesApprove => "Aprobar o rechazar dispositivos",
-        Scope::DevicesRevoke => "Revocar dispositivos",
-        Scope::RulesRead => "Ver reglas, historial y comprobar accesos",
-        Scope::RulesWrite => "Proponer cambios de reglas",
-        Scope::DnsWrite => "Proponer cambios del filtro DNS",
-        Scope::AuditRead => "Ver la actividad de las integraciones",
+        Scope::InvitesRead => t!("backend-view-invitations-never-their-links"),
+        Scope::InvitesCreate => t!("backend-create-invitations-and-get-link-once"),
+        Scope::InvitesRevoke => t!("backend-revoke-invitations"),
+        Scope::UsersRead => t!("backend-view-people-their-groups-and-devices"),
+        Scope::UsersWrite => t!("backend-create-provisional-people-and-their-contact"),
+        Scope::GroupsRead => t!("backend-view-groups-and-their-members"),
+        Scope::GroupsWrite => t!("backend-change-group-members"),
+        Scope::DevicesRead => t!("backend-view-devices-and-their-state"),
+        Scope::DevicesApprove => t!("backend-approve-or-reject-devices"),
+        Scope::DevicesRevoke => t!("backend-revoke-devices"),
+        Scope::RulesRead => t!("backend-view-rules-and-history-and-check"),
+        Scope::RulesWrite => t!("backend-propose-rule-changes"),
+        Scope::DnsWrite => t!("backend-propose-dns-filter-changes"),
+        Scope::AuditRead => t!("backend-view-integration-activity"),
     }
 }
 
@@ -75,25 +76,25 @@ pub fn role_scopes(role: Role) -> Vec<Scope> {
 
 /// What an event means, worded for the event picker (W04).
 #[must_use]
-pub const fn event_sentence(event: EventType) -> &'static str {
+pub fn event_sentence(event: EventType) -> &'static str {
     match event {
-        EventType::DevicePendingApproval => "Un dispositivo espera aprobación",
-        EventType::DeviceApproved => "Un admin aprobó un dispositivo",
-        EventType::DeviceRejected => "Un admin rechazó un dispositivo",
-        EventType::DeviceRevoked => "Se revocó un dispositivo o dejó la red",
-        EventType::InviteCreated => "Se creó una invitación",
-        EventType::InviteUsed => "Un dispositivo entró con una invitación",
-        EventType::InviteRevoked => "Se revocó una invitación",
-        EventType::UserCreated => "Se creó una persona o una cuenta provisional",
-        EventType::UserLinked => "Un ingreso vinculó una identidad a una cuenta",
-        EventType::RequestCreated => "Un cambio espera aprobación",
-        EventType::RequestDecided => "Se decidió, retiró o venció una solicitud",
-        EventType::PostureFailing => "Un dispositivo deja de cumplir un requisito",
-        EventType::PostureOk => "Un dispositivo vuelve a cumplir sus requisitos",
-        EventType::ExitDown => "Un exit node se cayó",
-        EventType::ExitUp => "Un exit node volvió",
-        EventType::TokenExpiring => "Un token de API vence en 7 días",
-        EventType::WebhookTest => "Una prueba enviada desde el webhook",
+        EventType::DevicePendingApproval => t!("backend-device-is-waiting-for-approval"),
+        EventType::DeviceApproved => t!("backend-admin-approved-device"),
+        EventType::DeviceRejected => t!("backend-admin-rejected-device"),
+        EventType::DeviceRevoked => t!("backend-device-was-revoked-or-left-network"),
+        EventType::InviteCreated => t!("backend-invitation-was-created"),
+        EventType::InviteUsed => t!("backend-device-joined-with-invitation"),
+        EventType::InviteRevoked => t!("backend-invitation-was-revoked"),
+        EventType::UserCreated => t!("backend-person-or-provisional-account-was-created"),
+        EventType::UserLinked => t!("backend-sign-in-linked-identity-to-account"),
+        EventType::RequestCreated => t!("backend-change-is-waiting-for-approval"),
+        EventType::RequestDecided => t!("backend-request-was-decided-withdrawn-or-expired"),
+        EventType::PostureFailing => t!("backend-device-stops-meeting-requirement"),
+        EventType::PostureOk => t!("backend-device-meets-its-requirements-again"),
+        EventType::ExitDown => t!("backend-exit-node-went-down"),
+        EventType::ExitUp => t!("backend-exit-node-is-back"),
+        EventType::TokenExpiring => t!("backend-api-token-expires-in-7-days"),
+        EventType::WebhookTest => t!("backend-test-sent-from-webhook"),
     }
 }
 
@@ -329,27 +330,27 @@ pub struct Delivery {
 
 /// Why an attempt got no answer, worded for W08 and W10.
 #[must_use]
-pub const fn delivery_error_text(error: DeliveryError) -> &'static str {
+pub fn delivery_error_text(error: DeliveryError) -> &'static str {
     match error {
-        DeliveryError::Timeout => "No respondió en 10 segundos",
-        DeliveryError::Connect => "No se pudo conectar",
-        DeliveryError::Dns => "El nombre no resuelve",
-        DeliveryError::Tls => "Falló el certificado o TLS",
-        DeliveryError::Redirect => "Respondió con una redirección, que no se sigue",
-        DeliveryError::RefusedAddress => "La dirección no está permitida",
-        DeliveryError::BodyTooLarge => "El evento supera 256 KiB",
+        DeliveryError::Timeout => t!("backend-didn-t-answer-in-10-seconds"),
+        DeliveryError::Connect => t!("backend-couldn-t-connect"),
+        DeliveryError::Dns => t!("backend-name-doesn-t-resolve"),
+        DeliveryError::Tls => t!("backend-certificate-or-tls-failed"),
+        DeliveryError::Redirect => t!("backend-it-answered-with-redirect-which-isn"),
+        DeliveryError::RefusedAddress => t!("backend-address-isn-t-allowed"),
+        DeliveryError::BodyTooLarge => t!("backend-event-is-over-256-kib"),
     }
 }
 
 /// Words for a delivery state (W07 chips).
 #[must_use]
-pub const fn delivery_state_text(state: DeliveryState) -> &'static str {
+pub fn delivery_state_text(state: DeliveryState) -> &'static str {
     match state {
-        DeliveryState::Pending => "Pendiente",
-        DeliveryState::Retrying => "Reintentando",
-        DeliveryState::Succeeded => "Entregada",
-        DeliveryState::Failed => "Fallida",
-        DeliveryState::Dropped => "Descartada",
+        DeliveryState::Pending => t!("backend-pending"),
+        DeliveryState::Retrying => t!("backend-retrying"),
+        DeliveryState::Succeeded => t!("backend-delivered"),
+        DeliveryState::Failed => t!("backend-failed"),
+        DeliveryState::Dropped => t!("backend-dropped"),
     }
 }
 
@@ -358,10 +359,10 @@ pub const fn delivery_state_text(state: DeliveryState) -> &'static str {
 pub fn within(seconds: i64) -> String {
     let s = seconds.max(0);
     match s {
-        0..=59 => "en menos de 1 min".to_owned(),
-        60..=3_599 => format!("en {} min", s / 60),
-        3_600..=86_399 => format!("en {} h", s / 3_600),
-        86_400..=172_799 => "en 1 día".to_owned(),
-        _ => format!("en {} días", s / 86_400),
+        0..=59 => t!("backend-in-less-than-1-min").to_owned(),
+        60..=3_599 => t!("backend-in-min", value = s / 60),
+        3_600..=86_399 => t!("backend-in-h", value = s / 3_600),
+        86_400..=172_799 => t!("backend-in-1-day").to_owned(),
+        _ => t!("backend-in-days", value = s / 86_400),
     }
 }

@@ -15,6 +15,7 @@
 //! from a QR code with the platform's camera scanner (istmo's barcode
 //! scanner; phones only).
 
+use acequia_i18n::t;
 use istmo::IstmoError;
 use istmo::plugins::{DeepLinkStream, DeepLinks};
 use istmo_barcode_scanner::{BarcodeScannerClient, ScanConfig, ScanError};
@@ -63,16 +64,16 @@ impl InviteLinks {
 pub enum ScanProblem {
     /// No camera scanner here (desktop, or Android without Play
     /// services): paste the link instead.
-    #[error("no hay escáner de códigos en este equipo")]
+    #[error("{}", t!("error-scan-unavailable"))]
     Unavailable,
     /// Camera access was refused.
-    #[error("sin permiso para usar la cámara")]
+    #[error("{}", t!("error-scan-permission-denied"))]
     PermissionDenied,
     /// The code read is not an invite link.
-    #[error("el código no es una invitación de acequia")]
+    #[error("{}", t!("error-scan-not-an-invite"))]
     NotAnInvite,
     /// The scanner failed.
-    #[error("el escáner falló: {0}")]
+    #[error("{}", t!("error-scan-failed", reason = _0))]
     Failed(String),
 }
 
@@ -86,7 +87,7 @@ pub enum ScanProblem {
 pub async fn scan_invite() -> Result<Option<IncomingInvite>, ScanProblem> {
     let client = BarcodeScannerClient::acquire().map_err(|_| ScanProblem::Unavailable)?;
     let scanned = client
-        .scan(ScanConfig::qr("Escaneá el código de la invitación"))
+        .scan(ScanConfig::qr(t!("backend-scan-invitation-code")))
         .await
         .map_err(|error| match ScanError::from(error) {
             ScanError::Unavailable => ScanProblem::Unavailable,

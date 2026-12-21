@@ -26,6 +26,8 @@ pub use rules::*;
 pub use sheet::*;
 
 use std::cell::RefCell;
+
+use acequia_i18n::t;
 use std::rc::Rc;
 
 use freya::prelude::*;
@@ -67,23 +69,14 @@ pub fn sentence(parts: &[String]) -> String {
         .join(", ")
 }
 
-/// A count with its noun in the right number: "1 dispositivo",
-/// "3 dispositivos", "0 dispositivos".
-#[must_use]
-pub fn count(n: impl Into<u64>, one: &str, many: &str) -> String {
-    match n.into() {
-        1 => format!("1 {one}"),
-        n => format!("{n} {many}"),
-    }
-}
-
-/// Names joined the Spanish way: "devs y hogar", "a, b y c".
+/// Names joined as a list in the current language: "devs y hogar",
+/// "a, b and c".
 #[must_use]
 pub fn and_list(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
-        [rest @ .., last] => format!("{} y {last}", rest.join(", ")),
+        [rest @ .., last] => t!("list-and", rest = rest.join(", "), last = last),
     }
 }
 

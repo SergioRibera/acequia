@@ -12,6 +12,7 @@ pub mod onboarding;
 pub mod rules;
 pub mod settings;
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use crate::backend::{BackendError, DeviceId, RequestId};
@@ -209,25 +210,25 @@ pub fn loaded<T: Clone>(
 pub fn failure(err: &BackendError, retry: impl Fn() + 'static) -> Element {
     let (title, body) = match err {
         BackendError::ServiceDown => (
-            "El servicio de acequia no responde",
-            "La app no puede hablar con acequia-service en este equipo.".to_owned(),
+            t!("app-acequia-s-service-isn-t-responding"),
+            t!("app-app-can-t-talk-to-acequia").to_owned(),
         ),
         BackendError::CoordinatorUnreachable => (
-            "No hay conexión con el coordinador",
-            "No se aplicó nada. Probá de nuevo en un momento.".to_owned(),
+            t!("app-no-connection-to-coordinator"),
+            t!("app-nothing-was-applied-try-again-in").to_owned(),
         ),
         BackendError::TimedOut => (
-            "acequia no respondió a tiempo",
-            "Puede que el cambio se haya aplicado. Revisalo antes de repetirlo.".to_owned(),
+            t!("app-acequia-didn-t-answer-in-time"),
+            t!("app-change-may-have-been-applied-check").to_owned(),
         ),
         BackendError::Unavailable => (
-            "Todavía no está disponible",
-            "Esta versión del servicio no ofrece este dato.".to_owned(),
+            t!("app-not-available-yet"),
+            t!("app-this-version-of-service-doesn-t").to_owned(),
         ),
-        other => ("No se pudo cargar", other.to_string()),
+        other => (t!("app-couldn-t-load"), other.to_string()),
     };
     Banner::new(Tone::Danger, title, body)
-        .action("Reintentar", retry)
+        .action(t!("app-retry"), retry)
         .into_element()
 }
 
