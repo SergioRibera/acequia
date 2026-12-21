@@ -116,6 +116,10 @@ impl fmt::Display for Lang {
 static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 
 thread_local! {
+    #[allow(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializer is const; clippy for Android targets still flags the expansion"
+    )]
     static THREAD_LANGUAGE: Cell<Option<Lang>> = const { Cell::new(None) };
 }
 

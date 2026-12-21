@@ -277,3 +277,4 @@ error-scan-unavailable = there's no code scanner on this device
 error-scan-permission-denied = no permission to use the camera
 error-scan-not-an-invite = the code isn't an acequia invitation
 error-scan-failed = the scanner failed: { $reason }
+backend-from-to = { $from } to { $to }

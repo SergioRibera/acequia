@@ -340,10 +340,10 @@ impl Names<'_> {
                 .iter()
                 .map(|example| {
                     (
-                        format!(
-                            "{} a {}",
-                            self.dir.device_name(example.from),
-                            self.dir.device_name(example.to)
+                        t!(
+                            "backend-from-to",
+                            from = self.dir.device_name(example.from),
+                            to = self.dir.device_name(example.to)
                         ),
                         if example.gained {
                             t!("backend-can-access-now").to_owned()

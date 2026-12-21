@@ -268,3 +268,4 @@ error-scan-unavailable = no hay escáner de códigos en este equipo
 error-scan-permission-denied = sin permiso para usar la cámara
 error-scan-not-an-invite = el código no es una invitación de acequia
 error-scan-failed = el escáner falló: { $reason }
+backend-from-to = { $from } a { $to }

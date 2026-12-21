@@ -327,7 +327,11 @@ pub fn requirements(checks: &[PostureCheck]) -> String {
     let mut out = match words.len() {
         0 => String::new(),
         1 => words[0].to_owned(),
-        n => format!("{} y {}", words[..n - 1].join(", "), words[n - 1]),
+        n => t!(
+            "list-and",
+            rest = words[..n - 1].join(", "),
+            last = words[n - 1]
+        ),
     };
     if let Some(first) = out.get_mut(0..1) {
         first.make_ascii_uppercase();
