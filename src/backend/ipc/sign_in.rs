@@ -24,7 +24,7 @@ use istmo_web_auth::{
     CallbackSpec, SignInOptions, WebAuthClient, WebAuthClientExt as _, WebAuthError,
 };
 
-use super::{join_outcome, join_refusal, map_error, unexpected};
+use super::{JOIN_WAIT, join_outcome, join_refusal, map_error, unexpected};
 use crate::backend::types::{CoordinatorInfo, Enrollment};
 use crate::backend::{BackendError, Pending};
 
@@ -149,7 +149,15 @@ pub(super) fn sign_in(client: Client, state: JoiningState, name: String) -> Pend
             client.request_async(&Request::Status).await.map_err(map_error)?,
             Reply::Status(status) if matches!(status.login, LoginState::LoggedIn(_))
         );
-        let proof = browser_login(&client, &joining.target, provider).await?;
+        // The browser round trip waits minutes on the plugin: off the UI
+        // thread.
+        let login_client = client.clone();
+        let target = joining.target.clone();
+        let proof = crate::backend::offload::offload("acequia-sign-in", move || async move {
+            browser_login(&login_client, &target, provider).await
+        })
+        .await
+        .map_err(|_| BackendError::Unavailable)??;
         if registered {
             match client
                 .request_async(&Request::LinkLogin(Box::new(proof)))
@@ -173,7 +181,7 @@ pub(super) fn sign_in(client: Client, state: JoiningState, name: String) -> Pend
             .map_err(map_error)
             .map_err(join_refusal)?
         {
-            Reply::Done => join_outcome(&client).await,
+            Reply::Done => join_outcome(&client, JOIN_WAIT).await,
             _ => Err(unexpected()),
         }
     })
@@ -207,7 +215,7 @@ pub(super) fn join_open(
             .map_err(map_error)
             .map_err(join_refusal)?
         {
-            Reply::Done => join_outcome(&client).await,
+            Reply::Done => join_outcome(&client, JOIN_WAIT).await,
             _ => Err(unexpected()),
         }
     })

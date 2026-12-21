@@ -171,6 +171,7 @@ gui = [
     "dep:istmo-plugins",
     "dep:istmo-tray",
     "dep:winit",
+    "dep:freya-winit",
     "dep:env_logger",
     "dep:pollster",
     "dep:flume",
@@ -310,6 +311,10 @@ acequia-tunnel = { workspace = true, features = ["mobile"], optional = true }
 # Freya's winit does not pick an Android activity backend; the host is
 # `IstmoGameActivity`, so the GameActivity backend is enabled here.
 winit = { version = "0.30", features = ["android-game-activity"], optional = true }
+# The window events Freya's `NativeEvent` carries (not re-exported by
+# `freya`), so results of worker threads can ask the window to poll its
+# tasks (`mobile::install_ui_wake`). Same version as `freya`'s.
+freya-winit = { version = "0.5", default-features = false, optional = true }
 
 [build-dependencies]
 # `istmo_build::emit()` reads `istmo.toml`, collects every plugin's

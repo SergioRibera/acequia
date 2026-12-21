@@ -4,9 +4,9 @@
 use std::rc::Rc;
 
 use freya::prelude::*;
-use futures_channel::mpsc::unbounded;
 
 use crate::app::{App, root};
+use crate::backend::offload::ui_channel;
 use crate::platform::IstmoPlatform;
 use crate::ui::shell::Feed;
 use crate::ui::theme::{FONT_FAMILY, FONTS, FormFactor, Insets};
@@ -42,7 +42,7 @@ fn run(app: &App) {
         .as_ref()
         .and_then(|t| t.current().ok().flatten())
         .is_some_and(|t| t.color_scheme == istmo::plugins::ColorScheme::Dark);
-    let (theme_tx, theme_rx) = unbounded::<bool>();
+    let (theme_tx, theme_rx) = ui_channel::<bool>();
     if let Some(theme) = theme {
         let stream = theme.stream();
         let _ = std::thread::Builder::new()
@@ -50,7 +50,7 @@ fn run(app: &App) {
             .spawn(move || {
                 while let Ok(pref) = stream.recv() {
                     if theme_tx
-                        .unbounded_send(pref.color_scheme == istmo::plugins::ColorScheme::Dark)
+                        .send(pref.color_scheme == istmo::plugins::ColorScheme::Dark)
                         .is_err()
                     {
                         return;
@@ -58,14 +58,14 @@ fn run(app: &App) {
                 }
             });
     }
-    let (link_tx, link_rx) = unbounded::<String>();
+    let (link_tx, link_rx) = ui_channel::<String>();
     if let Ok(deep_links) = istmo::plugins::DeepLinks::from_runtime(app.runtime()) {
         let stream = deep_links.stream();
         let _ = std::thread::Builder::new()
             .name("acequia-links".into())
             .spawn(move || {
                 while let Ok(link) = stream.recv() {
-                    if link_tx.unbounded_send(link.uri).is_err() {
+                    if link_tx.send(link.uri).is_err() {
                         return;
                     }
                 }
@@ -101,10 +101,29 @@ fn run(app: &App) {
             .with_android_app(android)
             .build()
         {
-            Ok(event_loop) => launch(launch_config.with_event_loop(event_loop)),
+            Ok(event_loop) => {
+                install_ui_wake(&event_loop);
+                launch(launch_config.with_event_loop(event_loop));
+            }
             Err(err) => log::error!("android event loop: {err}"),
         }
     }
     #[cfg(not(target_os = "android"))]
     launch(launch_config);
+}
+
+/// Results of worker threads also ask the window to poll its tasks, the
+/// same event Freya's own task wakes send (`PollRunner`). Android has one
+/// window, whose id is the same for every window winit makes there.
+#[cfg(target_os = "android")]
+fn install_ui_wake(event_loop: &winit::event_loop::EventLoop<NativeEvent>) {
+    use freya_winit::renderer::{NativeWindowEvent, NativeWindowEventAction};
+
+    let proxy = event_loop.create_proxy();
+    crate::backend::offload::set_ui_wake(move || {
+        let _ = proxy.send_event(NativeEvent::Window(NativeWindowEvent {
+            window_id: winit::window::WindowId::from(0),
+            action: NativeWindowEventAction::PollRunner,
+        }));
+    });
 }

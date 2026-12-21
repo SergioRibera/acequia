@@ -190,6 +190,10 @@ pub fn failure(err: &BackendError, retry: impl Fn() + 'static) -> Element {
             "No hay conexión con el coordinador",
             "No se aplicó nada. Probá de nuevo en un momento.".to_owned(),
         ),
+        BackendError::TimedOut => (
+            "acequia no respondió a tiempo",
+            "Puede que el cambio se haya aplicado. Revisalo antes de repetirlo.".to_owned(),
+        ),
         BackendError::Unavailable => (
             "Todavía no está disponible",
             "Esta versión del servicio no ofrece este dato.".to_owned(),

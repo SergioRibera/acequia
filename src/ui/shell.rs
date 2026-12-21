@@ -35,7 +35,14 @@ pub trait Platform {
     /// Opens the camera QR scanner (MJ02) and returns the invite link it
     /// read; `Ok(None)` when the person backed out.
     fn scan_invite(&self) -> ScanFuture {
-        Box::pin(crate::backend::links::scan_invite())
+        let scanned = crate::backend::offload::offload("acequia-scan", || {
+            crate::backend::links::scan_invite()
+        });
+        Box::pin(async move {
+            scanned
+                .await
+                .unwrap_or(Err(crate::backend::links::ScanProblem::Unavailable))
+        })
     }
     /// Opens a URL or a system settings page.
     fn open(&self, url: &str);
