@@ -13,7 +13,7 @@ use crate::ui::kit::{
     Action, BadgeTone, Banner, Btn, ChipItem, ChipTone, ConfirmDialog, DetailRow, DetailValue,
     EmptyState, InviteLink, ListEnd, ListLead, ListRow, Mark, NavRow, PickKind, PickMode,
     PickerField, PickerRow, SecretField, SecretShow, Segmented, Snack, StackHeader, TextField,
-    Tone, Trailing, card, caps, hint, keyed, line, mono, rows, stack_bar,
+    Tone, Trailing, caps, card, hint, keyed, line, mono, rows, stack_bar,
 };
 use crate::ui::nav::Route;
 use crate::ui::screens::{loaded, page};
@@ -326,21 +326,25 @@ impl Component for WebhookScreen {
                         .busy(*claiming.read())
                         .on_press(move || {
                             let name = name.clone();
-                            run(claiming, backend.claim_webhook_secret(id), move |r| match r {
-                                Ok(secret) => {
-                                    store.bump();
-                                    store.go(Route::SecretShown(Shown {
-                                        of: SecretOf::Webhook(id),
-                                        name,
-                                        secret,
-                                        details: Vec::new(),
-                                    }));
-                                }
-                                Err(e) => store.snack(Snack::error(
-                                    "webhook",
-                                    format!("No se pudo mostrar: {e}"),
-                                )),
-                            });
+                            run(
+                                claiming,
+                                backend.claim_webhook_secret(id),
+                                move |r| match r {
+                                    Ok(secret) => {
+                                        store.bump();
+                                        store.go(Route::SecretShown(Shown {
+                                            of: SecretOf::Webhook(id),
+                                            name,
+                                            secret,
+                                            details: Vec::new(),
+                                        }));
+                                    }
+                                    Err(e) => store.snack(Snack::error(
+                                        "webhook",
+                                        format!("No se pudo mostrar: {e}"),
+                                    )),
+                                },
+                            );
                         })
                         .into_element(),
                     );
@@ -400,40 +404,12 @@ impl Component for WebhookScreen {
                     )
                     .into_element(),
                 );
-                if let EventSelection::Only(kinds) = &w.events {
-                    out.push(caps("Eventos", p).into_element());
-                    out.push(
-                        rows(
-                            p,
-                            kinds
-                                .iter()
-                                .map(|k| event_row(*k, p))
-                                .collect(),
-                        )
-                        .into_element(),
-                    );
-                }
                 if a.owner {
-                    let backend = backend.clone();
                     let w2 = w.clone();
                     out.push(
                         rows(
                             p,
                             vec![
-                                NavRow::new(IconName::Send, "Enviar una prueba")
-                                    .enabled(!*testing.read())
-                                    .on_press(move || {
-                                        failed_test.set(None);
-                                        run(testing, backend.test_webhook(id), move |r| {
-                                            if let Ok(d) = &r
-                                                && !d.status.is_some_and(|s| (200..300).contains(&s))
-                                            {
-                                                failed_test.set(Some(d.clone()));
-                                            }
-                                            store.snack(test_snack(r));
-                                        });
-                                    })
-                                    .into_element(),
                                 NavRow::new(IconName::Pencil, "Cambiar URL, eventos o contenido")
                                     .on_press(move || start_form(store, Some(&w2)))
                                     .into_element(),
@@ -461,14 +437,48 @@ impl Component for WebhookScreen {
                         .into_element(),
                     );
                 }
+                if let EventSelection::Only(kinds) = &w.events {
+                    out.push(caps("Eventos", p).into_element());
+                    out.push(
+                        rows(p, kinds.iter().map(|k| event_row(*k, p)).collect()).into_element(),
+                    );
+                }
                 out
             },
         );
-        let title = current.as_ref().map_or_else(|| "Webhook".to_owned(), |w| w.name.clone());
+        let test_bar = (a.owner && current.is_some()).then(|| {
+            let backend = backend.clone();
+            stack_bar(
+                vec![
+                    Btn::new("Enviar una prueba")
+                        .secondary()
+                        .icon(IconName::Send)
+                        .fill()
+                        .loading(*testing.read())
+                        .on_press(move || {
+                            failed_test.set(None);
+                            run(testing, backend.test_webhook(id), move |r| {
+                                if let Ok(d) = &r
+                                    && !d.status.is_some_and(|s| (200..300).contains(&s))
+                                {
+                                    failed_test.set(Some(d.clone()));
+                                }
+                                store.snack(test_snack(r));
+                            });
+                        })
+                        .into_element(),
+                ],
+                p,
+            )
+            .into_element()
+        });
+        let title = current
+            .as_ref()
+            .map_or_else(|| "Webhook".to_owned(), |w| w.name.clone());
         let ask = *confirm.read();
         let name = current.map(|w| w.name).unwrap_or_default();
         let backend = backend;
-        page(StackHeader::new(title, store.back_action()), body, None).map(ask, move |r, ask| {
+        page(StackHeader::new(title, store.back_action()), body, test_bar).map(ask, move |r, ask| {
             let backend = backend.clone();
             let name = name.clone();
             let (title, body, label) = match ask {
@@ -708,7 +718,9 @@ impl Component for WebhookFormScreen {
                 .label("URL")
                 .placeholder("https://ops.acme.example/hooks/acequia")
                 .mono()
-                .helper("https:// a un servidor público, o la dirección de un dispositivo de la red.")
+                .helper(
+                    "https:// a un servidor público, o la dirección de un dispositivo de la red.",
+                )
                 .error(error_of(Field::Url))
                 .into_element(),
             events_field.into_element(),
@@ -898,10 +910,7 @@ impl Component for DeliveriesScreen {
         let filter = use_state(|| None::<DeliveryState>);
         let list = use_load(move |b| b.webhook_deliveries(id, *filter.read()));
         let current = *filter.read();
-        let mut chips = rect()
-            .horizontal()
-            .spacing(6.)
-            .width(Size::fill());
+        let mut chips = rect().horizontal().spacing(6.).width(Size::fill());
         for (label, state) in FILTERS {
             let mut filter = filter;
             chips = chips.child(
@@ -965,7 +974,11 @@ impl Component for DeliveriesScreen {
                 ]
             },
         ));
-        page(StackHeader::new("Entregas", store.back_action()), body, None)
+        page(
+            StackHeader::new("Entregas", store.back_action()),
+            body,
+            None,
+        )
     }
 }
 
@@ -1003,7 +1016,9 @@ impl Component for DeliveryScreen {
                 let answer = match (d.status, d.error) {
                     (Some(status), _) => format!(
                         "{status}{}",
-                        d.duration_ms.map(|ms| format!(" en {ms} ms")).unwrap_or_default()
+                        d.duration_ms
+                            .map(|ms| format!(" en {ms} ms"))
+                            .unwrap_or_default()
                     ),
                     (None, Some(error)) => delivery_error_text(error).to_owned(),
                     (None, None) => "Sin intentos todavía".to_owned(),
@@ -1028,9 +1043,7 @@ impl Component for DeliveryScreen {
                     DetailRow::text("Respuesta", answer).into_element(),
                 ];
                 if let (DeliveryState::Retrying, Some(s)) = (d.state, d.next_in) {
-                    details.push(
-                        DetailRow::text("Próximo intento", within(s)).into_element(),
-                    );
+                    details.push(DetailRow::text("Próximo intento", within(s)).into_element());
                 }
                 let mut out = vec![rows(p, details).into_element()];
                 if !d.excerpt.is_empty() {
@@ -1057,11 +1070,10 @@ impl Component for DeliveryScreen {
                 out
             },
         );
-        let retryable = data
-            .state
-            .read()
-            .ready()
-            .is_some_and(|d| matches!(d.state, DeliveryState::Retrying | DeliveryState::Failed));
+        let retryable =
+            data.state.read().ready().is_some_and(|d| {
+                matches!(d.state, DeliveryState::Retrying | DeliveryState::Failed)
+            });
         let bar = (a.owner && retryable).then(|| {
             let id = id.clone();
             stack_bar(
@@ -1070,8 +1082,10 @@ impl Component for DeliveryScreen {
                         .fill()
                         .loading(*busy.read())
                         .on_press(move || {
-                            run(busy, backend.retry_delivery(webhook, id.clone()), move |r| {
-                                match r {
+                            run(
+                                busy,
+                                backend.retry_delivery(webhook, id.clone()),
+                                move |r| match r {
                                     Ok(d) => {
                                         data.reload();
                                         store.snack(match d.status {
@@ -1086,8 +1100,8 @@ impl Component for DeliveryScreen {
                                         "delivery",
                                         format!("No se pudo reintentar: {e}"),
                                     )),
-                                }
-                            });
+                                },
+                            );
                         })
                         .into_element(),
                 ],

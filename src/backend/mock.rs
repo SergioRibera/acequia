@@ -1314,7 +1314,11 @@ impl World {
                 people_admins_create_tokens: false,
             },
             integrations: integrations::Integrations::seed(
-                if config.scenario == Scenario::SoleAdmin { 1 } else { 2 },
+                if config.scenario == Scenario::SoleAdmin {
+                    1
+                } else {
+                    2
+                },
             ),
         }
     }

@@ -152,13 +152,7 @@ impl Integrations {
             state: TokenState::Expired,
             expires_in: Some(-12 * DAY),
             lifetime: TokenLifetime::Days30,
-            ..token(
-                4,
-                "ci-antiguo",
-                Role::Auditor,
-                &[Scope::RulesRead],
-                ME,
-            )
+            ..token(4, "ci-antiguo", Role::Auditor, &[Scope::RulesRead], ME)
         };
         let revoked = Token {
             state: TokenState::Revoked,
@@ -174,13 +168,19 @@ impl Integrations {
             )
         };
         let calls = vec![
-            (TokenId(2), call(7_200, "POST", "/api/v1/invites", 201, None)),
+            (
+                TokenId(2),
+                call(7_200, "POST", "/api/v1/invites", 201, None),
+            ),
             (TokenId(2), call(7_300, "GET", "/api/v1/users", 200, None)),
             (
                 TokenId(2),
                 call(9_000, "POST", "/api/v1/invites", 403, Some("scope_missing")),
             ),
-            (TokenId(3), call(1_800, "POST", "/api/v1/changes", 202, None)),
+            (
+                TokenId(3),
+                call(1_800, "POST", "/api/v1/changes", 202, None),
+            ),
             (TokenId(1), call(25_200, "GET", "/api/v1/rules", 200, None)),
             (
                 TokenId(5),
@@ -230,7 +230,11 @@ impl Integrations {
                 EventType::UserCreated,
             ])),
             content: WebhookContent::Full,
-            ..webhook(2, "rrhh-plataforma", "https://rrhh.acme.example/webhooks/red")
+            ..webhook(
+                2,
+                "rrhh-plataforma",
+                "https://rrhh.acme.example/webhooks/red",
+            )
         };
         let siem = Webhook {
             paused: Some(Paused::Manual),
@@ -248,7 +252,12 @@ impl Integrations {
             ),
             (
                 WebhookId(1),
-                delivery(3, EventType::PostureFailing, DeliveryState::Failed, Some(503)),
+                delivery(
+                    3,
+                    EventType::PostureFailing,
+                    DeliveryState::Failed,
+                    Some(503),
+                ),
             ),
             (
                 WebhookId(1),
@@ -256,7 +265,12 @@ impl Integrations {
             ),
             (
                 WebhookId(2),
-                delivery(5, EventType::InviteUsed, DeliveryState::Succeeded, Some(200)),
+                delivery(
+                    5,
+                    EventType::InviteUsed,
+                    DeliveryState::Succeeded,
+                    Some(200),
+                ),
             ),
         ];
         let metricas = NewToken {
@@ -464,12 +478,12 @@ impl World {
                 field: Field::Name,
                 message: "Usá de 1 a 64 letras minúsculas, números o guiones.".into(),
             });
-        } else if self
-            .integrations
-            .tokens
-            .iter()
-            .any(|t| t.name == spec.name)
-            || self.integrations.pending.iter().any(|(p, _)| p.name == spec.name)
+        } else if self.integrations.tokens.iter().any(|t| t.name == spec.name)
+            || self
+                .integrations
+                .pending
+                .iter()
+                .any(|(p, _)| p.name == spec.name)
         {
             errors.push(FieldError {
                 field: Field::Name,
@@ -623,7 +637,11 @@ impl World {
             .collect())
     }
 
-    pub(super) fn delivery_of(&self, webhook: WebhookId, id: &str) -> Result<Delivery, BackendError> {
+    pub(super) fn delivery_of(
+        &self,
+        webhook: WebhookId,
+        id: &str,
+    ) -> Result<Delivery, BackendError> {
         self.deliveries_of(webhook, None)?
             .into_iter()
             .find(|d| d.id == id)
@@ -682,7 +700,10 @@ impl World {
         errors
     }
 
-    pub(super) fn new_webhook(&mut self, spec: NewWebhook) -> Result<Created<Webhook>, BackendError> {
+    pub(super) fn new_webhook(
+        &mut self,
+        spec: NewWebhook,
+    ) -> Result<Created<Webhook>, BackendError> {
         self.require_owner()?;
         let errors = self.check_webhook(&spec, None);
         if !errors.is_empty() {
@@ -899,10 +920,14 @@ fn url_problem(url: &str) -> Option<&'static str> {
     }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         if !acequia_core::PublicUnicast::is_public_unicast(&ip) {
-            return Some("Esa dirección es privada o local: los webhooks van a direcciones públicas o de la red.");
+            return Some(
+                "Esa dirección es privada o local: los webhooks van a direcciones públicas o de la red.",
+            );
         }
     } else if host == "localhost" || host.ends_with(".localhost") {
-        return Some("Esa dirección es privada o local: los webhooks van a direcciones públicas o de la red.");
+        return Some(
+            "Esa dirección es privada o local: los webhooks van a direcciones públicas o de la red.",
+        );
     }
     match scheme.to_ascii_lowercase().as_str() {
         "https" => None,
@@ -946,7 +971,11 @@ impl MockWorld<'_> {
     /// it once within 24 hours (K15).
     pub fn approve_token(&mut self, name: &str) {
         let integrations = &mut self.0.integrations;
-        let Some(pos) = integrations.pending.iter().position(|(p, _)| p.name == name) else {
+        let Some(pos) = integrations
+            .pending
+            .iter()
+            .position(|(p, _)| p.name == name)
+        else {
             return;
         };
         let (pending, spec) = integrations.pending.remove(pos);
@@ -961,7 +990,13 @@ impl MockWorld<'_> {
                 expires_in: None,
                 claim_left: Some(DAY),
                 approved_by: Some("marta".into()),
-                ..token(id.0, &pending.name, spec.role, &spec.scopes, &pending.author)
+                ..token(
+                    id.0,
+                    &pending.name,
+                    spec.role,
+                    &spec.scopes,
+                    &pending.author,
+                )
             },
         );
     }

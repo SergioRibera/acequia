@@ -31,10 +31,6 @@ use self::notices::PostureShown;
 use self::state::Context;
 use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
-    Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
-    Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
-};
-use crate::backend::types::{
     Account, AdminOverview, Change, ChangeRequest, Connection, CoordinatorInfo, DeviceApproval,
     DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsAdmin, DnsGroup, DnsInfo, Enrollment,
     ExitChoice, ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview, GroupDetail,
@@ -44,6 +40,10 @@ use crate::backend::types::{
     RequestDetail, RequestId, Role, RoleDetail, RoleSummary, Rule, RuleFilter, RuleId, RuleList,
     SearchResults, SelfExplanation, Share, Status, Submitted, SwitchOutcome, TargetKind,
     UserDetail, UserId, UserSummary,
+};
+use crate::backend::types::{
+    Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
+    Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
 };
 
 /// How long the notice relay waits before subscribing again after the

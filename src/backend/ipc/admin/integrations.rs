@@ -5,8 +5,7 @@
 //! when there are two or more.
 
 use acequia_core::control::admin::{
-    self as core, AdminCall, AdminReply, PAGE_MAX, RequestBox, WebhookChanges,
-    WebhookSpec,
+    self as core, AdminCall, AdminReply, PAGE_MAX, RequestBox, WebhookChanges, WebhookSpec,
 };
 use acequia_core::{IpNetwork, UserId};
 
@@ -289,10 +288,7 @@ pub(in super::super) fn token(admin: &Admin, id: app::TokenId) -> Pending<Token>
     })
 }
 
-pub(in super::super) fn token_activity(
-    admin: &Admin,
-    id: app::TokenId,
-) -> Pending<Vec<TokenCall>> {
+pub(in super::super) fn token_activity(admin: &Admin, id: app::TokenId) -> Pending<Vec<TokenCall>> {
     admin.run(async move |a| {
         let id = a.remote_token(id)?;
         let AdminReply::TokenActivity(calls) = a

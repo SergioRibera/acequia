@@ -269,8 +269,12 @@ pub trait Backend {
     fn create_webhook(&self, webhook: NewWebhook, note: String) -> Pending<Created<Webhook>>;
     /// Changes a webhook's name, URL, events or content (an expansion:
     /// approved like a creation).
-    fn update_webhook(&self, id: WebhookId, webhook: NewWebhook, note: String)
-    -> Pending<Submitted>;
+    fn update_webhook(
+        &self,
+        id: WebhookId,
+        webhook: NewWebhook,
+        note: String,
+    ) -> Pending<Submitted>;
     /// The signing secret of a webhook made through an approved request,
     /// once, for its author.
     fn claim_webhook_secret(&self, id: WebhookId) -> Pending<Secret>;

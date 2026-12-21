@@ -82,7 +82,10 @@ impl Access {
 
 /// The viewer's access from the status and the organization's setting.
 fn access(store: Store, people_tokens: bool) -> Access {
-    Access::of(store.status.read().as_ref().and_then(|s| s.admin), people_tokens)
+    Access::of(
+        store.status.read().as_ref().and_then(|s| s.admin),
+        people_tokens,
+    )
 }
 
 /// What a secret screen names.
@@ -225,7 +228,12 @@ pub fn row_value(summary: &IntegrationsSummary, access: Access) -> String {
     let active = if access.people_creator {
         summary.tokens_mine
     } else {
-        summary.tokens_active + if access.sees_webhooks() { summary.webhooks } else { 0 }
+        summary.tokens_active
+            + if access.sees_webhooks() {
+                summary.webhooks
+            } else {
+                0
+            }
     };
     match active {
         0 => "Ninguna".to_owned(),
@@ -330,10 +338,7 @@ impl Component for IntegrationsScreen {
                             p,
                             vec![
                                 NavRow::new(IconName::Users, "Admin de personas crea tokens")
-                                    .trailing(Trailing::Toggle {
-                                        on,
-                                        locked: false,
-                                    })
+                                    .trailing(Trailing::Toggle { on, locked: false })
                                     .enabled(base.is_some() && !*busy.read())
                                     .on_press(move || {
                                         let Some(base) = base else { return };
@@ -568,7 +573,11 @@ impl Component for WaitingScreen {
         ];
         page(
             StackHeader::new(
-                if webhook { "Webhook por aprobar" } else { "Token por aprobar" },
+                if webhook {
+                    "Webhook por aprobar"
+                } else {
+                    "Token por aprobar"
+                },
                 store.back_action(),
             ),
             body,

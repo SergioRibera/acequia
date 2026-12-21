@@ -9,10 +9,10 @@ use crate::backend::{
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
-    Action, BadgeTone, Banner, Btn, CheckOption, ChipTone, ConfirmDialog, DetailRow,
-    DetailValue, EmptyState, FieldMessage, FieldMode, ListLead, ListRow, Mark, NavRow, PickKind,
-    PickMode, PickerField, PickerRow, SecretField, SecretShow, Segmented, Snack, StackHeader,
-    TextField, Tone, caps, hint, keyed, line, mono, rows, stack_bar,
+    Action, BadgeTone, Banner, Btn, CheckOption, ChipTone, ConfirmDialog, DetailRow, DetailValue,
+    EmptyState, FieldMessage, FieldMode, ListLead, ListRow, Mark, PickKind, PickMode, PickerField,
+    PickerRow, SecretField, SecretShow, Segmented, Snack, StackHeader, TextField, Tone, caps, hint,
+    keyed, line, mono, rows, stack_bar,
 };
 use crate::ui::nav::Route;
 use crate::ui::screens::{loaded, page};
@@ -56,10 +56,12 @@ fn state_chip(t: &Token) -> Option<(String, ChipTone)> {
         TokenState::Active if t.never_expires() => {
             Some(("Sin vencimiento".into(), ChipTone::Danger))
         }
-        TokenState::Active => t
-            .expires_in
-            .filter(|s| *s < EXPIRY_WARNING)
-            .map(|s| (format!("Vence {}", in_days(days_left(s))), ChipTone::Warning)),
+        TokenState::Active => t.expires_in.filter(|s| *s < EXPIRY_WARNING).map(|s| {
+            (
+                format!("Vence {}", in_days(days_left(s))),
+                ChipTone::Warning,
+            )
+        }),
     }
 }
 
@@ -414,12 +416,8 @@ impl Component for TokenScreen {
                 }
                 if a.read_only() {
                     out.push(
-                        Banner::new(
-                            Tone::Info,
-                            "Solo lectura",
-                            "Lo revoca un propietario.",
-                        )
-                        .into_element(),
+                        Banner::new(Tone::Info, "Solo lectura", "Lo revoca un propietario.")
+                            .into_element(),
                     );
                 }
                 let (state_label, state_tone) = match t.state {
@@ -524,10 +522,13 @@ impl Component for TokenScreen {
                                 .map(|(i, c)| {
                                     keyed(
                                         i,
-                                        ListRow::new(ListLead::Status(Some(c.status)), c.route.clone())
-                                            .mono()
-                                            .line(format!("{}, {}, desde {}", c.method, c.at, c.from))
-                                            .line(c.error.clone().unwrap_or_default()),
+                                        ListRow::new(
+                                            ListLead::Status(Some(c.status)),
+                                            c.route.clone(),
+                                        )
+                                        .mono()
+                                        .line(format!("{}, {}, desde {}", c.method, c.at, c.from))
+                                        .line(c.error.clone().unwrap_or_default()),
                                     )
                                 })
                                 .collect(),
@@ -535,30 +536,34 @@ impl Component for TokenScreen {
                         .into_element(),
                     );
                 }
-                let can_revoke = matches!(t.state, TokenState::Active | TokenState::Unclaimed)
-                    && (a.owner || (a.people_creator && t.mine));
-                if can_revoke {
-                    out.push(
-                        rows(
-                            p,
-                            vec![
-                                NavRow::new(IconName::Ban, "Revocar token")
-                                    .destructive()
-                                    .on_press(move || confirm.set(true))
-                                    .into_element(),
-                            ],
-                        )
-                        .into_element(),
-                    );
-                }
                 out
             },
         );
-        let backend = backend;
+        // "Revocar token" is always on the detail of a live token (K19).
+        let can_revoke = data.state.read().ready().is_some_and(|(_, t, _)| {
+            matches!(t.state, TokenState::Active | TokenState::Unclaimed)
+                && (a.owner || (a.people_creator && t.mine))
+        });
+        let bar = can_revoke.then(|| {
+            stack_bar(
+                vec![
+                    Btn::new("Revocar token")
+                        .danger()
+                        .fill()
+                        .on_press(move || confirm.set(true))
+                        .into_element(),
+                ],
+                p,
+            )
+            .into_element()
+        });
         page(
-            StackHeader::new("Token de API", store.back_action()),
+            StackHeader::new(
+                if name.is_empty() { "Token de API".to_owned() } else { name.clone() },
+                store.back_action(),
+            ),
             body,
-            None,
+            bar,
         )
         .maybe(*confirm.read(), |r| {
             let backend = backend.clone();
@@ -691,32 +696,34 @@ impl Component for NewTokenScreen {
                 lifetime: d.lifetime,
                 acknowledge_no_expiry: d.lifetime == TokenLifetime::Never && d.acknowledged,
             };
-            run(busy, backend.create_token(token, String::new()), move |r| match r {
-                Ok(Created::Shown { item, secret }) => {
-                    store.bump();
-                    let mut nav = store.nav;
-                    nav.write().back_to(|r| matches!(r, Route::Tokens));
-                    nav.write().push(Route::SecretShown(Shown {
-                        of: SecretOf::Token,
-                        name: item.name.clone(),
-                        secret,
-                        details: token_details(&item),
-                    }));
-                }
-                Ok(Created::Requested { .. }) => {
-                    store.bump();
-                    let mut nav = store.nav;
-                    nav.write().back_to(|r| matches!(r, Route::Tokens));
-                    nav.write().push(Route::Waiting(Waiting {
-                        webhook: false,
-                        name,
-                    }));
-                }
-                Err(BackendError::Invalid(found)) => errors.set(found),
-                Err(e) => store.snack(
-                    Snack::error("token", format!("No se pudo crear: {e}")),
-                ),
-            });
+            run(
+                busy,
+                backend.create_token(token, String::new()),
+                move |r| match r {
+                    Ok(Created::Shown { item, secret }) => {
+                        store.bump();
+                        let mut nav = store.nav;
+                        nav.write().back_to(|r| matches!(r, Route::Tokens));
+                        nav.write().push(Route::SecretShown(Shown {
+                            of: SecretOf::Token,
+                            name: item.name.clone(),
+                            secret,
+                            details: token_details(&item),
+                        }));
+                    }
+                    Ok(Created::Requested { .. }) => {
+                        store.bump();
+                        let mut nav = store.nav;
+                        nav.write().back_to(|r| matches!(r, Route::Tokens));
+                        nav.write().push(Route::Waiting(Waiting {
+                            webhook: false,
+                            name,
+                        }));
+                    }
+                    Err(BackendError::Invalid(found)) => errors.set(found),
+                    Err(e) => store.snack(Snack::error("token", format!("No se pudo crear: {e}"))),
+                },
+            );
         };
         let role_field = if a.people_creator {
             PickerField::new("Rol", "Elegir rol")
@@ -771,16 +778,13 @@ impl Component for NewTokenScreen {
             role_field.into_element(),
             scopes_field.into_element(),
             line("Vence", 13., 500, p.ink_muted).into_element(),
-            Segmented::new(
-                &LIFETIMES.map(lifetime_label),
-                selected,
-            )
-            .on_select(move |i| {
-                let mut d = draft.write();
-                d.lifetime = LIFETIMES.get(i).copied().unwrap_or_default();
-                d.acknowledged = false;
-            })
-            .into_element(),
+            Segmented::new(&LIFETIMES.map(lifetime_label), selected)
+                .on_select(move |i| {
+                    let mut d = draft.write();
+                    d.lifetime = LIFETIMES.get(i).copied().unwrap_or_default();
+                    d.acknowledged = false;
+                })
+                .into_element(),
         ];
         if never {
             body.push(
@@ -804,11 +808,7 @@ impl Component for NewTokenScreen {
             );
         } else {
             body.push(
-                hint(
-                    "Empieza a contar cuando se muestra por primera vez.",
-                    p,
-                )
-                .into_element(),
+                hint("Empieza a contar cuando se muestra por primera vez.", p).into_element(),
             );
         }
         body.push(
@@ -820,11 +820,12 @@ impl Component for NewTokenScreen {
                 .error(error_of(Field::Networks))
                 .into_element(),
         );
-        if let Some(general) = errors
-            .read()
-            .iter()
-            .find(|e| !matches!(e.field, Field::Name | Field::Who | Field::Scopes | Field::Networks))
-        {
+        if let Some(general) = errors.read().iter().find(|e| {
+            !matches!(
+                e.field,
+                Field::Name | Field::Who | Field::Scopes | Field::Networks
+            )
+        }) {
             body.push(FieldMessage::error(general.message.clone()).into_element());
         }
         page(
@@ -900,7 +901,11 @@ impl Component for PickRoleScreen {
                 ]
             },
         );
-        page(StackHeader::new("Rol del token", store.back_action()), body, None)
+        page(
+            StackHeader::new("Rol del token", store.back_action()),
+            body,
+            None,
+        )
     }
 }
 
@@ -925,7 +930,10 @@ impl Component for PickScopesScreen {
             .and_then(|s| s.admin)
             .is_some_and(|r| !r.owner && r.people);
         let picked = chosen.read().clone();
-        let items: Vec<Element> = Scope::ALL
+        // The role's scopes first, the locked ones after them.
+        let mut order = Scope::ALL.to_vec();
+        order.sort_by_key(|s| !allowed.contains(s));
+        let items: Vec<Element> = order
             .iter()
             .map(|scope| {
                 let scope = *scope;
@@ -965,7 +973,10 @@ impl Component for PickScopesScreen {
             StackHeader::new("Permisos del token", store.back_action()),
             vec![
                 hint(
-                    format!("Permisos de {}. Elegí solo los que el sistema necesita.", role.label()),
+                    format!(
+                        "Permisos de {}. Elegí solo los que el sistema necesita.",
+                        role.label()
+                    ),
                     p,
                 )
                 .into_element(),

@@ -5,11 +5,11 @@
 
 use std::fmt;
 
+use acequia_core::control::admin::Role as CoreRole;
 pub use acequia_core::control::admin::{
     DeliveryError, DeliveryState, EventSelection, EventType, Scope, TokenLifetime, TokenState,
     WebhookContent,
 };
-use acequia_core::control::admin::Role as CoreRole;
 
 use super::{Ago, RequestId, Role, TokenId, WebhookId};
 

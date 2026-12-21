@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use freya::prelude::*;
 
-use super::{Action, ChipItem, ChipTone, Toggle, fade, interactive, line, mono, text, use_interaction};
+use super::{
+    Action, ChipItem, ChipTone, Toggle, fade, interactive, line, mono, text, use_interaction,
+};
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::theme::{MONO_FAMILY, Palette, use_look};
 
@@ -84,8 +86,8 @@ impl Component for SecretField {
         let p = look.palette;
         let state = use_interaction();
         let mut copied = use_state(|| false);
-        let pressable = matches!(self.show, SecretShow::Revealed(_) | SecretShow::Reveal(_))
-            && !self.busy;
+        let pressable =
+            matches!(self.show, SecretShow::Revealed(_) | SecretShow::Reveal(_)) && !self.busy;
         let hovered = *state.hovered.read() && pressable;
         let pressed = *state.pressed.read() && pressable;
         let is_copied = *copied.read() && matches!(self.show, SecretShow::Revealed(_));
@@ -239,7 +241,10 @@ pub enum ListLead {
 pub enum ListEnd {
     Chevron,
     /// An on/off switch of its own (W02), beside the row's press.
-    Switch { on: bool, action: Action },
+    Switch {
+        on: bool,
+        action: Action,
+    },
     Nothing,
 }
 
@@ -342,10 +347,7 @@ impl Component for ListRow {
             middle = middle.child(text(l.clone(), 12., 400, p.ink_subtle).width(Size::fill()));
         }
         if !self.chips.is_empty() {
-            let mut chips = rect()
-                .horizontal()
-                .spacing(6.)
-                .padding((2., 0., 0., 0.));
+            let mut chips = rect().horizontal().spacing(6.).padding((2., 0., 0., 0.));
             for (label, tone) in &self.chips {
                 chips = chips.child(ChipItem::new(label.clone()).tone(*tone));
             }

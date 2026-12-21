@@ -5,21 +5,21 @@ mod choice;
 mod chrome;
 mod controls;
 mod feedback;
+mod integrations;
 mod invite;
 mod networks;
 mod rows;
 mod rules;
-mod integrations;
 
 pub use choice::*;
 pub use chrome::*;
 pub use controls::*;
 pub use feedback::*;
+pub use integrations::*;
 pub use invite::*;
 pub use networks::*;
 pub use rows::*;
 pub use rules::*;
-pub use integrations::*;
 
 use std::cell::RefCell;
 use std::rc::Rc;

@@ -37,10 +37,8 @@ impl Component for AdminHome {
             .flatten()
             .and_then(|summary| {
                 let roles = store.status.read().as_ref().and_then(|s| s.admin);
-                let access = super::integrations::Access::of(
-                    roles,
-                    summary.people_admins_create_tokens,
-                );
+                let access =
+                    super::integrations::Access::of(roles, summary.people_admins_create_tokens);
                 access
                     .sees()
                     .then(|| super::integrations::row_value(&summary, access))
