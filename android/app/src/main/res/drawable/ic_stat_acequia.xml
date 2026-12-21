@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status bar icon of the VPN's ongoing notification: the partidor's
+     small-size cut (design/logo/final/acequia-symbol-small-white.svg) in a
+     20 dp live area of a 24 dp canvas, white on transparent (the system
+     tints it; only alpha counts). The 256-unit symbol sits 25.6 units in
+     from each side of a 307.2-unit viewport. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="307.2"
+    android:viewportHeight="307.2">
+    <group
+        android:translateX="25.6"
+        android:translateY="25.6">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M26 16 H134 A10 10 0 0 1 144 26 V56 A26 26 0 0 1 118 82 H26 A10 10 0 0 1 16 72 V26 A10 10 0 0 1 26 16 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M184 16 H230 A10 10 0 0 1 240 26 V134 A10 10 0 0 1 230 144 H200 A26 26 0 0 1 174 118 V26 A10 10 0 0 1 184 16 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M138 174 H230 A10 10 0 0 1 240 184 V230 A10 10 0 0 1 230 240 H122 A10 10 0 0 1 112 230 V200 A26 26 0 0 1 138 174 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M26 112 H56 A26 26 0 0 1 82 138 V230 A10 10 0 0 1 72 240 H26 A10 10 0 0 1 16 230 V122 A10 10 0 0 1 26 112 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M108 128 A20 20 0 1 0 148 128 A20 20 0 1 0 108 128 Z" />
+    </group>
+</vector>
