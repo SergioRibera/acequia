@@ -962,7 +962,14 @@ impl Component for InviteCreatedScreen {
         }
         let id = invite.id;
         page(
-            StackHeader::new("Invitación lista", store.back_action()),
+            StackHeader::new(
+                if invite.link.is_some() || invite.code.len() > 11 {
+                    "Invitación lista"
+                } else {
+                    "Invitación"
+                },
+                store.back_action(),
+            ),
             centered,
             Some(stack_bar(bar, p).into_element()),
         )

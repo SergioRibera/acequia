@@ -85,7 +85,25 @@ fn lab_tour() {
             h.shot(name);
         }
     }
-    let actions: [(&str, Tab, Route, &[&str]); 5] = [
+    let actions: [(&str, Tab, Route, &[&str]); 10] = [
+        (
+            "lab-P18-probar",
+            Tab::Admin,
+            Route::CheckAccess {
+                from: None,
+                to: None,
+            },
+            &["Elegí un dispositivo", "telefono", "Elegí un dispositivo", "pc-lab"],
+        ),
+        ("lab-P23-rol", Tab::Admin, Route::Roles, &["Propietario"]),
+        ("lab-N08-red", Tab::Settings, Route::Networks, &["Activa"]),
+        (
+            "lab-A07-detalle",
+            Tab::Admin,
+            Route::Invites,
+            &["Para ana. 0 de 1 uso; vence en 7 días"],
+        ),
+        ("lab-A10-agregar", Tab::Admin, Route::Groups, &["lab", "Agregar"]),
         ("lab-M11-ping", Tab::Network, Route::Network, &["pc-lab", "Probar conexión"]),
         ("lab-A07-creada", Tab::Admin, Route::NewInvite, &["Crear invitación"]),
         ("lab-A24-dispositivo", Tab::Admin, Route::Users, &["sergio", "pc-lab"]),
@@ -105,4 +123,168 @@ fn lab_tour() {
         }
         h.shot(name);
     }
+}
+
+/// Opens `route` on the phone and waits until `text` shows.
+fn open(lab: &Lab, tab: Tab, route: Route, text: &str) -> Harness {
+    let mut h = Harness::with_backend(phone(Some((tab, route))), lab.backend());
+    h.wait_for(text);
+    h
+}
+
+/// Waits until some text contains `part`.
+fn wait_part(h: &mut Harness, part: &str) {
+    for _ in 0..500 {
+        if h.has_part(part) {
+            return;
+        }
+        h.wait(20);
+    }
+    panic!("no text contains {part:?}: {:?}", h.texts());
+}
+
+/// Red: the device, its peer with owner, group and path, the peer's
+/// detail with access, and a real echo through the tunnel.
+#[test]
+fn lab_home_peer_and_ping() {
+    let lab = Lab::start();
+    let mut h = open(&lab, Tab::Network, Route::Network, "pc-lab");
+    for text in ["Conectado", "telefono", "1 dispositivo", "De sergio, en lab", "Directo"] {
+        assert!(h.has(text), "{text}: {:?}", h.texts());
+    }
+    h.click("pc-lab");
+    h.wait_for("Tenés acceso");
+    assert!(h.has("pc-lab.lab.example"), "{:?}", h.texts());
+    h.click("Probar conexión");
+    wait_part(&mut h, "pc-lab respondió en");
+}
+
+/// DNS, Ajustes, Mis dispositivos and Cuenta as a member of the lab sees
+/// them.
+#[test]
+fn lab_dns_settings_devices_and_account() {
+    let lab = Lab::start();
+    let mut h = open(&lab, Tab::Dns, Route::Dns, "Filtro DNS");
+    wait_part(&mut h, "bloqueos, 24 h");
+    let mut h = open(&lab, Tab::Settings, Route::Settings, "sergio");
+    assert!(h.has("Mis dispositivos"), "{:?}", h.texts());
+    h.click("Mis dispositivos");
+    h.wait_for("Este dispositivo");
+    assert!(h.has("pc-lab") && h.has("telefono"), "{:?}", h.texts());
+    let mut h = open(&lab, Tab::Settings, Route::Account, "sergio");
+    h.wait_for("Cuenta de la organización");
+    assert!(!h.has_part("son de ."), "{:?}", h.texts());
+    let h = open(&lab, Tab::Settings, Route::Diagnostics, "Diagnóstico");
+    assert!(h.has_part("conectado"), "{:?}", h.texts());
+}
+
+/// Usuarios, Grupos and Aprobaciones as the owner.
+#[test]
+fn lab_admin_people_and_groups() {
+    let lab = Lab::start();
+    let mut h = open(&lab, Tab::Admin, Route::Users, "sergio");
+    assert!(h.has("ana") && h.has("Sin cuenta, 0 dispositivos"), "{:?}", h.texts());
+    h.click("sergio");
+    h.wait_for("pc-lab");
+    let mut h = open(&lab, Tab::Admin, Route::Groups, "lab");
+    assert!(h.has("1 persona, 1 regla"), "{:?}", h.texts());
+    h.click("lab");
+    h.wait_for("Reglas que lo usan");
+    let h = open(&lab, Tab::Admin, Route::Approvals, "No hay dispositivos esperando");
+    drop(h);
+    let h = open(&lab, Tab::Admin, Route::Admin, "1 lista");
+    assert!(h.has("1 activa"), "{:?}", h.texts());
+}
+
+/// Invitaciones: listed ones by their `aq-` selector; a new one on a
+/// coordinator without public endpoints shows its code once.
+#[test]
+fn lab_admin_invites() {
+    let lab = Lab::start();
+    let mut h = open(&lab, Tab::Admin, Route::Invites, "Para ana. 0 de 1 uso; vence en 7 días");
+    assert!(
+        h.texts().iter().filter(|t| t.starts_with("aq-")).count() == 3,
+        "{:?}",
+        h.texts()
+    );
+    let before = lab
+        .runtime
+        .block_on(lab.coordinator.invites())
+        .expect("invites")
+        .len();
+    let mut h2 = open(&lab, Tab::Admin, Route::NewInvite, "Crear invitación");
+    h2.click("Crear invitación");
+    h2.wait_for("Copiar");
+    wait_part(&mut h2, "Sin enlace");
+    let code = h2
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("aq-") && t.len() > 20)
+        .expect("the code");
+    assert!(code.parse::<acequia_core::InviteCode>().is_ok(), "{code}");
+    let after = lab
+        .runtime
+        .block_on(lab.coordinator.invites())
+        .expect("invites")
+        .len();
+    assert_eq!(after, before + 1);
+    h.click("Para ana. 0 de 1 uso; vence en 7 días");
+    h.wait_for("Invitación");
+    assert!(h.has("El enlace se mostró una sola vez"), "{:?}", h.texts());
+}
+
+/// Reglas, edición y aplicación como única dueña, Historial en castellano,
+/// Solicitudes vacías, Probar acceso entre los dos equipos.
+#[test]
+fn lab_admin_rules_history_requests_and_check() {
+    let lab = Lab::start();
+    let mut h = open(&lab, Tab::Admin, Route::Rules, "Los equipos del laboratorio se ven entre si");
+    h.click("Los equipos del laboratorio se ven entre si");
+    h.wait_for("Editar regla");
+    h.click("Todo el tráfico");
+    h.click("Elegir puertos");
+    h.click("SSH 22");
+    h.click("Listo");
+    h.click("Revisar cambios");
+    h.wait_for("Aplicar");
+    h.click("Aplicar");
+    wait_part(&mut h, "Regla aplicada");
+    let policy = lab
+        .runtime
+        .block_on(lab.coordinator.policy())
+        .expect("policy")
+        .expect("a policy");
+    assert!(policy.source.contains("22"), "{}", policy.source);
+    let h = open(&lab, Tab::Admin, Route::History, "Editó la regla lab.");
+    assert!(h.has("Creó la regla lab."), "{:?}", h.texts());
+    assert!(h.has("Le dio a sergio el rol Propietario."), "{:?}", h.texts());
+    assert!(!h.has_part("Created"), "{:?}", h.texts());
+    let _ = open(&lab, Tab::Admin, Route::Requests, "No hay solicitudes acá");
+    let mut h = open(
+        &lab,
+        Tab::Admin,
+        Route::CheckAccess {
+            from: None,
+            to: None,
+        },
+        "Desde",
+    );
+    h.click("Elegí un dispositivo");
+    h.click("telefono");
+    h.click("Elegí un dispositivo");
+    h.click_last("pc-lab");
+    wait_part(&mut h, "Permitido");
+}
+
+/// Filtro DNS by group, its lists, and Exit nodes with none offered.
+#[test]
+fn lab_admin_dns_and_exit_nodes() {
+    let lab = Lab::start();
+    let mut h = open(&lab, Tab::Admin, Route::DnsAdmin, "Por grupo");
+    assert!(h.has("1 lista"), "{:?}", h.texts());
+    assert!(!h.has("Pedidos de desbloqueo"), "{:?}", h.texts());
+    h.click("lab");
+    h.wait_for("lists.example");
+    assert!(h.has("LISTAS"), "{:?}", h.texts());
+    let _ = open(&lab, Tab::Admin, Route::ExitNodes, "Ningún dispositivo ofrece salida");
 }

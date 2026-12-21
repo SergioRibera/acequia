@@ -201,6 +201,11 @@ pub trait Backend {
     // ----- admin: access rules (design/policy-editor.md 9.2) -----
     fn rules_list(&self, filter: RuleFilter, query: String) -> Pending<RuleList>;
     fn rule(&self, id: RuleId) -> Pending<Rule>;
+    /// Every live device of the organization, this one included: what
+    /// Probar acceso picks from.
+    fn access_devices(&self) -> Pending<Vec<Peer>>;
+    /// Approves or rejects an exit node someone advertised.
+    fn decide_exit_node(&self, device: DeviceId, approve: bool) -> Pending<Submitted>;
     fn directory_search(
         &self,
         query: String,

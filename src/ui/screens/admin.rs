@@ -115,11 +115,15 @@ impl Component for AdminHome {
                             .on_press(go(Route::Federations))
                             .into_element()
                         }))
-                        .chain([
+                        // Shares reach another organization only through
+                        // federation; without it there is nothing to see.
+                        .chain((federation || o.shares > 0).then(|| {
                             NavRow::new(IconName::Building, "Compartidos")
                                 .trailing(Trailing::Count(o.shares))
                                 .on_press(go(Route::Shares))
-                                .into_element(),
+                                .into_element()
+                        }))
+                        .chain([
                             NavRow::new(IconName::Shield, "Roles")
                                 .on_press(go(Route::Roles))
                                 .into_element(),

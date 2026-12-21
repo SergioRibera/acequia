@@ -1267,6 +1267,12 @@ impl Backend for IpcBackend {
     fn set_role_member(&self, role: Role, user: UserId, member: bool) -> Pending<()> {
         admin::set_role_member(&self.admin(), role, user, member)
     }
+    fn access_devices(&self) -> Pending<Vec<Peer>> {
+        admin::access_devices(&self.admin())
+    }
+    fn decide_exit_node(&self, device: DeviceId, approve: bool) -> Pending<Submitted> {
+        admin::decide_exit_node(&self.admin(), device, approve)
+    }
     fn exit_node_admin(&self) -> Pending<Vec<ExitNodeAdmin>> {
         admin::exit_node_admin(&self.admin())
     }

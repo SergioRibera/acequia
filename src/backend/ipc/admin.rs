@@ -524,7 +524,9 @@ fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> In
             Some(1) => InviteUses::One,
             Some(n) => InviteUses::Many(n),
         },
-        expires_days: i32::try_from(invite.expires_at.saturating_sub(now()) / 86_400)
+        // Whole days left, counting a started one: a week-long invite reads
+        // "7 días" until a full day has passed.
+        expires_days: i32::try_from(invite.expires_at.saturating_sub(now()).saturating_add(86_399) / 86_400)
             .unwrap_or(i32::MAX),
         state: match invite.status {
             core::InviteStatus::Active => InviteState::Active,
@@ -1244,12 +1246,21 @@ pub(super) fn changes_submit(
         let Some(core_change) = a.names(Some(me.device.org()), |n| n.change_back(&change)) else {
             return Err(unknown());
         };
-        let role = Admin::acting_role(&me);
-        match a.submit_core(core_change, note).await? {
-            core::Submitted::Applied { version } => Ok(Submitted::Applied { version }),
+        let submitted = a.submit_core(core_change, note).await?;
+        Ok(a.submitted(&me, submitted))
+    })
+}
+
+impl Admin {
+    /// A submission as the screens show it: applied, or the request with
+    /// who may approve it.
+    fn submitted(&self, me: &core::WhoAmI, submitted: core::Submitted) -> Submitted {
+        match submitted {
+            core::Submitted::Applied { version } => Submitted::Applied { version },
             core::Submitted::Requested { id, .. } => {
+                let role = Self::acting_role(me);
                 let approver = {
-                    let dir = a.ctx.directory();
+                    let dir = self.ctx.directory();
                     dir.members_of(role)
                         .chain(dir.members_of(CoreRole::Owner))
                         .find(|u| *u != me.user)
@@ -1259,12 +1270,54 @@ pub(super) fn changes_submit(
                         })
                         .unwrap_or_default()
                 };
-                Ok(Submitted::Requested {
-                    id: a.ctx.ids().request(id),
+                Submitted::Requested {
+                    id: self.ctx.ids().request(id),
                     approver,
-                })
+                }
             }
         }
+    }
+}
+
+pub(super) fn decide_exit_node(
+    admin: &Admin,
+    device: app::DeviceId,
+    approve: bool,
+) -> Pending<Submitted> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let device = a.remote_device(device)?;
+        let submitted = a
+            .submit_core(core::Change::ExitNodeApprove { device, approve }, String::new())
+            .await?;
+        Ok(a.submitted(&me, submitted))
+    })
+}
+
+pub(super) fn access_devices(admin: &Admin) -> Pending<Vec<app::Peer>> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let this = a.me().await.ok().map(|me| me.device);
+        Ok(a.names(None, |n| {
+            let mut devices: Vec<app::Peer> = n
+                .dir
+                .devices
+                .values()
+                .filter(|d| d.revoked_at.is_none() && !d.pending)
+                .map(|d| app::Peer {
+                    id: n.ids.device(d.id),
+                    name: d.name.to_string(),
+                    kind: app::DeviceKind::Laptop,
+                    owner: n.dir.user_name(d.owner),
+                    groups: d.groups.iter().map(|g| n.dir.group_name(*g)).collect(),
+                    this_device: this == Some(d.id),
+                    path: app::PeerPath::Unknown,
+                })
+                .collect();
+            devices.sort_by(|a, b| (!a.this_device, &a.name).cmp(&(!b.this_device, &b.name)));
+            devices
+        }))
     })
 }
 

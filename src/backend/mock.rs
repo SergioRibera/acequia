@@ -3097,6 +3097,16 @@ impl Backend for MockBackend {
         })
     }
 
+    fn access_devices(&self) -> Pending<Vec<Peer>> {
+        self.read(|w| w.peers.clone())
+    }
+
+    fn decide_exit_node(&self, _device: DeviceId, _approve: bool) -> Pending<Submitted> {
+        self.read(|w| Submitted::Applied {
+            version: w.version + 1,
+        })
+    }
+
     fn exit_node_admin(&self) -> Pending<Vec<ExitNodeAdmin>> {
         self.read(|_| {
             vec![

@@ -30,6 +30,11 @@ pub(super) fn describe(
     };
     match change {
         Change::RuleCreate(spec) => format!("Creó la regla {}.", spec.name),
+        // The coordinator stores a creation as an update of the id drawn
+        // at submission; only its own summary tells them apart.
+        Change::RuleUpdate { rule, .. } if fallback.starts_with("Created ") => {
+            format!("Creó la regla {}.", rule.name)
+        }
         Change::RuleUpdate { rule, .. } => format!("Editó la regla {}.", rule.name),
         Change::RuleDelete { id } => format!("Borró {}.", rule(id)),
         Change::RuleEnable { id, enabled: true } => format!("Activó {}.", rule(id)),

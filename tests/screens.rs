@@ -736,7 +736,7 @@ fn rules_governance() {
         |_| {},
         &[
             "exit-mia",
-            "Revisar",
+            "Aprobar",
             "En línea",
             "Sin conexión",
             "Rechazados (1)",

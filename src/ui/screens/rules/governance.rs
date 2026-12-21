@@ -131,27 +131,12 @@ impl Component for CheckAccessScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
-        let peers = store.peers.read().clone().unwrap_or_default();
-        let candidates: Vec<Peer> = peers
-            .iter()
-            .filter(|p| !p.this_device)
-            .take(8)
-            .cloned()
-            .collect();
-        let default_from = self.from.or_else(|| {
-            candidates
-                .iter()
-                .find(|p| p.name == "lucia-mbp")
-                .map(|p| p.id)
-        });
-        let default_to = self.to.or_else(|| {
-            candidates
-                .iter()
-                .find(|p| p.name == "build-01")
-                .map(|p| p.id)
-        });
-        let from = use_state(|| default_from);
-        let to = use_state(|| default_to);
+        let devices = use_load(|b| b.access_devices());
+        let peers = devices.state.read().ready().cloned().unwrap_or_default();
+        let candidates: Vec<Peer> = peers.clone();
+        let (from, to) = (self.from, self.to);
+        let from = use_state(|| from);
+        let to = use_state(|| to);
         let mut moment = use_state(|| Moment::Now);
         let explanation = use_load(move |b| match (*from.read(), *to.read()) {
             (Some(f), Some(t)) => b.explain(f, t, None, moment.read().clone()),
@@ -696,6 +681,7 @@ impl Component for ExitNodesScreen {
         let p = use_look().palette;
         let store = use_store();
         let nodes = use_load(|b| b.exit_node_admin());
+        let backend = use_backend();
         let body = loaded(
             &nodes.state.read(),
             p,
@@ -709,7 +695,38 @@ impl Component for ExitNodesScreen {
                 if !pending.is_empty() {
                     out.push(caps(&format!("Por aprobar ({})", pending.len()), p).into_element());
                     for n in pending {
-                        let name = n.name.clone();
+                        let decide = |approve: bool| {
+                            let backend = backend.clone();
+                            let name = n.name.clone();
+                            let device = n.device;
+                            move || {
+                                let future = backend.decide_exit_node(device, approve);
+                                let name = name.clone();
+                                crate::ui::store::detach(async move {
+                                    match future.await {
+                                        Ok(crate::backend::Submitted::Applied { .. }) => {
+                                            nodes.reload();
+                                            store.snack(Snack::success(
+                                                "exit",
+                                                if approve {
+                                                    format!("{name} aprobado como exit node")
+                                                } else {
+                                                    format!("{name} rechazado")
+                                                },
+                                            ));
+                                        }
+                                        Ok(_) => store.snack(Snack::info(
+                                            "exit",
+                                            "Solicitud enviada para aprobación",
+                                        )),
+                                        Err(e) => store.snack(Snack::error(
+                                            "exit",
+                                            format!("No se pudo decidir: {e}"),
+                                        )),
+                                    }
+                                });
+                            }
+                        };
                         out.push(
                             card(p)
                                 .child(
@@ -719,19 +736,30 @@ impl Component for ExitNodesScreen {
                                         n.detail.clone(),
                                     )
                                     .tone(TileTone::Warning)
-                                    .end(ResultEnd::Pill("Revisar".into(), PillTone::Wait))
-                                    .on_press(move || {
-                                        store.snack(Snack::info(
-                                            "exit",
-                                            format!(
-                                                "{name}: revisá quién lo ofrece antes de aprobarlo"
-                                            ),
-                                        ));
-                                    }),
+                                    .end(ResultEnd::Pill("Por aprobar".into(), PillTone::Wait)),
+                                )
+                                .child(
+                                    rect()
+                                        .horizontal()
+                                        .spacing(8.)
+                                        .padding((0., 12., 12., 12.))
+                                        .child(Btn::new("Rechazar").secondary().small().on_press(decide(false)))
+                                        .child(Btn::new("Aprobar").small().on_press(decide(true))),
                                 )
                                 .into_element(),
                         );
                     }
+                }
+                if list.is_empty() {
+                    out.push(
+                        EmptyState::new(
+                            IconName::Globe,
+                            "Ningún dispositivo ofrece salida",
+                            "Un equipo de la red se ofrece con acequia exit advertise; después lo aprobás acá.",
+                        )
+                        .into_element(),
+                    );
+                    return out;
                 }
                 out.push(caps(&format!("Activos ({})", active.len()), p).into_element());
                 for n in active {

@@ -770,8 +770,17 @@ fn coordinator_offline_keeps_the_draft() {
 
 #[test]
 fn check_access_moments() {
-    let mut h = Harness::new(opts(Scenario::Admin, Some((Tab::Admin, Route::Rules))));
-    h.click("Probar acceso");
+    use acequia::backend::DeviceId;
+    let mut h = Harness::new(opts(
+        Scenario::Admin,
+        Some((
+            Tab::Admin,
+            Route::CheckAccess {
+                from: Some(DeviceId(102)),
+                to: Some(DeviceId(2)),
+            },
+        )),
+    ));
     assert!(h.has("Permitido"), "{:?}", h.texts());
     h.click("Ahora");
     assert!(h.has("No permitido ahora"));
