@@ -163,6 +163,10 @@ impl Fetcher {
             .timeout(config.timeout)
             .redirect(redirects)
             .user_agent(concat!("acequia-dns/", env!("CARGO_PKG_VERSION")));
+        #[cfg(target_os = "android")]
+        {
+            builder = builder.tls_certs_only(android_roots());
+        }
         if destinations == Destinations::Public {
             // A proxy would resolve and connect on the fetcher's behalf.
             builder = builder
@@ -382,6 +386,16 @@ impl Fetcher {
         }
         Ok(())
     }
+}
+
+/// Mozilla's roots: the platform verifier needs the app's JVM context
+/// on Android, which a tunnel in the app's process is not handed.
+#[cfg(target_os = "android")]
+fn android_roots() -> Vec<reqwest::Certificate> {
+    webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .filter_map(|der| reqwest::Certificate::from_der(der).ok())
+        .collect()
 }
 
 /// Cache file of a list: its pinned hash in hex.
