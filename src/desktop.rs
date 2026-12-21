@@ -485,6 +485,13 @@ thread_local! {
 }
 
 /// Runs a callback on the popover window, on the renderer thread.
+/// Whether the popover window exists (closing it destroys it).
+fn popover_open(ctx: &RendererContext) -> bool {
+    POPOVER_ID
+        .with(Cell::get)
+        .is_some_and(|id| ctx.windows().contains_key(&id))
+}
+
 fn with_popover(ctx: &mut RendererContext, f: impl FnOnce(&winit::window::Window)) {
     let Some(id) = POPOVER_ID.with(Cell::get) else {
         return;
@@ -569,24 +576,30 @@ pub fn run(app: &App) {
         Feed::new(theme_rx),
         Feed::new(link_rx),
     );
-    let mut window = WindowConfig::new(root(config))
-        .with_title("acequia")
-        .with_size(POPOVER.0, POPOVER.1)
-        .with_decorations(false)
-        .with_resizable(false)
-        .with_app_id(env!("ISTMO_APP_BUNDLE_ID"))
-        .with_window_attributes(move |attributes, _| {
-            attributes
-                .with_visible(start_visible)
-                .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
-        })
-        .with_window_handle(|window| POPOVER_ID.with(|id| id.set(Some(window.id()))));
-    if let Some(icon) = istmo::app_icon!() {
-        window = window.with_icon(LaunchConfig::window_icon(icon));
-    }
+    // The popover window, built again when the tray reopens it after it was
+    // closed: Wayland cannot hide a window, so closing destroys it.
+    let make_window = Rc::new(move |visible: bool| {
+        let mut window = WindowConfig::new(root(config.clone()))
+            .with_title("acequia")
+            .with_size(POPOVER.0, POPOVER.1)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_app_id(env!("ISTMO_APP_BUNDLE_ID"))
+            .with_window_attributes(move |attributes, _| {
+                attributes
+                    .with_visible(visible)
+                    .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+            })
+            .with_window_handle(|window| POPOVER_ID.with(|id| id.set(Some(window.id()))));
+        if let Some(icon) = istmo::app_icon!() {
+            window = window.with_icon(LaunchConfig::window_icon(icon));
+        }
+        window
+    });
+    let first_window = make_window(start_visible);
     let mut launch_config = LaunchConfig::new()
         .with_exit_on_close(false)
-        .with_window(window);
+        .with_window(first_window);
     for (name, bytes) in FONTS {
         launch_config = launch_config.with_font(name, bytes);
     }
@@ -596,12 +609,17 @@ pub fn run(app: &App) {
             let visible = Rc::new(Cell::new(start_visible));
             while let Some(command) = popover_rx.next().await {
                 let visible = Rc::clone(&visible);
+                let make_window = Rc::clone(&make_window);
                 let _ = proxy
                     .post_callback(move |ctx| match command {
                         PopoverCommand::Quit => ctx.exit(),
                         PopoverCommand::Hide => {
                             with_popover(ctx, |w| w.set_visible(false));
                             visible.set(false);
+                        }
+                        PopoverCommand::Toggle(_) | PopoverCommand::Show if !popover_open(ctx) => {
+                            ctx.launch_window(make_window(true));
+                            visible.set(true);
                         }
                         PopoverCommand::Toggle(_) if visible.get() => {
                             with_popover(ctx, |w| w.set_visible(false));

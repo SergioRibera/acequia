@@ -183,8 +183,42 @@ impl<T> Feed<T> {
         Self(Rc::new(std::cell::RefCell::new(None)))
     }
 
-    fn take(&self) -> Option<futures_channel::mpsc::UnboundedReceiver<T>> {
-        self.0.borrow_mut().take()
+    /// Takes the receiver for as long as the returned lease lives; a
+    /// window that closes gives it back, so a window opened again (the
+    /// tray reopening the popover) keeps receiving.
+    fn lease(&self) -> Option<Lease<T>> {
+        let rx = self.0.borrow_mut().take()?;
+        Some(Lease {
+            feed: self.clone(),
+            rx: Some(rx),
+        })
+    }
+}
+
+/// A feed's receiver on loan to one window; returned when dropped.
+pub struct Lease<T> {
+    feed: Feed<T>,
+    rx: Option<futures_channel::mpsc::UnboundedReceiver<T>>,
+}
+
+impl<T> Lease<T> {
+    #[expect(
+        clippy::future_not_send,
+        reason = "a lease belongs to one window and is awaited on the UI thread"
+    )]
+    async fn recv(&mut self) -> Option<T> {
+        match self.rx.as_mut() {
+            Some(rx) => rx.next().await,
+            None => None,
+        }
+    }
+}
+
+impl<T> Drop for Lease<T> {
+    fn drop(&mut self) {
+        if let Some(rx) = self.rx.take() {
+            *self.feed.0.borrow_mut() = Some(rx);
+        }
     }
 }
 
@@ -275,10 +309,10 @@ impl Component for Root {
         let system_dark = use_state(|| initial_dark);
         let feed = config.theme_feed.clone();
         use_hook(move || {
-            if let Some(mut rx) = feed.take() {
+            if let Some(mut lease) = feed.lease() {
                 let mut system_dark = system_dark;
                 spawn(async move {
-                    while let Some(dark) = rx.next().await {
+                    while let Some(dark) = lease.recv().await {
                         system_dark.set(dark);
                     }
                 });
@@ -304,9 +338,9 @@ impl Component for Root {
 
         let links = config.links.clone();
         use_hook(move || {
-            if let Some(mut rx) = links.take() {
+            if let Some(mut lease) = links.lease() {
                 spawn(async move {
-                    while let Some(link) = rx.next().await {
+                    while let Some(link) = lease.recv().await {
                         screens::open_link(store, &link);
                     }
                 });
