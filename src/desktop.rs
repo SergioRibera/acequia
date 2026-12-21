@@ -1,6 +1,7 @@
 //! Desktop shell: the istmo runtime with its Rust hosts, the tray icon
 //! (istmo-tray) and the 360 by 600 popover window it opens.
 
+use acequia_i18n::t;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -250,11 +251,11 @@ fn menu(
     networks: &[TrayNetwork],
 ) -> impl istmo_tray::MenuSource<Action = TrayAction> {
     let header = match state {
-        TrayState::Connected => format!("Conectado a {org}"),
-        TrayState::Connecting => "Conectando".to_owned(),
-        TrayState::Attention => "Requiere atención".to_owned(),
-        TrayState::Error => "Servicio no disponible".to_owned(),
-        TrayState::Disconnected => "Desconectado".to_owned(),
+        TrayState::Connected => t!("app-connected-to", org = org),
+        TrayState::Connecting => t!("app-connecting").to_owned(),
+        TrayState::Attention => t!("app-needs-attention").to_owned(),
+        TrayState::Error => t!("app-service-unavailable").to_owned(),
+        TrayState::Disconnected => t!("app-disconnected").to_owned(),
     };
     let connected = matches!(
         state,
@@ -265,12 +266,12 @@ fn menu(
         .separator()
         .item(
             TrayAction::Toggle,
-            if connected { "Desconectar" } else { "Conectar" },
+            if connected { t!("app-disconnect") } else { t!("app-connect") },
         )
         .shortcut("CmdOrCtrl+D")
-        .item(TrayAction::ExitNode, "Exit node")
-        .check(TrayAction::Dns, "Filtro DNS activo", dns)
-        .submenu("Red", |m| {
+        .item(TrayAction::ExitNode, t!("app-exit-node"))
+        .check(TrayAction::Dns, t!("app-dns-filter-on"), dns)
+        .submenu(t!("app-network"), |m| {
             m.each(networks.iter().cloned(), |m, network| {
                 m.check(
                     TrayAction::Network(network.id),
@@ -281,12 +282,12 @@ fn menu(
             })
         })
         .separator()
-        .item(TrayAction::Open, "Abrir acequia")
+        .item(TrayAction::Open, t!("app-open-acequia"))
         .shortcut("CmdOrCtrl+O")
-        .item(TrayAction::Settings, "Ajustes")
+        .item(TrayAction::Settings, t!("app-settings"))
         .shortcut("CmdOrCtrl+,")
         .separator()
-        .item(TrayAction::Quit, "Salir de acequia")
+        .item(TrayAction::Quit, t!("app-quit-acequia"))
         .shortcut("CmdOrCtrl+Q")
 }
 

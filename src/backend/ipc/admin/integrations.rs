@@ -4,6 +4,7 @@
 //! when owners allow it); creating either is a change other owners approve
 //! when there are two or more.
 
+use acequia_i18n::t;
 use acequia_core::control::admin::{
     self as core, AdminCall, AdminReply, PAGE_MAX, RequestBox, WebhookChanges, WebhookSpec,
 };
@@ -177,7 +178,7 @@ fn token_spec(token: &NewToken) -> Result<core::TokenSpec, BackendError> {
             Err(_) => {
                 return Err(BackendError::Invalid(vec![app::FieldError {
                     field: app::Field::Networks,
-                    message: format!("{text} no es una red válida, por ejemplo 203.0.113.0/24."),
+                    message: t!("backend-isn-t-valid-network-for-example", text = text),
                 }]));
             }
         }
@@ -489,7 +490,7 @@ pub(in super::super) fn update_webhook(
             content: differs(current.content == webhook.content).map(|()| webhook.content),
         };
         if changes.is_empty() {
-            return Err(BackendError::Refused("No hay nada que cambiar.".into()));
+            return Err(BackendError::Refused(t!("backend-there-s-nothing-to-change").into()));
         }
         let reply = a.call(AdminCall::WebhookUpdate { id, changes, note }).await;
         a.ctx.invalidate();

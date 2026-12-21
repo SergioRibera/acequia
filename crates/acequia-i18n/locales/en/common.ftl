@@ -15,7 +15,22 @@ month-short = { $month ->
     [11] Nov
    *[12] Dec
 }
-# A day of a month, "Dec 22"; $month is the short name above.
+# Full month names, for dates such as "December 2".
+month-long = { $month ->
+    [1] January
+    [2] February
+    [3] March
+    [4] April
+    [5] May
+    [6] June
+    [7] July
+    [8] August
+    [9] September
+    [10] October
+    [11] November
+   *[12] December
+}
+# A day of a month, "Dec 22"; $month is one of the names above.
 date-day-month = { $month } { $day }
 
 # Counts, with the noun in the right number.

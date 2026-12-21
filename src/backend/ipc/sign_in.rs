@@ -10,6 +10,7 @@
 //! code, which the service redeems with the PKCE verifier only this
 //! process holds.
 
+use acequia_i18n::t;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use acequia_core::control::{
@@ -143,7 +144,7 @@ pub(super) fn sign_in(client: Client, state: JoiningState, name: String) -> Pend
             .find(|provider| provider.name.as_str() == name || provider.id.as_str() == name)
             .map(|provider| provider.id.clone())
             .ok_or_else(|| {
-                BackendError::Refused(format!("{name} no está disponible en esta red."))
+                BackendError::Refused(t!("backend-isn-t-available-on-this-network", name = name))
             })?;
         let registered = matches!(
             client.request_async(&Request::Status).await.map_err(map_error)?,
@@ -200,7 +201,7 @@ pub(super) fn join_open(
             None
         } else {
             Some(acequia_core::DeviceName::try_from(name).map_err(|_| {
-                BackendError::Refused("El nombre del dispositivo no es válido.".into())
+                BackendError::Refused(t!("backend-device-name-isn-t-valid").into())
             })?)
         };
         let enroll = Request::Enroll(Box::new(EnrollRequest {
@@ -241,7 +242,7 @@ async fn browser_login(
         .begin(callback)
         .await
         .map_err(|error| web_auth(&error))?;
-    let invalid = || BackendError::Refused("El inicio de sesión no pudo prepararse.".into());
+    let invalid = || BackendError::Refused(t!("backend-sign-in-couldn-t-be-prepared").into());
     let start = LoginStart {
         provider,
         redirect: LoginRedirect::try_from(flow.redirect_uri()).map_err(|_| invalid())?,
@@ -272,7 +273,7 @@ async fn browser_login(
         .map_err(|error| web_auth(&error))?;
     if callback.provider_error().is_some() {
         return Err(BackendError::Refused(
-            "El proveedor rechazó el inicio de sesión.".into(),
+            t!("backend-provider-refused-sign-in").into(),
         ));
     }
     let code = callback.code().map_err(|error| web_auth(&error))?;
@@ -285,12 +286,12 @@ async fn browser_login(
 fn web_auth(error: &WebAuthError) -> BackendError {
     BackendError::Refused(
         match error {
-            WebAuthError::Cancelled => "Cancelaste el inicio de sesión.",
-            WebAuthError::Timeout => "El inicio de sesión tardó demasiado.",
-            WebAuthError::NoBrowser => "No hay un navegador para iniciar sesión.",
-            WebAuthError::AlreadyInProgress => "Ya hay un inicio de sesión en curso.",
+            WebAuthError::Cancelled => t!("backend-you-canceled-sign-in"),
+            WebAuthError::Timeout => t!("backend-sign-in-took-too-long"),
+            WebAuthError::NoBrowser => t!("backend-there-s-no-browser-to-sign"),
+            WebAuthError::AlreadyInProgress => t!("backend-sign-in-is-already-in-progress"),
             WebAuthError::StateMismatch | WebAuthError::IssuerMismatch => {
-                "La respuesta del inicio de sesión no corresponde a esta red."
+                t!("backend-sign-in-answer-doesn-t-belong")
             }
             WebAuthError::MissingCode
             | WebAuthError::PresentationUnavailable
@@ -298,7 +299,7 @@ fn web_auth(error: &WebAuthError) -> BackendError {
             | WebAuthError::UnknownSession
             | WebAuthError::Unsupported(_)
             | WebAuthError::InvalidArgument(_)
-            | WebAuthError::Backend(_) => "No se pudo iniciar sesión.",
+            | WebAuthError::Backend(_) => t!("backend-couldn-t-sign-in"),
         }
         .into(),
     )
@@ -308,21 +309,21 @@ fn web_auth(error: &WebAuthError) -> BackendError {
 /// registration without an invite.
 pub(super) fn rejection(reason: LoginRejection) -> String {
     match reason {
-        LoginRejection::UnknownProvider => "Ese proveedor no está disponible en esta red.",
-        LoginRejection::Closed => "Esta red solo acepta dispositivos con invitación.",
-        LoginRejection::Invalid => "El inicio de sesión no es válido; probá de nuevo.",
-        LoginRejection::Expired => "El inicio de sesión venció; probá de nuevo.",
-        LoginRejection::NotFinished => "El inicio de sesión no terminó.",
-        LoginRejection::NotAllowed => "Esta cuenta no tiene acceso a la red.",
+        LoginRejection::UnknownProvider => t!("backend-that-provider-isn-t-available-on"),
+        LoginRejection::Closed => t!("backend-this-network-only-accepts-devices-with"),
+        LoginRejection::Invalid => t!("backend-sign-in-isn-t-valid-try"),
+        LoginRejection::Expired => t!("backend-sign-in-expired-try-again"),
+        LoginRejection::NotFinished => t!("backend-sign-in-didn-t-finish"),
+        LoginRejection::NotAllowed => t!("backend-this-account-has-no-access-to"),
         LoginRejection::NoAccount => {
-            "Esta cuenta no es parte de la red; pedí una invitación a quien la administra."
+            t!("backend-this-account-isn-t-part-of")
         }
-        LoginRejection::AlreadyLinked => "Este dispositivo ya pertenece a otra cuenta.",
-        LoginRejection::TooManyDevices => "Tu cuenta llegó al límite de dispositivos.",
-        LoginRejection::ProviderFailed => "El proveedor no confirmó la identidad.",
-        LoginRejection::Limited => "Demasiados intentos; probá más tarde.",
-        LoginRejection::Unavailable => "Esta red no ofrece inicio de sesión.",
-        LoginRejection::Internal => "El coordinador falló; probá más tarde.",
+        LoginRejection::AlreadyLinked => t!("backend-this-device-already-belongs-to-another"),
+        LoginRejection::TooManyDevices => t!("backend-your-account-reached-its-device-limit"),
+        LoginRejection::ProviderFailed => t!("backend-provider-didn-t-confirm-identity"),
+        LoginRejection::Limited => t!("backend-too-many-attempts-try-again-later"),
+        LoginRejection::Unavailable => t!("backend-this-network-doesn-t-offer-sign"),
+        LoginRejection::Internal => t!("backend-coordinator-failed-try-again-later"),
     }
     .to_owned()
 }

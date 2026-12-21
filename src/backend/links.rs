@@ -15,6 +15,7 @@
 //! from a QR code with the platform's camera scanner (istmo's barcode
 //! scanner; phones only).
 
+use acequia_i18n::t;
 use istmo::IstmoError;
 use istmo::plugins::{DeepLinkStream, DeepLinks};
 use istmo_barcode_scanner::{BarcodeScannerClient, ScanConfig, ScanError};
@@ -86,7 +87,7 @@ pub enum ScanProblem {
 pub async fn scan_invite() -> Result<Option<IncomingInvite>, ScanProblem> {
     let client = BarcodeScannerClient::acquire().map_err(|_| ScanProblem::Unavailable)?;
     let scanned = client
-        .scan(ScanConfig::qr("Escaneá el código de la invitación"))
+        .scan(ScanConfig::qr(t!("backend-scan-invitation-code")))
         .await
         .map_err(|error| match ScanError::from(error) {
             ScanError::Unavailable => ScanProblem::Unavailable,
