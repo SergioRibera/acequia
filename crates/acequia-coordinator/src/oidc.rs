@@ -321,6 +321,19 @@ impl Oidc {
             .collect()
     }
 
+    /// The configured name of the provider whose identities are recorded
+    /// under `issuer` (an `OpenID` issuer, or an OAuth 2.0 namespace).
+    #[must_use]
+    pub fn name_of_issuer(&self, issuer: &str) -> Option<String> {
+        self.providers
+            .iter()
+            .find(|provider| match &provider.settings.protocol {
+                Protocol::Oidc(oidc) => oidc.issuer == issuer,
+                Protocol::OAuth2(oauth2) => oauth2.namespace == issuer,
+            })
+            .map(|provider| provider.settings.name.as_str().to_owned())
+    }
+
     /// Whether `id` is configured.
     #[must_use]
     pub fn knows(&self, id: &ProviderId) -> bool {

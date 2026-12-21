@@ -8,7 +8,7 @@
 //! a member without roles may only ask about themselves
 //! ([`AdminCall::WhoAmI`], [`AdminCall::ExplainSelf`],
 //! [`AdminCall::MyPosture`], [`AdminCall::ExitAdvertise`],
-//! [`AdminCall::ExitWithdraw`]).
+//! [`AdminCall::ExitWithdraw`], [`AdminCall::MyAccount`]).
 //!
 //! Every change of access goes through [`AdminCall::Submit`]: it applies as
 //! one policy version when the acting role has one member, and becomes a
@@ -578,6 +578,9 @@ pub enum AdminCall {
         /// The webhook.
         id: WebhookId,
     },
+    /// The session's user's account and their devices. Everyone (not API
+    /// tokens).
+    MyAccount,
 }
 
 /// Groups one invitation may name.
@@ -1704,6 +1707,44 @@ pub enum AdminReply {
         /// Deliveries sent again, oldest first.
         requeued: u32,
     },
+    /// [`AdminCall::MyAccount`].
+    MyAccount(MyAccount),
+}
+
+/// The session's user's account ([`AdminCall::MyAccount`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyAccount {
+    /// The user.
+    pub user: UserId,
+    /// Their name.
+    pub name: String,
+    /// A placeholder nobody signed in as yet (a guest account).
+    pub guest: bool,
+    /// The configured name of the sign-in provider the account is linked
+    /// to, when it is and the provider is still configured.
+    pub provider: Option<String>,
+    /// The contact address the organization holds for the person, when
+    /// it holds one.
+    pub email: Option<String>,
+    /// Their devices that were not revoked, by name.
+    pub devices: Vec<MyDevice>,
+}
+
+/// One device of [`MyAccount`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyDevice {
+    /// Id.
+    pub id: DeviceId,
+    /// Name.
+    pub name: DeviceName,
+    /// Registration (Unix seconds).
+    pub created_at: i64,
+    /// It has a session with the coordinator now.
+    pub online: bool,
+    /// It waits for an admin's approval.
+    pub pending: bool,
+    /// It is the session's own device.
+    pub this: bool,
 }
 
 /// Why a call failed.

@@ -169,6 +169,15 @@ impl<C: Clock> Coordinator<C> {
         }
     }
 
+    /// The configured name of the provider identities under `issuer` come
+    /// from.
+    pub(crate) fn provider_name(&self, issuer: &str) -> Option<String> {
+        self.enrollment
+            .oidc
+            .as_ref()
+            .and_then(|oidc| oidc.name_of_issuer(issuer))
+    }
+
     fn oidc(&self) -> Result<(&Arc<Oidc>, &str), Error> {
         match (&self.enrollment.oidc, &self.enrollment.origin) {
             (Some(oidc), Some(origin)) => Ok((oidc, origin)),

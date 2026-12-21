@@ -63,7 +63,81 @@ on_every_backend!(
     previews_never_stall_netmaps,
     previews_are_kept_and_budgeted,
     submissions_are_budgeted,
+    members_read_their_own_account_and_devices,
 );
+
+/// Every member reads their own account and devices, and nobody else's;
+/// API tokens have no account to read.
+async fn members_read_their_own_account_and_devices(h: Harness) {
+    let laptop = member(&h, "olga", "olga-laptop").await;
+    let phone = h.device("olga-phone", "olga").await;
+    let tablet = h.device("olga-tablet", "olga").await;
+    member(&h, "bob", "bob-laptop").await;
+    h.admin.revoke_device(tablet.id).await.unwrap();
+
+    let reply = h
+        .admin
+        .admin(laptop.id, AdminCall::MyAccount, &|device| {
+            device == phone.id
+        })
+        .await
+        .result
+        .unwrap();
+    let AdminReply::MyAccount(account) = reply else {
+        panic!("not an account: {reply:?}");
+    };
+    assert_eq!(account.user, laptop.owner);
+    assert_eq!(account.name, "olga");
+    assert!(!account.guest);
+    assert_eq!(account.provider, None);
+    assert_eq!(account.email, None);
+    let devices: Vec<(&str, bool, bool)> = account
+        .devices
+        .iter()
+        .map(|device| (device.name.as_str(), device.online, device.this))
+        .collect();
+    assert_eq!(
+        devices,
+        [("olga-laptop", false, true), ("olga-phone", true, false)],
+        "own live devices only, the revoked one and bob's left out"
+    );
+
+    // A device registered with an invitation for a fresh guest.
+    let (_, code) = h
+        .admin
+        .create_invite(acequia_coordinator::NewInvite {
+            target: acequia_coordinator::NewInviteTarget::RandomPlaceholder,
+            max_uses: Some(1),
+            ttl: std::time::Duration::from_hours(1),
+            groups: Vec::new(),
+            approval: acequia_coordinator::model::InviteApproval::None,
+        })
+        .await
+        .unwrap();
+    let registration = h
+        .admin
+        .redeem(&RedeemInvite {
+            code,
+            name: DeviceName::try_from("guest-phone").unwrap(),
+            public_key: h.fresh_key(),
+            outbound_budget: u32::MAX,
+        })
+        .await
+        .unwrap();
+    let guest = registration.record.id();
+    let reply = h
+        .admin
+        .admin(guest, AdminCall::MyAccount, &|_| false)
+        .await
+        .result
+        .unwrap();
+    let AdminReply::MyAccount(account) = reply else {
+        panic!("not an account: {reply:?}");
+    };
+    assert!(account.guest);
+    assert_eq!(account.devices.len(), 1);
+    assert!(account.devices[0].this);
+}
 
 /// A member named `user` with one device.
 async fn member(h: &Harness, user: &str, device: &str) -> Device {
