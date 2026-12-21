@@ -354,10 +354,33 @@ impl Component for Root {
             });
             let mut events = backend.events();
             let switcher_backend = backend.clone();
+            let refetch_backend = backend.clone();
             spawn(async move {
                 while let Some(event) = events.next().await {
                     match event {
-                        BackendEvent::Status(s) => status.set(Some(s)),
+                        BackendEvent::Status(s) => {
+                            // On phones the tunnel runs in another process
+                            // and may not have answered the first reads:
+                            // read the networks and peers again until they
+                            // arrive.
+                            let missing =
+                                networks.peek().as_ref().is_none_or(|n| n.list.is_empty());
+                            status.set(Some(s));
+                            if missing {
+                                let again = refetch_backend.networks();
+                                let again_peers = refetch_backend.peers();
+                                crate::ui::store::detach(async move {
+                                    if let Ok(n) = again.await
+                                        && !n.list.is_empty()
+                                    {
+                                        networks.set(Some(n));
+                                    }
+                                    if let Ok(p) = again_peers.await {
+                                        peers.set(Some(p));
+                                    }
+                                });
+                            }
+                        }
                         BackendEvent::Peers(p) => peers.set(Some(p)),
                         BackendEvent::Approvals(n) => {
                             if let Some(s) = status.write().as_mut() {
