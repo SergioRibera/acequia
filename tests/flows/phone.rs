@@ -183,3 +183,21 @@ fn the_keyboard_lifts_the_field_being_typed_in() {
         "the field stays under the keyboard: label at {label}"
     );
 }
+
+#[test]
+fn closing_the_keyboard_leaves_the_field() {
+    let mut h = Harness::new(phone(Scenario::Member, None));
+    h.click("Buscar dispositivos");
+    h.set_insets(Insets {
+        keyboard: 300.,
+        ..h.insets
+    });
+    // The back gesture hides the keyboard without touching the field.
+    h.set_insets(h.insets);
+    h.wait(50);
+    h.type_text("zq");
+    assert!(
+        !h.has("zq"),
+        "the field kept the focus after the keyboard closed"
+    );
+}

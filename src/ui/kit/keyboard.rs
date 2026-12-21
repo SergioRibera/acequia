@@ -88,6 +88,19 @@ pub fn use_field_tracker() -> FieldTracker {
             tracker.take();
         }
     });
+    // The keyboard closed while this field kept the focus (the back gesture
+    // hides it without leaving the field): give the focus up, as native
+    // fields do, or Freya shows the keyboard again on the next update.
+    let look = use_look();
+    let keyboard_up = look.insets.keyboard_up();
+    let mut was_up = use_state(|| keyboard_up);
+    use_side_effect_with_deps(&keyboard_up, move |&up| {
+        let before = *was_up.peek();
+        was_up.set_if_modified(up);
+        if before && !up && a11y.is_focused() {
+            a11y.request_unfocus();
+        }
+    });
     tracker
 }
 
