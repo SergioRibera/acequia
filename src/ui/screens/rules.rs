@@ -9,6 +9,7 @@ pub use governance::*;
 pub use pickers::*;
 pub use requests::*;
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{loaded, page, pair};
@@ -535,8 +536,8 @@ impl Component for EditorScreen {
                         r.child(hint(
                             format!(
                                 "{} de {}",
-                                crate::ui::kit::count(devices, "dispositivo", "dispositivos"),
-                                crate::ui::kit::count(people, "persona", "personas")
+                                t!("count-devices", count = devices),
+                                t!("count-people", count = people)
                             ),
                             p,
                         ))

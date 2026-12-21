@@ -1,6 +1,7 @@
 //! `NetworkSwitcher` and `NetworkRow` (page 01, used on page 09): the
 //! header that shows the active network and the rows of saved networks.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{Action, IconButton, Spinner, badge, interactive, line, use_interaction};
@@ -66,17 +67,17 @@ pub const fn row_tile(network: &SavedNetwork) -> TileLook {
 
 /// The state word of a row, with its icon and colour (never colour alone).
 #[must_use]
-pub const fn state_label(
+pub fn state_label(
     state: NetworkState,
     p: Palette,
 ) -> (Option<IconName>, &'static str, Color) {
     match state {
-        NetworkState::Active => (Some(IconName::Check), "Activa", p.accent_ink),
-        NetworkState::Dormant => (None, "Desconectada", p.ink_subtle),
-        NetworkState::Pending => (Some(IconName::Clock), "Pendiente", p.warning),
-        NetworkState::Approved => (None, "Aprobada", p.success),
-        NetworkState::NeedsLogin => (Some(IconName::Login), "Iniciar sesión", p.accent),
-        NetworkState::Revoked => (Some(IconName::Ban), "Dada de baja", p.danger),
+        NetworkState::Active => (Some(IconName::Check), t!("kit-active"), p.accent_ink),
+        NetworkState::Dormant => (None, t!("kit-disconnected"), p.ink_subtle),
+        NetworkState::Pending => (Some(IconName::Clock), t!("kit-pending-2"), p.warning),
+        NetworkState::Approved => (None, t!("kit-approved"), p.success),
+        NetworkState::NeedsLogin => (Some(IconName::Login), t!("kit-sign-in"), p.accent),
+        NetworkState::Revoked => (Some(IconName::Ban), t!("kit-removed"), p.danger),
     }
 }
 
@@ -123,8 +124,8 @@ impl Component for NetworkRow {
                 let (icon, word, color) = state_label(n.state, p);
                 (icon, word.to_owned(), color)
             }
-            RowNote::Switching => (None, "Cambiando".to_owned(), p.warning),
-            RowNote::Unreachable => (Some(IconName::Alert), "Sin contacto".to_owned(), p.danger),
+            RowNote::Switching => (None, t!("kit-switching").to_owned(), p.warning),
+            RowNote::Unreachable => (Some(IconName::Alert), t!("kit-no-contact").to_owned(), p.danger),
             RowNote::Used(when) => (None, when.clone(), p.ink_subtle),
         };
         let status: Element = rect()
@@ -181,7 +182,7 @@ impl Component for NetworkRow {
                     .child(line(n.detail(), 12., 400, p.ink_subtle)),
             )
             .maybe_child(more.map(move |action| {
-                IconButton::new(IconName::More, format!("Opciones de {label}"))
+                IconButton::new(IconName::More, t!("kit-options-for", label = label))
                     .on_press(move || action.call())
             }));
         interactive(
@@ -223,8 +224,8 @@ impl Component for NetworkSwitcher {
         let (tile, name, detail, detail_color, switching) = match &self.shows {
             SwitcherShows::Nothing => (
                 network_tile("", TileLook::Muted, 30., p),
-                "Sin red activa".to_owned(),
-                "Elegí una red".to_owned(),
+                t!("kit-no-active-network").to_owned(),
+                t!("kit-choose-network").to_owned(),
                 p.ink_subtle,
                 false,
             ),
@@ -238,7 +239,7 @@ impl Component for NetworkSwitcher {
             SwitcherShows::Switching(n) => (
                 network_tile(&n.initial(), TileLook::Hue(n.hue), 30., p),
                 n.label.clone(),
-                "Cambiando de red".to_owned(),
+                t!("kit-switching-networks").to_owned(),
                 p.warning,
                 true,
             ),
@@ -272,7 +273,7 @@ impl Component for NetworkSwitcher {
                 p.ground
             })
             .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
-            .a11y_alt(format!("Red {name}"))
+            .a11y_alt(t!("kit-network-2", name = name))
             .a11y_builder({
                 let open = self.open;
                 move |node| node.set_expanded(open)

@@ -2,6 +2,7 @@
 //! English summary next to every version and request; the app tells the
 //! same change from its typed form, with the names it knows.
 
+use acequia_i18n::t;
 use std::collections::HashMap;
 
 use acequia_core::RuleId;
@@ -45,11 +46,7 @@ pub(super) fn describe(
         },
         Change::DnsAllowedDomains { group, domains } => format!(
             "Dejó {} permitidos en {}.",
-            crate::ui::kit::count(
-                u64::try_from(domains.len()).unwrap_or(u64::MAX),
-                "dominio",
-                "dominios"
-            ),
+            t!("count-domains", count = u64::try_from(domains.len()).unwrap_or(u64::MAX)),
             dir.group_name(*group)
         ),
         Change::ExitNodeApprove {

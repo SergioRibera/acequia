@@ -1,5 +1,6 @@
 //! Change requests: P13 inbox, P14 review, P15 stale, P16 rejected / MP14.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::super::{loaded, page, pair};
@@ -523,7 +524,7 @@ fn request_body(d: &RequestDetail, changed: bool, p: Palette, store: Store) -> V
         if n == 0 {
             "Nadie".to_owned()
         } else {
-            crate::ui::kit::count(n, "dispositivo", "dispositivos")
+            t!("count-devices", count = n)
         }
     };
     out.push(

@@ -1,6 +1,7 @@
 //! Btn, `IconButton`, Switch, `ChipItem`, Segmented, Input, Search, Avatar,
 //! Badge and Status.
 
+use acequia_i18n::t;
 use freya::animation::{
     AnimNum, AnimatedValue, Ease, Function, OnChange, OnCreation, OnFinish, use_animation,
     use_animation_with_dependencies,
@@ -672,7 +673,7 @@ impl Component for ChipItem {
             .child(text(self.label.clone(), 12., 500, ink).max_lines(1))
             .maybe(removable, |r| r.child(Icon::new(IconName::X, 14., ink)));
         if removable {
-            el = el.a11y_alt(format!("Quitar {}", self.label));
+            el = el.a11y_alt(t!("kit-remove", value = self.label));
         }
         if let Some(b) = border {
             el = el.border(
@@ -1132,7 +1133,7 @@ impl Component for SearchField {
                         .spacing(4.)
                         .maybe(filled, |r| {
                             r.child(
-                                IconButton::new(IconName::X, "Borrar búsqueda")
+                                IconButton::new(IconName::X, t!("kit-clear-search"))
                                     .icon_size(16.)
                                     .color(p.ink_muted)
                                     .on_press(move || {

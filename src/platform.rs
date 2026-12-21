@@ -14,6 +14,7 @@
 //! Android they wait on the Java side, which the UI thread must never
 //! block.
 
+use acequia_i18n::t;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -228,7 +229,7 @@ impl Platform for IstmoPlatform {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let Some(client) = self.autostart.clone() else {
-                return Box::pin(async { Err("no disponible en este sistema".to_owned()) });
+                return Box::pin(async { Err(t!("app-not-available-on-this-system").to_owned()) });
             };
             let changed = offload("acequia-autostart", move || async move {
                 let result = if on {
@@ -247,13 +248,13 @@ impl Platform for IstmoPlatform {
             Box::pin(async move {
                 changed
                     .await
-                    .unwrap_or_else(|_| Err("el sistema no respondió".to_owned()))
+                    .unwrap_or_else(|_| Err(t!("app-system-didn-t-answer").to_owned()))
             })
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             log::debug!("autostart is a desktop setting; asked for {on}");
-            Box::pin(async { Err("solo en escritorio".to_owned()) })
+            Box::pin(async { Err(t!("app-desktop-only").to_owned()) })
         }
     }
 
@@ -289,7 +290,7 @@ impl Platform for IstmoPlatform {
                 Ok(None) => Clipboard::set(fallback)
                     .map(|()| Exported::Copied)
                     .map_err(|e| format!("{e:?}")),
-                Err(_) => Err("el sistema no respondió".to_owned()),
+                Err(_) => Err(t!("app-system-didn-t-answer").to_owned()),
             }
         })
     }

@@ -269,6 +269,7 @@ pub mod __private {
 
     use super::Arg;
 
+    #[derive(Debug)]
     pub struct Wrap<'a, T: ?Sized>(pub &'a T);
 
     pub trait Number: Copy {

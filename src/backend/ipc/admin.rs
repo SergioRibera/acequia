@@ -6,6 +6,7 @@
 //! ([`super::state::Directory`], read page by page and reused for a few
 //! seconds); this module turns them into the coordinator's ids and back.
 
+use acequia_i18n::t;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -2004,7 +2005,7 @@ pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
 fn group_filter(profile: Option<String>, lists: usize) -> String {
     profile.unwrap_or_else(|| match lists {
         0 => "Sin filtro".to_owned(),
-        n => crate::ui::kit::count(u64::try_from(n).unwrap_or(u64::MAX), "lista", "listas"),
+        n => t!("count-lists", count = u64::try_from(n).unwrap_or(u64::MAX)),
     })
 }
 

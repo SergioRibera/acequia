@@ -2,6 +2,7 @@
 //! exit nodes (P24), shares (P25), DNS per group (P26), posture (P27) and
 //! advanced rules (P30).
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::super::{loaded, page, pair};
@@ -455,7 +456,7 @@ impl Component for VersionScreen {
                     if n == 0 {
                         "Nadie".to_owned()
                     } else {
-                        crate::ui::kit::count(n, "dispositivo", "dispositivos")
+                        t!("count-devices", count = n)
                     }
                 };
                 out.push(caps("Al aplicarla", p).into_element());
@@ -822,7 +823,7 @@ impl Component for ExitNodesScreen {
                             ))
                             .child(stat_row(
                                 "Usándolo ahora",
-                                crate::ui::kit::count(n.users_now, "dispositivo", "dispositivos"),
+                                t!("count-devices", count = n.users_now),
                                 p.ink,
                                 p,
                             ))
@@ -991,7 +992,7 @@ impl Component for DnsGroupScreen {
                             .child(effect_tag(Tag::Dns, p))
                             .child(
                                 line(
-                                    crate::ui::kit::count(g.devices, "dispositivo", "dispositivos"),
+                                    t!("count-devices", count = g.devices),
                                     12.,
                                     400,
                                     p.ink_subtle,
@@ -1042,7 +1043,7 @@ impl Component for DnsGroupScreen {
                     .collect();
                 let allowed = format!(
                     "{} para {}",
-                    crate::ui::kit::count(g.allowed, "dominio", "dominios"),
+                    t!("count-domains", count = g.allowed),
                     g.group
                 );
                 vec![

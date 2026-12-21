@@ -15,3 +15,32 @@ month-short = { $month ->
     [11] nov.
    *[12] dic.
 }
+
+# Cantidades, con el sustantivo en el número que corresponde.
+count-devices = { $count ->
+    [one] 1 dispositivo
+   *[other] { $count } dispositivos
+}
+count-domains = { $count ->
+    [one] 1 dominio
+   *[other] { $count } dominios
+}
+count-active-f = { $count ->
+    [one] 1 activa
+   *[other] { $count } activas
+}
+count-active-m = { $count ->
+    [one] 1 activo
+   *[other] { $count } activos
+}
+count-lists = { $count ->
+    [one] 1 lista
+   *[other] { $count } listas
+}
+count-people = { $count ->
+    [one] 1 persona
+   *[other] { $count } personas
+}
+
+# Los dos últimos nombres de una lista: "devs y hogar", "a, b y c".
+list-and = { $rest } y { $last }

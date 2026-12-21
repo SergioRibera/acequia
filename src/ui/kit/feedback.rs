@@ -1,6 +1,7 @@
 //! Banner, `EmptyState`, Dialog, bottom sheet, floating Snackbar, Verdict,
 //! Pill and icon tiles.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{Action, Btn, interactive, line, text, use_interaction};
@@ -331,7 +332,7 @@ impl Component for ConfirmDialog {
                     .main_align(Alignment::end())
                     .spacing(8.)
                     .child(
-                        Btn::new("Cancelar")
+                        Btn::new(t!("kit-cancel"))
                             .secondary()
                             .on_press(move || cancel.call()),
                     )
@@ -640,6 +641,6 @@ pub fn loading(p: Palette) -> Rect {
         .width(Size::fill())
         .height(Size::px(160.))
         .center()
-        .a11y_alt("Cargando".to_owned())
+        .a11y_alt(t!("kit-loading").to_owned())
         .child(super::Spinner::new(22., p.ink_subtle))
 }

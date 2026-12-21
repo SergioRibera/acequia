@@ -2,6 +2,7 @@
 //! once (`SecretField`), the status-code column of activity and delivery
 //! rows, and the list row of tokens, webhooks and deliveries.
 
+use acequia_i18n::t;
 use std::time::Duration;
 
 use freya::prelude::*;
@@ -140,24 +141,24 @@ impl Component for SecretField {
         let trailing = match &self.show {
             SecretShow::Revealed(_) if is_copied => button(
                 Some(IconName::Check),
-                "Copiado",
+                t!("kit-copied"),
                 p.accent_ink,
                 Some(p.accent_subtle),
             ),
             SecretShow::Revealed(_) => {
-                button(Some(IconName::Copy), "Copiar", p.ink_muted, hover_fill)
+                button(Some(IconName::Copy), t!("kit-copy"), p.ink_muted, hover_fill)
             }
             SecretShow::Reveal(_) if self.busy => {
-                button(Some(IconName::Loader), "Mostrar", p.ink_subtle, None)
+                button(Some(IconName::Loader), t!("kit-show"), p.ink_subtle, None)
             }
-            SecretShow::Reveal(_) => button(Some(IconName::Eye), "Mostrar", p.accent, hover_fill),
-            SecretShow::Masked(_) => button(None, "Ya se mostró", p.ink_subtle, None),
+            SecretShow::Reveal(_) => button(Some(IconName::Eye), t!("kit-show"), p.accent, hover_fill),
+            SecretShow::Masked(_) => button(None, t!("kit-already-shown"), p.ink_subtle, None),
         };
         let alt = match &self.show {
-            SecretShow::Revealed(_) if is_copied => "Secreto copiado",
-            SecretShow::Revealed(_) => "Copiar el secreto",
-            SecretShow::Reveal(_) => "Mostrar el secreto una vez",
-            SecretShow::Masked(_) => "El secreto ya se mostró",
+            SecretShow::Revealed(_) if is_copied => t!("kit-secret-copied"),
+            SecretShow::Revealed(_) => t!("kit-copy-secret"),
+            SecretShow::Reveal(_) => t!("kit-show-secret-once"),
+            SecretShow::Masked(_) => t!("kit-secret-was-already-shown"),
         };
         let on_press = self.on_press.clone();
         let revealed = matches!(self.show, SecretShow::Revealed(_));

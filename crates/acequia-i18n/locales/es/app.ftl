@@ -1,0 +1,16 @@
+app-acequia-s-service-isn-t-responding = El servicio de acequia no responde
+app-app-can-t-talk-to-acequia = La app no puede hablar con acequia-service en este equipo.
+app-no-connection-to-coordinator = No hay conexión con el coordinador
+app-nothing-was-applied-try-again-in = No se aplicó nada. Probá de nuevo en un momento.
+app-acequia-didn-t-answer-in-time = acequia no respondió a tiempo
+app-change-may-have-been-applied-check = Puede que el cambio se haya aplicado. Revisalo antes de repetirlo.
+app-not-available-yet = Todavía no está disponible
+app-this-version-of-service-doesn-t = Esta versión del servicio no ofrece este dato.
+app-couldn-t-load = No se pudo cargar
+app-retry = Reintentar
+app-unrestricted = Sin restricciones
+app-optimized = Optimizada
+app-restricted = Restringida
+app-not-available-on-this-system = no disponible en este sistema
+app-system-didn-t-answer = el sistema no respondió
+app-desktop-only = solo en escritorio

@@ -1,5 +1,6 @@
 //! Header (root, stack, stack with action), `TabBar` and `ActionBar`.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{Action, IconButton, avatar, badge, interactive, line, text, use_interaction};
@@ -42,7 +43,7 @@ impl Component for RootHeader {
             .maybe(avatar_state.keyboard_focused(), |r| {
                 r.shadow(p.focus_ring())
             })
-            .a11y_alt("Cuenta".to_owned())
+            .a11y_alt(t!("kit-account").to_owned())
             .child(avatar(&self.initials, 32., p));
         rect()
             .horizontal()
@@ -86,7 +87,7 @@ impl StackHeader {
         Self {
             title: title.into(),
             on_back: None,
-            action: Some((IconName::X, "Cerrar".into(), on_close)),
+            action: Some((IconName::X, t!("kit-close").into(), on_close)),
         }
     }
     #[must_use]
@@ -119,7 +120,7 @@ impl Component for StackHeader {
             })
             .background(p.ground)
             .maybe_child(back.map(|b| {
-                IconButton::new(IconName::ChevronLeft, "Volver").on_press(move || b.call())
+                IconButton::new(IconName::ChevronLeft, t!("kit-back")).on_press(move || b.call())
             }))
             .child(
                 line(self.title.clone(), 16., 600, p.ink)
@@ -146,13 +147,13 @@ impl Component for TabBar {
         let look = use_look();
         let p = look.palette;
         let mut tabs = vec![
-            (Tab::Network, IconName::Network, "Red"),
-            (Tab::Dns, IconName::Filter, "DNS"),
+            (Tab::Network, IconName::Network, t!("kit-network")),
+            (Tab::Dns, IconName::Filter, t!("kit-dns")),
         ];
         if self.admin {
-            tabs.push((Tab::Admin, IconName::Shield, "Admin"));
+            tabs.push((Tab::Admin, IconName::Shield, t!("kit-admin")));
         }
-        tabs.push((Tab::Settings, IconName::Sliders, "Ajustes"));
+        tabs.push((Tab::Settings, IconName::Sliders, t!("kit-settings")));
         let mut row = rect()
             .horizontal()
             .content(Content::flex())
@@ -227,7 +228,7 @@ impl Component for TabItem {
             })
             .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
             .a11y_alt(if self.badge > 0 {
-                format!("{}, {} pendientes", self.label, self.badge)
+                t!("kit-pending", value = self.label, badge = self.badge)
             } else {
                 self.label.to_owned()
             })

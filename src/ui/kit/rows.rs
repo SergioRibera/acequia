@@ -1,6 +1,7 @@
 //! Rows inside cards: `NavRow`, `PeerRow`, field rows, result rows and the
 //! Connection card.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{
@@ -217,13 +218,13 @@ pub const fn device_icon(kind: DeviceKind) -> IconName {
 pub fn path_label(path: &PeerPath) -> (String, Option<String>) {
     let ms = |latency: &Option<u32>| latency.map(|ms| format!("{ms} ms"));
     match path {
-        PeerPath::Direct { latency_ms } => ("Directo".into(), ms(latency_ms)),
-        PeerPath::Relay { latency_ms, .. } => ("Relay".into(), ms(latency_ms)),
-        PeerPath::Online => ("En línea".into(), None),
-        PeerPath::Connecting => ("Conectando".into(), None),
-        PeerPath::Offline { since: Some(since) } => (format!("Visto {since}"), None),
-        PeerPath::Offline { since: None } => ("Fuera de línea".into(), None),
-        PeerPath::Blocked => ("Bloqueado".into(), None),
+        PeerPath::Direct { latency_ms } => (t!("kit-direct").into(), ms(latency_ms)),
+        PeerPath::Relay { latency_ms, .. } => (t!("kit-relay").into(), ms(latency_ms)),
+        PeerPath::Online => (t!("kit-online").into(), None),
+        PeerPath::Connecting => (t!("kit-connecting").into(), None),
+        PeerPath::Offline { since: Some(since) } => (t!("kit-seen", since = since), None),
+        PeerPath::Offline { since: None } => (t!("kit-offline").into(), None),
+        PeerPath::Blocked => (t!("kit-blocked").into(), None),
         PeerPath::Unknown => (String::new(), None),
     }
 }
@@ -244,16 +245,16 @@ pub fn path_parts(path: &PeerPath) -> Vec<String> {
 pub fn owner_phrase(peer: &Peer) -> String {
     let groups = peer.groups.join(", ");
     let who = if peer.this_device {
-        Some("Este dispositivo".to_owned())
+        Some(t!("kit-this-device").to_owned())
     } else if peer.owner.is_empty() {
         None
     } else {
-        Some(format!("De {}", peer.owner))
+        Some(t!("kit-s", owner = peer.owner))
     };
     match (who, groups.is_empty()) {
         (Some(who), true) => who,
-        (Some(who), false) => format!("{who}, en {groups}"),
-        (None, false) => format!("En {groups}"),
+        (Some(who), false) => t!("kit-in", who = who, groups = groups),
+        (None, false) => t!("kit-in-2", groups = groups),
         (None, true) => String::new(),
     }
 }
@@ -436,7 +437,7 @@ impl Component for FieldRow {
             .maybe_child(copy.map(|action| {
                 super::IconButton::new(
                     IconName::Copy,
-                    format!("Copiar {}", self.label.to_lowercase()),
+                    t!("kit-copy-2", to_lowercase = self.label.to_lowercase()),
                 )
                 .icon_size(16.)
                 .on_press(move || action.call())
@@ -631,7 +632,7 @@ impl Component for ConnectionCard {
         let p = use_look().palette;
         let (title, icon, tint, bg, on, enabled) = match &self.connection {
             Connection::Connected => (
-                "Conectado",
+                t!("kit-connected"),
                 IconName::Power,
                 p.status_connected,
                 p.accent_subtle,
@@ -639,7 +640,7 @@ impl Component for ConnectionCard {
                 true,
             ),
             Connection::Connecting { .. } => (
-                "Conectando",
+                t!("kit-connecting"),
                 IconName::Loader,
                 p.status_connecting,
                 p.warning_subtle,
@@ -647,7 +648,7 @@ impl Component for ConnectionCard {
                 true,
             ),
             Connection::Degraded => (
-                "Conectado con avisos",
+                t!("kit-connected-with-warnings"),
                 IconName::Alert,
                 p.status_connecting,
                 p.warning_subtle,
@@ -655,7 +656,7 @@ impl Component for ConnectionCard {
                 true,
             ),
             Connection::Disconnected | Connection::SessionExpired => (
-                "Desconectado",
+                t!("kit-disconnected-2"),
                 IconName::Power,
                 p.ink_subtle,
                 p.sunken,
@@ -663,7 +664,7 @@ impl Component for ConnectionCard {
                 true,
             ),
             Connection::ServiceDown { .. } => (
-                "Servicio no disponible",
+                t!("kit-service-unavailable"),
                 IconName::Alert,
                 p.danger,
                 p.danger_subtle,
@@ -712,7 +713,7 @@ impl Component for ConnectionCard {
                                 .spacing(4.)
                                 .child(line(address, 12., 400, p.ink_subtle))
                                 .maybe_child(copy.map(|action| {
-                                    super::IconButton::new(IconName::Copy, "Copiar dirección")
+                                    super::IconButton::new(IconName::Copy, t!("kit-copy-address"))
                                         .icon_size(12.)
                                         .compact()
                                         .on_press(move || action.call())
@@ -721,7 +722,7 @@ impl Component for ConnectionCard {
                     }),
             )
             .child(
-                Toggle::new(on, "Conexión a la red")
+                Toggle::new(on, t!("kit-network-connection"))
                     .enabled(enabled && action.is_some())
                     .on_change(move || {
                         if let Some(a) = &action {

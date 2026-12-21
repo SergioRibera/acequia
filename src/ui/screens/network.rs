@@ -1,5 +1,6 @@
 //! Red tab: M01 to M13, M22, A01, A24 and P28.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{loaded, page, pair};
@@ -409,11 +410,7 @@ impl Component for NetworkScreen {
                         if filtering {
                             format!("{} de {}", matches.len(), peers.len())
                         } else {
-                            crate::ui::kit::count(
-                                u64::try_from(peers.len()).unwrap_or(u64::MAX),
-                                "dispositivo",
-                                "dispositivos",
-                            )
+                            t!("count-devices", count = u64::try_from(peers.len()).unwrap_or(u64::MAX))
                         },
                         p,
                     )

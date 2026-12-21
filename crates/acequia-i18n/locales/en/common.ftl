@@ -15,3 +15,26 @@ month-short = { $month ->
     [11] Nov
    *[12] Dec
 }
+
+# Counts, with the noun in the right number.
+count-devices = { $count ->
+    [one] 1 device
+   *[other] { $count } devices
+}
+count-domains = { $count ->
+    [one] 1 domain
+   *[other] { $count } domains
+}
+count-active-f = { $count } active
+count-active-m = { $count } active
+count-lists = { $count ->
+    [one] 1 list
+   *[other] { $count } lists
+}
+count-people = { $count ->
+    [one] 1 person
+   *[other] { $count } people
+}
+
+# The last two names of a list: "devs and home", "a, b and c".
+list-and = { $rest } and { $last }

@@ -1,5 +1,6 @@
 //! Admin tab: A02 to A12, A17 to A23.
 
+use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::network::root_header;
@@ -68,7 +69,7 @@ impl Component for AdminHome {
                                 .on_press(go(Route::Approvals))
                                 .into_element(),
                             NavRow::new(IconName::Ticket, "Invitaciones")
-                                .value(crate::ui::kit::count(o.active_invites, "activa", "activas"))
+                                .value(t!("count-active-f", count = o.active_invites))
                                 .on_press(go(Route::Invites))
                                 .into_element(),
                             NavRow::new(IconName::User, "Usuarios")
@@ -94,11 +95,11 @@ impl Component for AdminHome {
                         p,
                         vec![
                             NavRow::new(IconName::Filter, "Filtro DNS")
-                                .value(crate::ui::kit::count(o.dns_lists, "lista", "listas"))
+                                .value(t!("count-lists", count = o.dns_lists))
                                 .on_press(go(Route::DnsAdmin))
                                 .into_element(),
                             NavRow::new(IconName::Globe, "Exit nodes")
-                                .value(crate::ui::kit::count(o.exit_nodes, "activo", "activos"))
+                                .value(t!("count-active-m", count = o.exit_nodes))
                                 .on_press(go(Route::ExitNodes))
                                 .into_element(),
                             counted(
@@ -359,7 +360,7 @@ impl Component for UsersScreen {
                         let detail = match u.state {
                             UserState::Guest => sentence(&[
                                 "Sin cuenta".into(),
-                                crate::ui::kit::count(u.devices, "dispositivo", "dispositivos"),
+                                t!("count-devices", count = u.devices),
                             ]),
                             UserState::Suspended => sentence(&[
                                 u.email.clone().unwrap_or_default(),
@@ -367,7 +368,7 @@ impl Component for UsersScreen {
                             ]),
                             UserState::Active => sentence(&[
                                 u.email.clone().unwrap_or_default(),
-                                crate::ui::kit::count(u.devices, "dispositivo", "dispositivos"),
+                                t!("count-devices", count = u.devices),
                             ]),
                         };
                         let mut chips = rect().horizontal().spacing(6.).padding((4., 0., 0., 0.));
@@ -703,9 +704,9 @@ impl Component for GroupsScreen {
                     .map(|g| {
                         let id = g.id;
                         let mut parts = vec![if g.people > 0 {
-                            crate::ui::kit::count(g.people, "persona", "personas")
+                            t!("count-people", count = g.people)
                         } else {
-                            crate::ui::kit::count(g.devices, "dispositivo", "dispositivos")
+                            t!("count-devices", count = g.devices)
                         }];
                         parts.push(match g.rules {
                             0 => "sin reglas".into(),
@@ -1711,7 +1712,7 @@ impl Component for DnsAdminScreen {
                             format!(
                                 "{}, {} permitidos",
                                 g.filter,
-                                crate::ui::kit::count(g.allowed, "dominio", "dominios")
+                                t!("count-domains", count = g.allowed)
                             )
                         } else {
                             g.filter.clone()
