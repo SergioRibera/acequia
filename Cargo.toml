@@ -357,3 +357,30 @@ option_if_let_else = "allow"
 freya-testing = "0.5"
 # The real-backend flow serves a stand-in service in a temporary directory.
 tempfile.workspace = true
+
+# istmo from git until its next release: the VPN service's foreground
+# notification with its stop action and the battery-optimization state and
+# request (istmo-vpn), and named system settings pages (istmo-opener) are on
+# `main` only, after 0.1.1-alpha.14. Every istmo crate comes from the same
+# revision so the workspace builds one copy of each. The Android Kotlin
+# runtime stays Maven alpha.14: the changes are plugin Kotlin only.
+[patch.crates-io]
+istmo                 = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-android         = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-autostart       = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-clipboard       = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-ios             = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-menu            = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-notifications   = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-opener          = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-share           = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-tray            = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-web-auth        = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }
+istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "96a62251671eaa7384f1081eed8647259206a313" }

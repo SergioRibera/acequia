@@ -3633,8 +3633,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 [[package]]
 name = "istmo"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6fd8b8483f8133edb2a7ed863bc89c6681c8a5a86128c9eaad807813d2764d7"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "istmo-android",
  "istmo-core",
@@ -3646,8 +3645,7 @@ dependencies = [
 [[package]]
 name = "istmo-android"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "405562df22492bae0a0efac4bcc4e560d2966237b51910c765462b944e365ac2"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "android-activity",
  "flume 0.11.1",
@@ -3661,8 +3659,7 @@ dependencies = [
 [[package]]
 name = "istmo-autostart"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd80fa4832efe58b26ec831afa3039599df55fd5fa0a84a0f20abe64526c9b66"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "ashpd",
  "flume 0.11.1",
@@ -3681,8 +3678,7 @@ dependencies = [
 [[package]]
 name = "istmo-barcode-scanner"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e1426108246aa7aeff9c8fefe049836d71615235997670eb050f5a6d924c4bc"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "istmo-build",
  "istmo-core",
@@ -3692,8 +3688,7 @@ dependencies = [
 [[package]]
 name = "istmo-build"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31bf1e8170537799b061ae13507d6be1cebe5a3d13f49c69194effb6486bad1"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "embed-resource",
  "globset",
@@ -3711,8 +3706,7 @@ dependencies = [
 [[package]]
 name = "istmo-clipboard"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b77a18ebe4cbed1b4bac83c4987cac4c6f3f1a22069fb8ce34d8e8c337f6c92d"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "arboard",
  "clipboard-win",
@@ -3728,8 +3722,7 @@ dependencies = [
 [[package]]
 name = "istmo-core"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "693c9bf2ee0e75bf4b6dd7c4af730d99c2c19b661c9b9ea473f146214aea94ea"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "flume 0.11.1",
  "futures-core",
@@ -3744,8 +3737,7 @@ dependencies = [
 [[package]]
 name = "istmo-ios"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad45fd09ca397b18772db9898a05d01d9d38eb6f30597cce3cb6c70061a80db1"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "flume 0.11.1",
  "istmo-core",
@@ -3757,8 +3749,7 @@ dependencies = [
 [[package]]
 name = "istmo-macros"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53a6a2bfa3b0d8b0de3b1914ef9fe2392519641c3aff570a6cde94cc714b034e"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3768,14 +3759,12 @@ dependencies = [
 [[package]]
 name = "istmo-menu"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "409efc687653e34d569af6f532520e8f7812802bddff6037375733cc0e4f0365"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 
 [[package]]
 name = "istmo-notifications"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2caf2d918f3be18f05c91f82c0e97d556573bee5c32e829cd53e07492d94d42c"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "block2 0.6.2",
  "flume 0.11.1",
@@ -3807,8 +3796,7 @@ dependencies = [
 [[package]]
 name = "istmo-opener"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0754574b17c3dfdc803f1f3f768988cbbdb596a8b82b1d97b930fd583888100b"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "flume 0.11.1",
  "istmo-build",
@@ -3819,8 +3807,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0838d4d3ca47d167cd029ba0d68eb62c2d2856c3ddc9bcfbc4cec26e35137d8"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "block2 0.6.2",
  "flume 0.11.1",
@@ -3842,8 +3829,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins-schema"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9339cc791951e978c8756fb29c2a9ac9eda3c9460dfffdaa67241bdb36fcf1f2"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "istmo-build",
 ]
@@ -3851,8 +3837,7 @@ dependencies = [
 [[package]]
 name = "istmo-share"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6128f423f8b11348b07b4c6582f9ef152371f34f42fb92391538df2b15441f7"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "dispatch2",
  "flume 0.11.1",
@@ -3872,8 +3857,7 @@ dependencies = [
 [[package]]
 name = "istmo-tray"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f95505721e585af062bfdc29bd8cefbdac7d199a8a48b844bf3e2337204b08fd"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3897,8 +3881,7 @@ dependencies = [
 [[package]]
 name = "istmo-vpn"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d7e63022c55a0faa8783c037e55a12942e1d52e06b7ff98ebd2ea237fa6f458"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "async-io",
  "core-foundation 0.10.1",
@@ -3921,8 +3904,7 @@ dependencies = [
 [[package]]
 name = "istmo-web-auth"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff12527ab181857184746a6c45e34afb6336dd3ad025f0bf56d5990d886c7461"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "flume 0.11.1",
  "getrandom 0.3.4",
@@ -3939,8 +3921,7 @@ dependencies = [
 [[package]]
 name = "istmo-window"
 version = "0.1.1-alpha.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d35219ec7cd60a5d11cb931850a76792b36136cd739eac5e7fa6a54a0f4b188c"
+source = "git+https://github.com/SergioRibera/istmo?rev=96a62251671eaa7384f1081eed8647259206a313#96a62251671eaa7384f1081eed8647259206a313"
 dependencies = [
  "raw-window-handle",
 ]
