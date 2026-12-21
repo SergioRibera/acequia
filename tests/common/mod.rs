@@ -212,6 +212,9 @@ pub struct Harness {
     scale: f64,
     width: f64,
     link_tx: Option<futures_channel::mpsc::UnboundedSender<String>>,
+    insets_tx: futures_channel::mpsc::UnboundedSender<Insets>,
+    /// The insets the window started with.
+    pub insets: Insets,
 }
 
 impl Harness {
@@ -264,10 +267,12 @@ impl Harness {
                 Insets {
                     top: 44.,
                     bottom: 28.,
+                    keyboard: 0.,
                 },
             ),
         };
         let (link_tx, link_rx) = futures_channel::mpsc::unbounded();
+        let (insets_tx, insets_rx) = futures_channel::mpsc::unbounded();
         for link in &opts.links {
             let _ = link_tx.unbounded_send(link.clone());
         }
@@ -276,6 +281,7 @@ impl Harness {
             platform: services,
             form: opts.form,
             insets,
+            insets_feed: Feed::new(insets_rx),
             theme: ThemeMode::System,
             system_dark: opts.dark,
             theme_feed: Feed::none(),
@@ -307,6 +313,8 @@ impl Harness {
             scale,
             width: f64::from(width),
             link_tx: None,
+            insets_tx,
+            insets,
         };
         harness.settle();
         harness.link_tx = Some(link_tx);
@@ -319,6 +327,12 @@ impl Harness {
         if let Some(tx) = &self.link_tx {
             let _ = tx.unbounded_send(link.to_owned());
         }
+        self.settle();
+    }
+
+    /// The OS reports new insets (the keyboard showing or hiding).
+    pub fn set_insets(&mut self, insets: Insets) {
+        let _ = self.insets_tx.unbounded_send(insets);
         self.settle();
     }
 
@@ -450,6 +464,30 @@ impl Harness {
     pub fn click_header_action(&mut self) {
         let width = self.width;
         self.click_at(width - 28., 28.);
+    }
+
+    /// Centre of the first text `text`, in logical pixels.
+    pub fn position(&mut self, text: &str) -> (f64, f64) {
+        let (x, y) = self
+            .locate(text)
+            .unwrap_or_else(|| panic!("no {text} on screen; texts: {:?}", self.texts()));
+        (x / self.scale, y / self.scale)
+    }
+
+    /// A finger presses at `from` (logical pixels), moves by `dy` in
+    /// `steps` moves `step_ms` apart and lifts.
+    pub fn drag_touch(&mut self, from: (f64, f64), dy: f64, steps: u32, step_ms: u64) {
+        let s = self.scale;
+        let (x, y) = from;
+        self.runner.press_touch((x * s, y * s));
+        self.settle();
+        for i in 1..=steps {
+            let at = y + dy * f64::from(i) / f64::from(steps);
+            self.runner.move_touch((x * s, at * s));
+            self.wait(step_ms);
+        }
+        self.runner.release_touch((x * s, (y + dy) * s));
+        self.settle();
     }
 
     /// Clicks at logical coordinates.

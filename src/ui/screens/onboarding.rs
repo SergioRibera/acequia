@@ -79,12 +79,10 @@ fn column(p: Palette, children: Vec<Element>) -> Rect {
     for c in children {
         inner = inner.child(c);
     }
-    rect().expanded().background(p.ground).child(
-        ScrollView::new()
-            .width(Size::fill())
-            .height(Size::fill())
-            .child(inner),
-    )
+    rect()
+        .expanded()
+        .background(p.ground)
+        .child(crate::ui::kit::KeyboardScroll::new().child(inner))
 }
 
 fn circle(icon: IconName, bg: Color, ink: Color) -> Element {

@@ -184,8 +184,7 @@ pub fn page(header: impl IntoElement, body: Vec<Element>, bar: Option<Element>) 
         .content(Content::flex())
         .child(header)
         .child(
-            ScrollView::new()
-                .width(Size::fill())
+            crate::ui::kit::KeyboardScroll::new()
                 .height(Size::flex(1.))
                 .show_scrollbar(false)
                 .child(content),

@@ -218,10 +218,10 @@ impl Component for EmptyState {
     }
 }
 
-/// A modal layer: scrim plus a centred dialog (tray) or a bottom sheet
-/// (phone, or when `sheet` is asked for).
+/// A modal layer: scrim plus a centred dialog (tray) or a draggable
+/// bottom sheet (phone, or when `sheet` is asked for).
 #[must_use]
-pub fn modal(palette: Palette, sheet: bool, on_dismiss: Action, content: Element) -> Rect {
+pub fn modal(palette: Palette, sheet: bool, on_dismiss: Action, content: Element) -> Element {
     modal_sized(palette, sheet, 312., on_dismiss, content)
 }
 
@@ -233,52 +233,41 @@ pub fn modal_sized(
     width: f32,
     on_dismiss: Action,
     content: Element,
-) -> Rect {
+) -> Element {
+    if sheet {
+        return super::BottomSheet::new(
+            rect()
+                .width(Size::fill())
+                .spacing(16.)
+                .child(content)
+                .into_element(),
+            on_dismiss,
+        )
+        .into_element();
+    }
     let dismiss = on_dismiss;
-    // A bottom sheet goes away when the scrim above it is tapped.
-    let scrim_dismiss = dismiss.clone();
     rect()
         .position(Position::new_global().top(0.).left(0.))
         .layer(Layer::Overlay)
         .width(Size::window_percent(100.))
         .height(Size::window_percent(100.))
         .background(palette.scrim)
-        .main_align(if sheet {
-            Alignment::end()
-        } else {
-            Alignment::center()
-        })
+        .main_align(Alignment::center())
         .cross_align(Alignment::center())
-        .padding(if sheet {
-            Gaps::new_all(0.)
-        } else {
-            Gaps::new_all(16.)
-        })
+        .padding(Gaps::new_all(16.))
         .on_key_down(move |e: Event<KeyboardEventData>| {
             if e.key == Key::Named(NamedKey::Escape) {
                 dismiss.call();
             }
         })
-        .maybe(sheet, |r| r.on_press(move |_| scrim_dismiss.call()))
         .child(
             rect()
                 .width(Size::fill())
-                .max_width(Size::px(if sheet { 600. } else { width }))
-                .maybe(sheet, |r| {
-                    r.on_press(|e: Event<PressEventData>| e.stop_propagation())
-                })
+                .max_width(Size::px(width))
                 .background(palette.surface)
-                .padding(if sheet {
-                    Gaps::new(8., 20., 34., 20.)
-                } else {
-                    Gaps::new(20., 20., 16., 20.)
-                })
+                .padding(Gaps::new(20., 20., 16., 20.))
                 .spacing(16.)
-                .corner_radius(if sheet {
-                    CornerRadius::new(16., 16., 0., 0.)
-                } else {
-                    CornerRadius::new_all(14.)
-                })
+                .corner_radius(CornerRadius::new_all(14.))
                 .border(
                     Border::new()
                         .width(1.)
@@ -287,19 +276,9 @@ pub fn modal_sized(
                 )
                 .shadow(palette.elevation(8., 24., 0.2))
                 .a11y_role(AccessibilityRole::Dialog)
-                .maybe(sheet, |r| {
-                    r.child(
-                        rect().width(Size::fill()).center().child(
-                            rect()
-                                .width(Size::px(36.))
-                                .height(Size::px(5.))
-                                .corner_radius(3.)
-                                .background(palette.border),
-                        ),
-                    )
-                })
                 .child(content),
         )
+        .into_element()
 }
 
 /// Confirm dialog: title naming the object, body naming the consequence.

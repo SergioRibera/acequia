@@ -157,6 +157,8 @@ pub struct UiConfig {
     pub platform: PlatformHandle,
     pub form: FormFactor,
     pub insets: Insets,
+    /// Later changes of the insets (rotation, the keyboard showing).
+    pub insets_feed: Feed<Insets>,
     pub theme: ThemeMode,
     /// Whether the OS theme is dark when the window opens.
     pub system_dark: bool,
@@ -358,16 +360,30 @@ impl Component for Root {
                 insets: config.insets,
             })
         });
+        let _ = crate::ui::kit::ActiveField::provide();
+        let initial_insets = config.insets;
+        let insets_state = use_state(|| initial_insets);
+        let insets_feed = config.insets_feed.clone();
+        use_hook(move || {
+            if let Some(mut lease) = insets_feed.lease() {
+                let mut insets_state = insets_state;
+                spawn(async move {
+                    while let Some(insets) = lease.recv().await {
+                        insets_state.set_if_modified(insets);
+                    }
+                });
+            }
+        });
         let form = config.form;
-        let insets = config.insets;
         use_side_effect(move || {
             let palette = store.theme.read().palette(*system_dark.read());
             look.set_if_modified(Look {
                 palette,
                 form,
-                insets,
+                insets: *insets_state.read(),
             });
         });
+        let insets = *insets_state.read();
 
         let links = config.links.clone();
         use_hook(move || {
@@ -525,11 +541,11 @@ impl Component for Root {
                     .key(lang.tag())
                     .child(body),
             )
-            .maybe(insets.bottom > 0., |r| {
+            .maybe(insets.bottom_clear() > 0., |r| {
                 r.child(
                     rect()
                         .width(Size::fill())
-                        .height(Size::px(insets.bottom))
+                        .height(Size::px(insets.bottom_clear()))
                         .background(p.ground),
                 )
             })
@@ -661,7 +677,10 @@ impl Component for Tabs {
         let admin = status.as_ref().and_then(|s| s.admin).is_some();
         let badge = status.as_ref().map_or(0, |s| s.pending_approvals);
         let route = nav.current().clone();
-        let hides = route.hides_tabs();
+        // The tab bar steps aside while the keyboard is up, so the field
+        // being typed in keeps the room above the keyboard.
+        let keyboard = crate::ui::theme::use_look().insets.keyboard_up();
+        let hides = route.hides_tabs() || keyboard;
         let tabs: Vec<Tab> = if admin {
             vec![Tab::Network, Tab::Dns, Tab::Admin, Tab::Settings]
         } else {
@@ -755,10 +774,12 @@ impl Component for SnackHost {
             0.
         } else if route.hides_tabs() {
             61.
+        } else if look.insets.keyboard_up() {
+            0.
         } else {
             57.
         };
-        let bottom = bar + 12. + look.insets.bottom;
+        let bottom = bar + 12. + look.insets.bottom_clear();
         rect()
             .position(Position::new_global().bottom(bottom).left(0.))
             .layer(Layer::Overlay)

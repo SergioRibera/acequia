@@ -774,7 +774,7 @@ pub fn settings_rows(store: Store, platform: &PlatformHandle, always_on: Action)
 
 /// AS03: what "VPN siempre activa" does and where to turn it on.
 #[must_use]
-pub fn always_on_sheet(platform: &PlatformHandle, close: Action, p: Palette) -> Rect {
+pub fn always_on_sheet(platform: &PlatformHandle, close: Action, p: Palette) -> Element {
     let platform = platform.clone();
     modal(
         p,

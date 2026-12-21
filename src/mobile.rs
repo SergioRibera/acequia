@@ -11,21 +11,56 @@ use crate::platform::IstmoPlatform;
 use crate::ui::shell::Feed;
 use crate::ui::theme::{FONT_FAMILY, FONTS, FormFactor, Insets};
 
-/// Insets reported by the OS, or the boards' status bar and home indicator.
-fn insets() -> Insets {
-    istmo::plugins::SafeArea::acquire()
+/// What the OS reports, in logical pixels.
+const fn insets_of(s: istmo::plugins::SafeAreaInsets) -> Insets {
+    let padding = s.padding();
+    Insets {
+        top: padding.top,
+        bottom: padding.bottom,
+        keyboard: s.ime.bottom,
+    }
+}
+
+/// Insets until the OS reports them: none on Android, whose activity
+/// publishes them before the first frame; the boards' status bar and home
+/// indicator elsewhere.
+const UNREPORTED: Insets = if cfg!(target_os = "android") {
+    Insets {
+        top: 0.,
+        bottom: 0.,
+        keyboard: 0.,
+    }
+} else {
+    Insets {
+        top: 44.,
+        bottom: 28.,
+        keyboard: 0.,
+    }
+};
+
+/// The insets now, and every later change (bars, rotation, the keyboard's
+/// animation) as a feed.
+fn follow_insets() -> (Insets, Feed<Insets>) {
+    let Ok(safe_area) = istmo::plugins::SafeArea::acquire() else {
+        return (UNREPORTED, Feed::none());
+    };
+    let now = safe_area
+        .current()
         .ok()
-        .and_then(|s| s.current().ok().flatten())
-        .map_or(
-            Insets {
-                top: 44.,
-                bottom: 28.,
-            },
-            |s| Insets {
-                top: s.system_bars.top.max(s.display_cutout.top),
-                bottom: s.system_bars.bottom,
-            },
-        )
+        .flatten()
+        .map_or(UNREPORTED, insets_of);
+    let (tx, rx) = ui_channel::<Insets>();
+    let stream = safe_area.stream();
+    let _ = std::thread::Builder::new()
+        .name("acequia-insets".into())
+        .spawn(move || {
+            while let Ok(s) = stream.recv() {
+                if tx.send(insets_of(s)).is_err() {
+                    return;
+                }
+            }
+        });
+    (now, Feed::new(rx))
 }
 
 impl App {
@@ -74,10 +109,12 @@ fn run(app: &App) {
     // The interface languages of the system (or of this app, Android 13+).
     let (language_tx, language_rx) = ui_channel::<Vec<String>>();
     let languages = app.system_languages(move |languages| language_tx.send(languages).is_ok());
+    let (insets, insets_feed) = follow_insets();
     let config = app.config(
         platform,
         FormFactor::Phone,
-        insets(),
+        insets,
+        insets_feed,
         dark,
         Feed::new(theme_rx),
         Feed::new(link_rx),

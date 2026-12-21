@@ -103,13 +103,14 @@ impl App {
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
-        reason = "what each shell gathers from the OS before opening a window"
+        reason = "each is one thing the platform shell knows at start: services, form, insets and theme now and their later changes, links"
     )]
     pub fn config(
         &self,
         platform: Rc<IstmoPlatform>,
         form: FormFactor,
         insets: Insets,
+        insets_feed: Feed<Insets>,
         system_dark: bool,
         theme_feed: Feed<bool>,
         links: Feed<String>,
@@ -121,6 +122,7 @@ impl App {
             platform: PlatformHandle(platform),
             form,
             insets,
+            insets_feed,
             theme: ThemeMode::System,
             system_dark,
             theme_feed,

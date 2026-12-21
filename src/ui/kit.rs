@@ -7,9 +7,11 @@ mod controls;
 mod feedback;
 mod integrations;
 mod invite;
+mod keyboard;
 mod networks;
 mod rows;
 mod rules;
+mod sheet;
 
 pub use choice::*;
 pub use chrome::*;
@@ -17,9 +19,11 @@ pub use controls::*;
 pub use feedback::*;
 pub use integrations::*;
 pub use invite::*;
+pub use keyboard::*;
 pub use networks::*;
 pub use rows::*;
 pub use rules::*;
+pub use sheet::*;
 
 use std::cell::RefCell;
 
