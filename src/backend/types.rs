@@ -267,7 +267,10 @@ pub struct Diagnostics {
     pub service: String,
     pub service_ok: bool,
     pub coordinator: String,
-    pub nat: String,
+    /// The NAT in front of the device, when known.
+    pub nat: Option<String>,
+    /// The last problem the node met, if any.
+    pub last_error: Option<String>,
     pub interface: String,
 }
 
@@ -1208,9 +1211,24 @@ pub struct DnsProfile {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DnsAdmin {
     pub profiles: Vec<DnsProfile>,
+    /// Every group with what filters its DNS.
+    pub groups: Vec<DnsGroupRow>,
     pub allowed_domains: u32,
-    pub unblock_requests: u32,
-    pub enforced: bool,
+    /// Unblock requests waiting; `None` where nobody can ask for one.
+    pub unblock_requests: Option<u32>,
+    /// Whether members may pause the filter; `None` where it cannot be
+    /// enforced.
+    pub enforced: Option<bool>,
+}
+
+/// One group in the DNS admin list.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DnsGroupRow {
+    pub id: GroupId,
+    pub name: String,
+    /// Its profile, its own lists ("2 listas") or "Sin filtro".
+    pub filter: String,
+    pub allowed: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -1232,7 +1250,11 @@ pub struct DnsGroup {
     pub group: String,
     pub devices: u32,
     pub enabled: bool,
+    /// The profile's name, or what filters the group without one ("2
+    /// listas", "Sin filtro").
     pub profile: String,
+    /// Whether the lists come from a profile.
+    pub from_profile: bool,
     pub summary: String,
     pub lists: Vec<BlockList>,
     pub allowed: u32,

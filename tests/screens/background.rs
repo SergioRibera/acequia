@@ -95,7 +95,7 @@ fn flow(o: &Opts, prefix: &str) {
     check(
         &h,
         "AP04",
-        &["acequia está conectada", "Bloqueados", "Corregir"],
+        &["acequia está conectada", "Bloqueadas", "Corregir"],
     );
     h.shot(&format!("{prefix}04-listo-con-pendientes"));
 }
@@ -111,7 +111,7 @@ fn permission_flow_dark() {
 }
 
 fn settings(o: Opts, name: &str, expect: &[&str]) {
-    let mut h = Harness::new(o);
+    let mut h = Harness::with(o, phone_name);
     check(&h, name, expect);
     h.shot(name);
 }
@@ -126,7 +126,7 @@ fn background_settings() {
             "Segundo plano",
             "Activada",
             "Sin restricciones",
-            "Permitidos",
+            "Permitidas",
         ],
     );
     let blocked = BackgroundState {
@@ -136,7 +136,7 @@ fn background_settings() {
     settings(
         android(blocked, true, at_settings.clone()),
         "AS02-ajustes-restringido",
-        &["Optimizada", "Sin confirmar", "Bloqueados", "Desactivada"],
+        &["Optimizada", "Sin confirmar", "Bloqueadas", "Desactivada"],
     );
     settings(
         dark(android(blocked, true, at_settings.clone())),
@@ -181,7 +181,7 @@ fn home_banner() {
         "AD-AH01-red-con-aviso-de-segundo-plano",
         &["Corregir"],
     );
-    let mut h = Harness::new(android(restricted(), true, None));
+    let mut h = Harness::with(android(restricted(), true, None), phone_name);
     check(&h, "AH02", &["Corregir"]);
     h.platform.allowed.set(Some(BackgroundState {
         vendor_autostart: false,
@@ -197,4 +197,9 @@ fn home_banner() {
     );
     assert!(!h.has("Corregir"), "{:?}", h.texts());
     h.shot("AH02-red-segundo-plano-corregido");
+}
+
+/// These boards are a phone's: its device is named like one.
+fn phone_name(backend: &acequia::backend::mock::MockBackend) {
+    backend.with_world(|world| world.name_this_device("telefono-sergio"));
 }

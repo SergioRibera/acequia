@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+pub mod lab;
 #[cfg(unix)]
 pub mod service;
 

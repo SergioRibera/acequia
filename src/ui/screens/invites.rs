@@ -861,6 +861,25 @@ impl Component for InviteCreatedScreen {
                 })
                 .into_element(),
             ),
+            // Right after creation on a coordinator without public
+            // endpoints: no link, only the code, shown once like a link.
+            (None, InviteState::Active) if invite.code.len() > 11 => {
+                body.push(once_note(p, phone));
+                let code = invite.code.clone();
+                let copier = platform.clone();
+                body.push(
+                    InviteLink::new(invite.code.clone())
+                        .on_copy(move || copier.copy_secret(&code))
+                        .into_element(),
+                );
+                body.push(
+                    crate::ui::kit::hint(
+                        "Sin enlace: el coordinador no publica una dirección para invitaciones. La otra persona lo pega en Tengo un enlace o código, junto con la dirección del coordinador.",
+                        p,
+                    )
+                    .into_element(),
+                );
+            }
             (None, InviteState::Active) => body.push(
                 crate::ui::kit::Banner::new(
                     crate::ui::kit::Tone::Info,
@@ -943,7 +962,14 @@ impl Component for InviteCreatedScreen {
         }
         let id = invite.id;
         page(
-            StackHeader::new("Invitación lista", store.back_action()),
+            StackHeader::new(
+                if invite.link.is_some() || invite.code.len() > 11 {
+                    "Invitación lista"
+                } else {
+                    "Invitación"
+                },
+                store.back_action(),
+            ),
             centered,
             Some(stack_bar(bar, p).into_element()),
         )

@@ -68,7 +68,7 @@ impl Component for AdminHome {
                                 .on_press(go(Route::Approvals))
                                 .into_element(),
                             NavRow::new(IconName::Ticket, "Invitaciones")
-                                .value(format!("{} activas", o.active_invites))
+                                .value(crate::ui::kit::count(o.active_invites, "activa", "activas"))
                                 .on_press(go(Route::Invites))
                                 .into_element(),
                             NavRow::new(IconName::User, "Usuarios")
@@ -94,11 +94,11 @@ impl Component for AdminHome {
                         p,
                         vec![
                             NavRow::new(IconName::Filter, "Filtro DNS")
-                                .value(format!("{} listas", o.dns_lists))
+                                .value(crate::ui::kit::count(o.dns_lists, "lista", "listas"))
                                 .on_press(go(Route::DnsAdmin))
                                 .into_element(),
                             NavRow::new(IconName::Globe, "Exit nodes")
-                                .value(format!("{} activos", o.exit_nodes))
+                                .value(crate::ui::kit::count(o.exit_nodes, "activo", "activos"))
                                 .on_press(go(Route::ExitNodes))
                                 .into_element(),
                             counted(
@@ -134,11 +134,15 @@ impl Component for AdminHome {
                             .on_press(go(Route::Federations))
                             .into_element()
                         }))
-                        .chain([
+                        // Shares reach another organization only through
+                        // federation; without it there is nothing to see.
+                        .chain((federation || o.shares > 0).then(|| {
                             NavRow::new(IconName::Building, "Compartidos")
                                 .trailing(Trailing::Count(o.shares))
                                 .on_press(go(Route::Shares))
-                                .into_element(),
+                                .into_element()
+                        }))
+                        .chain([
                             NavRow::new(IconName::Shield, "Roles")
                                 .on_press(go(Route::Roles))
                                 .into_element(),
@@ -355,7 +359,7 @@ impl Component for UsersScreen {
                         let detail = match u.state {
                             UserState::Guest => sentence(&[
                                 "Sin cuenta".into(),
-                                format!("{} dispositivo", u.devices),
+                                crate::ui::kit::count(u.devices, "dispositivo", "dispositivos"),
                             ]),
                             UserState::Suspended => sentence(&[
                                 u.email.clone().unwrap_or_default(),
@@ -363,7 +367,7 @@ impl Component for UsersScreen {
                             ]),
                             UserState::Active => sentence(&[
                                 u.email.clone().unwrap_or_default(),
-                                format!("{} dispositivos", u.devices),
+                                crate::ui::kit::count(u.devices, "dispositivo", "dispositivos"),
                             ]),
                         };
                         let mut chips = rect().horizontal().spacing(6.).padding((4., 0., 0., 0.));
@@ -477,7 +481,9 @@ impl Component for UserScreen {
                                 .width(Size::flex(1.))
                                 .spacing(2.)
                                 .child(line(s.name.clone(), 14., 600, p.ink))
-                                .child(meta(&detail, 12., p.ink_subtle)),
+                                .maybe(!sentence(&detail).is_empty(), |r| {
+                                    r.child(meta(&detail, 12., p.ink_subtle))
+                                }),
                         )
                         .into_element(),
                 ];
@@ -697,9 +703,9 @@ impl Component for GroupsScreen {
                     .map(|g| {
                         let id = g.id;
                         let mut parts = vec![if g.people > 0 {
-                            format!("{} personas", g.people)
+                            crate::ui::kit::count(g.people, "persona", "personas")
                         } else {
-                            format!("{} dispositivos", g.devices)
+                            crate::ui::kit::count(g.devices, "dispositivo", "dispositivos")
                         }];
                         parts.push(match g.rules {
                             0 => "sin reglas".into(),
@@ -1307,25 +1313,29 @@ impl Component for InfrastructureScreen {
                             .collect(),
                     )
                     .into_element(),
-                    section("Relays y exit nodes", p).into_element(),
-                    rows(
-                        p,
-                        i.relays
-                            .iter()
-                            .map(|n| {
-                                node_row(
-                                    n,
-                                    if n.exit {
-                                        IconName::Exit
-                                    } else {
-                                        IconName::Route
-                                    },
-                                )
-                            })
-                            .collect(),
-                    )
-                    .into_element(),
                 ];
+                if !i.relays.is_empty() {
+                    out.push(section("Relays y exit nodes", p).into_element());
+                    out.push(
+                        rows(
+                            p,
+                            i.relays
+                                .iter()
+                                .map(|n| {
+                                    node_row(
+                                        n,
+                                        if n.exit {
+                                            IconName::Exit
+                                        } else {
+                                            IconName::Route
+                                        },
+                                    )
+                                })
+                                .collect(),
+                        )
+                        .into_element(),
+                    );
+                }
                 if let Some(down) = &i.warning {
                     out.push(
                         Banner::new(
@@ -1673,7 +1683,7 @@ impl Component for DnsAdminScreen {
             p,
             move || dns.reload(),
             |d| {
-                let profiles = d
+                let profiles: Vec<Element> = d
                     .profiles
                     .iter()
                     .map(|pr| {
@@ -1692,31 +1702,63 @@ impl Component for DnsAdminScreen {
                             .into_element()
                     })
                     .collect();
-                let on = enforced.read().unwrap_or(d.enforced);
-                vec![
-                    section("Perfiles", p).into_element(),
-                    rows(p, profiles).into_element(),
-                    rows(
-                        p,
-                        vec![
-                            NavRow::new(IconName::Check, "Dominios permitidos")
-                                .trailing(Trailing::Count(d.allowed_domains))
-                                .on_press(move || store.go(Route::DnsGroup(GroupId(10))))
-                                .into_element(),
-                            NavRow::new(IconName::Bell, "Pedidos de desbloqueo")
-                                .trailing(Trailing::Badge(d.unblock_requests))
-                                .on_press(move || {
-                                    store.snack(Snack::info("unblock", "3 pedidos de devs"));
-                                })
-                                .into_element(),
-                            NavRow::new(IconName::Lock, "Exigir el filtro (no se puede pausar)")
-                                .trailing(Trailing::Toggle { on, locked: false })
-                                .on_press(move || enforced.set(Some(!on)))
-                                .into_element(),
-                        ],
-                    )
-                    .into_element(),
-                ]
+                let groups: Vec<Element> = d
+                    .groups
+                    .iter()
+                    .map(|g| {
+                        let id = g.id;
+                        let detail = if g.allowed > 0 {
+                            format!(
+                                "{}, {} permitidos",
+                                g.filter,
+                                crate::ui::kit::count(g.allowed, "dominio", "dominios")
+                            )
+                        } else {
+                            g.filter.clone()
+                        };
+                        ResultRow::new(IconName::Users, g.name.clone(), detail)
+                            .on_press(move || store.go(Route::DnsGroup(id)))
+                            .into_element()
+                    })
+                    .collect();
+                let mut settings = Vec::new();
+                if let Some(waiting) = d.unblock_requests {
+                    settings.push(
+                        NavRow::new(IconName::Bell, "Pedidos de desbloqueo")
+                            .trailing(Trailing::Badge(waiting))
+                            .into_element(),
+                    );
+                }
+                if let Some(saved) = d.enforced {
+                    let on = enforced.read().unwrap_or(saved);
+                    settings.push(
+                        NavRow::new(IconName::Lock, "Exigir el filtro (no se puede pausar)")
+                            .trailing(Trailing::Toggle { on, locked: false })
+                            .on_press(move || enforced.set(Some(!on)))
+                            .into_element(),
+                    );
+                }
+                let mut out = Vec::new();
+                if !profiles.is_empty() {
+                    out.push(section("Perfiles", p).into_element());
+                    out.push(rows(p, profiles).into_element());
+                }
+                out.push(section("Por grupo", p).into_element());
+                if groups.is_empty() {
+                    out.push(
+                        hint(
+                            "Todavía no hay grupos. El filtro DNS se asigna a un grupo.",
+                            p,
+                        )
+                        .into_element(),
+                    );
+                } else {
+                    out.push(rows(p, groups).into_element());
+                }
+                if !settings.is_empty() {
+                    out.push(rows(p, settings).into_element());
+                }
+                out
             },
         );
         page(

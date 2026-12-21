@@ -15,6 +15,7 @@ mod networks;
 mod notices;
 mod sign_in;
 mod state;
+mod summary;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -897,18 +898,24 @@ impl Backend for IpcBackend {
             let Reply::Status(status) = call.await? else {
                 return Err(unexpected());
             };
+            let session = match &status.session {
+                SessionState::Connected => "conectado",
+                SessionState::PendingApproval => "esperando aprobación",
+                SessionState::Connecting => "conectando",
+                SessionState::Idle => "sin sesión",
+                SessionState::Disconnected { .. } => "reconectando",
+                SessionState::Stopped { .. } => "sesión terminada",
+            };
             let coordinator = match &status.login {
-                LoginState::LoggedIn(me) => me.coordinator.to_string(),
+                LoginState::LoggedIn(me) => format!("{}, {session}", me.coordinator),
                 _ => "Sin red".into(),
             };
             Ok(Diagnostics {
                 service: format!("Corriendo, versión {}", status.version),
                 service_ok: true,
                 coordinator,
-                nat: status
-                    .last_error
-                    .clone()
-                    .unwrap_or_else(|| "Sin errores".into()),
+                nat: None,
+                last_error: status.last_error.clone(),
                 interface: match &status.tunnel {
                     TunnelState::Up { interface } => interface.clone(),
                     TunnelState::Down => "Apagada".into(),
@@ -1141,6 +1148,7 @@ impl Backend for IpcBackend {
     }
     fn infrastructure(&self) -> Pending<Infrastructure> {
         let call = self.call(Request::Status);
+        let exits = self.call(Request::ExitNodes);
         Box::pin(async move {
             let Reply::Status(status) = call.await? else {
                 return Err(unexpected());
@@ -1158,9 +1166,26 @@ impl Backend for IpcBackend {
                 }],
                 LoginState::LoggedOut | LoginState::Registering => Vec::new(),
             };
+            // The exit nodes this device may use, as its netmap lists them.
+            let relays = match exits.await {
+                Ok(Reply::ExitNodes(exits)) => exits
+                    .iter()
+                    .map(|exit| InfraNode {
+                        name: exit.name.to_string(),
+                        detail: "Exit node".into(),
+                        path: if exit.online {
+                            PeerPath::Online
+                        } else {
+                            PeerPath::Offline { since: None }
+                        },
+                        exit: true,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             Ok(Infrastructure {
                 coordinators,
-                relays: Vec::new(),
+                relays,
                 warning: None,
             })
         })
@@ -1246,6 +1271,12 @@ impl Backend for IpcBackend {
     }
     fn set_role_member(&self, role: Role, user: UserId, member: bool) -> Pending<()> {
         admin::set_role_member(&self.admin(), role, user, member)
+    }
+    fn access_devices(&self) -> Pending<Vec<Peer>> {
+        admin::access_devices(&self.admin())
+    }
+    fn decide_exit_node(&self, device: DeviceId, approve: bool) -> Pending<Submitted> {
+        admin::decide_exit_node(&self.admin(), device, approve)
     }
     fn exit_node_admin(&self) -> Pending<Vec<ExitNodeAdmin>> {
         admin::exit_node_admin(&self.admin())

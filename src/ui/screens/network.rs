@@ -347,7 +347,11 @@ impl Component for NetworkScreen {
                         if filtering {
                             format!("{} de {}", matches.len(), peers.len())
                         } else {
-                            format!("{} dispositivos", peers.len())
+                            crate::ui::kit::count(
+                                u64::try_from(peers.len()).unwrap_or(u64::MAX),
+                                "dispositivo",
+                                "dispositivos",
+                            )
                         },
                         p,
                     )

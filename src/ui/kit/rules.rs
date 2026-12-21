@@ -197,13 +197,18 @@ impl Component for RuleCard {
                     "Desactivada"
                 };
                 if rule.devices > 0 && !block {
-                    format!("{state}, {} dispositivos", rule.devices)
+                    format!(
+                        "{state}, {}",
+                        crate::ui::kit::count(rule.devices, "dispositivo", "dispositivos")
+                    )
                 } else {
                     state.to_owned()
                 }
             }
             (_, RuleKind::Advanced) => format!("Avanzada, desde v{}", rule.version),
-            _ if rule.devices > 0 && !block => format!("{} dispositivos", rule.devices),
+            _ if rule.devices > 0 && !block => {
+                crate::ui::kit::count(rule.devices, "dispositivo", "dispositivos")
+            }
             _ => String::new(),
         };
         let toggle = self.on_toggle.clone();

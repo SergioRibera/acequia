@@ -131,27 +131,12 @@ impl Component for CheckAccessScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
-        let peers = store.peers.read().clone().unwrap_or_default();
-        let candidates: Vec<Peer> = peers
-            .iter()
-            .filter(|p| !p.this_device)
-            .take(8)
-            .cloned()
-            .collect();
-        let default_from = self.from.or_else(|| {
-            candidates
-                .iter()
-                .find(|p| p.name == "lucia-mbp")
-                .map(|p| p.id)
-        });
-        let default_to = self.to.or_else(|| {
-            candidates
-                .iter()
-                .find(|p| p.name == "build-01")
-                .map(|p| p.id)
-        });
-        let from = use_state(|| default_from);
-        let to = use_state(|| default_to);
+        let devices = use_load(|b| b.access_devices());
+        let peers = devices.state.read().ready().cloned().unwrap_or_default();
+        let candidates: Vec<Peer> = peers.clone();
+        let (from, to) = (self.from, self.to);
+        let from = use_state(|| from);
+        let to = use_state(|| to);
         let mut moment = use_state(|| Moment::Now);
         let explanation = use_load(move |b| match (*from.read(), *to.read()) {
             (Some(f), Some(t)) => b.explain(f, t, None, moment.read().clone()),
@@ -470,7 +455,7 @@ impl Component for VersionScreen {
                     if n == 0 {
                         "Nadie".to_owned()
                     } else {
-                        format!("{n} dispositivos")
+                        crate::ui::kit::count(n, "dispositivo", "dispositivos")
                     }
                 };
                 out.push(caps("Al aplicarla", p).into_element());
@@ -696,6 +681,7 @@ impl Component for ExitNodesScreen {
         let p = use_look().palette;
         let store = use_store();
         let nodes = use_load(|b| b.exit_node_admin());
+        let backend = use_backend();
         let body = loaded(
             &nodes.state.read(),
             p,
@@ -709,7 +695,38 @@ impl Component for ExitNodesScreen {
                 if !pending.is_empty() {
                     out.push(caps(&format!("Por aprobar ({})", pending.len()), p).into_element());
                     for n in pending {
-                        let name = n.name.clone();
+                        let decide = |approve: bool| {
+                            let backend = backend.clone();
+                            let name = n.name.clone();
+                            let device = n.device;
+                            move || {
+                                let future = backend.decide_exit_node(device, approve);
+                                let name = name.clone();
+                                crate::ui::store::detach(async move {
+                                    match future.await {
+                                        Ok(crate::backend::Submitted::Applied { .. }) => {
+                                            nodes.reload();
+                                            store.snack(Snack::success(
+                                                "exit",
+                                                if approve {
+                                                    format!("{name} aprobado como exit node")
+                                                } else {
+                                                    format!("{name} rechazado")
+                                                },
+                                            ));
+                                        }
+                                        Ok(_) => store.snack(Snack::info(
+                                            "exit",
+                                            "Solicitud enviada para aprobación",
+                                        )),
+                                        Err(e) => store.snack(Snack::error(
+                                            "exit",
+                                            format!("No se pudo decidir: {e}"),
+                                        )),
+                                    }
+                                });
+                            }
+                        };
                         out.push(
                             card(p)
                                 .child(
@@ -719,19 +736,35 @@ impl Component for ExitNodesScreen {
                                         n.detail.clone(),
                                     )
                                     .tone(TileTone::Warning)
-                                    .end(ResultEnd::Pill("Revisar".into(), PillTone::Wait))
-                                    .on_press(move || {
-                                        store.snack(Snack::info(
-                                            "exit",
-                                            format!(
-                                                "{name}: revisá quién lo ofrece antes de aprobarlo"
-                                            ),
-                                        ));
-                                    }),
+                                    .end(ResultEnd::Pill("Por aprobar".into(), PillTone::Wait)),
+                                )
+                                .child(
+                                    rect()
+                                        .horizontal()
+                                        .spacing(8.)
+                                        .padding((0., 12., 12., 12.))
+                                        .child(
+                                            Btn::new("Rechazar")
+                                                .secondary()
+                                                .small()
+                                                .on_press(decide(false)),
+                                        )
+                                        .child(Btn::new("Aprobar").small().on_press(decide(true))),
                                 )
                                 .into_element(),
                         );
                     }
+                }
+                if list.is_empty() {
+                    out.push(
+                        EmptyState::new(
+                            IconName::Globe,
+                            "Ningún dispositivo ofrece salida",
+                            "Un equipo de la red se ofrece con acequia exit advertise; después lo aprobás acá.",
+                        )
+                        .into_element(),
+                    );
+                    return out;
                 }
                 out.push(caps(&format!("Activos ({})", active.len()), p).into_element());
                 for n in active {
@@ -789,7 +822,7 @@ impl Component for ExitNodesScreen {
                             ))
                             .child(stat_row(
                                 "Usándolo ahora",
-                                format!("{} dispositivos", n.users_now),
+                                crate::ui::kit::count(n.users_now, "dispositivo", "dispositivos"),
                                 p.ink,
                                 p,
                             ))
@@ -937,7 +970,6 @@ impl Component for DnsGroupScreen {
         let store = use_store();
         let id = self.id;
         let group = use_load(move |b| b.dns_group(id));
-        let mut enabled = use_state(|| None::<bool>);
         let title = group.state.read().ready().map_or_else(
             || "Filtro DNS".to_owned(),
             |g| format!("Filtro DNS de {}", g.group),
@@ -947,7 +979,6 @@ impl Component for DnsGroupScreen {
             p,
             move || group.reload(),
             |g| {
-                let on = enabled.read().unwrap_or(g.enabled);
                 let head = card(p)
                     .padding(12.)
                     .spacing(8.)
@@ -960,7 +991,7 @@ impl Component for DnsGroupScreen {
                             .child(effect_tag(Tag::Dns, p))
                             .child(
                                 line(
-                                    format!("{} dispositivos", g.devices),
+                                    crate::ui::kit::count(g.devices, "dispositivo", "dispositivos"),
                                     12.,
                                     400,
                                     p.ink_subtle,
@@ -968,8 +999,12 @@ impl Component for DnsGroupScreen {
                                 .width(Size::flex(1.)),
                             )
                             .child(
-                                Toggle::new(on, "Filtro DNS del grupo")
-                                    .on_change(move || enabled.set(Some(!on))),
+                                ChipItem::new(if g.enabled { "Filtra" } else { "Sin filtro" })
+                                    .tone(if g.enabled {
+                                        ChipTone::Selected
+                                    } else {
+                                        ChipTone::Outline
+                                    }),
                             ),
                     )
                     .child(
@@ -980,9 +1015,13 @@ impl Component for DnsGroupScreen {
                             .child(ChipItem::new(g.group.clone()).tone(ChipTone::Filled))
                             .child(Icon::new(IconName::ChevronRight, 14., p.ink_subtle))
                             .child(
-                                ChipItem::new(format!("Perfil {}", g.profile))
-                                    .tone(ChipTone::Info)
-                                    .icon(IconName::Filter),
+                                ChipItem::new(if g.from_profile {
+                                    format!("Perfil {}", g.profile)
+                                } else {
+                                    g.profile.clone()
+                                })
+                                .tone(ChipTone::Info)
+                                .icon(IconName::Filter),
                             ),
                     )
                     .child(text(g.summary.clone(), 13., 400, p.ink).width(Size::fill()));
@@ -1001,14 +1040,17 @@ impl Component for DnsGroupScreen {
                             .into_element()
                     })
                     .collect();
-                let group_name = g.group.clone();
+                let allowed = format!(
+                    "{} para {}",
+                    crate::ui::kit::count(g.allowed, "dominio", "dominios"),
+                    g.group
+                );
                 vec![
                 head.into_element(),
-                caps("Listas del perfil", p).into_element(),
+                caps(if g.from_profile { "Listas del perfil" } else { "Listas" }, p).into_element(),
                 rows(p, lists).into_element(),
-                card(p).child(ResultRow::new(IconName::Check, "Dominios siempre permitidos", format!("{} dominios para {}", g.allowed, g.group)).tone(TileTone::Success).on_press(move || store.snack(Snack::info("allowed", format!("Dominios permitidos de {group_name}"))))).into_element(),
+                card(p).child(ResultRow::new(IconName::Check, "Dominios siempre permitidos", allowed).tone(TileTone::Success).end(ResultEnd::Nothing)).into_element(),
                 Banner::new(Tone::Info, "Si un dispositivo está en varios grupos", "Recibe la suma de sus filtros. Un dominio permitido en cualquiera de sus grupos gana.")
-                    .action("Probar un dominio", move || store.go(Route::CheckAccess { from: None, to: None }))
                     .into_element(),
             ]
             },

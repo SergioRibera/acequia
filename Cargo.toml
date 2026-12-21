@@ -364,6 +364,12 @@ option_if_let_else = "allow"
 freya-testing = "0.5"
 # The real-backend flow serves a stand-in service in a temporary directory.
 tempfile.workspace = true
+# The lab fixture: a coordinator and two tunnel nodes in process, the app
+# talking to one of them as it does on a phone.
+acequia-coordinator.workspace = true
+acequia-tunnel = { workspace = true, features = ["test-support"] }
+blake3.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 
 # istmo from git until its next release: the VPN service's foreground
 # notification with its stop action and the battery-optimization state and

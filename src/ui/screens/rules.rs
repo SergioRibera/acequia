@@ -464,6 +464,7 @@ impl Component for EditorScreen {
         let blocked = !errors.is_empty();
         let mut confirm_delete = use_state(|| false);
         let editing = d.original.is_some();
+        let unchanged = d.original.as_ref() == Some(&d.rule);
         let effect = usize::from(rule.effect == Effect::Block);
         let devices: u32 = rule.who.any_of.iter().map(target_devices).sum();
         let people: u32 = rule.who.any_of.iter().map(target_people).sum();
@@ -532,7 +533,11 @@ impl Component for EditorScreen {
                     error_for(&errors, Field::Who).is_none() && devices > 0,
                     |r| {
                         r.child(hint(
-                            format!("{devices} dispositivos de {people} personas"),
+                            format!(
+                                "{} de {}",
+                                crate::ui::kit::count(devices, "dispositivo", "dispositivos"),
+                                crate::ui::kit::count(people, "persona", "personas")
+                            ),
                             p,
                         ))
                     },
@@ -690,7 +695,7 @@ impl Component for EditorScreen {
                     .into_element(),
                 Btn::new("Revisar cambios")
                     .fill()
-                    .enabled(!blocked)
+                    .enabled(!blocked && !unchanged)
                     .on_press(review)
                     .into_element(),
             ],

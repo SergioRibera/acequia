@@ -21,6 +21,7 @@ use acequia_ipc::{Client, ClientError, IpcError};
 
 use super::convert::{self, Names, ago, app_check, app_kind, initials, now};
 use super::state::{Context, Directory, RuleSlot};
+use super::summary;
 use crate::backend::mock::describe_ports;
 use crate::backend::types::{
     self as app, AdminOverview, BlockList, ChangeRequest, DevicePosture, DnsAdmin, DnsGroup,
@@ -66,7 +67,7 @@ const fn core_role(role: Role) -> CoreRole {
     }
 }
 
-const fn app_role(role: CoreRole) -> Role {
+pub(super) const fn app_role(role: CoreRole) -> Role {
     match role {
         CoreRole::Owner => Role::Owner,
         CoreRole::NetworkAdmin => Role::NetworkAdmin,
@@ -344,6 +345,15 @@ impl Admin {
         Ok((rules, version))
     }
 
+    /// Names of the current rules, for changes that carry only an id; none
+    /// when the list cannot be read.
+    async fn rule_names(&self) -> summary::RuleNames {
+        self.all_rules(core::RuleFilter::All, "")
+            .await
+            .map(|(rules, _)| summary::rule_names(&rules))
+            .unwrap_or_default()
+    }
+
     fn remote_device(&self, id: app::DeviceId) -> Result<acequia_core::DeviceId, BackendError> {
         self.ctx.ids().devices.remote(id.0).ok_or_else(unknown)
     }
@@ -435,18 +445,17 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
             Ok(AdminReply::PendingDevices(pending)) => pending.len(),
             _ => 0,
         };
-        let dns_lists = match a.call(AdminCall::DnsProfiles).await {
-            Ok(AdminReply::DnsProfiles(profiles)) => {
-                let mut urls: Vec<&str> = profiles
-                    .iter()
-                    .flat_map(|p| p.profile.lists.iter().map(|l| l.url.as_str()))
-                    .collect();
-                urls.sort_unstable();
-                urls.dedup();
-                urls.len()
+        // Lists the groups apply, through a profile or their own.
+        let groups: Vec<acequia_core::GroupId> = a.ctx.directory().groups.keys().copied().collect();
+        let mut urls = Vec::new();
+        for group in groups.into_iter().take(PAGE_MAX) {
+            if let Ok(AdminReply::DnsGroup(view)) = a.call(AdminCall::DnsGroup { group }).await {
+                urls.extend(view.lists.into_iter().map(|state| state.list.url));
             }
-            _ => 0,
-        };
+        }
+        urls.sort_unstable();
+        urls.dedup();
+        let dns_lists = urls.len();
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let dir = a.ctx.directory();
         let approvals = a.ctx.account().approvals;
@@ -490,6 +499,17 @@ pub(super) fn invites(admin: &Admin) -> Pending<Vec<Invite>> {
 }
 
 fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> Invite {
+    // Listed invites have no code (it is shown once): `aq-` and its first
+    // group, which come from the invite's id alone, tell them apart.
+    let code = if code.is_empty() {
+        acequia_core::InviteCode::from_parts(invite.id.local(), [0; 20])
+            .to_string()
+            .get(..11)
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        code
+    };
     Invite {
         id: n.ids.invite(invite.id),
         code,
@@ -508,8 +528,16 @@ fn invite_view(n: &mut Names<'_>, invite: &core::InviteView, code: String) -> In
             Some(1) => InviteUses::One,
             Some(n) => InviteUses::Many(n),
         },
-        expires_days: i32::try_from(invite.expires_at.saturating_sub(now()) / 86_400)
-            .unwrap_or(i32::MAX),
+        // Whole days left, counting a started one: a week-long invite reads
+        // "7 días" until a full day has passed.
+        expires_days: i32::try_from(
+            invite
+                .expires_at
+                .saturating_sub(now())
+                .saturating_add(86_399)
+                / 86_400,
+        )
+        .unwrap_or(i32::MAX),
         state: match invite.status {
             core::InviteStatus::Active => InviteState::Active,
             core::InviteStatus::Exhausted => InviteState::Used,
@@ -1228,12 +1256,21 @@ pub(super) fn changes_submit(
         let Some(core_change) = a.names(Some(me.device.org()), |n| n.change_back(&change)) else {
             return Err(unknown());
         };
-        let role = Admin::acting_role(&me);
-        match a.submit_core(core_change, note).await? {
-            core::Submitted::Applied { version } => Ok(Submitted::Applied { version }),
+        let submitted = a.submit_core(core_change, note).await?;
+        Ok(a.submitted(&me, &submitted))
+    })
+}
+
+impl Admin {
+    /// A submission as the screens show it: applied, or the request with
+    /// who may approve it.
+    fn submitted(&self, me: &core::WhoAmI, submitted: &core::Submitted) -> Submitted {
+        match *submitted {
+            core::Submitted::Applied { version } => Submitted::Applied { version },
             core::Submitted::Requested { id, .. } => {
+                let role = Self::acting_role(me);
                 let approver = {
-                    let dir = a.ctx.directory();
+                    let dir = self.ctx.directory();
                     dir.members_of(role)
                         .chain(dir.members_of(CoreRole::Owner))
                         .find(|u| *u != me.user)
@@ -1243,12 +1280,66 @@ pub(super) fn changes_submit(
                         })
                         .unwrap_or_default()
                 };
-                Ok(Submitted::Requested {
-                    id: a.ctx.ids().request(id),
+                Submitted::Requested {
+                    id: self.ctx.ids().request(id),
                     approver,
-                })
+                }
             }
         }
+    }
+}
+
+pub(super) fn decide_exit_node(
+    admin: &Admin,
+    device: app::DeviceId,
+    approve: bool,
+) -> Pending<Submitted> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let device = a.remote_device(device)?;
+        let submitted = a
+            .submit_core(
+                core::Change::ExitNodeApprove { device, approve },
+                String::new(),
+            )
+            .await?;
+        Ok(a.submitted(&me, &submitted))
+    })
+}
+
+pub(super) fn access_devices(admin: &Admin) -> Pending<Vec<app::Peer>> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let this = a.me().await.ok().map(|me| me.device);
+        Ok(a.names(None, |n| {
+            let mut devices: Vec<app::Peer> = n
+                .dir
+                .devices
+                .values()
+                .filter(|d| d.revoked_at.is_none() && !d.pending)
+                .map(|d| app::Peer {
+                    id: n.ids.device(d.id),
+                    name: d.name.to_string(),
+                    kind: app::DeviceKind::Laptop,
+                    owner: n.dir.user_name(d.owner),
+                    // Its own groups and its owner's: both admit it.
+                    groups: {
+                        let mut groups: Vec<acequia_core::GroupId> = d.groups.clone();
+                        if let Some(owner) = n.dir.users.get(&d.owner) {
+                            groups.extend(owner.groups.iter().copied());
+                        }
+                        groups.sort_unstable();
+                        groups.dedup();
+                        groups.iter().map(|g| n.dir.group_name(*g)).collect()
+                    },
+                    this_device: this == Some(d.id),
+                    path: app::PeerPath::Unknown,
+                })
+                .collect();
+            devices.sort_by(|a, b| (!a.this_device, &a.name).cmp(&(!b.this_device, &b.name)));
+            devices
+        }))
     })
 }
 
@@ -1269,6 +1360,7 @@ fn change_request(
     n: &mut Names<'_>,
     request: &core::ChangeRequestView,
     me: acequia_core::UserId,
+    rules: &summary::RuleNames,
 ) -> ChangeRequest {
     let author = n.dir.user_name(request.author);
     ChangeRequest {
@@ -1276,7 +1368,7 @@ fn change_request(
         author_initials: initials(&author),
         author,
         when: ago(request.created_at),
-        summary: request.summary.clone(),
+        summary: summary::describe(Some(&request.change), n.dir, rules, &request.summary),
         status: request_status(request.status),
         gain: request.impact_at_submit.gain_devices,
         lose: request.impact_at_submit.lose_devices,
@@ -1288,6 +1380,7 @@ pub(super) fn requests_list(admin: &Admin, mailbox: Mailbox) -> Pending<Vec<Chan
     admin.run(async move |a| {
         a.directory().await?;
         let me = a.me().await?;
+        let rules = a.rule_names().await;
         let AdminReply::Requests(requests) = a
             .call(AdminCall::Requests {
                 mailbox: match mailbox {
@@ -1303,7 +1396,7 @@ pub(super) fn requests_list(admin: &Admin, mailbox: Mailbox) -> Pending<Vec<Chan
         Ok(a.names(None, |n| {
             requests
                 .iter()
-                .map(|r| change_request(n, r, me.user))
+                .map(|r| change_request(n, r, me.user, &rules))
                 .collect()
         }))
     })
@@ -1383,12 +1476,19 @@ pub(super) fn request(admin: &Admin, id: app::RequestId) -> Pending<RequestDetai
     admin.run(async move |a| {
         a.directory().await?;
         let me = a.me().await?;
+        let rules = a.rule_names().await;
         let remote = a.remote_request(id)?;
         let AdminReply::Request(detail) = a.call(AdminCall::Request { id: remote }).await? else {
             return Err(unexpected());
         };
         let org = me.device.org();
-        let change = app_change(&a, &detail.request.change, &detail.request.summary, org).await?;
+        let spoken = summary::describe(
+            Some(&detail.request.change),
+            &a.ctx.directory(),
+            &rules,
+            &detail.request.summary,
+        );
+        let change = app_change(&a, &detail.request.change, &spoken, org).await?;
         let current_version = me.policy_version;
         let diff = convert::diff(&change, current_version);
         Ok(a.names(Some(org), |n| {
@@ -1411,7 +1511,7 @@ pub(super) fn request(admin: &Admin, id: app::RequestId) -> Pending<RequestDetai
                 core::Rebase::Current | core::Rebase::Rebased => None,
             };
             RequestDetail {
-                request: change_request(n, &detail.request, me.user),
+                request: change_request(n, &detail.request, me.user, &rules),
                 note: detail.request.note.clone(),
                 change,
                 diff,
@@ -1555,7 +1655,12 @@ pub(super) fn explain(
     })
 }
 
-fn version_view(n: &mut Names<'_>, view: &core::VersionView, latest: u64) -> PolicyVersion {
+fn version_view(
+    n: &mut Names<'_>,
+    view: &core::VersionView,
+    latest: u64,
+    rules: &summary::RuleNames,
+) -> PolicyVersion {
     let author = view
         .author
         .map_or_else(|| "Coordinador".to_owned(), |u| n.dir.user_name(u));
@@ -1570,9 +1675,9 @@ fn version_view(n: &mut Names<'_>, view: &core::VersionView, latest: u64) -> Pol
         requested_at: format!("{author}, {when}"),
         author,
         when: when.clone(),
-        summary: view.summary.clone(),
+        summary: summary::describe(view.change.as_ref(), n.dir, rules, &view.summary),
         approver: view.approver.map(|u| n.dir.user_name(u)),
-        note: (!view.note.is_empty()).then(|| view.note.clone()),
+        note: summary::note(&view.note),
         lose: view.impact.as_ref().map_or(0, |i| i.lose_devices),
         gain: view.impact.as_ref().map_or(0, |i| i.gain_devices),
         current: view.version == latest,
@@ -1585,6 +1690,7 @@ pub(super) fn history(admin: &Admin, filter: HistoryFilter) -> Pending<Vec<Polic
     admin.run(async move |a| {
         a.directory().await?;
         let me = a.me().await?;
+        let rules = a.rule_names().await;
         let (rule, author) = match filter {
             HistoryFilter::All => (None, None),
             HistoryFilter::Mine => (None, Some(me.user)),
@@ -1603,7 +1709,7 @@ pub(super) fn history(admin: &Admin, filter: HistoryFilter) -> Pending<Vec<Polic
         Ok(a.names(Some(me.device.org()), |n| {
             versions
                 .iter()
-                .map(|v| version_view(n, v, me.policy_version))
+                .map(|v| version_view(n, v, me.policy_version, &rules))
                 .collect()
         }))
     })
@@ -1613,12 +1719,13 @@ pub(super) fn version(admin: &Admin, version: u64) -> Pending<PolicyVersion> {
     admin.run(async move |a| {
         a.directory().await?;
         let me = a.me().await?;
+        let rules = a.rule_names().await;
         let AdminReply::Version { version, .. } = a.call(AdminCall::Version { version }).await?
         else {
             return Err(unexpected());
         };
         Ok(a.names(Some(me.device.org()), |n| {
-            version_view(n, &version, me.policy_version)
+            version_view(n, &version, me.policy_version, &rules)
         }))
     })
 }
@@ -1837,13 +1944,21 @@ pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
         let mut assigned: HashMap<acequia_core::DnsProfileId, Vec<acequia_core::GroupId>> =
             HashMap::new();
         let mut allowed = 0u32;
+        let mut filters = Vec::new();
         for group in groups.into_iter().take(PAGE_MAX) {
             if let Ok(AdminReply::DnsGroup(view)) = a.call(AdminCall::DnsGroup { group }).await {
-                allowed =
-                    allowed.saturating_add(u32::try_from(view.allowed_domains.len()).unwrap_or(0));
+                let domains = u32::try_from(view.allowed_domains.len()).unwrap_or(u32::MAX);
+                allowed = allowed.saturating_add(domains);
+                let profile = view.profile.and_then(|id| {
+                    profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map(|p| p.profile.name.clone())
+                });
                 if let Some(profile) = view.profile {
                     assigned.entry(profile).or_default().push(group);
                 }
+                filters.push((group, group_filter(profile, view.lists.len()), domains));
             }
         }
         Ok(a.names(None, |n| DnsAdmin {
@@ -1869,10 +1984,27 @@ pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
                         .unwrap_or_default(),
                 })
                 .collect(),
+            groups: filters
+                .iter()
+                .map(|(group, filter, allowed)| app::DnsGroupRow {
+                    id: n.ids.group(*group),
+                    name: n.dir.group_name(*group),
+                    filter: filter.clone(),
+                    allowed: *allowed,
+                })
+                .collect(),
             allowed_domains: allowed,
-            unblock_requests: 0,
-            enforced: false,
+            unblock_requests: None,
+            enforced: None,
         }))
+    })
+}
+
+/// What filters a group's DNS: its profile, else its own lists.
+fn group_filter(profile: Option<String>, lists: usize) -> String {
+    profile.unwrap_or_else(|| match lists {
+        0 => "Sin filtro".to_owned(),
+        n => crate::ui::kit::count(u64::try_from(n).unwrap_or(u64::MAX), "lista", "listas"),
     })
 }
 
@@ -1917,7 +2049,8 @@ pub(super) fn dns_group(admin: &Admin, group: app::GroupId) -> Pending<DnsGroup>
             group: dir.group_name(remote),
             devices: dir.groups.get(&remote).map_or(0, |g| g.devices),
             enabled: view.profile.is_some() || !view.lists.is_empty(),
-            profile: profile.unwrap_or_else(|| "Sin filtro".to_owned()),
+            from_profile: profile.is_some(),
+            profile: group_filter(profile, view.lists.len()),
             summary: lists
                 .iter()
                 .map(|l| l.name.clone())

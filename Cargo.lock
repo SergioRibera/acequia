@@ -131,11 +131,13 @@ name = "acequia"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "acequia-coordinator",
  "acequia-core",
  "acequia-ipc",
  "acequia-tunnel",
  "android_logger",
  "async-io",
+ "blake3",
  "clap",
  "env_logger",
  "flume 0.11.1",
@@ -162,6 +164,7 @@ dependencies = [
  "qrcode",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "winit",
 ]

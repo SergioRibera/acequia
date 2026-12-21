@@ -362,3 +362,66 @@ Effort: S < ½ day, M 1–3 days, L > 3 days. Dep: where the change lives.
   errors, invented facts, optimistic toggles, events and caches, smaller
   issues).
 - Section 5: 6 P0, 14 P1, 10 P2.
+
+---
+
+## Pass 2 (2026-12-21)
+
+Screen by screen on the **real** backend: `tests/common/lab.rs` runs a
+coordinator (SQLite in memory) and two tunnel nodes in the test process,
+over the loopback data plane, and the app's `IpcBackend` talks to the
+phone's node with the same `AppMessage`s it sends through istmo's VPN plugin
+(`LabTransport`, topics unioned like `TunnelTransport`). The organization is
+the lab the report came from: owner `sergio` with `telefono` (the app) and
+`pc-lab` (a Linux PC that answers echoes), group `lab` with a pinned
+blocklist, rule `lab` (the group reaches itself), one unused invitation for
+`ana`. The phone is an Android phone that allowed background running.
+`cargo test -p acequia --test flows lab_tour -- --ignored` with
+`SCREENSHOT_DIR` / `TEXTS_DIR` renders every screen below; `lab_*` flows
+assert the main paths.
+
+Found first, under every screen on phones: the tunnel node keeps **one**
+set of topics for the whole app, and the app subscribes twice (state and
+peers; notices). Whichever subscribed last won, so on a phone either the
+state and peer events or the notices never arrived, and a tunnel started
+again (Down then Up) published nothing until the app subscribed again.
+`TunnelTransport` now sends the union of every subscription's topics,
+filters what each receives (`Topics::union`, `Topics::wants`) and tells a
+newly started tunnel the union.
+
+| Screen | Before (real backend) | After |
+|---|---|---|
+| M01 Red | "1 dispositivos" | "1 dispositivo"; owner, group, path, DNS blocks in 24 h as before |
+| M10/M11 Dispositivo, Probar conexión | Worked | Checked against a real echo through the lab ("pc-lab respondió en N ms") |
+| M13 Exit node | "Ninguno" with no exits | Unchanged (phones use no exit node yet; another change) |
+| M14 DNS | "0 listas" on phones | Unchanged here: phones do not download blocklists yet (another change) |
+| M17 Ajustes | Empty second line under the name when there is no email or provider | Line only when there is something to say |
+| M18 Cuenta | "Cuenta vinculada. Tus dispositivos son de ." for an account an admin made | "Cuenta de la organización: la creó un administrador de la red. Tus N dispositivos están a tu nombre"; with an email or a provider, says which |
+| M19 Mis dispositivos | Worked | Checked |
+| M21 Diagnóstico | "NAT: Sin errores" (the NAT is unknown) | Coordinator with the session state ("127.0.0.1:7447, conectado"); NAT only when known; "Último error" only when there is one |
+| N Redes | Worked | Checked |
+| A02 Admin | "Filtro DNS 0 listas" (counted profile lists only), "1 activas", "Compartidos 0" without federation | Lists the groups apply, by profile or their own; singular and plural; Compartidos hidden until federation or a share exists |
+| A03 Aprobaciones | Worked | Checked (empty) |
+| A05 Invitaciones | Every row's title empty (the code is shown once) | Each row named by its `aq-` selector, as J01 shows it; expiry counts started days ("7 días" for a week-long invite) |
+| A06/A07 Nueva invitación | On a coordinator without `[invite] endpoints` (every LAN lab) the new invite said "El enlace se mostró una sola vez" and showed nothing to share | Shows the code once with Copiar (copied as a secret) and says to paste it with the coordinator's address; an invite opened from the list is titled "Invitación", not "Invitación lista" |
+| A08 Usuarios | "0 dispositivo" | "0 dispositivos" |
+| A09 Usuario | Empty line under the name | Line only with content |
+| A11/A12 Grupos | "1 personas" | "1 persona"; detail checked |
+| A17/P26 Filtro DNS | No profiles in a lab and no way to a group's lists; "Dominios permitidos" opened the mock's group 10; "Pedidos de desbloqueo 0" (no such call) showed a snackbar "3 pedidos de devs"; "Exigir el filtro" toggled nothing | Groups listed with what filters each (profile, "1 lista", "Sin filtro") and their allowed domains, each opening its group; profiles only when there are some; unblock requests and enforcement hidden where the backend has none |
+| P26 Filtro DNS de un grupo | "Perfil Sin filtro" for a group with its own lists; the on/off toggle changed nothing; "Dominios siempre permitidos" and "Probar un dominio" opened a snackbar and the device check | "1 lista" with "Listas"; a state chip instead of the dead toggle; no dead actions |
+| P01/P03 Reglas, editor | "Revisar cambios" with nothing changed led to "No se pudo cargar: No hay nada que cambiar" | Disabled until the rule differs from the saved one |
+| P04 Revisar, aplicar | Worked | Checked: applying a port change as the sole owner reaches the coordinator's policy |
+| P13 Solicitudes | Worked | Checked (empty) |
+| P17-P19 Probar acceso | Candidates were the first 8 of this node's peers from a store the Admin tab never filled (empty on a phone opened on Admin), never this device; defaults were the mock's `lucia-mbp` and `build-01` | Every live device of the directory, this one first, with groups held directly or through the owner (`Backend::access_devices`); no defaults unless the route names them |
+| P20/P21 Historial | Summaries and notes in English ("Created rule lab.", "applied with the coordinator CLI") | Spanish from the typed change ("Creó la regla lab.", "Le dio a sergio el rol Propietario."), the coordinator's CLI note hidden; requests too |
+| P22/P23 Roles | Worked | Checked |
+| P24 Exit nodes | "ACTIVOS (0)" alone; a pending exit node's "Revisar" only showed a snackbar, so nobody could approve one from the app | Empty state saying how a device offers itself; Aprobar and Rechazar (`Backend::decide_exit_node`, `Change::ExitNodeApprove`, applied or sent for approval) |
+| P25 Compartidos | Reachable without federation | Hidden from A02 until federation or a share exists |
+| A18 Infraestructura | "Relays y exit nodes" heading over nothing | Lists the exit nodes the device may use with their state; the section only when there is something |
+| A19/A21 Identidad, Federación | Unavailable | Entry points stay hidden (no coordinator call) |
+| AS Ajustes (Android) | "Permitidos/Bloqueados", AS03 "No hace falta bloquear conexiones sin VPN", AH01/AH02 boards with a laptop's name | "Permitidas/Bloqueadas", "No hace falta activar Bloquear conexiones sin VPN", `telefono-sergio` |
+
+Still missing for lack of a source: the device OS and kind, per-peer
+last-seen times, DNS query history and the policy group's name on M14,
+blocklists, posture and exit nodes on phones (another change), identity
+providers, federation, suspension, unblock and access requests.
