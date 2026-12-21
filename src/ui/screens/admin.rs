@@ -60,7 +60,7 @@ impl Component for AdminHome {
                     rows(
                         p,
                         vec![
-                            NavRow::new(IconName::Check, "Aprobaciones")
+                            NavRow::new(IconName::Check, t!("admin-approvals"))
                                 .trailing(if o.approvals > 0 {
                                     Trailing::Badge(o.approvals)
                                 } else {
@@ -68,19 +68,19 @@ impl Component for AdminHome {
                                 })
                                 .on_press(go(Route::Approvals))
                                 .into_element(),
-                            NavRow::new(IconName::Ticket, "Invitaciones")
+                            NavRow::new(IconName::Ticket, t!("admin-invitations"))
                                 .value(t!("count-active-f", count = o.active_invites))
                                 .on_press(go(Route::Invites))
                                 .into_element(),
-                            NavRow::new(IconName::User, "Usuarios")
+                            NavRow::new(IconName::User, t!("admin-users"))
                                 .trailing(Trailing::Count(o.users))
                                 .on_press(go(Route::Users))
                                 .into_element(),
-                            NavRow::new(IconName::Users, "Grupos")
+                            NavRow::new(IconName::Users, t!("admin-groups"))
                                 .trailing(Trailing::Count(o.groups))
                                 .on_press(go(Route::Groups))
                                 .into_element(),
-                            NavRow::new(IconName::Rules, "Reglas de acceso")
+                            NavRow::new(IconName::Rules, t!("admin-access-rules"))
                                 .trailing(if o.requests > 0 {
                                     Trailing::Badge(o.requests)
                                 } else {
@@ -94,18 +94,18 @@ impl Component for AdminHome {
                     rows(
                         p,
                         vec![
-                            NavRow::new(IconName::Filter, "Filtro DNS")
+                            NavRow::new(IconName::Filter, t!("admin-dns-filter"))
                                 .value(t!("count-lists", count = o.dns_lists))
                                 .on_press(go(Route::DnsAdmin))
                                 .into_element(),
-                            NavRow::new(IconName::Globe, "Exit nodes")
+                            NavRow::new(IconName::Globe, t!("admin-exit-nodes"))
                                 .value(t!("count-active-m", count = o.exit_nodes))
                                 .on_press(go(Route::ExitNodes))
                                 .into_element(),
                             counted(
-                                NavRow::new(IconName::Server, "Infraestructura"),
+                                NavRow::new(IconName::Server, t!("admin-infrastructure")),
                                 o.infra_warnings,
-                                "con avisos",
+                                |n| t!("admin-count-with-warnings", n = n),
                             )
                             .on_press(go(Route::Infrastructure))
                             .into_element(),
@@ -113,24 +113,24 @@ impl Component for AdminHome {
                         .into_iter()
                         .chain(identity.then(|| {
                             counted(
-                                NavRow::new(IconName::Key, "Identidad"),
+                                NavRow::new(IconName::Key, t!("admin-identity")),
                                 o.providers,
-                                "proveedores",
+                                |n| t!("admin-count-providers", n = n),
                             )
                             .on_press(go(Route::Identity))
                             .into_element()
                         }))
                         .chain(integrations_row.clone().map(|value| {
-                            NavRow::new(IconName::Plug, "Integraciones")
+                            NavRow::new(IconName::Plug, t!("admin-integrations"))
                                 .value(value)
                                 .on_press(go(Route::Integrations))
                                 .into_element()
                         }))
                         .chain(federation.then(|| {
                             counted(
-                                NavRow::new(IconName::Share, "Federación"),
+                                NavRow::new(IconName::Share, t!("admin-federation")),
                                 o.federations,
-                                "organización",
+                                |n| t!("admin-count-organizations", n = n),
                             )
                             .on_press(go(Route::Federations))
                             .into_element()
@@ -138,20 +138,20 @@ impl Component for AdminHome {
                         // Shares reach another organization only through
                         // federation; without it there is nothing to see.
                         .chain((federation || o.shares > 0).then(|| {
-                            NavRow::new(IconName::Building, "Compartidos")
+                            NavRow::new(IconName::Building, t!("admin-shares"))
                                 .trailing(Trailing::Count(o.shares))
                                 .on_press(go(Route::Shares))
                                 .into_element()
                         }))
                         .chain([
-                            NavRow::new(IconName::Shield, "Roles")
+                            NavRow::new(IconName::Shield, t!("admin-roles"))
                                 .on_press(go(Route::Roles))
                                 .into_element(),
                             if owner {
-                                NavRow::new(IconName::Sliders, "Ajustes de la organización")
+                                NavRow::new(IconName::Sliders, t!("admin-organization-settings"))
                             } else {
-                                NavRow::new(IconName::Sliders, "Ajustes de la organización")
-                                    .value("Solo lectura")
+                                NavRow::new(IconName::Sliders, t!("admin-organization-settings"))
+                                    .value(t!("admin-read-only"))
                             }
                             .on_press(go(Route::OrgSettings))
                             .into_element(),
@@ -166,11 +166,11 @@ impl Component for AdminHome {
     }
 }
 
-/// `row` with `count` and its noun as value, or a plain link when the
+/// `row` with `count` in words as value, or a plain link when the
 /// backend has no count.
-fn counted(row: NavRow, count: Option<u32>, noun: &str) -> NavRow {
+fn counted(row: NavRow, count: Option<u32>, words: fn(u32) -> String) -> NavRow {
     match count {
-        Some(n) => row.value(format!("{n} {noun}")),
+        Some(n) => row.value(words(n)),
         None => row,
     }
 }
@@ -197,8 +197,8 @@ impl Component for ApprovalsScreen {
                     let mut empty = vec![
                         EmptyState::new(
                             IconName::Check,
-                            "No hay dispositivos esperando",
-                            "Los nuevos ingresos que necesiten aprobación aparecen acá.",
+                            t!("admin-no-devices-waiting"),
+                            t!("admin-new-joins-that-need-approval-show"),
                         )
                         .into_element(),
                     ];
@@ -206,7 +206,7 @@ impl Component for ApprovalsScreen {
                         empty.push(
                             card(p)
                                 .child(
-                                    NavRow::new(IconName::Shield, "Aprobar a miembros con cuenta")
+                                    NavRow::new(IconName::Shield, t!("admin-approve-members-with-account"))
                                         .trailing(Trailing::Toggle {
                                             on: *members.read(),
                                             locked: false,
@@ -220,7 +220,7 @@ impl Component for ApprovalsScreen {
                                                     members.set(!next);
                                                     store.snack(Snack::error(
                                                         "approve-members",
-                                                        format!("No se pudo cambiar: {e}"),
+                                                        t!("admin-couldn-t-change-it", e = e),
                                                     ));
                                                 }
                                             });
@@ -228,7 +228,7 @@ impl Component for ApprovalsScreen {
                                 )
                                 .into_element(),
                         );
-                        empty.push(hint("Con esto activo, solo los dispositivos que entran por invitación esperan aprobación.", p).into_element());
+                        empty.push(hint(t!("admin-with-this-on-only-devices-that"), p).into_element());
                     }
                     return empty;
                 }
@@ -252,15 +252,15 @@ impl Component for ApprovalsScreen {
                                         store.snack(Snack::success(
                                             format!("approval:{}", device.0),
                                             if approve {
-                                                format!("{name} aprobado")
+                                                t!("admin-approved", name = name)
                                             } else {
-                                                format!("{name} rechazado")
+                                                t!("admin-rejected", name = name)
                                             },
                                         ));
                                     }
                                     Err(e) => store.snack(Snack::error(
                                         "approval",
-                                        format!("No se pudo decidir: {e}"),
+                                        t!("admin-couldn-t-decide", e = e),
                                     )),
                                 }
                             });
@@ -285,7 +285,7 @@ impl Component for ApprovalsScreen {
                                             .spacing(2.)
                                             .child(line(a.name.clone(), 14., 600, p.ink))
                                             .child(line(
-                                                format!("{} {}, código {}", a.via, a.when, a.code),
+                                                t!("admin-code", via = a.via, when = a.when, code = a.code),
                                                 12.,
                                                 400,
                                                 p.ink_subtle,
@@ -293,22 +293,22 @@ impl Component for ApprovalsScreen {
                                     ),
                             )
                             .child(pair(
-                                Btn::new("Rechazar")
+                                Btn::new(t!("admin-reject"))
                                     .secondary()
                                     .loading(working == Some((a.device.0, false)))
                                     .on_press(decide(false)),
-                                Btn::new("Aprobar")
+                                Btn::new(t!("admin-approve"))
                                     .loading(working == Some((a.device.0, true)))
                                     .on_press(decide(true)),
                             ))
                             .into_element(),
                     );
                 }
-                vec![lead("Compará el código con el que ve la persona en su pantalla antes de aprobar.", p).into_element(), rows(p, items).into_element()]
+                vec![lead(t!("admin-compare-code-with-one-person-sees"), p).into_element(), rows(p, items).into_element()]
             },
         );
         page(
-            StackHeader::new("Aprobaciones", store.back_action()),
+            StackHeader::new(t!("admin-approvals"), store.back_action()),
             body,
             None,
         )
@@ -339,13 +339,13 @@ impl Component for UsersScreen {
                             || u.email.as_deref().is_some_and(|e| e.contains(&q))
                     })
                     .collect();
-                let mut out = vec![SearchField::new(query, "Buscar usuarios").into_element()];
+                let mut out = vec![SearchField::new(query, t!("admin-search-users")).into_element()];
                 if matches.is_empty() {
                     out.push(
                         EmptyState::new(
                             IconName::Search,
-                            format!("Nada coincide con {}", query.read()),
-                            "Probá con otro nombre o correo.",
+                            t!("admin-nothing-matches", read = query.read()),
+                            t!("admin-try-another-name-or-email"),
                         )
                         .into_element(),
                     );
@@ -359,7 +359,7 @@ impl Component for UsersScreen {
                         let id = u.id;
                         let detail = match u.state {
                             UserState::Guest => sentence(&[
-                                "Sin cuenta".into(),
+                                t!("admin-no-account").into(),
                                 t!("count-devices", count = u.devices),
                             ]),
                             UserState::Suspended => sentence(&[
@@ -374,18 +374,18 @@ impl Component for UsersScreen {
                         let mut chips = rect().horizontal().spacing(6.).padding((4., 0., 0., 0.));
                         if u.admin {
                             chips = chips.child(
-                                ChipItem::new("Admin")
+                                ChipItem::new(t!("admin-admin"))
                                     .tone(ChipTone::Selected)
                                     .icon(IconName::Shield),
                             );
                         }
                         match u.state {
                             UserState::Guest => {
-                                chips = chips.child(ChipItem::new("Invitado").tone(ChipTone::Info));
+                                chips = chips.child(ChipItem::new(t!("admin-guest")).tone(ChipTone::Info));
                             }
                             UserState::Suspended => {
                                 chips = chips.child(
-                                    ChipItem::new("Suspendido")
+                                    ChipItem::new(t!("admin-suspended"))
                                         .tone(ChipTone::Danger)
                                         .icon(IconName::Ban),
                                 );
@@ -407,7 +407,7 @@ impl Component for UsersScreen {
                 out.push(rows(p, items).into_element());
                 if total > 60 {
                     out.push(
-                        hint(format!("Se muestran 60 de {total}. Buscá para acotar."), p)
+                        hint(t!("admin-showing-60-of-search-to-narrow", total = total), p)
                             .into_element(),
                     );
                 }
@@ -415,9 +415,9 @@ impl Component for UsersScreen {
             },
         );
         page(
-            StackHeader::new("Usuarios", store.back_action()).action(
+            StackHeader::new(t!("admin-users"), store.back_action()).action(
                 IconName::Plus,
-                "Invitar usuario",
+                t!("admin-invite-user"),
                 move || store.go(Route::NewInvite),
             ),
             body,
@@ -455,11 +455,7 @@ impl Component for UserScreen {
                 let s = &u.summary;
                 let guest = s.state == UserState::Guest;
                 let detail = if guest {
-                    vec![format!(
-                        "Entró con la invitación {} {}",
-                        u.invite.clone().unwrap_or_default(),
-                        u.joined
-                    )]
+                    vec![t!("admin-joined-with-invitation", invite = u.invite.clone().unwrap_or_default(), joined = u.joined)]
                 } else {
                     vec![
                         s.email.clone().unwrap_or_default(),
@@ -491,7 +487,7 @@ impl Component for UserScreen {
                 let backend_admin = backend.clone();
                 let backend_suspend = backend.clone();
                 if guest {
-                    out.push(Banner::new(Tone::Info, "Todavía no vinculó una cuenta", "Cuando lo haga, este usuario pasa a su identidad real y conserva sus dispositivos y grupos.").into_element());
+                    out.push(Banner::new(Tone::Info, t!("admin-hasn-t-linked-account-yet"), t!("admin-when-they-do-this-user-moves")).into_element());
                     let backend_rename = backend.clone();
                     let mut name_edit = name_edit;
                     if name_edit.read().is_empty() {
@@ -499,17 +495,17 @@ impl Component for UserScreen {
                     }
                     out.push(
                         TextField::new(name_edit)
-                            .label("Nombre visible")
-                            .helper("Lo ves vos y los demás miembros de sus grupos")
+                            .label(t!("admin-display-name"))
+                            .helper(t!("admin-you-and-other-members-of-their"))
                             .on_submit(move || {
                                 let future =
                                     backend_rename.rename_user(id, name_edit.read().clone());
                                 crate::ui::store::detach(async move {
                                     store.snack(match future.await {
-                                        Ok(()) => Snack::success("rename", "Nombre guardado"),
+                                        Ok(()) => Snack::success("rename", t!("admin-name-saved")),
                                         Err(e) => Snack::error(
                                             "rename",
-                                            format!("No se pudo guardar: {e}"),
+                                            t!("admin-couldn-t-save-it", e = e),
                                         ),
                                     });
                                 });
@@ -520,15 +516,15 @@ impl Component for UserScreen {
                         rows(
                             p,
                             vec![
-                                NavRow::new(IconName::Users, "Grupos")
+                                NavRow::new(IconName::Users, t!("admin-groups"))
                                     .value(s.groups.join(", "))
                                     .on_press(move || store.go(Route::Groups))
                                     .into_element(),
-                                NavRow::new(IconName::Phone, "Dispositivos")
+                                NavRow::new(IconName::Phone, t!("admin-devices"))
                                     .trailing(Trailing::Count(s.devices))
                                     .on_press(move || store.go(Route::Users))
                                     .into_element(),
-                                NavRow::new(IconName::Trash, "Eliminar usuario")
+                                NavRow::new(IconName::Trash, t!("admin-delete-user"))
                                     .destructive()
                                     .on_press(move || confirm.set(true))
                                     .into_element(),
@@ -538,7 +534,7 @@ impl Component for UserScreen {
                     );
                     return out;
                 }
-                out.push(section("Grupos", p).into_element());
+                out.push(section(t!("admin-groups"), p).into_element());
                 let mut chips = rect()
                     .horizontal()
                     .content(Content::wrap_spacing(6.))
@@ -548,13 +544,13 @@ impl Component for UserScreen {
                     chips = chips.child(ChipItem::new(g.clone()).tone(ChipTone::Filled));
                 }
                 chips = chips.child(AddLink {
-                    label: "Agregar".into(),
+                    label: t!("admin-add").into(),
                     on_press: Action::new(move || store.go(Route::Groups)),
                 });
                 out.push(chips.into_element());
-                out.push(section("Dispositivos", p).into_element());
+                out.push(section(t!("admin-devices"), p).into_element());
                 if u.devices.is_empty() {
-                    out.push(hint("No tiene dispositivos en la red.", p).into_element());
+                    out.push(hint(t!("admin-has-no-devices-on-network"), p).into_element());
                 } else {
                     out.push(
                         rows(
@@ -574,7 +570,7 @@ impl Component for UserScreen {
                     rows(
                         p,
                         vec![
-                            NavRow::new(IconName::Shield, "Es admin")
+                            NavRow::new(IconName::Shield, t!("admin-is-admin"))
                                 .trailing(Trailing::Toggle {
                                     on: admin,
                                     locked: false,
@@ -588,15 +584,15 @@ impl Component for UserScreen {
                                                 store.snack(Snack::success(
                                                     "admin",
                                                     if admin {
-                                                        "Ya no es admin"
+                                                        t!("admin-no-longer-admin")
                                                     } else {
-                                                        "Ahora es admin"
+                                                        t!("admin-now-admin")
                                                     },
                                                 ));
                                             }
                                             Err(e) => store.snack(Snack::error(
                                                 "admin",
-                                                format!("No se pudo cambiar: {e}"),
+                                                t!("admin-couldn-t-change-it", e = e),
                                             )),
                                         }
                                     });
@@ -608,9 +604,9 @@ impl Component for UserScreen {
                             NavRow::new(
                                 IconName::Ban,
                                 if suspended {
-                                    "Reactivar acceso"
+                                    t!("admin-restore-access")
                                 } else {
-                                    "Suspender acceso"
+                                    t!("admin-suspend-access")
                                 },
                             )
                             .on_press(move || {
@@ -622,22 +618,22 @@ impl Component for UserScreen {
                                             store.snack(Snack::success(
                                                 "suspend",
                                                 if suspended {
-                                                    "Acceso reactivado"
+                                                    t!("admin-access-restored")
                                                 } else {
-                                                    "Acceso suspendido"
+                                                    t!("admin-access-suspended")
                                                 },
                                             ));
                                         }
                                         Err(e) => store.snack(Snack::error(
                                             "suspend",
-                                            format!("No se pudo cambiar: {e}"),
+                                            t!("admin-couldn-t-change-it", e = e),
                                         )),
                                     }
                                 });
                             })
                             .into_element()
                         }))
-                        .chain([NavRow::new(IconName::Trash, "Eliminar usuario")
+                        .chain([NavRow::new(IconName::Trash, t!("admin-delete-user"))
                             .destructive()
                             .on_press(move || confirm.set(true))
                             .into_element()])
@@ -660,9 +656,9 @@ impl Component for UserScreen {
         page(StackHeader::new(title, store.back_action()), body, None).maybe_child((*confirm.read()).then_some(()).zip(who).map(|((), (who, devices))| {
             let backend = backend.clone();
             ConfirmDialog {
-                title: format!("¿Eliminar a {who}?"),
-                body: format!("Sus {devices} dispositivos se desconectan y pierden acceso a la red. No se puede deshacer."),
-                confirm: "Eliminar".into(),
+                title: t!("admin-delete", who = who),
+                body: t!("admin-their-device-disconnects-and-loses-access", devices = devices),
+                confirm: t!("admin-delete-2").into(),
                 danger: true,
                 busy: *busy.read(),
                 on_confirm: Action::new(move || {
@@ -673,9 +669,9 @@ impl Component for UserScreen {
                             Ok(()) => {
                                 store.back();
                                 store.bump();
-                                store.snack(Snack::success("delete", "Usuario eliminado"));
+                                store.snack(Snack::success("delete", t!("admin-user-deleted")));
                             }
-                            Err(e) => store.snack(Snack::error("delete", format!("No se pudo eliminar: {e}"))),
+                            Err(e) => store.snack(Snack::error("delete", t!("admin-couldn-t-delete-it", e = e))),
                         }
                     });
                 }),
@@ -709,9 +705,9 @@ impl Component for GroupsScreen {
                             t!("count-devices", count = g.devices)
                         }];
                         parts.push(match g.rules {
-                            0 => "sin reglas".into(),
-                            1 => "1 regla".into(),
-                            n => format!("{n} reglas"),
+                            0 => t!("admin-no-rules").into(),
+                            1 => t!("admin-1-rule").into(),
+                            n => t!("admin-rules", n = n),
                         });
                         if let Some(dns) = &g.dns_profile {
                             parts.push(format!("DNS {}", dns.to_lowercase()));
@@ -723,7 +719,7 @@ impl Component for GroupsScreen {
                         )
                     })
                     .collect();
-                vec![rows(p, items).into_element(), hint("Un grupo junta personas o dispositivos. Las reglas dicen a qué llega cada grupo; sin regla, no hay acceso.", p).into_element()]
+                vec![rows(p, items).into_element(), hint(t!("admin-group-brings-people-or-devices-together"), p).into_element()]
             },
         );
         let backend = use_backend();
@@ -733,9 +729,9 @@ impl Component for GroupsScreen {
         let busy = use_state(|| false);
         let error = use_state(|| None::<String>);
         page(
-            StackHeader::new("Grupos", store.back_action()).action(
+            StackHeader::new(t!("admin-groups"), store.back_action()).action(
                 IconName::Plus,
-                "Nuevo grupo",
+                t!("admin-new-group"),
                 move || {
                     let (mut name, mut error) = (name, error);
                     name.set(String::new());
@@ -751,7 +747,7 @@ impl Component for GroupsScreen {
                 let mut error = error;
                 let wanted = name.read().trim().to_owned();
                 if wanted.is_empty() {
-                    error.set(Some("Poné un nombre para el grupo.".into()));
+                    error.set(Some(t!("admin-give-group-name").into()));
                     return;
                 }
                 let future = backend.create_group(wanted);
@@ -760,7 +756,7 @@ impl Component for GroupsScreen {
                         creating.set(false);
                         groups.reload();
                         store.bump();
-                        store.snack(Snack::success("group", "Grupo creado"));
+                        store.snack(Snack::success("group", t!("admin-group-created")));
                         store.go(Route::Group(id));
                     }
                     Err(e) => error.set(Some(e.to_string())),
@@ -770,21 +766,21 @@ impl Component for GroupsScreen {
             let content = rect()
                 .width(Size::fill())
                 .spacing(16.)
-                .child(line("Nuevo grupo", 16., 600, p.ink))
+                .child(line(t!("admin-new-group"), 16., 600, p.ink))
                 .child(
                     TextField::new(name)
-                        .label("Nombre")
-                        .placeholder("Por ejemplo, devs")
-                        .helper("Después sumás personas y lo usás en las reglas")
+                        .label(t!("admin-name"))
+                        .placeholder(t!("admin-for-example-devs"))
+                        .helper(t!("admin-then-you-add-people-and-use"))
                         .error(error.read().clone())
                         .auto_focus()
                         .on_submit(submit),
                 )
                 .child(pair(
-                    Btn::new("Cancelar")
+                    Btn::new(t!("admin-cancel"))
                         .secondary()
                         .on_press(move || creating.set(false)),
-                    Btn::new("Crear grupo")
+                    Btn::new(t!("admin-create-group"))
                         .loading(*busy.read())
                         .on_press(create),
                 ));
@@ -842,10 +838,10 @@ impl Component for GroupScreen {
                     .saturating_sub(u32::try_from(g.members.len()).unwrap_or(0));
                 if extra > 0 {
                     members =
-                        members.child(ChipItem::new(format!("{extra} más")).tone(ChipTone::Filled));
+                        members.child(ChipItem::new(t!("admin-more", extra = extra)).tone(ChipTone::Filled));
                 }
                 members = members.child(AddLink {
-                    label: "Agregar".into(),
+                    label: t!("admin-add").into(),
                     on_press: Action::new(move || store.go(Route::Users)),
                 });
                 let rename = {
@@ -862,41 +858,38 @@ impl Component for GroupScreen {
                                 Ok(()) => {
                                     group.reload();
                                     store.bump();
-                                    store.snack(Snack::success("group", "Nombre guardado"));
+                                    store.snack(Snack::success("group", t!("admin-name-saved")));
                                 }
                                 Err(e) => store.snack(Snack::error(
                                     "group",
-                                    format!("No se pudo renombrar: {e}"),
+                                    t!("admin-couldn-t-rename-it", e = e),
                                 )),
                             }
                         });
                     }
                 };
-                let field = TextField::new(name).label("Nombre").on_submit(rename);
+                let field = TextField::new(name).label(t!("admin-name")).on_submit(rename);
                 let field = if g.zone.is_empty() {
-                    field.helper("Enter para guardar el nombre")
+                    field.helper(t!("admin-enter-saves-name"))
                 } else {
-                    field.helper(format!("También es su zona DNS: {}", g.zone))
+                    field.helper(t!("admin-it-s-also-its-dns-zone", zone = g.zone))
                 };
                 let mut out = vec![
                     field.into_element(),
                     section(
-                        format!(
-                            "Miembros, {}",
-                            g.summary
+                        t!("admin-members", value = g.summary
                                 .people
-                                .max(u32::try_from(g.members.len()).unwrap_or(0))
-                        ),
+                                .max(u32::try_from(g.members.len()).unwrap_or(0))),
                         p,
                     )
                     .into_element(),
                     members.into_element(),
-                    section("Reglas que lo usan", p).into_element(),
+                    section(t!("admin-rules-that-use-it"), p).into_element(),
                 ];
                 if g.rules.is_empty() {
                     out.push(
                         hint(
-                            "Ninguna regla usa este grupo: sus miembros no llegan a nada.",
+                            t!("admin-no-rule-uses-this-group-its"),
                             p,
                         )
                         .into_element(),
@@ -913,16 +906,16 @@ impl Component for GroupScreen {
                     rows(
                         p,
                         vec![
-                            NavRow::new(IconName::Filter, "Perfil DNS")
+                            NavRow::new(IconName::Filter, t!("admin-dns-profile"))
                                 .value(
                                     g.summary
                                         .dns_profile
                                         .clone()
-                                        .unwrap_or_else(|| "Ninguno".into()),
+                                        .unwrap_or_else(|| t!("admin-none").into()),
                                 )
                                 .on_press(move || store.go(Route::DnsGroup(id)))
                                 .into_element(),
-                            NavRow::new(IconName::Trash, "Eliminar grupo")
+                            NavRow::new(IconName::Trash, t!("admin-delete-group"))
                                 .destructive()
                                 .on_press(move || confirm.set(true))
                                 .into_element(),
@@ -936,11 +929,11 @@ impl Component for GroupScreen {
         let group_name = title.clone();
         page(StackHeader::new(title, store.back_action()), body, None).maybe(*confirm.read(), |r| {
             r.child(ConfirmDialog {
-                title: format!("¿Eliminar el grupo {group_name}?"),
+                title: t!("admin-delete-group-2", group_name = group_name),
                 body:
-                    "Las reglas que lo usan dejan de aplicar a sus miembros. No se puede deshacer."
+                    t!("admin-rules-that-use-it-stop-applying")
                         .into(),
-                confirm: "Eliminar".into(),
+                confirm: t!("admin-delete-2").into(),
                 danger: true,
                 busy: *busy.read(),
                 on_confirm: Action::new(move || {
@@ -951,10 +944,10 @@ impl Component for GroupScreen {
                             Ok(()) => {
                                 store.back();
                                 store.bump();
-                                store.snack(Snack::success("group", "Grupo eliminado"));
+                                store.snack(Snack::success("group", t!("admin-group-deleted")));
                             }
                             Err(e) => store
-                                .snack(Snack::error("group", format!("No se pudo eliminar: {e}"))),
+                                .snack(Snack::error("group", t!("admin-couldn-t-delete-it", e = e))),
                         }
                     });
                 }),
@@ -969,7 +962,7 @@ fn person_device_row(user: UserId, device: &MyDevice, store: Store) -> Element {
     let id = device.id;
     let mut detail = Vec::new();
     if device.this_device {
-        detail.push("Este dispositivo".to_owned());
+        detail.push(t!("admin-this-device").to_owned());
     }
     if !device.os.is_empty() {
         detail.push(device.os.clone());
@@ -1022,8 +1015,8 @@ impl Component for PersonDeviceScreen {
                     return vec![
                         EmptyState::new(
                             IconName::Laptop,
-                            "Ya no está en la red",
-                            "Este dispositivo fue revocado o eliminado.",
+                            t!("admin-no-longer-on-network"),
+                            t!("admin-this-device-was-revoked-or-deleted"),
                         )
                         .into_element(),
                     ];
@@ -1045,16 +1038,16 @@ impl Component for PersonDeviceScreen {
                             Ok(()) => {
                                 user.reload();
                                 store.bump();
-                                store.snack(Snack::success("device", "Nombre guardado"));
+                                store.snack(Snack::success("device", t!("admin-name-saved")));
                             }
                             Err(e) => store.snack(Snack::error(
                                 "device",
-                                format!("No se pudo renombrar: {e}"),
+                                t!("admin-couldn-t-rename-it", e = e),
                             )),
                         }
                     });
                 };
-                let mut detail = vec![format!("De {}", u.summary.name)];
+                let mut detail = vec![t!("admin-s", summary = u.summary.name)];
                 if !device.os.is_empty() {
                     detail.push(device.os.clone());
                 }
@@ -1077,14 +1070,14 @@ impl Component for PersonDeviceScreen {
                         )
                         .into_element(),
                     TextField::new(name)
-                        .label("Nombre del dispositivo")
-                        .helper("Letras minúsculas, números y guiones. Enter para guardar")
+                        .label(t!("admin-device-name"))
+                        .helper(t!("admin-lowercase-letters-numbers-and-hyphens-enter"))
                         .on_submit(rename)
                         .into_element(),
                     rows(
                         p,
                         vec![
-                            NavRow::new(IconName::Trash, "Revocar dispositivo")
+                            NavRow::new(IconName::Trash, t!("admin-revoke-device"))
                                 .destructive()
                                 .on_press(move || confirm.set(true))
                                 .into_element(),
@@ -1092,7 +1085,7 @@ impl Component for PersonDeviceScreen {
                     )
                     .into_element(),
                     hint(
-                        "Al revocarlo se desconecta enseguida y pierde acceso a la red. Para volver tiene que entrar de nuevo con una invitación.",
+                        t!("admin-revoking-it-disconnects-it-right-away"),
                         p,
                     )
                     .into_element(),
@@ -1105,11 +1098,9 @@ impl Component for PersonDeviceScreen {
             *confirm.read(),
             |r| {
                 r.child(ConfirmDialog {
-                    title: format!("¿Revocar {device_name}?"),
-                    body: format!(
-                        "El dispositivo de {owner} se desconecta y pierde acceso a la red. No se puede deshacer."
-                    ),
-                    confirm: "Revocar".into(),
+                    title: t!("admin-revoke", device_name = device_name),
+                    body: t!("admin-s-device-disconnects-and-loses-access", owner = owner),
+                    confirm: t!("admin-revoke-2").into(),
                     danger: true,
                     busy: *busy.read(),
                     on_confirm: Action::new(move || {
@@ -1120,11 +1111,11 @@ impl Component for PersonDeviceScreen {
                                 Ok(()) => {
                                     store.back();
                                     store.bump();
-                                    store.snack(Snack::success("device", "Dispositivo revocado"));
+                                    store.snack(Snack::success("device", t!("admin-device-revoked")));
                                 }
                                 Err(e) => store.snack(Snack::error(
                                     "device",
-                                    format!("No se pudo revocar: {e}"),
+                                    t!("admin-couldn-t-revoke-it", e = e),
                                 )),
                             }
                         });
@@ -1179,21 +1170,21 @@ impl Component for OrgSettingsScreen {
                 let mut out = vec![
                     field(
                         stale,
-                        "Postura vencida después de (horas)",
-                        "Un informe de postura más viejo cuenta como no cumplido. De 1 a 720.",
+                        t!("admin-posture-expires-after-hours"),
+                        t!("admin-older-posture-report-counts-as-not"),
                     )
                     .error(error.read().clone())
                     .into_element(),
                     field(
                         expiry,
-                        "Las solicitudes vencen a los (días)",
-                        "De 1 a 90. Una solicitud vencida ya no se puede aprobar.",
+                        t!("admin-requests-expire-after-days"),
+                        t!("admin-from-1-to-90-expired-request"),
                     )
                     .into_element(),
                     rows(
                         p,
                         vec![
-                            NavRow::new(IconName::Key, "Admin de personas crea tokens")
+                            NavRow::new(IconName::Key, t!("admin-people-admins-create-tokens"))
                                 .trailing(Trailing::Toggle {
                                     on: tokens,
                                     locked: !owner,
@@ -1209,7 +1200,7 @@ impl Component for OrgSettingsScreen {
                                             Ok(_) => settings.reload(),
                                             Err(e) => store.snack(Snack::error(
                                                 "settings",
-                                                format!("No se pudo cambiar: {e}"),
+                                                t!("admin-couldn-t-change-it", e = e),
                                             )),
                                         }
                                     });
@@ -1219,7 +1210,7 @@ impl Component for OrgSettingsScreen {
                     )
                     .into_element(),
                     hint(
-                        "Con esto activo, quien tenga el rol Admin de personas puede crear tokens de API de su propio rol.",
+                        t!("admin-with-this-on-whoever-has-people"),
                         p,
                     )
                     .into_element(),
@@ -1228,8 +1219,8 @@ impl Component for OrgSettingsScreen {
                     out.push(
                         Banner::new(
                             Tone::Info,
-                            "Solo lectura",
-                            "Solo un propietario cambia los ajustes de la organización.",
+                            t!("admin-read-only"),
+                            t!("admin-only-owner-changes-organization-s-settings"),
                         )
                         .into_element(),
                     );
@@ -1241,7 +1232,7 @@ impl Component for OrgSettingsScreen {
             action_bar(
                 None,
                 vec![
-                    Btn::new("Guardar")
+                    Btn::new(t!("admin-save"))
                         .fill()
                         .loading(*busy.read())
                         .on_press(move || {
@@ -1250,7 +1241,7 @@ impl Component for OrgSettingsScreen {
                                 stale.read().trim().parse::<u32>(),
                                 expiry.read().trim().parse::<u32>(),
                             ) else {
-                                error.set(Some("Escribí números enteros.".into()));
+                                error.set(Some(t!("admin-type-whole-numbers").into()));
                                 return;
                             };
                             error.set(None);
@@ -1262,7 +1253,7 @@ impl Component for OrgSettingsScreen {
                             run(busy, future, move |r| match r {
                                 Ok(_) => {
                                     settings.reload();
-                                    store.snack(Snack::success("settings", "Ajustes guardados"));
+                                    store.snack(Snack::success("settings", t!("admin-settings-saved")));
                                 }
                                 Err(e) => error.set(Some(e.to_string())),
                             });
@@ -1274,7 +1265,7 @@ impl Component for OrgSettingsScreen {
             .into_element()
         });
         page(
-            StackHeader::new("Ajustes de la organización", store.back_action()),
+            StackHeader::new(t!("admin-organization-settings"), store.back_action()),
             body,
             bar,
         )
@@ -1305,7 +1296,7 @@ impl Component for InfrastructureScreen {
                     .into_element()
                 };
                 let mut out = vec![
-                    section("Coordinadores", p).into_element(),
+                    section(t!("admin-coordinators"), p).into_element(),
                     rows(
                         p,
                         i.coordinators
@@ -1316,7 +1307,7 @@ impl Component for InfrastructureScreen {
                     .into_element(),
                 ];
                 if !i.relays.is_empty() {
-                    out.push(section("Relays y exit nodes", p).into_element());
+                    out.push(section(t!("admin-relays-and-exit-nodes"), p).into_element());
                     out.push(
                         rows(
                             p,
@@ -1341,10 +1332,10 @@ impl Component for InfrastructureScreen {
                     out.push(
                         Banner::new(
                             Tone::Warning,
-                            format!("{down} no responde"),
-                            "Los dispositivos que lo usaban como exit node salen por su conexión.",
+                            t!("admin-isn-t-responding", down = down),
+                            t!("admin-devices-that-used-it-as-exit"),
                         )
-                        .action("Ver detalles", move || store.go(Route::ExitNodes))
+                        .action(t!("admin-see-details"), move || store.go(Route::ExitNodes))
                         .into_element(),
                     );
                 }
@@ -1352,7 +1343,7 @@ impl Component for InfrastructureScreen {
             },
         );
         page(
-            StackHeader::new("Infraestructura", store.back_action()),
+            StackHeader::new(t!("admin-infrastructure"), store.back_action()),
             body,
             None,
         )
@@ -1421,7 +1412,7 @@ impl Component for IdentityScreen {
                     })
                     .collect();
                 items.push(
-                    NavRow::new(IconName::Ticket, "Permitir invitaciones sin cuenta")
+                    NavRow::new(IconName::Ticket, t!("admin-allow-invitations-without-account"))
                         .trailing(Trailing::Toggle {
                             on: *invites.read(),
                             locked: false,
@@ -1432,13 +1423,13 @@ impl Component for IdentityScreen {
                         })
                         .into_element(),
                 );
-                vec![rows(p, items).into_element(), hint("Ningún proveedor es obligatorio. Las cuentas no se unen solas por email: cada vinculación la confirma la persona.", p).into_element()]
+                vec![rows(p, items).into_element(), hint(t!("admin-no-provider-is-required-accounts-don"), p).into_element()]
             },
         );
         page(
-            StackHeader::new("Identidad", store.back_action()).action(
+            StackHeader::new(t!("admin-identity"), store.back_action()).action(
                 IconName::Plus,
-                "Agregar proveedor",
+                t!("admin-add-provider"),
                 move || store.go(Route::NewProvider),
             ),
             body,
@@ -1472,37 +1463,37 @@ impl Component for NewProviderScreen {
                 Ok(()) => {
                     error.set(None);
                     store.back();
-                    store.snack(Snack::success("provider", "Proveedor guardado"));
+                    store.snack(Snack::success("provider", t!("admin-provider-saved")));
                 }
                 Err(e) => error.set(Some(e.to_string())),
             });
         };
         let body = vec![
             TextField::new(name)
-                .label("Nombre visible")
-                .helper("Así aparece en el botón de inicio de sesión")
+                .label(t!("admin-display-name"))
+                .helper(t!("admin-this-is-how-it-shows-on"))
                 .into_element(),
             TextField::new(issuer)
-                .label("Issuer")
-                .helper("acequia lee la configuración desde /.well-known")
+                .label(t!("admin-issuer"))
+                .helper(t!("admin-acequia-reads-configuration-from-well-known"))
                 .error(error.read().clone())
                 .into_element(),
-            TextField::new(client).label("Client ID").into_element(),
+            TextField::new(client).label(t!("admin-client-id")).into_element(),
             TextField::new(secret)
-                .label("Client secret")
+                .label(t!("admin-client-secret"))
                 .password()
-                .helper("Se guarda cifrado en el coordinador")
+                .helper(t!("admin-it-s-stored-encrypted-on-coordinator"))
                 .into_element(),
             pair(
-                Btn::new("Probar")
+                Btn::new(t!("admin-test"))
                     .secondary()
-                    .on_press(move || store.snack(Snack::success("probe", "El issuer respondió"))),
-                Btn::new("Guardar").loading(*busy.read()).on_press(save),
+                    .on_press(move || store.snack(Snack::success("probe", t!("admin-issuer-answered")))),
+                Btn::new(t!("admin-save")).loading(*busy.read()).on_press(save),
             )
             .into_element(),
         ];
         page(
-            StackHeader::new("Proveedor OIDC", store.back_action()),
+            StackHeader::new(t!("admin-oidc-provider"), store.back_action()),
             body,
             None,
         )
@@ -1523,12 +1514,12 @@ impl Component for FederationsScreen {
             p,
             move || list.reload(),
             |feds| {
-                let mut out = vec![lead("Conectá partes de tu red con otra organización. Cada lado decide qué comparte y lo puede cortar cuando quiera.", p).into_element()];
+                let mut out = vec![lead(t!("admin-connect-parts-of-your-network-with"), p).into_element()];
                 for f in feds {
                     let chip = if f.active {
                         ChipItem::new("activa").tone(ChipTone::Filled)
                     } else {
-                        ChipItem::new("Pendiente").tone(ChipTone::Warning)
+                        ChipItem::new(t!("admin-pending")).tone(ChipTone::Warning)
                     };
                     out.push(
                         card(p)
@@ -1544,9 +1535,9 @@ impl Component for FederationsScreen {
             },
         );
         page(
-            StackHeader::new("Federación", store.back_action()).action(
+            StackHeader::new(t!("admin-federation"), store.back_action()).action(
                 IconName::Plus,
-                "Nueva federación",
+                t!("admin-new-federation"),
                 move || store.go(Route::NewFederation),
             ),
             body,
@@ -1589,13 +1580,13 @@ impl Component for NewFederationScreen {
         });
         let mut body = vec![
             TextField::new(code)
-                .label("Código de la otra organización")
-                .helper("Te lo pasa su admin por un canal privado")
+                .label(t!("admin-other-organization-s-code"))
+                .helper(t!("admin-their-admin-sends-it-to-you"))
                 .error(error.read().clone())
                 .into_element(),
         ];
         if let Some(pv) = preview.read().clone() {
-            body.push(section("Verificá la huella con su admin", p).into_element());
+            body.push(section(t!("admin-check-fingerprint-with-their-admin"), p).into_element());
             body.push(
                 card(p)
                     .padding(14.)
@@ -1603,13 +1594,13 @@ impl Component for NewFederationScreen {
                     .cross_align(Alignment::center())
                     .child(text(pv.fingerprint.clone(), 18., 700, p.ink).letter_spacing(1.))
                     .child(meta(
-                        &[format!("Clave de organización de {}", pv.domain)],
+                        &[t!("admin-organization-key-of", domain = pv.domain)],
                         12.,
                         p.ink_subtle,
                     ))
                     .into_element(),
             );
-            body.push(section("Qué compartís", p).into_element());
+            body.push(section(t!("admin-what-you-share"), p).into_element());
             let mut chips = rect()
                 .horizontal()
                 .content(Content::wrap_spacing(6.))
@@ -1639,10 +1630,10 @@ impl Component for NewFederationScreen {
             let backend = backend;
             body.push(
                 pair(
-                    Btn::new("Cancelar")
+                    Btn::new(t!("admin-cancel"))
                         .secondary()
                         .on_press(move || store.back()),
-                    Btn::new("La huella coincide")
+                    Btn::new(t!("admin-fingerprint-matches"))
                         .loading(*busy.read())
                         .on_press(move || {
                             let future = backend
@@ -1652,7 +1643,7 @@ impl Component for NewFederationScreen {
                                     store.back();
                                     store.snack(Snack::success(
                                         "federation",
-                                        "Federación pedida; falta que confirmen del otro lado",
+                                        t!("admin-federation-requested-other-side-still-has"),
                                     ));
                                 }
                             });
@@ -1662,7 +1653,7 @@ impl Component for NewFederationScreen {
             );
         }
         page(
-            StackHeader::new("Nueva federación", store.back_action()),
+            StackHeader::new(t!("admin-new-federation"), store.back_action()),
             body,
             None,
         )
@@ -1709,11 +1700,7 @@ impl Component for DnsAdminScreen {
                     .map(|g| {
                         let id = g.id;
                         let detail = if g.allowed > 0 {
-                            format!(
-                                "{}, {} permitidos",
-                                g.filter,
-                                t!("count-domains", count = g.allowed)
-                            )
+                            t!("admin-allowed", filter = g.filter, value = t!("count-domains", count = g.allowed))
                         } else {
                             g.filter.clone()
                         };
@@ -1725,7 +1712,7 @@ impl Component for DnsAdminScreen {
                 let mut settings = Vec::new();
                 if let Some(waiting) = d.unblock_requests {
                     settings.push(
-                        NavRow::new(IconName::Bell, "Pedidos de desbloqueo")
+                        NavRow::new(IconName::Bell, t!("admin-unblock-requests"))
                             .trailing(Trailing::Badge(waiting))
                             .into_element(),
                     );
@@ -1733,7 +1720,7 @@ impl Component for DnsAdminScreen {
                 if let Some(saved) = d.enforced {
                     let on = enforced.read().unwrap_or(saved);
                     settings.push(
-                        NavRow::new(IconName::Lock, "Exigir el filtro (no se puede pausar)")
+                        NavRow::new(IconName::Lock, t!("admin-require-filter-can-t-be-paused"))
                             .trailing(Trailing::Toggle { on, locked: false })
                             .on_press(move || enforced.set(Some(!on)))
                             .into_element(),
@@ -1741,14 +1728,14 @@ impl Component for DnsAdminScreen {
                 }
                 let mut out = Vec::new();
                 if !profiles.is_empty() {
-                    out.push(section("Perfiles", p).into_element());
+                    out.push(section(t!("admin-profiles"), p).into_element());
                     out.push(rows(p, profiles).into_element());
                 }
-                out.push(section("Por grupo", p).into_element());
+                out.push(section(t!("admin-by-group"), p).into_element());
                 if groups.is_empty() {
                     out.push(
                         hint(
-                            "Todavía no hay grupos. El filtro DNS se asigna a un grupo.",
+                            t!("admin-no-groups-yet-dns-filter-is"),
                             p,
                         )
                         .into_element(),
@@ -1763,7 +1750,7 @@ impl Component for DnsAdminScreen {
             },
         );
         page(
-            StackHeader::new("Filtro DNS", store.back_action()),
+            StackHeader::new(t!("admin-dns-filter"), store.back_action()),
             body,
             None,
         )
