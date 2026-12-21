@@ -264,13 +264,19 @@ futures-util = { version = "0.3", optional = true }
 # Invitation QR codes, drawn as Freya rectangles.
 qrcode = { version = "0.14", default-features = false, optional = true }
 # The packet tunnel of phones (`VpnClient` in the app; on Android the
-# tunnel itself). A dependency on every target although only phones use
-# it: istmo-build writes the Xcode fragment (`istmo-plugins.yml`, with the
-# packet tunnel extension) and the Android manifests from the dependencies
-# of whatever target is built, so a desktop build must see it too or it
-# rewrites them without it. A build without `gui` runs no istmo-build and
-# leaves them alone.
-istmo-vpn = { workspace = true, features = ["tunnel"], optional = true }
+# tunnel itself, in the `:tunnel` process). A dependency on every target
+# although only phones use it: istmo-build writes the Xcode fragment
+# (`istmo-plugins.yml`, with the packet tunnel extension) and the Android
+# manifests from the dependencies of whatever target is built, so a
+# desktop build must see it too or it rewrites them without it. A build
+# without `gui` runs no istmo-build and leaves them alone.
+# `tunnel-process`: Android runs `IstmoVpnService` and the tunnel in a
+# process of its own, so the app's process can end while the tunnel runs
+# (winit's activity cannot be torn down in a process something keeps
+# alive: a foreground tunnel there turned closing the app into an ANR).
+# It only adds `android:process` to the manifest, so every target enables
+# it for the reason above.
+istmo-vpn = { workspace = true, features = ["tunnel-process"], optional = true }
 
 # Desktop: the app talks to the privileged acequia-service over istmo IPC,
 # lives in the tray and can start at login.
@@ -306,7 +312,8 @@ flume = { version = "0.11", default-features = false, features = ["async"], opti
 android_logger = { version = "0.14", optional = true }
 # The tunnel logs with `tracing`; `log` hands its events to logcat.
 tracing = { workspace = true, features = ["log"], optional = true }
-# On Android the tunnel runs in this process (istmo's `IstmoVpnService`).
+# On Android the library also hosts the tunnel: istmo loads it headless in
+# the `:tunnel` process, where `IstmoVpnService` runs.
 acequia-tunnel = { workspace = true, features = ["mobile"], optional = true }
 # Freya's winit does not pick an Android activity backend; the host is
 # `IstmoGameActivity`, so the GameActivity backend is enabled here.
@@ -361,26 +368,31 @@ tempfile.workspace = true
 # istmo from git until its next release: the VPN service's foreground
 # notification with its stop action and the battery-optimization state and
 # request (istmo-vpn), and named system settings pages (istmo-opener) are on
-# `main` only, after 0.1.1-alpha.14. Every istmo crate comes from the same
+# `main` only, after 0.1.1-alpha.14, as are the Android tunnel's process of
+# its own (`tunnel-process`) and the binder link the app reaches it
+# through. Every istmo crate comes from the same
 # revision so the workspace builds one copy of each. The Android Kotlin
-# runtime stays Maven alpha.14: the changes are plugin Kotlin only.
+# runtime stays Maven alpha.14: the plugins' Kotlin comes from these
+# sources, and the runtime's own change (activities ending their process
+# before winit's teardown) is done by the app's `AcequiaActivity` until a
+# runtime with it is published.
 [patch.crates-io]
-istmo                 = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-android         = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-autostart       = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-clipboard       = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-ios             = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-menu            = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-notifications   = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-opener          = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-share           = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-tray            = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-web-auth        = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
-istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "fd97ce76cada9a65518e01beb6d72b33cef9a3a3" }
+istmo                 = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-android         = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-autostart       = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-clipboard       = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-ios             = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-menu            = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-notifications   = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-opener          = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-share           = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-tray            = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-web-auth        = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }
+istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "ec4f536df681beb94a97aff2ad6c514149aeb01c" }

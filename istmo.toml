@@ -55,7 +55,9 @@ name   = "Acequia invite link"
 
 # The packet tunnel extension on iOS: istmo-vpn's NEPacketTunnelProvider
 # linking the tunnel core without the interface. Android runs the tunnel
-# in the app's process (istmo-vpn's VpnService), so it needs nothing here.
+# in a `:tunnel` process of its own (istmo-vpn's VpnService with the
+# `tunnel-process` feature, loading the app's library headless), so it
+# needs nothing here.
 [[app.ios_extension]]
 point = "packet-tunnel"
 crate = "crates/acequia-ios-tunnel"
