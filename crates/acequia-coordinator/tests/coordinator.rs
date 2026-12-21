@@ -705,6 +705,12 @@ async fn netmap_from_group_policy(h: Harness) {
 
     let laptop_map = h.admin.netmap(laptop.id).await.unwrap();
     assert_eq!(peers(&laptop_map), BTreeSet::from([server.id]));
+    // The names of the peer's owner and groups travel with it, and
+    // nothing else of the directory.
+    assert_eq!(laptop_map.names.user(server.owner), Some("ops"));
+    assert_eq!(laptop_map.names.group(servers), Some("servers"));
+    assert_eq!(laptop_map.names.users.len(), 1);
+    assert_eq!(laptop_map.names.groups.len(), 1);
     assert!(laptop_map.rules.is_empty());
     assert!(h.admin.netmap(other.id).await.unwrap().peers.is_empty());
     assert_eq!(
@@ -1287,10 +1293,14 @@ async fn affected_sets_cover_exactly_the_changed_netmaps(h: Harness) {
         ("rename c", BTreeSet::from([c.id])),
         // A device held by b: itself and b.
         ("rename a", BTreeSet::from([a.id, b.id])),
+        // Their owner renamed: whoever holds her devices gets the name.
+        ("rename alice", BTreeSet::from([a.id, b.id])),
         // Bob joins ops: his device and everyone who now reaches it.
         ("bob joins ops", BTreeSet::from([a.id, b.id, c.id])),
         // A blocklist pinned on ops: its members' DNS.
         ("pin a blocklist", BTreeSet::from([a.id, b.id, c.id])),
+        // Their group renamed: whoever holds a member gets the name.
+        ("rename ops", BTreeSet::from([a.id, b.id, c.id])),
     ];
     for (step, expected) in steps {
         match step {
@@ -1303,6 +1313,19 @@ async fn affected_sets_cover_exactly_the_changed_netmaps(h: Harness) {
             "rename a" => {
                 h.admin
                     .rename_device(a.id, DeviceName::try_from("a2").unwrap())
+                    .await
+                    .unwrap();
+            }
+            "rename alice" => {
+                let alice = h.admin.user("alice").await.unwrap();
+                h.admin
+                    .rename_user(alice.id, UserName::try_from("alicia").unwrap())
+                    .await
+                    .unwrap();
+            }
+            "rename ops" => {
+                h.admin
+                    .rename_group(ops, GroupName::try_from("operaciones").unwrap())
                     .await
                     .unwrap();
             }

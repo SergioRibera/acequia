@@ -10,7 +10,7 @@ use acequia_policy::rules::Target;
 use super::{Coordinator, Reach, is_id};
 use crate::error::Error;
 use crate::model::{Clock, ExternalIdentity, User, UserKind, UserName};
-use crate::store::Tx;
+use crate::store::{Changed, Tx};
 
 /// Attempts at a free random placeholder name before giving up.
 const RANDOM_NAME_ATTEMPTS: usize = 8;
@@ -102,6 +102,8 @@ impl<C: Clock> Coordinator<C> {
             self.check_name_free(&mut tx, &name).await?;
             current.name = name;
             tx.update_user(&current).await?;
+            // Netmaps carry the names of their peers' owners.
+            tx.record(Changed::User(user));
         }
         tx.commit().await?;
         Ok(current)

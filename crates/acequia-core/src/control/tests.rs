@@ -67,6 +67,7 @@ impl Fixture {
             },
             outbound: crate::OutboundMode::Ahead,
             access: crate::NodeAccess::default(),
+            names: crate::DirectoryNames::default(),
         }
     }
 

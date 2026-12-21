@@ -43,7 +43,8 @@ pub use invite::{
     ParseEndpointError, ParseInviteError, ParseLinkError,
 };
 pub use netmap::{
-    ApplyError, Netmap, NetmapDelta, NetmapVersion, NodeAccess, OutboundMode, Peer, PeerChanges,
+    ApplyError, DirectoryNames, Netmap, NetmapDelta, NetmapVersion, NodeAccess, OutboundMode, Peer,
+    PeerChanges,
 };
 pub use org::{DnsNameError, OrgDomain, OrgId, OrgPublicKey, OrgSignature, OrgSigningKey};
 pub use posture::{
