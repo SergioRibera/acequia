@@ -467,6 +467,36 @@ fn hex_pair(byte: u8) -> [u8; 2] {
     ]
 }
 
+/// Copies the file at `from` to a new file `to` readable by its owner only
+/// (`0600` on Unix): key files and database copies in backups. Creates the
+/// parent directories (`0700`); refuses to overwrite `to`.
+///
+/// # Errors
+///
+/// [`KeyError::Exists`] when `to` exists, [`KeyError::Io`] otherwise.
+pub fn copy_private(from: &Path, to: &Path) -> Result<(), KeyError> {
+    if let Some(dir) = to.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        create_private_dir(dir)?;
+    }
+    let io = |op, path: &Path| {
+        let path = path.to_owned();
+        move |source| KeyError::Io { op, path, source }
+    };
+    let mut source = fs::File::open(from).map_err(io("read", from))?;
+    let mut target = open_new_private(to).map_err(|source| {
+        if source.kind() == io::ErrorKind::AlreadyExists {
+            KeyError::Exists {
+                path: to.to_owned(),
+            }
+        } else {
+            io("create", to)(source)
+        }
+    })?;
+    io::copy(&mut source, &mut target)
+        .and_then(|_| target.sync_all())
+        .map_err(io("write", to))
+}
+
 fn open_new_private(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
