@@ -12,7 +12,7 @@ use crate::ui::shell::Feed;
 use crate::ui::theme::{FONT_FAMILY, FONTS, FormFactor, Insets};
 
 /// What the OS reports, in logical pixels.
-fn insets_of(s: istmo::plugins::SafeAreaInsets) -> Insets {
+const fn insets_of(s: istmo::plugins::SafeAreaInsets) -> Insets {
     let padding = s.padding();
     Insets {
         top: padding.top,
