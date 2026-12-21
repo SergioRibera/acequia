@@ -110,12 +110,14 @@ impl Component for SettingsScreen {
             ]
         } else {
             let mut general = general;
+            let locked = status.as_ref().is_some_and(|s| s.locked);
             general.extend(platform.autostart_available().then(|| {
                 NavRow::new(IconName::Power, "Iniciar con el sistema")
                     .trailing(Trailing::Toggle {
-                        on: settings.autostart,
-                        locked: false,
+                        on: settings.autostart || locked,
+                        locked,
                     })
+                    .enabled(!locked)
                     .on_press(move || {
                         let next = !settings_state.read().autostart;
                         settings_state.write().autostart = next;
@@ -144,6 +146,27 @@ impl Component for SettingsScreen {
                 .into_element()]);
             vec![rows(p, general).into_element()]
         };
+        let mut more = vec![
+            NavRow::new(IconName::Activity, "Diagnóstico")
+                .on_press(move || store.go(Route::Diagnostics))
+                .into_element(),
+            NavRow::new(IconName::Info, "Acerca de")
+                .value(version)
+                .on_press({
+                    let platform = platform;
+                    move || platform.open("https://github.com/SergioRibera/acequia")
+                })
+                .into_element(),
+        ];
+        // The organization keeps the connection on: no logging out.
+        if !status.as_ref().is_some_and(|s| s.locked) {
+            more.push(
+                NavRow::new(IconName::Logout, "Cerrar sesión")
+                    .destructive()
+                    .on_press(move || confirm_logout.set(true))
+                    .into_element(),
+            );
+        }
         let mut body = vec![account_card];
         body.extend(system);
         body.extend([
@@ -157,26 +180,7 @@ impl Component for SettingsScreen {
                     });
                 })
                 .into_element(),
-            rows(
-                p,
-                vec![
-                    NavRow::new(IconName::Activity, "Diagnóstico")
-                        .on_press(move || store.go(Route::Diagnostics))
-                        .into_element(),
-                    NavRow::new(IconName::Info, "Acerca de")
-                        .value(version)
-                        .on_press({
-                            let platform = platform;
-                            move || platform.open("https://github.com/SergioRibera/acequia")
-                        })
-                        .into_element(),
-                    NavRow::new(IconName::Logout, "Cerrar sesión")
-                        .destructive()
-                        .on_press(move || confirm_logout.set(true))
-                        .into_element(),
-                ],
-            )
-            .into_element(),
+            rows(p, more).into_element(),
         ]);
         let logout = {
             let backend = backend;
@@ -201,6 +205,7 @@ impl Component for SettingsScreen {
                 r.child(super::background::always_on_sheet(
                     &sheet_platform,
                     Action::new(move || always_on.set(false)),
+                    status.as_ref().is_some_and(|s| s.locked),
                     p,
                 ))
             })

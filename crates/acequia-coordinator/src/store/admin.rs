@@ -20,11 +20,35 @@ use super::{Changed, RowExt as _, StoreError, Tx, flag, local_blob, org_blob};
 use crate::model::Timestamp;
 
 /// Organization settings an owner may change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub(crate) posture_stale_secs: i64,
     pub(crate) request_expiry_secs: i64,
     pub(crate) people_admins_create_tokens: bool,
+    pub(crate) lock: StoredLock,
+}
+
+/// The connection lock as stored: whether it applies and who is exempt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StoredLock {
+    pub(crate) enabled: bool,
+    pub(crate) exempt_roles: BTreeSet<Role>,
+    pub(crate) exempt_users: BTreeSet<UserId>,
+}
+
+/// The connection lock as netmaps apply it: the people it does not hold,
+/// role holders resolved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LockPolicy {
+    pub(crate) enabled: bool,
+    pub(crate) exempt: BTreeSet<UserId>,
+}
+
+impl LockPolicy {
+    /// Whether a device owned by `owner` is locked.
+    pub(crate) fn holds(&self, owner: Option<UserId>) -> bool {
+        self.enabled && owner.is_none_or(|owner| !self.exempt.contains(&owner))
+    }
 }
 
 /// What a policy version records besides its text.
@@ -233,6 +257,59 @@ impl Tx {
             posture_stale_secs: row.get_int("posture_stale_secs")?,
             request_expiry_secs: row.get_int("request_expiry_secs")?,
             people_admins_create_tokens: row.get_flag("people_admins_create_tokens")?,
+            lock: self.stored_lock(org).await?,
+        })
+    }
+
+    /// The connection lock as stored.
+    pub(crate) async fn stored_lock(&mut self, org: OrgId) -> Result<StoredLock, StoreError> {
+        let row = sqlx::query("SELECT lock_connection, lock_exempt_roles FROM orgs WHERE id = $1")
+            .bind(org_blob(org))
+            .fetch_one(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("read the connection lock"))?;
+        let exempt_roles = row
+            .get_text("lock_exempt_roles")?
+            .split_whitespace()
+            .map(role_from)
+            .collect::<Result<_, _>>()?;
+        let rows = sqlx::query("SELECT user_id FROM lock_exempt_users WHERE org = $1")
+            .bind(org_blob(org))
+            .fetch_all(&mut *self.inner)
+            .await
+            .map_err(StoreError::query(
+                "read the people the connection lock exempts",
+            ))?;
+        let exempt_users = rows
+            .iter()
+            .map(|row| row.get_id(org, "user_id"))
+            .collect::<Result<_, _>>()?;
+        Ok(StoredLock {
+            enabled: row.get_flag("lock_connection")?,
+            exempt_roles,
+            exempt_users,
+        })
+    }
+
+    /// The connection lock with the holders of exempt roles resolved.
+    pub(crate) async fn lock_policy(&mut self, org: OrgId) -> Result<LockPolicy, StoreError> {
+        let stored = self.stored_lock(org).await?;
+        if !stored.enabled {
+            return Ok(LockPolicy::default());
+        }
+        let mut exempt = stored.exempt_users;
+        if !stored.exempt_roles.is_empty() {
+            exempt.extend(
+                self.role_members(org)
+                    .await?
+                    .into_iter()
+                    .filter(|(role, _, _)| stored.exempt_roles.contains(role))
+                    .map(|(_, user, _)| user),
+            );
+        }
+        Ok(LockPolicy {
+            enabled: true,
+            exempt,
         })
     }
 
@@ -252,6 +329,36 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("change the organization settings"))?;
+        let roles: Vec<&str> = settings
+            .lock
+            .exempt_roles
+            .iter()
+            .map(|role| role.as_str())
+            .collect();
+        sqlx::query("UPDATE orgs SET lock_connection = $2, lock_exempt_roles = $3 WHERE id = $1")
+            .bind(org_blob(org))
+            .bind(flag(settings.lock.enabled))
+            .bind(roles.join(" "))
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("change the connection lock"))?;
+        sqlx::query("DELETE FROM lock_exempt_users WHERE org = $1")
+            .bind(org_blob(org))
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query(
+                "change the people the connection lock exempts",
+            ))?;
+        for user in &settings.lock.exempt_users {
+            sqlx::query("INSERT INTO lock_exempt_users (org, user_id) VALUES ($1, $2)")
+                .bind(org_blob(org))
+                .bind(local_blob(*user))
+                .execute(&mut *self.inner)
+                .await
+                .map_err(StoreError::query(
+                    "change the people the connection lock exempts",
+                ))?;
+        }
         Ok(())
     }
 

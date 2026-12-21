@@ -786,9 +786,28 @@ pub fn settings_rows(store: Store, platform: &PlatformHandle, always_on: Action)
 }
 
 /// AS03: what "VPN siempre activa" does and where to turn it on.
+///
+/// While the organization keeps the connection on (`locked`), "Bloquear
+/// conexiones sin VPN" is asked for too: Android then lets no traffic out
+/// without acequia, as far as an app without device management can ask.
 #[must_use]
-pub fn always_on_sheet(platform: &PlatformHandle, close: Action, p: Palette) -> Element {
+pub fn always_on_sheet(platform: &PlatformHandle, close: Action, locked: bool, p: Palette) -> Element {
     let platform = platform.clone();
+    let lockdown = if locked {
+        Banner::new(
+            Tone::Info,
+            "Tu organización mantiene esta conexión activa",
+            "Activá también Bloquear conexiones sin VPN: así Android no deja salir tráfico \
+             sin acequia.",
+        )
+    } else {
+        Banner::new(
+            Tone::Info,
+            "No hace falta activar Bloquear conexiones sin VPN",
+            "acequia solo lleva el tráfico de tu red, y con esa opción te quedarías sin \
+             internet si acequia se detiene.",
+        )
+    };
     modal(
         p,
         true,
@@ -808,14 +827,12 @@ pub fn always_on_sheet(platform: &PlatformHandle, close: Action, p: Palette) -> 
                     .spacing(10.)
                     .child(numbered(1, "Tocá Abrir ajustes de VPN.", p))
                     .child(numbered(2, "Tocá el engranaje junto a acequia.", p))
-                    .child(numbered(3, "Activá VPN siempre activa.", p)),
+                    .child(numbered(3, "Activá VPN siempre activa.", p))
+                    .maybe_child(
+                        locked.then(|| numbered(4, "Activá Bloquear conexiones sin VPN.", p)),
+                    ),
             )
-            .child(Banner::new(
-                Tone::Info,
-                "No hace falta activar Bloquear conexiones sin VPN",
-                "acequia solo lleva el tráfico de tu red, y con esa opción te quedarías sin \
-                 internet si acequia se detiene.",
-            ))
+            .child(lockdown)
             .child(
                 Btn::new("Abrir ajustes de VPN")
                     .fill()

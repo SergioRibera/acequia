@@ -240,6 +240,12 @@ impl Phone {
         }
     }
 
+    async fn ask(&self, request: Request) -> Response {
+        let bytes = codec::encode(&AppMessage::Request(request)).unwrap();
+        let answer = self.node.app_message(&bytes).await;
+        codec::decode::<Response>(&answer, 1 << 20).unwrap()
+    }
+
     async fn request(&self, request: Request) -> Reply {
         let bytes = codec::encode(&AppMessage::Request(request)).unwrap();
         let answer = self.node.app_message(&bytes).await;
@@ -1002,5 +1008,75 @@ async fn a_phone_sends_internet_traffic_through_its_exit_node() {
 
     a.node.stop().await;
     x.node.stop().await;
+    control.stop().await;
+}
+
+/// Sets the organization's connection lock as the server's operator.
+async fn lock_connection(control: &Control, enabled: bool) {
+    let acequia_core::control::admin::AdminReply::Settings(mut settings) = control
+        .admin
+        .operator_view(AdminCall::Settings)
+        .await
+        .unwrap()
+    else {
+        panic!("settings expected");
+    };
+    settings.connection_lock.enabled = enabled;
+    control
+        .admin
+        .operator_view(AdminCall::SettingsSet { settings })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_phone_refuses_to_turn_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let hub = LoopbackHub::default();
+    let phone = Phone::start(&control, &hub, "phone-a", false).await;
+    phone.device().await;
+    let mut tracker = acequia_tunnel::ongoing::OngoingTracker::default();
+    let notice = |status: &Status, tracker: &mut acequia_tunnel::ongoing::OngoingTracker| {
+        tracker
+            .update(
+                status,
+                &acequia_ipc::Networks::default(),
+                &[],
+                std::time::Instant::now(),
+            )
+            .unwrap()
+    };
+    let status = phone
+        .status_until("connected", |s| s.session == SessionState::Connected)
+        .await;
+    assert!(!notice(&status, &mut tracker).locked);
+
+    lock_connection(&control, true).await;
+    let status = phone.status_until("locked", |s| s.locked).await;
+    // The notification offers no "Desconectar" and nobody turns it off:
+    // not the app, not the OS's stop of the notification.
+    assert!(notice(&status, &mut tracker).locked);
+    assert_eq!(
+        phone.ask(Request::Down).await,
+        Err(IpcError::Locked(acequia_ipc::LockedAction::Disconnect))
+    );
+    assert_eq!(
+        phone.ask(Request::Logout).await,
+        Err(IpcError::Locked(acequia_ipc::LockedAction::Logout))
+    );
+    assert_eq!(
+        phone.node.set_up(false).await,
+        Err(IpcError::Locked(acequia_ipc::LockedAction::Disconnect))
+    );
+    assert!(phone.status().await.want_up);
+
+    // Released, the person turns it off again.
+    lock_connection(&control, false).await;
+    phone.status_until("unlocked", |s| !s.locked).await;
+    assert_eq!(phone.node.set_up(false).await, Ok(()));
+    assert!(!phone.status().await.want_up);
+
+    phone.node.stop().await;
     control.stop().await;
 }

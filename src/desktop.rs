@@ -244,11 +244,15 @@ enum PopoverCommand {
 }
 
 fn menu(
-    state: TrayState,
-    org: &str,
-    dns: bool,
+    shown: &TrayView,
     networks: &[TrayNetwork],
 ) -> impl istmo_tray::MenuSource<Action = TrayAction> {
+    let TrayView {
+        state,
+        ref org,
+        dns,
+        locked,
+    } = *shown;
     let header = match state {
         TrayState::Connected => format!("Conectado a {org}"),
         TrayState::Connecting => "Conectando".to_owned(),
@@ -260,16 +264,22 @@ fn menu(
         state,
         TrayState::Connected | TrayState::Connecting | TrayState::Attention
     );
+    // The organization keeps the connection on: nothing here turns it
+    // off, and quitting closes the window only (the tray stays).
+    let toggle = match (locked && connected, connected) {
+        (true, _) => "Conexión bloqueada por tu organización",
+        (false, true) => "Desconectar",
+        (false, false) => "Conectar",
+    };
     Menu::new()
         .header(header)
         .separator()
-        .item(
-            TrayAction::Toggle,
-            if connected { "Desconectar" } else { "Conectar" },
-        )
+        .item(TrayAction::Toggle, toggle)
+        .enabled(!(locked && connected))
         .shortcut("CmdOrCtrl+D")
         .item(TrayAction::ExitNode, "Exit node")
         .check(TrayAction::Dns, "Filtro DNS activo", dns)
+        .enabled(!(locked && dns))
         .submenu("Red", |m| {
             m.each(networks.iter().cloned(), |m, network| {
                 m.check(
@@ -277,6 +287,7 @@ fn menu(
                     network.label,
                     network.active,
                 )
+                .enabled(!locked)
                 .manual()
             })
         })
@@ -286,12 +297,28 @@ fn menu(
         .item(TrayAction::Settings, "Ajustes")
         .shortcut("CmdOrCtrl+,")
         .separator()
-        .item(TrayAction::Quit, "Salir de acequia")
+        .item(
+            TrayAction::Quit,
+            if locked {
+                "Cerrar ventana"
+            } else {
+                "Salir de acequia"
+            },
+        )
         .shortcut("CmdOrCtrl+Q")
 }
 
+/// What the tray shows of the service.
+struct TrayView {
+    state: TrayState,
+    org: String,
+    dns: bool,
+    /// The organization keeps the connection on.
+    locked: bool,
+}
+
 /// State of the service as the tray shows it.
-fn tray_state(client: &Client) -> (TrayState, String, bool) {
+fn tray_state(client: &Client) -> TrayView {
     match client.request(&Request::Status) {
         Ok(Reply::Status(s)) => {
             let org = match &s.login {
@@ -307,9 +334,19 @@ fn tray_state(client: &Client) -> (TrayState, String, bool) {
                 }
                 _ => TrayState::Connecting,
             };
-            (state, org, s.preferences.accept_dns)
+            TrayView {
+                state,
+                org,
+                dns: s.preferences.accept_dns,
+                locked: s.locked,
+            }
         }
-        _ => (TrayState::Error, String::new(), false),
+        _ => TrayView {
+            state: TrayState::Error,
+            org: String::new(),
+            dns: false,
+            locked: false,
+        },
     }
 }
 
@@ -320,7 +357,8 @@ fn tray(
     links: UnboundedSender<String>,
 ) -> Option<Tray<TrayAction>> {
     let client = Client::default();
-    let (state, org, dns) = tray_state(&client);
+    let shown = tray_state(&client);
+    let state = shown.state;
     let icon = Icon::svg(tray_svg(state).into_bytes())
         .inspect_err(|e| log::warn!("tray icon: {e}"))
         .ok()?
@@ -330,14 +368,14 @@ fn tray(
     let tray = Tray::builder()
         .icon(icon)
         .tooltip("acequia")
-        .menu(menu(state, &org, dns, &tray_networks(&menu_client)))
+        .menu(menu(&shown, &tray_networks(&menu_client)))
         .on_click(move |pointer, _| {
             let _ = click.unbounded_send(PopoverCommand::Toggle(pointer.anchor));
         })
         .on_menu(move |action, _| match action {
             TrayAction::Toggle => {
                 let up = !matches!(
-                    tray_state(&menu_client).0,
+                    tray_state(&menu_client).state,
                     TrayState::Connected | TrayState::Connecting | TrayState::Attention
                 );
                 if let Err(e) = menu_client.request(if up { &Request::Up } else { &Request::Down })
@@ -346,7 +384,7 @@ fn tray(
                 }
             }
             TrayAction::Dns => {
-                let (_, _, dns) = tray_state(&menu_client);
+                let dns = tray_state(&menu_client).dns;
                 let update = acequia_ipc::PreferencesUpdate {
                     accept_dns: Some(!dns),
                     exit_node: None,
@@ -384,7 +422,12 @@ fn tray(
                 let _ = popover.unbounded_send(PopoverCommand::Show);
             }
             TrayAction::Quit => {
-                let _ = popover.unbounded_send(PopoverCommand::Quit);
+                let command = if tray_state(&menu_client).locked {
+                    PopoverCommand::Hide
+                } else {
+                    PopoverCommand::Quit
+                };
+                let _ = popover.unbounded_send(command);
             }
         })
         .build()
@@ -416,12 +459,12 @@ fn watch_service(handle: istmo_tray::TrayHandle<TrayAction>) {
                                 )
                                 | None,
                             ) => {
-                                let (state, org, dns) = tray_state(&client);
-                                if let Ok(icon) = Icon::svg(tray_svg(state).into_bytes()) {
+                                let shown = tray_state(&client);
+                                if let Ok(icon) = Icon::svg(tray_svg(shown.state).into_bytes()) {
                                     let _ = handle.set_icon(icon.template());
                                 }
                                 let networks = tray_networks(&client);
-                                let _ = handle.set_menu(menu(state, &org, dns, &networks));
+                                let _ = handle.set_menu(menu(&shown, &networks));
                             }
                             Ok(Some(_)) => {}
                             Err(_) => break,

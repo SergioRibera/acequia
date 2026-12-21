@@ -189,6 +189,34 @@ impl Request {
         }
     }
 
+    /// What this request would turn off while the organization keeps the
+    /// connection of the active network `active` on
+    /// ([`Status::locked`]): disconnecting, logging out, removing the
+    /// active network, switching to (or joining and activating) another
+    /// one, or stopping the system resolver from using the stub. `None`
+    /// for everything else, including adding a network without switching
+    /// and removing a dormant one.
+    #[must_use]
+    pub fn locked_action(&self, active: Option<OrgId>) -> Option<LockedAction> {
+        match self {
+            Self::Down => Some(LockedAction::Disconnect),
+            Self::Logout => Some(LockedAction::Logout),
+            Self::RemoveNetwork { id, .. } if Some(*id) == active => {
+                Some(LockedAction::RemoveNetwork)
+            }
+            Self::SwitchNetwork { id, .. } if Some(*id) != active => {
+                Some(LockedAction::SwitchNetwork)
+            }
+            Self::Login(login) if login.activate => Some(LockedAction::SwitchNetwork),
+            Self::Join(join) if join.activate => Some(LockedAction::SwitchNetwork),
+            Self::Enroll(enroll) if enroll.activate => Some(LockedAction::SwitchNetwork),
+            Self::SetPreferences(update) if update.accept_dns == Some(false) => {
+                Some(LockedAction::SystemDns)
+            }
+            _ => None,
+        }
+    }
+
     /// Largest encoding of this request the service accepts.
     #[must_use]
     pub const fn max_len(&self) -> usize {
@@ -844,6 +872,30 @@ pub enum IpcError {
     /// A saved-network request was refused.
     #[error(transparent)]
     Network(NetworkError),
+    /// The organization keeps this connection on ([`Status::locked`]):
+    /// only the machine's administrators may do this.
+    #[error("your organization keeps this connection on: {0} is not allowed")]
+    Locked(LockedAction),
+}
+
+/// What a connection lock refuses ([`IpcError::Locked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum LockedAction {
+    /// `down`.
+    #[error("disconnecting")]
+    Disconnect,
+    /// `logout`.
+    #[error("logging out")]
+    Logout,
+    /// Removing the active network.
+    #[error("removing this network")]
+    RemoveNetwork,
+    /// Switching to another network, or joining one and switching to it.
+    #[error("switching to another network")]
+    SwitchNetwork,
+    /// Stopping the system resolver from using the stub (DNS filtering).
+    #[error("turning DNS filtering off")]
+    SystemDns,
 }
 
 /// The node's state.
@@ -884,6 +936,12 @@ pub struct Status {
     pub network: Option<OrgId>,
     /// The switch under way, until its target is up.
     pub switch: Option<SwitchProgress>,
+    /// The organization of the active network keeps this connection on
+    /// ("Conexión bloqueada"): disconnecting and the other changes of
+    /// [`Request::locked_action`] are refused to all but the machine's
+    /// administrators, and the service brings the tunnel up when it
+    /// starts.
+    pub locked: bool,
 }
 
 impl Status {
@@ -910,6 +968,7 @@ impl Status {
             exit: ExitStatus::default(),
             network: None,
             switch: None,
+            locked: false,
         }
     }
 }

@@ -267,3 +267,29 @@ fn export_the_log() {
     assert_eq!(exported[0].0, "acequia-registro.txt");
     assert!(exported[0].1.contains("peers"), "{exported:?}");
 }
+
+/// An owner locks the members' connection after confirming, and releases
+/// it with one tap.
+#[test]
+fn the_owner_locks_the_connection_after_confirming() {
+    let mut h = Harness::new(admin(Route::OrgSettings));
+    h.click_toggle_of("Conexión bloqueada");
+    assert!(
+        h.has("¿Bloquear la conexión de los miembros?"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("Cancelar");
+    let mut locked = true;
+    h.backend.with_world(|w| locked = w.connection_locked());
+    assert!(!locked);
+    h.click_toggle_of("Conexión bloqueada");
+    h.click("Bloquear");
+    h.wait(200);
+    h.backend.with_world(|w| locked = w.connection_locked());
+    assert!(locked);
+    h.click_toggle_of("Conexión bloqueada");
+    h.wait(200);
+    h.backend.with_world(|w| locked = w.connection_locked());
+    assert!(!locked);
+}

@@ -240,6 +240,7 @@ fn per_part() {
             exit: acequia_ipc::ExitStatus::default(),
             networks: acequia_ipc::Networks::default(),
             switch: None,
+            locked: false,
         },
         Arc::clone(&resolver),
         Arc::new(LogRing::with_capacity(10)),

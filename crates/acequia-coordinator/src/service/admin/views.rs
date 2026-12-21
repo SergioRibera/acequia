@@ -26,7 +26,7 @@ use crate::Coordinator;
 use crate::error::Error;
 use crate::model::{Clock, Device, GroupName, InviteStatus, Timestamp, UserName};
 use crate::service::{NewInvite, NewInviteTarget};
-use crate::store::{ProfileRow, Settings};
+use crate::store::{ProfileRow, Settings, StoredLock};
 
 /// Longest region label of an exit node.
 const REGION_MAX: usize = 32;
@@ -1301,18 +1301,42 @@ impl<C: Clock> Coordinator<C> {
                 "posture staleness 1 hour to 30 days, request expiry 1 hour to 90 days",
             ));
         }
+        let lock = &settings.connection_lock;
+        if lock.exempt_users.len() > wire::LOCK_EXEMPT_USERS_MAX {
+            return Err(invalid(
+                Field::Request,
+                "the connection lock exempts at most 64 people by name",
+            ));
+        }
+        let lock = StoredLock {
+            enabled: lock.enabled,
+            exempt_roles: lock.exempt_roles.iter().copied().collect(),
+            exempt_users: lock.exempt_users.iter().copied().collect(),
+        };
         let mut tx = self.store.write().await?;
+        // The lock is part of every netmap: changing it moves the revision,
+        // and replicas reload their snapshot when they see another lock.
+        if tx.stored_lock(self.org).await? != lock {
+            tx.bump_revision(self.org).await?;
+        }
+        for &user in &lock.exempt_users {
+            if user.org() != self.org || tx.user(user).await?.is_none() {
+                return Err(AdminError::NotFound);
+            }
+        }
         tx.set_settings(
             self.org,
             Settings {
                 posture_stale_secs: i64::from(settings.posture_stale_secs),
                 request_expiry_secs: i64::from(settings.request_expiry_secs),
                 people_admins_create_tokens: settings.people_admins_create_tokens,
+                lock,
             },
         )
         .await?;
+        let saved = settings_wire(tx.settings(self.org).await?);
         tx.commit().await?;
-        Ok(AdminReply::Settings(settings))
+        Ok(AdminReply::Settings(saved))
     }
 }
 
@@ -1321,6 +1345,11 @@ fn settings_wire(settings: Settings) -> OrgSettings {
         posture_stale_secs: u32::try_from(settings.posture_stale_secs).unwrap_or(u32::MAX),
         request_expiry_secs: u32::try_from(settings.request_expiry_secs).unwrap_or(u32::MAX),
         people_admins_create_tokens: settings.people_admins_create_tokens,
+        connection_lock: wire::ConnectionLock {
+            enabled: settings.lock.enabled,
+            exempt_roles: settings.lock.exempt_roles.into_iter().collect(),
+            exempt_users: settings.lock.exempt_users.into_iter().collect(),
+        },
     }
 }
 

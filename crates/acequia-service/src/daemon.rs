@@ -295,7 +295,7 @@ impl Daemon {
         if !held_pairs.is_empty() {
             node.mesh.peers_mut().upsert_pairs(held_pairs);
         }
-        if let Some(held) = held {
+        if let Some(held) = node.keep_locked_up(held) {
             tracing::info!(
                 version = held.version.0,
                 peers = held.peers.len(),
@@ -535,6 +535,7 @@ fn initial_core(identity: Option<&Identity>, prefs: &Prefs, net: &NetworkPrefs) 
         exit: ExitStatus::default(),
         networks: acequia_ipc::Networks::default(),
         switch: None,
+        locked: false,
     }
 }
 
@@ -1482,6 +1483,17 @@ impl<D: DataPlane> Node<D> {
         self.set_active_account(netmap.names.account.clone());
         let changes = self.mesh.peers_mut().set_netmap(netmap, changes.as_ref());
         self.apply_view(changes).await;
+    }
+
+    /// At start: a held netmap whose organization keeps the connection on
+    /// brings it up, even when an administrator turned it off before.
+    fn keep_locked_up(&mut self, held: Option<Netmap>) -> Option<Netmap> {
+        if held.as_ref().is_some_and(|held| held.access.locked) && !self.prefs.want_up {
+            tracing::info!("the organization keeps this connection on; bringing it up");
+            self.prefs.want_up = true;
+            self.shared.update(|core| core.want_up = true);
+        }
+        held
     }
 
     /// Moves every consumer of the effective view by `changes`.

@@ -59,6 +59,9 @@ pub enum Scenario {
     Guest,
 }
 
+/// What a locked connection answers to turning it off.
+const LOCKED: &str = "Tu organización mantiene esta conexión activa.";
+
 /// Knobs of the mock.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct MockConfig {
@@ -1174,6 +1177,7 @@ impl World {
             pending_approvals: u32::try_from(approvals.len()).unwrap_or(u32::MAX),
             version: "0.1.0".into(),
             registration_problem: None,
+            locked: false,
         };
 
         Self {
@@ -1312,6 +1316,8 @@ impl World {
                 posture_stale_hours: 24,
                 request_expiry_days: 7,
                 people_admins_create_tokens: false,
+                lock_connection: false,
+                lock_exempts_admins: true,
             },
             integrations: integrations::Integrations::seed(
                 if config.scenario == Scenario::SoleAdmin {
@@ -1789,6 +1795,9 @@ impl Backend for MockBackend {
             {
                 return Err(BackendError::ServiceDown);
             }
+            if !up && this.world.borrow().status.locked {
+                return Err(BackendError::Refused(LOCKED.into()));
+            }
             if up {
                 if !latency.is_zero() {
                     let peers = u32::try_from(this.world.borrow().peers.len()).unwrap_or(u32::MAX);
@@ -1948,6 +1957,9 @@ impl Backend for MockBackend {
 
     fn logout(&self) -> Pending<()> {
         self.deferred(|this| {
+            if this.world.borrow().status.locked {
+                return Err(BackendError::Refused(LOCKED.into()));
+            }
             let active = this.world.borrow().networks.active.clone();
             if let Some(id) = active {
                 return this.remove(&id, false);
@@ -2459,6 +2471,9 @@ impl Backend for MockBackend {
             let ends_tokens =
                 w.settings.people_admins_create_tokens && !settings.people_admins_create_tokens;
             w.settings = settings;
+            // The viewer holds a role: exempt while administrators are.
+            w.status.locked = settings.lock_connection
+                && !(settings.lock_exempts_admins && w.status.admin.is_some());
             if ends_tokens {
                 w.end_people_admin_tokens();
             }
@@ -3400,6 +3415,16 @@ pub struct MockWorld<'a>(&'a mut World);
 impl MockWorld<'_> {
     pub const fn connection(&mut self, connection: Connection) {
         self.0.status.connection = connection;
+    }
+    /// The organization keeps this connection on.
+    pub const fn lock_connection(&mut self, on: bool) {
+        self.0.status.locked = on;
+        self.0.settings.lock_connection = on;
+    }
+    /// Whether the organization's settings lock the connection.
+    #[must_use]
+    pub const fn connection_locked(&self) -> bool {
+        self.0.settings.lock_connection
     }
     /// The network this device is in (its domain).
     pub fn org(&mut self, domain: &str) {

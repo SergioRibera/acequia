@@ -16,8 +16,8 @@ use acequia_core::{
 use acequia_ipc::NetworkLabel;
 use acequia_ipc::{
     Client, ClientError, CoordinatorTarget, EnrollRequest, EnrollTarget, Event, IpcError, Join,
-    JoinError, Login, LoginState, Membership, NetworkError, NetworkState, OperatorName,
-    PreferencesUpdate, Reply, Request, Response, Topics, codec,
+    JoinError, LockedAction, Login, LoginState, Membership, NetworkError, NetworkState,
+    OperatorName, PreferencesUpdate, Reply, Request, Response, Topics, codec,
 };
 use acequia_service::Daemon;
 use acequia_service::config::{Config, Paths};
@@ -1061,5 +1061,72 @@ async fn an_eleventh_network_is_refused_before_anything_is_sent() {
     }));
     assert_eq!(ask(&daemon, &alice, join).await, limit);
     assert_eq!(ask(&daemon, &alice, unreachable_login()).await, limit);
+    daemon.shutdown().await;
+}
+
+/// Holds a netmap of the active network whose organization keeps the
+/// connection on, as a daemon that received it left it.
+fn hold_locked_netmap(root: &Path) {
+    let state = StateDir::from(settings(root).state_dir);
+    let store = NetworkStore::of(&state);
+    let network = store.network(store.active().unwrap().unwrap());
+    let device = network.identity().unwrap().unwrap().device;
+    let mut netmap = acequia_core::Netmap::empty(device);
+    netmap.version = acequia_core::NetmapVersion(3);
+    netmap.access.locked = true;
+    network.save_netmap(&netmap).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_connection_is_turned_off_by_administrators_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice = Caller::new(&UserId::from_uid(4242), false);
+    let root = Caller::new(&UserId::from_uid(0), true);
+    seed_network(dir.path(), Some(&alice));
+    let other = add_saved(dir.path(), 7, Standing::Ready);
+    hold_locked_netmap(dir.path());
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    // Left down, it comes up with the service.
+    let status = status_of(&daemon).await;
+    assert!(status.locked);
+    assert!(status.want_up);
+    let active = status.network.unwrap();
+
+    // The operator cannot turn it off in any way.
+    let join_and_switch = login_request();
+    for (request, action) in [
+        (Request::Down, LockedAction::Disconnect),
+        (Request::Logout, LockedAction::Logout),
+        (remove(active), LockedAction::RemoveNetwork),
+        (switch(other, true), LockedAction::SwitchNetwork),
+        (join_and_switch, LockedAction::SwitchNetwork),
+        (accept_dns(false), LockedAction::SystemDns),
+    ] {
+        assert_eq!(
+            ask(&daemon, &alice, request).await,
+            Err(IpcError::Locked(action))
+        );
+    }
+    // What leaves the connection on is still the operator's.
+    assert_eq!(
+        ask(&daemon, &alice, accept_dns(true)).await,
+        Ok(Reply::Done)
+    );
+    assert_eq!(ask(&daemon, &alice, remove(other)).await, Ok(Reply::Done));
+    assert_eq!(ask(&daemon, &alice, Request::Up).await, Ok(Reply::Done));
+
+    // An administrator can.
+    assert_eq!(ask(&daemon, &root, Request::Down).await, Ok(Reply::Done));
+    assert!(!status_of(&daemon).await.want_up);
+    assert_eq!(ask(&daemon, &root, Request::Logout).await, Ok(Reply::Done));
+    let status = status_of(&daemon).await;
+    assert_eq!(status.login, LoginState::LoggedOut);
+    assert!(!status.locked);
     daemon.shutdown().await;
 }

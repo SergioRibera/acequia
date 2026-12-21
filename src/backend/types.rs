@@ -183,6 +183,9 @@ pub struct Status {
     /// While a registration waits for the coordinator: the last error the
     /// node met (it keeps retrying).
     pub registration_problem: Option<String>,
+    /// The organization keeps this connection on ("Conexión bloqueada"):
+    /// disconnecting, logging out and leaving the network are refused.
+    pub locked: bool,
 }
 
 /// Roles the viewer holds (design/policy-editor.md 3.1).
@@ -525,6 +528,10 @@ pub struct OrgSettings {
     pub request_expiry_days: u32,
     /// People admins may create API tokens of their own role.
     pub people_admins_create_tokens: bool,
+    /// "Conexión bloqueada": members cannot turn their connection off.
+    pub lock_connection: bool,
+    /// The lock leaves out whoever holds a role.
+    pub lock_exempts_admins: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

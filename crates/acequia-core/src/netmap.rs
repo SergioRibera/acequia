@@ -132,6 +132,10 @@ pub struct NodeAccess {
     /// (empty when its last report is missing or stale), so the app can
     /// explain a block without asking.
     pub own_posture: Vec<PostureCheck>,
+    /// The organization keeps this node's connection on
+    /// ([`crate::control::admin::ConnectionLock`]): its client refuses to
+    /// turn it off to anyone but the machine's administrators.
+    pub locked: bool,
 }
 
 /// Changes between two netmap versions of the same node.
@@ -215,6 +219,7 @@ impl Netmap {
                 exits: BTreeSet::new(),
                 exit_users: BTreeSet::new(),
                 own_posture: Vec::new(),
+                locked: false,
             },
             names: DirectoryNames {
                 account: None,

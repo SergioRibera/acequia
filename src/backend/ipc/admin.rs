@@ -990,7 +990,7 @@ pub(super) fn rename_group(admin: &Admin, id: app::GroupId, name: String) -> Pen
 /// Organization settings, in the screens' units.
 pub(super) fn org_settings(admin: &Admin) -> Pending<app::OrgSettings> {
     admin.run(async |a| match a.call(AdminCall::Settings).await? {
-        AdminReply::Settings(settings) => Ok(app_settings(settings)),
+        AdminReply::Settings(settings) => Ok(app_settings(&settings)),
         _ => Err(unexpected()),
     })
 }
@@ -1001,23 +1001,39 @@ pub(super) fn set_org_settings(
     settings: app::OrgSettings,
 ) -> Pending<app::OrgSettings> {
     admin.run(async move |a| {
+        // The screens do not edit the people exempt by name (the
+        // coordinator's command line does): keep them, and the exempt
+        // roles while the screens keep administrators exempt.
+        let AdminReply::Settings(current) = a.call(AdminCall::Settings).await? else {
+            return Err(unexpected());
+        };
+        let mut connection_lock = current.connection_lock;
+        connection_lock.enabled = settings.lock_connection;
+        if !settings.lock_exempts_admins {
+            connection_lock.exempt_roles.clear();
+        } else if connection_lock.exempt_roles.is_empty() {
+            connection_lock.exempt_roles = core::Role::ALL.to_vec();
+        }
         let settings = core::OrgSettings {
             posture_stale_secs: settings.posture_stale_hours.saturating_mul(3_600),
             request_expiry_secs: settings.request_expiry_days.saturating_mul(86_400),
             people_admins_create_tokens: settings.people_admins_create_tokens,
+            connection_lock,
         };
         match a.call(AdminCall::SettingsSet { settings }).await? {
-            AdminReply::Settings(settings) => Ok(app_settings(settings)),
+            AdminReply::Settings(settings) => Ok(app_settings(&settings)),
             _ => Err(unexpected()),
         }
     })
 }
 
-const fn app_settings(settings: core::OrgSettings) -> app::OrgSettings {
+const fn app_settings(settings: &core::OrgSettings) -> app::OrgSettings {
     app::OrgSettings {
         posture_stale_hours: settings.posture_stale_secs / 3_600,
         request_expiry_days: settings.request_expiry_secs / 86_400,
         people_admins_create_tokens: settings.people_admins_create_tokens,
+        lock_connection: settings.connection_lock.enabled,
+        lock_exempts_admins: !settings.connection_lock.exempt_roles.is_empty(),
     }
 }
 

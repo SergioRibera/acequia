@@ -92,7 +92,8 @@ fn cache_dir() -> std::path::PathBuf {
         .join("blocklists")
 }
 
-/// The ongoing notification showing `notice`.
+/// The ongoing notification showing `notice`: with a "Desconectar"
+/// action unless the organization keeps the connection on.
 #[must_use]
 pub fn foreground(notice: &OngoingNotice) -> ForegroundNotification {
     let mut notification =
@@ -100,8 +101,10 @@ pub fn foreground(notice: &OngoingNotice) -> ForegroundNotification {
             .public_text(ongoing::PUBLIC_TEXT)
             .since_ms(notice.since_ms)
             .small_icon(ongoing::SMALL_ICON)
-            .open_uri(ongoing::OPEN_URI)
-            .stop_action(ongoing::STOP_ACTION);
+            .open_uri(ongoing::OPEN_URI);
+    if !notice.locked {
+        notification = notification.stop_action(ongoing::STOP_ACTION);
+    }
     if let Some(big_text) = &notice.big_text {
         notification = notification.big_text(big_text);
     }
@@ -292,10 +295,20 @@ impl TunnelHandler for MobileTunnel {
                     // The app turns the device off before it stops the
                     // tunnel; the notification's "Desconectar" does not, so
                     // the choice is saved here and the next start keeps it.
+                    // While the organization keeps the connection on the
+                    // choice is refused and stays "on": the app (and
+                    // Android's always-on VPN, when set) starts the tunnel
+                    // again.
                     if reason == StopReason::Requested
                         && let Err(error) = node.set_up(false).await
                     {
-                        tracing::warn!(%error, "turning the device off failed");
+                        if node.locked() {
+                            tracing::info!(
+                                "the organization keeps this connection on; it stays on"
+                            );
+                        } else {
+                            tracing::warn!(%error, "turning the device off failed");
+                        }
                     }
                     node.stop().await;
                 })

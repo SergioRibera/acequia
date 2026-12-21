@@ -381,6 +381,7 @@ impl Component for Root {
         });
         let backend = config.backend.clone();
         let platform = config.platform;
+        let first_platform = platform.clone();
         use_hook(move || {
             let mut status = store.status;
             let mut peers = store.peers;
@@ -395,6 +396,9 @@ impl Component for Root {
                 loop {
                     match status_backend.status().await {
                         Ok(s) => {
+                            if s.locked {
+                                keep_starting(&first_platform, store);
+                            }
                             status.set(Some(s));
                             break;
                         }
@@ -426,6 +430,11 @@ impl Component for Root {
                             // arrive.
                             let missing =
                                 networks.peek().as_ref().is_none_or(|n| n.list.is_empty());
+                            let newly_locked =
+                                s.locked && !status.peek().as_ref().is_some_and(|old| old.locked);
+                            if newly_locked {
+                                keep_starting(&platform, store);
+                            }
                             status.set_if_modified(Some(s));
                             *live.write() += 1;
                             if missing {
@@ -548,6 +557,26 @@ async fn refresh_while_open(backend: BackendHandle, store: Store, focused: State
 /// Reads the status (and the peers when `with_peers`) again and bumps
 /// [`Store::live`] so live screens reload. Nothing happens before the
 /// first status or while a toggle follows the connection itself.
+/// While the organization keeps the connection on, the app starts with
+/// the system: turned on here and the setting shown locked.
+fn keep_starting(platform: &PlatformHandle, store: Store) {
+    if !platform.autostart_available() {
+        return;
+    }
+    let mut settings = store.settings;
+    let on = platform.set_autostart(true);
+    crate::ui::store::detach(async move {
+        match on.await {
+            Ok(()) => {
+                if !settings.peek().autostart {
+                    settings.write().autostart = true;
+                }
+            }
+            Err(error) => log::warn!("cannot start with the system: {error}"),
+        }
+    });
+}
+
 #[expect(
     clippy::future_not_send,
     reason = "a task of the UI executor, which polls it on the window's thread"

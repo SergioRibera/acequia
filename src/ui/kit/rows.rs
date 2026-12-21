@@ -624,6 +624,9 @@ pub struct ConnectionCard {
     pub address: Option<String>,
     pub on_copy: Option<Action>,
     pub on_toggle: Option<Action>,
+    /// The organization keeps the connection on: a lock instead of the
+    /// switch.
+    pub locked: bool,
 }
 
 impl Component for ConnectionCard {
@@ -718,17 +721,33 @@ impl Component for ConnectionCard {
                                         .on_press(move || action.call())
                                 })),
                         )
-                    }),
+                    })
+                    .maybe_child(self.locked.then(|| {
+                        text(
+                            "Tu organización mantiene esta conexión activa",
+                            12.,
+                            400,
+                            p.ink_muted,
+                        )
+                        .width(Size::fill())
+                    })),
             )
-            .child(
+            .child(if self.locked {
+                rect()
+                    .a11y_role(AccessibilityRole::Image)
+                    .a11y_alt("Conexión bloqueada por tu organización")
+                    .child(Icon::new(IconName::Lock, 20., p.ink_muted))
+                    .into_element()
+            } else {
                 Toggle::new(on, "Conexión a la red")
                     .enabled(enabled && action.is_some())
                     .on_change(move || {
                         if let Some(a) = &action {
                             a.call();
                         }
-                    }),
-            )
+                    })
+                    .into_element()
+            })
     }
 }
 

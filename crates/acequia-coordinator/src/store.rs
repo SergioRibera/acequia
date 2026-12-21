@@ -32,7 +32,8 @@ use sqlx::{Any, AnyPool, Row as _, Transaction};
 use crate::model::Timestamp;
 
 pub(crate) use admin::{
-    PostureRow, ProfileRow, RequestRow, Settings, ShareRow, VersionMeta, VersionRow,
+    LockPolicy, PostureRow, ProfileRow, RequestRow, Settings, ShareRow, StoredLock, VersionMeta,
+    VersionRow,
 };
 pub(crate) use changes::{Changed, Span};
 pub(crate) use devices::NewDevice;

@@ -90,6 +90,22 @@ pub(super) enum SettingsCommand {
         /// Whether people admins may create API tokens of their own role.
         #[arg(long)]
         people_admins_create_tokens: Option<bool>,
+        /// Whether members may not turn their connection off ("Conexión
+        /// bloqueada"): their devices refuse to disconnect to anyone but
+        /// the machine's administrators.
+        #[arg(long)]
+        lock_connection: Option<bool>,
+        /// A role whose holders the connection lock exempts (repeat it;
+        /// replaces the list).
+        #[arg(long = "lock-exempt-role", value_name = "ROLE")]
+        lock_exempt_roles: Vec<RoleArg>,
+        /// A person the connection lock exempts, by name or id (repeat it;
+        /// replaces the list).
+        #[arg(long = "lock-exempt-user", value_name = "USER")]
+        lock_exempt_users: Vec<String>,
+        /// Exempt nobody from the connection lock.
+        #[arg(long, conflicts_with_all = ["lock_exempt_roles", "lock_exempt_users"])]
+        clear_lock_exemptions: bool,
     },
 }
 
@@ -190,7 +206,30 @@ impl SettingsCommand {
                 posture_stale_hours,
                 request_expiry_days,
                 people_admins_create_tokens,
+                lock_connection,
+                lock_exempt_roles,
+                lock_exempt_users,
+                clear_lock_exemptions,
             } => {
+                let mut connection_lock = current.connection_lock.clone();
+                if let Some(enabled) = lock_connection {
+                    connection_lock.enabled = enabled;
+                }
+                if clear_lock_exemptions {
+                    connection_lock.exempt_roles.clear();
+                    connection_lock.exempt_users.clear();
+                }
+                if !lock_exempt_roles.is_empty() {
+                    connection_lock.exempt_roles =
+                        lock_exempt_roles.into_iter().map(Role::from).collect();
+                }
+                if !lock_exempt_users.is_empty() {
+                    let mut users = Vec::with_capacity(lock_exempt_users.len());
+                    for user in &lock_exempt_users {
+                        users.push(admin_.user(user).await?.id);
+                    }
+                    connection_lock.exempt_users = users;
+                }
                 let settings = OrgSettings {
                     posture_stale_secs: posture_stale_hours
                         .map_or(current.posture_stale_secs, |hours| {
@@ -202,6 +241,7 @@ impl SettingsCommand {
                         }),
                     people_admins_create_tokens: people_admins_create_tokens
                         .unwrap_or(current.people_admins_create_tokens),
+                    connection_lock,
                 };
                 let AdminReply::Settings(saved) = admin_
                     .operator_view(AdminCall::SettingsSet { settings })
@@ -229,6 +269,22 @@ impl SettingsCommand {
                 "no"
             }
         );
+        let lock = &shown.connection_lock;
+        if lock.enabled {
+            let mut exempt: Vec<String> = lock
+                .exempt_roles
+                .iter()
+                .map(|role| format!("role {}", role.as_str()))
+                .collect();
+            exempt.extend(lock.exempt_users.iter().map(|user| format!("user {user}")));
+            if exempt.is_empty() {
+                println!("connection locked: yes, nobody exempt");
+            } else {
+                println!("connection locked: yes, except {}", exempt.join(", "));
+            }
+        } else {
+            println!("connection locked: no");
+        }
         Ok(())
     }
 }

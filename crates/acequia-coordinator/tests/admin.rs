@@ -28,10 +28,10 @@ use acequia_coordinator::server::{Router, Server, ServerConfig};
 use acequia_coordinator::{InviteLinks, NewInvite, NewInviteTarget};
 use acequia_core::DevicePublicKey;
 use acequia_core::control::admin::{
-    AccessEvent, AdminCall, AdminError, AdminEvent, AdminReply, Change, ChangeRequestView, Effect,
-    ExitState, Field, Member, Notice, OrgSettings, Rebase, RequestBox, RequestStatus, Role,
-    RuleFilter, RuleSpec, RuleView, ScheduleSpec, SearchScope, Selector, SelfAccess, SelfTarget,
-    Submitted, Target, Verdict,
+    AccessEvent, AdminCall, AdminError, AdminEvent, AdminReply, Change, ChangeRequestView,
+    ConnectionLock, Effect, ExitState, Field, Member, Notice, OrgSettings, Rebase, RequestBox,
+    RequestStatus, Role, RuleFilter, RuleSpec, RuleView, ScheduleSpec, SearchScope, Selector,
+    SelfAccess, SelfTarget, Submitted, Target, Verdict,
 };
 use acequia_core::control::admin::{InviteTargetSpec, Problem};
 use acequia_core::control::{Approval, AuthRejection, AuthResult};
@@ -87,6 +87,7 @@ on_every_backend!(
     invite_links_carry_what_a_device_needs_to_join,
     invites_name_groups_and_wait_for_approval,
     approval_needs_reach_and_a_second_person,
+    the_connection_lock_reaches_netmaps,
 );
 
 /// How long a test waits for something that should happen.
@@ -495,10 +496,13 @@ async fn permissions_follow_the_contract(h: Harness) {
         posture_stale_secs: 7_200,
         request_expiry_secs: 86_400,
         people_admins_create_tokens: false,
+        connection_lock: ConnectionLock::default(),
     };
     assert_eq!(
         network
-            .call(AdminCall::SettingsSet { settings })
+            .call(AdminCall::SettingsSet {
+                settings: settings.clone()
+            })
             .await
             .unwrap_err(),
         AdminError::Forbidden
@@ -2027,5 +2031,109 @@ async fn approval_needs_reach_and_a_second_person(h: Harness) {
     paz.call(AdminCall::DeviceApprove { device }).await.unwrap();
     approval(&mut events, Approval::Approved).await;
     assert_eq!(groups_of(&paz, owner).await, vec![devs]);
+    control.stop().await;
+}
+
+/// "Conexión bloqueada": owners only, audited, and every node whose owner
+/// is not exempt (by role or by name) gets `locked` in its netmap; a role
+/// granted later exempts its holder at once.
+async fn the_connection_lock_reaches_netmaps(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut olga = Person::join(&h, &control, "olga", &[Role::Owner]).await;
+    let nico = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let mut mia = Person::join(&h, &control, "mia", &[]).await;
+    let mut tom = Person::join(&h, &control, "tom", &[]).await;
+    assert!(!mia.netmap.access.locked);
+
+    let AdminReply::Settings(current) = olga.call(AdminCall::Settings).await.unwrap() else {
+        panic!("settings expected");
+    };
+    assert_eq!(current.connection_lock, ConnectionLock::default());
+    let locked = OrgSettings {
+        connection_lock: ConnectionLock {
+            enabled: true,
+            exempt_roles: vec![Role::NetworkAdmin],
+            exempt_users: vec![tom.user],
+        },
+        ..current.clone()
+    };
+    // Network admins and members do not change it.
+    for person in [&nico, &mia] {
+        assert_eq!(
+            person
+                .call(AdminCall::SettingsSet {
+                    settings: locked.clone()
+                })
+                .await
+                .unwrap_err(),
+            AdminError::Forbidden
+        );
+    }
+    // Nobody outside the organization is exempt.
+    let stranger = UserId::new(OrgId::from([9; 32]), LocalId::from([1; 16]));
+    let mut foreign = locked.clone();
+    foreign.connection_lock.exempt_users = vec![stranger];
+    assert_eq!(
+        olga.call(AdminCall::SettingsSet { settings: foreign })
+            .await
+            .unwrap_err(),
+        AdminError::NotFound
+    );
+    let revision = h.admin.org().await.unwrap().revision;
+    let AdminReply::Settings(saved) = olga
+        .call(AdminCall::SettingsSet {
+            settings: locked.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("settings expected");
+    };
+    assert_eq!(saved.connection_lock, locked.connection_lock);
+    assert_eq!(h.admin.org().await.unwrap().revision, revision + 1);
+    // Saving the same lock again moves nothing.
+    olga.call(AdminCall::SettingsSet {
+        settings: locked.clone(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(h.admin.org().await.unwrap().revision, revision + 1);
+    let audit = h.admin.audit_log(10).await.unwrap();
+    assert!(audit.iter().any(|(_, actor, action, subject)| {
+        *actor == olga.user
+            && action == "settings.set"
+            && subject.contains("connection locked except=network_admin")
+    }));
+
+    // Members and owners are held; the exempt role and person are not.
+    mia.netmap_until(|netmap| netmap.access.locked).await;
+    olga.netmap_until(|netmap| netmap.access.locked).await;
+    assert!(!h.admin.netmap(nico.device).await.unwrap().access.locked);
+    assert!(!h.admin.netmap(tom.device).await.unwrap().access.locked);
+
+    // A member made a network admin is exempt from then on.
+    h.admin
+        .apply_as_operator(Change::RoleSet {
+            user: mia.user,
+            role: Role::NetworkAdmin,
+            member: true,
+        })
+        .await
+        .unwrap();
+    mia.netmap_until(|netmap| !netmap.access.locked).await;
+    // Tom loses his exemption with the list.
+    let mut named = locked.clone();
+    named.connection_lock.exempt_users.clear();
+    olga.call(AdminCall::SettingsSet { settings: named })
+        .await
+        .unwrap();
+    tom.netmap_until(|netmap| netmap.access.locked).await;
+
+    // Turning it off releases everyone.
+    olga.call(AdminCall::SettingsSet { settings: current })
+        .await
+        .unwrap();
+    olga.netmap_until(|netmap| !netmap.access.locked).await;
+    tom.netmap_until(|netmap| !netmap.access.locked).await;
     control.stop().await;
 }

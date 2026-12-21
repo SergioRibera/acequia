@@ -1149,6 +1149,7 @@ impl Component for OrgSettingsScreen {
         let expiry = use_state(String::new);
         let busy = use_state(|| false);
         let error = use_state(|| None::<String>);
+        let mut confirm_lock = use_state(|| false);
         let owner = store
             .status
             .read()
@@ -1156,6 +1157,20 @@ impl Component for OrgSettingsScreen {
             .and_then(|s| s.admin)
             .is_some_and(|roles| roles.owner);
         let current = settings.state.read().ready().copied();
+        // Saves one toggle of the settings and reloads them.
+        let save = {
+            let backend = backend.clone();
+            move |next: OrgSettings| {
+                let future = backend.set_org_settings(next);
+                crate::ui::store::detach(async move {
+                    match future.await {
+                        Ok(_) => settings.reload(),
+                        Err(e) => store
+                            .snack(Snack::error("settings", format!("No se pudo cambiar: {e}"))),
+                    }
+                });
+            }
+        };
         let body = loaded(
             &settings.state.read(),
             p,
@@ -1222,6 +1237,53 @@ impl Component for OrgSettingsScreen {
                         p,
                     )
                     .into_element(),
+                    rows(
+                        p,
+                        vec![
+                            NavRow::new(IconName::Lock, "Conexión bloqueada")
+                                .trailing(Trailing::Toggle {
+                                    on: base.lock_connection,
+                                    locked: !owner,
+                                })
+                                .enabled(owner)
+                                .on_press({
+                                    let save = save.clone();
+                                    move || {
+                                        if base.lock_connection {
+                                            save(OrgSettings {
+                                                lock_connection: false,
+                                                ..base
+                                            });
+                                        } else {
+                                            confirm_lock.set(true);
+                                        }
+                                    }
+                                })
+                                .into_element(),
+                            NavRow::new(IconName::ShieldCheck, "Excluir a quienes administran")
+                                .trailing(Trailing::Toggle {
+                                    on: base.lock_exempts_admins,
+                                    locked: !owner || !base.lock_connection,
+                                })
+                                .enabled(owner && base.lock_connection)
+                                .on_press({
+                                    let save = save.clone();
+                                    move || {
+                                        save(OrgSettings {
+                                            lock_exempts_admins: !base.lock_exempts_admins,
+                                            ..base
+                                        });
+                                    }
+                                })
+                                .into_element(),
+                        ],
+                    )
+                    .into_element(),
+                    hint(
+                        "Con esto activo, los miembros no pueden desconectarse, cerrar sesión ni cambiar de red. En computadoras solo quien administra el equipo puede detener el servicio. En teléfonos, la protección completa requiere la VPN siempre activa del sistema o la gestión del dispositivo.",
+                        p,
+                    )
+                    .into_element(),
                 ];
                 if !owner {
                     out.push(
@@ -1272,11 +1334,30 @@ impl Component for OrgSettingsScreen {
             )
             .into_element()
         });
+        let lock_now = current.filter(|_| *confirm_lock.read()).map(|base| {
+            let save = save.clone();
+            Action::new(move || {
+                confirm_lock.set(false);
+                save(OrgSettings {
+                    lock_connection: true,
+                    ..base
+                });
+            })
+        });
         page(
             StackHeader::new("Ajustes de la organización", store.back_action()),
             body,
             bar,
         )
+        .maybe_child(lock_now.map(|on_confirm| ConfirmDialog {
+            title: "¿Bloquear la conexión de los miembros?".into(),
+            body: "Nadie salvo quien administra cada equipo podrá desconectarse, cerrar sesión ni cambiar de red. Se aplica en cuanto cada dispositivo recibe el cambio.".into(),
+            confirm: "Bloquear".into(),
+            danger: false,
+            busy: false,
+            on_confirm,
+            on_cancel: Action::new(move || confirm_lock.set(false)),
+        }))
     }
 }
 
