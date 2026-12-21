@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::ui::language::LanguageChoice;
 use crate::ui::theme::ThemeMode;
 
 /// File name inside the app's data directory.
@@ -28,6 +29,8 @@ pub struct LocalSettings {
     /// Android: the home banner about background running stays hidden
     /// until then (Unix seconds).
     pub background_banner_snoozed_until: u64,
+    /// The language picked in Ajustes ("Idioma").
+    pub language: LanguageChoice,
 }
 
 impl Default for LocalSettings {
@@ -38,6 +41,7 @@ impl Default for LocalSettings {
             xiaomi_autostart_confirmed: false,
             background_flow_done: false,
             background_banner_snoozed_until: 0,
+            language: LanguageChoice::System,
         }
     }
 }
@@ -85,6 +89,9 @@ impl Saved {
                 "background_flow_done" => {
                     local.background_flow_done = flag().unwrap_or(local.background_flow_done);
                 }
+                "language" => {
+                    local.language = LanguageChoice::from_key(value).unwrap_or(local.language);
+                }
                 "background_banner_snoozed_until" => {
                     local.background_banner_snoozed_until = value
                         .parse()
@@ -106,8 +113,10 @@ impl Saved {
         };
         let local = &self.local;
         format!(
-            "theme = {theme}\nnotices = {}\nautostart = {}\nxiaomi_autostart_confirmed = {}\n\
-             background_flow_done = {}\nbackground_banner_snoozed_until = {}\n",
+            "theme = {theme}\nlanguage = {}\nnotices = {}\nautostart = {}\n\
+             xiaomi_autostart_confirmed = {}\nbackground_flow_done = {}\n\
+             background_banner_snoozed_until = {}\n",
+            local.language.key(),
             local.notifications,
             local.autostart,
             local.xiaomi_autostart_confirmed,
@@ -185,6 +194,7 @@ mod tests {
                 xiaomi_autostart_confirmed: true,
                 background_flow_done: true,
                 background_banner_snoozed_until: 1_766_000_000,
+                language: LanguageChoice::Spanish,
             },
         };
         assert_eq!(Saved::parse(&saved.render()), saved);
@@ -192,7 +202,7 @@ mod tests {
 
     #[test]
     fn unknown_and_malformed_lines_keep_the_defaults() {
-        let saved = Saved::parse("theme = sepia\nnotices = maybe\nfuture = 3\nnonsense\n");
+        let saved = Saved::parse("theme = sepia\nlanguage = fr\nnotices = maybe\nfuture = 3\nnonsense\n");
         assert_eq!(saved, Saved::default());
     }
 }

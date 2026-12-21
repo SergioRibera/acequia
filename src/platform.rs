@@ -27,6 +27,7 @@ use istmo_notifications::{Action as NotificationAction, Notification, Notificati
 use istmo_opener::OpenerClient;
 use istmo_share::{ShareClient, ShareFile, ShareOutcome, ShareRequest};
 
+use crate::ui::language::Lang;
 use crate::backend::Notice;
 use crate::backend::offload::{detach, offload};
 use crate::ui::background::{BackgroundState, BatteryState, Later, NotificationAccess, SystemPage};
@@ -51,6 +52,7 @@ pub struct IstmoPlatform {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     autostart: Option<Arc<istmo_autostart::AutostartClient>>,
     dismiss: RefCell<Option<Rc<dyn Fn()>>>,
+    language: RefCell<Option<Rc<dyn Fn(Lang)>>>,
 }
 
 impl std::fmt::Debug for IstmoPlatform {
@@ -96,12 +98,19 @@ impl IstmoPlatform {
                 .ok()
                 .map(Arc::new),
             dismiss: RefCell::new(None),
+            language: RefCell::new(None),
         }
     }
 
     /// What hides the tray popover (desktop only).
     pub fn on_dismiss(&self, dismiss: impl Fn() + 'static) {
         self.dismiss.replace(Some(Rc::new(dismiss)));
+    }
+
+    /// What follows the interface's language outside the window (the
+    /// desktop tray menu).
+    pub fn on_language(&self, changed: impl Fn(Lang) + 'static) {
+        self.language.replace(Some(Rc::new(changed)));
     }
 }
 
@@ -306,6 +315,19 @@ impl Platform for IstmoPlatform {
         let dismiss = self.dismiss.borrow().clone();
         if let Some(dismiss) = dismiss {
             dismiss();
+        }
+    }
+
+    fn language_changed(&self, lang: Lang) {
+        // The phone's tunnel runs in a process of its own and reads the
+        // language of its notification from the state both share.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Err(error) = acequia_tunnel::mobile::save_language(lang) {
+            log::warn!("the tunnel's language was not saved: {error}");
+        }
+        let changed = self.language.borrow().clone();
+        if let Some(changed) = changed {
+            changed(lang);
         }
     }
 

@@ -49,3 +49,7 @@ settings-copy-report-for-support = Copiar informe para soporte
 settings-report-copied = Informe copiado
 settings-couldn-t-build-report = No se pudo armar el informe: { $e }
 settings-service-keeps-its-last-1-000 = El servicio guarda sus últimas 1 000 líneas de registro en este equipo; se exportan las últimas 500. No incluye el contenido de tu tráfico.
+settings-language = Idioma
+settings-language-system = Sistema
+language-name-en = English
+language-name-es = Español

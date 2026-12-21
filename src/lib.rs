@@ -58,7 +58,7 @@ use istmo::plugins::Documents;
 #[cfg(all(feature = "gui", target_os = "android"))]
 use istmo::plugins::SafeArea;
 #[cfg(feature = "gui")]
-use istmo::plugins::{DeviceInfoClient, ThemePreferenceClient};
+use istmo::plugins::{DeviceInfoClient, SystemInfoClient, ThemePreferenceClient};
 
 // Plugin crates (`istmo-data-store`, `istmo-vpn`, …) are wired
 // automatically from their manifests; built-in `istmo::plugins` clients
@@ -70,8 +70,9 @@ use istmo::plugins::{DeviceInfoClient, ThemePreferenceClient};
 // `Documents`: the desktop shell's launch arguments and single-instance
 // forwarding, through which `acequia://` invite links arrive.
 // `DeviceInfoClient`: the default device name; `ThemePreferenceClient`:
-// following the system's light or dark mode; `SafeArea` (phones): the
-// insets around notches and system bars.
+// following the system's light or dark mode; `SystemInfoClient`: the
+// system's interface languages; `SafeArea` (phones): the insets around
+// notches and system bars.
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 istmo::runtime!(
     plugins: [
@@ -80,6 +81,7 @@ istmo::runtime!(
         Documents,
         DeviceInfoClient,
         ThemePreferenceClient,
+        SystemInfoClient,
     ],
 );
 
@@ -90,6 +92,7 @@ istmo::runtime!(
         DeepLinks,
         DeviceInfoClient,
         ThemePreferenceClient,
+        SystemInfoClient,
         SafeArea,
     ],
     hosts: [

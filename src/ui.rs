@@ -10,6 +10,7 @@
 pub mod background;
 pub mod icons;
 pub mod kit;
+pub mod language;
 pub mod measure;
 pub mod nav;
 pub mod screens;

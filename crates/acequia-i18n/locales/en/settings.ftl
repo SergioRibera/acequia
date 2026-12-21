@@ -52,3 +52,7 @@ settings-copy-report-for-support = Copy report for support
 settings-report-copied = Report copied
 settings-couldn-t-build-report = Couldn't build the report: { $e }
 settings-service-keeps-its-last-1-000 = The service keeps its last 1 000 log lines on this device; the last 500 are exported. Your traffic's content is not included.
+settings-language = Language
+settings-language-system = System
+language-name-en = English
+language-name-es = Español

@@ -384,6 +384,8 @@ impl Component for Toasted {
 }
 
 fn render(name: &str, family: Family, height: f32) {
+    // The boards' copy is Spanish.
+    acequia::ui::language::apply(acequia::ui::language::Lang::Es);
     let (mut runner, ()) = TestingRunner::new(
         move || {
             rect()

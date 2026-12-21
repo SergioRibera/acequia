@@ -9,6 +9,7 @@ use futures_util::StreamExt;
 use crate::backend::{BackendEvent, BackendHandle, Enrollment, Notice, NoticeChannel};
 use crate::ui::background::{BackgroundState, BatteryState, Later, NotificationAccess, SystemPage};
 use crate::ui::kit::{Action, OnSelect, SnackView, TabBar};
+use crate::ui::language::{self, Lang};
 use crate::ui::nav::{Nav, Route, Tab};
 use crate::ui::screens;
 use crate::ui::screens::rules::Draft;
@@ -92,6 +93,9 @@ pub trait Platform {
     fn open_settings(&self, page: SystemPage) {
         log::debug!("no system settings page {page:?} here");
     }
+    /// The interface now shows `lang`: what lives outside the window
+    /// follows (the tray menu, the phone tunnel's notification).
+    fn language_changed(&self, _lang: Lang) {}
 }
 
 /// A platform call the UI awaits.
@@ -165,6 +169,11 @@ pub struct UiConfig {
     /// Where the app's own settings (theme, notices, background flags)
     /// are kept across restarts.
     pub settings: SettingsFile,
+    /// The system's preferred languages when the window opens (BCP-47
+    /// tags, most preferred first; istmo's system info).
+    pub languages: Vec<String>,
+    /// Later changes of the system's preferred languages.
+    pub language_feed: Feed<Vec<String>>,
 }
 
 /// Values pushed into the interface from outside (OS theme changes, deep
@@ -305,6 +314,30 @@ impl Component for Root {
             }
         });
         screens::background::use_background(store, config.platform.clone());
+        let initial_languages = config.languages.clone();
+        let system_languages = use_state(|| initial_languages);
+        let language_feed = config.language_feed.clone();
+        use_hook(move || {
+            if let Some(mut lease) = language_feed.lease() {
+                let mut system_languages = system_languages;
+                spawn(async move {
+                    while let Some(languages) = lease.recv().await {
+                        system_languages.set_if_modified(languages);
+                    }
+                });
+            }
+        });
+        let lang = store
+            .settings
+            .read()
+            .language
+            .resolve(&system_languages.read());
+        // Before any child renders, so every text of this pass is in it.
+        language::apply(lang);
+        let language_platform = config.platform.clone();
+        use_side_effect_with_deps(&lang, move |lang| {
+            language_platform.language_changed(*lang);
+        });
         let initial_dark = config.system_dark;
         let system_dark = use_state(|| initial_dark);
         let feed = config.theme_feed.clone();
@@ -487,6 +520,9 @@ impl Component for Root {
                 rect()
                     .width(Size::fill())
                     .height(Size::flex(1.))
+                    // A new language remounts the screens, so each one
+                    // builds its text again; the store keeps where it was.
+                    .key(lang.tag())
                     .child(body),
             )
             .maybe(insets.bottom > 0., |r| {

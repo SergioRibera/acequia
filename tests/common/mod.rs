@@ -185,6 +185,8 @@ pub struct Opts {
     /// What the OS allows in the background; `Some` makes the window an
     /// Android phone with background controls.
     pub allowed: Option<BackgroundState>,
+    /// The system's preferred languages (Spanish: the boards' copy).
+    pub languages: Vec<String>,
 }
 
 impl Default for Opts {
@@ -198,6 +200,7 @@ impl Default for Opts {
             links: Vec::new(),
             settings: SettingsFile::default(),
             allowed: None,
+            languages: vec!["es-AR".to_owned()],
         }
     }
 }
@@ -279,6 +282,8 @@ impl Harness {
             links: Feed::new(link_rx),
             start: opts.start,
             settings: opts.settings.clone(),
+            languages: opts.languages.clone(),
+            language_feed: Feed::none(),
         };
         let scale = opts.scale;
         #[expect(clippy::cast_possible_truncation, reason = "scales are 1 or 2")]
@@ -368,8 +373,8 @@ impl Harness {
             |_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"),
             PathBuf::from,
         );
-        std::fs::create_dir_all(&dir).expect("screenshot directory");
         let path = dir.join(format!("{name}.png"));
+        std::fs::create_dir_all(path.parent().unwrap_or(&dir)).expect("screenshot directory");
         self.runner.render_to_file(&path);
         path
     }

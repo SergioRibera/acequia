@@ -12,6 +12,7 @@ use crate::ui::kit::{
     StackHeader, Tone, Trailing, avatar, card, hint, interactive, line, loading, meta, path_parts,
     rows, section, sentence, use_interaction,
 };
+use crate::ui::language::LanguageChoice;
 use crate::ui::nav::Route;
 use crate::ui::shell::{Exported, use_platform};
 use crate::ui::store::{detach, run, use_backend, use_live_load, use_load, use_store};
@@ -158,6 +159,24 @@ impl Component for SettingsScreen {
                     });
                 })
                 .into_element(),
+            section(t!("settings-language"), p).into_element(),
+            Segmented::new(
+                &[
+                    t!("settings-language-system"),
+                    t!("language-name-en"),
+                    t!("language-name-es"),
+                ],
+                LanguageChoice::ALL
+                    .iter()
+                    .position(|c| *c == settings.language)
+                    .unwrap_or(0),
+            )
+            .on_select(move |i| {
+                if let Some(choice) = LanguageChoice::ALL.get(i) {
+                    settings_state.write().language = *choice;
+                }
+            })
+            .into_element(),
             rows(
                 p,
                 vec![

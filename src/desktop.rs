@@ -395,6 +395,23 @@ fn tray(
     Some(tray)
 }
 
+/// Builds the tray menu again, in the language the interface now shows.
+fn rebuild_menu(handle: istmo_tray::TrayHandle<TrayAction>) {
+    let lang = acequia_i18n::language();
+    let spawned = std::thread::Builder::new()
+        .name("acequia-tray-menu".into())
+        .spawn(move || {
+            acequia_i18n::set_thread_language(Some(lang));
+            let client = Client::default();
+            let (state, org, dns) = tray_state(&client);
+            let networks = tray_networks(&client);
+            let _ = handle.set_menu(menu(state, &org, dns, &networks));
+        });
+    if let Err(e) = spawned {
+        log::warn!("the tray menu keeps its language: {e}");
+    }
+}
+
 /// Keeps the tray icon and menu in step with the service's state events.
 fn watch_service(handle: istmo_tray::TrayHandle<TrayAction>) {
     let spawned = std::thread::Builder::new()
@@ -550,6 +567,24 @@ pub fn run(app: &App) {
                 }
             });
     }
+    // The system's interface languages through istmo: the desktop
+    // publisher samples them (environment, Foundation, Win32), the client
+    // streams feed the interface. The tray is built in the language the
+    // window will open in.
+    if let Ok(mut publisher) = istmo::plugins::SystemInfoPublisher::install(&runtime) {
+        publisher.tick();
+        let _ = std::thread::Builder::new()
+            .name("acequia-system-info".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    publisher.tick();
+                }
+            });
+    }
+    let (language_tx, language_rx) = unbounded::<Vec<String>>();
+    let languages = app.system_languages(move |languages| language_tx.unbounded_send(languages).is_ok());
+    crate::ui::language::apply(App::settings().load().local.language.resolve(&languages));
     // Notification taps and OS links arrive as istmo deep links.
     if let Ok(deep_links) = istmo::plugins::DeepLinks::from_runtime(&runtime) {
         let stream = deep_links.stream();
@@ -570,6 +605,10 @@ pub fn run(app: &App) {
         let _ = hide.unbounded_send(PopoverCommand::Hide);
     });
     let tray = tray(popover_tx, link_tx);
+    if let Some(tray) = &tray {
+        let handle = tray.handle();
+        platform.on_language(move |_| rebuild_menu(handle.clone()));
+    }
     // Without a tray host the popover is the only way in: show it. Debug
     // builds also open it with `ACEQUIA_POPOVER=open`.
     let open =
@@ -583,6 +622,8 @@ pub fn run(app: &App) {
         dark_now,
         Feed::new(theme_rx),
         Feed::new(link_rx),
+        languages,
+        Feed::new(language_rx),
     );
     // The popover window, built again when the tray reopens it after it was
     // closed: Wayland cannot hide a window, so closing destroys it.

@@ -93,8 +93,18 @@ impl App {
         }
     }
 
+    /// Where the app's own settings live.
+    #[must_use]
+    pub fn settings() -> crate::ui::store::SettingsFile {
+        crate::ui::store::SettingsFile::in_dir(istmo::path::data_dir())
+    }
+
     /// Configuration of one window of the interface.
     #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what each shell gathers from the OS before opening a window"
+    )]
     pub fn config(
         &self,
         platform: Rc<IstmoPlatform>,
@@ -103,6 +113,8 @@ impl App {
         system_dark: bool,
         theme_feed: Feed<bool>,
         links: Feed<String>,
+        languages: Vec<String>,
+        language_feed: Feed<Vec<String>>,
     ) -> UiConfig {
         UiConfig {
             backend: Self::backend(),
@@ -114,8 +126,67 @@ impl App {
             theme_feed,
             links,
             start: None,
-            settings: crate::ui::store::SettingsFile::in_dir(istmo::path::data_dir()),
+            settings: Self::settings(),
+            languages,
+            language_feed,
         }
+    }
+
+    /// The system's preferred interface languages from istmo's system info
+    /// (BCP-47 tags, most preferred first), and a thread per stream that
+    /// hands every later change to `send` until it returns `false`.
+    /// Runtimes whose native side predates the languages stream publish
+    /// only the locale, which then stands in for them.
+    pub fn system_languages<F>(&self, send: F) -> Vec<String>
+    where
+        F: Fn(Vec<String>) -> bool + Send + Clone + 'static,
+    {
+        use istmo::plugins::SystemInfoClient;
+
+        fn read(client: &SystemInfoClient) -> Vec<String> {
+            if let Ok(Some(languages)) = client.current_languages() {
+                return languages.tags;
+            }
+            client
+                .current_locale()
+                .ok()
+                .flatten()
+                .map(|locale| vec![locale.bcp47])
+                .unwrap_or_default()
+        }
+
+        let Ok(client) = SystemInfoClient::from_runtime(&self.runtime) else {
+            return Vec::new();
+        };
+        let now = read(&client);
+        let languages = client.languages_stream();
+        let feed = {
+            let (client, send) = (client.clone(), send.clone());
+            move || {
+                while languages.recv().is_ok() {
+                    if !send(read(&client)) {
+                        return;
+                    }
+                }
+            }
+        };
+        let locale = client.locale_stream();
+        let fallback = move || {
+            while locale.recv().is_ok() {
+                if !send(read(&client)) {
+                    return;
+                }
+            }
+        };
+        for (name, run) in [
+            ("acequia-languages", Box::new(feed) as Box<dyn FnOnce() + Send>),
+            ("acequia-locale", Box::new(fallback)),
+        ] {
+            if let Err(error) = std::thread::Builder::new().name(name.into()).spawn(run) {
+                log::warn!("the system language is not followed: {error}");
+            }
+        }
+        now
     }
 
     /// Desktop entry point: the tray icon and its popover.

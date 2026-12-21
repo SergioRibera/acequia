@@ -1,5 +1,5 @@
-//! Phone shell: the interface full screen, with the safe-area insets and
-//! the theme from istmo.
+//! Phone shell: the interface full screen, with the safe-area insets,
+//! the theme and the languages from istmo.
 
 use std::rc::Rc;
 
@@ -71,6 +71,9 @@ fn run(app: &App) {
                 }
             });
     }
+    // The interface languages of the system (or of this app, Android 13+).
+    let (language_tx, language_rx) = ui_channel::<Vec<String>>();
+    let languages = app.system_languages(move |languages| language_tx.send(languages).is_ok());
     let config = app.config(
         platform,
         FormFactor::Phone,
@@ -78,6 +81,8 @@ fn run(app: &App) {
         dark,
         Feed::new(theme_rx),
         Feed::new(link_rx),
+        languages,
+        Feed::new(language_rx),
     );
     let window = WindowConfig::new(root(config)).with_title("acequia");
     let mut launch_config = LaunchConfig::new().with_window(window);
