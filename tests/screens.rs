@@ -431,6 +431,35 @@ fn admin_home_and_directory() {
         |_| {},
         &["Reglas que lo usan", "Perfil DNS", "Eliminar grupo"],
     );
+    let mut h = Harness::new(admin(Route::Groups));
+    h.click_header_action();
+    assert!(h.has("Crear grupo"), "{:?}", h.texts());
+    h.shot("A11-nuevo-grupo");
+    shoot(
+        "A09-dispositivo-de-una-persona",
+        admin(Route::PersonDevice {
+            user: UserId(2),
+            device: acequia::backend::DeviceId(402),
+        }),
+        |_| {},
+        &["lucia-mbp", "Nombre del dispositivo", "Revocar dispositivo"],
+    );
+    shoot(
+        "A02-ajustes-de-la-organizacion",
+        admin(Route::OrgSettings),
+        |_| {},
+        &[
+            "Postura vencida",
+            "Admin de personas crea tokens",
+            "Guardar",
+        ],
+    );
+    let mut h = Harness::new(admin(Route::Invites));
+    h.click_part("vence en");
+    h.click("Revocar invitación");
+    h.click_last("Revocar");
+    assert!(h.has("Revocada"), "{:?}", h.texts());
+    h.shot("A05-invitaciones-revocada");
     shoot(
         "A17-filtro-dns-admin",
         admin(Route::DnsAdmin),

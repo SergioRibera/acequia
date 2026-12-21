@@ -5,7 +5,8 @@ use freya::prelude::*;
 use super::super::{loaded, page, pair};
 use super::Draft;
 use crate::backend::{
-    BackendError, ChangeRequest, Mailbox, RequestDetail, RequestId, RequestStatus,
+    BackendError, Change, ChangeRequest, Feature, Mailbox, RequestDetail, RequestId, RequestStatus,
+    RuleKind,
 };
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
@@ -228,15 +229,18 @@ impl Component for RequestScreen {
                     )
                     .into_element(),
                 ),
-                (false, RequestStatus::Stale) => Some(
-                    action_bar(
-                        None,
-                        vec![
-                            Btn::new("Rechazar")
-                                .secondary()
-                                .fill()
-                                .on_press(move || rejecting.set(true))
-                                .into_element(),
+                (false, RequestStatus::Stale) => {
+                    let mut actions = vec![
+                        Btn::new("Rechazar")
+                            .secondary()
+                            .fill()
+                            .on_press(move || rejecting.set(true))
+                            .into_element(),
+                    ];
+                    // Without a call to ask for it, the author learns the
+                    // request went stale from the coordinator's notice.
+                    if backend.offers(Feature::AskUpdate) {
+                        actions.push(
                             Btn::new("Pedir que la actualice")
                                 .fill()
                                 .loading(*busy.read())
@@ -251,11 +255,52 @@ impl Component for RequestScreen {
                                     });
                                 })
                                 .into_element(),
-                        ],
-                        p,
-                    )
-                    .into_element(),
-                ),
+                        );
+                    }
+                    Some(action_bar(None, actions, p).into_element())
+                }
+                (true, RequestStatus::Pending | RequestStatus::Stale) => {
+                    let withdraw = backend;
+                    let edit = match &d.change {
+                        Change::RuleUpdate { before, after } if after.kind == RuleKind::Visual => {
+                            Some(((**before).clone(), (**after).clone()))
+                        }
+                        _ => None,
+                    };
+                    let mut actions = vec![
+                        Btn::new("Retirar")
+                            .secondary()
+                            .fill()
+                            .loading(*busy.read())
+                            .on_press(move || {
+                                let future = withdraw.withdraw_request(id);
+                                run(busy, future, move |r| {
+                                    decided(
+                                        store,
+                                        changed,
+                                        r.map(|()| "Solicitud retirada".to_owned()),
+                                    );
+                                });
+                            })
+                            .into_element(),
+                    ];
+                    if let Some((before, after)) = edit {
+                        actions.push(
+                            Btn::new("Editar")
+                                .fill()
+                                .on_press(move || {
+                                    let mut draft = store.draft;
+                                    let mut next = Draft::edit(before.clone());
+                                    next.rule = after.clone();
+                                    next.request = Some(id);
+                                    draft.set(next);
+                                    store.go(Route::RuleEditor);
+                                })
+                                .into_element(),
+                        );
+                    }
+                    Some(action_bar(None, actions, p).into_element())
+                }
                 _ => None,
             }
         });

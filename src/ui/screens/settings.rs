@@ -12,7 +12,7 @@ use crate::ui::kit::{
     rows, section, use_interaction,
 };
 use crate::ui::nav::Route;
-use crate::ui::shell::use_platform;
+use crate::ui::shell::{Exported, use_platform};
 use crate::ui::store::{run, use_backend, use_load, use_store};
 use crate::ui::theme::{ThemeMode, use_look};
 
@@ -69,11 +69,33 @@ impl Component for SettingsScreen {
             .map_or_else(String::new, |s| s.version.clone());
         let mut settings_state = store.settings;
         let autostart_platform = platform.clone();
+        let autostart = platform.autostart_available().then(|| {
+            NavRow::new(IconName::Power, "Iniciar con el sistema")
+                .trailing(Trailing::Toggle {
+                    on: settings.autostart,
+                    locked: false,
+                })
+                .on_press(move || {
+                    let next = !settings_state.read().autostart;
+                    settings_state.write().autostart = next;
+                    let changed = autostart_platform.set_autostart(next);
+                    crate::ui::store::detach(async move {
+                        if let Err(e) = changed.await {
+                            settings_state.write().autostart = !next;
+                            store.snack(Snack::error(
+                                "autostart",
+                                format!("No se pudo cambiar: {e}"),
+                            ));
+                        }
+                    });
+                })
+                .into_element()
+        });
         let body = vec![
             account_card,
             rows(
                 p,
-                vec![
+                [
                     NavRow::new(IconName::Laptop, "Mis dispositivos")
                         .trailing(Trailing::Count(devices))
                         .on_press(move || store.go(Route::MyDevices))
@@ -82,28 +104,20 @@ impl Component for SettingsScreen {
                         .value(org)
                         .on_press(move || store.go(Route::Networks))
                         .into_element(),
-                    NavRow::new(IconName::Power, "Iniciar con el sistema")
-                        .trailing(Trailing::Toggle {
-                            on: settings.autostart,
-                            locked: false,
-                        })
-                        .on_press(move || {
-                            let next = !settings_state.read().autostart;
-                            settings_state.write().autostart = next;
-                            autostart_platform.set_autostart(next);
-                        })
-                        .into_element(),
-                    NavRow::new(IconName::Bell, "Notificaciones")
-                        .trailing(Trailing::Toggle {
-                            on: settings.notifications,
-                            locked: false,
-                        })
-                        .on_press(move || {
-                            let next = !settings_state.read().notifications;
-                            settings_state.write().notifications = next;
-                        })
-                        .into_element(),
-                ],
+                ]
+                .into_iter()
+                .chain(autostart)
+                .chain([NavRow::new(IconName::Bell, "Notificaciones")
+                    .trailing(Trailing::Toggle {
+                        on: settings.notifications,
+                        locked: false,
+                    })
+                    .on_press(move || {
+                        let next = !settings_state.read().notifications;
+                        settings_state.write().notifications = next;
+                    })
+                    .into_element()])
+                .collect(),
             )
             .into_element(),
             section("Tema", p).into_element(),
@@ -419,14 +433,29 @@ impl Component for DiagnosticsScreen {
                     .secondary()
                     .fill()
                     .loading(*exporting.read())
-                    .on_press(move || {
-                        let future = backend_logs.export_logs();
-                        run(exporting, future, move |r| {
-                            store.snack(match r {
-                                Ok(_) => Snack::success("logs", "Registro exportado"),
-                                Err(e) => Snack::error("logs", format!("No se pudo exportar: {e}")),
+                    .on_press({
+                        let platform = platform.clone();
+                        move || {
+                            let mut exporting = exporting;
+                            exporting.set(true);
+                            let logs = backend_logs.export_logs();
+                            let platform = platform.clone();
+                            crate::ui::store::detach(async move {
+                                let exported = match logs.await {
+                                    Ok(text) => platform
+                                        .export_text("acequia-registro.txt", text)
+                                        .await,
+                                    Err(e) => Err(e.to_string()),
+                                };
+                                exporting.set(false);
+                                match exported {
+                                    Ok(Exported::Shared) => store.snack(Snack::success("logs", "Registro compartido")),
+                                    Ok(Exported::Copied) => store.snack(Snack::success("logs", "Registro copiado al portapapeles")),
+                                    Ok(Exported::Dismissed) => {}
+                                    Err(e) => store.snack(Snack::error("logs", format!("No se pudo exportar: {e}"))),
+                                }
                             });
-                        });
+                        }
                     })
                     .into_element(),
                 Btn::new("Copiar informe para soporte")
@@ -446,7 +475,7 @@ impl Component for DiagnosticsScreen {
                         });
                     })
                     .into_element(),
-                hint("El registro guarda los últimos 30 minutos en este equipo. No incluye el contenido de tu tráfico.", p).into_element(),
+                hint("El servicio guarda sus últimas 1 000 líneas de registro en este equipo; se exportan las últimas 500. No incluye el contenido de tu tráfico.", p).into_element(),
             ]
             },
         );
