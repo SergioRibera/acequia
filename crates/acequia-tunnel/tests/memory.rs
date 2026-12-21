@@ -96,9 +96,9 @@ fn a_mobile_node_at_its_outbound_budget_fits_the_ios_share() {
         .len();
     drop(netmap);
 
-    // The runtime the extension would run: two workers.
+    // The runtime the extension would run: one worker.
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(1)
         .enable_all()
         .build()
         .unwrap();
@@ -155,7 +155,7 @@ fn per_part() {
     let company = Company::default();
     let netmap = company.netmap(PEERS);
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(1)
         .enable_all()
         .build()
         .unwrap();

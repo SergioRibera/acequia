@@ -4,8 +4,8 @@
 //! The OS starts the tunnel in a process of its own on Android (istmo's
 //! `IstmoVpnService` in `:tunnel`, loading the app's library headless) and
 //! in the packet tunnel extension on iOS; both call
-//! [`MobileTunnel`]. It starts the node on a tokio runtime of its own (two
-//! workers) with the memory-conscious settings ([`NodeConfig::mobile`],
+//! [`MobileTunnel`]. It starts the node on a tokio runtime of its own (one
+//! worker) with the memory-conscious settings ([`NodeConfig::mobile`],
 //! compact zudp buffers, one decryption thread), its state in istmo's
 //! state directory of that process, and hands it the OS tunnel through
 //! [`TunnelClient`]: every [`InterfacePlan`] becomes a [`TunnelConfig`]
@@ -166,8 +166,12 @@ impl MobileTunnel {
         if let Some(runtime) = self.runtime.get() {
             return Ok(runtime);
         }
+        // One worker: the pumps, the zudp engine and the session hand
+        // packets to each other through wakes that stay on one thread. On a
+        // phone, two workers cost 10-20 % more CPU per isolated packet and
+        // about twice the CPU in a bulk TCP transfer (cross-core wakes).
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(1)
             .thread_name("acequia-tunnel")
             .enable_all()
             .build()
