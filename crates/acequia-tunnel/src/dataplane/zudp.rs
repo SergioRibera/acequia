@@ -607,6 +607,20 @@ impl super::PeerPaths for ZudpIo {
             rtt: self.shared.sender.peer_srtt(route),
         }
     }
+
+    fn counters(&self) -> super::DataPlaneCounters {
+        let stats = &self.shared.stats;
+        let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        super::DataPlaneCounters {
+            dropped_unknown: get(&stats.dropped_unknown),
+            dropped_not_allowed: get(&stats.dropped_not_allowed),
+            dropped_pending: get(&stats.dropped_pending),
+            dropped_send: get(&stats.dropped_send),
+            direct_dials: get(&stats.direct_dials),
+            relayed_dials: get(&stats.relayed_dials),
+            failed_dials: get(&stats.failed_dials),
+        }
+    }
 }
 
 impl PacketIo for ZudpIo {

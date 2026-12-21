@@ -1,0 +1,50 @@
+# Example Prometheus configuration for acequia coordinators.
+#
+# Each replica serves its own metrics ([metrics] in the coordinator's
+# config.toml). The listener is loopback-only by default: either run
+# Prometheus (or an agent such as Grafana Alloy or vmagent) on each
+# coordinator host, or bind the listener to a private address and add the
+# scraper's network to `allow`.
+
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+
+scrape_configs:
+  - job_name: acequia-coordinator
+    # OpenMetrics is served when asked for; Prometheus asks by default.
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - 10.0.0.5:9447   # replica 1 ([metrics] listen = "10.0.0.5:9447")
+          - 10.0.0.6:9447   # replica 2
+        labels:
+          deployment: production
+
+rule_files:
+  - acequia-alerts.yml
+
+# acequia-alerts.yml (separate file):
+#
+# groups:
+#   - name: acequia-coordinator
+#     rules:
+#       - alert: AcequiaReplicaBehind
+#         expr: max_over_time(acequia_coordinator_revision_lag[5m]) > 0
+#         for: 5m
+#       - alert: AcequiaReplicaLinksMissing
+#         expr: acequia_coordinator_replica_links < acequia_coordinator_replicas - 1
+#         for: 5m
+#       - alert: AcequiaSessionsRefused
+#         expr: rate(acequia_coordinator_sessions_refused_total{reason="full"}[5m]) > 0
+#       - alert: AcequiaDatabaseSlow
+#         expr: histogram_quantile(0.99, sum by (le) (rate(acequia_coordinator_db_begin_seconds_bucket[5m]))) > 0.5
+#         for: 10m
+#       - alert: AcequiaDatabaseFailing
+#         expr: rate(acequia_coordinator_db_begin_failures_total[5m]) > 0
+#       - alert: AcequiaInternalErrors
+#         expr: rate(acequia_coordinator_control_errors_total{error="Internal"}[5m]) > 0
+#         for: 5m
+#       - alert: AcequiaWebhooksFailing
+#         expr: rate(acequia_coordinator_webhook_deliveries_total{outcome="failed"}[15m]) > 0
+#         for: 30m

@@ -320,6 +320,24 @@ async fn reads_are_open_and_changes_need_the_operator() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tunnel_metrics_are_a_local_read_for_anyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    // Any local user reads them; there are none while the tunnel is down.
+    let anyone = Caller::new(&UserId::from_uid(65_001), false);
+    assert_eq!(
+        ask(&daemon, &anyone, Request::Metrics).await,
+        Ok(Reply::Metrics(None))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn malformed_and_oversized_requests_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(
