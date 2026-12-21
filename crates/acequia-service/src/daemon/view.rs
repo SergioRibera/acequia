@@ -22,6 +22,12 @@ pub(crate) struct Shared {
     sink: Arc<IpcSink>,
 }
 
+impl std::borrow::Borrow<acequia_tunnel::status::Shared> for Shared {
+    fn borrow(&self) -> &acequia_tunnel::status::Shared {
+        &self.model
+    }
+}
+
 impl Deref for Shared {
     type Target = acequia_tunnel::status::Shared;
 

@@ -13,26 +13,8 @@
 #[cfg(target_os = "linux")]
 mod linux;
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use acequia_core::{CheckKind, ClientVersion, PostureReport, PostureValue};
-
-/// Updates count as current when installed within this long.
-pub const OS_CURRENT_WITHIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-/// This build's version as a posture value.
-#[must_use]
-pub fn client_version() -> ClientVersion {
-    env!("CARGO_PKG_VERSION")
-        .parse()
-        .unwrap_or_else(|_| ClientVersion::default())
-}
-
-/// What this host says about each check; `None` when it cannot tell.
-pub trait PostureProbe: Send + Sync + 'static {
-    /// The value of `check` now, or `None` when unknown here.
-    fn value(&self, check: CheckKind) -> Option<PostureValue>;
-}
+use acequia_core::{CheckKind, PostureValue};
+pub use acequia_tunnel::posture::{OS_CURRENT_WITHIN, PostureProbe, client_version, collect};
 
 /// The running host.
 #[derive(Debug, Clone, Default)]
@@ -48,7 +30,7 @@ impl PostureProbe for HostPosture {
             #[cfg(target_os = "linux")]
             CheckKind::OsCurrent => self
                 .host
-                .os_current(SystemTime::now(), OS_CURRENT_WITHIN)
+                .os_current(std::time::SystemTime::now(), OS_CURRENT_WITHIN)
                 .map(PostureValue::OsCurrent),
             #[cfg(target_os = "linux")]
             CheckKind::DiskEncrypted => self.host.disk_encrypted().map(PostureValue::DiskEncrypted),
@@ -65,68 +47,12 @@ impl PostureProbe for HostPosture {
     }
 }
 
-/// Collects `checks` from `source` into a report stamped now. Blocking:
-/// some checks read files or run a short command.
-#[must_use]
-pub fn collect(source: &dyn PostureProbe, checks: &[CheckKind]) -> PostureReport {
-    let mut kinds = checks.to_vec();
-    kinds.sort_unstable();
-    kinds.dedup();
-    let values = kinds
-        .into_iter()
-        .filter_map(|check| source.value(check))
-        .collect();
-    let collected_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        });
-    PostureReport {
-        values,
-        collected_at,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    struct Fixed;
-
-    impl PostureProbe for Fixed {
-        fn value(&self, check: CheckKind) -> Option<PostureValue> {
-            match check {
-                CheckKind::Firewall => Some(PostureValue::Firewall(true)),
-                CheckKind::ClientVersion => Some(PostureValue::ClientVersion(client_version())),
-                CheckKind::OsCurrent | CheckKind::DiskEncrypted | CheckKind::ScreenLock => None,
-            }
-        }
-    }
-
-    #[test]
-    fn unknown_checks_are_left_out_and_each_kind_appears_once() {
-        let report = collect(
-            &Fixed,
-            &[
-                CheckKind::ScreenLock,
-                CheckKind::Firewall,
-                CheckKind::ClientVersion,
-                CheckKind::Firewall,
-            ],
-        );
-        assert_eq!(
-            report.values,
-            vec![
-                PostureValue::Firewall(true),
-                PostureValue::ClientVersion(client_version())
-            ]
-        );
-        assert!(report.collected_at > 0);
-    }
-
     #[test]
     fn the_client_version_is_this_build() {
-        assert_eq!(client_version().to_string(), env!("CARGO_PKG_VERSION"));
         assert_eq!(
             HostPosture::default().value(CheckKind::ClientVersion),
             Some(PostureValue::ClientVersion(client_version()))

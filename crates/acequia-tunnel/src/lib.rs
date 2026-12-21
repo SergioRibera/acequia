@@ -42,6 +42,7 @@ pub mod mobile;
 pub mod node;
 pub mod ongoing;
 pub mod packet;
+pub mod posture;
 pub mod requests;
 pub mod saved;
 pub mod state;
