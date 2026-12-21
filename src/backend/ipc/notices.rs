@@ -190,7 +190,7 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             )
         }
         AdminEvent::TokenWithoutExpiry { token, name, by } => {
-            let local = token.local();
+            let local = ids.token(*token).0;
             notice(
                 format!("token:{local}"),
                 "Token sin vencimiento",
@@ -206,7 +206,7 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             status,
             ..
         } => {
-            let local = webhook.local();
+            let local = ids.webhook(*webhook).0;
             notice(
                 format!("webhook:{local}"),
                 &format!("{name} falla"),
@@ -215,7 +215,7 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
                     None => "No responde desde hace 1 hora.".to_owned(),
                 },
                 Some("Ver entregas"),
-                format!("acequia://integrations/webhooks/{local}"),
+                format!("acequia://integrations/webhooks/{local}/deliveries"),
                 NoticeChannel::Os,
             )
         }
@@ -224,7 +224,7 @@ fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
             name,
             pause,
         } => {
-            let local = webhook.local();
+            let local = ids.webhook(*webhook).0;
             notice(
                 format!("webhook:{local}"),
                 &format!("{name} pausado"),

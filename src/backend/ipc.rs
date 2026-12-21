@@ -41,6 +41,10 @@ use crate::backend::types::{
     SearchResults, SelfExplanation, Share, Status, Submitted, SwitchOutcome, TargetKind,
     UserDetail, UserId, UserSummary,
 };
+use crate::backend::types::{
+    Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
+    Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
+};
 
 /// How long the notice relay waits before subscribing again after the
 /// service refused (not the operator) or went away.
@@ -546,6 +550,7 @@ impl Backend for IpcBackend {
             | Feature::InstallService
             | Feature::IdentityProviders
             | Feature::Federation => false,
+            Feature::Integrations => true,
         }
     }
 
@@ -1256,6 +1261,79 @@ impl Backend for IpcBackend {
     }
     fn posture(&self, device: DeviceId) -> Pending<DevicePosture> {
         admin::posture(&self.admin(), device)
+    }
+
+    fn integrations(&self) -> Pending<IntegrationsSummary> {
+        admin::integrations(&self.admin())
+    }
+    fn tokens(&self) -> Pending<Tokens> {
+        admin::tokens(&self.admin())
+    }
+    fn token(&self, id: TokenId) -> Pending<Token> {
+        admin::token(&self.admin(), id)
+    }
+    fn token_activity(&self, id: TokenId) -> Pending<Vec<TokenCall>> {
+        admin::token_activity(&self.admin(), id)
+    }
+    fn token_delegable(&self) -> Pending<Vec<DelegableRole>> {
+        admin::token_delegable(&self.admin())
+    }
+    fn create_token(&self, token: NewToken, note: String) -> Pending<Created<Token>> {
+        admin::create_token(&self.admin(), token, note)
+    }
+    fn claim_token(&self, id: TokenId) -> Pending<Secret> {
+        admin::claim_token(&self.admin(), id)
+    }
+    fn revoke_token(&self, id: TokenId, reason: String) -> Pending<()> {
+        admin::revoke_token(&self.admin(), id, reason)
+    }
+    fn webhooks(&self) -> Pending<Vec<Webhook>> {
+        admin::webhooks(&self.admin())
+    }
+    fn webhook(&self, id: WebhookId) -> Pending<Webhook> {
+        admin::webhook(&self.admin(), id)
+    }
+    fn webhook_deliveries(
+        &self,
+        id: WebhookId,
+        state: Option<DeliveryState>,
+    ) -> Pending<Vec<Delivery>> {
+        admin::webhook_deliveries(&self.admin(), id, state)
+    }
+    fn webhook_delivery(&self, webhook: WebhookId, id: String) -> Pending<Delivery> {
+        admin::webhook_delivery(&self.admin(), webhook, id)
+    }
+    fn create_webhook(&self, webhook: NewWebhook, note: String) -> Pending<Created<Webhook>> {
+        admin::create_webhook(&self.admin(), webhook, note)
+    }
+    fn update_webhook(
+        &self,
+        id: WebhookId,
+        webhook: NewWebhook,
+        note: String,
+    ) -> Pending<Submitted> {
+        admin::update_webhook(&self.admin(), id, webhook, note)
+    }
+    fn claim_webhook_secret(&self, id: WebhookId) -> Pending<Secret> {
+        admin::claim_webhook_secret(&self.admin(), id)
+    }
+    fn set_webhook_enabled(&self, id: WebhookId, enabled: bool) -> Pending<()> {
+        admin::set_webhook_enabled(&self.admin(), id, enabled)
+    }
+    fn rotate_webhook_secret(&self, id: WebhookId) -> Pending<Secret> {
+        admin::rotate_webhook_secret(&self.admin(), id)
+    }
+    fn delete_webhook(&self, id: WebhookId) -> Pending<()> {
+        admin::delete_webhook(&self.admin(), id)
+    }
+    fn test_webhook(&self, id: WebhookId) -> Pending<Delivery> {
+        admin::test_webhook(&self.admin(), id)
+    }
+    fn retry_delivery(&self, webhook: WebhookId, id: String) -> Pending<Delivery> {
+        admin::retry_delivery(&self.admin(), webhook, id)
+    }
+    fn resume_webhook(&self, id: WebhookId) -> Pending<u32> {
+        admin::resume_webhook(&self.admin(), id)
     }
 }
 

@@ -30,6 +30,19 @@ impl Component for AdminHome {
         let backend = use_backend();
         let identity = backend.offers(Feature::IdentityProviders);
         let federation = backend.offers(Feature::Federation);
+        let integrations = use_load(|b| b.integrations());
+        let integrations_row = backend
+            .offers(Feature::Integrations)
+            .then(|| integrations.state.read().ready().cloned())
+            .flatten()
+            .and_then(|summary| {
+                let roles = store.status.read().as_ref().and_then(|s| s.admin);
+                let access =
+                    super::integrations::Access::of(roles, summary.people_admins_create_tokens);
+                access
+                    .sees()
+                    .then(|| super::integrations::row_value(&summary, access))
+            });
         let owner = store
             .status
             .read()
@@ -105,6 +118,12 @@ impl Component for AdminHome {
                             )
                             .on_press(go(Route::Identity))
                             .into_element()
+                        }))
+                        .chain(integrations_row.clone().map(|value| {
+                            NavRow::new(IconName::Plug, "Integraciones")
+                                .value(value)
+                                .on_press(go(Route::Integrations))
+                                .into_element()
                         }))
                         .chain(federation.then(|| {
                             counted(

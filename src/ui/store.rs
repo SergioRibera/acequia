@@ -101,6 +101,8 @@ pub struct Store {
     /// The background permission flow (AP01 to AP06) over the tabs;
     /// empty when closed.
     pub background_flow: State<crate::ui::screens::background::Flow>,
+    /// The token or webhook being written (K03, W03) and their pickers.
+    pub integrations: crate::ui::screens::integrations::Drafts,
 }
 
 impl Store {

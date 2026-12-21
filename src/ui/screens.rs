@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod background;
 pub mod dns;
+pub mod integrations;
 pub mod invites;
 pub mod join;
 pub mod network;
@@ -62,6 +63,22 @@ pub fn screen(route: &Route) -> Element {
             admin::PersonDeviceScreen { user, device }.into_element()
         }
         Route::OrgSettings => admin::OrgSettingsScreen.into_element(),
+        Route::Integrations => integrations::IntegrationsScreen.into_element(),
+        Route::Tokens => integrations::TokensScreen.into_element(),
+        Route::Token(id) => integrations::TokenScreen { id }.into_element(),
+        Route::NewToken => integrations::NewTokenScreen.into_element(),
+        Route::PickTokenRole => integrations::PickRoleScreen.into_element(),
+        Route::PickTokenScopes => integrations::PickScopesScreen.into_element(),
+        Route::SecretShown(shown) => integrations::SecretScreen { shown }.into_element(),
+        Route::Waiting(waiting) => integrations::WaitingScreen { waiting }.into_element(),
+        Route::Webhooks => integrations::WebhooksScreen.into_element(),
+        Route::Webhook(id) => integrations::WebhookScreen { id }.into_element(),
+        Route::WebhookForm => integrations::WebhookFormScreen.into_element(),
+        Route::PickWebhookEvents => integrations::PickEventsScreen.into_element(),
+        Route::Deliveries(id) => integrations::DeliveriesScreen { id }.into_element(),
+        Route::Delivery { webhook, id } => {
+            integrations::DeliveryScreen { webhook, id }.into_element()
+        }
         Route::Infrastructure => admin::InfrastructureScreen.into_element(),
         Route::Identity => admin::IdentityScreen.into_element(),
         Route::NewProvider => admin::NewProviderScreen.into_element(),
@@ -115,6 +132,10 @@ pub fn open_link(store: Store, link: &str) {
         return;
     }
     let path = link.trim_start_matches("acequia://");
+    if let Some(rest) = path.strip_prefix("integrations") {
+        integrations::open_link(store, rest.trim_start_matches('/'));
+        return;
+    }
     let mut parts = path.split('/');
     match (parts.next(), parts.next()) {
         (Some("requests"), Some(id)) => {

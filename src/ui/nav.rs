@@ -3,8 +3,10 @@
 use freya::prelude::*;
 
 use crate::backend::{
-    CoordinatorInfo, DeviceId, GroupId, Invite, NetworkId, RequestId, Role, RuleId, UserId,
+    CoordinatorInfo, DeviceId, GroupId, Invite, NetworkId, RequestId, Role, RuleId, TokenId,
+    UserId, WebhookId,
 };
+use crate::ui::screens::integrations::{Shown, Waiting};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Tab {
@@ -115,6 +117,37 @@ pub enum Route {
         device: DeviceId,
     },
     OrgSettings,
+    /// G02 / G05 / G06 Integraciones.
+    Integrations,
+    /// K01 / K02 / K18 / K22.
+    Tokens,
+    /// K08, K10, K11, K15, K19.
+    Token(TokenId),
+    /// K03, K14, K16, K17, K20.
+    NewToken,
+    /// K04.
+    PickTokenRole,
+    /// K05 / K21.
+    PickTokenScopes,
+    /// K06 / K07 / W05: a secret shown once.
+    SecretShown(Shown),
+    /// K12: a creation waiting for another owner.
+    Waiting(Waiting),
+    /// W01 / W02.
+    Webhooks,
+    /// W06 / W10 / W11 / W14.
+    Webhook(WebhookId),
+    /// W03 / W13, also to change one (the draft says which).
+    WebhookForm,
+    /// W04.
+    PickWebhookEvents,
+    /// W07.
+    Deliveries(WebhookId),
+    /// W08.
+    Delivery {
+        webhook: WebhookId,
+        id: String,
+    },
 }
 
 impl Route {
@@ -146,6 +179,12 @@ impl Route {
                 | Self::NetworkLogin(_)
                 | Self::NetworkRevoked(_)
                 | Self::NetworkLimit
+                | Self::NewToken
+                | Self::PickTokenRole
+                | Self::PickTokenScopes
+                | Self::SecretShown(_)
+                | Self::WebhookForm
+                | Self::PickWebhookEvents
         )
     }
 }

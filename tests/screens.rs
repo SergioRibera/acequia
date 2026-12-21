@@ -10,6 +10,8 @@
 #[path = "screens/background.rs"]
 mod background;
 mod common;
+#[path = "screens/integrations.rs"]
+mod integrations;
 #[path = "screens/networks.rs"]
 mod networks;
 
