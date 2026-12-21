@@ -20,6 +20,10 @@ val releaseAbis = (findProperty("istmo.abis") as String?)
 // back to `defaultAbis` for the cargo builds.
 releaseAbis?.let { abis -> istmo { defaultAbis.set(abis) } }
 
+// Debug APKs build the Rust library optimized (Cargo.toml
+// `[profile.android-dev]`): the tunnel's data path runs per packet.
+istmo { profiles.put("debug", "android-dev") }
+
 android {
     namespace  = "rs.sergioribera.acequia"
     compileSdk = 36

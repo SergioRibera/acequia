@@ -371,6 +371,17 @@ acequia-tunnel = { workspace = true, features = ["test-support"] }
 blake3.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 
+# The debug APK's Rust (android/app/build.gradle.kts maps the `debug` build
+# type here). The tunnel runs in it: unoptimized, the data path took about
+# 3.5 ms of a phone's CPU per echo through the tunnel, which the round trip
+# paid in full. Generic code (tokio's task harness, the pumps) is compiled
+# in the app crate itself, so the whole library is optimized, not only the
+# data-path dependencies. Debug assertions and line tables stay.
+[profile.android-dev]
+inherits = "dev"
+opt-level = 2
+debug = "line-tables-only"
+
 # istmo from git until its next release: the VPN service's foreground
 # notification with its stop action and the battery-optimization state and
 # request (istmo-vpn), and named system settings pages (istmo-opener) are on
