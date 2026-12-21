@@ -513,31 +513,38 @@ pub fn run(app: &App) {
     // OS theme through istmo: the desktop publisher samples the system
     // setting; the client stream feeds the interface.
     let theme = istmo::plugins::ThemePreferenceClient::from_runtime(&runtime).ok();
-    let dark_now = theme
-        .as_ref()
-        .and_then(|t| t.current().ok().flatten())
-        .is_some_and(|t| t.color_scheme == istmo::plugins::ColorScheme::Dark);
     if let Ok(mut publisher) = istmo::plugins::ThemePreferencePublisher::install(&runtime) {
+        // Sample once before reading, so the first window opens in the
+        // system's theme instead of waiting for the feed.
+        publisher.tick();
         let _ = std::thread::Builder::new()
             .name("acequia-theme".into())
             .spawn(move || {
                 loop {
-                    publisher.tick();
                     std::thread::sleep(Duration::from_secs(5));
+                    publisher.tick();
                 }
             });
     }
+    let dark_now = theme
+        .as_ref()
+        .and_then(|t| t.current().ok().flatten())
+        .is_some_and(|t| t.color_scheme == istmo::plugins::ColorScheme::Dark);
+    // The latest system theme, for windows opened again later.
+    let latest_dark = Arc::new(std::sync::atomic::AtomicBool::new(dark_now));
     if let Some(theme) = theme {
         let stream = theme.stream();
         let _ = std::thread::Builder::new()
             .name("acequia-theme-feed".into())
-            .spawn(move || {
-                while let Ok(pref) = stream.recv() {
-                    if theme_tx
-                        .unbounded_send(pref.color_scheme == istmo::plugins::ColorScheme::Dark)
-                        .is_err()
-                    {
-                        return;
+            .spawn({
+                let latest_dark = Arc::clone(&latest_dark);
+                move || {
+                    while let Ok(pref) = stream.recv() {
+                        let dark = pref.color_scheme == istmo::plugins::ColorScheme::Dark;
+                        latest_dark.store(dark, std::sync::atomic::Ordering::Relaxed);
+                        if theme_tx.unbounded_send(dark).is_err() {
+                            return;
+                        }
                     }
                 }
             });
@@ -579,7 +586,9 @@ pub fn run(app: &App) {
     // The popover window, built again when the tray reopens it after it was
     // closed: Wayland cannot hide a window, so closing destroys it.
     let make_window = Rc::new(move |visible: bool| {
-        let mut window = WindowConfig::new(root(config.clone()))
+        let mut config = config.clone();
+        config.system_dark = latest_dark.load(std::sync::atomic::Ordering::Relaxed);
+        let mut window = WindowConfig::new(root(config))
             .with_title("acequia")
             .with_size(POPOVER.0, POPOVER.1)
             .with_decorations(false)
