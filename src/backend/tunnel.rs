@@ -346,29 +346,44 @@ impl Transport for TunnelTransport {
             answer_wait(&Request::Status),
         ))
         .map_err(TransportError::new)?;
-        #[cfg(target_os = "android")]
-        {
-            let local = acequia_tunnel::mobile::local::subscribe().map_err(TransportError::new)?;
-            let (events, receiver) = flume::unbounded();
-            std::thread::Builder::new()
-                .name("acequia-tunnel-events".into())
-                .spawn(move || {
-                    while let Ok(bytes) = local.recv() {
-                        if events.send(bytes).is_err() {
-                            return;
-                        }
+        Ok(Box::new(TunnelEvents {
+            snapshot,
+            events: self.tunnel.events()?,
+        }))
+    }
+}
+
+impl Tunnel {
+    /// The node's events: Android hosts the node in this process and hands
+    /// them over directly.
+    #[cfg(target_os = "android")]
+    #[expect(
+        clippy::unused_self,
+        reason = "the other platforms read them from the VPN plugin"
+    )]
+    fn events(&self) -> Result<flume::Receiver<Vec<u8>>, TransportError> {
+        let local = acequia_tunnel::mobile::local::subscribe().map_err(TransportError::new)?;
+        let (events, receiver) = flume::unbounded();
+        std::thread::Builder::new()
+            .name("acequia-tunnel-events".into())
+            .spawn(move || {
+                while let Ok(bytes) = local.recv() {
+                    if events.send(bytes).is_err() {
+                        return;
                     }
-                })
-                .map_err(TransportError::new)?;
-            return Ok(Box::new(TunnelEvents {
-                snapshot,
-                events: receiver,
-            }));
-        }
-        let stream =
-            self.tunnel.vpn.tunnel_messages().map_err(|error| {
-                TransportError::new(TunnelUnreachable::Plugin(error.to_string()))
-            })?;
+                }
+            })
+            .map_err(TransportError::new)?;
+        Ok(receiver)
+    }
+
+    /// The node's events, as the VPN plugin carries its tunnel messages.
+    #[cfg(not(target_os = "android"))]
+    fn events(&self) -> Result<flume::Receiver<Vec<u8>>, TransportError> {
+        let stream = self
+            .vpn
+            .tunnel_messages()
+            .map_err(|error| TransportError::new(TunnelUnreachable::Plugin(error.to_string())))?;
         let (events, receiver) = flume::unbounded();
         std::thread::Builder::new()
             .name("acequia-tunnel-events".into())
@@ -383,10 +398,7 @@ impl Transport for TunnelTransport {
                 }
             })
             .map_err(TransportError::new)?;
-        Ok(Box::new(TunnelEvents {
-            snapshot,
-            events: receiver,
-        }))
+        Ok(receiver)
     }
 }
 
