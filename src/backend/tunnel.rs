@@ -121,6 +121,10 @@ impl Tunnel {
             .is_some_and(|status| {
                 !status.want_up && matches!(status.login, LoginState::LoggedIn(_))
             });
+        // The notification's "Desconectar" turns the device off while the
+        // app may not hear it: the tunnel's own saved choice decides.
+        #[cfg(target_os = "android")]
+        let turned_off = turned_off || !acequia_tunnel::mobile::local::wants_up();
         registered && !turned_off
     }
 
@@ -185,6 +189,17 @@ impl Tunnel {
         log::info!("VPN consent: {consent:?}");
         if consent != Consent::Granted {
             return Err(TunnelUnreachable::Consent);
+        }
+        // Android keeps a VPN service alive only in the foreground, which
+        // needs its notification from the first moment; the tunnel keeps it
+        // current from then on.
+        #[cfg(target_os = "android")]
+        if let Err(error) = self
+            .vpn
+            .set_notification(Some(acequia_tunnel::mobile::connecting_notification()))
+            .await
+        {
+            log::warn!("the VPN notification was not set: {error}");
         }
         self.vpn
             .start(options)
