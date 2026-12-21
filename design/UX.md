@@ -44,6 +44,7 @@ One UI everywhere. On desktop it is the tray popover (360 by 600) of the
 | 08 Invitaciones - enlace y QR | J01 to J06 join from a link, E01 to E08 link errors, I01 to I03 invite pickers, MJ01 to MJ05 mobile, see `design/invites.md` |
 | 09 Redes - cambio rapido | N01 to N20 switcher, switching, edge states, saved-network management, the end of joining an additional network and the 10-network limit; MN01 to MN08 mobile; DN01 to DN07 dark; see `design/networks.md` |
 | 10 Admin - Integraciones | G01 to G06 navigation and per-role hubs; K01 to K22 API tokens (never-expiring, people-admin and read-only views); W01 to W14 webhooks (content choice, read-only detail); S01 to S12 SCIM provisioning; H01 to H04 HR onboarding through the API; MI01 to MI10 mobile; DI01 to DI10 dark. Contract in `design/integrations.md` |
+| 11 Android - Segundo plano y permisos | AN01 to AN07 ongoing VPN notification (conectado, reconectando, coordinador sin conexión, esperando aprobación; small icon `ic_stat_acequia`); AP01 to AP06 first-connection permission flow (notificaciones, batería, inicio automático de Xiaomi, pendientes, denied and limited); AS01 to AS04 Ajustes on Android (VPN siempre activa, ejecución en segundo plano, notificaciones); AH01 and AH02 home banner; AD01 to AD08 dark. Contract in `design/android-background.md` |
 
 ## Components
 
@@ -132,6 +133,13 @@ lost on a switch).
   colour is never the only cue. Dormant networks send no notifications;
   an approval shows as a badge on the switcher. Admin follows the active
   network.
+- On Android the VPN runs as a foreground service with one ongoing
+  notification (state sentence plus "Desconectar"); notifications, the
+  battery exemption and Xiaomi's autostart are asked for once after the
+  first connection, each with a pre-permission screen ("Permitir" /
+  "Ahora no"), and stay fixable from Ajustes and a home banner. "VPN
+  siempre activa" replaces "Iniciar con el sistema" on phones. Details in
+  `design/android-background.md`.
 - Mobile keeps the structure and adds status bar, home indicator, 48 px
   targets, 16 px body, the native share sheet and a QR scanner.
 
