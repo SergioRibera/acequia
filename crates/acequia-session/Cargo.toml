@@ -12,6 +12,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Entry points into the session's message handling for the fuzz targets
+# in `fuzz/`.
+fuzzing = []
+
 [dependencies]
 acequia-core.workspace = true
 bytes.workspace        = true

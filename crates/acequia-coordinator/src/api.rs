@@ -15,10 +15,10 @@
 //! `OpenAPI` 3.1 document is served at `/api/v1/openapi.json` and committed
 //! as `docs/api/openapi.json`.
 
-mod client;
+pub(crate) mod client;
 pub use client::ForwardedHeader;
 mod limits;
-mod routes;
+pub(crate) mod routes;
 pub mod schema;
 
 use std::net::IpAddr;

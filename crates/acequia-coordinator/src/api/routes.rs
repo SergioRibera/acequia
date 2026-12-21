@@ -26,7 +26,7 @@ type LocalOf = LocalId;
 
 /// One route of the API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Route {
+pub(crate) enum Route {
     OpenApi,
     WhoAmI,
     Invites,
@@ -58,7 +58,7 @@ pub(super) enum Route {
 impl Route {
     /// The route `method` and `path` name; `404 not_found` or
     /// `405 method_not_allowed` otherwise.
-    pub(super) fn parse(method: &Method, path: &str, _org: OrgId) -> Result<Self, Fail> {
+    pub(crate) fn parse(method: &Method, path: &str, _org: OrgId) -> Result<Self, Fail> {
         let rest = path.strip_prefix("/api/v1/").ok_or_else(Fail::not_found)?;
         let segments: Vec<&str> = rest.split('/').collect();
         let local = |text: &str| text.parse::<LocalId>().map_err(|_| Fail::not_found());

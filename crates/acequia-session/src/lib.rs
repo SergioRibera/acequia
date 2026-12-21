@@ -61,6 +61,9 @@ mod backoff;
 pub mod dormant;
 mod driver;
 pub mod enroll;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
 mod on_demand;
 mod reassembly;
 mod resolve;
