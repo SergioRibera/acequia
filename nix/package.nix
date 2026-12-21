@@ -40,6 +40,12 @@ let
         # Cargo reads the `[[test]]` targets the manifest declares (their
         # `required-features`) even when it builds no test.
         ../tests
+        # Licences and the third-party notices every package ships.
+        ../LICENSE-MIT
+        ../LICENSE-APACHE
+        ../about.toml
+        ../about.hbs
+        ../scripts/third-party-notices.sh
       ]
       ++ lib.optional (builtins.pathExists ../assets) ../assets
     );
@@ -145,7 +151,10 @@ let
         # fetched by their locked revision, so bumping it needs no hash update.
         allowBuiltinFetchGit = true;
       };
-      nativeBuildInputs = [ pkgs.pkg-config ];
+      nativeBuildInputs = [
+        pkgs.pkg-config
+        pkgs.cargo-about
+      ];
       # Plugins with system libraries add theirs here (the camera plugin:
       # `llvmPackages.libclang` for bindgen and `LIBCLANG_PATH`).
       buildInputs =
@@ -180,6 +189,11 @@ let
         runHook preInstall
         mkdir -p $out/bin
         cp staged/* $out/bin/
+        # The licence texts and every third-party crate's licence
+        # (scripts/third-party-notices.sh), which the bundles carry from
+        # share/ like the rest of the tree.
+        install -Dm644 -t $out/share/licenses/${pname} LICENSE-MIT LICENSE-APACHE
+        bash scripts/third-party-notices.sh $out/share/licenses/${pname}/THIRD-PARTY-NOTICES.html
         runHook postInstall
       '';
       env = lib.optionalAttrs (gui && skiaKey != null) {

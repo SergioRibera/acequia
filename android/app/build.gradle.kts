@@ -24,8 +24,31 @@ releaseAbis?.let { abis -> istmo { defaultAbis.set(abis) } }
 // `[profile.android-dev]`): the tunnel's data path runs per packet.
 istmo { profiles.put("debug", "android-dev") }
 
+// THIRD-PARTY-NOTICES.html in the APK's assets: the licence of every crate
+// the Android library links and of Skia and the fonts
+// (scripts/third-party-notices.sh, cargo-about from the dev shell).
+val noticesDir = layout.buildDirectory.dir("generated/notices")
+val thirdPartyNotices by tasks.registering(Exec::class) {
+    val repo = rootProject.projectDir.parentFile
+    val output = noticesDir.map { it.file("THIRD-PARTY-NOTICES.html") }
+    inputs.files(
+        File(repo, "Cargo.lock"),
+        File(repo, "about.toml"),
+        File(repo, "about.hbs"),
+        File(repo, "scripts/third-party-notices.sh"),
+    )
+    outputs.file(output)
+    commandLine(
+        "bash", File(repo, "scripts/third-party-notices.sh").path, output.get().asFile.path,
+        "--no-default-features", "--features", "gui",
+        "--target", "aarch64-linux-android", "--target", "x86_64-linux-android",
+    )
+}
+tasks.named("preBuild") { dependsOn(thirdPartyNotices) }
+
 android {
     namespace  = "rs.sergioribera.acequia"
+    sourceSets.getByName("main").assets.srcDir(noticesDir)
     compileSdk = 36
 
     defaultConfig {

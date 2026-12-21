@@ -23,7 +23,13 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # clipboard-win and error-code (istmo-clipboard on Windows).
+    "BSL-1.0",
+    # webpki-root-certs: the Mozilla root store, under rustls.
+    "CDLA-Permissive-2.0",
     "ISC",
+    # libfuzzer-sys (LLVM's libFuzzer), pulled in through `arbitrary`.
+    "NCSA",
     "Unicode-3.0",
     "Zlib",
 ]
@@ -55,5 +61,6 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
-    # "https://github.com/OWNER/forked-crate",  # Matches a [patch.crates-io] entry; document why.
+    # Every istmo crate until its next release ([patch.crates-io]).
+    "https://github.com/SergioRibera/istmo",
 ]

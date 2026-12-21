@@ -6,7 +6,11 @@ Multi-platform application built on [istmo](https://crates.io/crates/istmo):
 one Rust crate drives Android iOS desktop.
 
 Author: Sergio Ribera <contact@sergioribera.rs>
-License: MIT OR Apache-2.0
+License: MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT),
+[LICENSE-APACHE](LICENSE-APACHE); third-party notices ship with every
+package as `THIRD-PARTY-NOTICES.html`, `just notices` writes them).
+Security reports: [SECURITY.md](SECURITY.md). Privacy policy:
+[PRIVACY.md](PRIVACY.md).
 
 ## Install
 
