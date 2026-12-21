@@ -306,6 +306,10 @@ mod tests {
             state,
             last_active: None,
             attention: false,
+            coordinator: "192.0.2.1:7447".parse().unwrap(),
+            added: 1_000,
+            checked: None,
+            revoked_at: None,
         }
     }
 

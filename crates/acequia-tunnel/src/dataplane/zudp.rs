@@ -587,6 +587,28 @@ impl ZudpIo {
     }
 }
 
+impl super::PeerPaths for ZudpIo {
+    fn path(&self, peer: DeviceId) -> super::PathInfo {
+        let route = self
+            .shared
+            .read()
+            .peers
+            .get(&peer)
+            .and_then(|slot| slot.route);
+        let Some(route) = route else {
+            return super::PathInfo::default();
+        };
+        super::PathInfo {
+            path: if route.is_relayed() {
+                acequia_ipc::PeerPath::Relayed
+            } else {
+                acequia_ipc::PeerPath::Direct
+            },
+            rtt: self.shared.sender.peer_srtt(route),
+        }
+    }
+}
+
 impl PacketIo for ZudpIo {
     async fn recv_many(&self, batch: &mut PeerBatch) -> Result<(), PacketIoError> {
         let mut receiver = self.receiver.lock().await;

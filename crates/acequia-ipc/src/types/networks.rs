@@ -2,6 +2,7 @@
 //! one per organization, exactly one of them active.
 
 use std::fmt;
+use std::net::SocketAddr;
 
 use acequia_core::{DeviceName, OrgDomain, OrgId, OrgName};
 use serde::{Deserialize, Serialize};
@@ -131,6 +132,16 @@ pub struct NetworkInfo {
     /// Something changed that the switcher shows with a badge (an approval
     /// arrived).
     pub attention: bool,
+    /// The coordinator's address the device registered with.
+    pub coordinator: SocketAddr,
+    /// When the network was saved: for a pending one, when the request
+    /// went out (Unix seconds).
+    pub added: u64,
+    /// When the device last asked whether a pending registration was
+    /// approved (Unix seconds).
+    pub checked: Option<u64>,
+    /// When the device learned the organization removed it (Unix seconds).
+    pub revoked_at: Option<u64>,
 }
 
 /// Every saved network, in the order they were added.

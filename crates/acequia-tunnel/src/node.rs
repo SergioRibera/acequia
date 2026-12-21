@@ -339,6 +339,7 @@ impl TunnelNode {
             }
             Request::Posture => Ok(Reply::Posture(Box::new(self.shared.posture()))),
             Request::ExitNodes => Ok(Reply::ExitNodes(self.shared.exit_nodes())),
+            Request::Ping { peer } => self.shared.ping(peer).await.map(Reply::Pong),
             Request::InspectInvite(link) => Ok(Reply::Invite(Box::new(InvitePreview::new(
                 &link,
                 &self.shared.status().login,

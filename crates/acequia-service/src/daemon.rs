@@ -1469,6 +1469,7 @@ impl<D: DataPlane> Node<D> {
             outbound = ?netmap.outbound,
             "netmap applied"
         );
+        self.set_active_account(netmap.names.account.clone());
         let changes = self.mesh.peers_mut().set_netmap(netmap, changes.as_ref());
         self.apply_view(changes).await;
     }
@@ -1803,6 +1804,11 @@ impl<D: DataPlane> Node<D> {
                 let (stub, system, upstreams) =
                     (tunnel.stub(), tunnel.system_dns(), tunnel.upstreams());
                 self.shared.set_engine(Some(Arc::clone(tunnel.engine())));
+                self.shared
+                    .set_probe(Some(acequia_tunnel::status::Running::probe(
+                        tunnel.engine(),
+                        tunnel.io(),
+                    )));
                 self.tunnel = Some(tunnel);
                 self.mesh.forget_allowed();
                 self.sync_allowed();
@@ -1850,6 +1856,7 @@ impl<D: DataPlane> Node<D> {
     async fn close_tunnel(&mut self) {
         if let Some(tunnel) = self.tunnel.take() {
             self.shared.set_engine(None);
+            self.shared.set_probe(None);
             tunnel.close().await;
         }
         self.mesh.forget_allowed();

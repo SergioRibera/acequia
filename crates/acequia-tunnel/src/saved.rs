@@ -79,6 +79,10 @@ pub fn info(saved: &SavedNetwork, identity: &Identity, active: bool) -> NetworkI
         state,
         last_active: saved.last_active_at,
         attention: saved.standing == Standing::Approved,
+        coordinator: identity.coordinator,
+        added: saved.added_at,
+        checked: saved.checked_at,
+        revoked_at: saved.revoked_at,
     }
 }
 

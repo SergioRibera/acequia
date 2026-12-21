@@ -91,10 +91,13 @@ pub struct Netmap {
 }
 
 /// Display names of the users and groups a netmap's peers name (owners and
-/// groups of its peers, nothing else), so a node can say whose a peer is
-/// without reading the directory. Unsigned, like owners and groups.
+/// groups of its peers, and the node's own owner, nothing else), so a node
+/// can say whose a peer is without reading the directory. Unsigned, like
+/// owners and groups.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct DirectoryNames {
+    /// The name of the account the node belongs to.
+    pub account: Option<String>,
     /// Owners by id.
     pub users: BTreeMap<UserId, String>,
     /// Groups by id.
@@ -214,6 +217,7 @@ impl Netmap {
                 own_posture: Vec::new(),
             },
             names: DirectoryNames {
+                account: None,
                 users: BTreeMap::new(),
                 groups: BTreeMap::new(),
             },
@@ -619,6 +623,7 @@ mod tests {
         next.version = NetmapVersion(1);
         next.names.users.insert(owner, "ana".to_owned());
         next.names.groups.insert(group, "devs".to_owned());
+        next.names.account = Some("bea".to_owned());
         assert!(!current.same_content(&next));
         assert_ne!(current.content_digest(), next.content_digest());
 

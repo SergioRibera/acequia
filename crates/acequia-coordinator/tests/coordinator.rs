@@ -711,6 +711,7 @@ async fn netmap_from_group_policy(h: Harness) {
     assert_eq!(laptop_map.names.group(servers), Some("servers"));
     assert_eq!(laptop_map.names.users.len(), 1);
     assert_eq!(laptop_map.names.groups.len(), 1);
+    assert_eq!(laptop_map.names.account.as_deref(), Some("alice"));
     assert!(laptop_map.rules.is_empty());
     assert!(h.admin.netmap(other.id).await.unwrap().peers.is_empty());
     assert_eq!(

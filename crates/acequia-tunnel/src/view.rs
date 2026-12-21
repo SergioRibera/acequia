@@ -157,6 +157,7 @@ impl EffectiveView {
         view.dns.clone_from(&netmap.dns);
         view.outbound = netmap.outbound;
         view.access.clone_from(&netmap.access);
+        view.names.clone_from(&netmap.names);
         let mut out = ViewChanges {
             netmap: true,
             ..ViewChanges::default()
@@ -438,6 +439,7 @@ mod tests {
         // The netmap drops peer 2 again: it stays through its pair.
         let mut last = fx.netmap(node, &[4]);
         last.version = acequia_core::NetmapVersion(3);
+        last.names.account = Some("ana".to_owned());
         let delta = PeerChanges {
             upserted: Vec::new(),
             removed: vec![fx.device(2)],
@@ -448,6 +450,7 @@ mod tests {
         let merged = view.view().unwrap();
         assert!(merged.peers.contains_key(&fx.device(2)));
         assert!(merged.rules.contains(&rule(fx.device(2), 22)));
+        assert_eq!(merged.names.account.as_deref(), Some("ana"));
         assert_eq!(merged, &rebuilt(&view));
         assert!(view.is_on_demand(fx.device(2)));
 

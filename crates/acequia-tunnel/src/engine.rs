@@ -31,11 +31,16 @@
 //! daemon's answers release them ([`Engine::connected`],
 //! [`Engine::looked_up`]).
 //!
+//! [`Engine::ping`] sends an ICMPv6 echo from the node to a peer through the
+//! same path as the device's packets (gate, connection tracking, data
+//! plane) and takes the matching reply out of the inbound path ([`probe`]).
+//!
 //! With a stub inside the tunnel ([`Engine::with_local_dns`], Android and
 //! iOS), UDP queries to the stub's port 53 leave the outbound path for
 //! [`LocalDns`](crate::dns::LocalDns) instead of going to a peer.
 
 mod gate;
+mod probe;
 mod queue;
 
 use std::collections::HashSet;
@@ -44,13 +49,14 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgPrefix, OutboundMode};
 use tokio::sync::mpsc;
 
 use self::gate::{Decision, Gate, Released};
 pub use self::gate::{GateConfig, LARGE_FRAME, PeerRequest};
+use self::probe::Probes;
 pub use self::queue::{FrameFormat, QueueReader, QueueWriter};
 use crate::dataplane::{PacketIo, PacketIoError};
 use crate::dns::LocalQuery;
@@ -137,6 +143,7 @@ pub struct EngineStats {
 /// Netmap-derived state, replaced as a whole.
 #[derive(Debug)]
 struct NodeState {
+    node: DeviceId,
     addressing: Addressing,
     filter: InboundFilter,
     /// The organization's prefix, when the node looks peers up on demand.
@@ -170,6 +177,7 @@ pub struct Engine {
     exit: RwLock<Arc<ExitMode>>,
     exit_flows: Mutex<ExitFlows>,
     local_dns: RwLock<Option<mpsc::Sender<LocalQuery>>>,
+    probes: Probes,
     batch: BatchSize,
     counters: Counters,
 }
@@ -232,6 +240,7 @@ impl Engine {
             exit: RwLock::default(),
             exit_flows: Mutex::new(ExitFlows::new(EXIT_FLOWS_TOTAL, FlowTimeouts::default())),
             local_dns: RwLock::new(None),
+            probes: Probes::default(),
             batch: BatchSize::default(),
             counters: Counters::default(),
         }
@@ -365,6 +374,47 @@ impl Engine {
     pub async fn sweep<P: PacketIo>(&self, io: &P) -> Result<(), EngineError> {
         let released = self.gate().map(|mut gate| gate.sweep(Instant::now()));
         self.release(io, released).await
+    }
+
+    /// Sends one ICMPv6 echo from the node to `peer` through the tunnel's
+    /// own path (waiting for the coordinator's introduction like any first
+    /// packet) and waits up to `wait` for the reply; `None` when none came,
+    /// the peer is not routable, or too many echoes are in flight.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::DataPlane`] when sending failed as a whole.
+    pub async fn ping<P: PacketIo>(
+        &self,
+        io: &P,
+        peer: DeviceId,
+        wait: Duration,
+    ) -> Result<Option<Duration>, EngineError> {
+        let node = self.snapshot().node;
+        let Some(echo) = self.probes.start(node, peer) else {
+            return Ok(None);
+        };
+        let mut frame = vec![0u8; self.header_len()];
+        if let Some(header) = frame.get_mut(..VNET_HDR_LEN) {
+            header.copy_from_slice(&VirtioNetHdr::PLAIN.encode()[..VNET_HDR_LEN]);
+        }
+        frame.extend_from_slice(echo.packet());
+        let sent_at = Instant::now();
+        match self.route_frame(&mut frame, sent_at) {
+            Route::Peer(to, _) => {
+                let mut batch = PeerBatch::new(frame.len(), 1);
+                let packet = frame.get(self.header_len()..).unwrap_or_default();
+                if batch.push(to, packet).is_ok() {
+                    self.flush(io, &mut batch).await?;
+                }
+            }
+            Route::Held => {}
+            Route::Local | Route::Dropped => return Ok(None),
+        }
+        Ok(echo
+            .answered(wait)
+            .await
+            .map(|at| at.saturating_duration_since(sent_at)))
     }
 
     /// The peers that carried traffic (either way) since the last call.
@@ -604,6 +654,10 @@ impl Engine {
                     true
                 }
             };
+            if admitted && self.probes.answers(peer, &header, packet, now) {
+                // The reply to the node's own echo: never the device's.
+                return false;
+            }
             if !admitted {
                 bump(&self.counters.filtered);
             } else if last_touched != Some(peer)
@@ -819,6 +873,7 @@ impl Engine {
 impl NodeState {
     fn new(netmap: &Netmap, aliases: &AliasTable) -> Self {
         Self {
+            node: netmap.node,
             addressing: Addressing::new(netmap, aliases),
             filter: InboundFilter::new(netmap),
             lazy: (netmap.outbound == OutboundMode::Lazy)

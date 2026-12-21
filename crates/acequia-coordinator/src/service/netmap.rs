@@ -877,7 +877,11 @@ impl Snapshot {
             .flatten()
             .cloned()
             .collect();
-        let names = self.names_for(peers.values());
+        let mut names = self.names_for(peers.values());
+        names.account = self
+            .directory
+            .owner(node)
+            .and_then(|owner| self.user_names.get(&owner).cloned());
         Ok(Built {
             netmap: Netmap {
                 node,

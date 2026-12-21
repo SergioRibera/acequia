@@ -13,9 +13,11 @@ mod zudp;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use acequia_core::control::PeerEndpoints;
 use acequia_core::{CoordinatorKey, DeviceId, DevicePublicKey, StaticKeypair};
+use acequia_ipc::PeerPath;
 use acequia_session::SocketHook;
 
 use crate::packet::PeerBatch;
@@ -63,6 +65,22 @@ pub trait PacketIo: Send + Sync {
     ) -> impl Future<Output = Result<(), PacketIoError>> + Send;
 }
 
+/// How packets to one peer travel now, as the data plane knows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PathInfo {
+    /// Direct, through the relay, or no session.
+    pub path: PeerPath,
+    /// The transport's smoothed round trip, once measured.
+    pub rtt: Option<Duration>,
+}
+
+/// What the data plane can tell about its sessions, for the status the
+/// app shows. Never an address.
+pub trait PeerPaths: Send + Sync {
+    /// The path to `peer` now.
+    fn path(&self, peer: DeviceId) -> PathInfo;
+}
+
 /// What a node's data plane starts from.
 #[derive(Debug, Clone, Copy)]
 pub struct Attach<'a> {
@@ -95,7 +113,7 @@ pub struct RelayTarget {
 /// tests.
 pub trait DataPlane: Send + Sync + 'static {
     /// The per-node transport.
-    type Io: PacketIo + 'static;
+    type Io: PacketIo + PeerPaths + 'static;
 
     /// Starts the transport of `attach.node`, authenticated with its
     /// static key.

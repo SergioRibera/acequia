@@ -58,6 +58,7 @@ pub fn answer_wait(request: &Request) -> Duration {
         | Request::RemoveNetwork { .. }
         | Request::CheckNetwork { .. } => CHANGE_WAIT,
         Request::Admin(_) | Request::LinkLogin(_) => ADMIN_WAIT,
+        Request::Ping { .. } => crate::PING_WAIT,
         Request::Join(_) | Request::Enroll(_) => RESOLVE_WAIT.saturating_add(CHANGE_WAIT),
         Request::Enrollment(_) | Request::LoginStart(_) => RESOLVE_WAIT.saturating_add(ADMIN_WAIT),
     };
@@ -123,5 +124,12 @@ mod tests {
         assert!(answer_wait(&Request::Up) > CHANGE_WAIT);
         assert!(answer_wait(&Request::Admin(Box::new(AdminCall::WhoAmI))) > ADMIN_WAIT);
         assert!(answer_wait(&Request::Admin(Box::new(AdminCall::WhoAmI))) > crate::ADMIN_TIMEOUT);
+        let peer = acequia_core::DeviceId::new(
+            acequia_core::OrgSigningKey::from_secret(&[1; 32])
+                .public_key()
+                .org_id(),
+            acequia_core::LocalId::from([2; 16]),
+        );
+        assert!(answer_wait(&Request::Ping { peer }) > crate::PING_WAIT);
     }
 }
