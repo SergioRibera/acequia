@@ -183,6 +183,8 @@ fn settings_theme_autostart_and_logout() {
     assert!(h.has("Oscuro"));
     h.click_toggle_of("Iniciar con el sistema");
     assert_eq!(h.platform.autostart.get(), Some(false));
+    // "Idioma" sits between Tema and the last rows.
+    h.scroll(180., 300., -400.);
     h.click("Cerrar sesión");
     assert!(h.has("¿Cerrar sesión en este dispositivo?"));
     h.click_last("Cerrar sesión");
@@ -192,6 +194,26 @@ fn settings_theme_autostart_and_logout() {
     let mut removed = Vec::new();
     h.backend.with_world(|w| removed = w.removed());
     assert_eq!(removed.len(), 1);
+}
+
+#[test]
+fn the_language_follows_the_system_and_settings_override_it() {
+    let mut english = opts(Scenario::Member, None);
+    english.languages = vec!["fr-FR".to_owned(), "en-GB".to_owned()];
+    let mut h = Harness::new(english);
+    h.click("Settings");
+    assert!(h.has("Language") && h.has("Theme"), "{:?}", h.texts());
+    h.click("Español");
+    assert!(h.has("Idioma") && h.has("Tema"), "{:?}", h.texts());
+    assert!(h.has("Red") && h.has("Ajustes"), "{:?}", h.texts());
+    h.click("English");
+    assert!(h.has("Language") && h.has("Network"), "{:?}", h.texts());
+
+    // A language the app lacks falls back to English.
+    let mut german = opts(Scenario::Member, None);
+    german.languages = vec!["de-DE".to_owned()];
+    let h = Harness::new(german);
+    assert!(h.has("Settings"), "{:?}", h.texts());
 }
 
 #[test]
