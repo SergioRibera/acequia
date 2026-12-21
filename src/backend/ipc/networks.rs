@@ -194,8 +194,11 @@ mod tests {
 
     #[test]
     fn dates_read_as_the_boards_write_them() {
+        acequia_i18n::set_thread_language(Some(acequia_i18n::Lang::Es));
         // 2026-12-02 00:00 UTC.
         assert_eq!(date(1_796_169_600), "2 de diciembre");
         assert_eq!(date(0), "1 de enero");
+        acequia_i18n::set_thread_language(Some(acequia_i18n::Lang::En));
+        assert_eq!(date(1_796_169_600), "December 2");
     }
 }

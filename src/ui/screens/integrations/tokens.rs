@@ -1041,6 +1041,7 @@ mod tests {
 
     #[test]
     fn expiry_chips_follow_the_boards() {
+        acequia_i18n::set_thread_language(Some(acequia_i18n::Lang::Es));
         let base = Token {
             id: crate::backend::TokenId(1),
             name: "t".into(),

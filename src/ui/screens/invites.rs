@@ -1056,6 +1056,7 @@ mod tests {
 
     #[test]
     fn dates_read_like_the_boards() {
+        acequia_i18n::set_thread_language(Some(acequia_i18n::Lang::Es));
         let today = date_in(0);
         assert!(today.contains(" de "), "{today}");
         assert!(today.ends_with('.'), "{today}");
