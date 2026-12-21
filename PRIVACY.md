@@ -1,0 +1,96 @@
+# Privacy policy
+
+Last updated: 2026-12-21
+
+This policy covers the acequia app for Android, Linux, macOS and Windows,
+the `acequia-service` client service and the `acequia` command line
+(together "the app"), published by Sergio Ribera
+(<contact@sergioribera.rs>). It also describes what the self-hosted
+coordinator stores, because the app talks to it.
+
+## Summary
+
+- acequia is self-hosted. The app connects only to the **coordinator of
+  the organization you join** (the server named in your invite link or
+  chosen by you), to the devices of that network, and to the services
+  that organization configures. The publisher of the app runs no server
+  the app talks to and receives no data from it.
+- **No analytics, no advertising, no telemetry, no crash reporting** to
+  the publisher or anyone else.
+- Logs stay on the device.
+- Your traffic is not inspected, logged or sold.
+
+## The VPN service (Android `VpnService`)
+
+The app uses Android's `VpnService` to create a private network between
+the devices of your organization (a mesh VPN). This is the app's core
+function: without it the devices cannot reach each other.
+
+- Only addresses of your organization's private network are routed into
+  the VPN on Android. The rest of your traffic does not enter it.
+- Packets between devices are end-to-end encrypted (Noise protocol,
+  X25519 keys). When two devices cannot connect directly, the
+  organization's coordinator relays the encrypted packets; it cannot
+  read them.
+- The app does not collect, log, store or share the content, the
+  destinations or the timing of your traffic. The packet filter that
+  applies your organization's rules runs on your device.
+- DNS: names of your organization's network are answered on the device.
+  Other names are sent to the resolvers your device already uses (on
+  desktop, through an exit node when you choose one). Query names are
+  never written to logs at the default log level.
+
+## What leaves the device, and to whom
+
+| Data | Sent to | Why | Kept by the recipient |
+|---|---|---|---|
+| Device public key, device name, the invite code or link you entered | Your organization's coordinator | Registering the device in the network | While the device is registered (the invite code is checked and never stored; only a verifier is) |
+| The device's network addresses and ports (public and local) | Your organization's coordinator, and the devices of your network your rules let you connect to | Setting up direct connections | Only in memory while you are connected; never written to disk or logs by the coordinator |
+| Identity from a sign-in provider (provider, account id, and the name or e-mail it returns) | Your organization's coordinator | Only when you choose to sign in with a provider your organization configured | While your account exists |
+| Device checks your organization's rules ask for (disk encryption on or off, firewall on or off, whether system updates are recent, app version) | Your organization's coordinator | Access rules that require them | The last report per device |
+| Admin actions you take (rules, invitations, approvals) | Your organization's coordinator | Administering the network | In the organization's history and audit log |
+| Requests for blocklist files your organization pins | The host serving each list | DNS filtering your organization enables | Whatever that host logs about a download |
+| Your network traffic | The devices of your network you connect to, or an exit node you select | The VPN's purpose | Not kept by acequia |
+
+The coordinator is run by your organization, not by the publisher of the
+app. Your organization decides how long it keeps its data, who
+administers it and whether it sends events to its own systems (webhooks
+carry identifiers by default, never addresses or traffic). Ask your
+organization's administrators for their policy and for access to,
+correction or deletion of your data.
+
+## What stays on the device
+
+- Device keys, the networks you joined, your preferences and the last
+  network map, in the app's private storage (or the service's state
+  directory on desktop, readable only by the system).
+- Logs: an in-memory buffer of recent messages and, on desktop, the
+  system log (journald, the Windows event log). Nothing is uploaded. You
+  can share them yourself, for example with your administrator.
+
+## Permissions (Android)
+
+- `BIND_VPN_SERVICE`, `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_SYSTEM_EXEMPTED`: run the VPN, also while the app
+  is closed.
+- `INTERNET`, `ACCESS_NETWORK_STATE`: reach the coordinator and the
+  other devices, and reconnect when the network changes.
+- No camera permission: scanning an invite QR code uses Google's code
+  scanner, which hands the app only the decoded text.
+- Notifications (`POST_NOTIFICATIONS`): requests awaiting your approval, access changes and the
+  VPN's status.
+
+## Children
+
+The app is a tool for organizations and is not directed at children.
+
+## Changes
+
+Changes to this policy are published in this file in the source
+repository (<https://github.com/SergioRibera/acequia/blob/main/PRIVACY.md>)
+with the date above.
+
+## Contact
+
+Sergio Ribera, <contact@sergioribera.rs>. Security problems:
+see [SECURITY.md](SECURITY.md).
