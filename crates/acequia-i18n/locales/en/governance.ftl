@@ -118,3 +118,4 @@ governance-rules-not-applying = { $rules_affected ->
     }
 governance-owner-in-groups = { $owner }'s, in { $groups }
 governance-groups-joiner = {" "}and{" "}
+governance-on-suffix = {""} on

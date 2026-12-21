@@ -1123,7 +1123,7 @@ impl Component for DevicePostureScreen {
                                 rect()
                                     .width(Size::flex(1.))
                                     .child(line(
-                                        i.check.label().replace(" activo", ""),
+                                        i.check.label().replace(t!("governance-on-suffix"), ""),
                                         14.,
                                         600,
                                         p.ink,

@@ -109,3 +109,4 @@ governance-fails-requirements = No cumple { $failing } { $failing ->
 governance-rules-not-applying = { $rules_affected } regla no aplica a este dispositivo mientras tanto.
 governance-owner-in-groups = De { $owner }, en { $groups }
 governance-groups-joiner = {" "}y{" "}
+governance-on-suffix = {""} activo

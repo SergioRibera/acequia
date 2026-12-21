@@ -409,25 +409,25 @@ impl PostureCheck {
     ];
 
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::OsCurrent => "Sistema al día",
-            Self::DiskEncrypted => "Disco cifrado",
-            Self::ScreenLock => "Bloqueo de pantalla",
-            Self::Firewall => "Firewall del sistema activo",
-            Self::ClientVersion => "Versión de acequia",
+            Self::OsCurrent => t!("backend-system-up-to-date"),
+            Self::DiskEncrypted => t!("backend-disk-encrypted"),
+            Self::ScreenLock => t!("backend-screen-lock"),
+            Self::Firewall => t!("backend-system-firewall-on"),
+            Self::ClientVersion => t!("backend-acequia-version"),
         }
     }
 
     /// Lower-case form used inside sentences.
     #[must_use]
-    pub const fn phrase(self) -> &'static str {
+    pub fn phrase(self) -> &'static str {
         match self {
-            Self::OsCurrent => "sistema al día",
-            Self::DiskEncrypted => "disco cifrado",
-            Self::ScreenLock => "bloqueo de pantalla",
-            Self::Firewall => "firewall activo",
-            Self::ClientVersion => "acequia al día",
+            Self::OsCurrent => t!("backend-system-up-to-date-2"),
+            Self::DiskEncrypted => t!("backend-disk-encrypted-2"),
+            Self::ScreenLock => t!("backend-screen-lock-2"),
+            Self::Firewall => t!("backend-firewall-on"),
+            Self::ClientVersion => t!("backend-acequia-up-to-date"),
         }
     }
 }
@@ -746,14 +746,14 @@ impl Target {
     #[must_use]
     pub fn label(&self) -> String {
         match self {
-            Self::Org { .. } => "Toda la organización".into(),
+            Self::Org { .. } => t!("backend-whole-organization").into(),
             Self::Group { name, .. }
             | Self::User { name, .. }
             | Self::Device { name, .. }
             | Self::Shared { name, .. } => name.clone(),
-            Self::OwnDevices => "Sus propios dispositivos".into(),
-            Self::Internet { name, .. } => format!("Internet por {name}"),
-            Self::Missing { name } => format!("{name} (eliminado)"),
+            Self::OwnDevices => t!("backend-their-own-devices").into(),
+            Self::Internet { name, .. } => t!("backend-internet-through", name = name),
+            Self::Missing { name } => t!("backend-deleted", name = name),
         }
     }
 
@@ -828,12 +828,12 @@ pub enum PendingAction {
 
 impl PendingAction {
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Enable => "Pendiente: activar",
-            Self::Disable => "Pendiente: desactivar",
-            Self::Edit => "Pendiente: editar",
-            Self::Delete => "Pendiente: borrar",
+            Self::Enable => t!("backend-pending-turn-on"),
+            Self::Disable => t!("backend-pending-turn-off"),
+            Self::Edit => t!("backend-pending-edit"),
+            Self::Delete => t!("backend-pending-delete"),
         }
     }
 }
@@ -1134,12 +1134,12 @@ impl Role {
     ];
 
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Owner => "Propietario",
-            Self::NetworkAdmin => "Admin de red",
-            Self::PeopleAdmin => "Admin de personas",
-            Self::Auditor => "Auditor",
+            Self::Owner => t!("backend-owner"),
+            Self::NetworkAdmin => t!("backend-network-admin"),
+            Self::PeopleAdmin => t!("backend-people-admin"),
+            Self::Auditor => t!("backend-auditor"),
         }
     }
 }
