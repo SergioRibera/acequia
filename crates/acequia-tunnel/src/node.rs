@@ -432,9 +432,20 @@ impl TunnelNode {
     /// [`IpcError`] as the app's request would get it.
     pub async fn set_up(&self, up: bool) -> Result<(), IpcError> {
         let request = if up { Request::Up } else { Request::Down };
+        self.refuse_locked(&request)?;
         let (reply, answer) = oneshot::channel();
         self.ask(Command::Request(request, reply), answer, CHANGE_WAIT)
             .await
+    }
+
+    /// Refuses what would turn the connection off while the organization
+    /// keeps it on: a phone has no administrator to let through, so it is
+    /// refused to everyone.
+    fn refuse_locked(&self, request: &Request) -> Result<(), IpcError> {
+        match request.locked_action(self.shared.networks().active) {
+            Some(action) if self.shared.locked() => Err(IpcError::Locked(action)),
+            Some(_) | None => Ok(()),
+        }
     }
 
     /// Whether the organization keeps this connection on.
@@ -470,14 +481,7 @@ impl TunnelNode {
         reason = "one arm per request of the API, each short"
     )]
     async fn request(&self, request: Request) -> Response {
-        // The organization keeps the connection on: a phone has no
-        // administrator to let through, so what would turn it off is
-        // refused to everyone.
-        if self.shared.locked()
-            && let Some(action) = request.locked_action(self.shared.networks().active)
-        {
-            return Err(IpcError::Locked(action));
-        }
+        self.refuse_locked(&request)?;
         match request {
             Request::Status => Ok(Reply::Status(Box::new(self.shared.status()))),
             Request::Peers { offset, limit } => {
