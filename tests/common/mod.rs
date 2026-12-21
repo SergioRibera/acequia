@@ -19,6 +19,7 @@ use std::time::Duration;
 
 #[cfg(unix)]
 pub mod service;
+pub mod lab;
 
 use acequia::backend::mock::{MockBackend, MockConfig};
 use acequia::backend::{BackendHandle, Notice};

@@ -17,6 +17,9 @@ mod background;
 #[path = "flows/networks.rs"]
 mod networks;
 
+#[path = "flows/lab.rs"]
+mod lab;
+
 #[path = "flows/admin.rs"]
 mod admin;
 use freya::prelude::{Key, NamedKey};
@@ -748,6 +751,9 @@ fn a_rejection_of_an_updated_request_is_refused_too() {
 fn coordinator_offline_keeps_the_draft() {
     let mut h = Harness::new(opts(Scenario::SoleAdmin, Some((Tab::Admin, Route::Rules))));
     h.click("Lunes a viernes, 8:00 a 20:00");
+    h.click("TCP 22 (SSH) y 443 (HTTPS)");
+    h.click("RDP 3389");
+    h.click("Listo");
     h.click("Revisar cambios");
     h.backend.inject(Some(Fault::CoordinatorUnreachable));
     h.click("Aplicar");
