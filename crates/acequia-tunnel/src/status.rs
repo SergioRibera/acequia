@@ -127,6 +127,8 @@ pub struct Core {
     pub networks: Networks,
     /// The switch under way, until its target is up.
     pub switch: Option<SwitchProgress>,
+    /// The held netmap says the organization keeps the connection on.
+    pub locked: bool,
 }
 
 /// DNS state the daemon task maintains.
@@ -331,17 +333,31 @@ impl Shared {
             exits: netmap.access.exits.iter().copied().collect(),
         });
         let own = aliases.get(netmap.node);
+        let locked = netmap.access.locked;
+        let mut lock_moved = false;
         self.update(|core| {
             if let LoginState::LoggedIn(device) = &mut core.login {
                 device.ipv4 = own;
             }
+            lock_moved = core.locked != locked;
+            core.locked = locked;
         });
+        if lock_moved {
+            tracing::info!(locked, "the organization's connection lock changed");
+            self.publish_state();
+        }
     }
 
-    /// Forgets the netmap (logout).
+    /// Forgets the netmap (logout, or another network made active).
     pub fn clear_netmap(&self) {
         *write(&self.peers) = Arc::default();
         write(&self.online).clear();
+        self.update(|core| core.locked = false);
+    }
+
+    /// Whether the organization keeps the active network's connection on.
+    pub fn locked(&self) -> bool {
+        read(&self.core).locked
     }
 
     /// Records whether `peer` is online; `true` when that changed.
@@ -405,6 +421,7 @@ impl Shared {
             exit: core.exit,
             network: core.networks.active,
             switch: core.switch,
+            locked: core.locked,
         }
     }
 

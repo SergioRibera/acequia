@@ -437,6 +437,12 @@ impl TunnelNode {
             .await
     }
 
+    /// Whether the organization keeps this connection on.
+    #[must_use]
+    pub fn locked(&self) -> bool {
+        self.shared.locked()
+    }
+
     /// Whether the device saved in `state_dir` was left on: what a start
     /// without options resumes. A device never turned off is on.
     #[must_use]
@@ -464,6 +470,14 @@ impl TunnelNode {
         reason = "one arm per request of the API, each short"
     )]
     async fn request(&self, request: Request) -> Response {
+        // The organization keeps the connection on: a phone has no
+        // administrator to let through, so what would turn it off is
+        // refused to everyone.
+        if self.shared.locked()
+            && let Some(action) = request.locked_action(self.shared.networks().active)
+        {
+            return Err(IpcError::Locked(action));
+        }
         match request {
             Request::Status => Ok(Reply::Status(Box::new(self.shared.status()))),
             Request::Peers { offset, limit } => {

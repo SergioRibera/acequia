@@ -541,6 +541,7 @@ fn status() -> Status {
         exit: acequia_ipc::ExitStatus::default(),
         network: None,
         switch: None,
+        locked: false,
     }
 }
 

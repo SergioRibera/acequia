@@ -366,6 +366,7 @@ mod tests {
             exit: acequia_ipc::ExitStatus::default(),
             network: None,
             switch: None,
+            locked: false,
         };
         let report = status_report(&status);
         assert!(report.contains("not logged in"));

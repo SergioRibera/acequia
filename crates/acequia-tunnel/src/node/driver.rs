@@ -105,6 +105,7 @@ fn initial_core(identity: Option<&Identity>, prefs: &Prefs, net: &NetworkPrefs) 
         exit: ExitStatus::default(),
         networks: acequia_ipc::Networks::default(),
         switch: None,
+        locked: false,
     }
 }
 

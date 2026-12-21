@@ -104,7 +104,12 @@
             # up with a held netmap, the tunnel is configured (istmo's
             # ServiceHost with explicit readiness).
             type = "notify";
-            restart = "on-failure";
+            # Always back: a killed service (SIGKILL included) restarts, so
+            # an organization's connection lock outlives everything but an
+            # administrator stopping the unit (`systemctl stop`, `launchctl
+            # unload`, `sc stop`), which is the OS's trust boundary.
+            restart = "always";
+            restartSec = 2;
             startAtBoot = true;
             # Root by design (TUN, routes, system DNS). The XDG variables
             # point istmo's paths (`<XDG dir>/acequia-service`) at the
@@ -125,7 +130,26 @@
               ];
               UMask = "0077";
             };
-            windows.displayName = "Acequia Service";
+            windows = {
+              displayName = "Acequia Service";
+              # The Service Control Manager restarts a service whose
+              # process ended without its stop (killed, crashed).
+              failureActions = [
+                {
+                  action = "restart";
+                  delayMs = 2000;
+                }
+                {
+                  action = "restart";
+                  delayMs = 2000;
+                }
+                {
+                  action = "restart";
+                  delayMs = 5000;
+                }
+              ];
+              failureResetPeriod = 3600;
+            };
           };
 
           # Client: the app (UI/tray), the client service and the command

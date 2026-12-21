@@ -18,7 +18,11 @@
 //! ([`Access::Account`]): the coordinator then authorizes each admin call
 //! by that person's roles. Requests are capped at
 //! [`acequia_ipc::MAX_ADMIN_REQUEST_BYTES`] before decoding and at
-//! [`acequia_ipc::MAX_REQUEST_BYTES`] for everything but admin calls;
+//! [`acequia_ipc::MAX_REQUEST_BYTES`] for everything but admin calls.
+//! While the organization keeps the active network's connection on
+//! ([`acequia_ipc::Status::locked`]), what would turn it off
+//! ([`Request::locked_action`]) is refused with [`IpcError::Locked`] to
+//! everyone but administrators, the operator included;
 //! refusals are logged with the caller's account and the request's name
 //! only, at most a few times a minute.
 
@@ -190,6 +194,16 @@ impl IpcHandler {
         if !caller.may(request.access(), &self.shared.gate()) {
             self.denials.log(caller, request.name());
             return Err(IpcError::Denied);
+        }
+        // The organization keeps the connection on: nobody but the
+        // machine's administrators turns it off (root can always stop the
+        // service itself; that is the OS's trust boundary).
+        if !caller.is_admin()
+            && self.shared.locked()
+            && let Some(action) = request.locked_action(self.shared.networks().active)
+        {
+            self.denials.log(caller, request.name());
+            return Err(IpcError::Locked(action));
         }
         match request {
             Request::Status => Ok(Reply::Status(Box::new(self.shared.status()))),

@@ -60,6 +60,9 @@ pub struct OngoingNotice {
     pub network: Option<String>,
     /// When the shown state began (milliseconds since the Unix epoch).
     pub since_ms: u64,
+    /// The organization keeps the connection on: the notification offers
+    /// no "Desconectar".
+    pub locked: bool,
 }
 
 /// Follows the node's status and builds the notice it shows.
@@ -94,6 +97,7 @@ impl OngoingTracker {
             big_text,
             network,
             since_ms,
+            locked: status.locked,
         };
         if self.shown.as_ref() == Some(&notice) {
             return None;
