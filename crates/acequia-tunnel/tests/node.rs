@@ -4,32 +4,41 @@
 //! loopback data plane, introduced on demand by the coordinator. Names
 //! resolve inside the tunnel and the inbound filter keeps to the policy.
 //! The app reaches each node with the service's API. One phone joins
-//! with an invite code, the other with an invite link.
+//! with an invite code, the other with an invite link. Phones also
+//! download the blocklists their netmap pins within their budget, report
+//! the posture their OS tells, and send internet traffic through the exit
+//! node they select.
 
 #![expect(clippy::unwrap_used, reason = "setup failures should fail the test")]
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_coordinator::keys::OrgKeyFile;
+use acequia_coordinator::model::GroupName;
 use acequia_coordinator::model::SystemClock;
 use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::store::Store;
 use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
+use acequia_core::control::admin::{AdminCall, Change, Effect, RuleSpec, Selector, Target};
 use acequia_core::{
-    CoordinatorEndpoint, DeviceId, DeviceName, InviteLink, OrgDomain, OrgPrefix, StaticKeypair,
+    BlocklistFormat, CoordinatorEndpoint, DeviceId, DeviceName, InviteLink, OrgDomain, OrgPrefix,
+    PostureCheck, PostureValue, StaticKeypair,
 };
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
 use acequia_ipc::{
-    CoordinatorTarget, Event, LoginState, PeerPath, Reply, Request, Response, Status, Topics,
-    TunnelState, codec,
+    CoordinatorTarget, DnsStatus, Event, ExitNode, ExitUse, IpcError, LoginState, PeerPath,
+    PreferencesUpdate, Reply, Request, Response, SessionState, Status, Topics, TunnelState, codec,
 };
 use acequia_tunnel::dataplane::LoopbackHub;
 use acequia_tunnel::dns::STUB_ADDR;
 use acequia_tunnel::logs::LogRing;
-use acequia_tunnel::node::{NodeConfig, TunnelNode};
+use acequia_tunnel::node::{BlocklistConfig, InterfacePlan, NodeConfig, TunnelHost, TunnelNode};
 use acequia_tunnel::packet::{IpHeader, Ports, ip};
+use acequia_tunnel::posture::{PhoneSecurity, PostureProbe};
 use acequia_tunnel::testing::flow::{MemoryHost, PacketFlow};
 use acequia_tunnel::testing::packets::{ipv4, ipv6, udp};
 use hickory_proto::op::{Message, MessageType, OpCode, Query};
@@ -133,8 +142,59 @@ struct Phone {
     _dir: tempfile::TempDir,
 }
 
+/// The in-memory OS tunnel of a phone whose OS tells `security`.
+struct SecuredHost {
+    memory: MemoryHost,
+    security: PhoneSecurity,
+}
+
+struct Told(PhoneSecurity);
+
+impl PostureProbe for Told {
+    fn value(&self, check: acequia_core::CheckKind) -> Option<acequia_core::PostureValue> {
+        self.0.value(check, std::time::SystemTime::now())
+    }
+}
+
+impl TunnelHost for SecuredHost {
+    type Reader = <MemoryHost as TunnelHost>::Reader;
+    type Writer = <MemoryHost as TunnelHost>::Writer;
+
+    fn name(&self) -> &'static str {
+        self.memory.name()
+    }
+
+    fn open(
+        &self,
+        plan: &InterfacePlan,
+    ) -> impl Future<Output = Result<(Self::Reader, Self::Writer), String>> + Send {
+        self.memory.open(plan)
+    }
+
+    fn send_to_app(&self, event: Vec<u8>) {
+        self.memory.send_to_app(event);
+    }
+
+    fn posture(&self) -> Arc<dyn PostureProbe> {
+        Arc::new(Told(self.security.clone()))
+    }
+}
+
 impl Phone {
     async fn start(control: &Control, hub: &LoopbackHub, name: &str, link: bool) -> Self {
+        Self::start_with(control, hub, name, link, |_| None, PhoneSecurity::default()).await
+    }
+
+    /// A phone whose blocklists download as `blocklists` says (given the
+    /// phone's directory) and whose OS tells `security`.
+    async fn start_with(
+        control: &Control,
+        hub: &LoopbackHub,
+        name: &str,
+        link: bool,
+        blocklists: impl FnOnce(&std::path::Path) -> Option<BlocklistConfig>,
+        security: PhoneSecurity,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let flow = Arc::new(PacketFlow::default());
         let name = Some(DeviceName::try_from(name).unwrap());
@@ -159,10 +219,16 @@ impl Phone {
                 join: None,
             }
         };
+        let mut config = NodeConfig::mobile(dir.path().join("state"));
+        config.blocklists = blocklists(dir.path());
+        let host = SecuredHost {
+            memory: MemoryHost(Arc::clone(&flow)),
+            security,
+        };
         let node = TunnelNode::start(
-            NodeConfig::mobile(dir.path().join("state")),
+            config,
             hub.clone(),
-            MemoryHost(Arc::clone(&flow)),
+            host,
             options,
             Arc::new(LogRing::default()),
         )
@@ -199,6 +265,83 @@ impl Phone {
             assert!(tokio::time::Instant::now() < deadline, "never registered");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// Waits until the status satisfies `done`.
+    async fn status_until(&self, what: &str, done: impl Fn(&Status) -> bool) -> Status {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            let status = self.status().await;
+            if done(&status) {
+                return status;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "never {what}: {status:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Waits until the OS was asked for a plan satisfying `done`.
+    async fn plan_until(&self, what: &str, done: impl Fn(&InterfacePlan) -> bool) -> InterfacePlan {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            if let Some(plan) = self.flow.plans().pop()
+                && done(&plan)
+            {
+                return plan;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "never {what}: {:?}",
+                self.flow.plans().pop()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The node's own IPv4 alias in its last plan.
+    fn own_v4(&self) -> Ipv4Addr {
+        self.flow
+            .plans()
+            .pop()
+            .and_then(|plan| {
+                plan.addresses
+                    .iter()
+                    .map(istmo_vpn::IpPrefix::network)
+                    .find_map(|addr| match addr {
+                        IpAddr::V4(v4) => Some(v4),
+                        IpAddr::V6(_) => None,
+                    })
+            })
+            .expect("an IPv4 alias in the plan")
+    }
+
+    /// Asks the stub inside the tunnel for `name`'s A records.
+    async fn resolve_a(&self, name: &str) -> Vec<Ipv4Addr> {
+        let client = self.own_v4();
+        self.flow.inject(ipv4(
+            client,
+            STUB_ADDR,
+            ip::proto::UDP,
+            &udp(53001, 53, &dns_query(name, RecordType::A)),
+        ));
+        let answer = self
+            .flow
+            .next_written(PATIENCE, |packet| udp_to(packet, 53001))
+            .await
+            .expect("the stub answers inside the tunnel");
+        let header = IpHeader::parse(&answer).unwrap();
+        let message = Message::from_vec(&header.l4(&answer)[8..]).unwrap();
+        message
+            .answers
+            .iter()
+            .filter_map(|record| match &record.data {
+                RData::A(a) => Some(a.0),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Waits until the netmap holds `peers` peers and the tunnel is up.
@@ -455,5 +598,409 @@ async fn two_phones_talk_resolve_and_filter_through_the_tunnel_core() {
 
     a.node.stop().await;
     b.node.stop().await;
+    control.stop().await;
+}
+
+impl Phone {
+    async fn respond(&self, request: Request) -> Response {
+        let bytes = codec::encode(&AppMessage::Request(request)).unwrap();
+        let answer = self.node.app_message(&bytes).await;
+        codec::decode::<Response>(&answer, 1 << 20).unwrap()
+    }
+
+    async fn dns(&self) -> DnsStatus {
+        match self.request(Request::Dns).await {
+            Reply::Dns(dns) => *dns,
+            other => panic!("not DNS: {other:?}"),
+        }
+    }
+
+    async fn dns_until(&self, what: &str, done: impl Fn(&DnsStatus) -> bool) -> DnsStatus {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            let dns = self.dns().await;
+            if done(&dns) {
+                return dns;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "never {what}: {dns:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// Serves `body` to every HTTP request on loopback; the URL of a list.
+async fn serve_list(body: &'static [u8]) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = vec![0; 4096];
+                let _ = stream.read(&mut request).await;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            });
+        }
+    });
+    format!("http://{addr}/lists/ads.txt?token=s3cret")
+}
+
+fn rule(name: &str, who: Target, to: Target, requires: Vec<PostureCheck>) -> RuleSpec {
+    RuleSpec {
+        name: name.to_owned(),
+        description: String::new(),
+        effect: Effect::Allow,
+        enabled: true,
+        who: Selector {
+            any_of: vec![who],
+            except: Vec::new(),
+        },
+        reaches: Selector {
+            any_of: vec![to],
+            except: Vec::new(),
+        },
+        ports: Vec::new(),
+        schedule: None,
+        requires,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn phones_load_pinned_blocklists_within_their_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let hub = LoopbackHub::default();
+    let list: &'static [u8] = b"ads.example\ntracker.example\n";
+    let url = serve_list(list).await;
+    let budget = |max_rules| {
+        move |dir: &std::path::Path| {
+            Some(BlocklistConfig {
+                cache_dir: dir.join("blocklists"),
+                max_list_bytes: 1 << 20,
+                max_rules: Some(max_rules),
+                from_private: true,
+            })
+        }
+    };
+    let roomy = Phone::start_with(
+        &control,
+        &hub,
+        "phone-a",
+        false,
+        budget(16),
+        PhoneSecurity::default(),
+    )
+    .await;
+    let tight = Phone::start_with(
+        &control,
+        &hub,
+        "phone-b",
+        true,
+        budget(1),
+        PhoneSecurity::default(),
+    )
+    .await;
+    let group = control
+        .admin
+        .create_group(GroupName::try_from("phones").unwrap(), BTreeSet::new())
+        .await
+        .unwrap();
+    for phone in [&roomy, &tight] {
+        let device = phone.device().await;
+        control
+            .admin
+            .add_device_to_group(device, group.id)
+            .await
+            .unwrap();
+    }
+    control
+        .admin
+        .assign_blocklist(
+            group.id,
+            &url,
+            BlocklistFormat::Domains,
+            Some(*blake3::hash(list).as_bytes()),
+        )
+        .await
+        .unwrap();
+
+    // The roomy phone downloads, verifies and applies the list.
+    let dns = roomy
+        .dns_until("loaded the list", |dns| {
+            dns.blocklists.first().is_some_and(|list| list.loaded)
+        })
+        .await;
+    let status = &dns.blocklists[0];
+    assert_eq!(status.rules, 2);
+    assert_eq!(status.error, None);
+    assert!(!status.origin.contains("s3cret") && !status.origin.contains("lists"));
+    roomy
+        .status_until("up", |status| {
+            matches!(status.tunnel, TunnelState::Up { .. })
+        })
+        .await;
+    assert_eq!(
+        roomy.resolve_a("ads.example.").await,
+        [Ipv4Addr::UNSPECIFIED]
+    );
+    assert_eq!(
+        roomy.resolve_a("cdn.tracker.example.").await,
+        [Ipv4Addr::UNSPECIFIED]
+    );
+
+    // The tight phone leaves out a list over its budget, and says so.
+    let dns = tight
+        .dns_until("refused the list", |dns| {
+            dns.blocklists
+                .first()
+                .is_some_and(|list| list.error.is_some())
+        })
+        .await;
+    let status = &dns.blocklists[0];
+    assert!(!status.loaded);
+    assert!(
+        status
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("budget of 1")),
+        "{status:?}"
+    );
+
+    roomy.node.stop().await;
+    tight.node.stop().await;
+    control.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn phones_report_the_posture_their_os_tells() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let hub = LoopbackHub::default();
+    let told = PhoneSecurity {
+        secure_lock: Some(true),
+        storage_encrypted: Some(false),
+        security_patch: Some("2001-01-01".to_owned()),
+    };
+    let a = Phone::start_with(&control, &hub, "phone-a", false, |_| None, told).await;
+    let b = Phone::start(&control, &hub, "phone-b", true).await;
+    let (a_id, b_id) = (a.device().await, b.device().await);
+    control
+        .admin
+        .apply_as_operator(Change::RuleCreate(rule(
+            "locked phones",
+            Target::Device(a_id),
+            Target::Device(b_id),
+            vec![
+                PostureCheck::ScreenLock,
+                PostureCheck::DiskEncrypted,
+                PostureCheck::OsCurrent,
+                PostureCheck::Firewall,
+            ],
+        )))
+        .await
+        .unwrap();
+
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let report = loop {
+        let Reply::Posture(posture) = a.request(Request::Posture).await else {
+            panic!("not posture");
+        };
+        if posture.required.checks.len() == 4
+            && let Some(report) = posture.reported.clone()
+        {
+            break report;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never reported: {posture:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // What the OS told, and nothing for the firewall a phone has no check
+    // for (unmet on the coordinator, never guessed).
+    assert_eq!(
+        report.values,
+        vec![
+            PostureValue::OsCurrent(false),
+            PostureValue::DiskEncrypted(false),
+            PostureValue::ScreenLock(true),
+        ]
+    );
+
+    a.node.stop().await;
+    b.node.stop().await;
+    control.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(clippy::too_many_lines, reason = "one scenario, step by step")]
+async fn a_phone_sends_internet_traffic_through_its_exit_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let hub = LoopbackHub::default();
+    let a = Phone::start(&control, &hub, "phone-a", false).await;
+    let x = Phone::start(&control, &hub, "exit-fra", true).await;
+    let (a_id, x_id) = (a.device().await, x.device().await);
+
+    // The exit node advertises itself, the operator approves it and lets
+    // a use it.
+    x.status_until("connected", |status| {
+        status.session == SessionState::Connected
+    })
+    .await;
+    match x
+        .request(Request::Admin(Box::new(AdminCall::ExitAdvertise {
+            region: "fra".to_owned(),
+        })))
+        .await
+    {
+        Reply::Admin(_) => {}
+        other => panic!("not advertised: {other:?}"),
+    }
+    control
+        .admin
+        .apply_as_operator(Change::ExitNodeApprove {
+            device: x_id,
+            approve: true,
+        })
+        .await
+        .unwrap();
+    control
+        .admin
+        .apply_as_operator(Change::RuleCreate(rule(
+            "a out through fra",
+            Target::Device(a_id),
+            Target::Internet { exit: x_id },
+            Vec::new(),
+        )))
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        match a.request(Request::ExitNodes).await {
+            Reply::ExitNodes(exits) if exits.iter().any(|exit| exit.id == x_id) => break,
+            Reply::ExitNodes(_) => {}
+            other => panic!("not exit nodes: {other:?}"),
+        }
+        assert!(tokio::time::Instant::now() < deadline, "x never listed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    a.status_until("up", |status| {
+        matches!(status.tunnel, TunnelState::Up { .. })
+    })
+    .await;
+    let direct = a.flow.plans().pop().unwrap();
+
+    // A device that is no exit node is refused.
+    assert!(matches!(
+        a.respond(Request::SetPreferences(PreferencesUpdate {
+            accept_dns: None,
+            exit_node: Some(ExitNode::Device(a_id)),
+        }))
+        .await,
+        Err(IpcError::Invalid(_))
+    ));
+
+    // Selecting x: default routes and every name to the stub, which asks
+    // x's resolver; internet traffic goes to x.
+    assert_eq!(
+        a.request(Request::SetPreferences(PreferencesUpdate {
+            accept_dns: None,
+            exit_node: Some(ExitNode::Device(x_id)),
+        }))
+        .await,
+        Reply::Done
+    );
+    let has_default = |plan: &InterfacePlan| {
+        let routes: BTreeSet<String> = plan.routes.iter().map(ToString::to_string).collect();
+        routes.contains("0.0.0.0/0") && routes.contains("::/0")
+    };
+    let full = a.plan_until("full tunnel", has_default).await;
+    assert!(full.dns_domains.is_empty(), "{full:?}");
+    assert_eq!(full.dns_server, IpAddr::V4(STUB_ADDR));
+    assert_eq!(full.addresses, direct.addresses);
+    assert!(!has_default(&direct) && !direct.dns_domains.is_empty());
+    let status = a
+        .status_until("using x", |status| {
+            status.exit.using == ExitUse::Active { exit: x_id }
+        })
+        .await;
+    assert_eq!(status.preferences.exit_node, Some(x_id));
+    assert_eq!(
+        a.dns().await.upstreams,
+        [SocketAddr::new(
+            IpAddr::V6(OrgPrefix::device_address(x_id)),
+            53
+        )]
+    );
+    let x_before = x.status().await.traffic;
+    let a_before = a.status().await.traffic;
+    let internet = Ipv4Addr::new(198, 51, 100, 7);
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        a.flow.inject(ipv4(
+            a.own_v4(),
+            internet,
+            ip::proto::UDP,
+            &udp(40000, 443, b"to the internet"),
+        ));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let x_now = x.status().await.traffic;
+        if x_now != x_before {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "x never got a's internet traffic: {x_now:?}"
+        );
+    }
+    let a_now = a.status().await.traffic;
+    assert!(a_now.sent > a_before.sent, "{a_now:?}");
+    assert_eq!(a_now.unroutable, a_before.unroutable, "{a_now:?}");
+
+    // x stops being an exit node: without the kill switch a's traffic
+    // goes directly.
+    control
+        .admin
+        .apply_as_operator(Change::ExitNodeApprove {
+            device: x_id,
+            approve: false,
+        })
+        .await
+        .unwrap();
+    a.status_until("x gone", |status| {
+        status.exit.using
+            == ExitUse::Unavailable {
+                exit: x_id,
+                blocked: false,
+            }
+    })
+    .await;
+    a.plan_until("direct again", |plan| !has_default(plan))
+        .await;
+
+    // Off: the preference is cleared.
+    assert_eq!(
+        a.request(Request::SetPreferences(PreferencesUpdate {
+            accept_dns: None,
+            exit_node: Some(ExitNode::None),
+        }))
+        .await,
+        Reply::Done
+    );
+    let status = a.status().await;
+    assert_eq!(status.exit.using, ExitUse::Direct);
+    assert_eq!(status.preferences.exit_node, None);
+
+    a.node.stop().await;
+    x.node.stop().await;
     control.stop().await;
 }

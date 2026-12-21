@@ -16,9 +16,9 @@ use acequia_tunnel::requests::{Answer, Connected, NameQuery};
 use tokio::sync::oneshot;
 
 use super::Node;
-use super::blocklists::error_chain;
 use crate::dataplane::DataPlane;
 use crate::engine::PeerRequest;
+use acequia_tunnel::error_chain;
 
 impl<D: DataPlane> Node<D> {
     /// The engine asks for a pair.

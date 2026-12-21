@@ -16,7 +16,7 @@ workspace = true
 default = ["fetch"]
 # HTTP download and on-disk cache of pinned blocklists. Builds that receive
 # list contents another way (e.g. the iOS packet tunnel extension) omit it.
-fetch = ["dep:reqwest", "tokio/fs"]
+fetch = ["dep:reqwest", "tokio/fs", "dep:webpki-root-certs"]
 
 [dependencies]
 acequia-core.workspace  = true
@@ -27,6 +27,12 @@ reqwest                 = { workspace = true, optional = true }
 thiserror.workspace     = true
 tokio                   = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing.workspace       = true
+
+# Android: the platform certificate verifier needs the app's JVM wired in
+# (`rustls-platform-verifier-android`), which the tunnel in the app's
+# process does not have; downloads trust Mozilla's roots there instead.
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs = { version = "1.0", optional = true }
 
 [dev-dependencies]
 divan.workspace    = true

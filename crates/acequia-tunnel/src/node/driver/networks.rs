@@ -429,12 +429,12 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.net = net;
         let device = self_device(&identity);
         let domain = identity.domain.clone();
-        let accept_dns = self.net.accept_dns;
+        let prefs = super::preferences(&self.net);
         self.identity = Some(identity);
         self.shared.update(|core| {
             core.login = LoginState::LoggedIn(Box::new(device));
             core.dns.domain = Some(domain);
-            core.preferences.accept_dns = accept_dns;
+            core.preferences = prefs;
             core.session = SessionState::Idle;
         });
         if let Err(error) = self.save_index() {

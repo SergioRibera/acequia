@@ -28,6 +28,8 @@
 #![forbid(unsafe_code)]
 
 pub mod account;
+#[cfg(feature = "fetch")]
+pub mod blocklists;
 pub mod dataplane;
 pub mod dns;
 pub mod engine;
@@ -40,6 +42,7 @@ pub mod mobile;
 pub mod node;
 pub mod ongoing;
 pub mod packet;
+pub mod posture;
 pub mod requests;
 pub mod saved;
 pub mod state;

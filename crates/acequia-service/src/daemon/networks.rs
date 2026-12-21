@@ -37,11 +37,11 @@ use acequia_tunnel::account::PendingJoin;
 use acequia_tunnel::saved::{self, Aside, AsideError, Probe};
 use tokio::time::Instant;
 
-use super::blocklists::error_chain;
 use super::tunnel::Retarget;
 use super::{NetworkChange, Node, failed, held_view, preferences, self_device, system_device_name};
 use crate::dataplane::{Attach, DataPlane};
 use crate::state::{Identity, NetworkPrefs, SavedNetwork, Standing};
+use acequia_tunnel::error_chain;
 
 /// A network registering aside.
 #[derive(Debug, Clone)]

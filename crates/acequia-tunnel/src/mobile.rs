@@ -19,13 +19,20 @@
 //! encoded [`StartOptions`] (Android always-on and iOS on-demand starts
 //! read the VPN profile's configuration instead, which the app saves with
 //! the same encoding, or start from the held state when it is empty).
+//!
+//! Blocklists download into istmo's cache directory of the process
+//! (`tunnel/blocklists`) within the phone's budget
+//! ([`BlocklistConfig::phone`]); posture comes from istmo-vpn's
+//! `device_security` ([`PhoneSecurity`]).
 
 use std::future::Future;
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
+
+use acequia_core::{CheckKind, PostureValue};
 
 use acequia_ipc::tunnel::StartOptions;
 use acequia_ipc::{MAX_REQUEST_BYTES, TunnelState, codec};
@@ -39,9 +46,10 @@ use tokio::task::JoinHandle;
 use crate::dataplane::{ZudpDataPlane, ZudpSettings};
 use crate::engine::{FrameFormat, QueueReader, QueueWriter};
 use crate::logs::LogRing;
-use crate::node::{InterfacePlan, NodeConfig, TunnelHost, TunnelNode};
+use crate::node::{BlocklistConfig, InterfacePlan, NodeConfig, TunnelHost, TunnelNode};
 use crate::ongoing::{self, OngoingNotice, OngoingTracker};
 use crate::packet::CoalesceConfig;
+use crate::posture::{PhoneSecurity, PostureProbe, client_version};
 
 /// How long [`TunnelHandler::start`] waits for the tunnel to come up
 /// before it reports the tunnel started anyway (it comes up when the
@@ -53,6 +61,12 @@ const SESSION: &str = "acequia";
 /// rate-limits a package's notification updates, and peer counts that
 /// flap are not worth a redraw each.
 const NOTIFICATION_EVERY: Duration = Duration::from_secs(2);
+/// How long a posture collection waits for the OS to say how the device
+/// is protected.
+const SECURITY_WAIT: Duration = Duration::from_secs(3);
+/// One reading of the device's protection serves every check of one
+/// collection.
+const SECURITY_FRESH: Duration = Duration::from_secs(5);
 
 /// This process's running node and the runtime it runs on. An app that
 /// hosts the tunnel (Android) reaches it here directly: the VPN plugin's
@@ -128,6 +142,13 @@ pub mod local {
 /// The tunnel's state directory in this process.
 fn state_dir() -> std::path::PathBuf {
     istmo_core::path::state_dir().join("tunnel")
+}
+
+/// The blocklist cache in this process.
+fn cache_dir() -> std::path::PathBuf {
+    istmo_core::path::cache_dir()
+        .join("tunnel")
+        .join("blocklists")
 }
 
 /// The ongoing notification showing `notice`.
@@ -243,6 +264,11 @@ impl TunnelHandler for MobileTunnel {
             client: Arc::clone(&client),
             runtime: runtime.handle().clone(),
             socket_hook: protect_hook(&client)?,
+            posture: Arc::new(PhoneProbe {
+                client: Arc::clone(&client),
+                runtime: runtime.handle().clone(),
+                last: Mutex::new(None),
+            }),
         };
         // The OS started the tunnel by itself (always-on at boot, or again
         // after it killed the process): that is the person's choice of a
@@ -256,7 +282,7 @@ impl TunnelHandler for MobileTunnel {
                 ..ZudpSettings::default()
             });
             let node = Arc::new(TunnelNode::start(
-                NodeConfig::mobile(state_dir),
+                NodeConfig::mobile(state_dir).with_blocklists(BlocklistConfig::phone(cache_dir())),
                 data_plane,
                 host,
                 options,
@@ -445,6 +471,62 @@ struct IstmoHost {
     client: Arc<TunnelClient>,
     runtime: tokio::runtime::Handle,
     socket_hook: Option<SocketHook>,
+    posture: Arc<dyn PostureProbe>,
+}
+
+/// The device's posture as the OS tells the tunnel (istmo-vpn's
+/// `device_security`): screen lock, storage encryption and the security
+/// patch level; what it does not say stays unknown.
+struct PhoneProbe {
+    client: Arc<TunnelClient>,
+    runtime: tokio::runtime::Handle,
+    last: Mutex<Option<(Instant, PhoneSecurity)>>,
+}
+
+impl PhoneProbe {
+    /// The device's protection now, read at most once per collection.
+    /// Called on a blocking thread, which may wait for the runtime.
+    fn security(&self) -> PhoneSecurity {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, security)) = &*last
+            && at.elapsed() < SECURITY_FRESH
+        {
+            return security.clone();
+        }
+        let read = self.runtime.block_on(tokio::time::timeout(
+            SECURITY_WAIT,
+            self.client.device_security(),
+        ));
+        let security = match read {
+            Ok(Ok(security)) => PhoneSecurity {
+                secure_lock: security.secure_lock,
+                storage_encrypted: security.storage_encrypted,
+                security_patch: security.security_patch,
+            },
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "the device's protection is unknown");
+                PhoneSecurity::default()
+            }
+            Err(_) => {
+                tracing::warn!("the OS did not say how the device is protected in time");
+                PhoneSecurity::default()
+            }
+        };
+        *last = Some((Instant::now(), security.clone()));
+        security
+    }
+}
+
+impl PostureProbe for PhoneProbe {
+    fn value(&self, check: CheckKind) -> Option<PostureValue> {
+        match check {
+            CheckKind::ClientVersion => Some(PostureValue::ClientVersion(client_version())),
+            CheckKind::Firewall => None,
+            CheckKind::OsCurrent | CheckKind::DiskEncrypted | CheckKind::ScreenLock => {
+                self.security().value(check, SystemTime::now())
+            }
+        }
+    }
 }
 
 impl TunnelHost for IstmoHost {
@@ -490,6 +572,10 @@ impl TunnelHost for IstmoHost {
 
     fn socket_hook(&self) -> Option<SocketHook> {
         self.socket_hook.clone()
+    }
+
+    fn posture(&self) -> Arc<dyn PostureProbe> {
+        Arc::clone(&self.posture)
     }
 }
 

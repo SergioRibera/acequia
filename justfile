@@ -119,12 +119,21 @@ clippy-target crates targets=cross_targets args="":
         istmo = builtins.getFlake \"github:SergioRibera/istmo/$rev\";
         f = istmo.inputs.fenix.packages.\${builtins.currentSystem};
       in f.combine [ f.stable.toolchain $std ]")
+    awslc_version=$(sed -n '/^name = "aws-lc-sys"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)
     for target in {{targets}}; do
+        # aws-lc-sys ships bindings for some targets and `universal` ones
+        # for the rest (iOS, x86_64 Android), as its build script picks;
+        # every one of them declares the private-seed call its build script
+        # announces with `aws_lc_has_native_private_seed`.
+        bindings="${target//-/_}"
+        if ! ls "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"aws-lc-sys-$awslc_version/src/${bindings}_crypto.rs" >/dev/null 2>&1; then
+            bindings=universal
+        fi
         for crate in {{crates}}; do
             echo "== clippy $crate --target $target"
             PATH="$toolchain/bin:$PATH" CARGO_TARGET_DIR=target/cross CARGO_FEATURE_PURE=1 \
                 cargo clippy -p "$crate" --target "$target" --lib --bins --locked {{args}} \
-                --config "target.$target.$awslc.rustc-cfg=[\"${target//-/_}\"]" \
+                --config "target.$target.$awslc.rustc-cfg=[\"$bindings\", \"aws_lc_has_native_private_seed\"]" \
                 --config "target.$target.$awslc.include=\"\"" \
                 --config "target.$target.$ring.rustc-link-search=[]" -- -D warnings
         done

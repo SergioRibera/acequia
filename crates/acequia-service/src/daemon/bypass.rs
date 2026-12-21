@@ -23,7 +23,7 @@ use istmo_vpn::desktop::{
     BypassChange, Interface, Journal, LinkError, SocketBypass, SocketBypassConfig,
 };
 
-use super::blocklists::error_chain;
+use acequia_tunnel::error_chain;
 
 /// The socket bypass shared by the daemon, its tunnel and the hooks the
 /// transports run. Cheap to clone.
