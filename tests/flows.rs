@@ -993,3 +993,90 @@ fn join_an_open_network_through_the_service() {
     assert_eq!(request.via, EnrollVia::Open);
     assert_eq!(request.target, acequia_ipc::EnrollTarget::default());
 }
+
+/// Waits until some text contains `part`.
+fn wait_for_part(h: &mut Harness, part: &str) {
+    for _ in 0..250 {
+        if h.has_part(part) {
+            return;
+        }
+        h.wait(20);
+    }
+    panic!("no text contains {part:?}: {:?}", h.texts());
+}
+
+/// Waits until the service counted `n` logouts.
+fn wait_for_logouts(h: &mut Harness, service: &common::service::FakeService, n: usize) {
+    for _ in 0..100 {
+        if service.world.lock().unwrap().logouts == n {
+            return;
+        }
+        h.wait(20);
+    }
+    assert_eq!(service.world.lock().unwrap().logouts, n);
+}
+
+/// A join the coordinator never answers: logged out, no network saved,
+/// and the node reporting why while it retries.
+fn unanswered_join() -> (tempfile::TempDir, common::service::FakeService, Harness) {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use common::service::FakeService;
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    {
+        let mut world = service.world.lock().unwrap();
+        world.logged_out = true;
+        world.networks = acequia_ipc::Networks::default();
+        world.registration_error = Some("connection refused by 203.0.113.7:7447".to_owned());
+    }
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = IpcBackend::new(client).with_join_wait(Duration::from_secs(2));
+    let mut h = Harness::with_backend(
+        with_link(Scenario::Onboarding, &demo_invite_link(1)),
+        BackendHandle(std::rc::Rc::new(backend)),
+    );
+    h.wait_for("Unirme a Acme");
+    h.click("Unirme a Acme");
+    h.click("Unirme");
+    (dir, service, h)
+}
+
+/// J03 says why the coordinator has not answered while the node retries,
+/// and stops on its own board after the wait instead of spinning.
+#[test]
+fn a_join_shows_the_coordinator_problem_and_gives_up() {
+    let (_dir, service, mut h) = unanswered_join();
+    wait_for_part(
+        &mut h,
+        "connection refused by 203.0.113.7:7447. acequia sigue intentando",
+    );
+    assert!(h.has("Uniéndote a Acme"), "{:?}", h.texts());
+    assert_eq!(service.world.lock().unwrap().joins.len(), 1);
+    h.wait_for("No hay contacto con el coordinador");
+    assert!(h.has("Último error"), "{:?}", h.texts());
+    assert!(
+        h.has("connection refused by 203.0.113.7:7447"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("Cancelar");
+    wait_for_logouts(&mut h, &service, 1);
+    assert!(
+        !h.has("No hay contacto con el coordinador"),
+        "{:?}",
+        h.texts()
+    );
+}
+
+/// "Volver a intentar" stops the unanswered registration and goes back to
+/// naming the device.
+#[test]
+fn an_unanswered_join_can_be_retried() {
+    let (_dir, service, mut h) = unanswered_join();
+    h.wait_for("No hay contacto con el coordinador");
+    h.click("Volver a intentar");
+    h.wait_for("Cómo se llama este equipo");
+    wait_for_logouts(&mut h, &service, 1);
+}

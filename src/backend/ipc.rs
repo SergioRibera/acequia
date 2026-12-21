@@ -19,12 +19,12 @@ mod state;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::offload::{UiSender, ui_channel};
 use acequia_core::control::admin::{AdminCall, AdminReply, Notice as CoreNotice, RequestBox};
 use acequia_ipc::{
     Client, ClientError, Event, IpcError, Join, Login, LoginState, PeerInfo, PreferencesUpdate,
     Reply, Request, SessionState, Topics, TunnelState,
 };
-use futures_channel::mpsc::{UnboundedSender, unbounded};
 
 use self::admin::Admin;
 use self::notices::PostureShown;
@@ -53,6 +53,8 @@ pub struct IpcBackend {
     ctx: Arc<Context>,
     /// The network being joined (O2 to O4): where to ask, its providers.
     joining: sign_in::JoiningState,
+    /// How long a join follows the registration ([`JOIN_WAIT`]).
+    join_wait: Duration,
 }
 
 impl std::fmt::Debug for IpcBackend {
@@ -83,7 +85,15 @@ impl IpcBackend {
             client,
             ctx: Arc::default(),
             joining: Arc::default(),
+            join_wait: JOIN_WAIT,
         }
+    }
+
+    /// Follows registrations for `wait` instead of [`JOIN_WAIT`].
+    #[must_use]
+    pub const fn with_join_wait(mut self, wait: Duration) -> Self {
+        self.join_wait = wait;
+        self
     }
 
     fn admin(&self) -> Admin {
@@ -116,17 +126,19 @@ fn parse_link(text: &str) -> Result<acequia_core::InviteLink, BackendError> {
     })
 }
 
-/// How long [`Backend::join`] follows a registration before giving up.
-/// The node keeps retrying an unreachable coordinator with a backoff of up
-/// to a minute, so a registration can complete minutes after it started.
-const JOIN_WAIT: Duration = Duration::from_secs(300);
+/// How long [`Backend::join`] follows a registration before it shows that
+/// the coordinator does not answer. The node keeps retrying with a backoff
+/// of up to a minute, so this covers the first attempts and one retry at
+/// the longest backoff.
+pub(super) const JOIN_WAIT: Duration = Duration::from_secs(75);
 /// How often it reads the state meanwhile.
 const JOIN_POLL: Duration = Duration::from_millis(300);
 
 /// Follows the state after a join was accepted until the coordinator
-/// registered the device or refused it.
-async fn join_outcome(client: &Client) -> Result<Enrollment, BackendError> {
-    let deadline = std::time::Instant::now() + JOIN_WAIT;
+/// registered the device or refused it, for at most `wait`.
+async fn join_outcome(client: &Client, wait: Duration) -> Result<Enrollment, BackendError> {
+    let deadline = std::time::Instant::now() + wait;
+    let mut reason = None;
     while std::time::Instant::now() < deadline {
         let Reply::Status(status) = client
             .request_async(&Request::Status)
@@ -157,10 +169,13 @@ async fn join_outcome(client: &Client) -> Result<Enrollment, BackendError> {
                     },
                 );
             }
-            LoginState::Registering => super::sleep(JOIN_POLL).await,
+            LoginState::Registering => {
+                reason.clone_from(&status.last_error);
+                super::sleep(JOIN_POLL).await;
+            }
         }
     }
-    Err(BackendError::CoordinatorUnreachable)
+    Err(BackendError::Join(JoinProblem::NoAnswer { reason }))
 }
 
 /// Follows a network added while another one is active: done once the
@@ -169,8 +184,10 @@ async fn join_outcome(client: &Client) -> Result<Enrollment, BackendError> {
 async fn additional_outcome(
     client: &Client,
     org: acequia_core::OrgId,
+    wait: Duration,
 ) -> Result<Enrollment, BackendError> {
-    let deadline = std::time::Instant::now() + JOIN_WAIT;
+    let deadline = std::time::Instant::now() + wait;
+    let mut reason = None;
     while std::time::Instant::now() < deadline {
         let Reply::Networks(list) = client
             .request_async(&Request::Networks)
@@ -195,9 +212,10 @@ async fn additional_outcome(
         if let Some(reason) = status.enroll_error {
             return Err(BackendError::Refused(sign_in::rejection(reason)));
         }
+        reason.clone_from(&status.last_error);
         super::sleep(JOIN_POLL).await;
     }
-    Err(BackendError::CoordinatorUnreachable)
+    Err(BackendError::Join(JoinProblem::NoAnswer { reason }))
 }
 
 /// Any local user joins a device nobody holds; the service refuses only
@@ -216,7 +234,9 @@ fn join_refusal(error: BackendError) -> BackendError {
 
 fn map_error(err: ClientError) -> BackendError {
     match err {
+        ClientError::Transport(error) if error.is_timeout() => BackendError::TimedOut,
         ClientError::Transport(_) | ClientError::Codec(_) => BackendError::ServiceDown,
+        ClientError::Service(IpcError::Timeout) => BackendError::TimedOut,
         ClientError::Service(IpcError::Denied) => BackendError::Denied,
         ClientError::Service(IpcError::Join(error)) => {
             BackendError::Join(JoinProblem::from(&error))
@@ -316,6 +336,11 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
         admin,
         pending_approvals: if admin.is_some() { approvals } else { 0 },
         version: status.version.clone(),
+        registration_problem: if matches!(status.login, LoginState::Registering) {
+            status.last_error.clone()
+        } else {
+            None
+        },
     }
 }
 
@@ -411,7 +436,7 @@ fn refresh_account(client: &Client, ctx: &Context) -> bool {
 
 /// Relays coordinator notices until the app closes: shows them and keeps
 /// the approvals badge and cached lists current.
-fn relay_notices(client: &Client, ctx: &Context, tx: &UnboundedSender<BackendEvent>) {
+fn relay_notices(client: &Client, ctx: &Context, tx: &UiSender<BackendEvent>) {
     let mut shown = PostureShown::default();
     loop {
         if tx.is_closed() {
@@ -436,7 +461,7 @@ fn relay_notices(client: &Client, ctx: &Context, tx: &UnboundedSender<BackendEve
                         let dir = ctx.directory();
                         let mut ids = ctx.ids();
                         notices::describe(&notice, &dir, &mut ids, &mut shown, convert::now())
-                    } && tx.unbounded_send(BackendEvent::Notice(shown)).is_err()
+                    } && tx.send(BackendEvent::Notice(shown)).is_err()
                     {
                         return;
                     }
@@ -446,10 +471,7 @@ fn relay_notices(client: &Client, ctx: &Context, tx: &UnboundedSender<BackendEve
                     );
                     if refreshes && refresh_account(client, ctx) {
                         let approvals = ctx.account().approvals;
-                        if tx
-                            .unbounded_send(BackendEvent::Approvals(approvals))
-                            .is_err()
-                        {
+                        if tx.send(BackendEvent::Approvals(approvals)).is_err() {
                             return;
                         }
                     }
@@ -467,7 +489,7 @@ fn relay_notices(client: &Client, ctx: &Context, tx: &UnboundedSender<BackendEve
 
 impl Backend for IpcBackend {
     fn events(&self) -> Events {
-        let (tx, rx) = unbounded();
+        let (tx, rx) = ui_channel();
         let client = self.client.clone();
         let ctx = Arc::clone(&self.ctx);
         let state_tx = tx.clone();
@@ -538,7 +560,7 @@ impl Backend for IpcBackend {
                             }
                             Ok(Event::Notice(_) | Event::Posture(_)) | Err(_) => continue,
                         };
-                        if tx.unbounded_send(mapped).is_err() {
+                        if tx.send(mapped).is_err() {
                             return;
                         }
                     }
@@ -589,6 +611,7 @@ impl Backend for IpcBackend {
                     admin: None,
                     pending_approvals: 0,
                     version: String::new(),
+                    registration_problem: None,
                 }),
                 Err(err) => Err(err),
             }
@@ -919,6 +942,7 @@ impl Backend for IpcBackend {
             activate,
         })));
         let client = self.client.clone();
+        let wait = self.join_wait;
         Box::pin(async move {
             let additional = matches!(
                 before.await,
@@ -926,9 +950,9 @@ impl Backend for IpcBackend {
             );
             call.await.map_err(join_refusal)?;
             if additional {
-                additional_outcome(&client, org).await
+                additional_outcome(&client, org, wait).await
             } else {
-                join_outcome(&client).await
+                join_outcome(&client, wait).await
             }
         })
     }

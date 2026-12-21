@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use acequia_core::{AliasTable, Netmap, OrgPrefix};
 use acequia_dns::{MeshDomains, ResolverConfig};
-use acequia_ipc::tunnel::{AppMessage, StartOptions};
+use acequia_ipc::tunnel::{ADMIN_WAIT, AppMessage, CHANGE_WAIT, RESOLVE_WAIT, StartOptions};
 use acequia_ipc::{
     Event, InvitePreview, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES, MAX_PEERS_PAGE, Reply,
     Request, Response, Topics, TunnelState, codec,
@@ -58,10 +58,10 @@ use crate::status::{Audience, EventSink, Shared};
 /// the data plane's overhead fit any underlay without fragmenting.
 pub const DEFAULT_MTU: u16 = 1280;
 
-/// How long a change waits for the node's task.
-const CHANGE_WAIT: Duration = Duration::from_secs(5);
-/// How long an admin call waits, above the relay's own timeout.
-const ADMIN_WAIT: Duration = Duration::from_secs(10);
+// The app's waits (`acequia_ipc::tunnel::answer_wait`) count on joins and
+// enrollments resolving their coordinators within `RESOLVE_WAIT`.
+const _: () =
+    assert!(acequia_session::DEFAULT_RESOLVE_TIMEOUT.as_millis() <= RESOLVE_WAIT.as_millis());
 /// Changes queued for the node's task.
 const COMMAND_QUEUE: usize = 16;
 

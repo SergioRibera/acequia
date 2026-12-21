@@ -9,13 +9,17 @@
 //! the OS allows it) and cleared after [`SECRET_CLEAR_AFTER`] if the
 //! clipboard still holds them. Freya's clipboard is the fallback when no
 //! clipboard host is registered.
+//!
+//! Plugin calls run on worker threads ([`crate::backend::offload`]): on
+//! Android they wait on the Java side, which the UI thread must never
+//! block.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use freya::prelude::{Clipboard, spawn};
+use freya::prelude::Clipboard;
 use istmo::Runtime;
 use istmo_clipboard::{ClipboardClient, CopyText};
 use istmo_notifications::{Action as NotificationAction, Notification, NotificationsClient};
@@ -23,6 +27,7 @@ use istmo_opener::OpenerClient;
 use istmo_share::{ShareClient, ShareRequest};
 
 use crate::backend::Notice;
+use crate::backend::offload::{detach, offload};
 use crate::ui::shell::{PasteFuture, Platform};
 
 /// How long a copied secret stays on the clipboard: long enough to paste
@@ -32,14 +37,14 @@ pub const SECRET_CLEAR_AFTER: Duration = Duration::from_secs(120);
 
 /// The istmo-backed [`Platform`].
 pub struct IstmoPlatform {
-    notifications: Option<Rc<NotificationsClient>>,
-    opener: Option<Rc<OpenerClient>>,
-    share: Option<Rc<ShareClient>>,
-    clipboard: Option<Rc<ClipboardClient>>,
+    notifications: Option<Arc<NotificationsClient>>,
+    opener: Option<Arc<OpenerClient>>,
+    share: Option<Arc<ShareClient>>,
+    clipboard: Option<Arc<ClipboardClient>>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     device_info: Option<istmo::plugins::DeviceInfoClient>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    autostart: Option<Rc<istmo_autostart::AutostartClient>>,
+    autostart: Option<Arc<istmo_autostart::AutostartClient>>,
     dismiss: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
@@ -67,10 +72,10 @@ impl IstmoPlatform {
             .inspect_err(|e| log::warn!("istmo clipboard unavailable: {e}"))
             .ok();
         Self {
-            notifications: notifications.map(Rc::new),
-            opener: opener.map(Rc::new),
-            share: share.map(Rc::new),
-            clipboard: clipboard.map(Rc::new),
+            notifications: notifications.map(Arc::new),
+            opener: opener.map(Arc::new),
+            share: share.map(Arc::new),
+            clipboard: clipboard.map(Arc::new),
             #[cfg(any(target_os = "android", target_os = "ios"))]
             device_info: istmo::plugins::DeviceInfoClient::from_runtime(runtime)
                 .inspect_err(|e| log::warn!("device info unavailable: {e}"))
@@ -79,7 +84,7 @@ impl IstmoPlatform {
             autostart: istmo_autostart::AutostartClient::from_runtime(runtime)
                 .inspect_err(|e| log::warn!("autostart unavailable: {e}"))
                 .ok()
-                .map(Rc::new),
+                .map(Arc::new),
             dismiss: RefCell::new(None),
         }
     }
@@ -110,7 +115,7 @@ impl Platform for IstmoPlatform {
         let (Some(client), Some(n)) = (self.notifications.clone(), notification(notice)) else {
             return;
         };
-        spawn(async move {
+        detach("acequia-notify", move || async move {
             if let Err(e) = client.show_checked(n).await {
                 log::warn!("notification not shown: {e}");
             }
@@ -123,7 +128,7 @@ impl Platform for IstmoPlatform {
             return;
         };
         let item = CopyText::plain(text);
-        spawn(async move {
+        detach("acequia-copy", move || async move {
             if let Err(e) = client.copy_text(item).await {
                 log::warn!("clipboard unavailable: {e}");
             }
@@ -137,7 +142,7 @@ impl Platform for IstmoPlatform {
             return;
         };
         let item = CopyText::sensitive(text).clear_after(SECRET_CLEAR_AFTER);
-        spawn(async move {
+        detach("acequia-copy", move || async move {
             if let Err(e) = client.copy_text(item).await {
                 log::warn!("clipboard unavailable: {e}");
             }
@@ -151,14 +156,15 @@ impl Platform for IstmoPlatform {
                 .ok();
             return Box::pin(async move { text });
         };
-        Box::pin(async move {
+        let text = offload("acequia-paste", move || async move {
             client
                 .read_text()
                 .await
                 .inspect_err(|e| log::warn!("clipboard unavailable: {e}"))
                 .ok()
                 .flatten()
-        })
+        });
+        Box::pin(async move { text.await.ok().flatten() })
     }
 
     fn device_name(&self) -> Option<String> {
@@ -182,7 +188,7 @@ impl Platform for IstmoPlatform {
             return;
         };
         let url = url.to_owned();
-        spawn(async move {
+        detach("acequia-open", move || async move {
             if let Err(e) = client.open(url).await {
                 log::warn!("could not open the link: {e}");
             }
@@ -195,7 +201,7 @@ impl Platform for IstmoPlatform {
             return;
         };
         let request = ShareRequest::url(text.to_owned());
-        spawn(async move {
+        detach("acequia-share", move || async move {
             if let Err(e) = client.share(request).await {
                 log::warn!("share sheet failed: {e}");
             }
@@ -205,7 +211,7 @@ impl Platform for IstmoPlatform {
     fn set_autostart(&self, on: bool) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(client) = self.autostart.clone() {
-            spawn(async move {
+            detach("acequia-autostart", move || async move {
                 let result = if on {
                     client
                         .enable(istmo_autostart::AutostartOptions::default())

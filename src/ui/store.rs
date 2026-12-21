@@ -230,6 +230,10 @@ pub fn run<T: 'static>(
 }
 
 /// Spawns a fire-and-forget future on the UI executor.
+///
+/// It belongs to the root, not to the component that spawned it: a task of a screen ends
+/// when the screen goes, so work whose screen is replaced at once (a join,
+/// a cancel) would otherwise never finish.
 pub fn detach(future: impl Future<Output = ()> + 'static) {
-    spawn(future);
+    spawn_in_scope(future, ScopeId::ROOT);
 }

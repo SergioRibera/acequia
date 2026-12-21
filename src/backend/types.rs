@@ -154,6 +154,9 @@ pub struct Status {
     pub admin: Option<AdminRoles>,
     pub pending_approvals: u32,
     pub version: String,
+    /// While a registration waits for the coordinator: the last error the
+    /// node met (it keeps retrying).
+    pub registration_problem: Option<String>,
 }
 
 /// Roles the viewer holds (design/policy-editor.md 3.1).
@@ -326,6 +329,10 @@ pub enum JoinProblem {
     /// N20: as many networks are saved as a device keeps.
     #[error("ya guardaste {limit} redes")]
     TooManyNetworks { saved: u32, limit: u32 },
+    /// The coordinator did not register the device within the app's wait;
+    /// `reason` is the last error the node met while retrying.
+    #[error("el coordinador no respondió")]
+    NoAnswer { reason: Option<String> },
 }
 
 /// Which key of an invite link did not match.

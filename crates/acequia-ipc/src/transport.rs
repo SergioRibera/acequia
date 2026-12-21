@@ -25,7 +25,26 @@ impl TransportError {
     pub fn new(error: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self(Box::new(error))
     }
+
+    /// The node took longer than `after` to answer: it may still apply the
+    /// request.
+    #[must_use]
+    pub fn timed_out(after: Duration) -> Self {
+        Self::new(TimedOut(after))
+    }
+
+    /// Whether the node did not answer in time (rather than being
+    /// unreachable).
+    #[must_use]
+    pub fn is_timeout(&self) -> bool {
+        self.0.is::<TimedOut>()
+    }
 }
+
+/// See [`TransportError::timed_out`].
+#[derive(Debug, thiserror::Error)]
+#[error("no answer within {0:?}")]
+struct TimedOut(Duration);
 
 /// Request/reply and subscriptions between a client and a node, as bytes
 /// the [`codec`](crate::codec) encodes.

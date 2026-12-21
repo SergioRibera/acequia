@@ -35,12 +35,11 @@ const MAX_PAGES: usize = 40;
 /// The interface's words for a failed relay.
 pub(super) fn client_error(error: ClientError) -> BackendError {
     match error {
+        ClientError::Transport(error) if error.is_timeout() => BackendError::TimedOut,
         ClientError::Transport(_) | ClientError::Codec(_) => BackendError::ServiceDown,
         ClientError::Service(IpcError::Denied) => BackendError::Denied,
         ClientError::Service(IpcError::Offline) => BackendError::CoordinatorUnreachable,
-        ClientError::Service(IpcError::Timeout) => BackendError::Refused(
-            "El coordinador no respondió a tiempo. Revisá si el cambio se aplicó.".into(),
-        ),
+        ClientError::Service(IpcError::Timeout) => BackendError::TimedOut,
         ClientError::Service(IpcError::Admin(error)) => convert::refusal(&error),
         ClientError::Service(other) => BackendError::Refused(other.to_string()),
     }

@@ -7,6 +7,7 @@
 
 pub mod links;
 pub mod mock;
+pub mod offload;
 pub mod types;
 
 pub mod ipc;
@@ -19,6 +20,8 @@ use std::rc::Rc;
 
 pub use types::*;
 
+pub(crate) use offload::sleep;
+
 /// A future the UI awaits on its own executor.
 pub type Pending<T> = Pin<Box<dyn Future<Output = Result<T, BackendError>>>>;
 
@@ -28,6 +31,10 @@ pub enum BackendError {
     /// The local acequia service does not answer.
     #[error("el servicio de acequia no responde")]
     ServiceDown,
+    /// The service or the coordinator did not answer in time; the change
+    /// may still have been applied.
+    #[error("acequia no respondió a tiempo")]
+    TimedOut,
     /// The coordinator cannot be reached; nothing was applied.
     #[error("no hay conexión con el coordinador")]
     CoordinatorUnreachable,
@@ -238,22 +245,5 @@ impl std::fmt::Debug for BackendHandle {
 impl PartialEq for BackendHandle {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-/// Waits `duration` without a timer reactor: a thread sleeps and wakes the
-/// task through a channel. `async_io::Timer` never fires in the app's
-/// executor on Android, which left the waits of the join and the tunnel
-/// start pending forever.
-pub(crate) async fn sleep(duration: std::time::Duration) {
-    let (done, wait) = futures_channel::oneshot::channel::<()>();
-    let spawned = std::thread::Builder::new()
-        .name("acequia-sleep".into())
-        .spawn(move || {
-            std::thread::sleep(duration);
-            let _ = done.send(());
-        });
-    if spawned.is_ok() {
-        let _ = wait.await;
     }
 }

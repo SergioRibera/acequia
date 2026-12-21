@@ -41,3 +41,39 @@ it off. Either way nothing changes on desktop.
 
 Once released, acequia bumps Freya and `just clippy-mobile` checks the app
 for the iOS targets again.
+
+## Freya: a public way to wake the window from other threads
+
+**Works around:** results of worker threads not resuming on Android
+(`src/backend/offload.rs`, `mobile::install_ui_wake`).
+
+A Freya task woken from another thread goes through three hand-offs: its
+`TaskWaker` sends `Message::PollTask` on the runner's channel
+(`freya-core` `lifecycle/task.rs`), that channel's receiver wakes the
+window's `TreeHandle`, which sends `NativeWindowEventAction::PollRunner`
+through the `EventLoopProxy` (`freya-winit` `window.rs`), and winit wakes
+the Android looper (`ALooper_wake`). Every step is thread-safe as written,
+yet on a device results sent from other threads (a timer thread, the
+tunnel's tokio runtime) were seen not to resume until the next input.
+Two facts of the Android stack make the path fragile:
+
+- winit 0.30 drops looper wake-ups while the activity is paused
+  (`running == false` in `poll_events_with_timeout`), so anything that
+  completes while another activity is in front (the VPN consent dialog)
+  waits for the next main event;
+- `GameActivity`'s `onPause`/`onResume` block the Java main thread until
+  the native thread acknowledges them (`android_app_set_activity_state`,
+  2 s timeout), so the app must never block the native thread on work that
+  needs the Java side (the consent dialog).
+
+acequia now runs that work on worker threads and, besides the normal wake,
+sends `PollRunner` itself through a clone of the `EventLoopProxy` it builds
+for Android. That needs `freya-winit` as a direct dependency because
+`NativeWindowEvent`/`NativeWindowEventAction` are not re-exported by
+`freya`.
+
+Change: expose a `Send + Sync` handle that asks a window (or every window)
+to poll its runner, e.g. `Platform::waker() -> Arc<dyn Fn() + Send + Sync>`
+or a public `RunnerWaker` built from the proxy, and document that results
+of other threads should use it. Once it exists, acequia drops the
+`freya-winit` dependency and builds its `UiWake` from it.
