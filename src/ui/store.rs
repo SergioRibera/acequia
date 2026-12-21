@@ -14,21 +14,9 @@ use crate::ui::nav::{Nav, Route, Tab};
 use crate::ui::screens::rules::Draft;
 use crate::ui::theme::ThemeMode;
 
-/// Settings kept by the app itself (not by the service).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct LocalSettings {
-    pub autostart: bool,
-    pub notifications: bool,
-}
+mod local;
 
-impl Default for LocalSettings {
-    fn default() -> Self {
-        Self {
-            autostart: true,
-            notifications: true,
-        }
-    }
-}
+pub use local::{LocalSettings, Saved, SettingsFile};
 
 /// Snackbar queue: one visible, at most three waiting (design 6).
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -107,6 +95,12 @@ pub struct Store {
     /// N20: the invite link (and the network it names) that waits until a
     /// network is removed. Kept in memory only.
     pub held_invite: State<Option<(String, String)>>,
+    /// What the OS allows the app in the background (phones), re-read
+    /// whenever the app comes to the front.
+    pub background: State<Option<crate::ui::background::BackgroundState>>,
+    /// The background permission flow (AP01 to AP06) over the tabs;
+    /// empty when closed.
+    pub background_flow: State<crate::ui::screens::background::Flow>,
 }
 
 impl Store {

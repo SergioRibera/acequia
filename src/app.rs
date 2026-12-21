@@ -114,6 +114,7 @@ impl App {
             theme_feed,
             links,
             start: None,
+            settings: crate::ui::store::SettingsFile::in_dir(istmo::path::data_dir()),
         }
     }
 
