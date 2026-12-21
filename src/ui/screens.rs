@@ -1,6 +1,7 @@
 //! Screens, one module per tab or flow.
 
 pub mod admin;
+pub mod background;
 pub mod dns;
 pub mod invites;
 pub mod join;
@@ -39,6 +40,7 @@ pub fn screen(route: &Route) -> Element {
         Route::NetworkRevoked(id) => networks::RevokedScreen { id }.into_element(),
         Route::NetworkLimit => networks::LimitScreen.into_element(),
         Route::Diagnostics => settings::DiagnosticsScreen.into_element(),
+        Route::BackgroundRun => background::BackgroundRunScreen.into_element(),
         Route::Welcome
         | Route::JoinAddress
         | Route::ChooseAccess(_)

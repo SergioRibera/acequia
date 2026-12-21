@@ -7,11 +7,12 @@ use freya::prelude::*;
 use futures_util::StreamExt;
 
 use crate::backend::{BackendEvent, BackendHandle, Enrollment, Notice, NoticeChannel};
+use crate::ui::background::{BackgroundState, BatteryState, Later, NotificationAccess, SystemPage};
 use crate::ui::kit::{Action, OnSelect, SnackView, TabBar};
 use crate::ui::nav::{Nav, Route, Tab};
 use crate::ui::screens;
 use crate::ui::screens::rules::Draft;
-use crate::ui::store::{LocalSettings, Snacks, Store};
+use crate::ui::store::{Saved, SettingsFile, Snacks, Store};
 use crate::ui::theme::{FONT_FAMILY, FormFactor, Insets, Look, ThemeMode};
 
 /// Platform services the interface asks for (istmo plugins in the app,
@@ -54,6 +55,36 @@ pub trait Platform {
     fn foreground(&self) -> bool;
     /// Hides the tray popover (Escape at a root screen, focus lost).
     fn dismiss(&self);
+    /// Whether the OS may stop the app in the background and offers the
+    /// settings against it (Android): the first-connection permission
+    /// flow, the "Segundo plano" section of Ajustes and the home banner.
+    fn background_controls(&self) -> bool {
+        false
+    }
+    /// Whether the app starts with the system (desktop), as the OS
+    /// reports it; `None` where it cannot tell.
+    fn autostart(&self) -> Later<Option<bool>> {
+        Box::pin(async { None })
+    }
+    /// What the OS allows the app in the background now. Never shows UI.
+    fn background(&self) -> Later<BackgroundState> {
+        Box::pin(async { BackgroundState::default() })
+    }
+    /// Asks for the notification permission when it was never asked
+    /// (the system dialog), and answers the state it ends in.
+    fn request_notifications(&self) -> Later<NotificationAccess> {
+        Box::pin(async { NotificationAccess::NotRequired })
+    }
+    /// Asks the person to exempt the app from battery optimization (the
+    /// system dialog, or the battery page where a vendor removed it) and
+    /// answers the state it ends in.
+    fn request_battery_exemption(&self) -> Later<BatteryState> {
+        Box::pin(async { BatteryState::NotApplicable })
+    }
+    /// Opens a system settings page.
+    fn open_settings(&self, page: SystemPage) {
+        log::debug!("no system settings page {page:?} here");
+    }
 }
 
 /// What [`Platform::paste`] resolves to: the clipboard's text, if any.
@@ -110,6 +141,9 @@ pub struct UiConfig {
     pub links: Feed<String>,
     /// Starting route on the network tab (screenshots and deep links).
     pub start: Option<(Tab, Route)>,
+    /// Where the app's own settings (theme, notices, background flags)
+    /// are kept across restarts.
+    pub settings: SettingsFile,
 }
 
 /// Values pushed into the interface from outside (OS theme changes, deep
@@ -172,19 +206,21 @@ impl Component for Root {
         let config = self.config.clone();
         use_provide_context(|| config.backend.clone());
         use_provide_context(|| config.platform.clone());
+        let settings_file = config.settings.clone();
         let store = use_provide_context(|| {
             let mut nav = Nav::default();
             if let Some((tab, route)) = config.start.clone() {
                 nav.open(tab, route);
             }
+            let saved = config.settings.load();
             Store {
                 status: State::create(None),
                 peers: State::create(None),
                 nav: State::create(nav),
                 snacks: State::create(Snacks::default()),
                 draft: State::create(Draft::default()),
-                theme: State::create(config.theme),
-                settings: State::create(LocalSettings::default()),
+                theme: State::create(saved.theme.unwrap_or(config.theme)),
+                settings: State::create(saved.local),
                 revision: State::create(0),
                 join: State::create(Vec::new()),
                 invite: State::create(screens::invites::InviteDraft::blank()),
@@ -193,8 +229,24 @@ impl Component for Root {
                 switcher: State::create(false),
                 confirm_switch: State::create(None),
                 held_invite: State::create(None),
+                background: State::create(None),
+                background_flow: State::create(screens::background::Flow::default()),
             }
         });
+        // Every change of the app's own settings is written at once, so
+        // they survive the process (phones end it whenever they like).
+        let mut last_saved = use_state(|| None::<Saved>);
+        use_side_effect(move || {
+            let saved = Saved {
+                theme: Some(*store.theme.read()),
+                local: store.settings.read().clone(),
+            };
+            if last_saved.peek().as_ref() != Some(&saved) {
+                settings_file.save(&saved);
+                last_saved.set(Some(saved));
+            }
+        });
+        screens::background::use_background(store, config.platform.clone());
         let initial_dark = config.system_dark;
         let system_dark = use_state(|| initial_dark);
         let feed = config.theme_feed.clone();
@@ -304,8 +356,10 @@ impl Component for Root {
         let p = look.read().palette;
         let status = store.status.read().clone();
         let joining = !store.join.read().is_empty();
+        let background_flow = store.background_flow.read().is_open();
         let body: Element = match status.as_ref().map(|s| &s.enrollment) {
             _ if joining => screens::join::JoinFlow.into_element(),
+            _ if background_flow => screens::background::BackgroundFlow.into_element(),
             None => crate::ui::kit::loading(p).into_element(),
             Some(Enrollment::None) => screens::onboarding::Onboarding.into_element(),
             Some(Enrollment::Pending { device, code }) => screens::onboarding::Waiting {
@@ -322,6 +376,11 @@ impl Component for Root {
             .color(p.ink)
             .font_family(FONT_FAMILY)
             .content(Content::flex())
+            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                if matches!(e.key, Key::Named(NamedKey::BrowserBack | NamedKey::GoBack)) {
+                    go_back(store);
+                }
+            })
             .maybe(insets.top > 0., |r| {
                 r.child(
                     rect()
@@ -345,6 +404,41 @@ impl Component for Root {
                 )
             })
             .child(SnackHost)
+    }
+}
+
+/// Android's back button or gesture: closes what is on top, or goes back
+/// one screen. At a root screen it does nothing (the activity stays).
+fn go_back(store: Store) {
+    if store.background_flow.peek().is_open() {
+        screens::background::skip(store);
+        return;
+    }
+    let mut join = store.join;
+    if !join.peek().is_empty() {
+        join.write().pop();
+        return;
+    }
+    let mut confirm = store.confirm_switch;
+    if confirm.peek().is_some() {
+        confirm.set(None);
+        return;
+    }
+    let mut switcher = store.switcher;
+    if *switcher.peek() {
+        switcher.set(false);
+        return;
+    }
+    let enrolled = store
+        .status
+        .peek()
+        .as_ref()
+        .is_some_and(|s| s.enrollment == Enrollment::Enrolled);
+    let mut nav = store.nav;
+    if enrolled {
+        nav.write().back();
+    } else {
+        nav.write().back_onboarding();
     }
 }
 

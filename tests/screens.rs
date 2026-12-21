@@ -7,6 +7,8 @@
     reason = "the mock world borrows; method paths do not infer its lifetime"
 )]
 
+#[path = "screens/background.rs"]
+mod background;
 mod common;
 #[path = "screens/networks.rs"]
 mod networks;

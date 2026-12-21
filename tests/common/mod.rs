@@ -22,8 +22,12 @@ pub mod service;
 
 use acequia::backend::mock::{MockBackend, MockConfig};
 use acequia::backend::{BackendHandle, Notice};
+use acequia::ui::background::{
+    BackgroundState, BatteryState, Later, NotificationAccess, SystemPage,
+};
 use acequia::ui::nav::{Route, Tab};
 use acequia::ui::shell::{Feed, Platform, PlatformHandle, Root, UiConfig};
+use acequia::ui::store::SettingsFile;
 use acequia::ui::theme::{FONTS, FormFactor, Insets, ThemeMode};
 use freya::prelude::*;
 use freya_testing::TestingRunner;
@@ -71,6 +75,15 @@ pub struct Recorder {
     pub autostart: Cell<Option<bool>>,
     pub background: Cell<bool>,
     pub dismissed: Cell<u32>,
+    /// What the OS allows in the background; `Some` makes this an Android
+    /// phone with background controls.
+    pub allowed: Cell<Option<BackgroundState>>,
+    /// What the notification permission dialog answers.
+    pub notification_answer: Cell<NotificationAccess>,
+    /// What the battery exemption dialog answers.
+    pub battery_answer: Cell<BatteryState>,
+    /// System settings pages opened.
+    pub settings_opened: RefCell<Vec<SystemPage>>,
 }
 
 impl Platform for Recorder {
@@ -112,6 +125,32 @@ impl Platform for Recorder {
     fn dismiss(&self) {
         self.dismissed.set(self.dismissed.get() + 1);
     }
+    fn background_controls(&self) -> bool {
+        self.allowed.get().is_some()
+    }
+    fn background(&self) -> Later<BackgroundState> {
+        let state = self.allowed.get().unwrap_or_default();
+        Box::pin(async move { state })
+    }
+    fn request_notifications(&self) -> Later<NotificationAccess> {
+        let answer = self.notification_answer.get();
+        if let Some(mut state) = self.allowed.get() {
+            state.notifications = answer;
+            self.allowed.set(Some(state));
+        }
+        Box::pin(async move { answer })
+    }
+    fn request_battery_exemption(&self) -> Later<BatteryState> {
+        let answer = self.battery_answer.get();
+        if let Some(mut state) = self.allowed.get() {
+            state.battery = answer;
+            self.allowed.set(Some(state));
+        }
+        Box::pin(async move { answer })
+    }
+    fn open_settings(&self, page: SystemPage) {
+        self.settings_opened.borrow_mut().push(page);
+    }
 }
 
 /// How to start one test window.
@@ -124,6 +163,11 @@ pub struct Opts {
     pub scale: f64,
     /// Links the OS hands over at start (deep links, notification taps).
     pub links: Vec<String>,
+    /// Where the app's own settings live (nowhere by default).
+    pub settings: SettingsFile,
+    /// What the OS allows in the background; `Some` makes the window an
+    /// Android phone with background controls.
+    pub allowed: Option<BackgroundState>,
 }
 
 impl Default for Opts {
@@ -135,6 +179,8 @@ impl Default for Opts {
             start: None,
             scale: 1.,
             links: Vec::new(),
+            settings: SettingsFile::default(),
+            allowed: None,
         }
     }
 }
@@ -188,6 +234,7 @@ impl Harness {
         services: Option<PlatformHandle>,
     ) -> Self {
         let platform = Rc::new(Recorder::default());
+        platform.allowed.set(opts.allowed);
         let services = services.unwrap_or_else(|| PlatformHandle(platform.clone()));
         let (width, height, insets) = match opts.form {
             FormFactor::Tray => (360., 600., Insets::default()),
@@ -214,6 +261,7 @@ impl Harness {
             theme_feed: Feed::none(),
             links: Feed::new(link_rx),
             start: opts.start,
+            settings: opts.settings.clone(),
         };
         let scale = opts.scale;
         #[expect(clippy::cast_possible_truncation, reason = "scales are 1 or 2")]

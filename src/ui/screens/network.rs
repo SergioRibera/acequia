@@ -59,6 +59,13 @@ pub fn root_header(store: crate::ui::store::Store) -> RootHeader {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct NetworkScreen;
 
+/// Seconds since the Unix epoch.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 impl Component for NetworkScreen {
     fn render(&self) -> impl IntoElement {
         let look = use_look();
@@ -80,6 +87,12 @@ impl Component for NetworkScreen {
                 b.approvals()
             } else {
                 Box::pin(async { Ok(vec![]) })
+            }
+        });
+        let background_platform = platform.clone();
+        use_hook(move || {
+            if background_platform.background_controls() {
+                super::background::refresh(store, &background_platform);
             }
         });
 
@@ -187,6 +200,9 @@ impl Component for NetworkScreen {
             }
             .into_element(),
         );
+        if let Some(banner) = super::background::home_banner(store, unix_now()) {
+            body.push(banner);
+        }
         let reachable = matches!(
             status.connection,
             Connection::Connected | Connection::Connecting { .. } | Connection::Degraded

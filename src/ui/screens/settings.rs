@@ -13,7 +13,7 @@ use crate::ui::kit::{
 };
 use crate::ui::nav::Route;
 use crate::ui::shell::use_platform;
-use crate::ui::store::{run, use_backend, use_load, use_store};
+use crate::ui::store::{detach, run, use_backend, use_load, use_store};
 use crate::ui::theme::{ThemeMode, use_look};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,43 +69,78 @@ impl Component for SettingsScreen {
             .map_or_else(String::new, |s| s.version.clone());
         let mut settings_state = store.settings;
         let autostart_platform = platform.clone();
-        let body = vec![
-            account_card,
-            rows(
-                p,
-                vec![
-                    NavRow::new(IconName::Laptop, "Mis dispositivos")
-                        .trailing(Trailing::Count(devices))
-                        .on_press(move || store.go(Route::MyDevices))
-                        .into_element(),
-                    NavRow::new(IconName::Network, "Redes")
-                        .value(org)
-                        .on_press(move || store.go(Route::Networks))
-                        .into_element(),
-                    NavRow::new(IconName::Power, "Iniciar con el sistema")
-                        .trailing(Trailing::Toggle {
-                            on: settings.autostart,
-                            locked: false,
-                        })
-                        .on_press(move || {
-                            let next = !settings_state.read().autostart;
-                            settings_state.write().autostart = next;
-                            autostart_platform.set_autostart(next);
-                        })
-                        .into_element(),
-                    NavRow::new(IconName::Bell, "Notificaciones")
-                        .trailing(Trailing::Toggle {
-                            on: settings.notifications,
-                            locked: false,
-                        })
-                        .on_press(move || {
-                            let next = !settings_state.read().notifications;
-                            settings_state.write().notifications = next;
-                        })
-                        .into_element(),
-                ],
-            )
-            .into_element(),
+        let background = platform.background_controls();
+        let platform_for_sheet = platform.clone();
+        let mut always_on = use_state(|| false);
+        let read_platform = platform.clone();
+        use_hook(move || {
+            if read_platform.background_controls() {
+                super::background::refresh(store, &read_platform);
+            }
+            // The shown value is the OS's, not the saved one.
+            let autostart = read_platform.autostart();
+            detach(async move {
+                if let Some(on) = autostart.await
+                    && settings_state.peek().autostart != on
+                {
+                    settings_state.write().autostart = on;
+                }
+            });
+        });
+        let general = vec![
+            NavRow::new(IconName::Laptop, "Mis dispositivos")
+                .trailing(Trailing::Count(devices))
+                .on_press(move || store.go(Route::MyDevices))
+                .into_element(),
+            NavRow::new(IconName::Network, "Redes")
+                .value(org)
+                .on_press(move || store.go(Route::Networks))
+                .into_element(),
+        ];
+        let system: Vec<Element> = if background {
+            vec![
+                rows(p, general).into_element(),
+                section("Segundo plano", p).into_element(),
+                rows(
+                    p,
+                    super::background::settings_rows(
+                        store,
+                        &platform,
+                        Action::new(move || always_on.set(true)),
+                    ),
+                )
+                .into_element(),
+            ]
+        } else {
+            let mut general = general;
+            general.extend([
+                NavRow::new(IconName::Power, "Iniciar con el sistema")
+                    .trailing(Trailing::Toggle {
+                        on: settings.autostart,
+                        locked: false,
+                    })
+                    .on_press(move || {
+                        let next = !settings_state.read().autostart;
+                        settings_state.write().autostart = next;
+                        autostart_platform.set_autostart(next);
+                    })
+                    .into_element(),
+                NavRow::new(IconName::Bell, "Notificaciones")
+                    .trailing(Trailing::Toggle {
+                        on: settings.notifications,
+                        locked: false,
+                    })
+                    .on_press(move || {
+                        let next = !settings_state.read().notifications;
+                        settings_state.write().notifications = next;
+                    })
+                    .into_element(),
+            ]);
+            vec![rows(p, general).into_element()]
+        };
+        let mut body = vec![account_card];
+        body.extend(system);
+        body.extend([
             section("Tema", p).into_element(),
             Segmented::new(&["Sistema", "Claro", "Oscuro"], selected)
                 .on_select(move |i| {
@@ -136,7 +171,7 @@ impl Component for SettingsScreen {
                 ],
             )
             .into_element(),
-        ];
+        ]);
         let logout = {
             let backend = backend;
             Action::new(move || {
@@ -154,7 +189,16 @@ impl Component for SettingsScreen {
                 });
             })
         };
-        page(root_header(store), body, None).maybe(*confirm_logout.read(), |r| {
+        let sheet_platform = platform_for_sheet;
+        page(root_header(store), body, None)
+            .maybe(*always_on.read(), |r| {
+                r.child(super::background::always_on_sheet(
+                    &sheet_platform,
+                    Action::new(move || always_on.set(false)),
+                    p,
+                ))
+            })
+            .maybe(*confirm_logout.read(), |r| {
             r.child(ConfirmDialog {
                 title: "¿Cerrar sesión en este dispositivo?".into(),
                 body: "Se desconecta de la red y vas a necesitar entrar de nuevo. Tus otros dispositivos siguen conectados.".into(),

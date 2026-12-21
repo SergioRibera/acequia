@@ -12,6 +12,8 @@ use acequia::backend::{Connection, JoinProblem, Notice, NoticeChannel, PinnedKey
 use acequia::ui::nav::{Route, Tab};
 use common::{Harness, Opts};
 
+#[path = "flows/background.rs"]
+mod background;
 #[path = "flows/networks.rs"]
 mod networks;
 use freya::prelude::{Key, NamedKey};

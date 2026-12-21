@@ -4,8 +4,8 @@
 use freya::prelude::*;
 
 use super::{
-    Action, Spinner, Toggle, avatar, badge, interactive, line, meta, status_mark, text,
-    use_interaction,
+    Action, PillTone, Spinner, Toggle, avatar, badge, interactive, line, meta, pill, status_mark,
+    text, use_interaction,
 };
 use crate::backend::{Connection, DeviceKind, Peer, PeerPath};
 use crate::ui::icons::{Icon, IconName};
@@ -23,6 +23,13 @@ pub enum Trailing {
     Toggle {
         on: bool,
         locked: bool,
+    },
+    /// A state word in a pill ("Optimizada"), with the row's fix named
+    /// next to it ("Corregir") when there is one.
+    Pill {
+        label: String,
+        tone: PillTone,
+        action: Option<String>,
     },
     Nothing,
 }
@@ -134,6 +141,22 @@ impl Component for NavRow {
                     })
                     .into_element()
             }
+            Trailing::Pill {
+                label,
+                tone,
+                action,
+            } => rect()
+                .horizontal()
+                .cross_align(Alignment::center())
+                .spacing(12.)
+                .child(pill(label, *tone, p))
+                .maybe_child(
+                    action
+                        .clone()
+                        .map(|action| line(action, 13., 600, p.accent_ink)),
+                )
+                .child(Icon::new(IconName::ChevronRight, 16., p.ink_subtle))
+                .into_element(),
             Trailing::Nothing => rect().into_element(),
         };
         let mut el = rect()

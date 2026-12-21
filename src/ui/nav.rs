@@ -56,6 +56,8 @@ pub enum Route {
     /// N20 / MN08 / DN07.
     NetworkLimit,
     Diagnostics,
+    /// AS04 Ejecución en segundo plano (Android).
+    BackgroundRun,
     // Onboarding.
     Welcome,
     JoinAddress,

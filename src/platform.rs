@@ -28,6 +28,7 @@ use istmo_share::{ShareClient, ShareRequest};
 
 use crate::backend::Notice;
 use crate::backend::offload::{detach, offload};
+use crate::ui::background::{BackgroundState, BatteryState, Later, NotificationAccess, SystemPage};
 use crate::ui::shell::{PasteFuture, Platform};
 
 /// How long a copied secret stays on the clipboard: long enough to paste
@@ -43,6 +44,9 @@ pub struct IstmoPlatform {
     clipboard: Option<Arc<ClipboardClient>>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     device_info: Option<istmo::plugins::DeviceInfoClient>,
+    /// The VPN as the app sees it: battery optimization and always-on.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    vpn: Option<Arc<istmo_vpn::VpnClient>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     autostart: Option<Arc<istmo_autostart::AutostartClient>>,
     dismiss: RefCell<Option<Rc<dyn Fn()>>>,
@@ -80,6 +84,11 @@ impl IstmoPlatform {
             device_info: istmo::plugins::DeviceInfoClient::from_runtime(runtime)
                 .inspect_err(|e| log::warn!("device info unavailable: {e}"))
                 .ok(),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            vpn: istmo_vpn::VpnClient::from_runtime(runtime)
+                .inspect_err(|e| log::warn!("VPN plugin unavailable: {e}"))
+                .ok()
+                .map(Arc::new),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             autostart: istmo_autostart::AutostartClient::from_runtime(runtime)
                 .inspect_err(|e| log::warn!("autostart unavailable: {e}"))
@@ -240,6 +249,163 @@ impl Platform for IstmoPlatform {
         let dismiss = self.dismiss.borrow().clone();
         if let Some(dismiss) = dismiss {
             dismiss();
+        }
+    }
+
+    fn autostart(&self) -> Later<Option<bool>> {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(client) = self.autostart.clone() {
+            let status = offload("acequia-autostart", move || async move {
+                client
+                    .status()
+                    .await
+                    .inspect_err(|e| log::warn!("autostart unreadable: {e}"))
+                    .ok()
+                    .map(|state| state == istmo_autostart::AutostartState::Enabled)
+            });
+            return Box::pin(async move { status.await.ok().flatten() });
+        }
+        Box::pin(async { None })
+    }
+
+    fn background_controls(&self) -> bool {
+        #[cfg(target_os = "android")]
+        return self.vpn.is_some();
+        #[cfg(not(target_os = "android"))]
+        false
+    }
+
+    fn background(&self) -> Later<BackgroundState> {
+        let notifications = self.notifications.clone();
+        let opener = self.opener.clone();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let vpn = self.vpn.clone();
+        let state = offload("acequia-background", move || async move {
+            let notifications = notification_permission(notifications, false).await;
+            let vendor_autostart = match opener {
+                Some(opener) => opener
+                    .has_settings(istmo_opener::SettingsPage::VendorAutostart)
+                    .await
+                    .unwrap_or(false),
+                None => false,
+            };
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let (battery, always_on) = match vpn {
+                Some(vpn) => (
+                    vpn.battery_optimization()
+                        .await
+                        .map_or(BatteryState::NotApplicable, battery_state),
+                    vpn.always_on().await.ok().map(|state| state.enabled),
+                ),
+                None => (BatteryState::NotApplicable, None),
+            };
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let (battery, always_on) = (BatteryState::NotApplicable, None);
+            BackgroundState {
+                notifications,
+                battery,
+                always_on,
+                vendor_autostart,
+            }
+        });
+        Box::pin(async move { state.await.unwrap_or_default() })
+    }
+
+    fn request_notifications(&self) -> Later<NotificationAccess> {
+        let client = self.notifications.clone();
+        let access = offload("acequia-notification-permission", move || {
+            notification_permission(client, true)
+        });
+        Box::pin(async move { access.await.unwrap_or_default() })
+    }
+
+    fn request_battery_exemption(&self) -> Later<BatteryState> {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(vpn) = self.vpn.clone() {
+            let battery = offload("acequia-battery", move || async move {
+                vpn.request_battery_exemption()
+                    .await
+                    .inspect_err(|e| log::warn!("battery exemption not asked: {e}"))
+                    .map_or(BatteryState::NotApplicable, battery_state)
+            });
+            return Box::pin(async move { battery.await.unwrap_or_default() });
+        }
+        Box::pin(async { BatteryState::NotApplicable })
+    }
+
+    fn open_settings(&self, page: SystemPage) {
+        let Some(client) = self.opener.clone() else {
+            return;
+        };
+        detach("acequia-open-settings", move || async move {
+            if let Err(e) = client.open_settings(settings_page(page)).await {
+                log::warn!("could not open the settings page {page:?}: {e}");
+            }
+        });
+    }
+}
+
+/// The notification permission as the interface tells it apart.
+const fn notification_access(state: istmo_notifications::PermissionState) -> NotificationAccess {
+    use istmo_notifications::PermissionState;
+    match state {
+        PermissionState::Granted | PermissionState::Provisional | PermissionState::Ephemeral => {
+            NotificationAccess::Granted
+        }
+        PermissionState::Denied => NotificationAccess::Denied,
+        PermissionState::NotDetermined => NotificationAccess::NotDetermined,
+        // Later states: nothing the interface can ask for.
+        PermissionState::NotRequired | PermissionState::Unavailable | _ => {
+            NotificationAccess::NotRequired
+        }
+    }
+}
+
+/// The battery state as the interface tells it apart.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const fn battery_state(battery: istmo_vpn::BatteryOptimization) -> BatteryState {
+    use istmo_vpn::BatteryOptimization;
+    match battery {
+        BatteryOptimization::Unrestricted => BatteryState::Unrestricted,
+        BatteryOptimization::Optimized => BatteryState::Optimized,
+        BatteryOptimization::Restricted => BatteryState::Restricted,
+        BatteryOptimization::NotApplicable => BatteryState::NotApplicable,
+    }
+}
+
+const fn settings_page(page: SystemPage) -> istmo_opener::SettingsPage {
+    use istmo_opener::SettingsPage;
+    match page {
+        SystemPage::App => SettingsPage::App,
+        SystemPage::AppNotifications => SettingsPage::AppNotifications,
+        SystemPage::Vpn => SettingsPage::Vpn,
+        SystemPage::BatteryOptimization => SettingsPage::BatteryOptimization,
+        SystemPage::VendorAutostart => SettingsPage::VendorAutostart,
+    }
+}
+
+/// The notification permission now, asking first when `ask` and it was
+/// never asked.
+async fn notification_permission(
+    client: Option<Arc<NotificationsClient>>,
+    ask: bool,
+) -> NotificationAccess {
+    let Some(client) = client else {
+        return NotificationAccess::NotRequired;
+    };
+    let status = if ask {
+        client
+            .ensure_permission(istmo_notifications::PermissionRequest::default())
+            .await
+            .map_err(|e| e.to_string())
+    } else {
+        client.permission().await.map_err(|e| e.to_string())
+    };
+    match status {
+        Ok(status) => notification_access(status.state),
+        Err(e) => {
+            log::warn!("notification permission unreadable: {e}");
+            NotificationAccess::NotRequired
         }
     }
 }

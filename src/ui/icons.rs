@@ -35,6 +35,7 @@ icons! {
     Activity => "activity" @ 18.,
     Alert => "alert" @ 22.,
     Ban => "ban" @ 12.,
+    Battery => "battery" @ 24.,
     Bell => "bell" @ 18.,
     Building => "building" @ 16.,
     Check => "check" @ 14.,

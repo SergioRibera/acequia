@@ -7,6 +7,7 @@
     reason = "Freya components hold elements and callbacks without Debug"
 )]
 
+pub mod background;
 pub mod icons;
 pub mod kit;
 pub mod measure;

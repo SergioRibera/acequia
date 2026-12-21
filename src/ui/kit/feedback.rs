@@ -42,7 +42,7 @@ pub struct Banner {
     tone: Tone,
     title: String,
     body: String,
-    action: Option<(String, Action)>,
+    actions: Vec<(String, Action)>,
     icon: Option<IconName>,
 }
 
@@ -52,13 +52,15 @@ impl Banner {
             tone,
             title: title.into(),
             body: body.into(),
-            action: None,
+            actions: Vec::new(),
             icon: None,
         }
     }
+    /// Adds an action link; a second one sits next to the first ("Más
+    /// tarde" after "Corregir").
     #[must_use]
     pub fn action(mut self, label: impl Into<String>, action: impl FnMut() + 'static) -> Self {
-        self.action = Some((label.into(), Action::new(action)));
+        self.actions.push((label.into(), Action::new(action)));
         self
     }
     #[must_use]
@@ -94,11 +96,13 @@ impl Component for Banner {
                     .maybe(!self.body.is_empty(), |r| {
                         r.child(text(self.body.clone(), 13., 400, p.ink).width(Size::fill()))
                     })
-                    .maybe_child(
-                        self.action
-                            .clone()
-                            .map(|(label, action)| TextLink::new(label, ink, action)),
-                    ),
+                    .maybe(!self.actions.is_empty(), |r| {
+                        let mut links = rect().horizontal().spacing(16.);
+                        for (label, action) in self.actions.clone() {
+                            links = links.child(TextLink::new(label, ink, action));
+                        }
+                        r.child(links)
+                    }),
             )
     }
 }
@@ -230,6 +234,8 @@ pub fn modal_sized(
     content: Element,
 ) -> Rect {
     let dismiss = on_dismiss;
+    // A bottom sheet goes away when the scrim above it is tapped.
+    let scrim_dismiss = dismiss.clone();
     rect()
         .position(Position::new_global().top(0.).left(0.))
         .layer(Layer::Overlay)
@@ -252,10 +258,14 @@ pub fn modal_sized(
                 dismiss.call();
             }
         })
+        .maybe(sheet, |r| r.on_press(move |_| scrim_dismiss.call()))
         .child(
             rect()
                 .width(Size::fill())
                 .max_width(Size::px(if sheet { 600. } else { width }))
+                .maybe(sheet, |r| {
+                    r.on_press(|e: Event<PressEventData>| e.stop_propagation())
+                })
                 .background(palette.surface)
                 .padding(if sheet {
                     Gaps::new(8., 20., 34., 20.)
