@@ -1,11 +1,12 @@
-//! Secrets shown once (`SecretField`) and the status-code column of
-//! activity and delivery rows (design/integrations.md section 7).
+//! Pieces of page 10 (design/integrations.md section 7): secrets shown
+//! once (`SecretField`), the status-code column of activity and delivery
+//! rows, and the list row of tokens, webhooks and deliveries.
 
 use std::time::Duration;
 
 use freya::prelude::*;
 
-use super::{Action, fade, interactive, line, mono, use_interaction};
+use super::{Action, ChipItem, ChipTone, Toggle, fade, interactive, line, mono, text, use_interaction};
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::theme::{MONO_FAMILY, Palette, use_look};
 
@@ -222,4 +223,166 @@ pub fn status_tile(status: Option<u16>, p: Palette) -> Rect {
                 .color(ink)
                 .max_lines(1),
         )
+}
+
+/// What leads a [`ListRow`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ListLead {
+    /// A 36 px tile with an icon; `accent` for live items.
+    Icon { icon: IconName, accent: bool },
+    /// The [`status_tile`] of a call or delivery.
+    Status(Option<u16>),
+}
+
+/// What ends a [`ListRow`].
+#[derive(Clone, PartialEq, Debug)]
+pub enum ListEnd {
+    Chevron,
+    /// An on/off switch of its own (W02), beside the row's press.
+    Switch { on: bool, action: Action },
+    Nothing,
+}
+
+/// `ListRow`: lead tile, title (mono for names and routes), one or two
+/// lines and state chips, ending in a chevron or a switch.
+#[derive(Clone, PartialEq)]
+pub struct ListRow {
+    lead: ListLead,
+    title: String,
+    mono: bool,
+    lines: Vec<String>,
+    chips: Vec<(String, ChipTone)>,
+    end: ListEnd,
+    on_press: Option<Action>,
+}
+
+impl ListRow {
+    #[must_use]
+    pub fn new(lead: ListLead, title: impl Into<String>) -> Self {
+        Self {
+            lead,
+            title: title.into(),
+            mono: false,
+            lines: Vec::new(),
+            chips: Vec::new(),
+            end: ListEnd::Nothing,
+            on_press: None,
+        }
+    }
+    /// The title in 13/500 mono (token names, routes).
+    #[must_use]
+    pub const fn mono(mut self) -> Self {
+        self.mono = true;
+        self
+    }
+    #[must_use]
+    pub fn line(mut self, line: impl Into<String>) -> Self {
+        let line = line.into();
+        if !line.is_empty() {
+            self.lines.push(line);
+        }
+        self
+    }
+    #[must_use]
+    pub fn chip(mut self, label: impl Into<String>, tone: ChipTone) -> Self {
+        self.chips.push((label.into(), tone));
+        self
+    }
+    #[must_use]
+    pub fn end(mut self, end: ListEnd) -> Self {
+        self.end = end;
+        self
+    }
+    /// Opens the item; the row ends in a chevron unless it has a switch.
+    #[must_use]
+    pub fn on_press(mut self, action: impl FnMut() + 'static) -> Self {
+        self.on_press = Some(Action::new(action));
+        if self.end == ListEnd::Nothing {
+            self.end = ListEnd::Chevron;
+        }
+        self
+    }
+}
+
+impl Component for ListRow {
+    fn render(&self) -> impl IntoElement {
+        let look = use_look();
+        let p = look.palette;
+        let state = use_interaction();
+        let pressable = self.on_press.is_some();
+        let bg = if *state.hovered.read() && pressable {
+            p.ground
+        } else {
+            p.surface
+        };
+        let lead: Element = match self.lead {
+            ListLead::Icon { icon, accent } => rect()
+                .width(Size::px(36.))
+                .height(Size::px(36.))
+                .corner_radius(10.)
+                .background(if accent { p.accent_subtle } else { p.sunken })
+                .center()
+                .child(Icon::new(
+                    icon,
+                    18.,
+                    if accent { p.accent_ink } else { p.ink_muted },
+                ))
+                .into_element(),
+            ListLead::Status(code) => status_tile(code, p).into_element(),
+        };
+        let title: Element = if self.mono {
+            mono(self.title.clone(), 13., p.ink)
+                .font_weight(500)
+                .into_element()
+        } else {
+            line(self.title.clone(), look.form.body(), 600, p.ink).into_element()
+        };
+        let mut middle = rect().width(Size::flex(1.)).spacing(2.).child(title);
+        for l in &self.lines {
+            middle = middle.child(text(l.clone(), 12., 400, p.ink_subtle).width(Size::fill()));
+        }
+        if !self.chips.is_empty() {
+            let mut chips = rect()
+                .horizontal()
+                .spacing(6.)
+                .padding((2., 0., 0., 0.));
+            for (label, tone) in &self.chips {
+                chips = chips.child(ChipItem::new(label.clone()).tone(*tone));
+            }
+            middle = middle.child(chips);
+        }
+        let end: Option<Element> = match &self.end {
+            ListEnd::Chevron => {
+                Some(Icon::new(IconName::ChevronRight, 16., p.ink_subtle).into_element())
+            }
+            ListEnd::Switch { on, action } => {
+                let action = action.clone();
+                Some(
+                    Toggle::new(*on, self.title.clone())
+                        .on_change(move || action.call())
+                        .into_element(),
+                )
+            }
+            ListEnd::Nothing => None,
+        };
+        let el = rect()
+            .horizontal()
+            .content(Content::flex())
+            .cross_align(Alignment::center())
+            .spacing(10.)
+            .width(Size::fill())
+            .padding((10., 12., 10., 12.))
+            .background(bg)
+            .a11y_alt(self.title.clone())
+            .child(lead)
+            .child(middle)
+            .maybe_child(end);
+        interactive(
+            el,
+            state,
+            pressable,
+            AccessibilityRole::Link,
+            self.on_press.clone(),
+        )
+    }
 }

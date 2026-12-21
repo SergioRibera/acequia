@@ -252,6 +252,7 @@ impl Component for Root {
                 held_invite: State::create(None),
                 background: State::create(None),
                 background_flow: State::create(screens::background::Flow::default()),
+                integrations: screens::integrations::Drafts::create(),
             }
         });
         // Every change of the app's own settings is written at once, so

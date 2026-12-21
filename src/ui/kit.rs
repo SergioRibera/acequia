@@ -9,7 +9,7 @@ mod invite;
 mod networks;
 mod rows;
 mod rules;
-mod secret;
+mod integrations;
 
 pub use choice::*;
 pub use chrome::*;
@@ -19,7 +19,7 @@ pub use invite::*;
 pub use networks::*;
 pub use rows::*;
 pub use rules::*;
-pub use secret::*;
+pub use integrations::*;
 
 use std::cell::RefCell;
 use std::rc::Rc;
