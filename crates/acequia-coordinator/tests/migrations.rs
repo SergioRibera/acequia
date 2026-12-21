@@ -1,0 +1,273 @@
+//! Upgrades of the database schema. For every migration N, a database is
+//! created at the first schema, filled with an organization, people, a
+//! group, devices and a policy written as that schema stores them, taken
+//! to migration N, and then upgraded by the coordinator to the current
+//! schema: the coordinator must open it and serve the same directory and
+//! the same access. Runs on SQLite and on Postgres when
+//! `ACEQUIA_TEST_POSTGRES` names a server (`just test-postgres`).
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test bodies and helpers outside #[test] functions panic on failures"
+)]
+
+#[path = "coordinator/support.rs"]
+#[expect(
+    dead_code,
+    reason = "shared with the coordinator tests; not every helper is used here"
+)]
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use acequia_coordinator::Coordinator;
+use acequia_coordinator::keys::OrgKeyFile;
+use acequia_coordinator::store::{Backend, Store};
+use acequia_core::{DeviceId, GroupId, LocalId, OrgId, OrgSigningKey, UserId};
+use sqlx::AnyPool;
+use sqlx::migrate::Migrator;
+use support::{Db, ManualClock};
+
+/// When the rows were written (Unix seconds).
+const CREATED: i64 = 1_797_000_000;
+
+/// The organization of the fixture.
+fn org_key() -> OrgSigningKey {
+    OrgSigningKey::from_secret(&[9; 32])
+}
+
+fn org() -> OrgId {
+    org_key().public_key().org_id()
+}
+
+fn local(n: u8) -> LocalId {
+    LocalId::from([n; 16])
+}
+
+const ANA: u8 = 1;
+const BEA: u8 = 2;
+const DEVS: u8 = 3;
+const LAPTOP: u8 = 4;
+const SERVER: u8 = 5;
+
+/// The migrations of `backend`, in order.
+fn migrations(backend: Backend) -> Vec<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("migrations")
+        .join(match backend {
+            Backend::Sqlite => "sqlite",
+            Backend::Postgres => "postgres",
+        });
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Applies the first `count` migrations of `backend` to `pool`, as a
+/// coordinator built when they were the latest would have.
+async fn migrate_to(pool: &AnyPool, backend: Backend, count: usize) {
+    let dir = tempfile::tempdir().unwrap();
+    for file in migrations(backend).iter().take(count) {
+        std::fs::copy(file, dir.path().join(file.file_name().unwrap())).unwrap();
+    }
+    Migrator::new(dir.path())
+        .await
+        .unwrap()
+        .run(pool)
+        .await
+        .unwrap();
+}
+
+/// Writes the fixture with the columns of the first schema only: what a
+/// deployment of the first release holds.
+async fn fill_first_schema(pool: &AnyPool) {
+    let org_blob = org().as_bytes().to_vec();
+    let key = org_key().public_key();
+    let group = GroupId::new(org(), local(DEVS));
+    let policy = format!(
+        "permit (principal in Acequia::Group::\"{group}\", \
+         action == Acequia::Action::\"connect\", \
+         resource in Acequia::Group::\"{group}\");\n"
+    );
+    sqlx::query(
+        "INSERT INTO orgs (id, domain, public_key, revision, created_at) VALUES ($1, $2, $3, 1, $4)",
+    )
+    .bind(org_blob.clone())
+    .bind("acme.example")
+    .bind(key.as_bytes().to_vec())
+    .bind(CREATED)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (user, name, admin) in [(ANA, "ana", 1_i64), (BEA, "bea", 0)] {
+        sqlx::query(
+            "INSERT INTO users (org, id, name, placeholder, admin, created_at) \
+             VALUES ($1, $2, $3, 0, $4, $5)",
+        )
+        .bind(org_blob.clone())
+        .bind(local(user).as_bytes().to_vec())
+        .bind(name)
+        .bind(admin)
+        .bind(CREATED)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO groups (org, id, name, created_at) VALUES ($1, $2, 'devs', $3)")
+        .bind(org_blob.clone())
+        .bind(local(DEVS).as_bytes().to_vec())
+        .bind(CREATED)
+        .execute(pool)
+        .await
+        .unwrap();
+    for user in [ANA, BEA] {
+        sqlx::query("INSERT INTO user_groups (org, user_id, group_id) VALUES ($1, $2, $3)")
+            .bind(org_blob.clone())
+            .bind(local(user).as_bytes().to_vec())
+            .bind(local(DEVS).as_bytes().to_vec())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    for (device, name, owner) in [(LAPTOP, "laptop", ANA), (SERVER, "server", BEA)] {
+        sqlx::query(
+            "INSERT INTO devices (org, id, name, public_key, owner, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(org_blob.clone())
+        .bind(local(device).as_bytes().to_vec())
+        .bind(name)
+        .bind(vec![device; 32])
+        .bind(local(owner).as_bytes().to_vec())
+        .bind(CREATED)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO policies (org, version, source, created_at) VALUES ($1, 1, $2, $3)")
+        .bind(org_blob)
+        .bind(policy)
+        .bind(CREATED)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A fresh database URL on `db`, or `None` when Postgres is not set up.
+async fn database(db: Db, dir: &Path) -> Option<String> {
+    match db {
+        Db::Sqlite => Some(format!(
+            "sqlite:{}?mode=rwc",
+            dir.join("coordinator.db").display()
+        )),
+        Db::Postgres => {
+            let Ok(server) = std::env::var(support::POSTGRES_ENV) else {
+                eprintln!(
+                    "{} is not set; Postgres variant skipped",
+                    support::POSTGRES_ENV
+                );
+                return None;
+            };
+            Some(support::fresh_database(&server).await)
+        }
+    }
+}
+
+/// A database stopped at migration `stop`, then upgraded by the
+/// coordinator.
+async fn upgrade_from(db: Db, stop: usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(url) = database(db, dir.path()).await else {
+        return;
+    };
+    sqlx::any::install_default_drivers();
+    let backend = Backend::from_url(&url).unwrap();
+    let pool = AnyPool::connect(&url).await.unwrap();
+    migrate_to(&pool, backend, 1).await;
+    fill_first_schema(&pool).await;
+    migrate_to(&pool, backend, stop).await;
+    pool.close().await;
+
+    // The coordinator of this build opens it and upgrades it.
+    let store = Store::connect(&url, 2).await.unwrap();
+    store.migrate().await.unwrap();
+    // A second start finds nothing to do.
+    store.migrate().await.unwrap();
+    let key_file = OrgKeyFile::from(dir.path().join("state").join("org.key"));
+    key_file.create(&org_key()).unwrap();
+    let clock = ManualClock::default();
+    clock.advance(CREATED + 3_600);
+    let coordinator = Coordinator::open(store.clone(), &key_file, clock)
+        .await
+        .unwrap();
+
+    // The directory survived.
+    let ana = coordinator.user("ana").await.unwrap();
+    assert_eq!(ana.id, UserId::new(org(), local(ANA)));
+    coordinator.user("bea").await.unwrap();
+    let devs = coordinator.group("devs").await.unwrap();
+    assert_eq!(devs.id, GroupId::new(org(), local(DEVS)));
+    let devices = coordinator.devices().await.unwrap();
+    assert_eq!(devices.len(), 2, "after migration {stop}");
+
+    // So did access: the laptop reaches the server through the policy.
+    let laptop = DeviceId::new(org(), local(LAPTOP));
+    let server = DeviceId::new(org(), local(SERVER));
+    let netmap = coordinator.netmap(laptop).await.unwrap();
+    assert!(
+        netmap.peers.contains_key(&server),
+        "after migration {stop}: the policy no longer pairs the devices"
+    );
+
+    // An administrator of the first schema is an owner now.
+    let pool = AnyPool::connect(&url).await.unwrap();
+    let owners: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM role_members WHERE role = 'owner'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(owners, 1, "after migration {stop}");
+    pool.close().await;
+    store.close().await;
+}
+
+/// Every stop from the first migration to the current one.
+async fn every_stop(db: Db) {
+    let count = migrations(match db {
+        Db::Sqlite => Backend::Sqlite,
+        Db::Postgres => Backend::Postgres,
+    })
+    .len();
+    assert!(count > 1, "migrations are found");
+    for stop in 1..=count {
+        upgrade_from(db, stop).await;
+    }
+}
+
+mod sqlite {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn upgrades_from_every_migration() {
+        super::every_stop(super::Db::Sqlite).await;
+    }
+}
+
+mod postgres {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn upgrades_from_every_migration() {
+        super::every_stop(super::Db::Postgres).await;
+    }
+}
+
+#[test]
+fn both_backends_have_the_same_migrations() {
+    let names = |backend| {
+        migrations(backend)
+            .iter()
+            .map(|path| path.file_name().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(Backend::Sqlite), names(Backend::Postgres));
+}

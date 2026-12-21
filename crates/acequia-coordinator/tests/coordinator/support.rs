@@ -150,7 +150,7 @@ impl Harness {
 }
 
 /// Creates an empty database on the Postgres server and returns its URL.
-async fn fresh_database(server: &str) -> String {
+pub(crate) async fn fresh_database(server: &str) -> String {
     use sqlx::Connection as _;
     sqlx::any::install_default_drivers();
     let name = format!("acequia_test_{}", acequia_core::LocalId::random().unwrap());
