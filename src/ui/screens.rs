@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod analytics;
 pub mod background;
+pub mod disclosure;
 pub mod dns;
 pub mod ended;
 pub mod integrations;
@@ -67,7 +68,7 @@ pub fn screen(route: &Route) -> Element {
         | Route::JoinAddress
         | Route::ChooseAccess(_)
         | Route::InviteCode
-        | Route::VpnPermission => onboarding::step(route).into_element(),
+        | Route::VpnPermission(_) => onboarding::step(route).into_element(),
         Route::Admin => admin::AdminHome.into_element(),
         Route::Approvals => admin::ApprovalsScreen.into_element(),
         Route::Invites => invites::InvitesScreen.into_element(),

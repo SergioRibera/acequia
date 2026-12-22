@@ -435,8 +435,8 @@ fn lab_join_from_a_link_reaches_done() {
     // MJ03 replaces J02 under the same button: press again until it goes.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while h.has("Falta un permiso del sistema") && std::time::Instant::now() < deadline {
-        if h.has("Continuar") {
-            h.click("Continuar");
+        if h.has("Aceptar y continuar") {
+            h.click("Aceptar y continuar");
         }
         h.wait(100);
     }
@@ -470,8 +470,10 @@ fn lab_a_reopened_phone_shows_its_network_while_off() {
     crate::shows_in_time(&mut h, "telefono-nuevo", Duration::from_secs(3));
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !h.has("Ya estás en Laboratorio") && std::time::Instant::now() < deadline {
-        if h.has("Continuar") {
-            h.click("Continuar");
+        for button in ["Continuar", "Aceptar y continuar"] {
+            if h.has(button) {
+                h.click(button);
+            }
         }
         h.wait(100);
     }

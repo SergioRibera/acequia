@@ -1192,7 +1192,7 @@ fn join_on_phones() {
     h.click("Continuar");
     assert!(h.has("Falta un permiso del sistema"), "{:?}", h.texts());
     h.shot("MJ03-permiso-de-vpn-explicacion-movil");
-    h.click("Continuar");
+    h.click("Aceptar y continuar");
     assert!(h.has("Ya estás en Acme"), "{:?}", h.texts());
     h.shot("MJ04-unirse-listo-movil");
     let mut h = Harness::new(phone(opts(Scenario::Onboarding, None)));

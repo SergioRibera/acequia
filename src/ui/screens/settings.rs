@@ -20,9 +20,6 @@ use crate::ui::shell::{Exported, use_platform};
 use crate::ui::store::{detach, run, use_backend, use_live_load, use_load, use_store};
 use crate::ui::theme::{ThemeMode, use_look};
 
-/// The privacy policy (`PRIVACY.md`), published with the source.
-const PRIVACY_POLICY_URL: &str = "https://github.com/SergioRibera/acequia/blob/main/PRIVACY.md";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SettingsScreen;
 
@@ -175,7 +172,7 @@ impl Component for SettingsScreen {
             NavRow::new(IconName::Lock, t!("settings-privacy"))
                 .on_press({
                     let platform = platform;
-                    move || platform.open(PRIVACY_POLICY_URL)
+                    move || platform.open(super::disclosure::PRIVACY_POLICY_URL)
                 })
                 .into_element(),
         ];

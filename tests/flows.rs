@@ -476,8 +476,43 @@ fn scan_an_invite_on_a_phone() {
     h.click("Unirme a Acme");
     h.click("Continuar");
     assert!(h.has("Falta un permiso del sistema"), "{:?}", h.texts());
+    // Said before the system asks: what the server receives, the policy,
+    // and nothing sent until it is accepted.
+    assert!(h.has("Qué recibe el servidor de Acme"), "{:?}", h.texts());
+    assert!(h.has("Sus direcciones de red"), "{:?}", h.texts());
+    h.click("Política de privacidad");
+    assert!(
+        h.platform
+            .opened
+            .borrow()
+            .iter()
+            .any(|u| u.ends_with("PRIVACY.md"))
+    );
+    h.click("Ahora no");
+    assert!(!h.has("Falta un permiso del sistema"), "{:?}", h.texts());
     h.click("Continuar");
+    h.click("Aceptar y continuar");
     assert!(h.has("Ya estás en Acme"), "{:?}", h.texts());
+}
+
+/// Signing in on a phone starts the VPN too: the same explanation first.
+#[test]
+fn a_phone_accepts_before_signing_in() {
+    let mut o = opts(Scenario::Onboarding, None);
+    o.form = acequia::ui::theme::FormFactor::Phone;
+    let mut h = Harness::new(o);
+    h.click("Unirme a una red");
+    h.click("acequia.tu-dominio.com");
+    h.type_text("acequia.acme.example");
+    h.key(Key::Named(NamedKey::Enter));
+    h.click("Continuar con GitHub");
+    assert!(
+        h.has("Qué recibe el servidor de tu organización"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("Aceptar y continuar");
+    assert!(h.has("Esperando aprobación"), "{:?}", h.texts());
 }
 
 #[test]
