@@ -40,11 +40,12 @@ not degrade services.
 | Version | Supported |
 |---|---|
 | Latest release | Yes |
-| The release before it | Security fixes for 3 months after a new release |
-| Older releases, `main` between releases | No |
+| The minor release before it | Security fixes for 3 months after a new minor release |
+| Older releases, pre-releases, `main` between releases | No |
 
 Platforms in "preview" (macOS, Windows) and iOS receive fixes on a best
-effort basis until they are declared supported.
+effort basis until they are declared supported. Nothing has been released yet;
+the [release policy](docs/release-policy.md) has the details.
 
 ## Scope
 

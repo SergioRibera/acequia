@@ -1,12 +1,15 @@
 # Upgrading
 
-Before 1.0 acequia gives **no compatibility guarantee** between versions:
-the control protocol, the replica messages, the service's IPC, invite links
-and the state files were changed in place while nothing had shipped.
-Freezing them and writing the skew policy is item P-1 of
-docs/production-readiness.md; until it lands, upgrade every coordinator
-and every device to the same release. A peer on another protocol version
-is refused at the hello (`UnsupportedVersion`), not misread.
+Upgrade the coordinators first, then the devices. Devices may stay one
+minor release behind or ahead of the coordinator while you do it; what
+each pair of versions can do together is in
+[compatibility.md](../compatibility.md#4-version-skew), and which versions
+get fixes in the [release policy](../release-policy.md).
+
+No version has been released yet, so no upgrade between two releases has
+been tried. What is tested is the package upgrade below (the same binaries
+repackaged as a newer version), and databases of every earlier migration
+opened by the current coordinator.
 
 ## Packages
 
@@ -53,8 +56,10 @@ So, for every coordinator upgrade:
 
 Every replica migrates the shared database when it starts, and a replica
 on the older binary cannot start against a database the newer one
-migrated. Mixed versions are not supported. Upgrade a replicated
-coordinator as one unit:
+migrated. A replica already running keeps running, and two adjacent minor
+releases are meant to share a database while you upgrade them one by one,
+unless the release notes say otherwise. That has not been tried between
+releases, so the safe way is to upgrade them as one unit:
 
 1. Back up the database and the key files.
 2. Stop every replica (`systemctl stop acequia-coordinator` on each).
@@ -68,12 +73,15 @@ netmaps.
 
 ## Devices
 
-Upgrade the client and node packages (or the Android app) to the same
-release as the coordinators. The service keeps every saved network, its
-keys and preferences across the upgrade. A device on another protocol
-version than its coordinator stops its session with an "unsupported
-version" error instead of running half-compatible; upgrading it fixes
-that.
+Upgrade the client and node packages (or the Android app) after the
+coordinators. The service keeps every saved network, its keys and
+preferences across the upgrade. A device and a coordinator without a
+common protocol version stop at the start of the session with an
+"unsupported version" error; every 1.x release speaks version 1, so that
+is only for a future major release.
+
+Do not downgrade: an older service refuses state files a newer one wrote,
+and leaves them untouched.
 
 ## Removing
 
