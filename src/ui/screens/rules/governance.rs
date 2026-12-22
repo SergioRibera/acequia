@@ -9,15 +9,15 @@ use super::super::{loaded, page, pair, show_more};
 use super::Draft;
 use crate::backend::{
     Change, Condition, DeviceId, ExitApproval, GroupId, HistoryFilter, ListTone, Moment, Page,
-    Peer, PolicyVersion, Role, RuleId, Verdict,
+    Peer, PolicyVersion, Role, RuleFilter, RuleId, Verdict,
 };
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
-    Action, Banner, Btn, CardMode, ChipItem, ChipTone, EmptyState, PeerRow, PillTone, ResultEnd,
-    ResultRow, RuleCard, SearchField, Segmented, Snack, StackHeader, Tag, TextLink, TileTone,
-    Toggle, Tone, ValueField, action_bar, caps, card, condition, device_icon, effect_tag, hint,
-    interactive, keyed, lead, line, note, pill, rows, stat_row, text, tile, use_interaction,
-    verdict,
+    Action, Banner, Btn, CardMode, ChipItem, ChipTone, EmptyState, ListLead, ListRow, PeerRow,
+    PillTone, ResultEnd, ResultRow, RuleCard, SearchField, Segmented, Snack, StackHeader, Tag,
+    TextLink, TileTone, Toggle, Tone, ValueField, action_bar, caps, card, condition, device_icon,
+    effect_tag, hint, interactive, keyed, lead, line, note, pill, rows, stat_row, text, tile,
+    use_interaction, verdict,
 };
 use crate::ui::nav::Route;
 use crate::ui::store::{Load, use_backend, use_load, use_pages, use_store};
@@ -345,6 +345,67 @@ impl Component for CheckAccessScreen {
     }
 }
 
+/// Rule chooser of the history: a searchable list until one is picked,
+/// then the pick, which opens the list again.
+#[derive(Clone, PartialEq)]
+struct RulePicker {
+    chosen: State<Option<(RuleId, String)>>,
+}
+
+impl Component for RulePicker {
+    fn render(&self) -> impl IntoElement {
+        let p = use_look().palette;
+        let mut chosen = self.chosen;
+        let query = use_state(String::new);
+        let rules =
+            use_load(move |b| b.rules_list(RuleFilter::All, query.read().trim().to_lowercase()));
+        let icon = |accent| ListLead::Icon {
+            icon: IconName::ShieldCheck,
+            accent,
+        };
+        let el = rect().width(Size::fill()).spacing(6.);
+        if let Some((_, name)) = &*chosen.read() {
+            let pick = ListRow::new(icon(true), name.clone())
+                .line(t!("governance-choose-another-rule"))
+                .on_press(move || chosen.set(None));
+            return el.child(rows(p, vec![pick.into_element()]));
+        }
+        el.child(SearchField::new(
+            query,
+            t!("rules-search-rules-groups-or-people"),
+        ))
+        .children(loaded(
+            &rules.state.read(),
+            p,
+            move || rules.reload(),
+            |list| {
+                if list.rules.is_empty() {
+                    let wanted = query.read().trim().to_owned();
+                    let why = if wanted.is_empty() {
+                        t!("governance-no-rules-yet").to_owned()
+                    } else {
+                        t!("admin-nothing-matches", read = wanted)
+                    };
+                    return vec![hint(why, p).into_element()];
+                }
+                let items = list
+                    .rules
+                    .iter()
+                    .map(|rule| {
+                        let (id, name) = (rule.id, rule.name.clone());
+                        keyed(
+                            id.0,
+                            ListRow::new(icon(false), name.clone())
+                                .on_press(move || chosen.set(Some((id, name.clone())))),
+                        )
+                    })
+                    .collect();
+                vec![rows(p, items).into_element()]
+            },
+        ))
+    }
+}
+
 /// P20 Historial de reglas.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct HistoryScreen;
@@ -354,10 +415,11 @@ impl Component for HistoryScreen {
         let p = use_look().palette;
         let store = use_store();
         let mut filter = use_state(|| 0_usize);
+        let chosen = use_state(|| None::<(RuleId, String)>);
         let history = use_pages(move |b, shown: &[PolicyVersion]| {
-            let filter = match *filter.read() {
-                1 => HistoryFilter::Mine,
-                2 => HistoryFilter::Rule(RuleId(2)),
+            let filter = match (*filter.read(), &*chosen.read()) {
+                (1, _) => HistoryFilter::Mine,
+                (2, Some((rule, _))) => HistoryFilter::Rule(*rule),
                 _ => HistoryFilter::All,
             };
             b.history(filter, shown.last().map(|v| v.version))
@@ -387,6 +449,16 @@ impl Component for HistoryScreen {
             );
         }
         let mut body = vec![chips.into_element()];
+        if current == 2 {
+            body.push(RulePicker { chosen }.into_element());
+            if chosen.read().is_none() {
+                return page(
+                    StackHeader::new(t!("governance-rule-history"), store.back_action()),
+                    body,
+                    None,
+                );
+            }
+        }
         body.extend(loaded(
             &history.state.read(),
             p,

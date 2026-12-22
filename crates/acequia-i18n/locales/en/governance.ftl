@@ -121,3 +121,5 @@ governance-groups-joiner = {" "}and{" "}
 governance-on-suffix = {""} on
 governance-search-devices = Search devices
 governance-search-to-find-others = These are the first 50. Search to find others.
+governance-choose-another-rule = Choose another rule
+governance-no-rules-yet = There are no rules yet.

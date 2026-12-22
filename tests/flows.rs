@@ -977,6 +977,31 @@ fn keyboard_navigation() {
     h.key(Key::Named(NamedKey::Escape));
 }
 
+/// "De una regla" asks which one and shows that rule's changes only.
+#[test]
+fn history_of_one_rule_asks_which() {
+    let mut h = Harness::new(opts(Scenario::Admin, Some((Tab::Admin, Route::History))));
+    assert!(
+        h.has("v16") && h.has("v15") && h.has("v14"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("De una regla");
+    assert!(
+        !h.has("v16"),
+        "nothing before a rule is picked: {:?}",
+        h.texts()
+    );
+    h.shot("P20-historial-elegir-regla");
+    h.click("contratistas bloquea prod-db");
+    h.wait(300);
+    assert!(h.has("v14"), "{:?}", h.texts());
+    assert!(!h.has("v16") && !h.has("v15"), "{:?}", h.texts());
+    h.shot("P20-historial-de-una-regla");
+    h.click("Elegir otra regla");
+    assert!(!h.has("v14"));
+}
+
 #[test]
 fn auditor_cannot_change_rules() {
     let mut h = Harness::new(opts(Scenario::Auditor, Some((Tab::Admin, Route::Rules))));
