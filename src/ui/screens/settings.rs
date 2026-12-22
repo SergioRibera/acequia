@@ -813,10 +813,9 @@ impl DiagnosticsBundle {
         }
         text.push('\n');
         text.push_str(&self.report.to_text());
-        text.push_str(&format!(
-            "\n== acequia-app log ({} lines) ==\n",
-            self.app_logs.len()
-        ));
+        text.push_str("\n== acequia-app log (");
+        text.push_str(&self.app_logs.len().to_string());
+        text.push_str(" lines) ==\n");
         for line in &self.app_logs {
             text.push_str(line);
             text.push('\n');

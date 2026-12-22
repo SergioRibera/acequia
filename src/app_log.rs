@@ -1,7 +1,7 @@
 //! The app's own recent log lines, kept in memory for the diagnostics
 //! report next to its crashes.
 //!
-//! The app logs through `log` (env_logger on desktop, logcat on Android);
+//! The app logs through `log` (`env_logger` on desktop, logcat on Android);
 //! [`install`] puts a [`RingLogger`] in front of that logger, which keeps
 //! `INFO` and above of the app's own crates and `WARN` and above of
 //! everything else (Freya, winit and istmo are chatty at `INFO`), each
