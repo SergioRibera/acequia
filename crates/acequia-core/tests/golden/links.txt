@@ -1,0 +1,7 @@
+# Invite and open links v1 (custom scheme and https spelling).
+# Frozen (docs/compatibility.md): lines are appended, never changed.
+invite acequia://join?v=1&n=Acm%C3%A9%20Inc&d=acme.example&ok=7ulsioc2uddvwzh3pdgwal5b3gi7327xnmj4ldwxalvmqnpj6yma&c=head.acme.example&c=[2001:db8::1]:7448&ck=aucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucq&i=ambqgaydambqgaydambqgaydamcaibaeaqcaibaeaqcaibaeaqcaibaeaqtogzqv
+invite-web https://join.acme.example/invite#v=1&n=Acm%C3%A9%20Inc&d=acme.example&ok=7ulsioc2uddvwzh3pdgwal5b3gi7327xnmj4ldwxalvmqnpj6yma&c=head.acme.example&c=[2001:db8::1]:7448&ck=aucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucq&i=ambqgaydambqgaydambqgaydamcaibaeaqcaibaeaqcaibaeaqcaibaeaqtogzqv
+invite-one-coordinator acequia://join?v=1&d=acme.example&ok=7ulsioc2uddvwzh3pdgwal5b3gi7327xnmj4ldwxalvmqnpj6yma&c=head.acme.example&ck=aucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucq&i=ambqgaydambqgaydambqgaydamcaibaeaqcaibaeaqcaibaeaqcaibaeaqtogzqv
+open acequia://join?v=1&n=Acme&d=acme.example&ok=7ulsioc2uddvwzh3pdgwal5b3gi7327xnmj4ldwxalvmqnpj6yma&c=head.acme.example&c=[2001:db8::1]:7448&ck=aucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucq
+open-web https://join.acme.example/invite#v=1&n=Acme&d=acme.example&ok=7ulsioc2uddvwzh3pdgwal5b3gi7327xnmj4ldwxalvmqnpj6yma&c=head.acme.example&c=[2001:db8::1]:7448&ck=aucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucq

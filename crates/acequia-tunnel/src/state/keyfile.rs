@@ -72,7 +72,15 @@ impl DeviceKeyFile {
         let malformed = || StateError::Malformed {
             path: self.path.clone(),
         };
-        let hex = text.trim_end().strip_prefix(HEADER).ok_or_else(malformed)?;
+        let hex = text.trim_end().strip_prefix(HEADER).ok_or_else(|| {
+            acequia_core::format::newer_version(HEADER.as_bytes(), text.as_bytes()).map_or_else(
+                malformed,
+                |found| StateError::NewerVersion {
+                    path: self.path.clone(),
+                    found,
+                },
+            )
+        })?;
         if hex.len() != 64 {
             return Err(malformed());
         }
@@ -177,7 +185,6 @@ mod tests {
         let path = dir.path().join("device.key");
         for bad in [
             "acequia-device-key v1 zz\n".to_owned(),
-            format!("acequia-device-key v2 {}\n", "0".repeat(64)),
             format!("acequia-coordinator-key v1 {}\n", "0".repeat(64)),
             format!("acequia-device-key v1 {}\n", "0".repeat(62)),
         ] {
@@ -194,5 +201,27 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// A key a newer acequia wrote is refused as such and left in place.
+    #[test]
+    fn newer_files_are_refused_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.key");
+        let newer = format!("acequia-device-key v2 {}\n", "0".repeat(64));
+        open_new_private(&path)
+            .unwrap()
+            .write_all(newer.as_bytes())
+            .unwrap();
+        let file = DeviceKeyFile::from(path.clone());
+        assert!(matches!(
+            file.load(),
+            Err(StateError::NewerVersion { found: 2, .. })
+        ));
+        assert!(matches!(
+            file.load_or_create(),
+            Err(StateError::NewerVersion { found: 2, .. })
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
     }
 }

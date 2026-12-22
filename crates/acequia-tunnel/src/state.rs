@@ -32,6 +32,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use acequia_core::control::OnDemandPeer;
+use acequia_core::format::newer_version;
 use acequia_core::{CoordinatorKey, DeviceId, DeviceName, Netmap, OrgDomain, OrgPublicKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -82,6 +83,16 @@ pub enum StateError {
     Malformed {
         /// The file.
         path: PathBuf,
+    },
+    /// The file was written by a newer acequia, in a format version this
+    /// build does not read (docs/compatibility.md). It is left as it is:
+    /// nothing reads past it and nothing writes over it.
+    #[error("{path} is format version {found}, newer than this acequia reads; upgrade acequia")]
+    NewerVersion {
+        /// The file.
+        path: PathBuf,
+        /// The version it declares.
+        found: u32,
     },
     /// The file is larger than any valid one.
     #[error("{path} exceeds {limit} bytes")]
@@ -335,7 +346,12 @@ fn read_file<T: DeserializeOwned>(file: &StateFile, limit: u64) -> Result<T, Sta
     check_private(path)?;
     let bytes = fs::read(path).map_err(|source| StateError::io("read", path, source))?;
     let malformed = || StateError::Malformed { path: path.clone() };
-    let body = bytes.strip_prefix(file.magic).ok_or_else(malformed)?;
+    let body = bytes.strip_prefix(file.magic).ok_or_else(|| {
+        newer_version(file.magic, &bytes).map_or_else(malformed, |found| StateError::NewerVersion {
+            path: path.clone(),
+            found,
+        })
+    })?;
     let (value, rest) = postcard::take_from_bytes(body).map_err(|_| malformed())?;
     if !rest.is_empty() {
         return Err(malformed());
@@ -345,6 +361,7 @@ fn read_file<T: DeserializeOwned>(file: &StateFile, limit: u64) -> Result<T, Sta
 
 fn write_file<T: Serialize>(file: &StateFile, value: &T) -> Result<(), StateError> {
     let path = &file.path;
+    refuse_newer(path, file.magic)?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         create_private_dir(dir)?;
     }
@@ -362,6 +379,27 @@ fn write_file<T: Serialize>(file: &StateFile, value: &T) -> Result<(), StateErro
         .and_then(|()| out.sync_all())
         .map_err(|source| StateError::io("write", &temporary, source))?;
     fs::rename(&temporary, path).map_err(|source| StateError::io("replace", path, source))
+}
+
+/// Fails when `path` holds what a newer acequia wrote with the header
+/// `magic`: that file is not ours to replace.
+fn refuse_newer(path: &Path, magic: &[u8]) -> Result<(), StateError> {
+    use std::io::Read as _;
+    let mut head = [0u8; 64];
+    let read = match fs::File::open(path) {
+        Ok(mut file) => file
+            .read(&mut head)
+            .map_err(|source| StateError::io("read", path, source))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(StateError::io("read", path, source)),
+    };
+    match newer_version(magic, head.get(..read).unwrap_or_default()) {
+        Some(found) => Err(StateError::NewerVersion {
+            path: path.to_owned(),
+            found,
+        }),
+        None => Ok(()),
+    }
 }
 
 fn remove_if_present(path: &Path) -> Result<(), StateError> {

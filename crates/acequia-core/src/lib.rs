@@ -14,12 +14,17 @@ pub mod control;
 mod device;
 mod dns;
 mod filter;
+pub mod format;
+#[cfg(feature = "golden")]
+#[doc(hidden)]
+pub mod golden;
 mod id;
 mod invite;
 mod netmap;
 mod org;
 mod posture;
 mod public;
+pub mod shape;
 mod static_key;
 mod token;
 mod wire;

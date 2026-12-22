@@ -125,6 +125,16 @@ impl ApiToken {
         })
     }
 
+    /// The token of `id` with a known secret: fixtures that must print the
+    /// same text every time. Real tokens use [`ApiToken::generate`].
+    #[must_use]
+    pub const fn from_parts(id: LocalId, secret: [u8; SECRET_LEN]) -> Self {
+        Self {
+            id,
+            secret: TokenSecret(secret),
+        }
+    }
+
     /// The token this text selects.
     #[must_use]
     pub const fn id(&self) -> LocalId {

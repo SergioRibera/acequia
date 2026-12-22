@@ -335,6 +335,10 @@ Each webhook chooses what its payloads carry:
 No payload ever carries an underlay endpoint or any device address, a DNS
 query name, a secret, an invite code or link, or policy text.
 
+The payload layout is version 1 and frozen (docs/compatibility.md):
+fields are never removed or renamed, but new fields and new event types
+may appear, so receivers ignore fields and types they do not know.
+
 ```http
 POST /hooks/acequia HTTP/1.1
 content-type: application/json

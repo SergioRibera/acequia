@@ -53,6 +53,8 @@ tracing.workspace            = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+# Golden vectors of the frozen state files.
+acequia-core                 = { workspace = true, features = ["golden"] }
 # The command line, driven in process.
 acequia                      = { workspace = true, features = ["cli"] }
 # `testing`: the fake identity provider and scripted browser.

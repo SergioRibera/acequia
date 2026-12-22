@@ -51,7 +51,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use acequia_core::control::{
-    ClientMessage, Envelope, ProtocolVersion, ReplicaId, ReplicaMessage, ServerMessage,
+    ClientMessage, DecodeError, Envelope, ProtocolVersion, ReplicaId, ReplicaMessage, ServerMessage,
 };
 use acequia_core::{DeviceId, DevicePublicKey, OrgId, StaticKeypair};
 
@@ -665,6 +665,11 @@ impl<C: Clock + 'static> Dispatcher<C> {
             let home = Some(self.shared.coordinator.org_id());
             match Envelope::<ReplicaMessage>::decode(&frame, home) {
                 Ok(envelope) => self.shared.router.link_message(peer, envelope.message),
+                // A newer replica during a rolling upgrade: what this build
+                // does not know it cannot act on; the link goes on.
+                Err(DecodeError::Unsupported { index, .. }) => {
+                    tracing::debug!(index, "replica message newer than this build; skipped");
+                }
                 Err(error) => {
                     tracing::warn!(%error, "malformed frame on a replica link; dropping it");
                     self.close_link(peer);

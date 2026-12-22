@@ -73,6 +73,7 @@ on_every_backend!(
     a_wrong_coordinator_key_is_refused,
     endpoints_reach_only_peers_that_may_see_the_device,
     unsupported_versions_are_refused,
+    newer_messages_are_refused_without_closing,
     unidentified_sessions_time_out,
     large_netmaps_arrive_in_chunks,
     interrupted_transfers_recover,
@@ -801,6 +802,56 @@ async fn unsupported_versions_are_refused(h: Harness) {
         .await
         .unwrap();
     assert_eq!(raw_receive(&mut conn).await, refused);
+    control.stop().await;
+}
+
+/// A message a newer node appended to protocol 1 is refused on its own:
+/// the session answers it and goes on (docs/compatibility.md).
+async fn newer_messages_are_refused_without_closing(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut conn = raw_client(&control).await;
+    raw_hello(&mut conn).await;
+    let appended = acequia_core::shape::enum_variants::<ClientMessage>()
+        .unwrap()
+        .len();
+    let frame = vec![1, u8::try_from(appended).unwrap(), 7, 7];
+    conn.conn.send(RawBytes(Bytes::from(frame))).await.unwrap();
+    assert_eq!(
+        raw_receive(&mut conn).await,
+        ServerMessage::Error(ControlError::UnexpectedMessage)
+    );
+    raw_send(
+        &conn,
+        ClientMessage::Keepalive(acequia_core::control::Keepalive { seq: 5 }),
+    )
+    .await;
+    assert_eq!(
+        raw_receive(&mut conn).await,
+        ServerMessage::Keepalive(acequia_core::control::Keepalive { seq: 5 })
+    );
+    // An admin call a newer node appended is refused with its request id.
+    let mut frame = Envelope::new(
+        ProtocolVersion::V1,
+        ClientMessage::Admin(Box::new(acequia_core::control::admin::AdminRequest {
+            id: acequia_core::control::RequestId(41),
+            call: acequia_core::control::admin::AdminCall::WhoAmI,
+        })),
+    )
+    .encode(Some(conn.home))
+    .unwrap();
+    let calls = acequia_core::shape::enum_variants::<acequia_core::control::admin::AdminCall>()
+        .unwrap()
+        .len();
+    *frame.last_mut().unwrap() = u8::try_from(calls).unwrap();
+    conn.conn.send(RawBytes(Bytes::from(frame))).await.unwrap();
+    let ServerMessage::Admin(answer) = raw_receive(&mut conn).await else {
+        panic!("no admin answer");
+    };
+    assert_eq!(answer.id, acequia_core::control::RequestId(41));
+    assert!(matches!(
+        answer.result,
+        Err(acequia_core::control::admin::AdminError::Invalid(_))
+    ));
     control.stop().await;
 }
 

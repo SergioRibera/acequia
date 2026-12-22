@@ -1801,3 +1801,63 @@ fn failed(error: &crate::state::StateError) -> IpcError {
     tracing::error!(%reason, "state change failed");
     IpcError::Failed(reason)
 }
+
+#[cfg(test)]
+mod golden {
+    //! The phone's `prefs` files are frozen like every state file
+    //! (docs/compatibility.md).
+
+    use std::path::PathBuf;
+
+    use acequia_core::golden::{self, Form};
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    use super::{NetworkPrefs, Prefs, StateDir};
+
+    fn check<T: Serialize + DeserializeOwned + Default>(fixture: &str, title: &str) {
+        let generated = golden::generate::<T>(None);
+        let uncovered: Vec<_> = generated
+            .uncovered
+            .iter()
+            .filter(|reason| !reason.starts_with("WireOrg::Home:"))
+            .collect();
+        assert!(uncovered.is_empty(), "{uncovered:#?}");
+        let saved = |value: &T| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateDir::from(dir.path().to_path_buf());
+            state.save_prefs(value).unwrap();
+            std::fs::read(dir.path().join("prefs")).unwrap()
+        };
+        let entries: Vec<_> = generated
+            .samples
+            .iter()
+            .map(|sample| (sample.label.clone(), saved(&sample.value)))
+            .collect();
+        let reencode = |bytes: &[u8]| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateDir::from(dir.path().to_path_buf());
+            state.save_prefs(&T::default()).map_err(|e| e.to_string())?;
+            std::fs::write(dir.path().join("prefs"), bytes).map_err(|e| e.to_string())?;
+            let value: T = state.prefs().map_err(|e| e.to_string())?;
+            Ok(saved(&value))
+        };
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(fixture);
+        golden::check(&path, title, Form::Hex, &entries, &reencode)
+            .unwrap_or_else(|report| panic!("{report}"));
+    }
+
+    #[test]
+    fn phone_prefs_files() {
+        check::<Prefs>(
+            "phone_prefs.hex",
+            "State file `prefs` of the phone's state directory (acequia-prefs v1).",
+        );
+        check::<NetworkPrefs>(
+            "phone_network_prefs.hex",
+            "State file `prefs` of a phone network directory (acequia-prefs v1).",
+        );
+    }
+}

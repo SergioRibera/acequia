@@ -18,11 +18,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use acequia_core::control::admin::{AdminError, AdminRequest, AdminResponse};
+use acequia_core::control::admin::{AdminError, AdminRequest, AdminResponse, Field, Problem};
 use acequia_core::control::{
     Approval, AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage,
     Connect, ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Enroll,
-    Forget, HeldPair, Incoming, InviteRejection, LoginCall, LoginRejection, LoginReply,
+    Envelope, Forget, HeldPair, Incoming, InviteRejection, LoginCall, LoginRejection, LoginReply,
     LoginRequest, LoginResponse, Lookup, LookupAnswer, LookupResult, NetmapAck, NetmapChunk,
     NetmapPayload, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite,
     RelayOffer, ServerHello, ServerMessage, TransferId, encode_value, split,
@@ -543,16 +543,44 @@ impl<C: Clock + 'static> Session<C> {
         }
     }
 
-    async fn frame(&mut self, frame: &[u8]) -> Flow {
-        let envelope = match decode(frame, self.shared.coordinator.org_id()) {
-            Ok(envelope) => envelope,
-            Err(DecodeError::UnsupportedVersion { .. }) => {
-                return self.unsupported_version().await;
+    /// Decodes a client frame; `Err` with what to do when it does not hold
+    /// a message this build knows.
+    async fn decode_frame(&mut self, frame: &[u8]) -> Result<Envelope<ClientMessage>, Flow> {
+        match decode(frame, self.shared.coordinator.org_id()) {
+            Ok(envelope) => Ok(envelope),
+            Err(DecodeError::UnsupportedVersion { .. }) => Err(self.unsupported_version().await),
+            // A newer node: refuse that message, keep the session.
+            Err(DecodeError::Unsupported { index, .. }) => {
+                tracing::debug!(session = %self.id, index, "control message newer than this build");
+                Err(self.error(ControlError::UnexpectedMessage).await)
+            }
+            // An admin call a newer node knows: refuse that call alone.
+            Err(DecodeError::Body { .. })
+                if let Some(id) = Envelope::<ClientMessage>::newer_admin_call(frame) =>
+            {
+                tracing::debug!(session = %self.id, "admin call newer than this build");
+                let refused = AdminError::Invalid(vec![Problem {
+                    field: Field::Request,
+                    message: "this coordinator does not know this call; upgrade it".to_owned(),
+                }]);
+                Err(self
+                    .send(ServerMessage::Admin(Box::new(AdminResponse {
+                        id,
+                        result: Err(refused),
+                    })))
+                    .await)
             }
             Err(error) => {
                 tracing::debug!(session = %self.id, %error, "malformed control frame");
-                return Flow::Close;
+                Err(Flow::Close)
             }
+        }
+    }
+
+    async fn frame(&mut self, frame: &[u8]) -> Flow {
+        let envelope = match self.decode_frame(frame).await {
+            Ok(envelope) => envelope,
+            Err(flow) => return flow,
         };
         self.shared
             .coordinator

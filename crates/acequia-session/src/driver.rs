@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use acequia_core::control::admin::Notice;
 use acequia_core::control::{
-    ClientHello, ClientMessage, EndpointReport, Envelope, Keepalive, ProtocolVersion, RequestId,
-    ResyncReason, ServerMessage,
+    ClientHello, ClientMessage, DecodeError, EndpointReport, Envelope, Keepalive, ProtocolVersion,
+    RequestId, ResyncReason, ServerMessage,
 };
 use acequia_core::{OrgId, PostureReport, PostureRequired};
 use bytes::Bytes;
@@ -284,7 +284,8 @@ impl Driver {
                     Ok(packet) => {
                         connection.last_heard = Instant::now();
                         match connection.decode(&packet.msg.0) {
-                            Ok(message) => self.handle(connection, message).await,
+                            Ok(Some(message)) => self.handle(connection, message).await,
+                            Ok(None) => Ok(()),
                             Err(end) => Err(end),
                         }
                     }
@@ -462,12 +463,7 @@ impl Driver {
 
     /// The next message, within the timeout.
     async fn receive(&self, connection: &mut Connection) -> Result<ServerMessage, End> {
-        let packet = tokio::time::timeout(self.config.timeout, connection.recv())
-            .await
-            .map_err(|_| Disconnect::Timeout)?
-            .map_err(|error| Disconnect::Transport(Arc::new(error)))?;
-        connection.last_heard = Instant::now();
-        connection.decode(&packet.msg.0)
+        connection.receive_within(self.config.timeout).await
     }
 
     async fn emit(&self, event: Event) -> Result<(), End> {
@@ -541,13 +537,21 @@ impl Connection {
     }
 
     /// The next message, within `timeout`.
+    /// Messages a newer coordinator appended to the protocol are skipped.
     pub(crate) async fn receive_within(&mut self, timeout: Duration) -> Result<ServerMessage, End> {
-        let packet = tokio::time::timeout(timeout, self.recv())
-            .await
+        let deadline = Instant::now().checked_add(timeout);
+        loop {
+            let packet = match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, self.recv()).await,
+                None => Ok(self.recv().await),
+            }
             .map_err(|_| Disconnect::Timeout)?
             .map_err(|error| Disconnect::Transport(Arc::new(error)))?;
-        self.last_heard = Instant::now();
-        self.decode(&packet.msg.0)
+            self.last_heard = Instant::now();
+            if let Some(message) = self.decode(&packet.msg.0)? {
+                return Ok(message);
+            }
+        }
     }
 
     pub(crate) async fn send(&self, message: ClientMessage) -> Result<(), End> {
@@ -604,14 +608,23 @@ impl Connection {
         let _late = tokio::time::timeout(CLOSE_WAIT, self.socket.close()).await;
     }
 
-    fn decode(&self, frame: &[u8]) -> Result<ServerMessage, End> {
-        let envelope = Envelope::<ServerMessage>::decode(frame, self.home)
-            .map_err(|error| Disconnect::Decode(Arc::new(error)))?;
+    /// `None` for a message a newer coordinator appended to the protocol:
+    /// every such message is a notice or an answer this build never asked
+    /// for, so skipping it loses nothing this build understands.
+    fn decode(&self, frame: &[u8]) -> Result<Option<ServerMessage>, End> {
+        let envelope = match Envelope::<ServerMessage>::decode(frame, self.home) {
+            Ok(envelope) => envelope,
+            Err(DecodeError::Unsupported { index, .. }) => {
+                tracing::debug!(index, "skipping a control message newer than this build");
+                return Ok(None);
+            }
+            Err(error) => return Err(Disconnect::Decode(Arc::new(error)).into()),
+        };
         // Refusals of the hello come at the hello version.
         if envelope.version != self.version && !matches!(envelope.message, ServerMessage::Error(_))
         {
             return Err(Disconnect::Protocol("frame at another protocol version").into());
         }
-        Ok(envelope.message)
+        Ok(Some(envelope.message))
     }
 }

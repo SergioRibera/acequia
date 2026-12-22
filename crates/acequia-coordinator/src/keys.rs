@@ -69,6 +69,17 @@ pub enum KeyError {
         /// The key file.
         path: PathBuf,
     },
+    /// A newer acequia wrote the file in a format version this build does
+    /// not read (docs/compatibility.md); it is left as it is.
+    #[error(
+        "key file {path} is format version {found}, newer than this acequia reads; upgrade acequia"
+    )]
+    NewerVersion {
+        /// The key file.
+        path: PathBuf,
+        /// The version it declares.
+        found: u32,
+    },
 }
 
 /// Location of the organization key file.
@@ -386,7 +397,15 @@ impl SecretFile {
         let hex = text
             .trim_ascii_end()
             .strip_prefix(self.header.as_bytes())
-            .ok_or_else(malformed)?;
+            .ok_or_else(|| {
+                acequia_core::format::newer_version(self.header.as_bytes(), &text).map_or_else(
+                    malformed,
+                    |found| KeyError::NewerVersion {
+                        path: self.path.clone(),
+                        found,
+                    },
+                )
+            })?;
         if hex.len() != 64 {
             return Err(malformed());
         }
@@ -592,5 +611,89 @@ mod tests {
             .write_all(b"acequia-org-key v1 zz\n")
             .unwrap();
         assert!(matches!(file.load(), Err(KeyError::Malformed { .. })));
+    }
+
+    /// The key files' one-line format is frozen (docs/compatibility.md).
+    #[test]
+    fn key_files_are_frozen() {
+        use acequia_core::golden::{self, Form};
+        let dir = tempfile::tempdir().unwrap();
+        let org = OrgKeyFile::from(dir.path().join("org.key"));
+        org.create(&OrgSigningKey::from_secret(&[1; 32])).unwrap();
+        let transport = TransportKeyFile::from(dir.path().join("coordinator.key"));
+        transport
+            .create(&StaticKeypair::from_secret(&[2; 32]))
+            .unwrap();
+        let integrations = IntegrationsKeyFile::from(dir.path().join("integrations.key"));
+        integrations
+            .create(&IntegrationsKey::from_bytes([3; 32]))
+            .unwrap();
+        let line = |path: &Path| {
+            let mut text = fs::read(path).unwrap();
+            assert_eq!(text.pop(), Some(b'\n'));
+            text
+        };
+        let entries = [
+            ("org.key".to_owned(), line(org.path())),
+            ("coordinator.key".to_owned(), line(transport.path())),
+            ("integrations.key".to_owned(), line(integrations.path())),
+        ];
+        let reencode = |bytes: &[u8]| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("key");
+            let mut file = open_new_private(&path).map_err(|e| e.to_string())?;
+            file.write_all(bytes).map_err(|e| e.to_string())?;
+            file.write_all(b"\n").map_err(|e| e.to_string())?;
+            let again = dir.path().join("again");
+            if let Ok(key) = OrgKeyFile::from(path.clone()).load() {
+                OrgKeyFile::from(again.clone()).create(&key)
+            } else if let Ok(key) = TransportKeyFile::from(path.clone()).load() {
+                TransportKeyFile::from(again.clone()).create(&key)
+            } else {
+                let key = IntegrationsKeyFile::from(path)
+                    .load()
+                    .map_err(|e| e.to_string())?;
+                IntegrationsKeyFile::from(again.clone()).create(&key)
+            }
+            .map_err(|e| e.to_string())?;
+            Ok(line(&again))
+        };
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/key_files.txt");
+        golden::check(
+            &fixture,
+            "Coordinator key files (org.key, coordinator.key, integrations.key), one line each.",
+            Form::Text,
+            &entries,
+            &reencode,
+        )
+        .unwrap_or_else(|report| panic!("{report}"));
+    }
+
+    /// A key file a newer acequia wrote is refused as such, and the
+    /// integrations key is not replaced by a fresh one.
+    #[test]
+    fn newer_key_files_are_refused_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("integrations.key");
+        let newer = format!("acequia-integrations-key v2 {}\n", "00".repeat(32));
+        open_new_private(&path)
+            .unwrap()
+            .write_all(newer.as_bytes())
+            .unwrap();
+        let file = IntegrationsKeyFile::from(path.clone());
+        assert!(matches!(
+            file.load_or_create(),
+            Err(KeyError::NewerVersion { found: 2, .. })
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+        let org = dir.path().join("org.key");
+        open_new_private(&org)
+            .unwrap()
+            .write_all(b"acequia-org-key v7 later\n")
+            .unwrap();
+        assert!(matches!(
+            OrgKeyFile::from(org).load(),
+            Err(KeyError::NewerVersion { found: 7, .. })
+        ));
     }
 }

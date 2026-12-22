@@ -1,0 +1,5 @@
+# Text forms: invite codes, API tokens, coordinator keys.
+# Frozen (docs/compatibility.md): lines are appended, never changed.
+invite-code aq-ambqgayd-ambqgayd-ambqgayd-amcaibae-aqcaibae-aqcaibae-aqcaibae-aqtogzqv
+api-token aqt_aydambqgaydambqgaydambqgaydqobyha4dqobyha4dqobyha4dqobyha5x4rddz
+coordinator-key 0505050505050505050505050505050505050505050505050505050505050505

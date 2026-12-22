@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{ClientMessage, ProtocolVersion, ReplicaMessage, ServerMessage, VersionRange};
-use crate::{OrgId, wire};
+use crate::{OrgId, shape, wire};
 
 mod sealed {
     pub trait Sealed {}
@@ -54,7 +54,8 @@ pub enum EncodeError {
 
 /// Why bytes are not a valid frame. The session should be closed (after
 /// answering [`super::ControlError::UnsupportedVersion`] when that is the
-/// cause).
+/// cause), except after [`DecodeError::Unsupported`], which the receiver
+/// answers or skips (docs/compatibility.md).
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
     /// The frame does not even hold a version header.
@@ -84,6 +85,16 @@ pub enum DecodeError {
         /// How many.
         count: usize,
     },
+    /// The message is a variant a newer peer appended to `version`
+    /// (docs/compatibility.md); this build does not know it. The frame is
+    /// well formed as far as this build can tell: the session may go on.
+    #[error("{version} control message variant {index} is newer than this build")]
+    Unsupported {
+        /// Version in the frame.
+        version: ProtocolVersion,
+        /// Index of the unknown variant.
+        index: u32,
+    },
 }
 
 /// Encodes any value the way frame bodies are encoded, with the ids of
@@ -108,6 +119,27 @@ pub fn decode_value<T: DeserializeOwned>(
     home: Option<OrgId>,
 ) -> Result<T, postcard::Error> {
     wire::scoped(home, || postcard::from_bytes(bytes))
+}
+
+impl Envelope<ClientMessage> {
+    /// The request id of `frame` when it is an admin call
+    /// ([`ClientMessage::Admin`]) of a variant a newer node appended to
+    /// [`super::admin::AdminCall`]: the coordinator answers that call
+    /// refused instead of treating the frame as garbage.
+    #[must_use]
+    pub fn newer_admin_call(frame: &[u8]) -> Option<super::RequestId> {
+        let (_, body) = postcard::take_from_bytes::<u16>(frame).ok()?;
+        let (tag, rest) = postcard::take_from_bytes::<u32>(body).ok()?;
+        let admin = shape::enum_variants::<ClientMessage>()?
+            .iter()
+            .position(|name| *name == "Admin")?;
+        if usize::try_from(tag).ok()? != admin {
+            return None;
+        }
+        let (id, call) = postcard::take_from_bytes::<u32>(rest).ok()?;
+        shape::unknown_variant::<super::admin::AdminCall>(call)?;
+        Some(super::RequestId(id))
+    }
 }
 
 impl<M: Message> Envelope<M> {
@@ -157,8 +189,13 @@ impl<M: Message> Envelope<M> {
                 supported,
             });
         }
-        let (message, rest) = wire::scoped(home, || postcard::take_from_bytes::<M>(body))
-            .map_err(|source| DecodeError::Body { version, source })?;
+        let (message, rest) =
+            wire::scoped(home, || postcard::take_from_bytes::<M>(body)).map_err(|source| {
+                match shape::unknown_variant::<M>(body) {
+                    Some(index) => DecodeError::Unsupported { version, index },
+                    None => DecodeError::Body { version, source },
+                }
+            })?;
         if !rest.is_empty() {
             return Err(DecodeError::TrailingBytes { count: rest.len() });
         }

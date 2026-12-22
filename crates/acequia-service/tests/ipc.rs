@@ -350,10 +350,18 @@ async fn malformed_and_oversized_requests_are_refused() {
     let handler = daemon.handler();
     let anyone = Caller::new(&UserId::from_uid(4242), false);
     let decode = |bytes: Vec<u8>| codec::decode::<Response>(&bytes, 1 << 20).unwrap();
+    let newer = u8::try_from(
+        acequia_core::shape::enum_variants::<Request>()
+            .unwrap()
+            .len(),
+    )
+    .unwrap();
     let cases: Vec<(Vec<u8>, IpcError)> = vec![
         (Vec::new(), IpcError::Malformed),
         (vec![1, 0xff, 0xff], IpcError::Malformed),
         (vec![2, 0], IpcError::UnsupportedVersion { supported: 1 }),
+        // A request a newer app appended to protocol 1.
+        (vec![1, newer, 0], IpcError::Unsupported),
         (
             vec![1; acequia_ipc::MAX_REQUEST_BYTES + 1],
             IpcError::TooLarge,

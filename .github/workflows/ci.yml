@@ -52,6 +52,22 @@ jobs:
           key: test-${{ matrix.group }}
       - run: nix develop -c just test-group ${{ matrix.group }}
 
+  # The golden vectors of the frozen formats (docs/compatibility.md) run
+  # with the tests above; this checks no fixture line was changed to match
+  # a moved layout: fixtures only grow.
+  golden:
+    name: golden vectors append-only
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: scripts/golden-append-only.sh "origin/$BASE_REF"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+
   # Coordinator tests on Postgres, migration upgrades included, against a
   # real server in a service container.
   postgres:
