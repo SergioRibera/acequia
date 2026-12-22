@@ -182,8 +182,8 @@ pub struct Status {
     pub admin: Option<AdminRoles>,
     pub pending_approvals: u32,
     pub version: String,
-    /// While a registration waits for the coordinator: the last error the
-    /// node met (it keeps retrying).
+    /// While a registration waits for the coordinator or the device is not
+    /// connected yet: the last error the node met (it keeps retrying).
     pub registration_problem: Option<String>,
     /// The organization keeps this connection on ("Conexión bloqueada"):
     /// disconnecting, logging out and leaving the network are refused.

@@ -326,6 +326,13 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
         )
     };
     let extras = ctx.extras();
+    let registration_problem = if matches!(status.login, LoginState::Registering)
+        || !matches!(connection, Connection::Connected)
+    {
+        status.last_error.clone()
+    } else {
+        None
+    };
     Status {
         enrollment,
         connection,
@@ -358,11 +365,7 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
         admin,
         pending_approvals: if admin.is_some() { approvals } else { 0 },
         version: status.version.clone(),
-        registration_problem: if matches!(status.login, LoginState::Registering) {
-            status.last_error.clone()
-        } else {
-            None
-        },
+        registration_problem,
         locked: status.locked,
     }
 }
