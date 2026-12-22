@@ -36,6 +36,13 @@ of each board next to it, to compare with the Penpot file.
 | `DH03-dns-borrar-historial.png` | not in the file | Borrar historial, confirmation |
 | `DH04-dns-sin-guardar.png` | not in the file | Guardar lo bloqueado off |
 | `DH05-*.png` to `DH09-*.png` | not in the file | phone and dark copies of DH01 and DH02 |
+| `V01-acceso-por-vencer.png` | not in the file | Red, days before this device has to sign in again |
+| `V02-acceso-vencido.png` | not in the file | Red, access expired |
+| `V03-acceso-vencido-sin-proveedor.png` | not in the file | Red, access expired and an admin renews it |
+| `V04-iniciar-sesion-de-nuevo.png` | not in the file | Iniciar sesión de nuevo |
+| `V05-cada-cuanto.png` | not in the file | Volver a iniciar sesión, the owners' setting |
+| `V0*-mobile.png`, `V0*-oscuro.png` | not in the file | phone and dark copies |
+| `V06-vencidos-y-por-vencer-oscuro.png` | not in the file | the same screen, scrolled to the devices due |
 | `Q01-analitica-resumen.png` | 12 (not drawn yet) | Q01 Analítica - resumen; `Q01b` desactivada, `Q01c` sin datos |
 | `Q02-analitica-dns.png` | 12 (not drawn yet) | Q02 DNS: consultas y bloqueadas, día por hora, por lista, por grupo |
 | `Q03-analitica-dominios.png` | 12 (not drawn yet) | Q03 Dominios bloqueados (al menos k_domain personas) |

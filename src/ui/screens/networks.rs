@@ -97,10 +97,14 @@ pub fn request_switch(store: Store, backend: &BackendHandle, id: NetworkId, conf
         match future.await {
             Ok(SwitchOutcome::Started) => {}
             Ok(SwitchOutcome::Confirm(why)) => confirm.set(Some((id, why))),
-            Err(e) => store.snack(Snack::error(
-                "switch",
-                t!("networks-couldn-t-switch-networks", e = e),
-            )),
+            Err(e) => {
+                let mut after = store.sign_in_after;
+                after.set(None);
+                store.snack(Snack::error(
+                    "switch",
+                    t!("networks-couldn-t-switch-networks", e = e),
+                ));
+            }
         }
     });
 }
@@ -126,6 +130,11 @@ pub fn switched(
     };
     // Admin tools follow the active network (N17): every stack restarts.
     *nav.write() = crate::ui::nav::Nav::default();
+    let mut after = store.sign_in_after;
+    let wanted = after.write().take();
+    if wanted.as_ref() == Some(&to) {
+        store.open(Tab::Settings, Route::SignInAgain);
+    }
     let label = |id: &NetworkId| {
         networks
             .get(id)
@@ -1357,8 +1366,9 @@ impl Component for LoginScreen {
         let sign_in = {
             let id = network.id.clone();
             move || {
+                let mut after = store.sign_in_after;
+                after.set(Some(id.clone()));
                 request_switch(store, &backend, id.clone(), true);
-                store.open(Tab::Settings, Route::SignInAgain);
             }
         };
         let continue_label = if provider.is_empty() {

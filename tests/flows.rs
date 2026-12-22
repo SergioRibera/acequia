@@ -32,6 +32,8 @@ mod analytics;
 mod integrations;
 #[path = "flows/live.rs"]
 mod live;
+#[path = "flows/reauth.rs"]
+mod reauth;
 #[path = "flows/stable.rs"]
 mod stable;
 #[path = "flows/states.rs"]

@@ -321,6 +321,7 @@ impl Component for Root {
                 switch: State::create(None),
                 switcher: State::create(false),
                 confirm_switch: State::create(None),
+                sign_in_after: State::create(None),
                 held_invite: State::create(None),
                 background: State::create(None),
                 background_flow: State::create(screens::background::Flow::default()),

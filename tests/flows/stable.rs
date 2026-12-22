@@ -51,6 +51,7 @@ fn screens() -> Vec<(Scenario, Tab, Route)> {
         (Scenario::SoleAdmin, Tab::Settings, Diagnostics),
         (Scenario::SoleAdmin, Tab::Dns, DnsHistory),
         (Scenario::SoleAdmin, Tab::Network, Networks),
+        (Scenario::SoleAdmin, Tab::Settings, SignInAgain),
     ];
     out.extend(
         [
@@ -70,6 +71,7 @@ fn screens() -> Vec<(Scenario, Tab, Route)> {
             Infrastructure,
             Identity,
             OrgSettings,
+            ReauthSettings,
             Integrations,
             Tokens,
             Webhooks,

@@ -18,6 +18,8 @@ mod common;
 mod integrations;
 #[path = "screens/networks.rs"]
 mod networks;
+#[path = "screens/reauth.rs"]
+mod reauth;
 #[path = "screens/states.rs"]
 mod states;
 #[path = "screens/text_scale.rs"]

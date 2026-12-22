@@ -8,7 +8,7 @@ use crate::backend::types::{
     Networks, Peer, PeerPath, SavedNetwork, SwitchConfirm, SwitchOutcome, SwitchProgress,
     SwitchStep,
 };
-use crate::backend::{BackendError, BackendEvent};
+use crate::backend::{BackendError, BackendEvent, Reauthentication};
 
 /// The most networks a device keeps (design/networks.md).
 pub const LIMIT: u32 = 10;
@@ -357,11 +357,11 @@ fn refusal(state: NetworkState) -> BackendError {
     BackendError::Refused(
         match state {
             NetworkState::Pending => "Esa red todavía no aprobó este equipo.",
-            NetworkState::NeedsLogin => "Iniciá sesión en esa red antes de cambiar.",
             NetworkState::Revoked => "Esa red dio de baja este equipo.",
-            NetworkState::Active | NetworkState::Dormant | NetworkState::Approved => {
-                "No se pudo cambiar de red."
-            }
+            NetworkState::Active
+            | NetworkState::Dormant
+            | NetworkState::Approved
+            | NetworkState::NeedsLogin => "No se pudo cambiar de red.",
         }
         .into(),
     )
@@ -392,7 +392,18 @@ impl MockBackend {
                 to: to.clone(),
                 step: SwitchStep::Leaving,
             });
+            // A device that expired there comes up without access: its
+            // person proves it over that network's session.
+            let expired = world
+                .networks
+                .get(to)
+                .is_some_and(|network| network.state == NetworkState::NeedsLogin);
             world.activate(to);
+            world.status.reauthentication = Reauthentication {
+                due: None,
+                expired,
+                sign_in: expired,
+            };
             let step = if world.unreachable.contains(to) {
                 world.status.connection = Connection::Disconnected;
                 Some(SwitchStep::Unreachable { next_attempt: 24 })
@@ -461,7 +472,7 @@ impl MockBackend {
         let Some(target) = world.networks.get(id) else {
             return Err(BackendError::Refused("Esa red ya no está guardada.".into()));
         };
-        if !target.state.ready() {
+        if !target.state.ready() && target.state != NetworkState::NeedsLogin {
             return Err(refusal(target.state));
         }
         if world.networks.active.as_ref() == Some(id) && world.switch.is_none() {

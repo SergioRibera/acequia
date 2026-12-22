@@ -99,6 +99,8 @@ pub struct Store {
     pub switcher: State<bool>,
     /// N05: a switch that waits for the person to confirm it.
     pub confirm_switch: State<Option<(NetworkId, SwitchConfirm)>>,
+    /// The network being switched to so its person signs in there again.
+    pub sign_in_after: State<Option<NetworkId>>,
     /// N20: the invite link (and the network it names) that waits until a
     /// network is removed. Kept in memory only.
     pub held_invite: State<Option<(String, String)>>,
