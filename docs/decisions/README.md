@@ -21,7 +21,7 @@ topic you are about to change.
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 7 |
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 8 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 13 |
-| [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 9 |
+| [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 10 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 16 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 5 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 7 |
@@ -241,6 +241,7 @@ In each table, oldest first.
 | 2026-12-21 | [Phones download blocklists, report posture and use exit nodes (docs/app-audit.md P1-3, P1-4, P1-5)](mobile.md#12-21-phones-download-blocklists-report-posture-and) |
 | 2026-12-21 | [The Android tunnel runs in a `:tunnel` process of its own; the app reaches it only through istmo-vpn's binder link](mobile.md#12-21-the-android-tunnel-runs-in-a) |
 | 2026-12-21 | [Phone round trips: the debug APK's Rust is optimized, the phone tunnel runs on one runtime worker; the rest is the phone's kernel](mobile.md#12-21-phone-round-trips) |
+| 2026-12-22 | [Android backs nothing of the app up, and a new phone starts clean](mobile.md#12-22-android-backs-nothing-up) |
 
 ### App interface
 

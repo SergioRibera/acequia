@@ -185,10 +185,9 @@ None of this is uploaded by the app. On a **shared computer**, every local
 account can see the connection's status, the names of the network's
 devices and acequia's recent log.
 
-**Android backup:** if you use Android's backup, it may copy the app's
-settings, the last connection status and the app's crash reports to your
-Google account, under Google's terms. Keys, networks, network maps and the
-list of blocked domains are excluded.
+**Android backup:** the app takes no part in it. Nothing it keeps is copied
+to your Google account or moved to a new phone; join again from the new
+phone.
 
 **Diagnostics report:** you can create one and choose where to send it. It
 leaves out keys, invites, addresses and looked-up names, and the names of
