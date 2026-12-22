@@ -2349,3 +2349,101 @@ async fn starts_past_a_dead_coordinator(laptop: Node, dead: Control, live: &Cont
 
     session.shutdown().await;
 }
+
+/// A server stopped in process while its nodes keep sending, by a crash or
+/// by its shutdown, leaves the runtime free: its socket drops what still
+/// arrives instead of spinning (one thread runs everything here, so a spin
+/// would starve the rest).
+#[test]
+fn a_server_stopped_while_nodes_send_leaves_the_runtime_running() {
+    const TICKS: u32 = 50;
+    const TICK: Duration = Duration::from_millis(10);
+    let (done, outcome) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("stopped-server".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let measured = runtime.block_on(async {
+                let h = Harness::new(Db::Sqlite).await.unwrap();
+                let mut measured = Vec::new();
+                for crash in [true, false] {
+                    let control = Control::start(&h).await;
+                    let mut nodes = Vec::new();
+                    for i in 0..16 {
+                        let name = format!("node{i}-{crash}");
+                        nodes.push(Node::register(&h, &control, &name).await);
+                    }
+                    let sending: Vec<_> = nodes.into_iter().map(keep_reporting).collect();
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    if crash {
+                        control.kill().await;
+                    } else {
+                        control.stop().await;
+                    }
+                    // What was in flight reaches the stopped server meanwhile.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+
+                    let started = std::time::Instant::now();
+                    let cpu_before = thread_cpu();
+                    for _ in 0..TICKS {
+                        tokio::time::sleep(TICK).await;
+                    }
+                    let cpu = thread_cpu().saturating_sub(cpu_before);
+                    measured.push((crash, started.elapsed(), cpu));
+                    for task in &sending {
+                        task.abort();
+                    }
+                }
+                measured
+            });
+            // A runtime whose tasks spin would not drop either: leave it.
+            std::mem::forget(runtime);
+            let _ = done.send(measured);
+        })
+        .unwrap();
+    let measured = outcome
+        .recv_timeout(PATIENCE * 2)
+        .expect("the runtime froze once a server stopped");
+    for (crash, elapsed, cpu) in measured {
+        let how = if crash { "crashed" } else { "stopped" };
+        assert!(
+            elapsed < TICK * TICKS * 4,
+            "timers ran late once the server {how}: {elapsed:?} for {TICKS} ticks of {TICK:?}"
+        );
+        assert!(
+            cpu < elapsed / 2,
+            "the runtime spun once the server {how}: {cpu:?} of CPU in {elapsed:?}"
+        );
+    }
+}
+
+/// Reports a new endpoint every few milliseconds, as long as the session
+/// runs, and reads what the node is told.
+fn keep_reporting(mut node: Node) -> tokio::task::JoinHandle<Node> {
+    tokio::spawn(async move {
+        for port in 4000u16.. {
+            let endpoints = vec![SocketAddr::from(([192, 0, 2, 1], port))];
+            if node.session.report_endpoints(endpoints).await.is_err() {
+                break;
+            }
+            while node.events.try_recv().is_ok() {}
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        node
+    })
+}
+
+/// CPU time the calling thread has used (user plus system), from
+/// `/proc/thread-self/stat` in clock ticks of 10 ms.
+fn thread_cpu() -> Duration {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
+    // Fields after the command name, which is in parentheses.
+    let rest = &stat[stat.rfind(')').unwrap() + 2..];
+    let fields: Vec<&str> = rest.split(' ').collect();
+    // utime and stime are fields 14 and 15 of the line, 12 and 13 here.
+    let ticks: u64 = fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap();
+    Duration::from_millis(ticks * 10)
+}

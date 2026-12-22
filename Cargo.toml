@@ -429,3 +429,6 @@ istmo-tray            = { git = "https://github.com/SergioRibera/istmo", rev = "
 istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "5e2234a5132f7e59d3cdb37b3034bdbec2f48246" }
 istmo-web-auth        = { git = "https://github.com/SergioRibera/istmo", rev = "5e2234a5132f7e59d3cdb37b3034bdbec2f48246" }
 istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "5e2234a5132f7e59d3cdb37b3034bdbec2f48246" }
+# zudp main until its next release: an engine whose socket receiver is dropped while
+# peers keep sending drops their frames instead of spinning (stopping a server in process).
+zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "239594c591615216f251c89e5a75da292961d9fe" }
