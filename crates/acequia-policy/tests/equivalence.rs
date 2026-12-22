@@ -629,6 +629,12 @@ proptest! {
                     oracle.allows(from, node).unwrap(),
                     "{:?} -> {:?}\n{}", from, node, src
                 );
+                // Tagged, the same rules, each from a policy that grants it.
+                let tagged: Option<BTreeSet<_>> = compiler
+                    .allows_tagged(from, node)
+                    .unwrap()
+                    .map(|tags| tags.into_iter().map(|(_, rule)| rule).collect());
+                prop_assert_eq!(tagged, compiler.allows(from, node).unwrap());
             }
 
             let group_rules: BTreeSet<_> = views[&node]
@@ -641,6 +647,13 @@ proptest! {
             prop_assert_eq!(&netmap_views[&node], &directed.netmap);
             prop_assert_eq!(&compiler.netmap_view(node).unwrap(), &directed.netmap);
             prop_assert_eq!(&compiler.group_rules(node).unwrap(), &group_rules);
+            let tagged: BTreeSet<_> = compiler
+                .group_rule_tags(node)
+                .unwrap()
+                .into_iter()
+                .map(|(_, rule)| rule)
+                .collect();
+            prop_assert_eq!(&tagged, &group_rules);
             let exits: BTreeSet<DeviceId> = devices
                 .iter()
                 .copied()

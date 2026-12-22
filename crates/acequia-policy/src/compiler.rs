@@ -500,6 +500,13 @@ impl Compiler {
         &self.rules().shapes[self.connect.permits[permit].scoped.shape].grant
     }
 
+    /// The access rule a `connect` permit belongs to.
+    fn permit_rule(&self, permit: usize) -> Option<crate::rules::RuleId> {
+        self.rules().shapes[self.connect.permits[permit].scoped.shape]
+            .meta
+            .rule
+    }
+
     fn view_at(&self, node: u32, form: RuleForm, scratch: &mut Scratch) -> NodeView {
         let index = &*self.index;
         let epoch = scratch.begin(index.slot_count());

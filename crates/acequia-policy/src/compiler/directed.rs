@@ -19,6 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use acequia_core::{DeviceId, InboundRule, Subject};
 
+use crate::rules::RuleId;
+
 use super::{Action, Compiler, Direction, Scratch, SharedAnswers, rules};
 use crate::policy::CompileError;
 
@@ -165,9 +167,82 @@ impl Compiler {
         let scratch = &mut Scratch::default();
         scratch.begin(self.index.slot_count());
         self.select_policies(at, scratch);
+        let mut permits = Vec::new();
+        self.group_rules_at(at, scratch, OutboundPeers::Unknown, &mut permits);
         let mut out = BTreeSet::new();
-        self.group_rules_at(at, scratch, OutboundPeers::Unknown, &mut out);
+        for permit in permits {
+            self.add_group_rules(permit, at, &mut out);
+        }
         Ok(out)
+    }
+
+    /// The group and organization rules of `node`, each with the access
+    /// rule it came from (`None` for a policy without `@rule`): what
+    /// [`Compiler::group_rules`] returns, once per granting rule.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError::UnknownNode`] when the directory lacks `node`.
+    pub fn group_rule_tags(
+        &self,
+        node: DeviceId,
+    ) -> Result<Vec<(Option<RuleId>, InboundRule)>, CompileError> {
+        let at = self.position(node)?;
+        let scratch = &mut Scratch::default();
+        scratch.begin(self.index.slot_count());
+        self.select_policies(at, scratch);
+        let mut permits = Vec::new();
+        self.group_rules_at(at, scratch, OutboundPeers::Unknown, &mut permits);
+        let mut out = Vec::new();
+        for permit in permits {
+            let mut rules = BTreeSet::new();
+            self.add_group_rules(permit, at, &mut rules);
+            let rule = self.permit_rule(permit);
+            out.extend(rules.into_iter().map(|inbound| (rule, inbound)));
+        }
+        Ok(out)
+    }
+
+    /// What [`Compiler::allows`] answers, each rule with the access rule it
+    /// came from (`None` for a policy without `@rule`).
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError::UnknownNode`] when the directory lacks either device.
+    pub fn allows_tagged(
+        &self,
+        from: DeviceId,
+        to: DeviceId,
+    ) -> Result<Option<Vec<(Option<RuleId>, InboundRule)>>, CompileError> {
+        let (source, target) = (self.position(from)?, self.position(to)?);
+        if source == target {
+            return Ok(None);
+        }
+        let (permits, forbids) = self.principal_policies(Action::Connect, source);
+        let mut matched = Vec::new();
+        self.decide_with(
+            Action::Connect,
+            source,
+            target,
+            Direction::Outbound,
+            &permits,
+            &forbids,
+            &mut matched,
+            &mut SharedAnswers(&self.answers),
+        );
+        if matched.is_empty() {
+            return Ok(None);
+        }
+        let sender = Subject::Device(from);
+        Ok(Some(
+            matched
+                .iter()
+                .flat_map(|&permit| {
+                    let rule = self.permit_rule(permit);
+                    rules(sender, self.grant(permit)).map(move |inbound| (rule, inbound))
+                })
+                .collect(),
+        ))
     }
 
     /// The whole view of `node` split by direction, inbound devices
@@ -290,8 +365,12 @@ impl Compiler {
         scratch.begin(self.index.slot_count());
         self.select_policies(node, scratch);
         self.outbound_at(node, scratch);
+        let mut permits = Vec::new();
+        self.group_rules_at(node, scratch, OutboundPeers::Marked, &mut permits);
         let mut group_rules = BTreeSet::new();
-        self.group_rules_at(node, scratch, OutboundPeers::Marked, &mut group_rules);
+        for permit in permits {
+            self.add_group_rules(permit, node, &mut group_rules);
+        }
         NetmapView {
             outbound: scratch
                 .peers
@@ -312,7 +391,7 @@ impl Compiler {
         node: u32,
         scratch: &mut Scratch,
         outbound: OutboundPeers,
-        out: &mut BTreeSet<InboundRule>,
+        out: &mut Vec<usize>,
     ) {
         let index = &*self.index;
         scratch.grouped.clear();
@@ -389,7 +468,7 @@ impl Compiler {
                 .iter()
                 .any(|&sender| scope.contains(index, sender));
             if senders > refused && exact {
-                self.add_group_rules(permit, node, out);
+                out.push(permit);
             }
         }
     }
