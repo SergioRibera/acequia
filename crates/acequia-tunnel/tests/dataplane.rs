@@ -496,7 +496,7 @@ async fn a_key_is_replaced_under_traffic() {
         until("the old socket closed", || !b.io.replacing()).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
     };
-    let (mut to_b, mut to_a) = lost_during(&a, &b, change).await;
+    let (mut to_b, mut to_a) = Box::pin(lost_during(&a, &b, change)).await;
     // The numbers sent before the measurement are not part of it.
     to_b.retain(|n| *n != u32::MAX);
     to_a.retain(|n| *n != u32::MAX);

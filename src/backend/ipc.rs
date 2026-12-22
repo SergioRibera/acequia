@@ -718,7 +718,7 @@ impl Backend for IpcBackend {
             .name("acequia-ipc-events".into())
             .spawn(move || {
                 let tx = state_tx;
-                let mut last: Option<Box<acequia_ipc::Status>> = None;
+                let mut shown: Option<Box<acequia_ipc::Status>> = None;
                 loop {
                     let stream = match client.subscribe(Topics {
                         state: true,
@@ -756,7 +756,7 @@ impl Backend for IpcBackend {
                             Ok(Event::State(status)) => {
                                 let mapped = BackendEvent::Status(map_status(&status, &ctx));
                                 follow.state((*status).clone());
-                                last = Some(status);
+                                shown = Some(status);
                                 mapped
                             }
                             Ok(Event::Peers { .. }) => {
@@ -800,7 +800,7 @@ impl Backend for IpcBackend {
                                 {
                                     return;
                                 }
-                                match &last {
+                                match &shown {
                                     Some(status) => BackendEvent::Status(map_status(status, &ctx)),
                                     None => continue,
                                 }

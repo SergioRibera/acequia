@@ -407,6 +407,22 @@ async fn a_session_moves_to_its_new_key(h: Harness) {
     assert!(matches!(reason, Stop::Rejected(AuthRejection::KeyMismatch)));
 }
 
+/// The key change a session reports before it is connected.
+async fn settle(events: &mut mpsc::Receiver<Event>) -> Option<acequia_core::DevicePublicKey> {
+    let mut changed = None;
+    until(events, |event| match event {
+        Event::DeviceKeyChanged(key) => {
+            changed = Some(key);
+            None
+        }
+        Event::Connected { .. } => Some(()),
+        Event::Stopped(reason) => panic!("the device was stopped: {reason}"),
+        _ => None,
+    })
+    .await;
+    changed
+}
+
 async fn a_lost_step_never_leaves_a_device_without_a_key(h: Harness) {
     let coordinator = Arc::new(h.replica().await);
     let control = serve(Arc::clone(&coordinator)).await;
@@ -427,21 +443,6 @@ async fn a_lost_step_never_leaves_a_device_without_a_key(h: Harness) {
             Held::default(),
         )
     };
-    /// The key change a session reports before it is connected.
-    async fn settle(events: &mut mpsc::Receiver<Event>) -> Option<acequia_core::DevicePublicKey> {
-        let mut changed = None;
-        until(events, |event| match event {
-            Event::DeviceKeyChanged(key) => {
-                changed = Some(key);
-                None
-            }
-            Event::Connected { .. } => Some(()),
-            Event::Stopped(reason) => panic!("the device was stopped: {reason}"),
-            _ => None,
-        })
-        .await;
-        changed
-    }
 
     // Stopped after storing the next key, before announcing it: the
     // current key goes on.
@@ -516,14 +517,20 @@ async fn old_keys_are_asked_to_be_replaced(h: Harness) {
     );
     session.rotate_key(taken.clone()).await.unwrap();
     until(&mut events, |event| match event {
-        Event::NextKeyRefused(key) => Some(assert_eq!(key, taken.device_key())),
+        Event::NextKeyRefused(key) => {
+            assert_eq!(key, taken.device_key());
+            Some(())
+        }
         _ => None,
     })
     .await;
     let next = StaticKeypair::generate().unwrap();
     session.rotate_key(next.clone()).await.unwrap();
     until(&mut events, |event| match event {
-        Event::DeviceKeyChanged(key) => Some(assert_eq!(key, next.device_key())),
+        Event::DeviceKeyChanged(key) => {
+            assert_eq!(key, next.device_key());
+            Some(())
+        }
         _ => None,
     })
     .await;
@@ -556,7 +563,10 @@ async fn a_restored_database_finds_the_key_it_knows(h: Harness) {
         Held::default(),
     );
     until(&mut events, |event| match event {
-        Event::DeviceKeyChanged(key) => Some(assert_eq!(key, node.keypair.device_key())),
+        Event::DeviceKeyChanged(key) => {
+            assert_eq!(key, node.keypair.device_key());
+            Some(())
+        }
         Event::Stopped(reason) => panic!("the device was stopped: {reason}"),
         _ => None,
     })

@@ -67,6 +67,10 @@ pub enum BackendError {
 
 /// Events pushed by the backend while the app runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one event at a time; nothing holds many of them"
+)]
 pub enum BackendEvent {
     /// Connection, session or service state changed.
     Status(Status),

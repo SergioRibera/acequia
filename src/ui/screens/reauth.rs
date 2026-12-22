@@ -44,6 +44,7 @@ pub(crate) fn wording(state: Reauthentication, now: i64) -> Option<(Tone, String
 }
 
 /// The banner of Red, while the organization asks for the person's proof.
+#[must_use]
 pub fn banner(store: Store, state: Reauthentication, now: i64) -> Option<Element> {
     let (tone, title, body) = wording(state, now)?;
     let banner = Banner::new(tone, title, body);

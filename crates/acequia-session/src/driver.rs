@@ -476,14 +476,12 @@ impl Driver {
             return Ok(());
         };
         let address = self.connected.unwrap_or(self.config.coordinator);
-        let mut moved =
-            match Connection::open_at(&self.config, &next, address, self.state.home()).await {
-                Ok(moved) => moved,
-                Err(_) => {
-                    tracing::debug!("cannot open a connection with the new key; keeping this one");
-                    return Ok(());
-                }
-            };
+        let Ok(mut moved) =
+            Connection::open_at(&self.config, &next, address, self.state.home()).await
+        else {
+            tracing::debug!("cannot open a connection with the new key; keeping this one");
+            return Ok(());
+        };
         // The answers of the old connection will not come any more.
         self.state.connection_lost();
         self.fail_waiting(RequestError::Disconnected);
@@ -504,6 +502,7 @@ impl Driver {
         self.report(connection).await
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per command")]
     async fn command(
         &mut self,
         connection: &mut Connection,

@@ -352,7 +352,9 @@ pub(super) fn refused(error: Error) -> AdminError {
             AdminError::NameTaken
         }
         Error::UserOwnsDevices { .. } => invalid(Field::Request, "the person still owns devices"),
-        Error::RoleHolder(_) | Error::GroupHoldsRoleHolder(_) => AdminError::Forbidden,
+        Error::RoleHolder(_)
+        | Error::GroupHoldsRoleHolder(_)
+        | Error::ReauthenticationRequired(_) => AdminError::Forbidden,
         Error::NamedByRules { rules } => AdminError::NamedByRules { rules },
         Error::HoldsRoles(_) => invalid(Field::Request, "take the person's roles away first"),
         Error::LastOwner => AdminError::LastOwner,
@@ -362,7 +364,6 @@ pub(super) fn refused(error: Error) -> AdminError {
             invalid(Field::Request, "not possible for this person")
         }
         Error::InvalidReauthentication(reason) => invalid(Field::Request, reason),
-        Error::ReauthenticationRequired(_) => AdminError::Forbidden,
         Error::NotPending(_) => invalid(Field::Request, "the device is not waiting for approval"),
         Error::InviteAuthorApproval(_) => AdminError::SelfApproval,
         Error::NoIntegrationsKey => invalid(

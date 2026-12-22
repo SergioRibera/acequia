@@ -1159,16 +1159,16 @@ impl PacketIo for ZudpIo {
             // arrives; it lets go when they change.
             let mut current = tokio::select! {
                 receiver = ends.current.receiver.lock() => receiver,
-                changed = changes.changed() => {
-                    changed.map_err(|_| PacketIoError::Closed)?;
+                moved = changes.changed() => {
+                    moved.map_err(|_| PacketIoError::Closed)?;
                     continue;
                 }
             };
             let Some(previous) = &ends.previous else {
                 tokio::select! {
                     ready = current.ready(&ends.current.shared, limit) => ready?,
-                    changed = changes.changed() => {
-                        changed.map_err(|_| PacketIoError::Closed)?;
+                    moved = changes.changed() => {
+                        moved.map_err(|_| PacketIoError::Closed)?;
                         continue;
                     }
                 }
@@ -1179,8 +1179,8 @@ impl PacketIo for ZudpIo {
             };
             let mut older = tokio::select! {
                 receiver = previous.receiver.lock() => receiver,
-                changed = changes.changed() => {
-                    changed.map_err(|_| PacketIoError::Closed)?;
+                moved = changes.changed() => {
+                    moved.map_err(|_| PacketIoError::Closed)?;
                     continue;
                 }
             };
@@ -1192,8 +1192,8 @@ impl PacketIo for ZudpIo {
                 Ok(()) = older.ready(&previous.shared, limit) => {
                     older.deliver(&previous.shared, batch).await
                 }
-                changed = changes.changed() => {
-                    changed.map_err(|_| PacketIoError::Closed)?;
+                moved = changes.changed() => {
+                    moved.map_err(|_| PacketIoError::Closed)?;
                     continue;
                 }
             };

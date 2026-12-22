@@ -1352,6 +1352,7 @@ impl<D: DataPlane> Node<D> {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per event")]
     async fn on_event(&mut self, event: Option<Event>) {
         let Some(event) = event else {
             // The session task ended without a stop event.

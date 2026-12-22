@@ -486,7 +486,17 @@ async fn an_expired_device_returns_by_signing_in_through_the_cli() {
     )
     .await
     .unwrap();
-    let before = fetch_status(&client).await.login;
+    // The IPv4 alias comes with the tunnel, after the first netmap.
+    let before = within("the tunnel", async {
+        loop {
+            let login = fetch_status(&client).await.login;
+            if matches!(&login, LoginState::LoggedIn(device) if device.ipv4.is_some()) {
+                return login;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
 
     control
         .admin
@@ -524,7 +534,11 @@ async fn an_expired_device_returns_by_signing_in_through_the_cli() {
         state == Reauthentication::default()
     })
     .await;
-    assert_eq!(fetch_status(&client).await.login, before);
+    assert_eq!(
+        fetch_status(&client).await.login,
+        before,
+        "same name, id and addresses"
+    );
 
     daemon.shutdown().await;
     control.stop().await;
