@@ -74,6 +74,11 @@ pub trait Platform {
     /// Hands a text file to the system share sheet, or the clipboard where
     /// there is no share sheet; resolves with what happened.
     fn export_text(&self, name: &str, text: String) -> PlatformFuture<Result<Exported, String>>;
+    /// The app's own recorded crashes, newest first, for the diagnostics
+    /// report (none where the app records none).
+    fn app_crashes(&self) -> Vec<acequia_ipc::diagnostics::CrashReport> {
+        Vec::new()
+    }
     /// Whether the app is in front, which decides snackbar or OS notification.
     fn foreground(&self) -> bool;
     /// Hides the tray popover (Escape at a root screen, focus lost).

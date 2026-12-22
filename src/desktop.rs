@@ -53,6 +53,7 @@ pub fn main() -> std::process::ExitCode {
         env_logger::Env::default().default_filter_or("info,freya_core=warn,zbus=warn,tracing=warn"),
     )
     .init();
+    App::record_crashes();
     match start() {
         Ok(Some(desktop)) => {
             // `istmo::app_icon!()` holds the `[app.icon]` PNG for the window icon.

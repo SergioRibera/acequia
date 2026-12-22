@@ -48,9 +48,28 @@ settings-export-log = Export log
 settings-log-shared = Log shared
 settings-log-copied-to-clipboard = Log copied to the clipboard
 settings-couldn-t-export-it = Couldn't export it: { $e }
-settings-copy-report-for-support = Copy report for support
-settings-report-copied = Report copied
-settings-couldn-t-build-report = Couldn't build the report: { $e }
+settings-share-diagnostics = Share diagnostics
+settings-diagnostics-intro = A report for whoever runs your network or for support: versions, the connection's state, counters, the recent log and crashes.
+settings-diagnostics-include-names = Include names
+settings-diagnostics-include-names-hint = Of this device and the others, their people and groups, and the network. Without them the report says [name] instead.
+settings-diagnostics-whats-included = What's included
+settings-diagnostics-never-included = It never includes addresses, keys, invitations, links or the names looked up through DNS.
+settings-diagnostics-share-report = Share the report
+settings-diagnostics-preview = Preview
+settings-diagnostics-versions = Versions and system
+settings-diagnostics-versions-value = acequia { $version }, { $platform }
+settings-diagnostics-devices = Devices
+settings-diagnostics-devices-value = { $total } in total, { $direct } direct, { $relayed } relayed
+settings-diagnostics-log = Log
+settings-diagnostics-log-value = { $lines } lines, { $errors } warnings and errors
+settings-diagnostics-crashes = Crashes
+settings-diagnostics-crashes-value = { $count ->
+    [0] None
+    [one] One
+   *[other] { $count }
+}
+settings-diagnostics-shared = Diagnostics shared
+settings-diagnostics-copied = Diagnostics copied to the clipboard
 settings-service-keeps-its-last-1-000 = The service keeps its last 1 000 log lines on this device; the last 500 are exported. Your traffic's content is not included.
 settings-language = Language
 settings-language-system = System

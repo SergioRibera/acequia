@@ -279,6 +279,12 @@ fn member_settings() {
         |_| {},
         &["acequia-service", "Exportar registro"],
     );
+    shoot(
+        "M21b-compartir-diagnostico",
+        member(Some((Tab::Settings, Route::ShareDiagnostics))),
+        |_| {},
+        &["Incluir nombres", "Qué incluye", "Compartir el informe"],
+    );
 }
 
 #[test]

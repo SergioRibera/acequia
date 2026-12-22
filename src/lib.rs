@@ -102,11 +102,23 @@ istmo::runtime!(
 
 /// The tunnel handler, with logcat set up: in the `:tunnel` process
 /// nothing else runs that would (`mobile_main` runs only with an
-/// activity).
+/// activity). Its first start installs the `tracing` subscriber that keeps
+/// recent lines for the app (`Request::Logs`, diagnostics) and hands them
+/// on to logcat.
 #[cfg(all(feature = "gui", target_os = "android"))]
 fn tunnel_handler() -> acequia_tunnel::mobile::MobileTunnel {
     init_logcat();
-    acequia_tunnel::mobile::MobileTunnel::default()
+    acequia_tunnel::mobile::MobileTunnel::forwarding_logs(std::sync::Arc::new(|level, line| {
+        let level = match level {
+            tracing::Level::ERROR => log::Level::Error,
+            tracing::Level::WARN => log::Level::Warn,
+            tracing::Level::INFO => log::Level::Info,
+            tracing::Level::DEBUG => log::Level::Debug,
+            // `Level` is a struct of constants: TRACE is the rest.
+            _ => log::Level::Trace,
+        };
+        log::log!(level, "{line}");
+    }))
 }
 
 /// Logs (the tunnel's `tracing` events too, through `log`) to logcat;
@@ -140,6 +152,8 @@ fn mobile_main() {
             return;
         }
     };
+    // istmo's directories are known once its runtime runs.
+    app::App::record_crashes();
 
     app::App::new(runtime).run_mobile();
 }

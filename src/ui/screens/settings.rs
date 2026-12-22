@@ -5,12 +5,14 @@ use freya::prelude::*;
 
 use super::network::root_header;
 use super::{loaded, page};
-use crate::backend::{MyDevice, Peer};
+use acequia_ipc::diagnostics::{CrashReport, Diagnostics, Redactor};
+
+use crate::backend::{MyDevice, Peer, Status};
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Banner, Btn, ChipItem, ChipTone, ConfirmDialog, NavRow, PeerRow, Segmented, Snack,
-    StackHeader, Tone, Trailing, avatar, card, hint, interactive, line, loading, meta, path_parts,
-    rows, section, sentence, use_interaction,
+    StackHeader, Tone, Trailing, action_bar, avatar, card, hint, interactive, line, loading, meta,
+    mono, path_parts, rows, section, sentence, use_interaction,
 };
 use crate::ui::language::LanguageChoice;
 use crate::ui::nav::Route;
@@ -546,7 +548,6 @@ impl Component for DiagnosticsScreen {
             |d| {
                 let split = |s: &str| s.split(", ").map(str::to_owned).collect::<Vec<_>>();
                 let backend_logs = backend.clone();
-                let backend_report = backend.clone();
                 let platform = platform.clone();
                 vec![
                     rows(
@@ -600,7 +601,6 @@ impl Component for DiagnosticsScreen {
                         .fill()
                         .loading(*exporting.read())
                         .on_press({
-                            let platform = platform.clone();
                             move || {
                                 let mut exporting = exporting;
                                 exporting.set(true);
@@ -633,28 +633,10 @@ impl Component for DiagnosticsScreen {
                             }
                         })
                         .into_element(),
-                    Btn::new(t!("settings-copy-report-for-support"))
+                    Btn::new(t!("settings-share-diagnostics"))
                         .ghost()
                         .fill()
-                        .on_press(move || {
-                            let future = backend_report.support_report();
-                            let platform = platform.clone();
-                            crate::ui::store::detach(async move {
-                                match future.await {
-                                    Ok(report) => {
-                                        platform.copy(&report);
-                                        store.snack(Snack::success(
-                                            "report",
-                                            t!("settings-report-copied"),
-                                        ));
-                                    }
-                                    Err(e) => store.snack(Snack::error(
-                                        "report",
-                                        t!("settings-couldn-t-build-report", e = e),
-                                    )),
-                                }
-                            });
-                        })
+                        .on_press(move || store.go(Route::ShareDiagnostics))
                         .into_element(),
                     hint(t!("settings-service-keeps-its-last-1-000"), p).into_element(),
                 ]
@@ -665,6 +647,217 @@ impl Component for DiagnosticsScreen {
             body,
             None,
         )
+    }
+}
+
+/// M21b Compartir diagnóstico: what the report holds, the names switch, a
+/// preview, and the share sheet (the clipboard on desktops without one).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ShareDiagnosticsScreen;
+
+/// Lines of the report shown in the preview.
+const PREVIEW_LINES: usize = 40;
+
+impl Component for ShareDiagnosticsScreen {
+    fn render(&self) -> impl IntoElement {
+        let p = use_look().palette;
+        let store = use_store();
+        let platform = use_platform();
+        let include_names = use_state(|| false);
+        let report = use_load(move |b| b.diagnostics_report(*include_names.read()));
+        let sharing = use_state(|| false);
+        let names = *include_names.read();
+        let status = store.status.read().clone();
+        let app_crashes = platform.app_crashes();
+        let toggle = rows(
+            p,
+            vec![
+                NavRow::new(IconName::Users, t!("settings-diagnostics-include-names"))
+                    .trailing(Trailing::Toggle {
+                        on: names,
+                        locked: false,
+                    })
+                    .on_press(move || {
+                        let mut include_names = include_names;
+                        let next = !*include_names.read();
+                        include_names.set(next);
+                    })
+                    .into_element(),
+            ],
+        )
+        .into_element();
+        let mut body = vec![
+            hint(t!("settings-diagnostics-intro"), p).into_element(),
+            toggle,
+            hint(t!("settings-diagnostics-include-names-hint"), p).into_element(),
+        ];
+        let bundle =
+            report.state.read().ready().map(|report| {
+                DiagnosticsBundle::new(report.clone(), &app_crashes, status.as_ref())
+            });
+        let text = bundle.as_ref().map(DiagnosticsBundle::text);
+        body.extend(loaded(
+            &report.state.read(),
+            p,
+            move || report.reload(),
+            |_| {
+                let (Some(bundle), Some(text)) = (&bundle, &text) else {
+                    return Vec::new();
+                };
+                let preview: String = text
+                    .lines()
+                    .take(PREVIEW_LINES)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                vec![
+                    section(t!("settings-diagnostics-whats-included"), p).into_element(),
+                    rows(p, bundle.summary()).into_element(),
+                    hint(t!("settings-diagnostics-never-included"), p).into_element(),
+                    section(t!("settings-diagnostics-preview"), p).into_element(),
+                    card(p)
+                        .padding(12.)
+                        .child(mono(preview, 11., p.ink_subtle))
+                        .into_element(),
+                ]
+            },
+        ));
+        let share = Btn::new(t!("settings-diagnostics-share-report"))
+            .fill()
+            .enabled(text.is_some())
+            .loading(*sharing.read())
+            .on_press(move || {
+                let Some(text) = text.clone() else {
+                    return;
+                };
+                let mut sharing = sharing;
+                sharing.set(true);
+                let exported = platform.export_text(DIAGNOSTICS_FILE, text);
+                detach(async move {
+                    let exported = exported.await;
+                    sharing.set(false);
+                    match exported {
+                        Ok(Exported::Shared) => store.snack(Snack::success(
+                            "diagnostics",
+                            t!("settings-diagnostics-shared"),
+                        )),
+                        Ok(Exported::Copied) => store.snack(Snack::success(
+                            "diagnostics",
+                            t!("settings-diagnostics-copied"),
+                        )),
+                        Ok(Exported::Dismissed) => {}
+                        Err(e) => store.snack(Snack::error(
+                            "diagnostics",
+                            t!("settings-couldn-t-export-it", e = e),
+                        )),
+                    }
+                });
+            })
+            .into_element();
+        page(
+            StackHeader::new(t!("settings-share-diagnostics"), store.back_action()),
+            body,
+            Some(action_bar(None, vec![share], p).into_element()),
+        )
+    }
+}
+
+/// The file the report is shared as.
+pub const DIAGNOSTICS_FILE: &str = "acequia-diagnostico.txt";
+
+/// The service's report plus the app's own part: its version and crashes.
+struct DiagnosticsBundle {
+    report: Diagnostics,
+    app_crashes: Vec<CrashReport>,
+}
+
+impl DiagnosticsBundle {
+    /// The bundle of `report` and the app's `crashes`, scrubbed like the
+    /// report (the app's names hidden unless the report includes names).
+    fn new(report: Diagnostics, crashes: &[CrashReport], status: Option<&Status>) -> Self {
+        let redactor = if report.names_included {
+            Redactor::default()
+        } else {
+            Redactor::hiding(
+                status
+                    .map(|s| vec![s.device.clone(), s.org.clone()])
+                    .unwrap_or_default(),
+            )
+        };
+        Self {
+            app_crashes: crashes.iter().map(|c| c.redacted(&redactor)).collect(),
+            report,
+        }
+    }
+
+    /// The text shared.
+    fn text(&self) -> String {
+        let mut text = format!(
+            "acequia diagnostics\n\n== acequia-app ==\nversion: {}\nbuild: {}-{}\ncrashes: {}\n",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            self.app_crashes.len()
+        );
+        for crash in &self.app_crashes {
+            // Writing to a `String` cannot fail.
+            let _ = acequia_ipc::diagnostics::write_crash(&mut text, crash);
+        }
+        text.push('\n');
+        text.push_str(&self.report.to_text());
+        text
+    }
+
+    /// What it holds, one row per part.
+    fn summary(&self) -> Vec<Element> {
+        let r = &self.report;
+        let platform = format!(
+            "{} {}",
+            r.platform.os,
+            r.platform.os_version.as_deref().unwrap_or_default()
+        );
+        let field = |label: String, value: String| {
+            MetaField {
+                label,
+                parts: vec![value],
+                color: None,
+            }
+            .into_element()
+        };
+        vec![
+            field(
+                t!("settings-diagnostics-versions").into(),
+                t!(
+                    "settings-diagnostics-versions-value",
+                    version = r.build.version.clone(),
+                    platform = platform.trim().to_owned()
+                ),
+            ),
+            field(
+                t!("settings-diagnostics-devices").into(),
+                t!(
+                    "settings-diagnostics-devices-value",
+                    total = r.peers.total,
+                    direct = r.peers.paths.direct,
+                    relayed = r.peers.paths.relayed
+                ),
+            ),
+            field(
+                t!("settings-diagnostics-log").into(),
+                t!(
+                    "settings-diagnostics-log-value",
+                    lines = u32::try_from(r.logs.len()).unwrap_or(u32::MAX),
+                    errors = u32::try_from(r.errors.len()).unwrap_or(u32::MAX)
+                ),
+            ),
+            field(
+                t!("settings-diagnostics-crashes").into(),
+                t!(
+                    "settings-diagnostics-crashes-value",
+                    count =
+                        u32::try_from(r.crashes.len() + self.app_crashes.len()).unwrap_or(u32::MAX)
+                ),
+            ),
+        ]
     }
 }
 

@@ -42,6 +42,7 @@ pub fn screen(route: &Route) -> Element {
         Route::NetworkRevoked(id) => networks::RevokedScreen { id }.into_element(),
         Route::NetworkLimit => networks::LimitScreen.into_element(),
         Route::Diagnostics => settings::DiagnosticsScreen.into_element(),
+        Route::ShareDiagnostics => settings::ShareDiagnosticsScreen.into_element(),
         Route::BackgroundRun => background::BackgroundRunScreen.into_element(),
         Route::Welcome
         | Route::JoinAddress

@@ -58,6 +58,8 @@ pub enum Route {
     /// N20 / MN08 / DN07.
     NetworkLimit,
     Diagnostics,
+    /// M21b Compartir diagnóstico.
+    ShareDiagnostics,
     /// AS04 Ejecución en segundo plano (Android).
     BackgroundRun,
     // Onboarding.
