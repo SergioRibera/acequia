@@ -1,22 +1,23 @@
 //! Load and soak test: two coordinator replicas over one database (Postgres
 //! when `ACEQUIA_TEST_POSTGRES` names a server, a SQLite file otherwise)
 //! and thousands of real node sessions (`acequia-session` over loopback
-//! zudp, compact buffers), all in this process.
+//! zudp, compact buffers).
 //!
 //! Phases: a registration storm (every node redeems an invite at once),
 //! then steady state for the configured duration: keepalives, endpoint
 //! reports, on-demand connects and a policy change every few seconds, with
-//! replica `a` restarted halfway and started again at its address a few
-//! seconds later. Every sample reads both replicas' `/metrics` exposition
+//! replica `a` killed halfway and started again at its address once every
+//! node reached `b`. Every sample reads both replicas' `/metrics` exposition
 //! (the same encoder the endpoint serves) and this process's CPU time.
 //!
 //! Ignored by default; `just soak` runs it (`ACEQUIA_SOAK_NODES`,
 //! `ACEQUIA_SOAK_SECS`, `ACEQUIA_SOAK_GROUP`, `ACEQUIA_SOAK_POLICY_SECS`,
-//! `ACEQUIA_SOAK_SAMPLE_SECS`, `ACEQUIA_SOAK_POOL`).
+//! `ACEQUIA_SOAK_SAMPLE_SECS`, `ACEQUIA_SOAK_POOL`, `ACEQUIA_SOAK_TRAFFIC`
+//! (0: no endpoint reports nor connects), `ACEQUIA_SOAK_LOG`).
 //!
-//! Memory and CPU are the whole process: both replicas and every node.
-//! Nodes hold steady state after the storm, so growth after it is growth
-//! of either side.
+//! Each replica is a process of its own (this binary, re-run as
+//! `replica_process`), so its memory and CPU are its own and killing it is
+//! a real crash; the nodes share the test process.
 
 #![expect(
     clippy::unwrap_used,
@@ -56,6 +57,8 @@ struct Plan {
     policy_every: Duration,
     sample_every: Duration,
     pool: u32,
+    /// Endpoint reports and connects; off to tell their cost apart.
+    traffic: bool,
 }
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -74,6 +77,7 @@ impl Plan {
             policy_every: Duration::from_secs(env_or("ACEQUIA_SOAK_POLICY_SECS", 5)),
             sample_every: Duration::from_secs(env_or("ACEQUIA_SOAK_SAMPLE_SECS", 10)),
             pool: env_or("ACEQUIA_SOAK_POOL", 16),
+            traffic: env_or("ACEQUIA_SOAK_TRAFFIC", 1) != 0,
         }
     }
 
@@ -992,7 +996,7 @@ async fn soak() {
 
     let nodes = storm(&codes, (a_addr, b_addr), &plan, &tally).await;
     sampler.take(&nodes, (&a, &b), &tally).await;
-    let traffic = spawn_traffic(&nodes, &tally);
+    let traffic = plan.traffic.then(|| spawn_traffic(&nodes, &tally));
     let changes = spawn_policy_changes(&h, groups, plan.policy_every, &tally);
 
     let steady = Instant::now();
@@ -1008,7 +1012,9 @@ async fn soak() {
         }
         sampler.take(&nodes, (&a, &b), &tally).await;
     }
-    traffic.abort();
+    if let Some(traffic) = traffic {
+        traffic.abort();
+    }
     changes.abort();
     // Nobody moves back to the replica that returned.
     let last = sampler.samples.last().cloned().unwrap();
