@@ -69,3 +69,4 @@ kit-before = BEFORE
 kit-now = NOW
 kit-organization-keeps-connection-on = Your organization keeps this connection on
 kit-connection-locked-by-organization = Connection locked by your organization
+kit-dialog = Dialog

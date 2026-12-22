@@ -162,6 +162,7 @@ impl Motion {
 pub struct BottomSheet {
     content: Element,
     on_dismiss: Action,
+    label: Option<String>,
     inset: f32,
     gap: f32,
     max_width: f32,
@@ -173,6 +174,7 @@ impl BottomSheet {
         Self {
             content,
             on_dismiss,
+            label: None,
             inset: 20.,
             gap: 16.,
             max_width: 600.,
@@ -183,6 +185,13 @@ impl BottomSheet {
     #[must_use]
     pub const fn inset(mut self, inset: f32) -> Self {
         self.inset = inset;
+        self
+    }
+
+    /// What assistive technology calls the sheet (its title).
+    #[must_use]
+    pub fn label(mut self, label: Option<String>) -> Self {
+        self.label = label;
         self
     }
 
@@ -202,6 +211,8 @@ impl Component for BottomSheet {
     fn render(&self) -> impl IntoElement {
         let look = use_look();
         let p = look.palette;
+        // The sheet holds the focus while open and gives it back after.
+        let scope = crate::ui::kit::use_focus_scope();
         let mut window = use_state(|| 0_f32);
         let mut content = use_state(|| None::<f32>);
         let detent = use_state(|| Detent::Collapsed);
@@ -356,9 +367,13 @@ impl Component for BottomSheet {
             .cross_align(Alignment::center())
             .on_sized(move |e: Event<SizedEventData>| window.set_if_modified(e.area.height()))
             .on_press(move |_| close())
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if e.key == Key::Named(NamedKey::Escape) {
-                    close();
+            .on_global_key_down({
+                let scope = scope.clone();
+                move |e: Event<KeyboardEventData>| {
+                    scope.on_key(&e);
+                    if e.key == Key::Named(NamedKey::Escape) {
+                        close();
+                    }
                 }
             })
             .on_capture_global_pointer_move(on_move)
@@ -381,20 +396,19 @@ impl Component for BottomSheet {
                             .fill(p.border),
                     )
                     .shadow(p.elevation(-4., 24., 0.2))
+                    .a11y_id(scope.id)
+                    .a11y_focusable(true)
                     .a11y_role(AccessibilityRole::Dialog)
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .padding((8., 0., gap, 0.))
-                            .center()
-                            .child(
-                                rect()
-                                    .width(Size::px(36.))
-                                    .height(Size::px(5.))
-                                    .corner_radius(3.)
-                                    .background(p.border),
-                            ),
+                    .a11y_alt(
+                        self.label
+                            .clone()
+                            .unwrap_or_else(|| acequia_i18n::t!("kit-dialog").to_owned()),
                     )
+                    .a11y_builder(accesskit::Node::set_modal)
+                    .child(Grabber {
+                        gap,
+                        close: Action::new(close),
+                    })
                     .child(
                         ScrollView::new_controlled(controller)
                             .width(Size::fill())
@@ -448,5 +462,55 @@ mod tests {
         assert_eq!(h.settle(520., -2000.), Detent::Expanded);
         let short = Heights::new(300., 800., 844.);
         assert_eq!(short.settle(290., -2000.), Detent::Collapsed);
+    }
+}
+
+/// The sheet's grabber, also a "Close" button for the keyboard and
+/// assistive technology (dragging is not available to them).
+#[derive(Clone, PartialEq)]
+struct Grabber {
+    gap: f32,
+    close: Action,
+}
+
+impl Component for Grabber {
+    fn render(&self) -> impl IntoElement {
+        let p = use_look().palette;
+        let state = crate::ui::kit::use_interaction();
+        let handle = rect()
+            .width(Size::px(36.))
+            .height(Size::px(5.))
+            .corner_radius(3.)
+            .background(p.border)
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
+            });
+        // Not pressed by pointers: a drag that starts on the grabber must
+        // not close the sheet when it ends there.
+        let key_close = self.close.clone();
+        let at_close = self.close.clone();
+        crate::ui::kit::interactive(
+            rect()
+                .width(Size::fill())
+                .padding((8., 0., self.gap, 0.))
+                .center()
+                .a11y_alt(acequia_i18n::t!("kit-close").to_owned())
+                .a11y_builder(|n| n.add_action(AccessibilityAction::Click))
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if e.is_press_event() {
+                        key_close.call();
+                    }
+                })
+                .on_accessibility_action(move |e: Event<AccessibilityActionEventData>| {
+                    if e.action == AccessibilityAction::Click {
+                        at_close.call();
+                    }
+                })
+                .child(handle),
+            state,
+            true,
+            AccessibilityRole::Button,
+            None,
+        )
     }
 }

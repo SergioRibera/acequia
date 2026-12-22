@@ -280,7 +280,14 @@ impl Component for AccountCard {
             .spacing(12.)
             .padding(12.)
             .background(if hovered { p.sunken } else { p.surface })
-            .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
+            })
+            .a11y_alt(crate::ui::kit::sentence(
+                &std::iter::once(self.name.clone())
+                    .chain(self.detail.iter().cloned())
+                    .collect::<Vec<_>>(),
+            ))
             .child(avatar(&self.initials, 32., p))
             .child(
                 rect()

@@ -1037,14 +1037,16 @@ impl Component for ExitRow {
             .cross_align(Alignment::center())
             .spacing(12.)
             .width(Size::fill())
-            .height(Size::px(56.))
+            .min_height(Size::px(56.))
             .padding((0., 12., 0., 10.))
             .background(if hovered { p.sunken } else { p.surface })
             .opacity(if self.enabled { 1. } else { 0.45 })
-            .a11y_builder({
-                let selected = self.selected;
-                move |n| n.set_selected(selected)
-            })
+            .a11y_alt(crate::ui::kit::sentence(
+                &std::iter::once(self.name.clone())
+                    .chain(self.detail.iter().cloned())
+                    .collect::<Vec<_>>(),
+            ))
+            .a11y_builder(crate::ui::kit::toggled(self.selected))
             .child(radio_mark(self.selected, self.enabled, p))
             .child(
                 rect()

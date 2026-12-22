@@ -514,7 +514,9 @@ impl Component for PickTargetScreen {
                             })
                             .collect();
                         vec![
-                            rows(p, items).into_element(),
+                            crate::ui::kit::RadioGroup::new(t!("invites-search-people"))
+                                .child(rows(p, items))
+                                .into_element(),
                             line(
                                 t!("invites-of-people", count = shown.len(), total = total),
                                 12.,
@@ -778,7 +780,10 @@ impl Component for PickExpiryScreen {
         page(
             StackHeader::new(t!("invites-expires"), store.back_action()),
             vec![
-                rows(p, items).into_element(),
+                crate::ui::kit::RadioGroup::new(t!("invites-expires"))
+                    .focus_only()
+                    .child(rows(p, items))
+                    .into_element(),
                 text(
                     t!("invites-invitation-works-until-that-date-or"),
                     12.,

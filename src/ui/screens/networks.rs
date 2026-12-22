@@ -252,6 +252,10 @@ impl Component for SwitcherPanel {
         let look = use_look();
         let p = look.palette;
         let phone = look.form.is_phone();
+        // The dropdown holds the focus while open (phones: the sheet does).
+        // The form factor never changes in a window, so the hook order
+        // holds.
+        let scope = (!phone).then(crate::ui::kit::use_focus_scope);
         let store = use_store();
         let backend = use_backend();
         let mut highlight = use_state(|| None::<usize>);
@@ -282,7 +286,9 @@ impl Component for SwitcherPanel {
                 rect()
                     .width(Size::fill())
                     .key(network.id.0.clone())
-                    .maybe(*highlight.read() == Some(i), |r| r.shadow(p.focus_ring()))
+                    .maybe(*highlight.read() == Some(i), |r| {
+                        r.shadow(p.focus_ring()).shadow(p.focus_gap())
+                    })
                     .child(row)
                     .into_element(),
             );
@@ -390,6 +396,15 @@ impl Component for SwitcherPanel {
             .background(p.scrim)
             .on_press(close)
             .on_key_down(keys)
+            .map(scope.clone(), |r, scope| {
+                let mut open = store.switcher;
+                r.on_global_key_down(move |e: Event<KeyboardEventData>| {
+                    scope.on_key(&e);
+                    if e.key == Key::Named(NamedKey::Escape) {
+                        open.set(false);
+                    }
+                })
+            })
             .child(
                 rect()
                     .position(Position::new_absolute().top(4.).left(8.))
@@ -404,7 +419,9 @@ impl Component for SwitcherPanel {
                     .corner_radius(12.)
                     .overflow(Overflow::Clip)
                     .shadow(p.elevation(8., 24., 0.18))
+                    .map(scope, |r, scope| r.a11y_id(scope.id).a11y_focusable(true))
                     .a11y_role(AccessibilityRole::Dialog)
+                    .a11y_alt(t!("networks-networks").to_owned())
                     .on_press(|e: Event<PressEventData>| e.stop_propagation())
                     .child(content),
             )
@@ -570,7 +587,7 @@ fn step_row(state: u8, title: String, p: Palette) -> Element {
         .cross_align(Alignment::center())
         .spacing(12.)
         .width(Size::fill())
-        .height(Size::px(44.))
+        .min_height(Size::px(44.))
         .padding((0., 12.))
         .child(mark)
         .child(line(

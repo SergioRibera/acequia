@@ -75,6 +75,16 @@ impl Component for Banner {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let (bg, ink) = self.tone.colors(p);
+        // Problems interrupt; information waits its turn.
+        let announce = match self.tone {
+            Tone::Danger => super::Announce::Assertive,
+            Tone::Info | Tone::Success | Tone::Warning => super::Announce::Polite,
+        };
+        let name = if self.body.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{}. {}", self.title, self.body)
+        };
         rect()
             .horizontal()
             .content(Content::flex())
@@ -83,7 +93,13 @@ impl Component for Banner {
             .padding(12.)
             .corner_radius(10.)
             .background(bg)
-            .a11y_role(AccessibilityRole::Alert)
+            .a11y_role(if announce == super::Announce::Assertive {
+                AccessibilityRole::Alert
+            } else {
+                AccessibilityRole::Status
+            })
+            .a11y_alt(name)
+            .a11y_builder(super::live(announce))
             .child(rect().padding((1., 0., 0., 0.)).child(Icon::new(
                 self.icon.unwrap_or_else(|| self.tone.icon()),
                 16.,
@@ -128,15 +144,24 @@ impl TextLink {
 
 impl Component for TextLink {
     fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
+        let look = use_look();
+        let p = look.palette;
         let state = use_interaction();
         let hovered = *state.hovered.read();
-        let mut el = rect().padding((2., 0.)).corner_radius(4.).child(
-            text(self.label.clone(), 13., 600, self.color)
-                .maybe(hovered, |l| l.text_decoration(TextDecoration::Underline)),
-        );
+        // On phones the link is a 48 dp target around its text.
+        let target = if look.form.is_phone() { 48. } else { 0. };
+        let mut el = rect()
+            .padding((2., 0.))
+            .min_height(Size::px(target))
+            .min_width(Size::px(target))
+            .main_align(Alignment::center())
+            .corner_radius(4.)
+            .child(
+                text(self.label.clone(), 13., 600, self.color)
+                    .maybe(hovered, |l| l.text_decoration(TextDecoration::Underline)),
+            );
         if state.keyboard_focused() {
-            el = el.shadow(p.focus_ring());
+            el = el.shadow(p.focus_ring()).shadow(p.focus_gap());
         }
         interactive(
             el,
@@ -225,12 +250,35 @@ pub fn modal(palette: Palette, sheet: bool, on_dismiss: Action, content: Element
     modal_sized(palette, sheet, 312., on_dismiss, content)
 }
 
+/// [`modal`] named `label` for assistive technology (the dialog's title).
+#[must_use]
+pub fn modal_labelled(
+    palette: Palette,
+    sheet: bool,
+    label: String,
+    on_dismiss: Action,
+    content: Element,
+) -> Element {
+    layer(palette, sheet, 312., Some(label), on_dismiss, content)
+}
+
 /// [`modal`] with the dialog width of the board (312 confirm, 328 approval).
 #[must_use]
 pub fn modal_sized(
     palette: Palette,
     sheet: bool,
     width: f32,
+    on_dismiss: Action,
+    content: Element,
+) -> Element {
+    layer(palette, sheet, width, None, on_dismiss, content)
+}
+
+fn layer(
+    palette: Palette,
+    sheet: bool,
+    width: f32,
+    label: Option<String>,
     on_dismiss: Action,
     content: Element,
 ) -> Element {
@@ -243,42 +291,78 @@ pub fn modal_sized(
                 .into_element(),
             on_dismiss,
         )
+        .label(label)
         .into_element();
     }
-    let dismiss = on_dismiss;
-    rect()
-        .position(Position::new_global().top(0.).left(0.))
-        .layer(Layer::Overlay)
-        .width(Size::window_percent(100.))
-        .height(Size::window_percent(100.))
-        .background(palette.scrim)
-        .main_align(Alignment::center())
-        .cross_align(Alignment::center())
-        .padding(Gaps::new_all(16.))
-        .on_key_down(move |e: Event<KeyboardEventData>| {
-            if e.key == Key::Named(NamedKey::Escape) {
-                dismiss.call();
-            }
-        })
-        .child(
-            rect()
-                .width(Size::fill())
-                .max_width(Size::px(width))
-                .background(palette.surface)
-                .padding(Gaps::new(20., 20., 16., 20.))
-                .spacing(16.)
-                .corner_radius(CornerRadius::new_all(14.))
-                .border(
-                    Border::new()
-                        .width(1.)
-                        .alignment(BorderAlignment::Inner)
-                        .fill(palette.border),
-                )
-                .shadow(palette.elevation(8., 24., 0.2))
-                .a11y_role(AccessibilityRole::Dialog)
-                .child(content),
-        )
-        .into_element()
+    Dialog {
+        palette,
+        width,
+        label,
+        on_dismiss,
+        content,
+    }
+    .into_element()
+}
+
+/// The centred dialog of [`modal`]: it holds the focus while open (see
+/// [`FocusScope`](super::FocusScope)) and Escape closes it.
+#[derive(Clone, PartialEq)]
+struct Dialog {
+    palette: Palette,
+    width: f32,
+    label: Option<String>,
+    on_dismiss: Action,
+    content: Element,
+}
+
+impl Component for Dialog {
+    fn render(&self) -> impl IntoElement {
+        let palette = self.palette;
+        let scope = super::use_focus_scope();
+        let dismiss = self.on_dismiss.clone();
+        let keys = scope.clone();
+        rect()
+            .position(Position::new_global().top(0.).left(0.))
+            .layer(Layer::Overlay)
+            .width(Size::window_percent(100.))
+            .height(Size::window_percent(100.))
+            .background(palette.scrim)
+            .main_align(Alignment::center())
+            .cross_align(Alignment::center())
+            .padding(Gaps::new_all(16.))
+            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                keys.on_key(&e);
+                if e.key == Key::Named(NamedKey::Escape) {
+                    dismiss.call();
+                }
+            })
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .max_width(Size::px(self.width))
+                    .background(palette.surface)
+                    .padding(Gaps::new(20., 20., 16., 20.))
+                    .spacing(16.)
+                    .corner_radius(CornerRadius::new_all(14.))
+                    .border(
+                        Border::new()
+                            .width(1.)
+                            .alignment(BorderAlignment::Inner)
+                            .fill(palette.border),
+                    )
+                    .shadow(palette.elevation(8., 24., 0.2))
+                    .a11y_id(scope.id)
+                    .a11y_focusable(true)
+                    .a11y_role(AccessibilityRole::Dialog)
+                    .a11y_alt(
+                        self.label
+                            .clone()
+                            .unwrap_or_else(|| t!("kit-dialog").to_owned()),
+                    )
+                    .a11y_builder(accesskit::Node::set_modal)
+                    .child(self.content.clone()),
+            )
+    }
 }
 
 /// Confirm dialog: title naming the object, body naming the consequence.
@@ -326,9 +410,10 @@ impl Component for ConfirmDialog {
                             .on_press(move || confirm.call()),
                     ),
             );
-        modal(
+        modal_labelled(
             p,
             look.form.is_phone(),
+            self.title.clone(),
             self.on_cancel.clone(),
             body.into_element(),
         )
@@ -438,8 +523,17 @@ impl Component for SnackView {
                     .blur(20.)
                     .color(p.shadow.with_af32(0.28)),
             )
-            .a11y_role(AccessibilityRole::Status)
+            .a11y_role(if self.snack.tone == SnackTone::Error {
+                AccessibilityRole::Alert
+            } else {
+                AccessibilityRole::Status
+            })
             .a11y_alt(self.snack.message.clone())
+            .a11y_builder(super::live(if self.snack.tone == SnackTone::Error {
+                super::Announce::Assertive
+            } else {
+                super::Announce::Polite
+            }))
             .on_pointer_enter(move |_| hovered.set(true))
             .on_pointer_leave(move |_| hovered.set(false))
             .on_key_down(move |e: Event<KeyboardEventData>| {
@@ -449,9 +543,14 @@ impl Component for SnackView {
             })
             .child(lead)
             .child(
-                text(self.snack.message.clone(), 13., 500, p.toast_ink)
-                    .max_lines(2)
-                    .width(Size::flex(1.)),
+                rect()
+                    .width(Size::flex(1.))
+                    .a11y_builder(super::hidden)
+                    .child(
+                        text(self.snack.message.clone(), 13., 500, p.toast_ink)
+                            .max_lines(2)
+                            .width(Size::fill()),
+                    ),
             )
             .maybe_child(
                 self.snack
@@ -478,14 +577,16 @@ struct SnackAction {
 
 impl Component for SnackAction {
     fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
+        let look = use_look();
+        let p = look.palette;
         let state = use_interaction();
         let hovered = *state.hovered.read();
         let action = self.action.clone();
         let dismiss = self.dismiss.clone();
+        let target = look.form.target().max(44.);
         let el = rect()
-            .height(Size::px(44.))
-            .min_width(Size::px(44.))
+            .min_height(Size::px(target))
+            .min_width(Size::px(target))
             .padding((0., 10.))
             .center()
             .corner_radius(8.)
@@ -584,6 +685,7 @@ pub fn verdict(tone: Tone, icon: IconName, title: &str, body: &str, p: Palette) 
                 .fill(ink),
         )
         .a11y_role(AccessibilityRole::Status)
+        .a11y_builder(super::live(super::Announce::Polite))
         .child(
             rect()
                 .horizontal()
@@ -620,6 +722,8 @@ pub fn loading(p: Palette) -> Rect {
         .width(Size::fill())
         .height(Size::px(160.))
         .center()
+        .a11y_role(AccessibilityRole::ProgressIndicator)
         .a11y_alt(t!("kit-loading").to_owned())
+        .a11y_builder(super::busy(true))
         .child(super::Spinner::new(22., p.ink_subtle))
 }

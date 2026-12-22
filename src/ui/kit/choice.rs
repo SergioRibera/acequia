@@ -51,7 +51,9 @@ fn mark_frame(radius: f32, s: MarkState, p: Palette) -> Rect {
         .corner_radius(radius)
         .center()
         .opacity(if s.enabled { 1. } else { 0.4 })
-        .maybe(s.focused, |r| r.shadow(p.focus_ring()))
+        .maybe(s.focused, |r| {
+            r.shadow(p.focus_ring()).shadow(p.focus_gap())
+        })
 }
 
 fn outline(width: f32, color: Color) -> Border {
@@ -262,6 +264,7 @@ impl Component for RadioOption {
             error: self.error,
         };
         let on = self.on;
+        super::use_arrow_member(state.a11y, self.enabled, self.on_press.clone());
         let el = rect()
             .horizontal()
             .content(Content::flex())
@@ -416,16 +419,27 @@ impl Component for PickerRow {
             PickMode::Single(_) => AccessibilityRole::RadioButton,
         };
         let mode = self.mode;
+        // Single rows of one list move with the arrow keys like radios.
+        super::use_arrow_member(
+            state.a11y,
+            enabled && matches!(mode, PickMode::Single(_)),
+            self.on_press.clone(),
+        );
+        let name = if subtitle.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{}, {subtitle}", self.title)
+        };
         let mut el = rect()
             .horizontal()
             .content(Content::flex())
             .cross_align(Alignment::center())
             .spacing(12.)
             .width(Size::fill())
-            .height(Size::px(if look.form.is_phone() { 60. } else { 56. }))
+            .min_height(Size::px(if look.form.is_phone() { 60. } else { 56. }))
             .padding((0., 12., 0., 12.))
             .background(bg)
-            .a11y_alt(format!("{}, {subtitle}", self.title))
+            .a11y_alt(name)
             .a11y_builder(move |node| {
                 node.set_toggled(match mode {
                     PickMode::Multi(Mark::On) | PickMode::Single(true) => accesskit::Toggled::True,
@@ -573,7 +587,7 @@ impl Component for PickerField {
             .cross_align(Alignment::center())
             .spacing(6.)
             .width(Size::fill())
-            .min_height(Size::px(if look.form.is_phone() { 44. } else { 29. }))
+            .min_height(Size::px(if look.form.is_phone() { 48. } else { 29. }))
             .padding((6., 8., 6., 8.))
             .corner_radius(8.)
             .background(if editable || matches!(self.mode, FieldMode::Loading(_)) {
@@ -633,7 +647,11 @@ impl Component for PickerField {
             AccessibilityRole::Button,
             self.on_press.clone(),
         )
-        .a11y_alt(format!("{}, {}", self.label, self.count));
+        .a11y_alt(if self.count.is_empty() {
+            self.label.clone()
+        } else {
+            format!("{}, {}", self.label, self.count)
+        });
         let count_color = if error { p.danger } else { p.ink_subtle };
         let below = self
             .error
@@ -727,6 +745,7 @@ impl Component for SelectCard {
             enabled,
             error: false,
         };
+        super::use_arrow_member(state.a11y, enabled, self.on_press.clone());
         let el = rect()
             .horizontal()
             .content(Content::flex())
@@ -737,7 +756,9 @@ impl Component for SelectCard {
             .background(bg)
             .border(border)
             .opacity(if enabled { 1. } else { 0.45 })
-            .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
+            })
             .a11y_alt(format!("{}. {}", self.title, self.description))
             .a11y_builder(move |node| {
                 node.set_toggled(if on {
@@ -765,5 +786,67 @@ impl Component for SelectCard {
             AccessibilityRole::RadioButton,
             self.on_press.clone(),
         )
+    }
+}
+
+/// Radio options (`RadioOption`, `SelectCard`, single `PickerRow`s) that
+/// form one choice: assistive technology hears them as a group named
+/// `label`, and the arrow keys move between them, choosing as they go.
+#[derive(Clone, PartialEq)]
+pub struct RadioGroup {
+    label: String,
+    spacing: f32,
+    selects: bool,
+    children: Vec<Element>,
+}
+
+impl std::fmt::Debug for RadioGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RadioGroup")
+            .field("label", &self.label)
+            .field("options", &self.children.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RadioGroup {
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            spacing: 0.,
+            selects: true,
+            children: Vec::new(),
+        }
+    }
+    /// The arrows only move the focus: pressing an option does more than
+    /// choose it (the picker closes), so Space or Enter chooses.
+    #[must_use]
+    pub const fn focus_only(mut self) -> Self {
+        self.selects = false;
+        self
+    }
+    #[must_use]
+    pub const fn spacing(mut self, spacing: f32) -> Self {
+        self.spacing = spacing;
+        self
+    }
+}
+
+impl ChildrenExt for RadioGroup {
+    fn children_mut(&mut self) -> &mut Vec<Element> {
+        &mut self.children
+    }
+}
+
+impl Component for RadioGroup {
+    fn render(&self) -> impl IntoElement {
+        let group = super::use_arrow_group(self.selects);
+        rect()
+            .width(Size::fill())
+            .spacing(self.spacing)
+            .a11y_role(AccessibilityRole::RadioGroup)
+            .a11y_alt(self.label.clone())
+            .on_key_down(move |e: Event<KeyboardEventData>| group.on_key(&e))
+            .children(self.children.clone())
     }
 }

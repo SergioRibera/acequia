@@ -79,6 +79,8 @@ impl FieldTracker {
 pub fn use_field_tracker() -> FieldTracker {
     let a11y = use_a11y();
     let focus = use_focus(a11y);
+    // A field inside a dialog or sheet keeps the focus there.
+    super::use_scope_member(a11y);
     let area = use_state(|| None);
     let active = use_try_consume::<ActiveField>();
     let tracker = FieldTracker { a11y, area, active };

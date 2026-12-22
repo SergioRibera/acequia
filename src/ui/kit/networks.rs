@@ -150,7 +150,9 @@ impl Component for NetworkRow {
             .width(Size::fill())
             .padding((10., 4., 10., 12.))
             .background(bg)
-            .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
+            })
             .a11y_alt(format!("{}, {}", n.label, state_label(n.state, p).1))
             .child(network_tile(&n.initial(), row_tile(n), 32., p))
             .child(
@@ -265,7 +267,7 @@ impl Component for NetworkSwitcher {
             .cross_align(Alignment::center())
             .spacing(10.)
             .width(Size::fill())
-            .height(Size::px(44.))
+            .min_height(Size::px(use_look().form.target().max(44.)))
             .padding((4., 8., 4., 4.))
             .corner_radius(10.)
             .background(if self.open || hovered {
@@ -273,7 +275,9 @@ impl Component for NetworkSwitcher {
             } else {
                 p.ground
             })
-            .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
+            })
             .a11y_alt(t!("kit-network-2", name = name))
             .a11y_builder({
                 let open = self.open;

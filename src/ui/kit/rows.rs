@@ -98,6 +98,15 @@ impl Component for NavRow {
             p.ink_muted
         };
         let is_toggle = matches!(self.trailing, Trailing::Toggle { .. });
+        // The row is read as its label and the value it shows.
+        let shown = match &self.trailing {
+            Trailing::Value(v) => Some(v.clone()),
+            Trailing::Meta(parts) => Some(super::sentence(parts)),
+            Trailing::Badge(n) | Trailing::Count(n) => Some(n.to_string()),
+            Trailing::Pill { label, .. } => Some(label.clone()),
+            Trailing::Chevron | Trailing::Toggle { .. } | Trailing::Nothing => None,
+        };
+        let name = shown.map_or_else(|| self.label.clone(), |v| format!("{}, {v}", self.label));
         let trailing: Element = match &self.trailing {
             Trailing::Chevron => {
                 Icon::new(IconName::ChevronRight, 16., p.ink_subtle).into_element()
@@ -166,7 +175,7 @@ impl Component for NavRow {
             .cross_align(Alignment::center())
             .spacing(12.)
             .width(Size::fill())
-            .height(Size::px(48.))
+            .min_height(Size::px(48.))
             .padding((0., 12.))
             .background(if hovered && !is_toggle {
                 p.sunken
@@ -174,15 +183,18 @@ impl Component for NavRow {
                 p.surface
             })
             .opacity(if self.enabled { 1. } else { 0.4 })
+            .maybe(!is_toggle, |r| r.a11y_alt(name))
             .map(self.icon, |r, i| r.child(Icon::new(i, 18., icon_ink)))
             .child(
-                line(
-                    self.label.clone(),
-                    look.form.body(),
-                    if self.destructive { 600 } else { 400 },
-                    ink,
-                )
-                .width(Size::flex(1.)),
+                rect().width(Size::flex(1.)).child(
+                    line(
+                        self.label.clone(),
+                        look.form.body(),
+                        if self.destructive { 600 } else { 400 },
+                        ink,
+                    )
+                    .width(Size::fill()),
+                ),
             )
             .child(trailing);
         if state.keyboard_focused() && !is_toggle {
@@ -335,7 +347,7 @@ impl Component for PeerRow {
             .cross_align(Alignment::center())
             .spacing(10.)
             .width(Size::fill())
-            .height(Size::px(52.))
+            .min_height(Size::px(52.))
             .padding((0., 8., 0., 12.))
             .background(bg)
             .a11y_alt(format!(
@@ -356,12 +368,14 @@ impl Component for PeerRow {
                         r.child(line(subtitle.clone(), 12., 400, p.ink_subtle))
                     }),
             )
-            .child(line(path, 12., 400, path_color))
+            .child(rect().child(line(path, 12., 400, path_color)))
             .map(latency, |r, l| {
                 r.child(
-                    line(l, 12., 500, p.ink_muted)
-                        .width(Size::px(36.))
-                        .text_align(TextAlign::End),
+                    rect().child(
+                        line(l, 12., 500, p.ink_muted)
+                            .width(Size::px(36.))
+                            .text_align(TextAlign::End),
+                    ),
                 )
             })
             .child(Icon::new(IconName::ChevronRight, 16., p.ink_subtle));
@@ -690,6 +704,8 @@ impl Component for ConnectionCard {
             .padding((12., 16., 12., 12.))
             .a11y_role(AccessibilityRole::Group)
             .a11y_alt(format!("{title}. {}", subtitle.join(", ")))
+            // Connecting, connected or dropped is read out as it changes.
+            .a11y_builder(super::live(super::Announce::Polite))
             .child(
                 rect()
                     .width(Size::px(44.))

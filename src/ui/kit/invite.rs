@@ -18,7 +18,7 @@ pub fn mono(content: impl Into<String>, size: f32, color: Color) -> Label {
     label()
         .text(content.into())
         .font_family(MONO_FAMILY)
-        .font_size(size)
+        .font_size(super::scaled(size))
         .font_weight(400)
         .color(color)
         .line_height(1.35)
@@ -175,7 +175,7 @@ impl Component for InviteLink {
                 .horizontal()
                 .cross_align(Alignment::center())
                 .spacing(6.)
-                .height(Size::px(if look.form.is_phone() { 40. } else { 36. }))
+                .min_height(Size::px(if look.form.is_phone() { 40. } else { 36. }))
                 .padding((0., 10., 0., 10.))
                 .corner_radius(8.)
                 .map(fill, Rect::background)
@@ -189,12 +189,14 @@ impl Component for InviteLink {
             .cross_align(Alignment::center())
             .spacing(8.)
             .width(Size::fill())
-            .height(Size::px(if look.form.is_phone() { 48. } else { 44. }))
+            .min_height(Size::px(if look.form.is_phone() { 48. } else { 44. }))
             .padding((0., 4., 0., 12.))
             .corner_radius(10.)
             .background(bg)
             .border(border)
-            .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
+            })
             .a11y_alt(if expired {
                 t!("kit-expired-invitation-link").to_owned()
             } else if is_copied {
@@ -501,7 +503,7 @@ impl Component for DetailRow {
             .cross_align(Alignment::center())
             .spacing(12.)
             .width(Size::fill())
-            .height(Size::px(self.height))
+            .min_height(Size::px(self.height))
             .padding((0., 12., 0., 12.))
             .background(bg)
             .maybe(state.keyboard_focused(), |r| {

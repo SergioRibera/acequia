@@ -22,6 +22,8 @@ mod phone;
 #[path = "flows/lab.rs"]
 mod lab;
 
+#[path = "flows/a11y.rs"]
+mod a11y;
 #[path = "flows/admin.rs"]
 mod admin;
 #[path = "flows/integrations.rs"]

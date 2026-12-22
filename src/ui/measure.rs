@@ -49,6 +49,8 @@ pub fn mono_width(text: &str, size: f32) -> f32 {
 }
 
 fn width_in(family: &str, text: &str, size: f32, weight: i32) -> f32 {
+    // Measured as drawn: at the system's text scale.
+    let size = crate::ui::kit::scaled(size);
     let key = (format!("{family}\u{0}{text}"), size.to_bits(), weight);
     if let Some(width) = CACHE.with(|c| c.borrow().get(&key).copied()) {
         return width;

@@ -73,7 +73,9 @@ impl Component for DevicePicker {
                     .alignment(BorderAlignment::Inner)
                     .fill(p.border_strong),
             )
-            .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
+            })
             .child(tile(device_icon(kind), TileTone::Neutral, p))
             .child(
                 rect()

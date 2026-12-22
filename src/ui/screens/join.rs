@@ -1236,7 +1236,7 @@ fn emphasis(before: &str, name: &str, after: &str, p: Palette) -> Element {
     paragraph()
         .width(Size::fill())
         .text_align(TextAlign::Center)
-        .font_size(13.)
+        .font_size(crate::ui::kit::scaled(13.))
         .line_height(1.35)
         .color(p.ink_muted)
         .span(Span::new(before.to_owned()).font_weight(400))

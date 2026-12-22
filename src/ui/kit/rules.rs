@@ -275,7 +275,12 @@ impl Component for RuleCard {
             .a11y_alt(card_name(rule))
             .child(top)
             .child(subject_line(rule, p))
-            .child(text(ports, 13., 500, ink).width(Size::fill()));
+            // Wrapped so the card keeps the name `card_name` gives it.
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .child(text(ports, 13., 500, ink).width(Size::fill())),
+            );
         if let Some(schedule) = &rule.schedule {
             body = body.child(condition(
                 IconName::Clock,
@@ -297,17 +302,19 @@ impl Component for RuleCard {
             body = body.child(super::FieldMessage::error(err.clone()));
         }
         if let Some(note) = &self.note {
-            body = body.child(line(note.clone(), 12., 400, p.ink_subtle));
+            body = body.child(rect().child(line(note.clone(), 12., 400, p.ink_subtle)));
         } else if !rule.description.is_empty()
             && rule.dns_profile.is_none()
             && rule.error.is_none()
             && self.mode != CardMode::ReadOnly
         {
-            body = body
-                .child(text(rule.description.clone(), 12., 400, p.ink_subtle).width(Size::fill()));
+            body =
+                body.child(rect().width(Size::fill()).child(
+                    text(rule.description.clone(), 12., 400, p.ink_subtle).width(Size::fill()),
+                ));
         }
         if state.keyboard_focused() {
-            body = body.shadow(p.focus_ring());
+            body = body.shadow(p.focus_ring()).shadow(p.focus_gap());
         }
         let enabled = self.on_press.is_some();
         interactive(
@@ -352,8 +359,13 @@ pub fn card_name(rule: &Rule) -> String {
     } else {
         t!("kit-disabled")
     };
+    let when = rule
+        .schedule
+        .as_ref()
+        .map(|s| format!(", {}", describe_schedule(s)))
+        .unwrap_or_default();
     format!(
-        "{effect}: {}, {}. {state}",
+        "{effect}: {}, {}{when}. {state}",
         crate::backend::mock::describe_rule(rule),
         describe_ports(&rule.ports)
     )
@@ -398,7 +410,7 @@ impl Component for ValueField {
             .cross_align(Alignment::center())
             .spacing(8.)
             .width(Size::fill())
-            .height(Size::px(if look.form.is_phone() { 44. } else { 36. }))
+            .min_height(Size::px(if look.form.is_phone() { 48. } else { 36. }))
             .padding((0., 12., 0., 10.))
             .corner_radius(8.)
             .background(if hovered { p.sunken } else { p.surface })
@@ -408,10 +420,17 @@ impl Component for ValueField {
                     .alignment(BorderAlignment::Inner)
                     .fill(p.border_strong),
             )
-            .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
+            })
             .a11y_alt(format!("{}: {}", self.label, self.value))
             .child(Icon::new(self.icon, 16., p.ink_muted))
-            .child(line(self.value.clone(), 14., 400, p.ink).width(Size::flex(1.)))
+            // Wrapped so the field keeps its "label: value" name.
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .child(line(self.value.clone(), 14., 400, p.ink).width(Size::fill())),
+            )
             .child(Icon::new(IconName::ChevronRight, 16., p.ink_subtle));
         rect()
             .width(Size::fill())
@@ -499,7 +518,7 @@ impl Component for AddLink {
             .width(Size::px(
                 crate::ui::measure::text_width(&self.label, 13., 600) + 30.,
             ))
-            .height(Size::px(26.))
+            .min_height(Size::px(26.))
             .padding((0., 6.))
             .corner_radius(6.)
             .background(if hovered {
@@ -507,9 +526,27 @@ impl Component for AddLink {
             } else {
                 Color::TRANSPARENT
             })
-            .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
+            })
             .child(Icon::new(IconName::Plus, 14., p.accent_ink))
             .child(text(self.label.clone(), 13., 600, p.accent_ink).max_lines(1));
+        // A 48 px target on phones; the drawing keeps its 26 px.
+        let look = use_look();
+        let target = if look.form.is_phone() {
+            look.form.target()
+        } else {
+            0.
+        };
+        let el = if target > 0. {
+            rect()
+                .min_height(Size::px(target))
+                .min_width(Size::px(target))
+                .center()
+                .child(el)
+        } else {
+            el
+        };
         interactive(
             el,
             state,

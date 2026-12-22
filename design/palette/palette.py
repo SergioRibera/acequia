@@ -78,7 +78,9 @@ SEM = {
   "border-strong": (T("tierra",500), oklch_to_hex(0.56, 0.018, surco_H)),
   "ink":           (T("tierra",950), T("tierra",25)),
   "ink-muted":     (T("tierra",700), T("tierra",300)),
-  "ink-subtle":    (T("tierra",600), T("tierra",400)),
+  # A shade darker than tierra 600 (lighter than 400 in dark) so captions
+  # stay at 4.5:1 on the sunken, selection and accent-subtle fills too.
+  "ink-subtle":    (oklch_to_hex(0.51, 0.014, surco_H), oklch_to_hex(0.73, 0.014, surco_H)),
   "accent":        (T("surco",700),  T("fuente",300)),
   "accent-hover":  (T("surco",800),  T("fuente",200)),
   "on-accent":     ("#FFFFFF",       T("tierra",950)),
@@ -114,6 +116,12 @@ PAIRS = [
   ("success","success-subtle",4.5),("warning","warning-subtle",4.5),
   ("danger","danger-subtle",4.5),("info","info-subtle",4.5),("on-danger","danger",4.5),
   ("border-strong","surface",3.0),
+  # Captions and secondary text sit on every fill, not only the surface.
+  ("ink-subtle","ground",4.5),("ink-subtle","sunken",4.5),("ink-subtle","raised",4.5),
+  ("ink-subtle","selection",4.5),("ink-subtle","accent-subtle",4.5),
+  ("ink-muted","sunken",4.5),("ink-muted","selection",4.5),("accent-ink","surface",4.5),
+  ("on-accent","accent-hover",4.5),("focus","ground",3.0),("focus","sunken",3.0),
+  ("border-strong","ground",3.0),
 ]
 report = []
 for fg,bg,mn in PAIRS:

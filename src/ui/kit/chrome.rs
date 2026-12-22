@@ -36,12 +36,17 @@ pub struct RootHeader {
 
 impl Component for RootHeader {
     fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
+        let look = use_look();
+        let p = look.palette;
         let avatar_state = use_interaction();
+        let target = look.form.target();
         let avatar_el = rect()
-            .corner_radius(16.)
+            .min_width(Size::px(target))
+            .min_height(Size::px(target))
+            .center()
+            .corner_radius(target / 2.)
             .maybe(avatar_state.keyboard_focused(), |r| {
-                r.shadow(p.focus_ring())
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
             })
             .a11y_alt(t!("kit-account").to_owned())
             .child(avatar(&self.initials, 32., p));
@@ -51,7 +56,7 @@ impl Component for RootHeader {
             .cross_align(Alignment::center())
             .spacing(8.)
             .width(Size::fill())
-            .height(Size::px(56.))
+            .min_height(Size::px(56.))
             .padding((0., 12., 0., 12.))
             .background(p.ground)
             .child(rect().width(Size::flex(1.)).child(self.switcher.clone()))
@@ -112,7 +117,7 @@ impl Component for StackHeader {
             .cross_align(Alignment::center())
             .spacing(8.)
             .width(Size::fill())
-            .height(Size::px(56.))
+            .min_height(Size::px(56.))
             .padding(if back.is_some() {
                 (0., 12., 0., 8.)
             } else {
@@ -146,6 +151,8 @@ impl Component for TabBar {
     fn render(&self) -> impl IntoElement {
         let look = use_look();
         let p = look.palette;
+        // Left and Right move between tabs, opening them.
+        let group = super::use_arrow_group(true);
         let mut tabs = vec![
             (Tab::Network, IconName::Network, t!("kit-network")),
             (Tab::Dns, IconName::Filter, t!("kit-dns")),
@@ -158,10 +165,11 @@ impl Component for TabBar {
             .horizontal()
             .content(Content::flex())
             .width(Size::fill())
-            .height(Size::px(56.))
+            .min_height(Size::px(56.))
             .padding((6., 8.))
             .background(p.surface)
-            .a11y_role(AccessibilityRole::TabList);
+            .a11y_role(AccessibilityRole::TabList)
+            .on_key_down(move |e: Event<KeyboardEventData>| group.on_key(&e));
         for (i, (tab, icon, label)) in tabs.into_iter().enumerate() {
             let select = self.on_select.clone();
             row = row.child(TabItem {
@@ -196,8 +204,10 @@ struct TabItem {
 
 impl Component for TabItem {
     fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
+        let look = use_look();
+        let p = look.palette;
         let state = use_interaction();
+        super::use_arrow_member(state.a11y, true, Some(self.on_press.clone()));
         let hovered = *state.hovered.read();
         let color = if self.selected {
             p.accent_ink
@@ -217,7 +227,7 @@ impl Component for TabItem {
             });
         let el = rect()
             .width(Size::flex(1.))
-            .height(Size::fill())
+            .min_height(Size::px(look.form.target().max(44.)))
             .center()
             .spacing(2.)
             .corner_radius(8.)
@@ -226,7 +236,9 @@ impl Component for TabItem {
             } else {
                 Color::TRANSPARENT
             })
-            .maybe(state.keyboard_focused(), |r| r.shadow(p.focus_ring()))
+            .maybe(state.keyboard_focused(), |r| {
+                r.shadow(p.focus_ring()).shadow(p.focus_gap())
+            })
             .a11y_alt(if self.badge > 0 {
                 t!("kit-pending", value = self.label, badge = self.badge)
             } else {
@@ -237,12 +249,13 @@ impl Component for TabItem {
                 move |n| n.set_selected(selected)
             })
             .child(icon)
-            .child(text(
+            // Wrapped so the tab keeps its name with the pending count.
+            .child(rect().child(text(
                 self.label,
                 11.,
                 if self.selected { 600 } else { 500 },
                 color,
-            ));
+            )));
         interactive(
             el,
             state,

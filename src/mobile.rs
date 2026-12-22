@@ -73,21 +73,21 @@ impl App {
 fn run(app: &App) {
     let platform = Rc::new(IstmoPlatform::new(app.runtime()));
     let theme = istmo::plugins::ThemePreferenceClient::from_runtime(app.runtime()).ok();
-    let dark = theme
-        .as_ref()
-        .and_then(|t| t.current().ok().flatten())
-        .is_some_and(|t| t.color_scheme == istmo::plugins::ColorScheme::Dark);
-    let (theme_tx, theme_rx) = ui_channel::<bool>();
+    // Dark mode and the text size (Android's font scale) follow the OS.
+    let system = App::system_theme(
+        theme
+            .as_ref()
+            .and_then(|t| t.current().ok().flatten())
+            .as_ref(),
+    );
+    let (theme_tx, theme_rx) = ui_channel::<crate::ui::theme::SystemTheme>();
     if let Some(theme) = theme {
         let stream = theme.stream();
         let _ = std::thread::Builder::new()
             .name("acequia-theme-feed".into())
             .spawn(move || {
                 while let Ok(pref) = stream.recv() {
-                    if theme_tx
-                        .send(pref.color_scheme == istmo::plugins::ColorScheme::Dark)
-                        .is_err()
-                    {
+                    if theme_tx.send(App::system_theme(Some(&pref))).is_err() {
                         return;
                     }
                 }
@@ -115,7 +115,7 @@ fn run(app: &App) {
         FormFactor::Phone,
         insets,
         insets_feed,
-        dark,
+        system,
         Feed::new(theme_rx),
         Feed::new(link_rx),
         languages,

@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+pub mod a11y;
 pub mod lab;
 #[cfg(unix)]
 pub mod service;
@@ -29,7 +30,7 @@ use acequia::ui::background::{
 use acequia::ui::nav::{Route, Tab};
 use acequia::ui::shell::{Feed, Platform, PlatformHandle, Root, UiConfig};
 use acequia::ui::store::SettingsFile;
-use acequia::ui::theme::{FONTS, FormFactor, Insets, ThemeMode};
+use acequia::ui::theme::{FONTS, FormFactor, Insets, SystemTheme, ThemeMode};
 use freya::prelude::*;
 use freya_testing::TestingRunner;
 
@@ -187,6 +188,8 @@ pub struct Opts {
     pub allowed: Option<BackgroundState>,
     /// The system's preferred languages (Spanish: the boards' copy).
     pub languages: Vec<String>,
+    /// The system's text scale (1: the boards' sizes).
+    pub text_scale: f32,
 }
 
 impl Default for Opts {
@@ -201,6 +204,7 @@ impl Default for Opts {
             settings: SettingsFile::default(),
             allowed: None,
             languages: vec!["es-AR".to_owned()],
+            text_scale: 1.,
         }
     }
 }
@@ -283,7 +287,10 @@ impl Harness {
             insets,
             insets_feed: Feed::new(insets_rx),
             theme: ThemeMode::System,
-            system_dark: opts.dark,
+            system: SystemTheme {
+                dark: opts.dark,
+                text_scale: opts.text_scale,
+            },
             theme_feed: Feed::none(),
             links: Feed::new(link_rx),
             start: opts.start,

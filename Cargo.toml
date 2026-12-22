@@ -174,6 +174,7 @@ gui = [
     "dep:istmo-tray",
     "dep:winit",
     "dep:freya-winit",
+    "dep:accesskit_winit",
     "dep:env_logger",
     "dep:pollster",
     "dep:flume",
@@ -326,6 +327,12 @@ winit = { version = "0.30", features = ["android-game-activity"], optional = tru
 # `freya`), so results of worker threads can ask the window to poll its
 # tasks (`mobile::install_ui_wake`). Same version as `freya`'s.
 freya-winit = { version = "0.5", default-features = false, optional = true }
+# TalkBack: freya-winit's accessibility feature takes accesskit_winit with
+# its defaults, which leave the Android adapter off, so Freya's tree never
+# reached Android's accessibility services. Enabling `accesskit_android`
+# here (feature unification) injects AccessKit's node provider into
+# GameActivity's surface view. Same version as freya-winit's.
+accesskit_winit = { version = "0.34", default-features = false, features = ["accesskit_android"], optional = true }
 
 [build-dependencies]
 # `istmo_build::emit()` reads `istmo.toml`, collects every plugin's
@@ -366,6 +373,11 @@ option_if_let_else = "allow"
 
 [dev-dependencies]
 freya-testing = "0.5"
+# `ElementExt` (accessibility data of each element), which `freya` does
+# not re-export, for the accessibility tree walk of the tests.
+freya-core = "0.5"
+# The palette's contrast test reads design/palette/tokens.json.
+serde_json.workspace = true
 # The real-backend flow serves a stand-in service in a temporary directory.
 tempfile.workspace = true
 # The lab fixture: a coordinator and two tunnel nodes in process, the app
@@ -398,22 +410,22 @@ debug = "line-tables-only"
 # before winit's teardown) is done by the app's `AcequiaActivity` until a
 # runtime with it is published.
 [patch.crates-io]
-istmo                 = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-android         = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-autostart       = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-clipboard       = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-ios             = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-menu            = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-notifications   = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-opener          = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-share           = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-tray            = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-web-auth        = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
-istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "a17be26be99440f0b8dabfc9e636539acd637522" }
+istmo                 = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-android         = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-autostart       = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-clipboard       = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-ios             = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-menu            = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-notifications   = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-opener          = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-share           = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-tray            = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-web-auth        = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }
+istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "efb48a400e89f7c983fcdf89e9818edc8c1238d0" }

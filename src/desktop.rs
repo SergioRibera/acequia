@@ -19,7 +19,7 @@ use istmo_tray::{Icon, Menu, Tray};
 use crate::app::{App, root};
 use crate::platform::IstmoPlatform;
 use crate::ui::shell::Feed;
-use crate::ui::theme::{FONTS, FormFactor, Insets};
+use crate::ui::theme::{FONTS, FormFactor, Insets, SystemTheme};
 
 /// Popover size: the tray boards are 360 by 600.
 const POPOVER: (f64, f64) = (360., 600.);
@@ -569,7 +569,7 @@ pub fn run(app: &App) {
     let platform = Rc::new(IstmoPlatform::new(&runtime));
     let (popover_tx, mut popover_rx) = unbounded::<PopoverCommand>();
     let (link_tx, link_rx) = unbounded::<String>();
-    let (theme_tx, theme_rx) = unbounded::<bool>();
+    let (theme_tx, theme_rx) = unbounded::<SystemTheme>();
 
     // OS theme through istmo: the desktop publisher samples the system
     // setting; the client stream feeds the interface.
@@ -587,23 +587,27 @@ pub fn run(app: &App) {
                 }
             });
     }
-    let dark_now = theme
-        .as_ref()
-        .and_then(|t| t.current().ok().flatten())
-        .is_some_and(|t| t.color_scheme == istmo::plugins::ColorScheme::Dark);
+    let system_now = App::system_theme(
+        theme
+            .as_ref()
+            .and_then(|t| t.current().ok().flatten())
+            .as_ref(),
+    );
     // The latest system theme, for windows opened again later.
-    let latest_dark = Arc::new(std::sync::atomic::AtomicBool::new(dark_now));
+    let latest = Arc::new(std::sync::Mutex::new(system_now));
     if let Some(theme) = theme {
         let stream = theme.stream();
         let _ = std::thread::Builder::new()
             .name("acequia-theme-feed".into())
             .spawn({
-                let latest_dark = Arc::clone(&latest_dark);
+                let latest = Arc::clone(&latest);
                 move || {
                     while let Ok(pref) = stream.recv() {
-                        let dark = pref.color_scheme == istmo::plugins::ColorScheme::Dark;
-                        latest_dark.store(dark, std::sync::atomic::Ordering::Relaxed);
-                        if theme_tx.unbounded_send(dark).is_err() {
+                        let system = App::system_theme(Some(&pref));
+                        if let Ok(mut latest) = latest.lock() {
+                            *latest = system;
+                        }
+                        if theme_tx.unbounded_send(system).is_err() {
                             return;
                         }
                     }
@@ -664,7 +668,7 @@ pub fn run(app: &App) {
         FormFactor::Tray,
         Insets::default(),
         Feed::none(),
-        dark_now,
+        system_now,
         Feed::new(theme_rx),
         Feed::new(link_rx),
         languages,
@@ -674,7 +678,9 @@ pub fn run(app: &App) {
     // closed: Wayland cannot hide a window, so closing destroys it.
     let make_window = Rc::new(move |visible: bool| {
         let mut config = config.clone();
-        config.system_dark = latest_dark.load(std::sync::atomic::Ordering::Relaxed);
+        if let Ok(latest) = latest.lock() {
+            config.system = *latest;
+        }
         let mut window = WindowConfig::new(root(config))
             .with_title("acequia")
             .with_size(POPOVER.0, POPOVER.1)

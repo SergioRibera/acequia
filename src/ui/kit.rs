@@ -1,6 +1,7 @@
 //! Component library, mirroring page "01 · Componentes" of the Penpot file
 //! plus the additions of page 07 (rule cards, pickers, review blocks).
 
+mod a11y;
 mod choice;
 mod chrome;
 mod controls;
@@ -13,6 +14,7 @@ mod rows;
 mod rules;
 mod sheet;
 
+pub use a11y::*;
 pub use choice::*;
 pub use chrome::*;
 pub use controls::*;
@@ -38,7 +40,7 @@ use crate::ui::theme::Palette;
 pub fn text(content: impl Into<String>, size: f32, weight: i32, color: Color) -> Label {
     label()
         .text(content.into())
-        .font_size(size)
+        .font_size(scaled(size))
         .font_weight(weight)
         .color(color)
         .line_height(1.35)

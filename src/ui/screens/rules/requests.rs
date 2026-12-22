@@ -158,7 +158,9 @@ impl Component for RequestCard {
                         .fill(p.status_connecting),
                 )
             })
-            .maybe(state.keyboard_focused(), |c| c.shadow(p.focus_ring()))
+            .maybe(state.keyboard_focused(), |c| {
+                c.shadow(p.focus_ring()).shadow(p.focus_gap())
+            })
             .child(
                 rect()
                     .horizontal()

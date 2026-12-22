@@ -10,7 +10,7 @@ use crate::backend::BackendHandle;
 use crate::backend::mock::{MockBackend, MockConfig, Scenario};
 use crate::platform::IstmoPlatform;
 use crate::ui::shell::{Feed, PlatformHandle, Root, UiConfig};
-use crate::ui::theme::{FormFactor, Insets, ThemeMode};
+use crate::ui::theme::{FormFactor, Insets, SystemTheme, ThemeMode};
 
 /// Application state shared by every shell.
 #[derive(Debug)]
@@ -99,6 +99,16 @@ impl App {
         crate::ui::store::SettingsFile::in_dir(istmo::path::data_dir())
     }
 
+    /// The interface's view of istmo's theme preference: dark mode and
+    /// the system's text size (the default look without one).
+    #[must_use]
+    pub fn system_theme(preference: Option<&istmo::plugins::ThemePreference>) -> SystemTheme {
+        preference.map_or_else(SystemTheme::default, |p| SystemTheme {
+            dark: p.color_scheme == istmo::plugins::ColorScheme::Dark,
+            text_scale: p.font_scale,
+        })
+    }
+
     /// Configuration of one window of the interface.
     #[must_use]
     #[expect(
@@ -111,8 +121,8 @@ impl App {
         form: FormFactor,
         insets: Insets,
         insets_feed: Feed<Insets>,
-        system_dark: bool,
-        theme_feed: Feed<bool>,
+        system: SystemTheme,
+        theme_feed: Feed<SystemTheme>,
         links: Feed<String>,
         languages: Vec<String>,
         language_feed: Feed<Vec<String>>,
@@ -124,7 +134,7 @@ impl App {
             insets,
             insets_feed,
             theme: ThemeMode::System,
-            system_dark,
+            system,
             theme_feed,
             links,
             start: None,

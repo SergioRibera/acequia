@@ -927,7 +927,10 @@ impl Component for PickRoleScreen {
                     );
                 }
                 vec![
-                    rows(p, items).into_element(),
+                    crate::ui::kit::RadioGroup::new(t!("tokens-token-role"))
+                        .focus_only()
+                        .child(rows(p, items))
+                        .into_element(),
                     hint(t!("tokens-only-roles-you-can-delegate-token"), p).into_element(),
                 ]
             },

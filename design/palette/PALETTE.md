@@ -46,7 +46,7 @@ pares verificados pasan.
 | `border-strong` | `#7E8985` | `#6A7873` | 3.62 / 3.6 sobre surface | Bordes de inputs y controles |
 | `ink` | `#0F1F1B` | `#F4F7F6` | 17.04 / 15.42 sobre surface | Texto principal |
 | `ink-muted` | `#4E5854` | `#B7C0BD` | 7.37 / 8.94 sobre surface | Texto secundario |
-| `ink-subtle` | `#646F6B` | `#9AA4A1` | 5.21 / 6.49 sobre surface | Metadatos, timestamps |
+| `ink-subtle` | `#5E6965` | `#9FABA7` | 5.70 / 7.01 sobre surface, 4.5 o más sobre sunken, selection y accent-subtle | Metadatos, timestamps |
 | `accent` | `#0B5D4B` | `#2DD4BF` | 7.83 / 8.93 sobre surface | Acción primaria, selección activa |
 | `accent-hover` | `#074B3C` | `#AAE8DB` | — | Hover/pressed de acción primaria |
 | `on-accent` | `#FFFFFF` | `#0F1F1B` | 7.83 / 9.16 sobre accent | Texto sobre accent |

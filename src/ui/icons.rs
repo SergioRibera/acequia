@@ -120,10 +120,14 @@ impl Icon {
 
 impl Component for Icon {
     fn render(&self) -> impl IntoElement {
-        SvgViewer::new(self.name.svg())
-            .width(Size::px(self.size))
-            .height(Size::px(self.size))
-            .color(self.color)
-            .stroke_width(self.stroke * self.name.master() / self.size)
+        // Icons are drawing: what they mean is the label of the control or
+        // row around them, so assistive technology skips them.
+        rect().a11y_builder(crate::ui::kit::hidden).child(
+            SvgViewer::new(self.name.svg())
+                .width(Size::px(self.size))
+                .height(Size::px(self.size))
+                .color(self.color)
+                .stroke_width(self.stroke * self.name.master() / self.size),
+        )
     }
 }

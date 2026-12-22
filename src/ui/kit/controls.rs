@@ -36,6 +36,7 @@ pub fn use_interaction() -> Interaction {
     let pressed = use_state(|| false);
     let a11y = use_a11y();
     let focus = use_focus(a11y);
+    super::use_scope_member(a11y);
     Interaction {
         hovered,
         pressed,
@@ -223,7 +224,8 @@ impl Component for Btn {
             .horizontal()
             .center()
             .spacing(if self.small { 6. } else { 8. })
-            .height(Size::px(height))
+            // Grows with the system's text size instead of clipping it.
+            .min_height(Size::px(height))
             .padding((
                 0.,
                 if self.fill {
@@ -238,7 +240,8 @@ impl Component for Btn {
             .background(bg)
             .maybe(self.fill, |r| r.width(Size::fill()))
             .opacity(if self.enabled { 1. } else { 0.4 })
-            .a11y_alt(self.label.clone());
+            .a11y_alt(self.label.clone())
+            .a11y_builder(super::busy(self.loading));
         if let Some(b) = border {
             el = el.border(
                 Border::new()
@@ -256,7 +259,7 @@ impl Component for Btn {
             );
         }
         if state.keyboard_focused() {
-            el = el.shadow(p.focus_ring());
+            el = el.shadow(p.focus_ring()).shadow(p.focus_gap());
         }
         let el = el
             .maybe(self.loading, |r| r.child(Spinner::new(16., ink)))
@@ -375,7 +378,9 @@ impl Component for IconButton {
         } else {
             Color::TRANSPARENT
         };
-        let size = if self.compact {
+        // Inline buttons hug their icon on the desktop; on phones every
+        // button is a 48 dp target.
+        let size = if self.compact && !look.form.is_phone() {
             self.size + 4.
         } else {
             look.form.target().max(32.)
@@ -394,7 +399,7 @@ impl Component for IconButton {
                 self.color.unwrap_or(p.ink_muted),
             ));
         if state.keyboard_focused() {
-            el = el.shadow(p.focus_ring());
+            el = el.shadow(p.focus_ring()).shadow(p.focus_gap());
         }
         interactive(
             el,
@@ -492,14 +497,6 @@ impl Component for Toggle {
             } else {
                 0.4
             })
-            .a11y_alt(self.label.clone())
-            .a11y_builder(move |node| {
-                node.set_toggled(if on {
-                    accesskit::Toggled::True
-                } else {
-                    accesskit::Toggled::False
-                });
-            })
             .child(
                 rect()
                     .width(Size::px(16.))
@@ -520,10 +517,18 @@ impl Component for Toggle {
             );
         }
         if state.keyboard_focused() {
-            el = el.shadow(p.focus_ring());
+            el = el.shadow(p.focus_ring()).shadow(p.focus_gap());
         }
-        // Touch targets grow to the form factor without changing the drawing.
-        let hit = rect().padding((6., 4.)).center().child(el);
+        // Touch targets grow to the form factor (48 on phones) without
+        // changing the drawing.
+        let target = use_look().form.target().max(28.);
+        let hit = rect()
+            .padding(((target - 20.) / 2., ((target - 36.) / 2.).max(4.)))
+            .center()
+            .a11y_alt(self.label.clone())
+            .a11y_builder(super::toggled(on))
+            .a11y_builder(super::busy(self.loading))
+            .child(el);
         interactive(
             hit,
             state,
@@ -656,7 +661,7 @@ impl Component for ChipItem {
             .cross_align(Alignment::center())
             .spacing(4.)
             .width(Size::px(width))
-            .height(Size::px(26.))
+            .min_height(Size::px(26.))
             .padding((
                 0.,
                 if removable { 6. } else { 10. },
@@ -684,9 +689,36 @@ impl Component for ChipItem {
             );
         }
         if state.keyboard_focused() {
-            el = el.shadow(p.focus_ring());
+            el = el.shadow(p.focus_ring()).shadow(p.focus_gap());
         }
         let enabled = self.on_press.is_some();
+        // A chip that does something is a 48 px target on phones; the
+        // drawing keeps its 26 px.
+        let look = use_look();
+        let target = if enabled && look.form.is_phone() {
+            look.form.target()
+        } else {
+            0.
+        };
+        let el = if target > 0. {
+            rect()
+                .min_height(Size::px(target))
+                .min_width(Size::px(target))
+                .center()
+                .child(el)
+        } else {
+            el
+        };
+        // A filter chip says whether it is on.
+        let name = if removable {
+            t!("kit-remove", value = self.label)
+        } else {
+            self.label.clone()
+        };
+        let filter = enabled && matches!(self.tone, ChipTone::Selected | ChipTone::Outline);
+        let el = el.a11y_alt(name).maybe(filter, |r| {
+            r.a11y_builder(super::selected(self.tone == ChipTone::Selected))
+        });
         interactive(
             el,
             state,
@@ -753,17 +785,21 @@ impl Segmented {
 
 impl Component for Segmented {
     fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
+        let look = use_look();
+        let p = look.palette;
+        // Left and Right move between segments, choosing as they go.
+        let group = super::use_arrow_group(true);
         let mut row = rect()
             .horizontal()
             .content(Content::flex())
             .width(Size::fill())
-            .height(Size::px(32.))
+            .min_height(Size::px(look.form.target().max(32.)))
             .padding(2.)
             .spacing(2.)
             .corner_radius(8.)
             .background(p.sunken)
-            .a11y_role(AccessibilityRole::TabList);
+            .a11y_role(AccessibilityRole::TabList)
+            .on_key_down(move |e: Event<KeyboardEventData>| group.on_key(&e));
         for (i, option) in self.options.iter().enumerate() {
             let selected = i == self.selected;
             let on_select = self.on_select.clone();
@@ -786,13 +822,16 @@ struct Segment {
 
 impl Component for Segment {
     fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
+        let look = use_look();
+        let p = look.palette;
         let state = use_interaction();
+        super::use_arrow_member(state.a11y, true, self.on_press.clone());
         let hovered = *state.hovered.read();
         let mut el = rect()
             .width(Size::flex(1.))
-            .height(Size::fill())
+            .min_height(Size::px(look.form.target().max(32.) - 4.))
             .center()
+            .a11y_builder(super::selected(self.selected))
             .corner_radius(6.)
             .background(if self.selected {
                 p.surface
@@ -816,7 +855,7 @@ impl Component for Segment {
             );
         }
         if state.keyboard_focused() {
-            el = el.shadow(p.focus_ring());
+            el = el.shadow(p.focus_ring()).shadow(p.focus_gap());
         }
         interactive(
             el,
@@ -944,7 +983,9 @@ impl Component for TextField {
             p.border_strong
         };
         let focus_border = if has_error { p.danger } else { p.focus };
-        let height = if look.form.is_phone() { 44. } else { 36. };
+        let body = if self.mono { 12. } else { look.form.body() };
+        let height = (super::scaled(body) - body)
+            .mul_add(1.35, if look.form.is_phone() { 48. } else { 36. });
         let on_submit = self.on_submit.clone();
         let trailing: Option<Element> = if self.loading {
             Some(Spinner::new(16., p.focus).into_element())
@@ -991,7 +1032,7 @@ impl Component for TextField {
         }
         let field = rect()
             .width(Size::fill())
-            .font_size(if self.mono { 12. } else { look.form.body() })
+            .font_size(super::scaled(body))
             .maybe(self.mono, |r| r.font_family(crate::ui::theme::MONO_FAMILY))
             .on_pointer_enter(move |_| hovered.set(true))
             .on_pointer_leave(move |_| hovered.set(false))
@@ -1006,10 +1047,15 @@ impl Component for TextField {
                 .corner_radius(8.)
             })
             .child(input);
+        // Freya's input names itself after its value or placeholder; the
+        // group around it carries the field's label.
         rect()
             .width(Size::fill())
             .spacing(6.)
             .opacity(if self.enabled { 1. } else { 0.6 })
+            .map(self.label.clone(), |r, l| {
+                r.a11y_role(AccessibilityRole::Group).a11y_alt(l)
+            })
             .map(self.label.clone(), |r, l| {
                 r.child(line(l, 13., 500, p.ink_muted))
             })
@@ -1050,6 +1096,10 @@ impl Component for FieldMessage {
             )))
             .child(text(self.message.clone(), 12., 400, p.danger).width(Size::flex(1.)))
             .content(Content::flex())
+            // Errors are read out at once when they appear or change.
+            .a11y_role(AccessibilityRole::Alert)
+            .a11y_alt(self.message.clone())
+            .a11y_builder(super::live(super::Announce::Assertive))
     }
 }
 
@@ -1099,7 +1149,8 @@ impl Component for SearchField {
         let mut hovered = use_state(|| false);
         let filled = !value.read().is_empty();
         let loading = self.loading;
-        let height = if look.form.is_phone() { 44. } else { 36. };
+        let height = (super::scaled(look.form.body()) - look.form.body())
+            .mul_add(1.35, if look.form.is_phone() { 48. } else { 36. });
         let tracker = super::use_field_tracker();
         let input = Input::new(value)
             .a11y_id(tracker.a11y)
@@ -1152,7 +1203,7 @@ impl Component for SearchField {
             });
         rect()
             .width(Size::fill())
-            .font_size(look.form.body())
+            .font_size(super::scaled(look.form.body()))
             .opacity(if self.enabled { 1. } else { 0.45 })
             .on_pointer_enter(move |_| hovered.set(true))
             .on_pointer_leave(move |_| hovered.set(false))
@@ -1294,12 +1345,13 @@ impl DayToggle {
 
 impl Component for DayToggle {
     fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
+        let look = use_look();
+        let p = look.palette;
         let state = use_interaction();
         let hovered = *state.hovered.read();
         let mut el = rect()
             .width(Size::flex(1.))
-            .height(Size::px(36.))
+            .min_height(Size::px(look.form.target().max(36.)))
             .corner_radius(18.)
             .center()
             .background(if self.on {
@@ -1320,12 +1372,14 @@ impl Component for DayToggle {
                     });
                 }
             })
-            .child(text(
+            // Wrapped so the node is named after the whole day ("Lunes"),
+            // not the letter drawn.
+            .child(rect().child(text(
                 self.label.clone(),
                 13.,
                 600,
                 if self.on { p.on_accent } else { p.ink_muted },
-            ));
+            )));
         if !self.on {
             el = el.border(
                 Border::new()
@@ -1335,7 +1389,7 @@ impl Component for DayToggle {
             );
         }
         if state.keyboard_focused() {
-            el = el.shadow(p.focus_ring());
+            el = el.shadow(p.focus_ring()).shadow(p.focus_gap());
         }
         interactive(
             el,

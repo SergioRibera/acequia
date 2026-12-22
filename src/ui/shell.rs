@@ -14,7 +14,7 @@ use crate::ui::nav::{Nav, Route, Tab};
 use crate::ui::screens;
 use crate::ui::screens::rules::Draft;
 use crate::ui::store::{Saved, SettingsFile, Snacks, Store};
-use crate::ui::theme::{FONT_FAMILY, FormFactor, Insets, Look, ThemeMode};
+use crate::ui::theme::{FONT_FAMILY, FormFactor, Insets, Look, SystemTheme, ThemeMode};
 
 /// Platform services the interface asks for (istmo plugins in the app,
 /// recorders in tests).
@@ -160,10 +160,10 @@ pub struct UiConfig {
     /// Later changes of the insets (rotation, the keyboard showing).
     pub insets_feed: Feed<Insets>,
     pub theme: ThemeMode,
-    /// Whether the OS theme is dark when the window opens.
-    pub system_dark: bool,
+    /// The OS theme (dark mode, text size) when the window opens.
+    pub system: SystemTheme,
     /// Later changes of the OS theme (istmo theme preference).
-    pub theme_feed: Feed<bool>,
+    pub theme_feed: Feed<SystemTheme>,
     /// `acequia://` links to open (notification taps, tray menu, OS).
     pub links: Feed<String>,
     /// Starting route on the network tab (screenshots and deep links).
@@ -340,24 +340,28 @@ impl Component for Root {
         use_side_effect_with_deps(&lang, move |lang| {
             language_platform.language_changed(*lang);
         });
-        let initial_dark = config.system_dark;
-        let system_dark = use_state(|| initial_dark);
+        let initial_system = config.system;
+        let system = use_state(|| initial_system);
         let feed = config.theme_feed.clone();
         use_hook(move || {
             if let Some(mut lease) = feed.lease() {
-                let mut system_dark = system_dark;
+                let mut system = system;
                 spawn(async move {
-                    while let Some(dark) = lease.recv().await {
-                        system_dark.set(dark);
+                    while let Some(theme) = lease.recv().await {
+                        system.set_if_modified(theme);
                     }
                 });
             }
         });
+        let text_scale = crate::ui::kit::clamp_scale(system.read().text_scale);
+        // Before any child renders, like the language.
+        crate::ui::kit::set_text_scale(text_scale);
         let mut look = use_provide_context(|| {
             State::create(Look {
-                palette: config.theme.palette(*system_dark.peek()),
+                palette: config.theme.palette(system.peek().dark),
                 form: config.form,
                 insets: config.insets,
+                text_scale,
             })
         });
         let _ = crate::ui::kit::ActiveField::provide();
@@ -376,11 +380,13 @@ impl Component for Root {
         });
         let form = config.form;
         use_side_effect(move || {
-            let palette = store.theme.read().palette(*system_dark.read());
+            let theme = *system.read();
+            let palette = store.theme.read().palette(theme.dark);
             look.set_if_modified(Look {
                 palette,
                 form,
                 insets: *insets_state.read(),
+                text_scale: crate::ui::kit::clamp_scale(theme.text_scale),
             });
         });
         let insets = *insets_state.read();
@@ -545,9 +551,10 @@ impl Component for Root {
                 rect()
                     .width(Size::fill())
                     .height(Size::flex(1.))
-                    // A new language remounts the screens, so each one
-                    // builds its text again; the store keeps where it was.
-                    .key(lang.tag())
+                    // A new language or text size remounts the screens, so
+                    // each one builds its text again; the store keeps where
+                    // it was.
+                    .key((lang.tag(), text_scale.to_bits()))
                     .child(body),
             )
             .maybe(insets.bottom_clear() > 0., |r| {
@@ -728,7 +735,8 @@ impl Component for Tabs {
                 let platform = crate::ui::shell::use_platform_peek();
                 let mut switcher = store.switcher;
                 move |e: Event<KeyboardEventData>| {
-                    if e.key != Key::Named(NamedKey::Escape) {
+                    // An open dialog or sheet takes Escape for itself.
+                    if e.key != Key::Named(NamedKey::Escape) || crate::ui::kit::modal_open() {
                         return;
                     }
                     if *switcher.peek() {

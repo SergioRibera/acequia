@@ -16,6 +16,8 @@ mod common;
 mod integrations;
 #[path = "screens/networks.rs"]
 mod networks;
+#[path = "screens/text_scale.rs"]
+mod text_scale;
 
 use acequia::backend::mock::{
     DemoNetwork, MockBackend, MockConfig, Scenario, demo_invite_link, network_invite_link,

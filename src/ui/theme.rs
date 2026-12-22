@@ -84,7 +84,7 @@ impl Palette {
         border_strong: hex(0x7E8985),
         ink: hex(0x0F1F1B),
         ink_muted: hex(0x4E5854),
-        ink_subtle: hex(0x646F6B),
+        ink_subtle: hex(0x5E6965),
         accent: hex(0x0B5D4B),
         accent_hover: hex(0x074B3C),
         on_accent: hex(0xFFFFFF),
@@ -133,7 +133,7 @@ impl Palette {
         border_strong: hex(0x6A7873),
         ink: hex(0xF4F7F6),
         ink_muted: hex(0xB7C0BD),
-        ink_subtle: hex(0x9AA4A1),
+        ink_subtle: hex(0x9FABA7),
         accent: hex(0x2DD4BF),
         accent_hover: hex(0xAAE8DB),
         on_accent: hex(0x0F1F1B),
@@ -181,10 +181,38 @@ impl Palette {
             .color(self.shadow.with_af32(alpha))
     }
 
-    /// Two-pixel keyboard focus ring.
+    /// Keyboard focus ring: 2 px of `focus` outside a 2 px gap of the
+    /// surface ([`focus_gap`](Self::focus_gap), drawn after it), so the
+    /// ring keeps 3:1 against the control it surrounds (an accent button
+    /// is the focus colour in dark) as well as against the background.
     #[must_use]
     pub fn focus_ring(&self) -> Shadow {
-        Shadow::new().spread(2.).color(self.focus)
+        Shadow::new().spread(4.).color(self.focus)
+    }
+
+    /// The gap between a control and its [`focus_ring`](Self::focus_ring).
+    #[must_use]
+    pub fn focus_gap(&self) -> Shadow {
+        Shadow::new().spread(2.).color(self.surface)
+    }
+}
+
+/// What the OS says about how the interface should look: its dark mode
+/// and its text size (istmo's theme preference).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SystemTheme {
+    pub dark: bool,
+    /// The system's text scale: `1.0` by default, Android's font scale,
+    /// GNOME's text scaling or Windows' text size otherwise.
+    pub text_scale: f32,
+}
+
+impl Default for SystemTheme {
+    fn default() -> Self {
+        Self {
+            dark: false,
+            text_scale: 1.,
+        }
     }
 }
 
@@ -276,6 +304,8 @@ pub struct Look {
     pub palette: Palette,
     pub form: FormFactor,
     pub insets: Insets,
+    /// The system's text scale in effect (see `kit::scaled`).
+    pub text_scale: f32,
 }
 
 impl Default for Look {
@@ -284,6 +314,7 @@ impl Default for Look {
             palette: Palette::LIGHT,
             form: FormFactor::Tray,
             insets: Insets::default(),
+            text_scale: 1.,
         }
     }
 }
@@ -333,3 +364,6 @@ pub const FONTS: [(&str, &[u8]); 5] = [
         include_bytes!("../../assets/fonts/InterDisplay-Bold.ttf"),
     ),
 ];
+
+#[cfg(test)]
+mod contrast;

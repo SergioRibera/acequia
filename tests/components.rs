@@ -54,6 +54,7 @@ impl Component for Themed {
                 palette,
                 form: acequia::ui::theme::FormFactor::Tray,
                 insets: Insets::default(),
+                text_scale: 1.,
             })
         });
         let p = palette;
