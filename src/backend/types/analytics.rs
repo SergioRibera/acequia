@@ -5,7 +5,8 @@
 
 pub use acequia_core::AlertId;
 pub use acequia_core::control::admin::{
-    AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsQuery,
+    AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsMoreDomainsSpec,
+    AnalyticsMoreDomainsView, AnalyticsQuery,
     AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView, Column,
     Comparison, Coverage, Dataset, Dimension, ExportDay, Granularity,
 };

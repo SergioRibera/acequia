@@ -54,6 +54,8 @@ pub(super) struct Analytics {
     pub(super) preview: AnalyticsPreview,
     /// The connectivity, traffic and policy levels.
     pub(super) domains: crate::backend::types::AnalyticsDomainsView,
+    /// The exit-node and inventory levels.
+    pub(super) more: crate::backend::types::AnalyticsMoreDomainsView,
     /// The organization's alerts.
     pub(super) alerts: Vec<crate::backend::types::AlertView>,
 }
@@ -145,6 +147,7 @@ impl Analytics {
             empty: false,
             preview: AnalyticsPreview::default(),
             domains: Self::seed_domains(),
+            more: Self::seed_more(),
             alerts: Self::seed_alerts(),
         };
         analytics.refresh_preview();
@@ -456,6 +459,7 @@ impl MockWorld<'_> {
         self.0.analytics.view.spec.dns = level;
         if level == DnsLevel::Off {
             self.0.analytics.domains.spec = crate::backend::types::AnalyticsDomainsSpec::default();
+            self.0.analytics.more.spec = crate::backend::types::AnalyticsMoreDomainsSpec::default();
         }
         self.0.analytics.refresh_preview();
     }
@@ -464,6 +468,15 @@ impl MockWorld<'_> {
     /// `spec` says (their delays already past).
     pub const fn analytics_domains(&mut self, spec: crate::backend::types::AnalyticsDomainsSpec) {
         self.0.analytics.domains.spec = spec;
+    }
+
+    /// The organization collects exit-node and inventory data as `spec`
+    /// says (their delays already past).
+    pub const fn analytics_more_domains(
+        &mut self,
+        spec: crate::backend::types::AnalyticsMoreDomainsSpec,
+    ) {
+        self.0.analytics.more.spec = spec;
     }
 
     /// The organization has no alerts.
