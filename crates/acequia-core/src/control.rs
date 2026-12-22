@@ -49,8 +49,9 @@ pub use on_demand::{
 pub use replica::{ReplicaId, ReplicaMessage, SessionClaim};
 
 use crate::{
-    DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapDelta, NetmapVersion,
-    OrgDomain, OrgPublicKey, PostureReport, PostureRequired, SignedDeviceRecord, UserId,
+    CoordinatorEndpoint, DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapDelta,
+    NetmapVersion, OrgDomain, OrgPublicKey, PostureReport, PostureRequired, SignedDeviceRecord,
+    UserId,
 };
 
 /// Version of the control protocol.
@@ -206,6 +207,25 @@ pub enum ServerMessage {
     /// Answers [`ClientMessage::Leave`]: the device is revoked; the
     /// session ends.
     Left,
+    /// The public control endpoints of the organization's coordinators,
+    /// where the node reconnects when the replica holding its session goes
+    /// away; sent after identification and whenever the set changes.
+    Coordinators(CoordinatorList),
+}
+
+/// The public control endpoints of an organization's coordinators
+/// ([`ServerMessage::Coordinators`]), the sending replica's first. They
+/// share the coordinator key the node pinned.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct CoordinatorList {
+    /// Endpoints in the order to try them; a node keeps at most
+    /// [`CoordinatorList::MAX`].
+    pub endpoints: Vec<CoordinatorEndpoint>,
+}
+
+impl CoordinatorList {
+    /// Endpoints a node keeps from one list; the rest are ignored.
+    pub const MAX: usize = 16;
 }
 
 /// Whether an admin admitted the device ([`ServerMessage::Approval`]).

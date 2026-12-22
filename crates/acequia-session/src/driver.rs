@@ -10,7 +10,7 @@ use acequia_core::control::{
     ClientHello, ClientMessage, DecodeError, EndpointReport, Envelope, Keepalive, ProtocolVersion,
     RequestId, ResyncReason, ServerMessage,
 };
-use acequia_core::{OrgId, PostureReport, PostureRequired};
+use acequia_core::{CoordinatorEndpoint, OrgId, PostureReport, PostureRequired};
 use bytes::Bytes;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
@@ -18,6 +18,7 @@ use zudp::{Keypair, Packet, PeerAddr, PeerEvent, PeerEvents, RawBytes, Zudp, Zud
 
 use crate::backoff::Backoff;
 use crate::state::{Action, End, LookupStart, Reply, State};
+use crate::targets::Targets;
 use crate::{
     AdminWaiter, Command, ConnectWaiter, Credentials, Disconnect, Event, Held, LoginWaiter,
     LookupWaiter, RequestError, SessionConfig, Stop,
@@ -38,12 +39,20 @@ pub(crate) struct Driver {
     posture: Option<PostureReport>,
     notices: broadcast::Sender<Notice>,
     required: watch::Sender<PostureRequired>,
+    /// The coordinators to try, and which one is next.
+    targets: Targets,
+    /// The coordinator of the current connection.
+    connected: Option<SocketAddr>,
+    coordinators: watch::Sender<Vec<CoordinatorEndpoint>>,
+    connected_out: watch::Sender<Option<SocketAddr>>,
 }
 
 /// Where the driver hands what is not an [`Event`].
 pub(crate) struct Outlets {
     pub(crate) notices: broadcast::Sender<Notice>,
     pub(crate) required: watch::Sender<PostureRequired>,
+    pub(crate) coordinators: watch::Sender<Vec<CoordinatorEndpoint>>,
+    pub(crate) connected: watch::Sender<Option<SocketAddr>>,
 }
 
 /// A caller waiting for an answer.
@@ -85,7 +94,12 @@ impl Driver {
         outlets: Outlets,
     ) -> Self {
         let state = State::new(credentials, held, config.keypair.device_key(), &config);
+        let targets = Targets::new(config.coordinator, &config.coordinators);
         Self {
+            targets,
+            connected: None,
+            coordinators: outlets.coordinators,
+            connected_out: outlets.connected,
             config,
             state,
             endpoints: None,
@@ -102,6 +116,9 @@ impl Driver {
         let mut backoff = Backoff::new(self.config.backoff_initial, self.config.backoff_max);
         loop {
             let (end, identified) = self.connect().await;
+            if self.connected.take().is_some() {
+                self.connected_out.send_replace(None);
+            }
             self.state.connection_lost();
             self.fail_waiting(RequestError::Disconnected);
             let reason = match end {
@@ -111,6 +128,9 @@ impl Driver {
                 }
                 End::Retry(reason) => reason,
             };
+            // The next attempt goes to the next coordinator; the one that
+            // answers is kept for as long as it keeps answering.
+            self.targets.advance();
             tracing::debug!(%reason, "control connection ended");
             // A netmap this node cannot hold will not shrink by reconnecting
             // at once.
@@ -233,8 +253,40 @@ impl Driver {
         (end, true)
     }
 
-    async fn open(&self) -> Result<Connection, End> {
-        Connection::open(&self.config, self.state.home()).await
+    /// Opens a connection to the current target, moving past targets whose
+    /// names do not resolve. With other coordinators to try, one presenting
+    /// another key is only a failed attempt: the pinned key is what every
+    /// replica of the organization holds.
+    async fn open(&mut self) -> Result<Connection, End> {
+        let mut address = None;
+        for _ in 0..self.targets.len() {
+            address = self
+                .targets
+                .current()
+                .resolve(self.config.handshake_timeout)
+                .await;
+            if address.is_some() {
+                break;
+            }
+            self.targets.advance();
+        }
+        let Some(address) = address else {
+            let error = std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no coordinator endpoint resolved",
+            );
+            return Err(Disconnect::Transport(Arc::new(zudp::Error::Io(error))).into());
+        };
+        let connection = match Connection::open_at(&self.config, address, self.state.home()).await {
+            Err(End::Stop(Stop::CoordinatorKeyMismatch)) if self.targets.len() > 1 => {
+                tracing::warn!("a coordinator presented another key; trying the next one");
+                return Err(Disconnect::Transport(Arc::new(zudp::Error::KeyMismatch)).into());
+            }
+            other => other?,
+        };
+        self.connected = Some(address);
+        self.connected_out.send_replace(Some(address));
+        Ok(connection)
     }
 
     /// Hello, then registration or authentication.
@@ -431,8 +483,15 @@ impl Driver {
                     self.required.send_replace(required);
                 }
                 Action::Relay(port) => {
-                    let relay = SocketAddr::new(self.config.coordinator.ip(), port);
-                    self.emit(Event::Relay(relay)).await?;
+                    // The relay runs on the replica this connection reached.
+                    let host = self.connected.unwrap_or(self.config.coordinator).ip();
+                    self.emit(Event::Relay(SocketAddr::new(host, port))).await?;
+                }
+                Action::Coordinators(list) => {
+                    if let Some(connected) = self.connected {
+                        self.targets.learn(connected, &list);
+                        self.coordinators.send_replace(self.targets.endpoints());
+                    }
                 }
             }
         }
@@ -478,11 +537,21 @@ impl Driver {
 impl Connection {
     /// Connects to the coordinator `config` names, pinning its key.
     pub(crate) async fn open(config: &SessionConfig, home: Option<OrgId>) -> Result<Self, End> {
+        Self::open_at(config, config.coordinator, home).await
+    }
+
+    /// Connects to the coordinator at `coordinator`, pinning the key
+    /// `config` names.
+    pub(crate) async fn open_at(
+        config: &SessionConfig,
+        coordinator: SocketAddr,
+        home: Option<OrgId>,
+    ) -> Result<Self, End> {
         let keypair = Keypair {
             public: *config.keypair.public(),
             private: *config.keypair.secret(),
         };
-        let bind = match config.coordinator {
+        let bind = match coordinator {
             SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
             SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
         };
@@ -511,7 +580,7 @@ impl Connection {
             .map_err(|error| End::Retry(Disconnect::Transport(Arc::new(error))))?;
         let events = socket.events();
         let peer = socket
-            .connect(config.coordinator)
+            .connect(coordinator)
             .await
             .map_err(|error| match error {
                 zudp::Error::KeyMismatch => End::Stop(Stop::CoordinatorKeyMismatch),

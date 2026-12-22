@@ -21,11 +21,11 @@ use std::sync::atomic::Ordering;
 use acequia_core::control::admin::{AdminError, AdminRequest, AdminResponse, Field, Problem};
 use acequia_core::control::{
     Approval, AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage,
-    Connect, ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Enroll,
-    Envelope, Forget, HeldPair, Incoming, InviteRejection, LoginCall, LoginRejection, LoginReply,
-    LoginRequest, LoginResponse, Lookup, LookupAnswer, LookupResult, NetmapAck, NetmapChunk,
-    NetmapPayload, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite,
-    RelayOffer, ServerHello, ServerMessage, TransferId, encode_value, split,
+    Connect, ConnectOutcome, ConnectResult, ControlError, CoordinatorList, DecodeError,
+    EndpointReport, Enroll, Envelope, Forget, HeldPair, Incoming, InviteRejection, LoginCall,
+    LoginRejection, LoginReply, LoginRequest, LoginResponse, Lookup, LookupAnswer, LookupResult,
+    NetmapAck, NetmapChunk, NetmapPayload, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion,
+    RedeemInvite, RelayOffer, ServerHello, ServerMessage, TransferId, encode_value, split,
 };
 use acequia_core::{
     DeviceId, DevicePublicKey, NetmapVersion, OrgId, PostureReport, PostureRequired,
@@ -319,6 +319,8 @@ pub(super) struct Session<C> {
     phase: Phase,
     /// The last transfer id used.
     transfers: u64,
+    /// The coordinator list last sent to the node.
+    coordinators: Option<Arc<CoordinatorList>>,
 }
 
 impl<C: Clock + 'static> Session<C> {
@@ -345,6 +347,7 @@ impl<C: Clock + 'static> Session<C> {
             version: ProtocolVersion::HELLO,
             phase: Phase::Hello,
             transfers: 0,
+            coordinators: None,
         }
     }
 
@@ -608,7 +611,11 @@ impl<C: Clock + 'static> Session<C> {
             }
             (Phase::Hello, _) => self.refuse(ControlError::UnexpectedMessage).await,
             (_, ClientMessage::Keepalive(probe)) => {
-                self.send(ServerMessage::Keepalive(probe)).await
+                match self.send(ServerMessage::Keepalive(probe)).await {
+                    // The replica set may have changed since it was told.
+                    Flow::Continue => self.offer_coordinators().await,
+                    flow => flow,
+                }
             }
             (Phase::Identify, ClientMessage::Redeem(request)) => self.redeem(request).await,
             (Phase::Identify, ClientMessage::Enroll(request)) => self.enroll(*request).await,
@@ -947,6 +954,9 @@ impl<C: Clock + 'static> Session<C> {
                 return Flow::Close;
             }
         }
+        if self.offer_coordinators().await != Flow::Continue {
+            return Flow::Close;
+        }
         let flow = self.sync_from(have, "session").await;
         if flow != Flow::Continue {
             return flow;
@@ -964,6 +974,26 @@ impl<C: Clock + 'static> Session<C> {
             return Flow::Continue;
         }
         self.revalidate(held).await
+    }
+
+    /// Tells a streaming node where the organization's coordinators are,
+    /// when the list is not empty and differs from what it was last told.
+    async fn offer_coordinators(&mut self) -> Flow {
+        if !matches!(self.phase, Phase::Streaming(_)) {
+            return Flow::Continue;
+        }
+        let current = self.shared.coordinator_list();
+        if current.endpoints.is_empty()
+            || self
+                .coordinators
+                .as_ref()
+                .is_some_and(|sent| Arc::ptr_eq(sent, &current))
+        {
+            return Flow::Continue;
+        }
+        let message = ServerMessage::Coordinators((*current).clone());
+        self.coordinators = Some(current);
+        self.send(message).await
     }
 
     /// Rechecks `pairs` against the current policy: pairs whose entry or

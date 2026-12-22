@@ -515,6 +515,11 @@ pub struct ServeConfig {
     /// database). Default: `listen` when it names one host; with neither,
     /// this replica does not link to others.
     pub advertise: Option<SocketAddr>,
+    /// This replica's public control endpoint (`host[:port]`), the one
+    /// nodes reach it at. Registered with the replica, and listed to nodes
+    /// with every other live replica's and `[invite] endpoints`, so they
+    /// reconnect to another replica when theirs goes away. Default: none.
+    pub advertise_public: Option<CoordinatorEndpoint>,
     /// Seconds between heartbeats in the replica registry. Default: 10.
     pub replica_heartbeat_secs: Option<u32>,
     /// Seconds without a heartbeat after which a replica's registration is
@@ -854,6 +859,9 @@ impl Config {
             .clone()
             .unwrap_or_else(|| state_dir.join(TRANSPORT_KEY_FILE));
         let mut serve = self.serve.resolve()?;
+        serve
+            .public_coordinators
+            .clone_from(&invite_links.endpoints);
         self.netmap.apply(&mut serve)?;
         let api = resolve_api(&self.api, &self.web)?;
         let metrics = resolve_metrics(&self.metrics)?;
@@ -1344,6 +1352,7 @@ impl ServeConfig {
                     Duration::from_millis(u64::from(ms))
                 }),
             advertise: self.advertise,
+            advertise_public: self.advertise_public.clone(),
             replica_heartbeat: seconds(
                 self.replica_heartbeat_secs,
                 "replica_heartbeat_secs",
