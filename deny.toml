@@ -67,4 +67,6 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
     # Every istmo crate until its next release ([patch.crates-io]).
     "https://github.com/SergioRibera/istmo",
+    # zudp until its next release ([patch.crates-io]).
+    "https://github.com/OxidShell/zudp",
 ]
