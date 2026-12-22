@@ -1,0 +1,162 @@
+# Configuration reference
+
+Both daemons read one TOML file, then environment variables, then
+command-line flags; each layer overrides the one before, and sections merge
+key by key (overriding `database.url` keeps `database.max_connections` from
+the file). Unknown keys are errors, so a typo stops the daemon at start
+instead of being ignored. Every key is optional.
+
+| | Coordinator | Client service (client and node packages) |
+|---|---|---|
+| File (packages) | `/etc/acequia-coordinator/config.toml` | `/etc/acequia-service/config.toml` |
+| Other file | `--config <FILE>` | `--config <FILE>` |
+| Environment prefix | `ACEQUIA_COORDINATOR_` | `ACEQUIA_SERVICE_` |
+| Flags | `--database-url`, `--state-dir`, `--log`, `serve --listen` | `--state-dir`, `--log`, `--tun-name` |
+| State (packages) | `/var/lib/acequia-coordinator` | `/var/lib/acequia-service` |
+| Applying a change | `systemctl restart acequia-coordinator` | `systemctl restart acequia-service` |
+
+Environment variables name a key in upper case with `__` between a section
+and its key: `serve.listen` is `ACEQUIA_COORDINATOR_SERVE__LISTEN`, `log`
+is `ACEQUIA_SERVICE_LOG`. Lists of tables (`[[providers]]`) are set in the
+file only. Outside the packages the paths come from the platform's
+directories for the app ids `acequia-coordinator` and `acequia-service`
+(the units point `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`
+at `/etc`, `/var/lib` and `/var/cache`); run the coordinator's command line
+with the same variables to reach the service's files:
+
+```sh
+sudo env XDG_CONFIG_HOME=/etc XDG_STATE_HOME=/var/lib acequia-coordinator org
+```
+
+The tables below are checked against the configuration types by
+`config_reference` tests in `acequia-coordinator` and `acequia-service`: a
+key missing here, or listed here and gone from the code, fails them.
+
+## Coordinator
+
+Durations are whole seconds unless the key says otherwise. "Networks" are
+CIDR prefixes such as `10.0.0.0/8` or `::1/128`.
+
+<!-- coordinator-keys -->
+| Key | Default | Environment | Meaning |
+|---|---|---|---|
+| `log` | `info` | `ACEQUIA_COORDINATOR_LOG` | `tracing` filter directives (`info,sqlx=warn`, `acequia_coordinator=debug`). |
+| `state_dir` | platform state directory | `ACEQUIA_COORDINATOR_STATE_DIR` | SQLite database and key files. |
+| `database.url` | SQLite `coordinator.db` in `state_dir` | `ACEQUIA_COORDINATOR_DATABASE__URL` | `sqlite://…` or `postgres://…`. Never logged. |
+| `database.max_connections` | `8` | `ACEQUIA_COORDINATOR_DATABASE__MAX_CONNECTIONS` | Pool size. |
+| `org.domain` | `acequia.internal` | `ACEQUIA_COORDINATOR_ORG__DOMAIN` | DNS suffix of every device, used when the organization is created; afterwards it must match the stored one. |
+| `org.name` | none | `ACEQUIA_COORDINATOR_ORG__NAME` | Display name invite links carry (a claim the app shows as such). |
+| `org.key_file` | `org.key` in `state_dir` | `ACEQUIA_COORDINATOR_ORG__KEY_FILE` | Organization signing key. Every replica needs the same file. |
+| `invite.ttl_hours` | `168` | `ACEQUIA_COORDINATOR_INVITE__TTL_HOURS` | Lifetime of a new invite (at least 1). |
+| `invite.max_uses` | `1` | `ACEQUIA_COORDINATOR_INVITE__MAX_USES` | Devices one invite registers; `0` for unlimited. |
+| `invite.endpoints` | none | `ACEQUIA_COORDINATOR_INVITE__ENDPOINTS` | Public control addresses (`host[:port]`, at most 2) written into invite links. Without them invites have a code and no link. |
+| `invite.web_host` | none | `ACEQUIA_COORDINATOR_INVITE__WEB_HOST` | Host of `https://<web_host>/invite`; invites then also get the https spelling. |
+| `serve.listen` | `[::]:7447` | `ACEQUIA_COORDINATOR_SERVE__LISTEN` | UDP address of the control listener (zudp). |
+| `serve.key_file` | `coordinator.key` in `state_dir` | `ACEQUIA_COORDINATOR_SERVE__KEY_FILE` | Transport key nodes pin. Every replica needs the same file. |
+| `serve.max_sessions` | `10000` | `ACEQUIA_COORDINATOR_SERVE__MAX_SESSIONS` | Concurrent node sessions per replica. |
+| `serve.max_unidentified` | `1024` | `ACEQUIA_COORDINATOR_SERVE__MAX_UNIDENTIFIED` | Sessions not yet identified; a new one evicts the oldest. |
+| `serve.unidentified_per_source` | `64` | `ACEQUIA_COORDINATOR_SERVE__UNIDENTIFIED_PER_SOURCE` | Unidentified sessions per IPv4 `/24` or IPv6 `/56`. |
+| `serve.auth_timeout_secs` | `10` | `ACEQUIA_COORDINATOR_SERVE__AUTH_TIMEOUT_SECS` | Handshake to registered or authenticated device. |
+| `serve.session_timeout_secs` | `60` | `ACEQUIA_COORDINATOR_SERVE__SESSION_TIMEOUT_SECS` | Silence after which a session closes. |
+| `serve.revision_poll_ms` | `1000` | `ACEQUIA_COORDINATOR_SERVE__REVISION_POLL_MS` | Milliseconds between reads of the directory revision (how fast changes reach nodes across replicas). |
+| `serve.advertise` | `serve.listen` when it names one host | `ACEQUIA_COORDINATOR_SERVE__ADVERTISE` | Address other replicas reach this one at. With neither, the replica links to no other. |
+| `serve.replica_heartbeat_secs` | `10` | `ACEQUIA_COORDINATOR_SERVE__REPLICA_HEARTBEAT_SECS` | Heartbeat in the replica registry. |
+| `serve.replica_expiry_secs` | `30` | `ACEQUIA_COORDINATOR_SERVE__REPLICA_EXPIRY_SECS` | A replica silent this long is removed from the registry. |
+| `serve.peer_timeout_secs` | `30` | `ACEQUIA_COORDINATOR_SERVE__PEER_TIMEOUT_SECS` | Transport silence that drops a node or replica link. |
+| `serve.send_timeout_secs` | `10` | `ACEQUIA_COORDINATOR_SERVE__SEND_TIMEOUT_SECS` | A node or replica that makes no room in its stream this long is closed. |
+| `serve.relay_port` | `7448` | `ACEQUIA_COORDINATOR_SERVE__RELAY_PORT` | UDP port of the data-plane relay on the listening address; `0` runs no relay. |
+| `serve.exit_down_after_secs` | `300` | `ACEQUIA_COORDINATOR_SERVE__EXIT_DOWN_AFTER_SECS` | An approved exit node without a session this long is reported down. |
+| `netmap.max_outbound` | `20000` | `ACEQUIA_COORDINATOR_NETMAP__MAX_OUTBOUND` | Most peers a netmap carries ahead of time; nodes that may reach more look peers up on demand. |
+| `netmap.max_on_demand` | `4096` | `ACEQUIA_COORDINATOR_NETMAP__MAX_ON_DEMAND` | On-demand pairs per session. |
+| `netmap.requests_per_sec` | `20` | `ACEQUIA_COORDINATOR_NETMAP__REQUESTS_PER_SEC` | Lookups, connects and admin calls per session, sustained. |
+| `netmap.request_burst` | `100` | `ACEQUIA_COORDINATOR_NETMAP__REQUEST_BURST` | The same, in a burst. |
+| `blocklists.allow_private_destinations` | `false` | `ACEQUIA_COORDINATOR_BLOCKLISTS__ALLOW_PRIVATE_DESTINATIONS` | Let blocklist sources resolve to loopback, private, link-local, shared or ULA addresses. |
+| `webhooks.key_file` | `integrations.key` in `state_dir` | `ACEQUIA_COORDINATOR_WEBHOOKS__KEY_FILE` | Key webhook secrets are sealed under; created on the first start. Every replica needs the same file. |
+| `webhooks.allow_private_destinations` | `false` | `ACEQUIA_COORDINATOR_WEBHOOKS__ALLOW_PRIVATE_DESTINATIONS` | Let webhooks deliver to non-public addresses and over plain `http://`. |
+| `enrollment.mode` | `invite` | `ACEQUIA_COORDINATOR_ENROLLMENT__MODE` | `invite`, `providers` (provider sign-in creates accounts) or `open` (anyone joins as a guest). |
+| `enrollment.approval` | `false` | `ACEQUIA_COORDINATOR_ENROLLMENT__APPROVAL` | Devices joining without an invite wait for an admin. |
+| `enrollment.default_groups` | none | `ACEQUIA_COORDINATOR_ENROLLMENT__DEFAULT_GROUPS` | Groups (by name) accounts created by enrollment join once admitted. |
+| `enrollment.max_devices_per_user` | `0` (no limit) | `ACEQUIA_COORDINATOR_ENROLLMENT__MAX_DEVICES_PER_USER` | Live devices an account may register by itself. |
+| `enrollment.joins_per_source_per_hour` | `10` | `ACEQUIA_COORDINATOR_ENROLLMENT__JOINS_PER_SOURCE_PER_HOUR` | Registrations without an invite per IPv4 `/24` or IPv6 `/56` (per replica). |
+| `enrollment.logins_per_source_per_hour` | `60` | `ACEQUIA_COORDINATOR_ENROLLMENT__LOGINS_PER_SOURCE_PER_HOUR` | Provider logins started per source (per replica). |
+| `web.listen` | none (nothing served) | `ACEQUIA_COORDINATOR_WEB__LISTEN` | TCP address of the plain HTTP endpoint (`/invite`, `/auth/callback`, `/api/v1`, `/healthz`). Put it behind a TLS proxy ([tls-proxy.md](tls-proxy.md)). |
+| `web.public_url` | `https://<invite.web_host>` | `ACEQUIA_COORDINATOR_WEB__PUBLIC_URL` | Public https origin of that endpoint; providers redirect to `<public_url>/auth/callback`. |
+| `web.trusted_proxies` | none | `ACEQUIA_COORDINATOR_WEB__TRUSTED_PROXIES` | Networks of the proxies whose forwarding header names the client. |
+| `web.forwarded_header` | `x-forwarded-for` | `ACEQUIA_COORDINATOR_WEB__FORWARDED_HEADER` | The one header those proxies write: `x-forwarded-for` or `forwarded`. |
+| `api.enabled` | `false` | `ACEQUIA_COORDINATOR_API__ENABLED` | Serve the HTTP admin API at `/api/v1` (needs `web.listen`). |
+| `api.requests_per_minute` | `600` | `ACEQUIA_COORDINATOR_API__REQUESTS_PER_MINUTE` | Per token, sustained (per replica). |
+| `api.burst` | `60` | `ACEQUIA_COORDINATOR_API__BURST` | Per token, in a burst. |
+| `api.failed_auth_per_minute` | `30` | `ACEQUIA_COORDINATOR_API__FAILED_AUTH_PER_MINUTE` | Failed authentications per client address before 429. |
+| `metrics.enabled` | `false` | `ACEQUIA_COORDINATOR_METRICS__ENABLED` | Serve OpenMetrics at `/metrics` ([metrics.md](metrics.md)). |
+| `metrics.listen` | `127.0.0.1:9447` | `ACEQUIA_COORDINATOR_METRICS__LISTEN` | Its own TCP listener, never the web endpoint. |
+| `metrics.allow` | `127.0.0.1/32`, `::1/128` | `ACEQUIA_COORDINATOR_METRICS__ALLOW` | Client networks answered; others get 403. |
+| `providers` | none | file only | Identity providers, in the order sign-in buttons show them ([providers.md](providers.md)). Keys below. |
+| `providers.id` | required | file only | Id nodes name it by (`[a-z0-9-]`, at most 32). |
+| `providers.name` | the id | file only | Sign-in button text. |
+| `providers.kind` | `oauth2` with a `preset`, else `oidc` | file only | `oidc` (ID tokens) or `oauth2` (access token and a user endpoint). |
+| `providers.issuer` | OAuth 2.0: `oauth2:<origin of userinfo_url>` | file only | OIDC: the issuer exactly as ID tokens carry it. OAuth 2.0: the namespace account ids are recorded under. |
+| `providers.client_id` | required | file only | The coordinator's client id at the provider. |
+| `providers.client_secret` | none | file only | The client secret; prefer `client_secret_file`. |
+| `providers.client_secret_file` | none | file only | File holding the secret (one line, not readable by group or others). |
+| `providers.scopes` | `openid email profile`, or the preset's | file only | Scopes asked for. |
+| `providers.allowed_domains` | none | file only | OIDC only: admit only verified emails (`email_verified`) in these domains. |
+| `providers.required_claims` | none | file only | Table of claim to accepted values; each claim must hold (or, as a list, contain) one of them. |
+| `providers.preset` | none | file only | `github`, `gitlab` or `discord`: fills the OAuth 2.0 keys below. |
+| `providers.base_url` | none | file only | With `github` or `gitlab`: origin of a GitHub Enterprise Server or self-managed GitLab. |
+| `providers.authorization_url` | the preset's | file only | OAuth 2.0: where the browser signs in. |
+| `providers.token_url` | the preset's | file only | OAuth 2.0: where the code is exchanged. |
+| `providers.userinfo_url` | the preset's | file only | OAuth 2.0: answers who holds the access token. |
+| `providers.pkce` | `true` | file only | OAuth 2.0: send PKCE. |
+| `providers.token_auth` | `basic`, or the preset's | file only | OAuth 2.0: client secret by HTTP Basic (`basic`) or in the form (`post`). |
+| `providers.id_field` | the preset's; required otherwise | file only | OAuth 2.0: field (dotted path) holding the stable account id. Never a login name or an email. |
+| `providers.login_field` | the preset's | file only | OAuth 2.0: login name, a new account's first name choice. |
+| `providers.name_field` | the preset's | file only | OAuth 2.0: display name, the second choice. |
+| `providers.email_field` | the preset's | file only | OAuth 2.0: email, used as a name only, never to link accounts. |
+| `providers.checks` | none | file only | OAuth 2.0: requests every account must pass (`[[providers.checks]]`). |
+| `providers.checks.url` | required | file only | https URL called with the account's access token. |
+| `providers.checks.field` | required | file only | Field (dotted path) of the answer, or of each entry of a list answer. |
+| `providers.checks.values` | required | file only | Values admitted; 403 and 404 refuse. |
+<!-- /coordinator-keys -->
+
+A complete example lives in the module documentation of
+`crates/acequia-coordinator/src/config.rs`.
+
+## Client service
+
+<!-- service-keys -->
+| Key | Default | Environment | Meaning |
+|---|---|---|---|
+| `log` | `info` | `ACEQUIA_SERVICE_LOG` | `tracing` filter directives. |
+| `state_dir` | platform state directory | `ACEQUIA_SERVICE_STATE_DIR` | Device keys, identities, preferences, held netmaps and journals of every saved network. |
+| `cache_dir` | platform cache directory | `ACEQUIA_SERVICE_CACHE_DIR` | Downloaded blocklists. |
+| `device_name` | the host name, as a DNS label | `ACEQUIA_SERVICE_DEVICE_NAME` | Name asked for at registration when the login names none. |
+| `coordinator.address` | none | `ACEQUIA_SERVICE_COORDINATOR__ADDRESS` | Default coordinator (`ip:port`) for logins with a bare code. Set with `coordinator.key` or not at all. |
+| `coordinator.key` | none | `ACEQUIA_SERVICE_COORDINATOR__KEY` | Its transport key, 64 hex digits (`acequia-coordinator coordinator-key`). |
+| `tunnel.name` | `acequia%d` | `ACEQUIA_SERVICE_TUNNEL__NAME` | Interface name (`%d` numbered by the kernel), 1 to 15 characters. |
+| `tunnel.queues` | `1` | `ACEQUIA_SERVICE_TUNNEL__QUEUES` | TUN queues, 1 to 64. |
+| `tunnel.mtu` | `1280` | `ACEQUIA_SERVICE_TUNNEL__MTU` | 1280 to 65535. |
+| `tunnel.offload` | `true` | `ACEQUIA_SERVICE_TUNNEL__OFFLOAD` | Checksum and segmentation offloads (Linux). |
+| `tunnel.qdisc` | `noqueue` | `ACEQUIA_SERVICE_TUNNEL__QDISC` | Root qdisc on Linux: `noqueue`, or `system` to keep `net.core.default_qdisc`. |
+| `dns.system` | `true` | `ACEQUIA_SERVICE_DNS__SYSTEM` | Point the system resolver at the stub for mesh names (also needs the `accept-dns` preference). |
+| `dns.default_route` | `false` | `ACEQUIA_SERVICE_DNS__DEFAULT_ROUTE` | Send every lookup to the stub, so blocklists apply to all names. |
+| `dns.backend` | `auto` | `ACEQUIA_SERVICE_DNS__BACKEND` | `auto`, `systemd-resolved`, `network-manager`, `openresolv`, `debian-resolvconf`, `resolv-conf`, `macos` or `nrpt`. |
+| `dns.blocklists_from_private` | `false` | `ACEQUIA_SERVICE_DNS__BLOCKLISTS_FROM_PRIVATE` | Download pinned blocklists from non-public addresses too. |
+| `ipc.directory` | istmo's (`/run/istmo` on Linux) | `ACEQUIA_SERVICE_IPC__DIRECTORY` | Directory of the IPC socket (Unix). The command line then needs `--socket-dir`. |
+| `peers.outbound_budget` | `20000` (desktop and servers) | `ACEQUIA_SERVICE_PEERS__OUTBOUND_BUDGET` | Peers accepted in the netmap ahead of time; beyond it peers are looked up on demand. |
+| `dataplane.port` | `0` (any free port) | `ACEQUIA_SERVICE_DATAPLANE__PORT` | UDP port of the encrypted data plane. Fix it to open it in a firewall. |
+| `dataplane.compact_buffers` | `false` | `ACEQUIA_SERVICE_DATAPLANE__COMPACT_BUFFERS` | Small receive buffers (about 0.1 MiB, no UDP GRO) for small hosts. |
+| `dataplane.decrypt_threads` | one per core, up to 4 | `ACEQUIA_SERVICE_DATAPLANE__DECRYPT_THREADS` | 1 to 64. |
+| `dataplane.keepalive_secs` | `10` | `ACEQUIA_SERVICE_DATAPLANE__KEEPALIVE_SECS` | Keepalive of idle sessions (1 to 600); a peer silent for three is dropped. |
+| `exit.enabled` | `false` | `ACEQUIA_SERVICE_EXIT__ENABLED` | Serve as an exit node: IP forwarding and source NAT for the coordinator's exit users. Refused on Windows. |
+| `exit.allowed_private` | none | `ACEQUIA_SERVICE_EXIT__ALLOWED_PRIVATE` | Non-public prefixes exit users may reach through this node (its LAN). |
+| `exit.max_flows_per_user` | `4096` | `ACEQUIA_SERVICE_EXIT__MAX_FLOWS_PER_USER` | Connections per exit user, 1 to 1 000 000. |
+| `exit.dns_upstreams` | this host's resolvers | `ACEQUIA_SERVICE_EXIT__DNS_UPSTREAMS` | Resolvers (`ip:port`) for exit users' DNS. |
+| `exit.kill_switch` | `false` | `ACEQUIA_SERVICE_EXIT__KILL_SWITCH` | Block internet traffic while the exit node in use is gone (instead of sending it directly). |
+| `exit.loosen_rp_filter` | `false` | `ACEQUIA_SERVICE_EXIT__LOOSEN_RP_FILTER` | Linux: switch strict reverse path filtering to loose while an exit node is in use, and restore it afterwards. |
+<!-- /service-keys -->
+
+A complete example lives in the module documentation of
+`crates/acequia-service/src/config.rs`. Preferences that are not
+configuration (operator, accepting DNS, the exit node in use, saved
+networks) are changed with `acequia set …`, `acequia exit …` and
+`acequia network …` and live in the state directory.
