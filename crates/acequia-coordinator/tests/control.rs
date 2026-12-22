@@ -19,7 +19,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_coordinator::model::UserName;
-use acequia_coordinator::server::{DeliverError, Router, Server, ServerConfig, ServerStats};
+use acequia_coordinator::server::{
+    DeliverError, RelayBudget, Router, Server, ServerConfig, ServerStats,
+};
 use acequia_coordinator::{NewInvite, NewInviteTarget};
 use acequia_core::control::{
     AuthRejection, AuthResult, Authenticate, ChunkAck, ClientHello, ClientMessage, ControlError,
@@ -65,6 +67,7 @@ macro_rules! on_every_backend {
 on_every_backend!(
     redeem_gives_a_snapshot,
     the_relay_carries_only_related_devices_with_sessions,
+    the_relay_keeps_to_its_budget,
     a_node_that_leaves_ends_its_session_at_once,
     registrations_and_policy_changes_arrive_as_acked_deltas,
     reconnecting_resumes_from_the_held_netmap,
@@ -357,6 +360,16 @@ async fn data_plane(
     relay: SocketAddr,
     coordinator: CoordinatorKey,
 ) -> ZudpSocket<RawBytes> {
+    data_plane_with(node, relay, coordinator, true).await
+}
+
+/// Like [`data_plane`]; without `punching` relayed traffic stays relayed.
+async fn data_plane_with(
+    node: &Node,
+    relay: SocketAddr,
+    coordinator: CoordinatorKey,
+    punching: bool,
+) -> ZudpSocket<RawBytes> {
     let keypair = Keypair {
         public: *node.keypair.public(),
         private: *node.keypair.secret(),
@@ -367,6 +380,7 @@ async fn data_plane(
         .handshake_mode(HandshakeMode::IkOnly)
         .key_policy(KeyPolicy::AllowList)
         .accept_relayed_from(relay)
+        .punching(punching)
         .handshake_timeout(Duration::from_millis(500))
         .listen::<RawBytes>()
         .await
@@ -507,6 +521,78 @@ async fn the_relay_carries_only_related_devices_with_sessions(h: Harness) {
     laptop.session.shutdown().await;
     outsider.session.shutdown().await;
     control.stop().await;
+}
+
+/// Packets of 1 000 bytes that arrive out of 30 Mbit/s sent for a second
+/// from one device to another through a relay with `budget`.
+async fn relayed_in_a_second(h: &Harness, budget: RelayBudget, names: [&str; 2]) -> usize {
+    const PACKETS: usize = 3_750;
+    let control = Control::start_with(
+        h,
+        ServerConfig {
+            relay: Some(0),
+            relay_budget: budget,
+            ..test_config()
+        },
+    )
+    .await;
+    let relay = control.relay.expect("a relay");
+    let mut from = Node::register(h, &control, names[0]).await;
+    let to = Node::register(h, &control, names[1]).await;
+    h.admin
+        .set_policy(&device_permit(from.device, to.device))
+        .await
+        .unwrap();
+    from.netmap_until(|netmap| netmap.peers.contains_key(&to.device))
+        .await;
+    let a = data_plane_with(&from, relay, control.key, false).await;
+    let mut b = data_plane_with(&to, relay, control.key, false).await;
+    for (socket, peer) in [(&a, &to), (&b, &from)] {
+        socket.allow_key(*peer.keypair.public()).unwrap();
+        socket
+            .connect_with_key(relay, *control.key.as_bytes())
+            .await
+            .unwrap();
+    }
+    let target = a.connect_via(relay, *to.keypair.public()).await.unwrap();
+    let send = async {
+        let payload = Bytes::from(vec![7; 1_000]);
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        for burst in 0..100 {
+            tick.tick().await;
+            let sent = PACKETS * burst / 100;
+            for _ in sent..PACKETS * (burst + 1) / 100 {
+                a.send_unreliable(RawBytes(payload.clone()), target)
+                    .await
+                    .unwrap();
+            }
+        }
+    };
+    let receive = async {
+        let mut arrived = 0;
+        while let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(1), b.recv()).await {
+            arrived += 1;
+        }
+        arrived
+    };
+    let ((), arrived) = tokio::join!(send, receive);
+    from.session.shutdown().await;
+    to.session.shutdown().await;
+    control.stop().await;
+    arrived
+}
+
+async fn the_relay_keeps_to_its_budget(h: Harness) {
+    // The default lets one device send 30 Mbit/s.
+    let default = relayed_in_a_second(&h, RelayBudget::default(), ["laptop", "server"]).await;
+    assert!(default > 3_600, "{default} of 3 750 packets arrived");
+    // 5 Mbit/s for a second and its burst are about 780 packets.
+    let small = RelayBudget {
+        device_mbps: 5,
+        ..RelayBudget::default()
+    };
+    let small = relayed_in_a_second(&h, small, ["tablet", "printer"]).await;
+    assert!((300..1_200).contains(&small), "{small} packets arrived");
 }
 
 async fn a_node_that_leaves_ends_its_session_at_once(h: Harness) {

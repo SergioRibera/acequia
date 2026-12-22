@@ -18,7 +18,7 @@ mod serve;
 mod text;
 mod variant;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use acequia_core::control::{AuthResult, ClientMessage, ServerMessage};
@@ -29,6 +29,7 @@ pub use serve::{DEFAULT_METRICS_LISTEN, MetricsError, MetricsServer, MetricsSett
 pub use text::{Exposition, Format};
 pub use variant::variant_name;
 
+use crate::server::RelayBudget;
 use crate::store::Store;
 
 /// What a session is doing, for the sessions gauge.
@@ -148,6 +149,8 @@ pub struct Metrics {
     pub replica_links: Gauge,
     /// Devices whose key may use this replica's relay.
     pub relay_clients: Gauge,
+    /// The relay's budget, when this replica runs one.
+    relay_budget: OnceLock<RelayBudget>,
     /// Admin calls by call and result.
     pub admin_calls: CounterVec<2>,
     /// Admin call durations.
@@ -236,6 +239,7 @@ impl Default for Metrics {
             replicas: Gauge::default(),
             replica_links: Gauge::default(),
             relay_clients: Gauge::default(),
+            relay_budget: OnceLock::new(),
             admin_calls: CounterVec::default(),
             admin_seconds: HistogramVec::new(SECONDS),
             api_requests: CounterVec::default(),
@@ -312,6 +316,11 @@ impl Metrics {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .control = Some(stats);
+    }
+
+    /// This replica runs a relay with `budget`; the first call stands.
+    pub(crate) fn relay_runs_with(&self, budget: RelayBudget) {
+        let _first = self.relay_budget.set(budget);
     }
 
     /// The relay socket's counters now.
@@ -521,6 +530,16 @@ impl Metrics {
             [],
             [([], self.relay_clients.get())],
         );
+        if let Some(budget) = self.relay_budget.get() {
+            out.gauge(
+                "acequia_coordinator_relay_budget_bytes_per_second",
+                "Most the relay forwards, sustained, for a device, an address and the replica.",
+                ["scope"],
+                budget
+                    .bytes_per_sec()
+                    .map(|(scope, bytes)| ([scope], bytes)),
+            );
+        }
     }
 
     fn render_sockets(&self, out: &mut Exposition) {

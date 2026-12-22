@@ -64,7 +64,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use zudp::{Keypair, PeerAddr, PeerEvent, RawBytes, Zudp, ZudpSocket};
 
-pub use relay::DEFAULT_RELAY_PORT;
+pub use relay::{DEFAULT_RELAY_PORT, RelayBudget};
 use router::LinkEndpoints;
 #[doc(hidden)]
 pub use router::measure_router;
@@ -223,6 +223,8 @@ pub struct ServerConfig {
     /// free port); `None` runs no relay. Nodes with a session here may
     /// reach each other through it when no direct path works.
     pub relay: Option<u16>,
+    /// How much the relay carries.
+    pub relay_budget: RelayBudget,
     /// How long an approved exit node may be without a control session
     /// before network admins are told it is down (`ExitNodeDown`); it
     /// coming back after that is told as `ExitNodeUp`.
@@ -261,6 +263,7 @@ impl Default for ServerConfig {
             request_burst: 100,
             sweep_interval: Duration::from_secs(60),
             relay: None,
+            relay_budget: RelayBudget::default(),
             exit_down_after: Duration::from_secs(300),
             enrollments_per_source: 10,
             logins_per_source: 60,
@@ -531,6 +534,7 @@ impl<C: Clock + 'static> Server<C> {
                     addr,
                     max_clients: config.max_sessions.saturating_add(16),
                     peer_timeout: config.peer_timeout,
+                    budget: config.relay_budget,
                 };
                 let keypair = Keypair {
                     public: *key.public(),
@@ -545,6 +549,7 @@ impl<C: Clock + 'static> Server<C> {
                 .await
                 .map_err(|source| ServeError::Relay { addr, source })?;
                 let mut relay = relay;
+                coordinator.metrics().relay_runs_with(config.relay_budget);
                 let recorder = Arc::clone(&coordinator);
                 let replica = router.replica().0;
                 relay.set_recorder(Arc::new(move |usage| {
