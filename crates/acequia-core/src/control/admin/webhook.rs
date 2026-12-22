@@ -65,11 +65,13 @@ pub enum EventType {
     TokenExpiring,
     /// `webhook.test`: sent only by a test of the webhook.
     WebhookTest,
+    /// `analytics.alert`: an analytics alert crossed its threshold.
+    AnalyticsAlert,
 }
 
 impl EventType {
     /// Every event type.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::DevicePendingApproval,
         Self::DeviceApproved,
         Self::DeviceRejected,
@@ -87,6 +89,7 @@ impl EventType {
         Self::ExitUp,
         Self::TokenExpiring,
         Self::WebhookTest,
+        Self::AnalyticsAlert,
     ];
 
     /// The dotted name (`invite.used`).
@@ -110,6 +113,7 @@ impl EventType {
             Self::ExitUp => "exit.up",
             Self::TokenExpiring => "token.expiring",
             Self::WebhookTest => "webhook.test",
+            Self::AnalyticsAlert => "analytics.alert",
         }
     }
 
@@ -134,6 +138,7 @@ impl EventType {
             Self::ExitUp => "An exit node is back.",
             Self::TokenExpiring => "An API token expires in 7 days.",
             Self::WebhookTest => "A test sent from the webhook's screen.",
+            Self::AnalyticsAlert => "An analytics alert crossed its threshold.",
         }
     }
 
@@ -485,7 +490,7 @@ mod tests {
             assert_eq!(kind.as_str().parse::<EventType>().unwrap(), kind);
             assert_eq!(EventSelection::All.includes(kind), kind.subscribable());
         }
-        assert_eq!(EventSelection::All.len(), 16);
+        assert_eq!(EventSelection::All.len(), 17);
         let only = EventSelection::Only(BTreeSet::from([EventType::InviteUsed]));
         assert!(only.includes(EventType::InviteUsed));
         assert!(!only.includes(EventType::DeviceRevoked));

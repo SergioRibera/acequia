@@ -226,6 +226,10 @@ pub enum ServerMessage {
     AnalyticsPolicy(analytics::AnalyticsPolicy),
     /// Answers [`ClientMessage::AnalyticsReport`]: its hours are stored.
     AnalyticsAck(analytics::AnalyticsAck),
+    /// The access rule behind each inbound rule the node holds; sent
+    /// while the organization collects policy analytics, after each change.
+    /// Older nodes skip it.
+    RuleTags(analytics::RuleTags),
 }
 
 /// The transport key the coordinators move to

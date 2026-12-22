@@ -26,6 +26,8 @@ mod webhook;
 use serde::{Deserialize, Serialize};
 
 pub use analytics::{
+    ALERT_HOURS_MAX, ALERT_NAME_MAX, ALERTS_MAX, AlertSpec, AlertSpecError, AlertView,
+    AnalyticsDomainsSpec, AnalyticsDomainsView, Comparison, DatasetDomain,
     AnalyticsQuery, AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView,
     Column, Coverage, DOMAINS_DELAY_HOURS, Dataset, Dimension, ExportDay, Granularity, HOURLY_DAYS,
     K_DEFAULT, K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX, RETENTION_DAYS, RETENTION_DEFAULT,
@@ -614,6 +616,26 @@ pub enum AdminCall {
         /// The UTC day, as days since the epoch.
         day: u32,
     },
+    /// The connectivity, traffic and policy levels in force. Owner,
+    /// network admin, auditor.
+    AnalyticsDomains,
+    /// The organization's analytics alerts. Owner, network admin,
+    /// auditor.
+    AnalyticsAlerts,
+    /// Creates an alert. Owner.
+    AnalyticsAlertCreate(AlertSpec),
+    /// Replaces an alert's settings. Owner.
+    AnalyticsAlertUpdate {
+        /// The alert.
+        id: crate::AlertId,
+        /// What it watches now.
+        spec: AlertSpec,
+    },
+    /// Deletes an alert. Owner.
+    AnalyticsAlertDelete {
+        /// The alert.
+        id: crate::AlertId,
+    },
 }
 
 /// Groups one invitation may name.
@@ -919,6 +941,9 @@ pub enum Change {
     /// The analytics settings replaced. Owners; a rise needs another
     /// owner's approval when there are several.
     AnalyticsSettings(AnalyticsSettingsSpec),
+    /// The connectivity, traffic and policy levels replaced. Owners; a rise
+    /// needs another owner's approval when there are several.
+    AnalyticsDomains(AnalyticsDomainsSpec),
 }
 
 /// A member of a group.
@@ -1776,6 +1801,13 @@ pub enum AdminReply {
     AnalyticsExports(Vec<ExportDay>),
     /// [`AdminCall::AnalyticsExport`]: the CSV text.
     AnalyticsCsv(String),
+    /// [`AdminCall::AnalyticsDomains`].
+    AnalyticsDomains(AnalyticsDomainsView),
+    /// [`AdminCall::AnalyticsAlerts`].
+    AnalyticsAlerts(Vec<AlertView>),
+    /// [`AdminCall::AnalyticsAlertCreate`] and
+    /// [`AdminCall::AnalyticsAlertUpdate`].
+    AnalyticsAlert(Box<AlertView>),
 }
 
 /// The session's user's account ([`AdminCall::MyAccount`]).

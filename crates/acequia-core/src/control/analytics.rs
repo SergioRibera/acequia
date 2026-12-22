@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 
 /// Domain code of DNS analytics in [`DomainLevel::code`].
 pub const DOMAIN_DNS: u16 = 1;
+/// Domain code of connectivity analytics (level 0 off, 1 on).
+pub const DOMAIN_CONNECTIVITY: u16 = 2;
+/// Domain code of traffic analytics ([`TrafficLevel::code`]).
+pub const DOMAIN_TRAFFIC: u16 = 3;
+/// Domain code of policy analytics (level 0 off, 1 on).
+pub const DOMAIN_POLICY: u16 = 4;
 
 /// Hours one [`AnalyticsReport`] carries at most.
 pub const REPORT_HOURS_MAX: usize = 24;
@@ -135,6 +141,56 @@ impl DnsLevel {
     }
 }
 
+/// How much of the traffic domain is collected. On the wire a policy
+/// carries it as a number ([`DomainLevel::level`]).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub enum TrafficLevel {
+    /// Nothing is collected.
+    #[default]
+    Off,
+    /// Volumes, verdicts, served ports and the gate (tier A).
+    Counts,
+    /// Also bytes between the reporting device's groups and its peers'
+    /// groups (tier C).
+    CountsAndGroupPairs,
+}
+
+impl TrafficLevel {
+    /// The wire code.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Counts => 1,
+            Self::CountsAndGroupPairs => 2,
+        }
+    }
+
+    /// The level of a wire code; an unknown code is the highest known.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Self {
+        match code {
+            0 => Self::Off,
+            1 => Self::Counts,
+            _ => Self::CountsAndGroupPairs,
+        }
+    }
+
+    /// Whether counters are collected.
+    #[must_use]
+    pub const fn counts(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Whether group pairs are collected.
+    #[must_use]
+    pub const fn group_pairs(self) -> bool {
+        matches!(self, Self::CountsAndGroupPairs)
+    }
+}
+
 /// The level of one collection domain and when it took effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DomainLevel {
@@ -198,6 +254,21 @@ impl AnalyticsPolicy {
         self.domains.iter().find(|domain| domain.code == DOMAIN_DNS)
     }
 
+    /// The entry of domain `code`, whenever it applies.
+    #[must_use]
+    pub fn domain(&self, code: u16) -> Option<&DomainLevel> {
+        self.domains.iter().find(|domain| domain.code == code)
+    }
+
+    /// The level of domain `code` in force at `at` (Unix seconds); zero
+    /// (off) before its `from` or when the policy does not name it.
+    #[must_use]
+    pub fn level_at(&self, code: u16, at: i64) -> u8 {
+        self.domain(code)
+            .filter(|domain| domain.from <= at)
+            .map_or(0, |domain| domain.level)
+    }
+
     /// Whether anything is collected.
     #[must_use]
     pub fn collects(&self) -> bool {
@@ -234,6 +305,249 @@ pub enum Section {
     Dns(DnsHour),
     /// Names the filter blocked (tier C).
     DnsDomains(DnsDomainsHour),
+    /// Sessions, paths, latency, the connection lock and network switches
+    /// (connectivity domain).
+    Connectivity(ConnectivityHour),
+    /// Volumes, inbound verdicts and the gate (traffic domain, counts).
+    Traffic(TrafficHour),
+    /// Ports this device served (traffic domain, counts).
+    ServedPorts(ServedPortsHour),
+    /// Bytes to the peers of each group (traffic domain, group pairs).
+    GroupPairs(GroupPairsHour),
+    /// Admissions per rule and the senders the filter dropped (policy
+    /// domain).
+    Policy(PolicyHour),
+}
+
+/// Buckets of the round-trip histogram ([`ConnectivityHour::rtt`]): bucket
+/// `i` holds samples under `0.1 ms × 2^i` (the last, everything above).
+pub const RTT_BUCKETS: usize = 16;
+/// Buckets of the offline-time histogram ([`ConnectivityHour::offline`]):
+/// bucket `i` holds gaps under `2^i` seconds (the last, everything above).
+pub const OFFLINE_BUCKETS: usize = 12;
+/// Volume rows one [`TrafficHour`] carries at most.
+pub const VOLUMES_MAX: usize = 32;
+/// Ports one [`ServedPortsHour`] names at most.
+pub const SERVED_PORTS_MAX: usize = 32;
+/// Groups one [`GroupPairsHour`] names at most.
+pub const GROUP_PAIRS_MAX: usize = 64;
+/// Rules one [`PolicyHour`] names at most.
+pub const RULE_HITS_MAX: usize = 64;
+/// Dropped senders one [`PolicyHour`] names at most.
+pub const DROPPED_SENDERS_MAX: usize = 16;
+
+/// Traffic scope code: between devices of the mesh.
+pub const SCOPE_MESH: u8 = 0;
+/// Traffic scope code: this device's internet traffic through an exit node.
+pub const SCOPE_EXIT_USE: u8 = 1;
+/// Traffic scope code: internet traffic this exit node forwards for users.
+pub const SCOPE_EXIT_SERVE: u8 = 2;
+
+/// Protocol class code: anything not below.
+pub const PROTOCOL_OTHER: u8 = 0;
+/// Protocol class code: TCP.
+pub const PROTOCOL_TCP: u8 = 1;
+/// Protocol class code: UDP.
+pub const PROTOCOL_UDP: u8 = 2;
+/// Protocol class code: ICMP and `ICMPv6`.
+pub const PROTOCOL_ICMP: u8 = 3;
+
+/// The bucket of a round trip in [`ConnectivityHour::rtt`].
+#[must_use]
+pub fn rtt_bucket(rtt: std::time::Duration) -> usize {
+    let tenths = rtt.as_micros() / 100;
+    let mut bucket = 0;
+    while bucket + 1 < RTT_BUCKETS && tenths >= (1u128 << bucket) {
+        bucket += 1;
+    }
+    bucket
+}
+
+/// The bucket of an offline gap in [`ConnectivityHour::offline`].
+#[must_use]
+pub fn offline_bucket(gap: std::time::Duration) -> usize {
+    let secs = gap.as_secs();
+    let mut bucket = 0;
+    while bucket + 1 < OFFLINE_BUCKETS && secs >= (1u64 << bucket) {
+        bucket += 1;
+    }
+    bucket
+}
+
+/// Connectivity of one hour, as the device saw it.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ConnectivityHour {
+    /// Seconds the tunnel was up.
+    pub up_secs: u32,
+    /// Seconds the control session was identified.
+    pub session_secs: u32,
+    /// Times an identified session was lost and came back.
+    pub reconnects: u32,
+    /// Times the session came back through another coordinator replica.
+    pub replica_changes: u32,
+    /// Peer-minutes over a direct path (each peer with a data-plane
+    /// session counts once per minute).
+    pub peer_minutes_direct: u32,
+    /// Peer-minutes through a relay.
+    pub peer_minutes_relayed: u32,
+    /// Dials that reached a peer directly.
+    pub dials_direct: u32,
+    /// Dials that reached a peer through the relay.
+    pub dials_relayed: u32,
+    /// Dials that failed.
+    pub dials_failed: u32,
+    /// Smoothed round trips of data-plane sessions, one sample per peer
+    /// per minute, in [`RTT_BUCKETS`] buckets.
+    pub rtt: Vec<u32>,
+    /// Time without an identified session, one sample per reconnect, in
+    /// [`OFFLINE_BUCKETS`] buckets.
+    pub offline: Vec<u32>,
+    /// Seconds the organization held the connection locked on.
+    pub locked_secs: u32,
+    /// Of those, seconds the tunnel was down anyway.
+    pub locked_down_secs: u32,
+    /// Times this organization became the device's active network.
+    pub switched_in: u32,
+    /// Times it stopped being the active network.
+    pub switched_out: u32,
+}
+
+/// Bytes and packets of one scope, protocol class and direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Volume {
+    /// [`SCOPE_MESH`], [`SCOPE_EXIT_USE`] or [`SCOPE_EXIT_SERVE`].
+    pub scope: u8,
+    /// [`PROTOCOL_TCP`], [`PROTOCOL_UDP`], [`PROTOCOL_ICMP`] or
+    /// [`PROTOCOL_OTHER`].
+    pub protocol: u8,
+    /// Whether received (else sent).
+    pub inbound: bool,
+    /// IP bytes.
+    pub bytes: u64,
+    /// Packets.
+    pub packets: u64,
+}
+
+/// Traffic of one hour.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TrafficHour {
+    /// Volumes, at most [`VOLUMES_MAX`].
+    pub volumes: Vec<Volume>,
+    /// Inbound packets a rule admitted.
+    pub admitted_rule: u64,
+    /// Inbound replies to flows the device opened.
+    pub admitted_reply: u64,
+    /// Inbound replies from the internet through the exit node.
+    pub admitted_exit: u64,
+    /// Inbound packets no rule admitted.
+    pub dropped_no_rule: u64,
+    /// Inbound packets with addresses that are not their sender's.
+    pub dropped_rejected: u64,
+    /// Packets that could not be parsed.
+    pub dropped_malformed: u64,
+    /// Outbound packets to nobody.
+    pub dropped_unroutable: u64,
+    /// Exit traffic refused (destination not public, flow cap).
+    pub dropped_exit_refused: u64,
+    /// Outbound packets the gate dropped.
+    pub dropped_gate: u64,
+    /// Most bytes the gate held at once (sampled).
+    pub gate_peak_bytes: u64,
+}
+
+/// One port this device served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServedPort {
+    /// [`PROTOCOL_TCP`] or [`PROTOCOL_UDP`].
+    pub protocol: u8,
+    /// The port; zero for every port neither below 1024 nor named by one
+    /// of the organization's rules.
+    pub port: u16,
+    /// Flows admitted (TCP connections, UDP datagrams).
+    pub flows: u32,
+}
+
+/// Ports served in one hour, the most used first.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ServedPortsHour {
+    /// At most [`SERVED_PORTS_MAX`].
+    pub ports: Vec<ServedPort>,
+}
+
+/// Traffic to the peers of one group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupTraffic {
+    /// The peers' group.
+    pub group: crate::GroupId,
+    /// Bytes sent to its devices.
+    pub bytes: u64,
+    /// Flows opened to its devices (TCP connections, UDP datagrams).
+    pub flows: u32,
+}
+
+/// Traffic to peers by their groups in one hour.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GroupPairsHour {
+    /// At most [`GROUP_PAIRS_MAX`].
+    pub groups: Vec<GroupTraffic>,
+}
+
+/// First packets one rule admitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleHit {
+    /// The rule.
+    pub rule: crate::RuleId,
+    /// Flows admitted.
+    pub flows: u32,
+}
+
+/// First packets the filter dropped from one sender. The coordinator
+/// explains the pair in memory and keeps only the reason and the rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DroppedSender {
+    /// Who sent them.
+    pub device: crate::DeviceId,
+    /// [`PROTOCOL_TCP`], [`PROTOCOL_UDP`], [`PROTOCOL_ICMP`] or
+    /// [`PROTOCOL_OTHER`].
+    pub protocol: u8,
+    /// The destination port of the last one (TCP and UDP).
+    pub port: u16,
+    /// Packets dropped.
+    pub packets: u32,
+}
+
+/// Policy of one hour.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PolicyHour {
+    /// Admissions per rule, at most [`RULE_HITS_MAX`].
+    pub hits: Vec<RuleHit>,
+    /// Admissions no tag named.
+    pub untagged: u32,
+    /// The senders dropped most, at most [`DROPPED_SENDERS_MAX`].
+    pub dropped: Vec<DroppedSender>,
+}
+
+/// Tags one [`RuleTags`] carries at most.
+pub const RULE_TAGS_MAX: usize = 8_192;
+
+/// The access rule each inbound rule of the node came from
+/// ([`super::ServerMessage::RuleTags`]): those of the netmap and of its
+/// on-demand pairs. Sent while the organization collects policy
+/// analytics, after each change of them.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RuleTags {
+    /// The tags; an inbound rule several rules grant appears once per
+    /// rule, and admissions count for the first.
+    pub tags: Vec<RuleTag>,
+}
+
+/// One inbound rule and the access rule it came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleTag {
+    /// The access rule.
+    pub rule: crate::RuleId,
+    /// The inbound rule.
+    pub inbound: crate::InboundRule,
 }
 
 /// DNS counters of one hour.
@@ -362,6 +676,7 @@ impl AnalyticsReport {
 impl HourReport {
     fn validate(&self) -> Result<(), ReportError> {
         let (mut dns, mut domains) = (false, false);
+        let mut seen = [false; 5];
         for section in &self.sections {
             let seen = match section {
                 Section::Dns(hour) => {
@@ -382,6 +697,37 @@ impl HourReport {
                     }
                     &mut domains
                 }
+                Section::Connectivity(hour) => {
+                    if hour.rtt.len() > RTT_BUCKETS || hour.offline.len() > OFFLINE_BUCKETS {
+                        return Err(ReportError::TooManyEntries);
+                    }
+                    &mut seen[0]
+                }
+                Section::Traffic(hour) => {
+                    if hour.volumes.len() > VOLUMES_MAX {
+                        return Err(ReportError::TooManyEntries);
+                    }
+                    &mut seen[1]
+                }
+                Section::ServedPorts(hour) => {
+                    if hour.ports.len() > SERVED_PORTS_MAX {
+                        return Err(ReportError::TooManyEntries);
+                    }
+                    &mut seen[2]
+                }
+                Section::GroupPairs(hour) => {
+                    if hour.groups.len() > GROUP_PAIRS_MAX {
+                        return Err(ReportError::TooManyEntries);
+                    }
+                    &mut seen[3]
+                }
+                Section::Policy(hour) => {
+                    if hour.hits.len() > RULE_HITS_MAX || hour.dropped.len() > DROPPED_SENDERS_MAX
+                    {
+                        return Err(ReportError::TooManyEntries);
+                    }
+                    &mut seen[4]
+                }
             };
             if std::mem::replace(seen, true) {
                 return Err(ReportError::RepeatedSection);
@@ -395,7 +741,7 @@ impl HourReport {
     pub fn dns(&self) -> Option<&DnsHour> {
         self.sections.iter().find_map(|section| match section {
             Section::Dns(hour) => Some(hour),
-            Section::DnsDomains(_) => None,
+            _ => None,
         })
     }
 
@@ -404,7 +750,52 @@ impl HourReport {
     pub fn dns_domains(&self) -> Option<&DnsDomainsHour> {
         self.sections.iter().find_map(|section| match section {
             Section::DnsDomains(hour) => Some(hour),
-            Section::Dns(_) => None,
+            _ => None,
+        })
+    }
+
+    /// The connectivity section, if reported.
+    #[must_use]
+    pub fn connectivity(&self) -> Option<&ConnectivityHour> {
+        self.sections.iter().find_map(|section| match section {
+            Section::Connectivity(hour) => Some(hour),
+            _ => None,
+        })
+    }
+
+    /// The traffic section, if reported.
+    #[must_use]
+    pub fn traffic(&self) -> Option<&TrafficHour> {
+        self.sections.iter().find_map(|section| match section {
+            Section::Traffic(hour) => Some(hour),
+            _ => None,
+        })
+    }
+
+    /// The served ports, if reported.
+    #[must_use]
+    pub fn served_ports(&self) -> Option<&ServedPortsHour> {
+        self.sections.iter().find_map(|section| match section {
+            Section::ServedPorts(hour) => Some(hour),
+            _ => None,
+        })
+    }
+
+    /// The group pairs, if reported.
+    #[must_use]
+    pub fn group_pairs(&self) -> Option<&GroupPairsHour> {
+        self.sections.iter().find_map(|section| match section {
+            Section::GroupPairs(hour) => Some(hour),
+            _ => None,
+        })
+    }
+
+    /// The policy section, if reported.
+    #[must_use]
+    pub fn policy(&self) -> Option<&PolicyHour> {
+        self.sections.iter().find_map(|section| match section {
+            Section::Policy(hour) => Some(hour),
+            _ => None,
         })
     }
 }

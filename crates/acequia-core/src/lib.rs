@@ -38,7 +38,7 @@ pub use dns::{BlocklistFormat, BlocklistRef, NodeDns};
 pub use filter::{EmptyPortRange, InboundRule, PortRange, Protocol, Subject, Transport};
 pub use id::{
     ChangeRequest, ChangeRequestId, Device, DeviceId, DnsProfile, DnsProfileId, Group, GroupId, Id,
-    IdKind, Invite, InviteId, LocalId, ParseIdError, Rule, RuleId, Share, ShareId, Token, TokenId,
+    IdKind, Invite, InviteId, LocalId, Alert, AlertId, ParseIdError, Rule, RuleId, Share, ShareId, Token, TokenId,
     User, UserId, Webhook, WebhookId,
 };
 pub use invite::{

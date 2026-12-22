@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::control::admin::Notice;
-use acequia_core::control::analytics::{AnalyticsPolicy, HourStamp};
+use acequia_core::control::analytics::{AnalyticsPolicy, HourStamp, RuleTags};
 use acequia_core::control::{
     ClientHello, ClientMessage, DecodeError, EndpointReport, Envelope, Keepalive, ProtocolVersion,
     RequestId, ResyncReason, ServerMessage,
@@ -47,6 +47,7 @@ pub(crate) struct Driver {
     coordinators: watch::Sender<Vec<CoordinatorEndpoint>>,
     connected_out: watch::Sender<Option<SocketAddr>>,
     analytics: watch::Sender<Option<AnalyticsPolicy>>,
+    rule_tags: watch::Sender<Option<std::sync::Arc<RuleTags>>>,
     /// The analytics report waiting for its acknowledgement: its last
     /// hour and who waits.
     analytics_waiting: Option<(HourStamp, crate::AnalyticsWaiter)>,
@@ -59,6 +60,7 @@ pub(crate) struct Outlets {
     pub(crate) coordinators: watch::Sender<Vec<CoordinatorEndpoint>>,
     pub(crate) connected: watch::Sender<Option<SocketAddr>>,
     pub(crate) analytics: watch::Sender<Option<AnalyticsPolicy>>,
+    pub(crate) rule_tags: watch::Sender<Option<std::sync::Arc<RuleTags>>>,
 }
 
 /// A caller waiting for an answer.
@@ -109,6 +111,7 @@ impl Driver {
             coordinators: outlets.coordinators,
             connected_out: outlets.connected,
             analytics: outlets.analytics,
+            rule_tags: outlets.rule_tags,
             analytics_waiting: None,
             config,
             state,
@@ -527,6 +530,15 @@ impl Driver {
                     self.analytics.send_if_modified(|held| {
                         let changed = held.as_ref() != Some(&policy);
                         *held = Some(policy);
+                        changed
+                    });
+                }
+                Action::RuleTags(tags) => {
+                    self.rule_tags.send_if_modified(|held| {
+                        let changed = held.as_deref() != Some(&tags);
+                        if changed {
+                            *held = Some(std::sync::Arc::new(tags));
+                        }
                         changed
                     });
                 }

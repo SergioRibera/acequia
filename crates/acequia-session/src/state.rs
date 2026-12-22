@@ -72,6 +72,8 @@ pub(crate) enum Action {
     AnalyticsPolicy(acequia_core::control::analytics::AnalyticsPolicy),
     /// Analytics hours stored up to this one.
     AnalyticsAck(acequia_core::control::analytics::HourStamp),
+    /// The rule behind each inbound rule the node holds.
+    RuleTags(acequia_core::control::analytics::RuleTags),
 }
 
 /// The answer to a request.
@@ -357,6 +359,7 @@ impl State {
             ServerMessage::Approval(approval) => Ok(vec![Action::Emit(Event::Approval(approval))]),
             ServerMessage::AnalyticsPolicy(policy) => Ok(vec![Action::AnalyticsPolicy(policy)]),
             ServerMessage::AnalyticsAck(ack) => Ok(vec![Action::AnalyticsAck(ack.through)]),
+            ServerMessage::RuleTags(tags) => Ok(vec![Action::RuleTags(tags)]),
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
             ServerMessage::Auth(AuthResult::Rejected(reason)) => Err(Stop::Rejected(reason).into()),
@@ -970,7 +973,8 @@ mod tests {
                 | Action::Coordinators(_)
                 | Action::NextCoordinatorKey(_)
                 | Action::AnalyticsPolicy(_)
-                | Action::AnalyticsAck(_) => None,
+                | Action::AnalyticsAck(_)
+                | Action::RuleTags(_) => None,
             })
             .collect()
     }
@@ -989,7 +993,8 @@ mod tests {
                 | Action::Coordinators(_)
                 | Action::NextCoordinatorKey(_)
                 | Action::AnalyticsPolicy(_)
-                | Action::AnalyticsAck(_) => None,
+                | Action::AnalyticsAck(_)
+                | Action::RuleTags(_) => None,
             })
             .collect()
     }
@@ -1188,7 +1193,8 @@ mod tests {
             | Action::Coordinators(_)
             | Action::NextCoordinatorKey(_)
             | Action::AnalyticsPolicy(_)
-            | Action::AnalyticsAck(_) => None,
+            | Action::AnalyticsAck(_)
+            | Action::RuleTags(_) => None,
         })
     }
 

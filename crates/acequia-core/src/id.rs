@@ -111,6 +111,8 @@ id_kinds! {
     Token => TokenId;
     /// A webhook of the organization.
     Webhook => WebhookId;
+    /// An analytics alert of the organization.
+    Alert => AlertId;
 }
 
 /// Organization-scoped identifier of an entity of kind `K`.

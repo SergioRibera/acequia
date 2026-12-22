@@ -77,7 +77,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
-use acequia_core::control::analytics::{AnalyticsPolicy, AnalyticsReport, HourStamp};
+use acequia_core::control::analytics::{AnalyticsPolicy, AnalyticsReport, HourStamp, RuleTags};
 use acequia_core::control::{
     Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, EnrollVia,
     Incoming, LoginCall, LoginLinked, LoginProof, LoginRejection, LoginReply, LookupKey, OnDemand,
@@ -514,6 +514,7 @@ pub struct Session {
     coordinators: watch::Receiver<Vec<CoordinatorEndpoint>>,
     connected: watch::Receiver<Option<SocketAddr>>,
     analytics: watch::Receiver<Option<AnalyticsPolicy>>,
+    rule_tags: watch::Receiver<Option<Arc<RuleTags>>>,
 }
 
 impl Session {
@@ -560,12 +561,14 @@ impl Session {
         let (coordinators_tx, coordinators) = watch::channel(targets.endpoints());
         let (connected_tx, connected) = watch::channel(None);
         let (analytics_tx, analytics) = watch::channel(None);
+        let (rule_tags_tx, rule_tags) = watch::channel(None);
         let outlets = driver::Outlets {
             notices: notices.clone(),
             required: required_tx,
             coordinators: coordinators_tx,
             connected: connected_tx,
             analytics: analytics_tx,
+            rule_tags: rule_tags_tx,
         };
         let driver = driver::Driver::new(config, credentials, held, events, inbox, outlets);
         let task = tokio::spawn(driver.run());
@@ -578,6 +581,7 @@ impl Session {
                 coordinators,
                 connected,
                 analytics,
+                rule_tags,
             },
             receiver,
         )
@@ -713,6 +717,14 @@ impl Session {
     #[must_use]
     pub fn analytics_policy(&self) -> watch::Receiver<Option<AnalyticsPolicy>> {
         self.analytics.clone()
+    }
+
+    /// The access rule behind each inbound rule the node holds, as the
+    /// coordinator last pushed it (only while it collects policy
+    /// analytics); `None` until it does.
+    #[must_use]
+    pub fn rule_tags(&self) -> watch::Receiver<Option<Arc<RuleTags>>> {
+        self.rule_tags.clone()
     }
 
     /// Sends closed analytics hours and waits until the coordinator stored
