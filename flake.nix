@@ -12,6 +12,13 @@
       url = "github:SergioRibera/nix-bundle-app";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # The C toolchain the Linux packages are linked with: glibc 2.35 and
+    # gcc 12, so the binaries (and the libstdc++ bundled with the app) run
+    # on every distribution from glibc 2.35 on (nix/package.nix, `portable`).
+    nixpkgs-glibc = {
+      url = "github:NixOS/nixpkgs/nixos-22.11";
+      flake = false;
+    };
   };
 
   outputs =
@@ -21,6 +28,7 @@
       flake-utils,
       rust-overlay,
       nix-bundle-app,
+      nixpkgs-glibc,
       ...
     }:
     # Every system nix/targets.nix builds natively. Intel macOS is gone:
@@ -57,7 +65,13 @@
               android.abis = lib.concatStringsSep "," targets.android.abis;
             };
 
-          products = import ./nix/package.nix { inherit pkgs lib; };
+          products = import ./nix/package.nix {
+            inherit pkgs lib;
+            # Linux packages run on other distributions: link them against
+            # an old glibc (nix/package.nix).
+            glibcPkgs =
+              if pkgs.stdenv.hostPlatform.isLinux then import nixpkgs-glibc { inherit system; } else null;
+          };
           inherit (products) version;
 
           # The app identity lives in istmo.toml, like on Android and iOS.
@@ -75,6 +89,9 @@
             archlinux.output = "pkg";
             # The MSI puts the install folder (the command line) on PATH.
             windows.addToPath = true;
+            # Linux packages: nothing shipped may need a newer glibc, and
+            # the packages require at least this one (nix/package.nix).
+            inherit (products) glibcFloor;
           }
           // lib.optionalAttrs (icon != null) { icon = ./. + "/${icon}"; };
 
@@ -337,19 +354,19 @@
           productDefs = {
             client = {
               info = clientInfo;
-              native = products.client.unwrapped;
+              native = products.client.packaged;
               windowsSteps = products.client.windowsSteps;
               pname = products.client.pname;
             };
             node = {
               info = nodeInfo;
-              native = products.node.unwrapped;
+              native = products.node.packaged;
               windowsSteps = products.node.windowsSteps;
               pname = products.node.pname;
             };
             coordinator = {
               info = serverInfo;
-              native = products.server.unwrapped;
+              native = products.server.packaged;
               windowsSteps = products.server.windowsSteps;
               pname = products.server.pname;
             };
@@ -529,11 +546,38 @@
             acequia-unwrapped = products.client.unwrapped;
             acequia-node = products.node.wrapped;
             acequia-coordinator = products.server.wrapped;
+            # What the installers carry (Linux: linked against glibc 2.35).
+            acequia-packaged = products.client.packaged;
+            acequia-node-packaged = products.node.packaged;
+            acequia-coordinator-packaged = products.server.packaged;
             install-scripts = installScripts;
           }
           // nativeBundles
           // packageTestBundles
           // windowsBundles;
+
+          # The finished Linux packages (both versions of every product and
+          # format) need no glibc above the floor they declare
+          # (scripts/glibc-floor.sh), besides nix-bundle-app's own check
+          # while bundling.
+          checks = lib.optionalAttrs (packageTestBundles ? package-test-bundles) {
+            glibc-floor =
+              pkgs.runCommand "acequia-glibc-floor"
+                {
+                  nativeBuildInputs = with pkgs; [
+                    binutils-unwrapped
+                    file
+                    dpkg
+                    rpm
+                    cpio
+                    libarchive
+                  ];
+                }
+                ''
+                  bash ${./scripts/glibc-floor.sh} ${products.glibcFloor} ${packageTestBundles.package-test-bundles}
+                  touch $out
+                '';
+          };
 
           apps.matrix = {
             type = "app";
