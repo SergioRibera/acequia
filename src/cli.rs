@@ -1125,4 +1125,58 @@ mod tests {
             Err(CliError::Argument { .. })
         ));
     }
+
+    #[test]
+    fn dns_history_lists_by_age_count_and_list() {
+        use acequia_ipc::dns_history::{DnsBlock, DnsBlockSource, DnsHistoryPage};
+
+        let cli = Cli::parse_from(["acequia", "dns", "history", "-n", "20"]);
+        assert!(matches!(
+            cli.command,
+            Command::Dns {
+                command: DnsCommand::History {
+                    limit: 20,
+                    clear: false,
+                    ..
+                }
+            }
+        ));
+        assert!(
+            Cli::try_parse_from(["acequia", "dns", "history", "--clear", "--search", "x"]).is_err()
+        );
+        let block = |name: &str, last_at: u64, count: u64, blocked_by: DnsBlockSource| DnsBlock {
+            name: name.to_owned(),
+            first_at: last_at,
+            last_at,
+            count,
+            blocked_by,
+        };
+        let page = DnsHistoryPage {
+            recording: true,
+            total: 3,
+            names: vec![
+                block(
+                    "ads.example",
+                    10_000 - 180,
+                    12,
+                    DnsBlockSource::List {
+                        origin: "https://lists.example".to_owned(),
+                    },
+                ),
+                block("dns.google", 10_000 - 7_200, 1, DnsBlockSource::Local),
+            ],
+        };
+        let table = format::dns_history_table(&page, 10_000);
+        assert!(table.contains("ads.example"), "{table}");
+        assert!(table.contains("3 min ago"), "{table}");
+        assert!(table.contains("12 times"), "{table}");
+        assert!(table.contains("https://lists.example"), "{table}");
+        assert!(
+            table.contains("2 h ago") && table.contains("1 time") && table.contains("local rule"),
+            "{table}"
+        );
+        assert!(table.contains("(2 of 3 names)"), "{table}");
+        let off = DnsHistoryPage::default();
+        assert!(format::dns_history_table(&off, 1_000).contains("not recording"));
+    }
 }
