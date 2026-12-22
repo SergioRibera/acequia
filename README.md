@@ -111,6 +111,7 @@ the same links.
   reference](docs/ops/configuration.md), [TLS proxy](docs/ops/tls-proxy.md),
   [identity providers](docs/ops/providers.md), [upgrade](docs/ops/upgrade.md),
   [backup and restore](docs/ops/backup.md), [metrics](docs/ops/metrics.md),
+  [release signing](docs/ops/release-signing.md),
   [HTTP API](docs/api/README.md).
 - Users and admins: [joining](docs/user/join.md), [exit
   nodes](docs/user/exit-nodes.md), [several networks](docs/user/networks.md),
