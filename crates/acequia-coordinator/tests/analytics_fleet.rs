@@ -927,3 +927,110 @@ async fn per_device_datasets_need_the_setting(h: Harness) {
     let rows = admin.analytics_store().unwrap().table_rows().await.unwrap();
     assert_eq!(rows["analytics_metric_sensitive_daily"], 0, "{rows:?}");
 }
+
+/// What the exit, inventory and coordinator-held datasets cost: the wire
+/// size of an hour, ingesting one hour of `devices` devices, writing the
+/// day's coordinator-held rows and a day's Parquet file.
+async fn costs(h: Harness, devices: usize) {
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    collect(&admin, &olga, 5, true, true).await;
+    let todos = group(&h, "todos").await;
+    let gateway = h.device("gw", "ops").await.id;
+    let mut ids = Vec::with_capacity(devices);
+    for n in 0..devices {
+        let device = h.device(&format!("pc-{n}"), &format!("p{n}")).await.id;
+        h.admin.add_device_to_group(device, todos).await.unwrap();
+        ids.push(device);
+    }
+    h.clock.advance(30 * 3_600);
+    let hour = last_hour(&h);
+    let one = user_hour(hour, gateway, OS_LINUX);
+    let size = |hours: Vec<HourReport>| {
+        acequia_core::control::encode_value(&AnalyticsReport { hours }, None)
+            .unwrap()
+            .len()
+    };
+    println!(
+        "report bytes: one hour (exit use, inventory, stability) {}, exit serving {}, 24 hours {}",
+        size(vec![one.clone()]),
+        size(vec![serving_hour(hour, 5)]),
+        size(vec![one.clone(); 24]),
+    );
+    let start = std::time::Instant::now();
+    for &device in &ids {
+        drop(
+            admin
+                .submit_analytics(
+                    device,
+                    AnalyticsReport {
+                        hours: vec![one.clone()],
+                    },
+                )
+                .await
+                .unwrap(),
+        );
+    }
+    let submitted = start.elapsed();
+    let start = std::time::Instant::now();
+    admin.flush_analytics().await.unwrap();
+    println!(
+        "{devices} devices, one hour each: submit {submitted:?}, flush {:?}",
+        start.elapsed()
+    );
+    let start = std::time::Instant::now();
+    admin.maintain_analytics().await.unwrap();
+    println!(
+        "maintenance with the day's coordinator-held rows {:?}",
+        start.elapsed()
+    );
+    let start = std::time::Instant::now();
+    for dataset in [
+        Dataset::ExitUse,
+        Dataset::Inventory,
+        Dataset::Stability,
+        Dataset::DirectoryCounts,
+        Dataset::LockCoverage,
+        Dataset::AdminAudit,
+    ] {
+        olga.query(&admin, day_query(&h, dataset, &[])).await.unwrap();
+    }
+    println!("six day queries {:?}", start.elapsed());
+    h.clock.advance(86_400);
+    admin.maintain_analytics().await.unwrap();
+    let day = HourStamp::of_secs(now(&h)).day() - 1;
+    let start = std::time::Instant::now();
+    let file = match olga
+        .call(
+            &admin,
+            AdminCall::AnalyticsExportParquet {
+                dataset: Dataset::Inventory,
+                day,
+            },
+        )
+        .await
+        .unwrap()
+    {
+        AdminReply::AnalyticsParquet(file) => file,
+        other => panic!("{other:?}"),
+    };
+    println!(
+        "inventory day as Parquet: {} bytes in {:?}",
+        file.len(),
+        start.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement"]
+async fn costs_sqlite() {
+    costs(Harness::new(Db::Sqlite).await.unwrap(), 1_000).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement"]
+async fn costs_postgres() {
+    if let Some(harness) = Harness::new(Db::Postgres).await {
+        costs(harness, 1_000).await;
+    }
+}

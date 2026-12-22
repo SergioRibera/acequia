@@ -193,9 +193,12 @@ that failed leaves its key free.
 ## Analytics
 
 Statistics the organization chose to collect (docs/analytics.md): DNS,
-connectivity, traffic and access rules. Owners, network admins and
-auditors read them in the app; tokens need an `analytics:*` scope, which
-people admins cannot grant.
+connectivity, traffic, access rules, exit nodes and device inventory, and
+what the coordinator itself holds (posture, enrollment, administration,
+integrations, the connection lock, the relay). Owners, network admins and
+auditors read them in the app; people admins read the enrollment,
+identity, directory, inventory and stability datasets only; tokens need an
+`analytics:*` scope, which people admins cannot grant.
 
 | Call | Scope | Does |
 |---|---|---|
@@ -205,6 +208,7 @@ people admins cannot grant.
 | `GET /api/v1/analytics/coverage?from=&to=` | `analytics:read` | Devices expected and reporting, hours missing |
 | `GET /api/v1/analytics/exports?dataset=&from=&to=` | `analytics:export` | Closed UTC days ready to download |
 | `GET /api/v1/analytics/exports/{dataset}/{date}.csv` | `analytics:export` | One day as CSV (`text/csv`), hourly rows |
+| `GET /api/v1/analytics/exports/{dataset}/{date}.parquet` | `analytics:export` | The same day as Parquet (`application/vnd.apache.parquet`): the CSV file's columns, `time` a UTC timestamp in milliseconds, ids and texts UTF-8, metrics 64-bit integers |
 
 Datasets: `dns.queries`, `dns.blocks_by_list`, `dns.allow_overrides`,
 `dns.blocked_domains` (only while the level is counts and domains, and
@@ -238,8 +242,39 @@ coordinator) and `rules.denials` (dropped senders attributed to the rule
 or reason that kept them out, the way explain decides; the pair is never
 stored).
 
-`GET /api/v1/analytics/settings` also answers `connectivity`, `traffic`
-and `policy` with the time each took effect. Alerts (an owner's threshold
+With exit nodes on: `exit.serving` (per exit node: seconds serving, bytes
+each way, packets, refusals and the most users at once; shown only for an
+exit node that served at least `k` users at once), `exit.use` (per group
+and exit node: seconds, bytes, seconds the kill switch held traffic and
+fallbacks to direct) and `exit.use_device` (tier B).
+
+With inventory on: `inventory` (devices per facet: `os/linux`,
+`os_version/linux 6`, `form/phone`, `arch/aarch64`, `version/0.1.0`,
+`product/client`; a day's count is its busiest hour's),
+`inventory.device` (tier B) and `stability` (process starts and crashes by
+component and client version).
+
+Always kept, from the coordinator alone: `exit.availability` (seconds each
+approved exit node held a session), `posture.compliance` (per group and
+check: devices meeting, failing, not reporting, stale and required; a
+daily snapshot), `posture.device` and `posture.transitions` (tier B),
+`enrollment.invites` (by target kind), `enrollment.registrations` (by how:
+invite, approval invite, open link, provider; approvals with their time to
+decide), `identity.sign_ins` (per provider), `directory.counts` (devices
+and people per group, pending and revoked devices), `admin.requests` (by
+outcome and time to decision), `admin.audit` (by action), `admin.calls`
+(by call and result), `admin.notices` (delivered and missed by kind),
+`api.usage` (per token, route and status class), `webhooks.deliveries`
+(per webhook and event type), `api.tokens` (created, claimed, revoked,
+expired), `policy.versions` (by what changed), `policy.impact_previews`,
+`lock.coverage` (devices locked and exempt), `relay.usage` (per replica:
+frames, bytes, clients, introductions, refusals), `relay.device` (tier B:
+relayed bytes and frames per device) and `dns.list_health` (blocklist
+refreshes by outcome). Daily files of datasets with a group dimension break
+every group out; the organization total is the query without `group_by`.
+
+`GET /api/v1/analytics/settings` also answers `connectivity`, `traffic`,
+`policy`, `exit` and `inventory` with the time each took effect. Alerts (an owner's threshold
 on one metric of one dataset, evaluated every 5 minutes) are managed in the
 app; one firing sends the `analytics.alert` webhook event (identifiers only
 unless the webhook asks for full details: then the alert's name and group
@@ -252,6 +287,9 @@ goes to the audit log; repeated reads of one dataset by one token within
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
   "https://join.example.com/api/v1/analytics/exports/dns.blocks_by_list/2026-12-21.csv"
+curl -s -o inventory.parquet -H "Authorization: Bearer $TOKEN" \
+  "https://join.example.com/api/v1/analytics/exports/inventory/2026-12-21.parquet"
+duckdb -c "SELECT kind, devices FROM 'inventory.parquet' ORDER BY devices DESC"
 ```
 
 ## HR onboarding, end to end

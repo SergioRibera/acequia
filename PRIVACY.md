@@ -26,10 +26,8 @@ coordinator stores, because the app talks to it.
 
 ## Statistics your organization may collect
 
-> DNS, connectivity, traffic and access-rule statistics ship from this
-> release; exit nodes, posture and device inventory below are a draft of
-> [docs/analytics.md](docs/analytics.md) and nothing of them is collected
-> yet.
+> DNS, connectivity, traffic, access-rule, exit-node and device-inventory
+> statistics ship from this release ([docs/analytics.md](docs/analytics.md)).
 
 Your organization's owners can turn on statistics per area: DNS filtering,
 connectivity, traffic, access rules, exit nodes and device inventory. All of
@@ -55,6 +53,20 @@ exactly what it will send ("Ver lo que se envía").
   ids are never written. Traffic between groups (which group your traffic
   went to, never which device) is collected only when your organization
   chooses it, with the same day of notice as blocked domain names.
+- **Exit nodes and inventory:** if your device uses an exit node, how long
+  and how many bytes went through each one (never to where), how long the
+  kill switch held your traffic and how often it fell back to direct; if
+  it is an exit node, how much it forwarded for its users and the most
+  users at once (never who). Inventory: your operating system's family and
+  major version, whether the device is a computer, a phone or a server, its
+  processor architecture, acequia's version, and how often acequia started
+  and crashed. Never the device's model, name, serial number or any
+  identifier.
+- **What the coordinator already holds:** the organization's own records
+  (whether your device met the posture checks a rule requires, how it was
+  registered, the connection lock, how much the coordinator's relay carried
+  for your device) are summarized per day for administrators; per-device
+  rows exist only while your organization keeps per-device data.
 - **What is never sent:** names you look up that were not blocked, web
   addresses, the content or destinations of your traffic, which devices you
   talk to, your network addresses, your location, the apps you use, or
