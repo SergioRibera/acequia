@@ -39,7 +39,7 @@ use sqlx::migrate::Migrator;
 use sqlx::{Any, AnyPool, Transaction};
 use zeroize::Zeroizing;
 
-pub use crate::service::analytics::{Presence, SessionEnd};
+pub use crate::service::analytics::{Presence, RelayUsage, SessionEnd};
 pub use ingest::{AnalyticsAckOutcome, FlushReport, Flushed};
 pub(crate) use ingest::{FlushContext, Ingest, Pending};
 pub use maintain::MaintenanceReport;

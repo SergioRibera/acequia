@@ -433,7 +433,7 @@ impl AnalyticsStore {
         to: u32,
     ) -> Result<Vec<(u32, u32)>, StoreError> {
         let Some(source) = source(dataset) else {
-            return Ok(Vec::new());
+            return self.metric_export_days(org, dataset, from, to).await;
         };
         let org = org.as_bytes().to_vec();
         let mut tx = self.read().await?;

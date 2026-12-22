@@ -165,6 +165,103 @@ impl AnalyticsStore {
         Ok(written)
     }
 
+    /// The days of `[from, to]` holding rows of a dataset of the shared
+    /// layout (or the replica, schedule-window and exit-node tables), and
+    /// how many rows each.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`].
+    pub(crate) async fn metric_export_days(
+        &self,
+        org: OrgId,
+        dataset: Dataset,
+        from: u32,
+        to: u32,
+    ) -> Result<Vec<(u32, u32)>, StoreError> {
+        let (first, last) = (i64::from(from), i64::from(to));
+        // (statement, its bounds, whether it names the dataset)
+        let statements: Vec<(String, i64, i64, bool)> = match dataset {
+            Dataset::ControlHealth => vec![(
+                "SELECT day, COUNT(*) AS n FROM analytics_control_daily \
+                 WHERE org = $1 AND day >= $2 AND day <= $3 GROUP BY day"
+                    .to_owned(),
+                first,
+                last,
+                false,
+            )],
+            Dataset::ScheduleWindows | Dataset::ExitAvailability => {
+                let which = if dataset == Dataset::ExitAvailability {
+                    "LIKE"
+                } else {
+                    "NOT LIKE"
+                };
+                vec![(
+                    format!(
+                        "SELECT opened_at / 86400 AS day, COUNT(*) AS n \
+                         FROM analytics_schedule_windows WHERE org = $1 AND opened_at >= $2 \
+                         AND opened_at < $3 AND rule {which} 'exit:%' GROUP BY opened_at / 86400"
+                    ),
+                    first * 86_400,
+                    (last + 1) * 86_400,
+                    false,
+                )]
+            }
+            _ => {
+                let Some(source) = source(dataset) else {
+                    return Ok(Vec::new());
+                };
+                let mut statements = vec![(
+                    format!(
+                        "SELECT day, COUNT(*) AS n FROM {} WHERE org = $1 AND dataset = $4 \
+                         AND day >= $2 AND day <= $3 GROUP BY day",
+                        source.table.daily()
+                    ),
+                    first,
+                    last,
+                    true,
+                )];
+                if source.table == super::metric::Table::Hourly {
+                    statements.push((
+                        "SELECT hour / 24 AS day, COUNT(*) AS n FROM analytics_metric_hourly \
+                         WHERE org = $1 AND dataset = $4 AND hour >= $2 AND hour < $3 \
+                         AND hour / 24 NOT IN (SELECT day FROM analytics_rollups WHERE org = $1) \
+                         GROUP BY hour / 24"
+                            .to_owned(),
+                        first * 24,
+                        (last + 1) * 24,
+                        true,
+                    ));
+                }
+                statements
+            }
+        };
+        let mut days: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut tx = self.read().await?;
+        for (sql, low, high, named) in statements {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(org.as_bytes().to_vec())
+                .bind(low)
+                .bind(high);
+            if named {
+                query = query.bind(dataset.as_str());
+            }
+            for row in query
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(StoreError::query("list export days"))?
+            {
+                let day = u32::try_from(row.get_int("day")?).unwrap_or(0);
+                let n = u32::try_from(row.get_int("n")?).unwrap_or(0);
+                *days.entry(day).or_default() += n;
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(StoreError::query("end an analytics read"))?;
+        Ok(days.into_iter().collect())
+    }
+
     /// An exit node got a session (`up`) or lost its last one, at `at`.
     ///
     /// # Errors

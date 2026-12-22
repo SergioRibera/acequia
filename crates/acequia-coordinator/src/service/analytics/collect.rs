@@ -256,10 +256,20 @@ impl Events {
             _ => false,
         };
         metrics.hourly.retain(|key, _| allowed(key.2, key.0));
+        let always = |dataset: &str| {
+            Dataset::ALL
+                .iter()
+                .any(|known| known.as_str() == dataset && known.domain() == DatasetDomain::Always)
+        };
         metrics.sensitive.retain(|key, _| {
             let first = key.0.saturating_mul(24);
-            (allowed(key.2, first) || connectivity(first))
-                && settings.per_device_at(HourStamp(first).start_secs())
+            if always(key.2) {
+                // What the coordinator sees itself is kept per device
+                // while the organization keeps per-device data now.
+                settings.per_device_at(now)
+            } else {
+                connectivity(first) && settings.per_device_at(HourStamp(first).start_secs())
+            }
         });
         metrics.owners.retain(|owner| {
             let hour = owner.0.saturating_mul(24);
