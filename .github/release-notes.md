@@ -8,7 +8,7 @@
 | **Windows** (x86_64) | **Preview** | `.msi` and `-setup.exe` for each product |
 | **iOS** | Not available | none |
 
-Preview builds are built, packaged and compile-checked, but have never run in production: the tunnel, routes, system DNS and service registration are untested there, posture reports only the client version, Windows refuses to be an exit node, and the Windows coordinator starts only with the explicit preview opt-in (`--preview` or `ACEQUIA_COORDINATOR_PREVIEW=1`, see `docs/ops/install.md`). The install scripts do not repeat this warning. iOS does not compile until Freya stops depending on `rfd` there (`docs/upstream.md`).
+Preview builds are built, packaged and compile-checked, but have never run in production: the tunnel, routes, system DNS and service registration are untested there, posture reports only the client version, Windows refuses to be an exit node, and the Windows coordinator starts only with the explicit preview opt-in (`--preview`, `preview = true` or `ACEQUIA_COORDINATOR_PREVIEW=true`, see `docs/ops/install.md`). The install scripts do not repeat this warning. iOS does not compile until Freya stops depending on `rfd` there (`docs/upstream.md`).
 
 {{SIGNING}}
 

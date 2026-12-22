@@ -206,7 +206,8 @@ while it is down; new connections, joins and policy changes wait).
 ### Windows coordinator (preview)
 
 `acequia-coordinator serve` on Windows refuses to start unless `--preview`
-is passed or `ACEQUIA_COORDINATOR_PREVIEW=1` is set in its environment.
+is passed, `preview = true` is in `config.toml` or
+`ACEQUIA_COORDINATOR_PREVIEW=true` is set in its environment.
 Its key files (`org.key`, `coordinator.key`, `integrations.key`) inherit
 the state directory's ACL, because istmo has no owner-only ACL helper on
 Windows yet. The installer must create the state directory for

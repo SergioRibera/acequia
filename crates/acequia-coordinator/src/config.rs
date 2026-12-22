@@ -1439,6 +1439,28 @@ mod tests {
     }
 
     #[test]
+    fn the_preview_opt_in_comes_from_the_file_or_the_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        let load = |text: &str, preview: bool| {
+            std::fs::write(&file, text).unwrap();
+            let overrides = Overrides {
+                preview,
+                ..Overrides::default()
+            };
+            Config::load(&file, true, overrides)
+                .unwrap()
+                .resolve(&paths(dir.path()))
+                .unwrap()
+                .preview
+        };
+        assert!(!load("", false));
+        assert!(load("preview = true\n", false));
+        assert!(load("", true));
+        assert!(!load("preview = false\n", false));
+    }
+
+    #[test]
     fn file_then_cli_layers_merge() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(CONFIG_FILE);
