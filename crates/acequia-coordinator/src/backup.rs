@@ -591,20 +591,11 @@ fn same_contents(a: &Path, b: &Path) -> bool {
 
 /// Makes `path` readable by its owner only.
 fn restrict(path: &Path) -> Result<(), BackupError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|source| {
-            BackupError::Io {
-                op: "restrict",
-                path: path.to_owned(),
-                source,
-            }
-        })?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+    istmo_plugins::private_files::restrict(path).map_err(|source| BackupError::Io {
+        op: "restrict",
+        path: path.to_owned(),
+        source,
+    })
 }
 
 #[cfg(test)]

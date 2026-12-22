@@ -28,6 +28,8 @@ pub mod cli;
 #[cfg(feature = "gui")]
 pub mod app;
 #[cfg(feature = "gui")]
+pub mod app_log;
+#[cfg(feature = "gui")]
 pub mod backend;
 #[cfg(feature = "gui")]
 pub mod platform;
@@ -125,9 +127,14 @@ fn tunnel_handler() -> acequia_tunnel::mobile::MobileTunnel {
 /// the first call per process sets it up.
 #[cfg(all(feature = "gui", target_os = "android"))]
 fn init_logcat() {
-    android_logger::init_once(
-        android_logger::Config::default().with_max_level(log::LevelFilter::Info),
-    );
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let logger = android_logger::AndroidLogger::new(
+            android_logger::Config::default().with_max_level(log::LevelFilter::Info),
+        );
+        // Only fails when another logger is already in place.
+        let _ = app_log::install(logger, log::LevelFilter::Info);
+    });
 }
 
 #[cfg(all(

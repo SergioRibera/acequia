@@ -669,6 +669,7 @@ impl Component for ShareDiagnosticsScreen {
         let names = *include_names.read();
         let status = store.status.read().clone();
         let app_crashes = platform.app_crashes();
+        let app_logs = platform.app_logs();
         let toggle = rows(
             p,
             vec![
@@ -691,10 +692,9 @@ impl Component for ShareDiagnosticsScreen {
             toggle,
             hint(t!("settings-diagnostics-include-names-hint"), p).into_element(),
         ];
-        let bundle =
-            report.state.read().ready().map(|report| {
-                DiagnosticsBundle::new(report.clone(), &app_crashes, status.as_ref())
-            });
+        let bundle = report.state.read().ready().map(|report| {
+            DiagnosticsBundle::new(report.clone(), &app_crashes, &app_logs, status.as_ref())
+        });
         let text = bundle.as_ref().map(DiagnosticsBundle::text);
         body.extend(loaded(
             &report.state.read(),
@@ -764,16 +764,24 @@ impl Component for ShareDiagnosticsScreen {
 /// The file the report is shared as.
 pub const DIAGNOSTICS_FILE: &str = "acequia-diagnostico.txt";
 
-/// The service's report plus the app's own part: its version and crashes.
+/// The service's report plus the app's own part: its version, crashes
+/// and recent log lines.
 struct DiagnosticsBundle {
     report: Diagnostics,
     app_crashes: Vec<CrashReport>,
+    app_logs: Vec<String>,
 }
 
 impl DiagnosticsBundle {
-    /// The bundle of `report` and the app's `crashes`, scrubbed like the
-    /// report (the app's names hidden unless the report includes names).
-    fn new(report: Diagnostics, crashes: &[CrashReport], status: Option<&Status>) -> Self {
+    /// The bundle of `report` and the app's `crashes` and `logs`, scrubbed
+    /// like the report (the app's names hidden unless the report includes
+    /// names).
+    fn new(
+        report: Diagnostics,
+        crashes: &[CrashReport],
+        logs: &[String],
+        status: Option<&Status>,
+    ) -> Self {
         let redactor = if report.names_included {
             Redactor::default()
         } else {
@@ -785,6 +793,7 @@ impl DiagnosticsBundle {
         };
         Self {
             app_crashes: crashes.iter().map(|c| c.redacted(&redactor)).collect(),
+            app_logs: logs.iter().map(|line| redactor.scrub(line)).collect(),
             report,
         }
     }
@@ -804,6 +813,13 @@ impl DiagnosticsBundle {
         }
         text.push('\n');
         text.push_str(&self.report.to_text());
+        text.push_str("\n== acequia-app log (");
+        text.push_str(&self.app_logs.len().to_string());
+        text.push_str(" lines) ==\n");
+        for line in &self.app_logs {
+            text.push_str(line);
+            text.push('\n');
+        }
         text
     }
 
@@ -845,7 +861,7 @@ impl DiagnosticsBundle {
                 t!("settings-diagnostics-log").into(),
                 t!(
                     "settings-diagnostics-log-value",
-                    lines = u32::try_from(r.logs.len()).unwrap_or(u32::MAX),
+                    lines = u32::try_from(r.logs.len() + self.app_logs.len()).unwrap_or(u32::MAX),
                     errors = u32::try_from(r.errors.len()).unwrap_or(u32::MAX)
                 ),
             ),

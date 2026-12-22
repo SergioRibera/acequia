@@ -305,11 +305,12 @@ checks its own grant before forwarding.
   BitLocker, LUKS), the firewall, screen lock or update history on any
   desktop OS; `acequia-service` probes Linux itself and reports only the
   client version on macOS and Windows. To be added to istmo.
-- **Owner-only files on Windows.** The coordinator's key files are created
-  `0600` in `0700` directories on Unix; istmo has no helper to give a file an
-  owner-only ACL on Windows, so there they inherit the state directory's ACL
-  and the service installer must restrict that directory. To be added to
-  istmo.
+- **Owner-only files on Windows.** Closed: istmo's `private_files` creates
+  key and state files `0600` in `0700` directories on Unix and gives them a
+  protected DACL (`SYSTEM`, `Administrators`, the process's user) on
+  Windows, and reports any other allow entry; the coordinator's and the
+  node's key files and state directories use it. Left: it has never run on
+  Windows.
 - **Keeping the app alive (connection lock).** Closed: istmo autostart's
   `KeepAlive` (systemd user unit, `LaunchAgent` `KeepAlive`, a watchdog
   from the `Run` value on Windows). Left: Flatpak and MSIX have no

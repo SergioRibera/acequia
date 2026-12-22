@@ -49,10 +49,13 @@ pub fn main() -> std::process::ExitCode {
     {
         return code;
     }
-    env_logger::Builder::from_env(
+    let logger = env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,freya_core=warn,zbus=warn,tracing=warn"),
     )
-    .init();
+    .build();
+    let max = logger.filter();
+    // Only fails when another logger is already in place.
+    let _ = crate::app_log::install(logger, max);
     App::record_crashes();
     match start() {
         Ok(Some(desktop)) => {

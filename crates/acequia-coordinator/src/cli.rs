@@ -487,8 +487,8 @@ pub(crate) enum CliError {
     /// `serve` on Windows without the preview opt-in.
     #[cfg(windows)]
     #[error(
-        "the Windows coordinator is a preview: its key files inherit the state directory's ACL; \
-         pass `serve --preview` or set `preview = true` (ACEQUIA_COORDINATOR_PREVIEW=true) to run it \
+        "the Windows coordinator is a preview: it has never run on Windows (its owner-only key \
+         file ACLs included); pass `serve --preview` or set `preview = true` (ACEQUIA_COORDINATOR_PREVIEW=true) to run it \
          anyway (docs/ops/install.md)"
     )]
     PreviewPlatform,

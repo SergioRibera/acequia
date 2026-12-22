@@ -42,6 +42,8 @@ istmo-vpn.workspace    = true
 getrandom.workspace    = true
 # The mobile tunnel's state directory (feature `mobile`).
 istmo-core             = { workspace = true, optional = true }
+# Owner-only state files and directories (Unix modes, Windows DACLs).
+istmo-plugins.workspace = true
 # State files: a magic line followed by postcard.
 postcard.workspace     = true
 serde.workspace        = true

@@ -517,7 +517,16 @@
             releaseUrl = "${releaseBase}/v\${VERSION}";
             inherit version;
             defaultProduct = "client";
+            # The platform labels of README.md ("Platforms"), said where
+            # people install.
+            notices = {
+              darwin = "acequia on macOS is a preview: built and compile-checked, never run in production.";
+              windows = "acequia on Windows is a preview: built and compile-checked, never installed or run in production.";
+            };
             products = lib.mapAttrs (product: def: {
+              notices = lib.optionalAttrs (product == "coordinator") {
+                windows = "The Windows coordinator is a preview: `serve` starts only with --preview (or preview = true); see docs/ops/install.md.";
+              };
               name = def.pname;
               displayName = (def.info null).displayName;
               entries = lib.concatLists (

@@ -636,10 +636,16 @@ impl TunnelNode {
                     .await
             }
             Request::Enroll(mut request) => {
+                let coordinators = request
+                    .target
+                    .link
+                    .as_ref()
+                    .map(|link| link.coordinators().to_vec())
+                    .unwrap_or_default();
                 request.target = crate::account::resolve_target(request.target).await?;
                 let (reply, answer) = oneshot::channel();
                 self.ask(
-                    Command::Request(Request::Enroll(request), reply),
+                    Command::Enroll(request, coordinators, reply),
                     answer,
                     CHANGE_WAIT,
                 )

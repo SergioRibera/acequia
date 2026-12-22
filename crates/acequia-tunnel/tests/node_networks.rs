@@ -17,15 +17,17 @@ use acequia_coordinator::keys::OrgKeyFile;
 use acequia_coordinator::model::{InviteApproval, SystemClock};
 use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::store::Store;
-use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
+use acequia_coordinator::{Coordinator, Enrollment, NewInvite, NewInviteTarget};
+use acequia_core::control::{EnrollVia, EnrollmentMode};
 use acequia_core::{
-    CoordinatorEndpoint, DeviceId, DeviceName, InviteLink, OrgDomain, OrgId, OrgName, OrgPrefix,
-    StaticKeypair,
+    CoordinatorEndpoint, DeviceId, DeviceName, InviteLink, OpenLink, OrgDomain, OrgId, OrgName,
+    OrgPrefix, StaticKeypair,
 };
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
 use acequia_ipc::{
-    CoordinatorTarget, IpcError, Join, LoginState, NetworkError, NetworkLabel, NetworkState,
-    Networks, Reply, Request, Response, SessionState, Status, TunnelState, codec,
+    CoordinatorTarget, EnrollRequest, EnrollTarget, IpcError, Join, LoginState, NetworkError,
+    NetworkLabel, NetworkState, Networks, Reply, Request, Response, SessionState, Status,
+    TunnelState, codec,
 };
 use acequia_tunnel::dataplane::LoopbackHub;
 use acequia_tunnel::dns::STUB_ADDR;
@@ -51,6 +53,11 @@ struct Control {
 
 impl Control {
     async fn start(dir: &std::path::Path, domain: &str) -> Self {
+        Self::start_with(dir, domain, Enrollment::default()).await
+    }
+
+    /// An organization letting devices join as `enrollment` says.
+    async fn start_with(dir: &std::path::Path, domain: &str, enrollment: Enrollment) -> Self {
         let store = Store::connect("sqlite::memory:", 1).await.unwrap();
         store.migrate().await.unwrap();
         let key_file = OrgKeyFile::from(dir.join(domain).join("org.key"));
@@ -62,7 +69,8 @@ impl Control {
                 SystemClock,
             )
             .await
-            .unwrap(),
+            .unwrap()
+            .with_enrollment(enrollment),
         );
         // Everyone in the organization reaches everyone.
         admin
@@ -144,6 +152,21 @@ impl Control {
         InviteLink::new(
             code,
             Some(OrgName::try_from(name).unwrap()),
+            self.admin.domain().clone(),
+            self.admin.org_key(),
+            replicas
+                .iter()
+                .map(|replica| CoordinatorEndpoint::try_from(replica.target.address).unwrap())
+                .collect(),
+            self.target.key,
+        )
+        .unwrap()
+    }
+
+    /// An open join link naming the coordinators of `replicas`, in order.
+    fn open_link_via(&self, replicas: &[&Self]) -> OpenLink {
+        OpenLink::new(
+            Some(OrgName::try_from("Acme").unwrap()),
             self.admin.domain().clone(),
             self.admin.org_key(),
             replicas
@@ -736,6 +759,67 @@ async fn a_restarted_phone_reaches_another_replica() {
     let gone = a.target.address;
     a.stop().await;
     // The replica is down once its port is free (its socket closed).
+    let started = tokio::time::Instant::now();
+    while std::net::UdpSocket::bind(gone).is_err() {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the stopped replica kept its port"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let phone = Phone::start_in(&hub, state, None);
+    phone
+        .until("connected through the other replica", |status| {
+            status.network == Some(org) && status.session == SessionState::Connected
+        })
+        .await;
+    phone.halt().await;
+    b.stop().await;
+}
+
+/// A phone that joined an open network from a link keeps every
+/// coordinator the link named, so after a restart with the replica it
+/// registered with down it reaches the other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_enrolled_from_an_open_link_reaches_another_replica() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Control::start_with(
+        dir.path(),
+        "open.test",
+        Enrollment {
+            mode: EnrollmentMode::Open,
+            ..Enrollment::default()
+        },
+    )
+    .await;
+    let b = a.replica().await;
+    let org = a.org();
+    let hub = LoopbackHub::default();
+    let phone = Phone::start_in(&hub, tempfile::tempdir().unwrap(), None);
+    assert_eq!(
+        phone
+            .request(Request::Enroll(Box::new(EnrollRequest {
+                target: EnrollTarget {
+                    link: Some(a.open_link_via(&[&a, &b])),
+                    coordinator: None,
+                    org_key: None,
+                },
+                via: EnrollVia::Open,
+                name: Some(DeviceName::try_from("guest-phone").unwrap()),
+                activate: true,
+            })))
+            .await,
+        Reply::Done
+    );
+    phone
+        .until("connected through the first replica", |status| {
+            status.network == Some(org) && status.session == SessionState::Connected
+        })
+        .await;
+    let state = phone.halt().await;
+    let gone = a.target.address;
+    a.stop().await;
     let started = tokio::time::Instant::now();
     while std::net::UdpSocket::bind(gone).is_err() {
         assert!(

@@ -50,6 +50,7 @@ use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, Netmap, OrgDomain, OrgPublicKey,
 };
 use acequia_ipc::dns_history::DnsBlock;
+use istmo_plugins::private_files::{self, Exposure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -99,12 +100,15 @@ pub enum StateError {
         source: io::Error,
     },
     /// The file is accessible by other users.
-    #[error("{path} is accessible by other users (mode {mode:o}); chmod 600 it")]
+    #[error(
+        "{path} is accessible by other users ({exposure}); restrict it to its owner \
+         (chmod 600 on Unix)"
+    )]
     Permissions {
         /// The file.
         path: PathBuf,
-        /// Its permission bits.
-        mode: u32,
+        /// Who else can open it.
+        exposure: Exposure,
     },
     /// The file is not in the expected format.
     #[error("{path} is malformed")]
@@ -549,55 +553,26 @@ fn remove_if_present(path: &Path) -> Result<(), StateError> {
     }
 }
 
-/// Creates `dir` and its parents; on Unix the directories it creates are
-/// `0700`.
+/// Creates `dir` and its parents; the directories it creates are private
+/// (`0700` on Unix, an owner-only DACL on Windows).
 fn create_private_dir(dir: &Path) -> Result<(), StateError> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
-    builder
-        .create(dir)
+    private_files::create_dir_all(dir)
         .map_err(|source| StateError::io("create directory", dir, source))
 }
 
 fn open_new_private(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    options.open(path)
+    private_files::create_new(path)
 }
 
-#[cfg(unix)]
+/// Refuses `path` when anyone but its owner (and the system) can open it.
 fn check_private(path: &Path) -> Result<(), StateError> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mode = fs::metadata(path)
-        .map_err(|source| StateError::io("inspect", path, source))?
-        .permissions()
-        .mode();
-    if mode & 0o077 != 0 {
-        return Err(StateError::Permissions {
+    match private_files::exposure(path).map_err(|source| StateError::io("inspect", path, source))? {
+        Some(exposure) => Err(StateError::Permissions {
             path: path.to_owned(),
-            mode: mode & 0o777,
-        });
+            exposure,
+        }),
+        None => Ok(()),
     }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "same signature as the Unix check; Windows relies on the state directory ACL"
-)]
-fn check_private(_path: &Path) -> Result<(), StateError> {
-    Ok(())
 }
 
 #[cfg(test)]

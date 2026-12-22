@@ -265,14 +265,8 @@ fn write_private(path: &Path, text: &str) -> Result<(), SetupError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(io("replace", error)),
     }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path).map_err(|error| io("create", error))?;
+    let mut file =
+        istmo_plugins::private_files::create_new(path).map_err(|error| io("create", error))?;
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|error| io("write", error))

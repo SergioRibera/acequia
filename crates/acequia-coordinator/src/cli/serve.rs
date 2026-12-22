@@ -65,15 +65,13 @@ impl CoordinatorService for Service {
     }
 }
 
-/// The Windows coordinator is a preview for 1.0: its key files inherit the
-/// state directory's ACL (istmo has no owner-only ACL helper yet), so it
+/// The Windows coordinator is a preview for 1.0: it has never run on
+/// Windows (the owner-only DACLs istmo gives its key files included), so it
 /// runs only when the operator opts in.
 #[cfg(windows)]
 fn refuse_preview_platform(settings: &Settings) -> Result<(), CliError> {
     if settings.preview {
-        tracing::warn!(
-            "the Windows coordinator is a preview: key files inherit the state directory's ACL"
-        );
+        tracing::warn!("the Windows coordinator is a preview: it has never run on Windows");
         Ok(())
     } else {
         Err(CliError::PreviewPlatform)

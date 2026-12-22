@@ -181,6 +181,13 @@ pub(super) enum Command {
         Vec<CoordinatorEndpoint>,
         oneshot::Sender<Result<(), IpcError>>,
     ),
+    /// A registration without an invite and the coordinators its open
+    /// link names (none when it named a coordinator by address).
+    Enroll(
+        Box<acequia_ipc::EnrollRequest>,
+        Vec<CoordinatorEndpoint>,
+        oneshot::Sender<Result<(), IpcError>>,
+    ),
     Admin(
         Box<AdminCall>,
         oneshot::Sender<Result<AdminReply, IpcError>>,
@@ -501,6 +508,11 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                     let _ = reply.send(result);
                     self.shared.publish_state();
                 }
+                Wake::Command(Some(Command::Enroll(request, coordinators, reply))) => {
+                    let result = self.enroll(*request, coordinators).await;
+                    let _ = reply.send(result);
+                    self.shared.publish_state();
+                }
                 Wake::Added(added) => {
                     self.added(*added).await;
                     self.shared.publish_state();
@@ -559,7 +571,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 Ok(())
             }
             Request::Login(login) => self.login(*login, None, Vec::new()).await,
-            Request::Enroll(request) => self.enroll(*request).await,
+            Request::Enroll(request) => self.enroll(*request, Vec::new()).await,
             Request::Logout => self.logout().await,
             Request::SwitchNetwork { id, .. } => self.switch_to(id).await,
             Request::CancelSwitch => self.cancel_switch().await,
@@ -708,8 +720,13 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         ));
     }
 
-    /// Registers without an invite.
-    async fn enroll(&mut self, request: acequia_ipc::EnrollRequest) -> Result<(), IpcError> {
+    /// Registers without an invite, through `coordinators` once the
+    /// first one answered.
+    async fn enroll(
+        &mut self,
+        request: acequia_ipc::EnrollRequest,
+        coordinators: Vec<CoordinatorEndpoint>,
+    ) -> Result<(), IpcError> {
         self.admits_network(request.target.org_key)?;
         let coordinator = request.target.coordinator.ok_or_else(|| {
             IpcError::Invalid("no coordinator: the join link carries its address and key".into())
@@ -728,7 +745,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 coordinator,
                 org_key,
             };
-            return self.add_aside(&pending, credentials, None, request.activate, Vec::new());
+            return self.add_aside(&pending, credentials, None, request.activate, coordinators);
         }
         self.disconnect().await;
         let keypair = self.keypair()?;
@@ -737,7 +754,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             keypair,
             credentials,
             Held::default(),
-            Vec::new(),
+            coordinators,
         );
         self.pending = Some(PendingJoin {
             coordinator,
