@@ -597,7 +597,7 @@ async fn coordinator_facts_are_rolled_up(h: Harness) {
         assert!(matches!(
             reply,
             AdminReply::TokenCreated(TokenCreated::Active { .. })
-        ))
+        ));
     })
     .unwrap();
     olga.call(&admin, AdminCall::DeviceRevoke { device: server })
