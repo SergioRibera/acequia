@@ -123,7 +123,7 @@ pub fn root_header(store: crate::ui::store::Store) -> RootHeader {
 pub struct NetworkScreen;
 
 /// Seconds since the Unix epoch.
-fn unix_now() -> u64 {
+pub(super) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
@@ -279,6 +279,9 @@ impl Component for NetworkScreen {
             }
             .into_element(),
         );
+        if let Some(banner) = super::updates::home_banner(store) {
+            body.push(banner);
+        }
         if let Some(banner) = super::background::home_banner(store, unix_now()) {
             body.push(banner);
         }

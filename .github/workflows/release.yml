@@ -39,6 +39,9 @@ concurrency:
 #       Pushes what the release built to cache.sergioribera.rs (main:main).
 #   GPG_PRIVATE_KEY, GPG_PASSPHRASE
 #       Armored private key: signs SHA256SUMS (SHA256SUMS.asc).
+#   UPDATE_SIGNING_KEY
+#       Ed25519 private key (PEM): signs latest.json (latest.json.sig), which
+#       installed clients check before believing it.
 
 jobs:
   # Resolves what is being built and fans the matrix out of nix/targets.nix
@@ -379,11 +382,28 @@ jobs:
         run: cp "release-notes/$TAG.md" CHANGES.md
 
       # Update manifest (latest.json): every file with product, platform,
-      # arch, kind, size and sha256, for an in-app update check.
+      # arch, kind, size and sha256, read by installed clients.
       - name: latest.json
         env:
           TAG: ${{ needs.plan.outputs.tag }}
         run: bash .github/scripts/latest-manifest.sh dist "$TAG" CHANGES.md > "$RUNNER_TEMP/latest.json" && mv "$RUNNER_TEMP/latest.json" dist/latest.json && jq '.assets |= length' dist/latest.json
+
+      # Installed clients with a pinned key ignore an unsigned manifest, so a
+      # missing secret is an error once the build pins one.
+      - name: sign latest.json
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            if grep -qv -e '^#' -e '^[[:space:]]*$' crates/acequia-tunnel/keys/release-manifest.pub; then
+              echo "::error::the build pins a release key but UPDATE_SIGNING_KEY is not set"
+              exit 1
+            fi
+            echo "::warning::No UPDATE_SIGNING_KEY: latest.json ships unsigned and clients only tell about this version."
+            exit 0
+          fi
+          bash .github/scripts/sign-manifest.sh dist/latest.json > "$RUNNER_TEMP/latest.json.sig"
+          mv "$RUNNER_TEMP/latest.json.sig" dist/latest.json.sig
 
       - name: SHA256SUMS
         working-directory: dist
@@ -422,6 +442,7 @@ jobs:
           HAS_WINDOWS: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 != '' }}
           HAS_ANDROID: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
           HAS_GPG: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+          HAS_UPDATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY != '' }}
           HAS_PROVENANCE: ${{ !github.event.repository.private }}
         run: |
           set -euo pipefail
@@ -450,6 +471,11 @@ jobs:
               echo "- **SHA256SUMS**: GPG-signed (\`SHA256SUMS.asc\`)."
             else
               echo "- **SHA256SUMS**: **not signed** (no \`SHA256SUMS.asc\`)."
+            fi
+            if [ "$HAS_UPDATE_KEY" = true ]; then
+              echo "- **Updates**: \`latest.json\` is signed (\`latest.json.sig\`); installed clients check it."
+            else
+              echo "- **Updates**: \`latest.json\` is **not signed**: clients tell about new versions and never install them."
             fi
             if [ "$HAS_PROVENANCE" = true ]; then
               echo "- **Build provenance**: every file in \`SHA256SUMS\` has a GitHub attestation: \`gh attestation verify <file> --repo $REPO\`."

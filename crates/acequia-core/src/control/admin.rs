@@ -8,7 +8,8 @@
 //! a member without roles may only ask about themselves
 //! ([`AdminCall::WhoAmI`], [`AdminCall::ExplainSelf`],
 //! [`AdminCall::MyPosture`], [`AdminCall::ExitAdvertise`],
-//! [`AdminCall::ExitWithdraw`], [`AdminCall::MyAccount`]).
+//! [`AdminCall::ExitWithdraw`], [`AdminCall::MyAccount`],
+//! [`AdminCall::MyRequirements`]).
 //!
 //! Every change of access goes through [`AdminCall::Submit`]: it applies as
 //! one policy version when the acting role has one member, and becomes a
@@ -681,6 +682,10 @@ pub enum AdminCall {
         /// Groups to skip: the ones already read.
         skip: u32,
     },
+    /// The posture checks the enabled rules covering this device require,
+    /// with the versions they name ([`AdminReply::MyRequirements`]).
+    /// Everyone, about their own device.
+    MyRequirements,
 }
 
 /// Ids to read ([`AdminCall::Resolve`]).
@@ -1901,6 +1906,8 @@ pub enum AdminReply {
     },
     /// [`AdminCall::DnsGroups`].
     DnsGroups(Vec<DnsGroupView>),
+    /// [`AdminCall::MyRequirements`]: the checks, sorted, each once.
+    MyRequirements(Vec<PostureCheck>),
 }
 
 /// The entries behind the ids of an [`AdminCall::Resolve`].

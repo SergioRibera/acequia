@@ -14,6 +14,7 @@ pub mod networks;
 pub mod onboarding;
 pub mod rules;
 pub mod settings;
+pub mod updates;
 
 use acequia_i18n::t;
 use freya::prelude::*;
@@ -62,6 +63,7 @@ pub fn screen(route: &Route) -> Element {
         Route::NetworkRevoked(id) => networks::RevokedScreen { id }.into_element(),
         Route::NetworkLimit => networks::LimitScreen.into_element(),
         Route::Diagnostics => settings::DiagnosticsScreen.into_element(),
+        Route::Updates => updates::UpdatesScreen.into_element(),
         Route::ShareDiagnostics => settings::ShareDiagnosticsScreen.into_element(),
         Route::BackgroundRun => background::BackgroundRunScreen.into_element(),
         Route::Welcome
@@ -203,6 +205,7 @@ pub fn open_link(store: Store, link: &str) {
             Tab::Settings,
             Route::NetworkDetail(crate::backend::NetworkId(id.to_owned())),
         ),
+        (Some("updates"), _) => store.open(Tab::Settings, Route::Updates),
         (Some("networks"), _) => store.open(Tab::Settings, Route::Networks),
         (Some("dns"), _) => store.open(Tab::Dns, Route::Dns),
         (Some("peer"), Some(id)) => {

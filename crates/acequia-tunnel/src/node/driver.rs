@@ -639,7 +639,10 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::DnsHistory(_)
             | Request::ClearDnsHistory
             | Request::RecordDnsHistory { .. }
-            | Request::AnalyticsPreview => Err(IpcError::Malformed),
+            | Request::AnalyticsPreview
+            | Request::Updates
+            | Request::CheckUpdates
+            | Request::InstallUpdate { .. } => Err(IpcError::Malformed),
         }
     }
 

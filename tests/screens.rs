@@ -22,6 +22,8 @@ mod networks;
 mod states;
 #[path = "screens/text_scale.rs"]
 mod text_scale;
+#[path = "screens/updates.rs"]
+mod updates;
 
 use acequia::backend::mock::{
     DemoNetwork, MockBackend, MockConfig, Scenario, demo_invite_link, network_invite_link,

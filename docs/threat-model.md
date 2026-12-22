@@ -20,6 +20,7 @@ says.
 | Tunneled traffic and DNS queries | between devices, through relays and exit nodes | confidentiality and integrity of what the mesh carries |
 | Underlay endpoints (devices' real addresses) | coordinator memory only | locating people's devices |
 | Who may reach what | policy, netmaps | lateral movement inside the organization |
+| Update signing key (`UPDATE_SIGNING_KEY`, Ed25519) | the release workflow's secrets and an offline copy; not created yet | running code as root on every device with automatic installs, or where an administrator installs an update |
 | Names the DNS filter blocked | `dns-history` per network, `0600` in the client service's or the app's private state (at most 500 names, 7 days) | what a person tried to browse |
 | Analytics store ([analytics.md](analytics.md)) | `analytics.db` or `analytics_*` tables | members' activity patterns over time (per device when tier B is on; blocked domain names when tier C is on) |
 
@@ -47,6 +48,7 @@ says.
 | Local non-admin users | reading status, peers, DNS and logs | changing the device, unless they are its operator |
 | Organization admins | what their role permits | approving their own changes; acting beyond their role's reach |
 | Identity providers | asserting `(issuer, subject)` | emails (never used to link accounts) |
+| Release host (GitHub, or a mirror) | availability of updates | what they contain: the manifest is verified with a key in the build, packages with the hashes in it |
 | Phones' OS | the VPN entry point, key storage of the app's process | n/a |
 
 ## Attacker models
@@ -63,6 +65,8 @@ says.
    device key, backup.
 7. **Hostile coordinator** named by a phishing invite link.
 8. **Compromised coordinator host or database**.
+9. **Whoever controls the release page** or the path to it, without the
+   update signing key.
 
 ## Mitigations in place
 
@@ -203,6 +207,26 @@ says.
   need ([ops/verify-release.md](ops/verify-release.md)). It has never run
   on GitHub.
 
+### Updates
+
+The client service runs as root and can install packages, so what it
+accepts is narrow. (2026-12-22 "Update notices and automatic installs".)
+
+- The manifest's Ed25519 signature is verified over its exact bytes, with
+  keys compiled into the build, before anything in it is parsed. Keys
+  cannot be configured. A build without one never installs.
+- Only a version newer than the running one, and not older than the newest
+  ever seen in a verified manifest, is offered.
+- The package's size and SHA-256 are compared with the signed manifest on
+  the file that is installed, in a directory only root can write. No
+  command, argument or file name comes from the manifest.
+- Downloads go to public addresses over https, without a proxy, with size
+  and time limits.
+- Installs are off by default. Turning them on takes the service's
+  configuration, and asking for one takes an OS administrator, not the
+  operator. An organization cannot ask for one.
+- Phones and package-manager installations are told and never modified.
+
 ## Residual risks
 
 | Risk | Why it stays | Tracked |
@@ -215,6 +239,10 @@ says.
 | Phishing links pin the attacker's keys, which then verify | a link is what the person chose to trust; the app shows domain, host and fingerprints | design/invites.md |
 | Exit nodes see their users' internet traffic in clear | inherent to an exit node | — |
 | Root on a device can stop the service or read its keys | the OS trust boundary; phones need MDM to enforce always-on | 2026-12-21 "Conexión bloqueada" |
+| The update signing key signs whatever its holder wants, and it sits in the release workflow's secrets | one key, no threshold and no transparency log; who controls the repository can use it. Automatic installs are off by default and wait a day | S-7 ([ops/release-signing.md](ops/release-signing.md#release-manifest)) |
+| Whoever withholds the manifest keeps a device on an old version unnoticed | the manifest has no expiry; a rule requiring a client version is the control | S-7 |
+| A version that installs and does not start is not rolled back | the package tools keep no previous version; the delay lets a bad release be withdrawn | S-7 |
+| The release host sees each device's address and acequia's version about once a day | that is what downloading the manifest takes; administrators can point it at a mirror or turn it off, phones cannot yet | [PRIVACY.md](../PRIVACY.md) |
 | The web endpoint relies on the operator's TLS proxy and HSTS | no built-in TLS | C-7 ([ops/tls-proxy.md](ops/tls-proxy.md)) |
 | Rate limits are per replica, so N replicas allow N times as much | limits live in memory | C-15 |
 | Open enrollment can be flooded by a distributed attacker | limits are per source; approval mode is the control | 2026-12-16 "Security review of open enrollment" |

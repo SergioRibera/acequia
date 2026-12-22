@@ -24,8 +24,8 @@ topic you are about to change.
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 10 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 17 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 5 |
-| [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 8 |
-| [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 8 |
+| [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 9 |
+| [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
 
 ## How to append
 
@@ -287,6 +287,7 @@ In each table, oldest first.
 | 2026-12-22 | [The Linux packages are linked against glibc 2.35 and declare it](releases.md#12-22-the-linux-packages-are-linked-against) |
 | 2026-12-22 | [The decision log lives in files by topic; SBOM, build provenance, release policy and community files](releases.md#12-22-the-decision-log-lives-in-files-by-topic) |
 | 2026-12-22 | [The minimum Rust is 1.95, declared once and checked](releases.md#12-22-the-minimum-rust-is-1-95-declared-once) |
+| 2026-12-22 | [Update notices and automatic installs](releases.md#12-22-updates) |
 
 ### Rejected paths
 

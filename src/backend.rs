@@ -18,6 +18,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use acequia_ipc::updates::UpdateStatus;
+
 pub use types::*;
 
 pub(crate) use offload::sleep;
@@ -78,6 +80,8 @@ pub enum BackendEvent {
     Notice(Notice),
     /// The saved networks changed (added, removed, renamed, approved).
     Networks(Networks),
+    /// What is known about newer versions of acequia changed.
+    Updates(UpdateStatus),
     /// A switch moved to its next step; `None` once it ended.
     Switch(Option<SwitchProgress>),
     /// Another network became the active one (`to: None`: none is).
@@ -148,6 +152,12 @@ pub trait Backend {
         &self,
         include_names: bool,
     ) -> Pending<acequia_ipc::diagnostics::Diagnostics>;
+    /// The version running, a newer one and what this installation can do
+    /// about it.
+    fn updates(&self) -> Pending<UpdateStatus>;
+    /// Looks for a newer version now; the outcome arrives as
+    /// [`BackendEvent::Updates`].
+    fn check_updates(&self) -> Pending<UpdateStatus>;
     fn logout(&self) -> Pending<()>;
     fn explain_self(&self, target: DeviceId) -> Pending<SelfExplanation>;
     fn check_posture(&self) -> Pending<SelfExplanation>;

@@ -327,6 +327,14 @@ checks its own grant before forwarding.
   how an MDM tells an app its organization's settings; istmo reads
   neither. With them the app could learn the lock (and the coordinator)
   before its first netmap. To be added to istmo.
+- **Installing updates on Android.** istmo has no `PackageInstaller`
+  session (`REQUEST_INSTALL_PACKAGES`, a session written from a file,
+  committed with the system's confirmation, its result reported back) and
+  no reading of where the app was installed from
+  (`PackageManager.getInstallSourceInfo`). With them the phone could hand
+  the system a verified APK, and leave Play installs to Play without a
+  build of their own. Until then the app opens the release page. To be
+  added to istmo.
 - **Text size on iOS and macOS.** istmo's theme preference reports the
   system's text scale on Android (`fontScale`), Linux (GNOME's
   `text-scaling-factor`) and Windows (`TextScaleFactor`); its iOS observer

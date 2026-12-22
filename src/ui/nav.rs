@@ -71,6 +71,8 @@ pub enum Route {
     Diagnostics,
     /// M21b Compartir diagnóstico.
     ShareDiagnostics,
+    /// AC01 Actualizaciones.
+    Updates,
     /// Lo bloqueado: every name the DNS filter blocked on this device.
     DnsHistory,
     /// AS04 Ejecución en segundo plano (Android).

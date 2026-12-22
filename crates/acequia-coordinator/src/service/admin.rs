@@ -286,6 +286,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::WhoAmI
         | AdminCall::MyAccount
         | AdminCall::MyPosture
+        | AdminCall::MyRequirements
         | AdminCall::ExplainSelf { .. }
         | AdminCall::Users { .. }
         | AdminCall::Groups { .. }
@@ -479,6 +480,7 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::AnalyticsAlertUpdate { .. }
             | AdminCall::AnalyticsAlertDelete { .. }
             | AdminCall::MyPosture
+            | AdminCall::MyRequirements
             | AdminCall::ExplainSelf { .. }
             | AdminCall::ExitAdvertise { .. }
             | AdminCall::ExitWithdraw
@@ -657,6 +659,7 @@ impl<C: Clock> Coordinator<C> {
             }
             AdminCall::AnalyticsAlertDelete { id } => self.delete_analytics_alert(caller, id).await,
             AdminCall::MyPosture => self.posture_view(caller.device()?).await,
+            AdminCall::MyRequirements => Ok(self.own_requirements(caller.device()?).await?),
             AdminCall::ExplainSelf { target } => self.explain_self(caller, target).await,
             AdminCall::ExitAdvertise { region } => {
                 self.advertise_exit(caller, &region, notices).await

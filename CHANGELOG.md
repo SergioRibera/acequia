@@ -42,6 +42,10 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
   anything is collected, with exports and alerts.
 - **Diagnostics report** without keys, addresses or names, to share when
   asking for help.
+- **Updates**: the app and `acequia update` tell when there is a new
+  version, more insistently when an access rule requires it. An
+  administrator can have the service install it, by command or by itself
+  (off by default), once releases are signed.
 - **Packages** for Debian, Ubuntu, Fedora and Arch (x86_64 and aarch64,
   glibc 2.35 or newer), an install script, SBOMs and build provenance.
 
@@ -53,5 +57,5 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
   other's; they need a direct path.
 - Device keys do not expire. The organization key cannot be rotated.
 - SCIM and suspending a person are not available.
-- The app does not tell you when there is a new version.
+- Phones open the release page to update; nothing installs there.
 - No external security audit has been done.

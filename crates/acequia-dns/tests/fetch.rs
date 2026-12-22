@@ -275,3 +275,41 @@ async fn nodes_refuse_non_public_destinations() {
     let open = Fetcher::new(local(cache.path())).unwrap();
     assert!(open.load(&literal).await.is_ok());
 }
+
+#[tokio::test]
+async fn downloads_to_a_file_within_the_limit() {
+    let server = HttpServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("download");
+    let fetcher = Fetcher::new(FetchConfig {
+        max_bytes: 1024,
+        ..local(dir.path())
+    })
+    .unwrap();
+    let file = std::fs::File::create(&path).unwrap();
+    let written = fetcher
+        .download_to(&server.url("/list.txt"), file, &path)
+        .await
+        .unwrap();
+    assert_eq!(written, LIST.len() as u64);
+    assert_eq!(std::fs::read(&path).unwrap(), LIST);
+
+    let file = std::fs::File::create(&path).unwrap();
+    let error = fetcher
+        .download_to(&server.url("/big.txt"), file, &path)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, FetchError::TooLarge { .. }), "{error:?}");
+
+    // Loopback, for a fetcher of public addresses only.
+    let guarded = Fetcher::new(FetchConfig::new(dir.path())).unwrap();
+    let file = std::fs::File::create(&path).unwrap();
+    let error = guarded
+        .download_to(&server.url("/list.txt"), file, &path)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, FetchError::RefusedDestination { .. }),
+        "{error:?}"
+    );
+}
