@@ -11,6 +11,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Golden vectors of the frozen formats, for the tests of this and other
+# crates; never in a default build.
+golden = []
+
 [dependencies]
 blake3.workspace        = true
 curve25519-dalek.workspace = true
@@ -24,3 +29,5 @@ zeroize.workspace       = true
 
 [dev-dependencies]
 proptest.workspace = true
+# The golden tests use the `golden` module.
+acequia-core = { path = ".", features = ["golden"] }
