@@ -10,7 +10,9 @@ Two sources, never exposed to the network by default:
 Neither names a device, user, group, address or key: every label value
 comes from a closed set (protocol message kinds, results, reasons), so the
 number of series is bounded by the code and a scrape cannot leak who is on
-the network. Tests check that a scrape holds no device id, organization
+the network. The one exception is `analytics_dns_blocked_total`, labelled
+with the origins of the blocklists the organization pinned (at most 64):
+what an administrator configured, never what a member looked up. Tests check that a scrape holds no device id, organization
 id, domain, device name, key or address.
 
 ## Coordinator
@@ -50,6 +52,11 @@ All names start with `acequia_coordinator_`. Counters end in `_total`.
 | Name | Type | Labels | What |
 |---|---|---|---|
 | `build_info` | gauge | `version` | Always 1 |
+| `analytics_reports_total` | counter | `result` = `accepted`, `duplicate`, `out_of_range`, `refused`, `implausible` | Analytics hours nodes reported, by what became of them |
+| `analytics_dns_queries_total` | counter | | DNS queries nodes reported |
+| `analytics_dns_blocked_total` | counter | `list` | Blocked lookups by list, labelled with the list's origin and format (`https://big.oisd.nl (domains)`); at most 64 lists, the rest as `other` |
+| `analytics_flush_seconds` | histogram | | Analytics flush durations |
+| `analytics_flush_rows_total` | counter | | Rows analytics flushes wrote |
 | `start_time_seconds`, `uptime_seconds` | gauge | | Process start, time since |
 | `resident_memory_bytes`, `open_fds`, `threads` | gauge | | From `/proc/self` (Linux) |
 | `sessions` | gauge | `state` = `unidentified`, `waiting`, `streaming` | Control sessions on this replica |

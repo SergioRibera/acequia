@@ -190,6 +190,35 @@ that lost the first answer revokes the invite and creates another. The same
 key with another body is `422 invalid` (`field: Idempotency-Key`). A call
 that failed leaves its key free.
 
+## Analytics
+
+DNS statistics the organization chose to collect (docs/analytics.md).
+Owners, network admins and auditors read them in the app; tokens need an
+`analytics:*` scope, which people admins cannot grant.
+
+| Call | Scope | Does |
+|---|---|---|
+| `GET /api/v1/analytics/datasets` | `analytics:read` | Datasets, their tier, dimensions and metrics, and whether this organization collects them |
+| `GET /api/v1/analytics/query?dataset=&from=&to=&granularity=&group_by=` | `analytics:read` (`analytics:content` for `dns.blocked_domains`) | Rows of one dataset; cells under the organization's k threshold are folded into `other` or dropped, and the answer says how many |
+| `GET /api/v1/analytics/settings` | `analytics:read` | What is collected, since when, retention, k and the purpose members see |
+| `GET /api/v1/analytics/coverage?from=&to=` | `analytics:read` | Devices expected and reporting, hours missing |
+| `GET /api/v1/analytics/exports?dataset=&from=&to=` | `analytics:export` | Closed UTC days ready to download |
+| `GET /api/v1/analytics/exports/{dataset}/{date}.csv` | `analytics:export` | One day as CSV (`text/csv`), hourly rows |
+
+Datasets: `dns.queries`, `dns.blocks_by_list`, `dns.allow_overrides`,
+`dns.blocked_domains` (only while the level is counts and domains, and
+only domains at least `max(3, k/2)` people blocked), `dns.device` (only
+with per-device data on) and `dns.filter_timeline`. Every read and export
+goes to the audit log; repeated reads of one dataset by one token within
+10 minutes are one row. Errors: `422` with `range_out_of_retention`,
+`dimension_not_allowed`, `granularity_not_allowed`, `invalid_range` or
+`day_not_closed`; `403 forbidden` with `domain_off` or `tier_not_allowed`.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://join.example.com/api/v1/analytics/exports/dns.blocks_by_list/2026-12-21.csv"
+```
+
 ## HR onboarding, end to end
 
 An owner creates the HR platform's token (people admin; `invites:create`,

@@ -24,11 +24,11 @@ coordinator stores, because the app talks to it.
   your device sends to **its own coordinator**, never to the publisher. The
   app tells you what is collected before it is collected.
 
-## Statistics your organization may collect (draft)
+## Statistics your organization may collect
 
-> Draft for the organization analytics described in
-> [docs/analytics.md](docs/analytics.md). It applies once a release ships
-> that feature; until then nothing below is collected.
+> DNS statistics ship from this release; the other areas below are a draft
+> of [docs/analytics.md](docs/analytics.md) and nothing of them is
+> collected yet.
 
 Your organization's owners can turn on statistics per area: DNS filtering,
 connectivity, traffic, access rules, exit nodes and device inventory. All of
@@ -55,7 +55,8 @@ exactly what it will send ("Ver lo que se envía").
   90 days.
 - **Your rights:** your organization is responsible for this data. Ask its
   administrators for access to or deletion of the statistics about your
-  devices; they can delete them per person or device.
+  devices. Deleting them per person or device is not in the app yet: until
+  it is, statistics expire with the retention your organization set.
 
 ## The VPN service (Android `VpnService`)
 

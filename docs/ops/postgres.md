@@ -184,6 +184,26 @@ FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 15;
 `admin_audit` and `policies` (one row per policy version) only grow; at
 100 000 audit rows the table is about 19 MB. Nothing prunes them yet.
 
+## Analytics partitions
+
+The analytics store (`[analytics] database_url`, the main database when
+unset) keeps per-hour tables (`analytics_dns_hourly`,
+`analytics_dns_list_hourly`, `analytics_dns_override_hourly`) and per-day
+ones (`analytics_dns_daily`, `analytics_dns_list_daily`,
+`analytics_dns_override_daily`, `analytics_dns_device_daily`,
+`analytics_dns_domain_daily`, `analytics_owners_daily`) partitioned by
+range on their time column: hourly tables one partition per UTC day,
+daily tables one per 32 days, named `<table>_p<first hour or day>`. The
+coordinator creates the partitions for the next two periods every hour
+(any replica; creating one that another replica made at the same time is
+caught with a savepoint) and drops every partition entirely past the
+organization's retention, so expiry is a `DROP TABLE` with no `DELETE`
+bloat and no autovacuum work. Rows inside a partition that is only partly
+expired are deleted. Ingestion is one transaction per flush per device:
+the device's cursor row (`analytics_cursor`) moves forward with a
+conditional `UPDATE`, then the counters are added with `INSERT ... ON
+CONFLICT DO UPDATE`, so two replicas flushing the same hour count it once.
+
 ## Index checks
 
 `scripts/pg-plans.sh` (in `nix develop`) starts a throwaway Postgres,

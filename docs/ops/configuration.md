@@ -45,6 +45,9 @@ CIDR prefixes such as `10.0.0.0/8` or `::1/128`.
 | `preview` | `false` | `ACEQUIA_COORDINATOR_PREVIEW` | Run `serve` where the coordinator is only a preview (Windows, whose key files inherit the state directory's ACL); `serve --preview` does the same. Ignored elsewhere. |
 | `database.url` | SQLite `coordinator.db` in `state_dir` | `ACEQUIA_COORDINATOR_DATABASE__URL` | `sqlite://…` or `postgres://…`. Never logged. |
 | `database.max_connections` | `8` | `ACEQUIA_COORDINATOR_DATABASE__MAX_CONNECTIONS` | Pool size. |
+| `analytics.database_url` | SQLite `analytics.db` in `state_dir`; the main database with Postgres | `ACEQUIA_COORDINATOR_ANALYTICS__DATABASE_URL` | Store for what nodes report (organization analytics). Every replica points at the same one. Never logged. |
+| `analytics.max_connections` | `4` | `ACEQUIA_COORDINATOR_ANALYTICS__MAX_CONNECTIONS` | Pool size of the analytics store. |
+| `analytics.flush_secs` | `60` | `ACEQUIA_COORDINATOR_ANALYTICS__FLUSH_SECS` | How often buffered reports are written (at least 1). |
 | `org.domain` | `acequia.internal` | `ACEQUIA_COORDINATOR_ORG__DOMAIN` | DNS suffix of every device, used when the organization is created; afterwards it must match the stored one. |
 | `org.name` | none | `ACEQUIA_COORDINATOR_ORG__NAME` | Display name invite links carry (a claim the app shows as such). |
 | `org.key_file` | `org.key` in `state_dir` | `ACEQUIA_COORDINATOR_ORG__KEY_FILE` | Organization signing key. Every replica needs the same file. |
@@ -122,6 +125,24 @@ CIDR prefixes such as `10.0.0.0/8` or `::1/128`.
 
 A complete example lives in the module documentation of
 `crates/acequia-coordinator/src/config.rs`.
+
+### Analytics store
+
+```toml
+[analytics]
+# Default: analytics.db in the state directory with a SQLite database, the
+# same database (tables prefixed analytics_) with Postgres.
+database_url = "postgres://acequia@db/acequia_analytics"
+max_connections = 4   # default
+flush_secs = 60       # how often buffered reports are written (default)
+```
+
+What nodes report lands in a store of its own, so its retention and load
+never touch the directory. Every replica must point at the same store. On
+Postgres the hourly tables are partitioned per UTC day and the daily ones
+per 32 days (see [postgres.md](postgres.md)); retention drops whole
+partitions. Nothing is collected until an owner turns DNS analytics on in
+the app.
 
 ## Client service
 

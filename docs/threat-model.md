@@ -168,7 +168,8 @@ says.
   go through a per-replica router"; [PRIVACY.md](../PRIVACY.md).)
 - Metrics carry only closed label sets ([ops/metrics.md](ops/metrics.md)).
 - Webhooks default to identifiers only.
-- *(Design, docs/analytics.md, not built.)* Organization analytics: nodes
+- Organization analytics (DNS built, 2026-12-22; other domains design
+  only, docs/analytics.md): nodes
   send hourly aggregates only, per domain the organization turns on and
   members are shown first; no per-query, per-flow or per-packet record,
   no non-blocked DNS name, no device-to-device pair and no underlay address
