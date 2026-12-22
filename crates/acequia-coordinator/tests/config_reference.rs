@@ -68,10 +68,7 @@ fn every_coordinator_key_is_documented() {
         Vec::<&String>::new(),
         "documented keys that do not exist"
     );
-    let undocumented: Vec<&String> = actual
-        .iter()
-        .filter(|key| !listed.contains(*key))
-        .collect();
+    let undocumented: Vec<&String> = actual.iter().filter(|key| !listed.contains(*key)).collect();
     assert_eq!(undocumented, Vec::<&String>::new(), "undocumented keys");
 
     for (key, env) in rows {
