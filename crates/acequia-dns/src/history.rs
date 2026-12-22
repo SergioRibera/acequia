@@ -40,10 +40,10 @@ pub trait BlockSink: Send + Sync + fmt::Debug {
     /// The filter blocked a lookup.
     fn blocked(&self, event: &BlockEvent<'_>);
 
-    /// An allowed domain let `name` (lowercase, no trailing dot) through
-    /// although a list would have blocked it.
-    fn overridden(&self, name: &str) {
-        let _ = name;
+    /// The allowed domain `entry` (as configured, never the name asked)
+    /// let a lookup through although a list would have blocked it.
+    fn overridden(&self, entry: &str) {
+        let _ = entry;
     }
 }
 
@@ -58,9 +58,9 @@ impl BlockSink for BlockSinks {
         }
     }
 
-    fn overridden(&self, name: &str) {
+    fn overridden(&self, entry: &str) {
         for sink in &self.0 {
-            sink.overridden(name);
+            sink.overridden(entry);
         }
     }
 }

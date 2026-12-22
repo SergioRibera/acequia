@@ -1227,6 +1227,11 @@ impl<D: DataPlane> Node<D> {
             Arc::clone(&self.posture),
             Arc::clone(&self.posture_wake),
         ));
+        self.session_tasks
+            .spawn(acequia_tunnel::analytics::report_analytics(
+                Arc::clone(&session),
+                Arc::clone(&self.shared),
+            ));
         self.session = Some(session);
         self.identified = false;
         self.events = Some(events);
@@ -1591,7 +1596,7 @@ impl<D: DataPlane> Node<D> {
             return;
         };
         if changes.rebuilt || changes.netmap {
-            self.blocklists.pin(&view.dns.blocklists);
+            self.blocklists.pin(&view.dns.blocklists, &view.dns.allowed);
         }
         let peers = self.mesh.peers();
         self.shared
@@ -1994,9 +1999,9 @@ impl<D: DataPlane> Node<D> {
 
     /// Binds the DNS history to the active network's directory.
     pub(crate) fn follow_dns_history(&self) {
-        self.shared
-            .dns_history()
-            .follow(self.active.map(|org| self.store.network(org)));
+        let dir = self.active.map(|org| self.store.network(org));
+        self.shared.analytics().follow(dir.clone());
+        self.shared.dns_history().follow(dir);
     }
 
     /// Writes the held netmap and the pairs when they changed.
@@ -2004,6 +2009,7 @@ impl<D: DataPlane> Node<D> {
         self.save_coordinators();
         self.follow_dns_history();
         self.shared.dns_history().save_if_due();
+        self.shared.tick_analytics();
         if !self.dirty {
             return;
         }
@@ -2024,6 +2030,7 @@ impl<D: DataPlane> Node<D> {
     async fn stop(&mut self) {
         self.save();
         self.shared.dns_history().save();
+        self.shared.analytics().save();
         self.stop_session().await;
         self.close_tunnel().await;
         tracing::info!("daemon stopped");

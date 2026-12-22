@@ -273,14 +273,14 @@ impl Resolver {
                 blocked(&mut response, query, &filter);
                 return response;
             }
-            Verdict::Overridden => {
+            Verdict::Overridden(entry) => {
                 let sink = self
                     .block_sink
                     .read()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone();
-                if let Some(sink) = sink {
-                    sink.overridden(normalized);
+                if let (Some(sink), Some(entry)) = (sink, entry) {
+                    sink.overridden(entry);
                 }
             }
             Verdict::Pass => {}

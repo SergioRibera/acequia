@@ -39,15 +39,25 @@ use zudp::{PeerAddr, RawBytes};
 use super::router::{DeliverError, Mailbox};
 use super::sources::Source;
 use super::{Shared, decode, deliver_notices, encode, tell_exit_presence};
+use crate::analytics::AnalyticsAckOutcome;
 use crate::error::Error;
 use crate::metrics::{SessionGauge, SessionState};
 use crate::model::Clock;
 use crate::service::{Admission, NetmapUpdate};
+use acequia_core::control::analytics::{AnalyticsAck, AnalyticsReport};
 
 /// Posture reports a session may send per second, sustained (one every
 /// ten seconds), and in a burst (reconnecting, checks flapping).
 const POSTURE_PER_SEC: f64 = 0.1;
 const POSTURE_BURST: u32 = 10;
+/// Analytics reports a session may send per second, sustained (one every
+/// 30 seconds; a week of backlog is seven messages).
+const ANALYTICS_PER_SEC: f64 = 1.0 / 30.0;
+/// Analytics reports a session may send in a burst.
+const ANALYTICS_BURST: u32 = 10;
+/// Longest a report waits for the flush that stores it; past it the node
+/// is not answered and sends again.
+const ANALYTICS_ACK_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Underlay endpoints a node may report at once.
 const MAX_ENDPOINTS: usize = 16;
@@ -180,6 +190,10 @@ struct Streaming {
     endpoints_deferred: Option<Vec<SocketAddr>>,
     /// The version the node last acknowledged and the coordinator stored.
     acked: Option<NetmapVersion>,
+    /// Analytics reports.
+    analytics_limiter: Limiter,
+    /// The analytics policy version last pushed.
+    analytics_sent: Option<u32>,
 }
 
 /// One on-demand pair as the node holds it.
@@ -403,7 +417,9 @@ impl<C: Clock + 'static> Session<C> {
                         // through the revision; this catches a missed wake.
                         self.recheck_approval().await
                     } else {
-                        Flow::Continue
+                        // Analytics settings are not part of netmaps: a
+                        // change reaches sessions here.
+                        self.offer_analytics().await
                     }
                 }
             };
@@ -487,6 +503,64 @@ impl<C: Clock + 'static> Session<C> {
         }
         streaming.required = Some(required.clone());
         self.send(ServerMessage::PostureRequired(required)).await
+    }
+
+    /// Pushes the organization's analytics policy when the node has not
+    /// been told this version yet (only by replicas keeping analytics).
+    async fn offer_analytics(&mut self) -> Flow {
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let Some(policies) = self.shared.coordinator.analytics_policies() else {
+            return Flow::Continue;
+        };
+        let Some(policy) = policies.borrow().clone() else {
+            return Flow::Continue;
+        };
+        if streaming.analytics_sent == Some(policy.version) {
+            return Flow::Continue;
+        }
+        if let Phase::Streaming(streaming) = &mut self.phase {
+            streaming.analytics_sent = Some(policy.version);
+        }
+        self.send(ServerMessage::AnalyticsPolicy((*policy).clone()))
+            .await
+    }
+
+    /// Queues the node's analytics hours for the next flush and answers
+    /// once they are stored, from a task of its own (the flush may take a
+    /// minute; the session goes on meanwhile).
+    fn analytics_report(&mut self, report: AnalyticsReport) {
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return;
+        };
+        if !streaming.analytics_limiter.take() {
+            // The node gets no answer and sends again later.
+            tracing::debug!(session = %self.id, "analytics report over the rate dropped");
+            return;
+        }
+        let device = streaming.device;
+        let shared = Arc::clone(&self.shared);
+        let inbox = self.inbox.clone();
+        let session = self.id;
+        tokio::spawn(async move {
+            let answer = match shared.coordinator.submit_analytics(device, report).await {
+                Ok(answer) => answer,
+                Err(error) => {
+                    tracing::debug!(%session, %error, "analytics report refused");
+                    return;
+                }
+            };
+            let Ok(Ok(AnalyticsAckOutcome::Through(through))) =
+                tokio::time::timeout(ANALYTICS_ACK_WAIT, answer).await
+            else {
+                return;
+            };
+            if let Some(inbox) = inbox.upgrade() {
+                let ack = ServerMessage::AnalyticsAck(AnalyticsAck { through });
+                let _gone = inbox.send(Input::Push(Box::new(ack))).await;
+            }
+        });
     }
 
     /// Runs an admin call for the session's device and pushes the notices
@@ -649,6 +723,7 @@ impl<C: Clock + 'static> Session<C> {
                 | ClientMessage::Forget(_)
                 | ClientMessage::Admin(_)
                 | ClientMessage::Posture(_)
+                | ClientMessage::AnalyticsReport(_)
                 | ClientMessage::Leave,
             ) => self.error(ControlError::NotAuthenticated).await,
             (Phase::Streaming(_) | Phase::Waiting(_), ClientMessage::Leave) => self.leave().await,
@@ -676,7 +751,8 @@ impl<C: Clock + 'static> Session<C> {
                 | ClientMessage::Connect(_)
                 | ClientMessage::Lookup(_)
                 | ClientMessage::Forget(_)
-                | ClientMessage::Posture(_),
+                | ClientMessage::Posture(_)
+                | ClientMessage::AnalyticsReport(_),
             ) => Flow::Continue,
             (_, ClientMessage::Hello(_)) => self.error(ControlError::UnexpectedMessage).await,
             (Phase::Streaming(_), ClientMessage::Ack(ack)) => self.ack(ack).await,
@@ -688,6 +764,10 @@ impl<C: Clock + 'static> Session<C> {
             (Phase::Streaming(_), ClientMessage::Forget(forget)) => self.forget(&forget),
             (Phase::Streaming(_), ClientMessage::Admin(request)) => self.admin(*request).await,
             (Phase::Streaming(_), ClientMessage::Posture(report)) => self.posture(&report).await,
+            (Phase::Streaming(_), ClientMessage::AnalyticsReport(report)) => {
+                self.analytics_report(report);
+                Flow::Continue
+            }
         }
     }
 
@@ -960,6 +1040,8 @@ impl<C: Clock + 'static> Session<C> {
             endpoints_limiter: Limiter::new(ENDPOINTS_PER_SEC, ENDPOINTS_BURST),
             endpoints_deferred: None,
             acked: None,
+            analytics_limiter: Limiter::new(ANALYTICS_PER_SEC, ANALYTICS_BURST),
+            analytics_sent: None,
         }));
         tracing::info!(session = %self.id, %device, "device online");
         if let Some(relay) = &self.shared.relay {
@@ -979,6 +1061,10 @@ impl<C: Clock + 'static> Session<C> {
             return flow;
         }
         let flow = self.ask_posture().await;
+        if flow != Flow::Continue {
+            return flow;
+        }
+        let flow = self.offer_analytics().await;
         if flow != Flow::Continue {
             return flow;
         }
@@ -1333,6 +1419,10 @@ impl<C: Clock + 'static> Session<C> {
             return flow;
         }
         let flow = self.ask_posture().await;
+        if flow != Flow::Continue {
+            return flow;
+        }
+        let flow = self.offer_analytics().await;
         if flow != Flow::Continue {
             return flow;
         }

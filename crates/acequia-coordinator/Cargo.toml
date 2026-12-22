@@ -61,6 +61,8 @@ acequia-core              = { workspace = true, features = ["golden"] }
 acequia-coordinator       = { path = ".", features = ["testing"] }
 acequia-session.workspace = true
 divan.workspace           = true
+# The k threshold over random cells.
+proptest.workspace        = true
 tempfile.workspace        = true
 tokio                     = { workspace = true, features = ["net", "io-util", "sync"] }
 

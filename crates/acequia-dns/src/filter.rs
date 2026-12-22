@@ -71,8 +71,9 @@ pub(crate) enum Verdict<'a> {
     /// this source, a pinned list's hash when it is one.
     Block(&'a BlockSource, Option<&'a [u8; 32]>),
     /// Resolve normally: an allowed domain overrode a list that would
-    /// have blocked the name.
-    Overridden,
+    /// have blocked the name; the entry, when one of this filter's
+    /// allowed domains (not a list's own exception) did.
+    Overridden(Option<&'a str>),
     /// The Firefox canary: always NXDOMAIN.
     Canary,
 }
@@ -85,6 +86,9 @@ pub struct Filter {
     /// that list).
     block: Vec<Attributed>,
     allow: RuleSet,
+    /// The allowed domains given to [`FilterBuilder::allow`], by hash, to
+    /// say which one let a name through.
+    allow_entries: Vec<(u64, std::sync::Arc<str>)>,
     doh: RuleSet,
     response: BlockResponse,
     ttl: u32,
@@ -146,7 +150,12 @@ impl Filter {
         let listed = self.block.iter().find(|list| list.rules.matches(&hashes));
         if self.allow.matches(&hashes) {
             return if listed.is_some() || self.doh.matches(&hashes) {
-                Verdict::Overridden
+                let entry = self
+                    .allow_entries
+                    .iter()
+                    .find(|(hash, _)| hashes.all().contains(hash))
+                    .map(|(_, entry)| &**entry);
+                Verdict::Overridden(entry)
             } else {
                 Verdict::Pass
             };
@@ -165,7 +174,7 @@ impl Filter {
 #[derive(Debug)]
 pub struct FilterBuilder {
     lists: Vec<Blocklist>,
-    allow: Vec<u64>,
+    allow: Vec<(u64, std::sync::Arc<str>)>,
     block_doh: bool,
     response: BlockResponse,
     ttl: u32,
@@ -209,8 +218,22 @@ impl FilterBuilder {
         let name = normalize(domain).ok_or_else(|| InvalidRuleName {
             name: domain.to_owned(),
         })?;
-        self.allow.push(hash_name(&name));
+        self.allow.push((hash_name(&name), name.into()));
         Ok(self)
+    }
+
+    /// [`FilterBuilder::allow`] for each of `domains`, skipping names that
+    /// cannot be rules (the coordinator validated them; one bad entry does
+    /// not drop the rest).
+    #[must_use]
+    pub fn allow_domains<'a>(mut self, domains: impl IntoIterator<Item = &'a str>) -> Self {
+        for domain in domains {
+            match normalize(domain) {
+                Some(name) => self.allow.push((hash_name(&name), name.into())),
+                None => tracing::debug!("allowed domain skipped: not a rule name"),
+            }
+        }
+        self
     }
 
     /// Blocks the [`DOH_ENDPOINTS`] so browsers cannot bypass the stub.
@@ -252,7 +275,7 @@ impl FilterBuilder {
         let list_allow = RuleSet::merge(self.lists.iter().map(|list| &list.allow));
         let local_allow = RuleSet {
             exact: std::iter::empty().collect(),
-            subtree: self.allow.into_iter().collect(),
+            subtree: self.allow.iter().map(|(hash, _)| *hash).collect(),
         };
         let allow = RuleSet::merge([&list_allow, &local_allow]);
         let doh = if self.block_doh {
@@ -266,6 +289,7 @@ impl FilterBuilder {
         Filter {
             block,
             allow,
+            allow_entries: self.allow,
             doh,
             response: self.response,
             ttl: self.ttl,
@@ -302,8 +326,14 @@ mod tests {
             filter.check("x.tracker.example"),
             Verdict::Block(&LOCAL, None)
         );
-        assert_eq!(filter.check("ok.ads.example"), Verdict::Overridden);
-        assert_eq!(filter.check("deep.ok.ads.example"), Verdict::Overridden);
+        assert_eq!(
+            filter.check("ok.ads.example"),
+            Verdict::Overridden(Some("ok.ads.example"))
+        );
+        assert_eq!(
+            filter.check("deep.ok.ads.example"),
+            Verdict::Overridden(Some("ok.ads.example"))
+        );
         assert_eq!(filter.check("example"), Verdict::Pass);
         assert_eq!(filter.block_rules(), 2);
     }
@@ -317,7 +347,7 @@ mod tests {
                 b"@@||cdn.ads.example^\n",
             ))
             .build();
-        assert_eq!(filter.check("cdn.ads.example"), Verdict::Pass);
+        assert_eq!(filter.check("cdn.ads.example"), Verdict::Overridden(None));
         assert_eq!(filter.check("ads.example"), Verdict::Block(&LOCAL, None));
     }
 
@@ -357,7 +387,10 @@ mod tests {
             .allow("dns.google")
             .unwrap()
             .build();
-        assert_eq!(allowed.check("dns.google"), Verdict::Pass);
+        assert_eq!(
+            allowed.check("dns.google"),
+            Verdict::Overridden(Some("dns.google"))
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! first (the revision bump), reads run in a consistent snapshot.
 
 mod admin;
+mod analytics;
 mod backup;
 mod blocklists;
 mod changes;
@@ -39,6 +40,7 @@ pub(crate) use admin::{
     LockPolicy, PostureRow, ProfileRow, RequestRow, Settings, ShareRow, StoredLock, VersionMeta,
     VersionRow,
 };
+pub(crate) use analytics::AnalyticsSettingsRow;
 pub use backup::MigrationRecord;
 pub(crate) use changes::{Changed, Span};
 pub(crate) use devices::NewDevice;

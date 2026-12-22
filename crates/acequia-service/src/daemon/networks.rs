@@ -874,7 +874,10 @@ impl<D: DataPlane> Node<D> {
         self.mesh.clear();
         self.dirty = false;
         self.offline.clear();
-        self.blocklists.pin(&std::collections::BTreeSet::new());
+        self.blocklists.pin(
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
+        );
         self.active = None;
         self.follow_dns_history();
         self.identity = None;

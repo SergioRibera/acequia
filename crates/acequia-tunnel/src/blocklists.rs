@@ -42,7 +42,7 @@ pub type Report = Box<dyn Fn(Vec<BlocklistStatus>) + Send + Sync>;
 /// The loader task.
 #[derive(Debug)]
 pub struct Blocklists {
-    pins: watch::Sender<BTreeSet<BlocklistRef>>,
+    pins: watch::Sender<Pinned>,
     task: JoinHandle<()>,
 }
 
@@ -56,7 +56,7 @@ impl Blocklists {
         resolver: Arc<Resolver>,
         report: Report,
     ) -> Self {
-        let (pins, receiver) = watch::channel(BTreeSet::new());
+        let (pins, receiver) = watch::channel(Pinned::default());
         let loader = Loader {
             fetcher,
             limits,
@@ -67,12 +67,15 @@ impl Blocklists {
         Self { pins, task }
     }
 
-    /// Sets the pinned lists; nothing happens when they did not change.
-    pub fn pin(&self, lists: &BTreeSet<BlocklistRef>) {
+    /// Sets the pinned lists and the organization's allowed domains
+    /// (never blocked, with their subdomains); nothing happens when they
+    /// did not change.
+    pub fn pin(&self, lists: &BTreeSet<BlocklistRef>, allowed: &BTreeSet<String>) {
         self.pins.send_if_modified(|current| {
-            let changed = current != lists;
+            let changed = &current.lists != lists || &current.allowed != allowed;
             if changed {
-                current.clone_from(lists);
+                current.lists.clone_from(lists);
+                current.allowed.clone_from(allowed);
             }
             changed
         });
@@ -83,6 +86,13 @@ impl Drop for Blocklists {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+/// What the coordinator pinned for the node's filter.
+#[derive(Debug, Default, Clone)]
+struct Pinned {
+    lists: BTreeSet<BlocklistRef>,
+    allowed: BTreeSet<String>,
 }
 
 struct Loader {
@@ -104,12 +114,15 @@ enum Outcome {
 }
 
 impl Loader {
-    async fn run(self, mut pins: watch::Receiver<BTreeSet<BlocklistRef>>) {
+    async fn run(self, mut pins: watch::Receiver<Pinned>) {
         let mut retry = RETRY_MIN;
         loop {
-            let wanted = pins.borrow_and_update().clone();
+            let Pinned {
+                lists: wanted,
+                allowed,
+            } = pins.borrow_and_update().clone();
             let failed = if let Some(fetcher) = &self.fetcher {
-                self.load(fetcher, &wanted).await
+                self.load(fetcher, &wanted, &allowed).await
             } else {
                 (self.report)(statuses(&wanted, |_| {
                     Outcome::Refused("blocklist downloads are unavailable".to_owned())
@@ -143,7 +156,12 @@ impl Loader {
 
     /// One pass: loads `wanted`, applies what loaded within the limits;
     /// `true` when a list failed and is worth retrying.
-    async fn load(&self, fetcher: &Fetcher, wanted: &BTreeSet<BlocklistRef>) -> bool {
+    async fn load(
+        &self,
+        fetcher: &Fetcher,
+        wanted: &BTreeSet<BlocklistRef>,
+        allowed: &BTreeSet<String>,
+    ) -> bool {
         let mut lists = Vec::new();
         let mut outcomes = Vec::new();
         let mut held = 0usize;
@@ -179,9 +197,11 @@ impl Loader {
             };
             outcomes.push((reference.url.clone(), outcome));
         }
-        let filter = lists
+        let builder = lists
             .into_iter()
-            .fold(Filter::builder(), acequia_dns::FilterBuilder::blocklist)
+            .fold(Filter::builder(), acequia_dns::FilterBuilder::blocklist);
+        let filter = builder
+            .allow_domains(allowed.iter().map(String::as_str))
             .build();
         self.resolver.set_filter(filter);
         let failed = outcomes

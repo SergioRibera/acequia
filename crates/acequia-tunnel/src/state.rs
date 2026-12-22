@@ -44,6 +44,7 @@ use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use acequia_core::control::analytics::{AnalyticsPolicy, HourReport};
 use acequia_core::control::{CoordinatorList, NextCoordinatorKey, OnDemandPeer};
 use acequia_core::format::newer_version;
 use acequia_core::{
@@ -62,6 +63,27 @@ const MAX_SMALL_FILE: u64 = 64 << 10;
 /// Largest DNS history read back (bytes): 500 names of up to 253 bytes
 /// with their list origins fit well below it.
 const MAX_DNS_HISTORY_FILE: u64 = 1 << 20;
+
+/// Largest analytics buffer read back (bytes): above the desktop bound of
+/// 512 KiB of closed hours plus the open hour.
+const MAX_ANALYTICS_FILE: u64 = 1 << 20;
+
+/// The `analytics` file: what the node collects for its organization and
+/// has not had acknowledged yet.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AnalyticsFile {
+    /// The policy the coordinator last pushed.
+    pub policy: Option<AnalyticsPolicy>,
+    /// The policy before it, in force until a rise of `policy` takes
+    /// effect.
+    pub previous: Option<AnalyticsPolicy>,
+    /// The hour being collected, with everything collected so far.
+    pub open: Option<HourReport>,
+    /// Closed hours not acknowledged, oldest first.
+    pub closed: Vec<HourReport>,
+    /// Hours lost to the buffer's bounds since the last report.
+    pub dropped: u16,
+}
 
 /// The `dns-history` file.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -385,6 +407,26 @@ impl StateDir {
         write_file(&self.file(DNS_HISTORY), history)
     }
 
+    /// The analytics buffer saved for this network, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the file exists but cannot be used
+    /// ([`StateError::NewerVersion`] when a newer acequia wrote it).
+    pub fn analytics(&self) -> Result<Option<AnalyticsFile>, StateError> {
+        optional(read_file(&self.file(ANALYTICS), MAX_ANALYTICS_FILE))
+    }
+
+    /// Saves the analytics buffer.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`], or [`StateError::NewerVersion`] when a newer
+    /// acequia wrote the file (it is left as it is).
+    pub fn save_analytics(&self, analytics: &AnalyticsFile) -> Result<(), StateError> {
+        write_file(&self.file(ANALYTICS), analytics)
+    }
+
     /// Forgets the identity, the device key, the netmap, the on-demand
     /// pairs, the coordinators, the next coordinator key and the DNS
     /// history (logout).
@@ -400,6 +442,7 @@ impl StateDir {
         remove_if_present(&self.file(COORDINATORS).path)?;
         remove_if_present(&self.file(NEXT_COORDINATOR_KEY).path)?;
         remove_if_present(&self.file(DNS_HISTORY).path)?;
+        remove_if_present(&self.file(ANALYTICS).path)?;
         self.device_key().remove()
     }
 
@@ -445,6 +488,10 @@ const NEXT_COORDINATOR_KEY: Kind = Kind {
 const DNS_HISTORY: Kind = Kind {
     name: "dns-history",
     magic: b"acequia-dns-history v1\n",
+};
+const ANALYTICS: Kind = Kind {
+    name: "analytics",
+    magic: b"acequia-analytics v1\n",
 };
 
 /// The `on-demand` file: the pairs and the node that held them.

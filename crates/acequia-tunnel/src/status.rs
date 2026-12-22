@@ -211,6 +211,7 @@ pub struct Shared {
     posture: RwLock<PostureState>,
     resolver: Arc<Resolver>,
     dns_history: crate::dns_history::DnsHistory,
+    analytics: Arc<crate::analytics::Analytics>,
     logs: Arc<LogRing>,
     sink: OnceLock<Arc<dyn EventSink>>,
     status_line: watch::Sender<String>,
@@ -232,7 +233,11 @@ impl Shared {
     pub fn new(core: Core, resolver: Arc<Resolver>, logs: Arc<LogRing>) -> Self {
         let line = status_line(&core, 0);
         let dns_history = crate::dns_history::DnsHistory::default();
-        resolver.set_block_sink(Some(dns_history.sink()));
+        let analytics = Arc::new(crate::analytics::Analytics::default());
+        resolver.set_block_sink(Some(Arc::new(acequia_dns::BlockSinks(vec![
+            dns_history.sink(),
+            analytics.sink(),
+        ]))));
         Self {
             core: RwLock::new(core),
             peers: RwLock::default(),
@@ -242,6 +247,7 @@ impl Shared {
             posture: RwLock::default(),
             resolver,
             dns_history,
+            analytics,
             logs,
             sink: OnceLock::new(),
             status_line: watch::channel(line).0,
@@ -252,6 +258,26 @@ impl Shared {
     #[must_use]
     pub const fn dns_history(&self) -> &crate::dns_history::DnsHistory {
         &self.dns_history
+    }
+
+    /// What the node collects for its organization's analytics.
+    #[must_use]
+    pub fn analytics(&self) -> &crate::analytics::Analytics {
+        &self.analytics
+    }
+
+    /// Moves the resolver's counters into the analytics' open hour; for
+    /// the host's periodic timer.
+    pub fn tick_analytics(&self) {
+        self.analytics
+            .tick(&self.resolver.stats(), std::time::SystemTime::now());
+    }
+
+    /// Tells state subscribers the organization changed what it collects.
+    pub fn publish_analytics(&self, change: acequia_ipc::analytics::AnalyticsChange) {
+        self.publish(&Event::AnalyticsChanged(Box::new(change)), |topics| {
+            topics.state
+        });
     }
 
     /// Changes the core state.
