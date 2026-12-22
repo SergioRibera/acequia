@@ -1830,7 +1830,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.save_coordinators();
         self.follow_dns_history();
         self.shared.dns_history().save_if_due();
-        self.shared.tick_analytics();
+        self.shared.tick_analytics(self.mesh.peers().view());
         if !self.dirty {
             return;
         }

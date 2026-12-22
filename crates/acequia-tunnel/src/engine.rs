@@ -268,14 +268,13 @@ impl Engine {
         self.collect.set(collecting);
     }
 
-    /// What it counted since the last call, peers turned into groups.
+    /// What it counted since the last call, raw ([`Drained::resolve`]).
     #[must_use]
     pub fn drain_accounting(&self) -> Drained {
-        let state = self.snapshot();
         self.accounting
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .drain(&self.volumes, |peer| state.filter.groups_of(peer))
+            .drain(&self.volumes)
     }
 
     /// Holds the first packets of each new pair (and, on a lazy node,
@@ -789,9 +788,7 @@ impl Engine {
             self.accounting
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .inbound(collecting, &seen, |peer, transport| {
-                    state.filter.rule_for(peer, transport)
-                });
+                .inbound(collecting, &seen);
         }
     }
 

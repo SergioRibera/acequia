@@ -17,7 +17,7 @@ use acequia_core::control::analytics::{
     PROTOCOL_ICMP, PROTOCOL_OTHER, PROTOCOL_TCP, PROTOCOL_UDP, SCOPE_EXIT_SERVE, SCOPE_EXIT_USE,
     SCOPE_MESH,
 };
-use acequia_core::{DeviceId, GroupId, InboundRule, Transport};
+use acequia_core::{DeviceId, GroupId, InboundRule, Netmap, Protocol, Subject, Transport};
 
 use crate::packet::{IpHeader, ip};
 
@@ -170,8 +170,9 @@ pub(crate) struct Accounting {
     admitted_reply: u64,
     admitted_exit: u64,
     served: HashMap<(u8, u16), u32>,
-    rules: HashMap<InboundRule, u32>,
-    untagged: u32,
+    /// New flows a rule admitted, per sender and (protocol class, port):
+    /// which rule is decided against the view on the tick.
+    admissions: HashMap<(DeviceId, u8, u16), u32>,
     dropped: HashMap<DeviceId, (u8, u16, u32)>,
     peers: HashMap<DeviceId, (u64, u32)>,
 }
@@ -189,16 +190,97 @@ pub struct Drained {
     pub admitted_exit: u64,
     /// New flows served, per (protocol class, port).
     pub served: Vec<(u8, u16, u32)>,
-    /// New flows admitted, per inbound rule.
+    /// New flows admitted, per inbound rule (after [`Drained::resolve`]).
     pub rules: Vec<(InboundRule, u32)>,
-    /// New flows admitted by no rule of the filter (a DNS query to an exit
+    /// New flows admitted by no rule of the view (a DNS query to an exit
     /// node).
     pub untagged: u32,
     /// Senders whose first packets the filter dropped: (sender, protocol
     /// class, port of the last, packets).
     pub dropped: Vec<(DeviceId, u8, u16, u32)>,
-    /// Bytes and flows sent, per peer group.
+    /// Bytes and flows sent, per peer group (after [`Drained::resolve`]).
     pub groups: Vec<(GroupId, u64, u32)>,
+    /// Per sender, (protocol class, port) and new flows a rule admitted;
+    /// [`Drained::resolve`] turns them into `rules`.
+    pub admissions: Vec<(DeviceId, u8, u16, u32)>,
+    /// Bytes and flows sent per peer; [`Drained::resolve`] turns them into
+    /// `groups`.
+    pub peers: Vec<(DeviceId, u64, u32)>,
+}
+
+/// The transport of a protocol class and port.
+const fn transport(protocol: u8, port: u16) -> Transport {
+    match protocol {
+        PROTOCOL_TCP => Transport::Tcp(port),
+        PROTOCOL_UDP => Transport::Udp(port),
+        PROTOCOL_ICMP => Transport::Icmp,
+        _ => Transport::Other(0),
+    }
+}
+
+/// Whether `rule` lets `transport` from `peer` (of `view`) in.
+fn admits(view: &Netmap, rule: &InboundRule, peer: DeviceId, transport: Transport) -> bool {
+    let subject = match rule.from {
+        Subject::Org(org) => peer.org() == org,
+        Subject::Device(device) => device == peer,
+        Subject::User(user) => view
+            .peers
+            .get(&peer)
+            .is_some_and(|entry| entry.owner == Some(user)),
+        Subject::Group(group) => view
+            .peers
+            .get(&peer)
+            .is_some_and(|entry| entry.groups.contains(&group)),
+    };
+    subject
+        && match (rule.protocol, transport) {
+            (Protocol::Any, _) | (Protocol::Icmp, Transport::Icmp) => true,
+            (Protocol::Tcp, Transport::Tcp(port)) | (Protocol::Udp, Transport::Udp(port)) => {
+                rule.ports.contains(port)
+            }
+            _ => false,
+        }
+}
+
+impl Drained {
+    /// Names, against `view` (the netmap and on-demand pairs the engine
+    /// filters with), the rule each admission came through and the groups
+    /// of the peers traffic went to. Peers stay on the device.
+    pub fn resolve(&mut self, view: &Netmap) {
+        for (peer, protocol, port, flows) in std::mem::take(&mut self.admissions) {
+            let transport = transport(protocol, port);
+            match view
+                .rules
+                .iter()
+                .find(|rule| admits(view, rule, peer, transport))
+            {
+                Some(rule) => match self.rules.iter_mut().find(|(known, _)| known == rule) {
+                    Some((_, total)) => *total = total.saturating_add(flows),
+                    None => self.rules.push((*rule, flows)),
+                },
+                None => self.untagged = self.untagged.saturating_add(flows),
+            }
+        }
+        let mut groups: HashMap<GroupId, (u64, u32)> = HashMap::new();
+        for (peer, bytes, flows) in std::mem::take(&mut self.peers) {
+            for group in view
+                .peers
+                .get(&peer)
+                .map(|entry| &entry.groups)
+                .into_iter()
+                .flatten()
+            {
+                let entry = groups.entry(*group).or_default();
+                entry.0 = entry.0.saturating_add(bytes);
+                entry.1 = entry.1.saturating_add(flows);
+            }
+        }
+        self.groups.extend(
+            groups
+                .into_iter()
+                .map(|(group, (bytes, flows))| (group, bytes, flows)),
+        );
+    }
 }
 
 fn bump<K: std::hash::Hash + Eq>(map: &mut HashMap<K, u32>, key: K, max: usize) {
@@ -210,14 +292,8 @@ fn bump<K: std::hash::Hash + Eq>(map: &mut HashMap<K, u32>, key: K, max: usize) 
 }
 
 impl Accounting {
-    /// Adds one batch of inbound packets; `rule_of` names the filter rule
-    /// a peer's transport came through.
-    pub(crate) fn inbound(
-        &mut self,
-        collecting: Collecting,
-        packets: &[Inbound],
-        rule_of: impl Fn(DeviceId, Transport) -> Option<InboundRule>,
-    ) {
+    /// Adds one batch of inbound packets.
+    pub(crate) fn inbound(&mut self, collecting: Collecting, packets: &[Inbound]) {
         for packet in packets {
             match packet.admitted {
                 Admitted::Rule => self.admitted_rule += 1,
@@ -241,10 +317,17 @@ impl Accounting {
                         }
                     }
                     if collecting.policy {
-                        match rule_of(packet.peer, packet.transport) {
-                            Some(rule) => bump(&mut self.rules, rule, RULES_MAX),
-                            None => self.untagged = self.untagged.saturating_add(1),
-                        }
+                        let (protocol, port) = match packet.transport {
+                            Transport::Tcp(port) => (PROTOCOL_TCP, port),
+                            Transport::Udp(port) => (PROTOCOL_UDP, port),
+                            Transport::Icmp => (PROTOCOL_ICMP, 0),
+                            Transport::Other(_) => (PROTOCOL_OTHER, 0),
+                        };
+                        bump(
+                            &mut self.admissions,
+                            (packet.peer, protocol, port),
+                            RULES_MAX,
+                        );
                     }
                 }
                 Admitted::Dropped if collecting.policy => {
@@ -293,20 +376,9 @@ impl Accounting {
         }
     }
 
-    /// Everything gathered, peers turned into their groups.
-    pub(crate) fn drain<'a>(
-        &mut self,
-        volumes: &Volumes,
-        groups_of: impl Fn(DeviceId) -> &'a [GroupId],
-    ) -> Drained {
-        let mut groups: HashMap<GroupId, (u64, u32)> = HashMap::new();
-        for (peer, (bytes, flows)) in self.peers.drain() {
-            for group in groups_of(peer) {
-                let entry = groups.entry(*group).or_default();
-                entry.0 = entry.0.saturating_add(bytes);
-                entry.1 = entry.1.saturating_add(flows);
-            }
-        }
+    /// Everything gathered, raw: [`Drained::resolve`] names rules and
+    /// groups.
+    pub(crate) fn drain(&mut self, volumes: &Volumes) -> Drained {
         Drained {
             volumes: volumes.take(),
             admitted_rule: std::mem::take(&mut self.admitted_rule),
@@ -317,16 +389,23 @@ impl Accounting {
                 .drain()
                 .map(|((protocol, port), flows)| (protocol, port, flows))
                 .collect(),
-            rules: self.rules.drain().collect(),
-            untagged: std::mem::take(&mut self.untagged),
+            rules: Vec::new(),
+            untagged: 0,
             dropped: self
                 .dropped
                 .drain()
                 .map(|(sender, (protocol, port, packets))| (sender, protocol, port, packets))
                 .collect(),
-            groups: groups
-                .into_iter()
-                .map(|(group, (bytes, flows))| (group, bytes, flows))
+            groups: Vec::new(),
+            admissions: self
+                .admissions
+                .drain()
+                .map(|((peer, protocol, port), flows)| (peer, protocol, port, flows))
+                .collect(),
+            peers: self
+                .peers
+                .drain()
+                .map(|(peer, (bytes, flows))| (peer, bytes, flows))
                 .collect(),
         }
     }
@@ -334,21 +413,27 @@ impl Accounting {
 
 #[cfg(test)]
 mod tests {
-    use acequia_core::{LocalId, OrgId, PortRange, Protocol, Subject};
+    use acequia_core::PortRange;
 
     use super::*;
 
-    fn device(n: u8) -> DeviceId {
-        DeviceId::new(OrgId::from([1; 32]), LocalId::from([n; 16]))
-    }
-
     #[test]
     fn new_flows_count_for_their_port_and_rule_and_drops_for_their_sender() {
+        use crate::testing::NetmapFixture;
+        let fx = NetmapFixture::default();
+        let device = |n: u8| fx.device(n);
         let rule = InboundRule {
             from: Subject::Device(device(1)),
             protocol: Protocol::Tcp,
             ports: PortRange::single(22),
         };
+        let group = fx.group(9);
+        let mut view = fx.netmap(fx.device(0), &[]);
+        view.peers.insert(
+            device(1),
+            fx.peer(1, None, std::iter::once(group).collect()),
+        );
+        view.rules.insert(rule);
         let mut accounting = Accounting::default();
         let all = Collecting {
             traffic: true,
@@ -375,13 +460,12 @@ mod tests {
                 opens: true,
             },
         ];
-        accounting.inbound(all, &packets, |peer, _| (peer == device(1)).then_some(rule));
+        accounting.inbound(all, &packets);
         accounting.outbound(device(1), 100, true);
         let volumes = Volumes::default();
         volumes.add(SCOPE_MESH, PROTOCOL_TCP, true, 60);
-        let group = GroupId::new(OrgId::from([1; 32]), LocalId::from([9; 16]));
-        let groups = [group];
-        let drained = accounting.drain(&volumes, |_| &groups);
+        let mut drained = accounting.drain(&volumes);
+        drained.resolve(&view);
         assert_eq!(drained.admitted_rule, 2);
         assert_eq!(drained.served, vec![(PROTOCOL_TCP, 22, 1)]);
         assert_eq!(drained.rules, vec![(rule, 1)]);
@@ -391,7 +475,8 @@ mod tests {
             drained.volumes,
             vec![(SCOPE_MESH, PROTOCOL_TCP, true, 60, 1)]
         );
+        assert!(drained.admissions.is_empty() && drained.peers.is_empty());
         // Drained means gone.
-        assert_eq!(accounting.drain(&volumes, |_| &groups), Drained::default());
+        assert_eq!(accounting.drain(&volumes), Drained::default());
     }
 }

@@ -270,9 +270,12 @@ impl Shared {
 
     /// Moves the resolver's counters into the analytics' open hour; for
     /// the host's periodic timer.
-    pub fn tick_analytics(&self) {
+    pub fn tick_analytics(&self, view: Option<&Netmap>) {
         let now = std::time::SystemTime::now();
-        let sample = self.net_sample();
+        let mut sample = self.net_sample();
+        if let (Some(drained), Some(view)) = (sample.drained.as_mut(), view) {
+            drained.resolve(view);
+        }
         let collecting = self.analytics.tick_net(&sample, now);
         if let Some(engine) = read(&self.engine).clone() {
             engine.set_collecting(collecting);
