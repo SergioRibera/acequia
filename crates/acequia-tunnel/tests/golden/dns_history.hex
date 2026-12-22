@@ -1,0 +1,4 @@
+# State file `dns-history` (acequia-dns-history v1).
+# Frozen (docs/compatibility.md): lines are appended, never changed.
+default 616365717569612d646e732d686973746f72792076310a01010161010101000161
+DnsBlockSource::Local 616365717569612d646e732d686973746f72792076310a0101016101010101

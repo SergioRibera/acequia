@@ -18,9 +18,9 @@ use acequia_core::{
     LocalId, Netmap, NetmapVersion, NodeDns, OrgDomain, OrgId, OrgPrefix, OrgSigningKey, Peer,
 };
 use acequia_dns::{
-    BlockResponse, Blocklist, CacheConfig, FIREFOX_CANARY, Filter, ForwardConfig, MeshDomains,
-    MeshLookup, MeshZones, RateLimit, Resolver, ResolverConfig, Server, ServerConfig, Transport,
-    Upstreams,
+    BlockHistory, BlockResponse, BlockSink, BlockSource, Blocklist, CacheConfig, FIREFOX_CANARY,
+    Filter, ForwardConfig, MeshDomains, MeshLookup, MeshZones, RateLimit, Resolver, ResolverConfig,
+    Server, ServerConfig, Transport, Upstreams,
 };
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::opt::{EdnsCode, EdnsOption};
@@ -712,6 +712,46 @@ async fn blocked_names_and_canary() {
     let stats = resolver.stats();
     assert_eq!(stats.blocked, 4);
     assert_eq!(stats.canary, 1);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn blocked_lookups_reach_the_history_with_their_list() {
+    let upstream = FakeUpstream::start(Behavior::Answer).await;
+    let (resolver, server) = stub(&[&upstream], ServerConfig::default()).await;
+    let history = Arc::new(BlockHistory::default());
+    resolver.set_block_sink(Some(Arc::clone(&history) as Arc<dyn BlockSink>));
+    resolver.set_filter(
+        Filter::builder()
+            .blocklist(
+                Blocklist::parse(BlocklistFormat::Domains, b"ads.example.com\n")
+                    .with_origin("https://lists.example"),
+            )
+            .block_doh_endpoints(true)
+            .build(),
+    );
+    for name in [
+        "X.Ads.Example.com.",
+        "x.ads.example.com.",
+        "dns.google.",
+        "ok.example.",
+    ] {
+        ask_udp(server.local_addr(), &query(name, RecordType::A, true))
+            .await
+            .unwrap();
+    }
+    let names = history.names(std::time::SystemTime::now());
+    let seen: Vec<(&str, u64, &BlockSource)> = names
+        .iter()
+        .map(|name| (name.name.as_str(), name.count, &name.source))
+        .collect();
+    let list = BlockSource::List("https://lists.example".into());
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.contains(&("x.ads.example.com", 2, &list)), "{seen:?}");
+    assert!(
+        seen.contains(&("dns.google", 1, &BlockSource::Local)),
+        "{seen:?}"
+    );
     server.shutdown().await;
 }
 

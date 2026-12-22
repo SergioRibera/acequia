@@ -192,3 +192,6 @@ EventType::ExitUp 01000a3b0161016101010e00010161
 EventType::TokenExpiring 01000a3b0161016101010f00010161
 EventType::WebhookTest 01000a3b0161016101011000010161
 Request::Diagnostics 01001b0101
+Request::DnsHistory 01001c0101010161
+Request::ClearDnsHistory 01001d
+Request::RecordDnsHistory 01001e01

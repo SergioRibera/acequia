@@ -8,6 +8,60 @@ use acequia_ipc::{
     SessionState, Status, SystemDns, TunnelMetrics, TunnelState,
 };
 
+/// `dns history` output: one line per name, last blocked first.
+#[must_use]
+pub fn dns_history_table(page: &acequia_ipc::dns_history::DnsHistoryPage, now: u64) -> String {
+    use acequia_ipc::dns_history::DnsBlockSource;
+
+    let mut out = String::new();
+    if !page.recording {
+        out.push_str("not recording blocked names (`acequia dns history --record true`)\n");
+        return out;
+    }
+    if page.names.is_empty() {
+        out.push_str("nothing blocked yet\n");
+        return out;
+    }
+    let width = page
+        .names
+        .iter()
+        .map(|name| name.name.len())
+        .max()
+        .unwrap_or(0);
+    for name in &page.names {
+        let by = match &name.blocked_by {
+            DnsBlockSource::List { origin } => origin.as_str(),
+            DnsBlockSource::Local => "local rule",
+        };
+        let times = if name.count == 1 {
+            "1 time".to_owned()
+        } else {
+            format!("{} times", name.count)
+        };
+        let _ = writeln!(
+            out,
+            "{:<width$}  {:>9}  {:>10}  {by}",
+            name.name,
+            ago(now.saturating_sub(name.last_at)),
+            times,
+        );
+    }
+    if page.total as usize > page.names.len() {
+        let _ = writeln!(out, "({} of {} names)", page.names.len(), page.total);
+    }
+    out
+}
+
+/// "3 min ago", from seconds.
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => "just now".to_owned(),
+        60..=3_599 => format!("{} min ago", secs / 60),
+        3_600..=86_399 => format!("{} h ago", secs / 3_600),
+        _ => format!("{} d ago", secs / 86_400),
+    }
+}
+
 /// `status --metrics` output after the status.
 #[must_use]
 pub fn metrics_report(metrics: Option<&TunnelMetrics>) -> String {

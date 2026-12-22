@@ -22,9 +22,12 @@
 //!   coordinators announced they are rotating to, accepted next to the one
 //!   in `identity` until a coordinator authenticates with it (then it
 //!   replaces that one and the file goes).
+//! - `dns-history`: the names the DNS filter blocked while this network was
+//!   active, and whether to record them ([`DnsHistoryFile`]). Per network,
+//!   since each organization pins its own lists; never sent anywhere.
 //!
-//! `identity`, `prefs`, `netmap`, `on-demand`, `coordinators` and
-//! `next-coordinator-key` are a
+//! `identity`, `prefs`, `netmap`, `on-demand`, `coordinators`,
+//! `next-coordinator-key` and `dns-history` are a
 //! magic line followed by postcard, written to a temporary file and
 //! renamed into place.
 //!
@@ -46,6 +49,7 @@ use acequia_core::format::newer_version;
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, Netmap, OrgDomain, OrgPublicKey,
 };
+use acequia_ipc::dns_history::DnsBlock;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +59,18 @@ pub use self::keyfile::DeviceKeyFile;
 const MAX_NETMAP_FILE: u64 = 64 << 20;
 /// Largest identity or preferences file read back (bytes).
 const MAX_SMALL_FILE: u64 = 64 << 10;
+/// Largest DNS history read back (bytes): 500 names of up to 253 bytes
+/// with their list origins fit well below it.
+const MAX_DNS_HISTORY_FILE: u64 = 1 << 20;
+
+/// The `dns-history` file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DnsHistoryFile {
+    /// Whether blocked names are recorded.
+    pub recording: bool,
+    /// The names, last blocked first.
+    pub names: Vec<DnsBlock>,
+}
 
 /// Why state could not be read or written.
 #[derive(Debug, thiserror::Error)]
@@ -349,8 +365,29 @@ impl StateDir {
         Ok(Some(identity))
     }
 
+    /// The DNS history saved for this network, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the file exists but cannot be used
+    /// ([`StateError::NewerVersion`] when a newer acequia wrote it).
+    pub fn dns_history(&self) -> Result<Option<DnsHistoryFile>, StateError> {
+        optional(read_file(&self.file(DNS_HISTORY), MAX_DNS_HISTORY_FILE))
+    }
+
+    /// Saves the DNS history.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`], or [`StateError::NewerVersion`] when a newer
+    /// acequia wrote the file (it is left as it is).
+    pub fn save_dns_history(&self, history: &DnsHistoryFile) -> Result<(), StateError> {
+        write_file(&self.file(DNS_HISTORY), history)
+    }
+
     /// Forgets the identity, the device key, the netmap, the on-demand
-    /// pairs, the coordinators and the next coordinator key (logout).
+    /// pairs, the coordinators, the next coordinator key and the DNS
+    /// history (logout).
     /// Preferences stay.
     ///
     /// # Errors
@@ -362,6 +399,7 @@ impl StateDir {
         remove_if_present(&self.file(ON_DEMAND).path)?;
         remove_if_present(&self.file(COORDINATORS).path)?;
         remove_if_present(&self.file(NEXT_COORDINATOR_KEY).path)?;
+        remove_if_present(&self.file(DNS_HISTORY).path)?;
         self.device_key().remove()
     }
 
@@ -403,6 +441,10 @@ const COORDINATORS: Kind = Kind {
 const NEXT_COORDINATOR_KEY: Kind = Kind {
     name: "next-coordinator-key",
     magic: b"acequia-next-coordinator-key v1\n",
+};
+const DNS_HISTORY: Kind = Kind {
+    name: "dns-history",
+    magic: b"acequia-dns-history v1\n",
 };
 
 /// The `on-demand` file: the pairs and the node that held them.

@@ -552,6 +552,20 @@ impl TunnelNode {
             Request::ExitNodes => Ok(Reply::ExitNodes(self.shared.exit_nodes())),
             Request::Ping { peer } => self.shared.ping(peer).await.map(Reply::Pong),
             Request::Metrics => Ok(Reply::Metrics(self.shared.metrics().map(Box::new))),
+            // On a phone the app is the device's owner: the history is its.
+            Request::DnsHistory(query) => self
+                .shared
+                .dns_history()
+                .page(&query)
+                .map(|page| Reply::DnsHistory(Box::new(page))),
+            Request::ClearDnsHistory => {
+                self.shared.dns_history().clear();
+                Ok(Reply::Done)
+            }
+            Request::RecordDnsHistory { record } => {
+                self.shared.dns_history().set_recording(record);
+                Ok(Reply::Done)
+            }
             Request::Diagnostics(request) => {
                 let host = (self.reporter)().await;
                 Ok(Reply::Diagnostics(Box::new(

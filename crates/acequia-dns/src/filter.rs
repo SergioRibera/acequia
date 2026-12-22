@@ -1,8 +1,8 @@
 //! Name filtering: blocklists, allowlist overrides and browser DoH bypass
 //! handling. A [`Filter`] is immutable; the resolver swaps whole filters.
 
-use crate::blocklist::Blocklist;
 use crate::blocklist::set::{NameHashes, RuleSet, hash_name, normalize};
+use crate::blocklist::{BlockSource, Blocklist};
 
 /// Name Firefox resolves to decide whether to enable its own DNS over HTTPS
 /// ("canary domain"). Answering NXDOMAIN keeps Firefox on the system
@@ -59,13 +59,17 @@ pub enum BlockResponse {
     NxDomain,
 }
 
+/// What the DoH endpoints are attributed to.
+static LOCAL: BlockSource = BlockSource::Local;
+
 /// What the filter decided for a name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Verdict {
+pub(crate) enum Verdict<'a> {
     /// Resolve normally.
     Pass,
-    /// Answer with the configured [`BlockResponse`].
-    Block,
+    /// Answer with the configured [`BlockResponse`]; the rule came from
+    /// this source.
+    Block(&'a BlockSource),
     /// The Firefox canary: always NXDOMAIN.
     Canary,
 }
@@ -73,7 +77,10 @@ pub(crate) enum Verdict {
 /// The set of names the stub refuses to resolve.
 #[derive(Clone, Debug)]
 pub struct Filter {
-    block: RuleSet,
+    /// Blocking rules per source, in the order the lists were added, each
+    /// rule only in the first list holding it (a name is attributed to
+    /// that list).
+    block: Vec<(BlockSource, RuleSet)>,
     allow: RuleSet,
     doh: RuleSet,
     response: BlockResponse,
@@ -112,19 +119,26 @@ impl Filter {
     /// Number of blocking rules, DoH endpoints included.
     #[must_use]
     pub fn block_rules(&self) -> usize {
-        self.block.len() + self.doh.len()
+        self.block
+            .iter()
+            .map(|(_, rules)| rules.len())
+            .sum::<usize>()
+            + self.doh.len()
     }
 
     /// Decision for `name` (normalized: lowercase, no trailing dot).
-    pub(crate) fn check(&self, name: &str) -> Verdict {
+    pub(crate) fn check(&self, name: &str) -> Verdict<'_> {
         if name == FIREFOX_CANARY {
             return Verdict::Canary;
         }
         let hashes = NameHashes::new(name);
         if self.allow.matches(&hashes) {
-            Verdict::Pass
-        } else if self.block.matches(&hashes) || self.doh.matches(&hashes) {
-            Verdict::Block
+            return Verdict::Pass;
+        }
+        if let Some((source, _)) = self.block.iter().find(|(_, rules)| rules.matches(&hashes)) {
+            Verdict::Block(source)
+        } else if self.doh.matches(&hashes) {
+            Verdict::Block(&LOCAL)
         } else {
             Verdict::Pass
         }
@@ -207,7 +221,14 @@ impl FilterBuilder {
     /// Merges the lists into one filter.
     #[must_use]
     pub fn build(self) -> Filter {
-        let block = RuleSet::merge(self.lists.iter().map(|list| &list.block));
+        let sets: Vec<&RuleSet> = self.lists.iter().map(|list| &list.block).collect();
+        let block = self
+            .lists
+            .iter()
+            .map(Blocklist::source)
+            .zip(RuleSet::disjoint(&sets))
+            .filter(|(_, rules)| !rules.is_empty())
+            .collect();
         let list_allow = RuleSet::merge(self.lists.iter().map(|list| &list.allow));
         let local_allow = RuleSet {
             exact: std::iter::empty().collect(),
@@ -256,8 +277,8 @@ mod tests {
             .allow("ok.ads.example")
             .unwrap()
             .build();
-        assert_eq!(filter.check("ads.example"), Verdict::Block);
-        assert_eq!(filter.check("x.tracker.example"), Verdict::Block);
+        assert_eq!(filter.check("ads.example"), Verdict::Block(&LOCAL));
+        assert_eq!(filter.check("x.tracker.example"), Verdict::Block(&LOCAL));
         assert_eq!(filter.check("ok.ads.example"), Verdict::Pass);
         assert_eq!(filter.check("deep.ok.ads.example"), Verdict::Pass);
         assert_eq!(filter.check("example"), Verdict::Pass);
@@ -274,16 +295,34 @@ mod tests {
             ))
             .build();
         assert_eq!(filter.check("cdn.ads.example"), Verdict::Pass);
-        assert_eq!(filter.check("ads.example"), Verdict::Block);
+        assert_eq!(filter.check("ads.example"), Verdict::Block(&LOCAL));
+    }
+
+    #[test]
+    fn a_blocked_name_is_attributed_to_the_first_list_holding_it() {
+        let first = BlockSource::List("https://one.example".into());
+        let second = BlockSource::List("https://two.example".into());
+        let filter = Filter::builder()
+            .blocklist(list("ads.example\n").with_origin("https://one.example"))
+            .blocklist(list("ads.example\ntracker.example\n").with_origin("https://two.example"))
+            .block_doh_endpoints(true)
+            .build();
+        assert_eq!(filter.check("ads.example"), Verdict::Block(&first));
+        assert_eq!(filter.check("x.tracker.example"), Verdict::Block(&second));
+        assert_eq!(filter.check("dns.google"), Verdict::Block(&LOCAL));
+        assert_eq!(filter.block_rules(), 2 + DOH_ENDPOINTS.len());
     }
 
     #[test]
     fn doh_endpoints_only_when_enabled() {
         assert_eq!(Filter::default().check("dns.google"), Verdict::Pass);
         let filter = Filter::builder().block_doh_endpoints(true).build();
-        assert_eq!(filter.check("dns.google"), Verdict::Block);
-        assert_eq!(filter.check("mozilla.cloudflare-dns.com"), Verdict::Block);
-        assert_eq!(filter.check("mask.icloud.com"), Verdict::Block);
+        assert_eq!(filter.check("dns.google"), Verdict::Block(&LOCAL));
+        assert_eq!(
+            filter.check("mozilla.cloudflare-dns.com"),
+            Verdict::Block(&LOCAL)
+        );
+        assert_eq!(filter.check("mask.icloud.com"), Verdict::Block(&LOCAL));
         let allowed = Filter::builder()
             .block_doh_endpoints(true)
             .allow("dns.google")

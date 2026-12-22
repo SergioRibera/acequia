@@ -1,18 +1,24 @@
-//! DNS tab: M14, M15, M16 (and the M23 snackbar).
+//! DNS tab: M14, M15, M16 (and the M23 snackbar), plus what the filter
+//! blocked on this device and its "Ver todo" screen.
 
 use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::network::root_header;
 use super::{loaded, page};
-use crate::backend::{DnsInfo, Feature};
+use crate::backend::{BlockedBy, BlockedDomain, DnsHistory, DnsInfo, Feature};
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
-    Action, Banner, EmptyState, Snack, Toggle, Tone, card, hint, interactive, line, meta, rows,
-    section, use_interaction,
+    Action, Banner, Btn, ConfirmDialog, EmptyState, NavRow, SearchField, Snack, StackHeader,
+    Toggle, Tone, Trailing, card, hint, interactive, line, meta, rows, section, sentence,
+    use_interaction,
 };
-use crate::ui::store::{Store, use_backend, use_live_load, use_store};
+use crate::ui::nav::Route;
+use crate::ui::store::{Store, detach, run, use_backend, use_live_load, use_store};
 use crate::ui::theme::{Palette, use_look};
+
+/// Names of the "Ver todo" screen shown at once; more on request.
+const PAGE: usize = 50;
 
 /// Thousands separated by a thin space, as the boards show ("3 112").
 #[must_use]
@@ -38,24 +44,59 @@ impl Component for DnsScreen {
         let dns = use_live_load(|b| b.dns());
         let backend = use_backend();
         let platform = crate::ui::shell::use_platform();
+        let confirm = use_state(|| false);
+        let clearing = use_state(|| false);
         let body = loaded(
             &dns.state.read(),
             p,
             move || dns.reload(),
-            |info| dns_body(info, p, store, &backend, &platform, dns),
+            |info| {
+                dns_body(
+                    info,
+                    &Ctx {
+                        p,
+                        store,
+                        backend: &backend,
+                        platform: &platform,
+                        loader: dns,
+                        confirm,
+                    },
+                )
+            },
         );
-        page(root_header(store), body, None)
+        page(root_header(store), body, None).maybe(*confirm.read(), |r| {
+            r.child(clear_dialog(
+                confirm,
+                clearing,
+                &backend,
+                store,
+                move || {
+                    dns.reload();
+                },
+            ))
+        })
     }
 }
 
-fn dns_body(
-    info: &DnsInfo,
+/// What the DNS tab's pieces share.
+struct Ctx<'a> {
     p: Palette,
     store: Store,
-    backend: &crate::backend::BackendHandle,
-    platform: &crate::ui::shell::PlatformHandle,
+    backend: &'a crate::backend::BackendHandle,
+    platform: &'a crate::ui::shell::PlatformHandle,
     loader: crate::ui::store::Loader<DnsInfo>,
-) -> Vec<Element> {
+    confirm: State<bool>,
+}
+
+fn dns_body(info: &DnsInfo, ctx: &Ctx<'_>) -> Vec<Element> {
+    let Ctx {
+        p,
+        store,
+        backend,
+        platform,
+        loader,
+        ..
+    } = *ctx;
     let enabled = info.enabled;
     let enforced = info.enforced;
     let backend_toggle = backend.clone();
@@ -97,7 +138,7 @@ fn dns_body(
                 .locked(enforced)
                 .on_change(move || {
                     let future = backend_toggle.set_dns_enabled(!enabled);
-                    crate::ui::store::detach(async move {
+                    detach(async move {
                         match future.await {
                             Ok(()) => {
                                 loader.reload();
@@ -155,13 +196,11 @@ fn dns_body(
             })
             .into_element(),
         );
-        out.push(stats.into_element());
-        out.push(since_start.into_element());
-        return out;
     }
     out.push(stats.into_element());
     out.push(since_start.into_element());
-    if info.recent.is_empty() {
+    let Some(history) = &info.history else {
+        // Another account's device: the counters only.
         out.push(if info.blocked_day == 0 {
             EmptyState::new(
                 IconName::Filter,
@@ -170,43 +209,47 @@ fn dns_body(
             )
             .into_element()
         } else {
-            hint(t!("dns-this-device-counts-blocked-domains-but"), p).into_element()
+            hint(t!("dns-history-hidden"), p).into_element()
         });
         return out;
+    };
+    out.extend(recent(history, ctx));
+    out.extend(history_settings(history, ctx));
+    out
+}
+
+/// The latest blocked names and "Ver todo", or why there are none.
+fn recent(history: &DnsHistory, ctx: &Ctx<'_>) -> Vec<Element> {
+    let p = ctx.p;
+    if !history.recording {
+        return vec![hint(t!("dns-history-off-hint"), p).into_element()];
     }
-    out.push(section(t!("dns-recently-blocked"), p).into_element());
-    let unblock = backend.offers(Feature::RequestUnblock);
-    let items = info
-        .recent
+    if history.names.is_empty() {
+        return vec![
+            EmptyState::new(
+                IconName::Filter,
+                t!("dns-history-empty-title"),
+                t!("dns-history-empty-body"),
+            )
+            .into_element(),
+        ];
+    }
+    let unblock = ctx.backend.offers(Feature::RequestUnblock);
+    let mut items: Vec<Element> = history
+        .names
         .iter()
-        .map(|d| {
-            let domain = d.domain.clone();
-            let backend = backend.clone();
-            BlockedRow {
-                domain: d.domain.clone(),
-                category: d.category.clone(),
-                when: d.when.to_string(),
-                action: unblock.then(|| {
-                    Action::new(move || {
-                        let future = backend.request_unblock(domain.clone());
-                        let domain = domain.clone();
-                        crate::ui::store::detach(async move {
-                            store.snack(match future.await {
-                                Ok(()) => Snack::success(
-                                    "unblock",
-                                    t!("dns-you-asked-to-allow", domain = domain),
-                                ),
-                                Err(e) => Snack::error("unblock", t!("dns-couldn-t-ask", e = e)),
-                            });
-                        });
-                    })
-                }),
-            }
-            .into_element()
-        })
+        .map(|name| blocked_row(name, unblock, ctx.backend, ctx.store))
         .collect();
-    out.push(rows(p, items).into_element());
-    out.push(
+    let store = ctx.store;
+    items.push(
+        NavRow::new(IconName::Search, t!("dns-history-see-all"))
+            .trailing(Trailing::Count(history.total))
+            .on_press(move || store.go(Route::DnsHistory))
+            .into_element(),
+    );
+    vec![
+        section(t!("dns-recently-blocked"), p).into_element(),
+        rows(p, items).into_element(),
         hint(
             if unblock {
                 t!("dns-something-stopped-working-tap-domain-to")
@@ -216,14 +259,248 @@ fn dns_body(
             p,
         )
         .into_element(),
-    );
-    out
+    ]
+}
+
+/// "Guardar lo bloqueado", "Borrar historial" and the privacy note.
+fn history_settings(history: &DnsHistory, ctx: &Ctx<'_>) -> Vec<Element> {
+    let (p, store, loader, mut confirm) = (ctx.p, ctx.store, ctx.loader, ctx.confirm);
+    let recording = history.recording;
+    let backend = ctx.backend.clone();
+    let mut items = vec![
+        NavRow::new(IconName::Disk, t!("dns-history-save"))
+            .trailing(Trailing::Toggle {
+                on: recording,
+                locked: false,
+            })
+            .on_press(move || {
+                let future = backend.set_dns_history_recording(!recording);
+                detach(async move {
+                    match future.await {
+                        Ok(()) => {
+                            loader.reload();
+                            store.snack(Snack::success(
+                                "dns-history",
+                                if recording {
+                                    t!("dns-history-saving-off")
+                                } else {
+                                    t!("dns-history-saving-on")
+                                },
+                            ));
+                        }
+                        Err(e) => store.snack(Snack::error(
+                            "dns-history",
+                            t!("dns-history-couldn-t-change", e = e),
+                        )),
+                    }
+                });
+            })
+            .into_element(),
+    ];
+    if recording && history.total > 0 {
+        items.push(
+            NavRow::new(IconName::Trash, t!("dns-history-clear"))
+                .destructive()
+                .on_press(move || confirm.set(true))
+                .into_element(),
+        );
+    }
+    vec![
+        rows(p, items).into_element(),
+        hint(t!("dns-history-only-here"), p).into_element(),
+    ]
+}
+
+/// Asks before forgetting every blocked name.
+fn clear_dialog(
+    mut confirm: State<bool>,
+    clearing: State<bool>,
+    backend: &crate::backend::BackendHandle,
+    store: Store,
+    reload: impl Fn() + Clone + 'static,
+) -> ConfirmDialog {
+    let backend = backend.clone();
+    ConfirmDialog {
+        title: t!("dns-history-clear-title").into(),
+        body: t!("dns-history-clear-body").into(),
+        confirm: t!("dns-history-clear-confirm").into(),
+        danger: true,
+        busy: *clearing.read(),
+        on_confirm: Action::new(move || {
+            let reload = reload.clone();
+            run(clearing, backend.clear_dns_history(), move |result| {
+                confirm.set(false);
+                match result {
+                    Ok(()) => {
+                        reload();
+                        store.snack(Snack::success("dns-history", t!("dns-history-cleared")));
+                    }
+                    Err(e) => store.snack(Snack::error(
+                        "dns-history",
+                        t!("dns-history-couldn-t-clear", e = e),
+                    )),
+                }
+            });
+        }),
+        on_cancel: Action::new(move || confirm.set(false)),
+    }
+}
+
+/// One blocked name; asks for it to be allowed where someone can be asked.
+fn blocked_row(
+    name: &BlockedDomain,
+    unblock: bool,
+    backend: &crate::backend::BackendHandle,
+    store: Store,
+) -> Element {
+    let domain = name.domain.clone();
+    let backend = backend.clone();
+    BlockedRow {
+        domain: name.domain.clone(),
+        detail: sentence(&[
+            t!("dns-history-times", n = name.count),
+            blocked_by(&name.blocked_by),
+        ]),
+        when: name.when.to_string(),
+        action: unblock.then(|| {
+            Action::new(move || {
+                let future = backend.request_unblock(domain.clone());
+                let domain = domain.clone();
+                detach(async move {
+                    store.snack(match future.await {
+                        Ok(()) => {
+                            Snack::success("unblock", t!("dns-you-asked-to-allow", domain = domain))
+                        }
+                        Err(e) => Snack::error("unblock", t!("dns-couldn-t-ask", e = e)),
+                    });
+                });
+            })
+        }),
+    }
+    .into_element()
+}
+
+/// What blocked a name, as the row says it.
+fn blocked_by(by: &BlockedBy) -> String {
+    match by {
+        BlockedBy::List(host) => host.clone(),
+        BlockedBy::Local => t!("dns-history-local-rule").to_owned(),
+    }
+}
+
+/// "Ver todo": every recorded name, searchable, 50 at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DnsHistoryScreen;
+
+impl Component for DnsHistoryScreen {
+    fn render(&self) -> impl IntoElement {
+        let p = use_look().palette;
+        let store = use_store();
+        let backend = use_backend();
+        let history = use_live_load(|b| b.dns_history());
+        let query = use_state(String::new);
+        let mut shown = use_state(|| PAGE);
+        let confirm = use_state(|| false);
+        let clearing = use_state(|| false);
+        let q = query.read().trim().to_lowercase();
+        let unblock = backend.offers(Feature::RequestUnblock);
+        let body = loaded(
+            &history.state.read(),
+            p,
+            move || history.reload(),
+            |history| {
+                if !history.recording {
+                    return vec![hint(t!("dns-history-off-hint"), p).into_element()];
+                }
+                if history.names.is_empty() {
+                    return vec![
+                        EmptyState::new(
+                            IconName::Filter,
+                            t!("dns-history-empty-title"),
+                            t!("dns-history-empty-body"),
+                        )
+                        .into_element(),
+                    ];
+                }
+                let matches: Vec<&BlockedDomain> = history
+                    .names
+                    .iter()
+                    .filter(|name| q.is_empty() || name.domain.contains(&q))
+                    .collect();
+                let mut out =
+                    vec![SearchField::new(query, t!("dns-history-search")).into_element()];
+                if matches.is_empty() {
+                    out.push(
+                        EmptyState::new(
+                            IconName::Search,
+                            t!("dns-history-no-match", q = query.read()),
+                            t!("dns-history-try-another"),
+                        )
+                        .into_element(),
+                    );
+                    return out;
+                }
+                let total = matches.len();
+                let limit = *shown.read();
+                let items = matches
+                    .into_iter()
+                    .take(limit)
+                    .map(|name| blocked_row(name, unblock, &backend, store))
+                    .collect();
+                out.push(rows(p, items).into_element());
+                out.push(
+                    hint(
+                        t!("dns-history-count", shown = limit.min(total), total = total),
+                        p,
+                    )
+                    .into_element(),
+                );
+                if total > limit {
+                    out.push(
+                        Btn::new(t!("dns-history-show-more"))
+                            .secondary()
+                            .fill()
+                            .on_press(move || shown.set(limit + PAGE))
+                            .into_element(),
+                    );
+                }
+                out.push(hint(t!("dns-history-only-here"), p).into_element());
+                out
+            },
+        );
+        let can_clear = history
+            .state
+            .read()
+            .ready()
+            .is_some_and(|h| h.recording && !h.names.is_empty());
+        let mut confirm_open = confirm;
+        let header = StackHeader::new(t!("dns-history-title"), store.back_action());
+        let header = if can_clear {
+            header.action(IconName::Trash, t!("dns-history-clear"), move || {
+                confirm_open.set(true);
+            })
+        } else {
+            header
+        };
+        page(header, body, None).maybe(*confirm.read(), |r| {
+            r.child(clear_dialog(
+                confirm,
+                clearing,
+                &backend,
+                store,
+                move || {
+                    history.reload();
+                },
+            ))
+        })
+    }
 }
 
 #[derive(Clone, PartialEq)]
 struct BlockedRow {
     domain: String,
-    category: String,
+    /// "12 veces, lists.acme.example".
+    detail: String,
     when: String,
     /// Asks for the domain to be unblocked; `None` when nobody can be asked
     /// from the app.
@@ -253,10 +530,10 @@ impl Component for BlockedRow {
                 t!(
                     "dns-ask-for-it-to-be-allowed",
                     domain = self.domain,
-                    category = self.category
+                    detail = sentence(&[self.when.clone(), self.detail.clone()])
                 )
             } else {
-                format!("{}, {}", self.domain, self.category)
+                sentence(&[self.domain.clone(), self.when.clone(), self.detail.clone()])
             })
             .maybe(state.keyboard_focused(), |r| {
                 r.shadow(Shadow::new().inset().spread(2.).color(p.focus))
@@ -266,7 +543,7 @@ impl Component for BlockedRow {
                 rect()
                     .width(Size::flex(1.))
                     .child(line(self.domain.clone(), 14., 400, p.ink))
-                    .child(line(self.category.clone(), 12., 400, p.ink_subtle)),
+                    .child(line(self.detail.clone(), 12., 400, p.ink_subtle)),
             )
             .child(line(self.when.clone(), 12., 400, p.ink_subtle));
         interactive(

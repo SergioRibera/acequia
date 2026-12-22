@@ -166,7 +166,8 @@ impl Loader {
                         _ => {
                             held = held.saturating_add(rules);
                             let blocking = list.block_rules() as u64;
-                            lists.push(list);
+                            // Blocked names are shown with the list's origin.
+                            lists.push(list.with_origin(UrlOrigin(&reference.url).to_string()));
                             Outcome::Loaded { rules: blocking }
                         }
                     }
