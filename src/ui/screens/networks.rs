@@ -19,7 +19,7 @@ use crate::ui::kit::{
 };
 use crate::ui::nav::{Route, Tab};
 use crate::ui::shell::use_platform;
-use crate::ui::store::{Store, detach, use_backend, use_store};
+use crate::ui::store::{PageGate, Store, detach, use_backend, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// The saved networks the app knows now.
@@ -1500,6 +1500,7 @@ impl Component for NetworksScreen {
         let p = use_look().palette;
         let store = use_store();
         let backend = use_backend();
+        PageGate::use_until(store.networks.read().is_some());
         let networks = saved(store);
         let items: Vec<Element> = networks
             .list

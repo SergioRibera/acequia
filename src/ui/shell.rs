@@ -778,7 +778,7 @@ impl Component for Tabs {
                     rect()
                         .expanded()
                         .key(format!("{:?}{}", route, nav.depth()))
-                        .child(screens::screen(&route)),
+                        .child(screens::ScreenHost { route }),
                 ),
             )
             .maybe(!hides, |r| {

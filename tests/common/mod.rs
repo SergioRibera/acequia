@@ -225,6 +225,9 @@ impl Default for Opts {
     }
 }
 
+/// Texts on screen and their top-left corners, in logical pixels.
+pub type Frame = Vec<(String, f64, f64)>;
+
 pub struct Harness {
     pub runner: TestingRunner,
     pub backend: MockBackend,
@@ -270,11 +273,60 @@ impl Harness {
         Self::build_on(opts, backend, handle, None)
     }
 
+    /// Builds the window on the mock and records where every text sits in
+    /// each of its first `frames` frames, before anything settles.
+    pub fn recorded(opts: Opts, frames: usize) -> (Self, Vec<Frame>) {
+        let backend = MockBackend::new(opts.mock);
+        let handle = BackendHandle(Rc::new(backend.clone()));
+        let mut recorded = Vec::new();
+        let harness = Self::build_with(opts, backend, handle, None, Some((frames, &mut recorded)));
+        (harness, recorded)
+    }
+
+    /// Where every drawn text is now, in logical pixels: subtrees hidden
+    /// from assistive technology (not drawn yet) are left out.
+    pub fn frame(&self) -> Frame {
+        fn walk(node: &freya_testing::TestingNode, scale: f64, out: &mut Frame) {
+            let element = node.element();
+            let mut builder = element.accessibility().builder.clone();
+            element.finish_accessibility(&mut builder);
+            if builder.is_hidden() {
+                return;
+            }
+            if let Some(text) = text_of!(element.as_ref()) {
+                let area = node.layout().area;
+                out.push((
+                    text,
+                    f64::from(area.min_x()) / scale,
+                    f64::from(area.min_y()) / scale,
+                ));
+            }
+            for child in &node.children() {
+                walk(child, scale, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(root) = self.runner.find(|node, _| Some(node)) {
+            walk(&root, self.scale, &mut out);
+        }
+        out
+    }
+
     fn build_on(
         opts: Opts,
         backend: MockBackend,
         handle: BackendHandle,
         services: Option<PlatformHandle>,
+    ) -> Self {
+        Self::build_with(opts, backend, handle, services, None)
+    }
+
+    fn build_with(
+        opts: Opts,
+        backend: MockBackend,
+        handle: BackendHandle,
+        services: Option<PlatformHandle>,
+        record: Option<(usize, &mut Vec<Frame>)>,
     ) -> Self {
         let platform = Rc::new(Recorder::default());
         platform.allowed.set(opts.allowed);
@@ -339,6 +391,12 @@ impl Harness {
             insets_tx,
             insets,
         };
+        if let Some((frames, out)) = record {
+            for _ in 0..frames {
+                harness.runner.poll_n(Duration::from_millis(1), 1);
+                out.push(harness.frame());
+            }
+        }
         harness.settle();
         harness.link_tx = Some(link_tx);
         harness.settle();

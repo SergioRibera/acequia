@@ -19,8 +19,22 @@ use freya::prelude::*;
 use crate::backend::{BackendError, Connection, DeviceId, Enrollment, Networks, RequestId, Status};
 use crate::ui::kit::{Action, Art, Btn, StateScreen, loading};
 use crate::ui::nav::{Route, Tab};
-use crate::ui::store::{Load, Store, use_backend, use_store};
+use crate::ui::store::{Load, PageGate, Store, use_backend, use_store};
 use crate::ui::theme::{Palette, use_look};
+
+/// A route's screen with its [`PageGate`]: [`page`] keeps the body
+/// invisible until the loads it started while mounting have answered.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScreenHost {
+    pub route: Route,
+}
+
+impl Component for ScreenHost {
+    fn render(&self) -> impl IntoElement {
+        PageGate::provide();
+        screen(&self.route)
+    }
+}
 
 /// The component of a route.
 #[must_use]
@@ -193,10 +207,15 @@ pub fn open_link(store: Store, link: &str) {
 
 /// Header, scrolling body and an optional sticky action bar.
 pub fn page(header: impl IntoElement, body: Vec<Element>, bar: Option<Element>) -> Rect {
+    // Laid out from the first frame, drawn once the screen's first loads
+    // answered (no gate outside a route's host: shown at once).
+    let shown = try_consume_context::<PageGate>().is_none_or(PageGate::shown);
     let mut content = rect()
         .width(Size::fill())
         .padding((4., 16., 16., 16.))
-        .spacing(12.);
+        .spacing(12.)
+        .opacity(if shown { 1. } else { 0. })
+        .maybe(!shown, |r| r.a11y_builder(crate::ui::kit::hidden));
     for child in body {
         content = content.child(child);
     }

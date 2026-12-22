@@ -196,6 +196,107 @@ impl<T: 'static> Loader<T> {
     }
 }
 
+/// How long a screen's body waits for its first loads before it is shown
+/// anyway (the loads still in flight then show their own placeholders).
+pub const FIRST_PAINT_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Gives the executor one turn.
+struct YieldOnce(bool);
+
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            return std::task::Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
+}
+
+/// A screen's first paint.
+///
+/// Its body stays invisible (laid out, not drawn) until the loads it
+/// started while mounting have answered, so it appears whole in its final
+/// place instead of growing as each part arrives.
+#[derive(Clone, Copy)]
+pub struct PageGate {
+    pending: State<u32>,
+    shown: State<bool>,
+}
+
+impl PageGate {
+    /// Provides the gate of a screen mounting now; shown once nothing is
+    /// pending after the first frame, or after [`FIRST_PAINT_GRACE`].
+    pub fn provide() {
+        let gate = use_provide_context(|| Self {
+            pending: State::create(0),
+            shown: State::create(false),
+        });
+        use_hook(move || {
+            spawn(async move {
+                // One turn of the executor: the loads of this first frame
+                // have registered by then.
+                YieldOnce(false).await;
+                gate.show_if_idle();
+                crate::backend::sleep(FIRST_PAINT_GRACE).await;
+                let mut shown = gate.shown;
+                shown.set_if_modified(true);
+            });
+        });
+    }
+
+    /// Keeps the screen's first paint waiting until `ready` (data the
+    /// screen reads from the store rather than through [`use_load`]).
+    pub fn use_until(ready: bool) {
+        let gate = use_try_consume::<Self>();
+        let mut counted = use_state(|| gate.is_some_and(|gate| !ready && gate.begin()));
+        use_side_effect_with_deps(&ready, move |&ready| {
+            if ready && *counted.peek() {
+                counted.set(false);
+                if let Some(gate) = gate {
+                    gate.end();
+                }
+            }
+        });
+    }
+
+    /// Whether the body may be drawn (subscribes the caller).
+    #[must_use]
+    pub fn shown(self) -> bool {
+        *self.shown.read()
+    }
+
+    /// A load started while the screen is still hidden.
+    fn begin(self) -> bool {
+        if *self.shown.peek() {
+            return false;
+        }
+        let mut pending = self.pending;
+        *pending.write() += 1;
+        true
+    }
+
+    /// A load counted by [`begin`](Self::begin) answered.
+    fn end(self) {
+        let mut pending = self.pending;
+        let left = pending.peek().saturating_sub(1);
+        pending.set(left);
+        self.show_if_idle();
+    }
+
+    fn show_if_idle(self) {
+        if *self.pending.peek() == 0 {
+            let mut shown = self.shown;
+            shown.set_if_modified(true);
+        }
+    }
+}
+
 /// Loads `fetch` and keeps the result in component state.
 pub fn use_load<T: Clone + PartialEq + 'static>(
     fetch: impl Fn(&BackendHandle) -> Pending<T> + 'static,
@@ -204,15 +305,20 @@ pub fn use_load<T: Clone + PartialEq + 'static>(
     let store = use_store();
     let mut state = use_state(|| Load::<T>::Loading);
     let trigger = use_state(|| 0_u64);
+    let gate = use_try_consume::<PageGate>();
     use_side_effect(move || {
         let _ = (*trigger.read(), *store.revision.read());
         let future = fetch(&backend);
+        let counted = gate.filter(|gate| gate.begin());
         spawn(async move {
             let result = future.await;
             state.set(match result {
                 Ok(v) => Load::Ready(v),
                 Err(e) => Load::Failed(e),
             });
+            if let Some(gate) = counted {
+                gate.end();
+            }
         });
     });
     Loader { state, trigger }
@@ -232,6 +338,7 @@ pub fn use_live_load<T: Clone + PartialEq + 'static>(
     let mut state = use_state(|| Load::<T>::Loading);
     let trigger = use_state(|| 0_u64);
     let mut last = use_state(|| None::<(std::time::Instant, u64, u64)>);
+    let gate = use_try_consume::<PageGate>();
     use_side_effect(move || {
         let asked = (*trigger.read(), *store.revision.read());
         let _ = *store.live.read();
@@ -247,15 +354,21 @@ pub fn use_live_load<T: Clone + PartialEq + 'static>(
         }
         last.set(Some((now, asked.0, asked.1)));
         let future = fetch(&backend);
+        let counted = gate.filter(|gate| gate.begin());
         spawn(async move {
             let result = future.await;
             let next = match result {
-                Ok(v) => Load::Ready(v),
+                Ok(v) => Some(Load::Ready(v)),
                 // A refresh that fails keeps what was shown.
-                Err(e) if state.peek().ready().is_none() => Load::Failed(e),
-                Err(_) => return,
+                Err(e) if state.peek().ready().is_none() => Some(Load::Failed(e)),
+                Err(_) => None,
             };
-            state.set_if_modified(next);
+            if let Some(next) = next {
+                state.set_if_modified(next);
+            }
+            if let Some(gate) = counted {
+                gate.end();
+            }
         });
     });
     Loader { state, trigger }

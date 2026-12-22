@@ -32,6 +32,8 @@ mod analytics;
 mod integrations;
 #[path = "flows/live.rs"]
 mod live;
+#[path = "flows/stable.rs"]
+mod stable;
 #[path = "flows/states.rs"]
 mod states;
 use freya::prelude::{Key, NamedKey};

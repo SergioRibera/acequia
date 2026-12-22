@@ -326,6 +326,9 @@ impl StateScreen {
     }
 }
 
+/// How long a filling state waits for its room before it is drawn anyway.
+const MEASURE_PATIENCE: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl Component for StateScreen {
     fn render(&self) -> impl IntoElement {
         let look = use_look();
@@ -337,6 +340,15 @@ impl Component for StateScreen {
         let room = use_try_consume::<ScrollRoom>().filter(|_| self.fill);
         let mut offset = use_state(|| None::<f32>);
         let mut natural = use_state(|| None::<f32>);
+        // Not drawn until measured, so it never shows at its natural height
+        // and then grows; a room that never reports gives up after a moment.
+        let mut gave_up = use_state(|| false);
+        use_hook(move || {
+            spawn(async move {
+                crate::backend::sleep(MEASURE_PATIENCE).await;
+                gave_up.set(true);
+            });
+        });
         let height = room
             .and_then(ScrollRoom::height)
             .zip(*offset.read())
@@ -451,8 +463,11 @@ impl Component for StateScreen {
                     .padding((12., 0., 0., 0.))
                     .child(d)
             }));
+        let measuring = room.is_some() && height.is_none() && !*gave_up.read();
         rect()
             .width(Size::fill())
+            .opacity(if measuring { 0. } else { 1. })
+            .maybe(measuring, |r| r.a11y_builder(super::hidden))
             .map(height, |r, height| r.height(Size::px(height)))
             .on_sized(move |e: Event<SizedEventData>| {
                 if let Some(at) = room.and_then(|room| room.offset_of(&e.area)) {
