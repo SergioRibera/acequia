@@ -12,6 +12,7 @@ mod backup;
 mod blocklists;
 mod changes;
 mod devices;
+mod directory;
 mod facts;
 mod groups;
 mod invites;

@@ -15,6 +15,7 @@
 mod analytics;
 mod api;
 mod changes;
+mod directory;
 mod facts;
 mod posture;
 mod previews;
@@ -289,6 +290,11 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::Users { .. }
         | AdminCall::Groups { .. }
         | AdminCall::Devices { .. }
+        | AdminCall::Resolve(_)
+        | AdminCall::DirectoryCounts
+        | AdminCall::GroupMembers { .. }
+        | AdminCall::UserDevices { .. }
+        | AdminCall::DnsGroups { .. }
         | AdminCall::Posture { .. }
         | AdminCall::Search { .. }
         | AdminCall::Invites
@@ -482,6 +488,11 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::Devices { .. }
             | AdminCall::DeviceRename { .. }
             | AdminCall::DeviceRevoke { .. }
+            | AdminCall::Resolve(_)
+            | AdminCall::DirectoryCounts
+            | AdminCall::GroupMembers { .. }
+            | AdminCall::UserDevices { .. }
+            | AdminCall::DnsGroups { .. }
             | AdminCall::Search { .. }
             | AdminCall::Invites
             | AdminCall::InviteCreate { .. }
@@ -686,6 +697,26 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::Devices { query, cursor } => {
                 caller.require(Permission::Read)?;
                 self.device_views(&query, cursor).await
+            }
+            AdminCall::Resolve(refs) => {
+                caller.require(Permission::Read)?;
+                self.resolve(refs).await
+            }
+            AdminCall::DirectoryCounts => {
+                caller.require(Permission::Read)?;
+                self.directory_counts().await
+            }
+            AdminCall::GroupMembers { group, skip } => {
+                caller.require(Permission::Read)?;
+                self.group_member_views(group, skip).await
+            }
+            AdminCall::UserDevices { user, skip } => {
+                caller.require(Permission::Read)?;
+                self.user_device_views(user, skip).await
+            }
+            AdminCall::DnsGroups { skip } => {
+                caller.require(Permission::Read)?;
+                self.dns_group_views(skip).await
             }
             AdminCall::DeviceRename { device, name } => {
                 caller.require(Permission::People)?;

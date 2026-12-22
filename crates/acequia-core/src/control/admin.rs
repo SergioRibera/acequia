@@ -52,6 +52,8 @@ pub const NOTE_MAX: usize = 280;
 pub const PAGE_MAX: usize = 50;
 /// Results of a directory search.
 pub const SEARCH_MAX: usize = 20;
+/// Most entries one [`AdminCall::Resolve`] names, of every kind together.
+pub const RESOLVE_MAX: usize = 200;
 /// Characters of a search query.
 pub const QUERY_MAX: usize = 80;
 /// Allowed domains per group.
@@ -647,6 +649,66 @@ pub enum AdminCall {
         /// The UTC day, as days since the epoch.
         day: u32,
     },
+
+    // --- Large directories ---
+    /// The people, groups and devices behind these ids, at most
+    /// [`RESOLVE_MAX`]: what a screen needs to name what it shows without
+    /// listing the directory. Ids of nothing (deleted, never existed,
+    /// another organization's) are left out of the answer. Any role.
+    Resolve(DirectoryRefs),
+    /// How many people, groups, devices and blocklists there are. Any
+    /// role.
+    DirectoryCounts,
+    /// The people and devices in a group directly, by name,
+    /// [`PAGE_MAX`] per page. Any role.
+    GroupMembers {
+        /// The group.
+        group: GroupId,
+        /// Members to skip: the ones already read.
+        skip: u32,
+    },
+    /// The devices a person holds (not revoked), by name, [`PAGE_MAX`]
+    /// per page, as [`AdminReply::Devices`]. Any role.
+    UserDevices {
+        /// The person.
+        user: UserId,
+        /// Devices to skip: the ones already read.
+        skip: u32,
+    },
+    /// The groups whose DNS is filtered (a profile, lists or allowed
+    /// domains), by name, [`PAGE_MAX`] per page. Any role.
+    DnsGroups {
+        /// Groups to skip: the ones already read.
+        skip: u32,
+    },
+}
+
+/// Ids to read ([`AdminCall::Resolve`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryRefs {
+    /// People.
+    pub users: Vec<UserId>,
+    /// Groups.
+    pub groups: Vec<GroupId>,
+    /// Devices, revoked ones included.
+    pub devices: Vec<DeviceId>,
+}
+
+impl DirectoryRefs {
+    /// How many ids it names.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.users
+            .len()
+            .saturating_add(self.groups.len())
+            .saturating_add(self.devices.len())
+    }
+
+    /// Whether it names nothing.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// Groups one invitation may name.
@@ -1826,6 +1888,70 @@ pub enum AdminReply {
     AnalyticsMoreDomains(AnalyticsMoreDomainsView),
     /// [`AdminCall::AnalyticsExportParquet`]: the file.
     AnalyticsParquet(Vec<u8>),
+    /// [`AdminCall::Resolve`]: what was found, in no particular order.
+    Resolved(Box<DirectoryEntries>),
+    /// [`AdminCall::DirectoryCounts`].
+    DirectoryCounts(DirectoryCounts),
+    /// [`AdminCall::GroupMembers`].
+    GroupMembers {
+        /// The page.
+        members: Vec<MemberView>,
+        /// Members in all.
+        total: u32,
+    },
+    /// [`AdminCall::DnsGroups`].
+    DnsGroups(Vec<DnsGroupView>),
+}
+
+/// The entries behind the ids of an [`AdminCall::Resolve`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryEntries {
+    /// People.
+    pub users: Vec<UserView>,
+    /// Groups.
+    pub groups: Vec<GroupEntry>,
+    /// Devices.
+    pub devices: Vec<DeviceView>,
+}
+
+/// A group and how many people are in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupEntry {
+    /// The group.
+    pub group: GroupView,
+    /// People in it directly.
+    pub people: u32,
+}
+
+/// Sizes of the directory ([`AdminCall::DirectoryCounts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryCounts {
+    /// People, guests included.
+    pub users: u32,
+    /// Groups.
+    pub groups: u32,
+    /// Devices in the network: neither revoked nor waiting for approval.
+    pub devices: u32,
+    /// Different blocklists the groups apply.
+    pub blocklists: u32,
+}
+
+/// Who or what a [`MemberView`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GroupMember {
+    /// A person.
+    User(UserId),
+    /// One device.
+    Device(DeviceId),
+}
+
+/// Someone or something in a group directly.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberView {
+    /// The person or device.
+    pub member: GroupMember,
+    /// Its name.
+    pub name: String,
 }
 
 /// The session's user's account ([`AdminCall::MyAccount`]).

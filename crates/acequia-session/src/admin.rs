@@ -4,11 +4,12 @@
 //! with [`AdminError::Forbidden`](acequia_core::control::admin::AdminError).
 
 use acequia_core::control::admin::{
-    AdminCall, AdminReply, Change, ChangeRequestView, DeviceView, DnsGroupView, DnsProfileSpec,
-    DnsProfileView, ExitNodeView, Explanation, GroupView, InviteTargetSpec, InviteView, MyAccount,
-    OrgSettings, PendingDeviceView, PostureView, Preview, RequestBox, RequestDetail, RoleMember,
-    RuleFilter, RuleSummary, SearchHit, SearchScope, SelfAccess, SelfTarget, ShareView, Submitted,
-    UserView, VersionView, WhoAmI,
+    AdminCall, AdminReply, Change, ChangeRequestView, DeviceView, DirectoryCounts,
+    DirectoryEntries, DirectoryRefs, DnsGroupView, DnsProfileSpec, DnsProfileView, ExitNodeView,
+    Explanation, GroupView, InviteTargetSpec, InviteView, MemberView, MyAccount, OrgSettings,
+    PendingDeviceView, PostureView, Preview, RequestBox, RequestDetail, RoleMember, RuleFilter,
+    RuleSummary, SearchHit, SearchScope, SelfAccess, SelfTarget, ShareView, Submitted, UserView,
+    VersionView, WhoAmI,
 };
 use acequia_core::{
     ChangeRequestId, DeviceId, DeviceName, GroupId, InviteCode, InviteId, InviteLink, Protocol,
@@ -95,6 +96,26 @@ calls! {
     /// A page of devices matching `query`.
     fn devices(query: String, cursor: Option<DeviceId>) -> Vec<DeviceView> {
         AdminCall::Devices { query, cursor }, AdminReply::Devices(devices) => devices
+    }
+    /// The entries behind ids, at most `RESOLVE_MAX`.
+    fn resolve(refs: DirectoryRefs) -> DirectoryEntries {
+        AdminCall::Resolve(refs), AdminReply::Resolved(entries) => *entries
+    }
+    /// How large the directory is.
+    fn directory_counts() -> DirectoryCounts {
+        AdminCall::DirectoryCounts, AdminReply::DirectoryCounts(counts) => counts
+    }
+    /// A page of a group's direct members and how many there are.
+    fn group_members(group: GroupId, skip: u32) -> (Vec<MemberView>, u32) {
+        AdminCall::GroupMembers { group, skip }, AdminReply::GroupMembers { members, total } => (members, total)
+    }
+    /// A page of the devices a person holds.
+    fn user_devices(user: UserId, skip: u32) -> Vec<DeviceView> {
+        AdminCall::UserDevices { user, skip }, AdminReply::Devices(devices) => devices
+    }
+    /// A page of the groups whose DNS is filtered.
+    fn dns_groups(skip: u32) -> Vec<DnsGroupView> {
+        AdminCall::DnsGroups { skip }, AdminReply::DnsGroups(groups) => groups
     }
     /// Renames a device.
     fn rename_device(device: DeviceId, name: DeviceName) -> DeviceView {

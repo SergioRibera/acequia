@@ -334,7 +334,7 @@ impl<C: Clock> Coordinator<C> {
         }))
     }
 
-    fn view_of(device: Device, exits: &BTreeMap<DeviceId, ExitState>) -> DeviceView {
+    pub(super) fn view_of(device: Device, exits: &BTreeMap<DeviceId, ExitState>) -> DeviceView {
         DeviceView {
             id: device.id,
             exit: exits.get(&device.id).copied(),
@@ -347,7 +347,7 @@ impl<C: Clock> Coordinator<C> {
         }
     }
 
-    async fn exit_states(&self) -> Result<BTreeMap<DeviceId, ExitState>, Error> {
+    pub(super) async fn exit_states(&self) -> Result<BTreeMap<DeviceId, ExitState>, Error> {
         let mut tx = self.store.read().await?;
         let exits = tx.exit_nodes(self.org).await?;
         tx.commit().await?;
