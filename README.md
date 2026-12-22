@@ -3,7 +3,8 @@
 Self-hosted, open source mesh VPN with policy-driven access and DNS filtering
 
 Multi-platform application built on [istmo](https://crates.io/crates/istmo):
-one Rust crate drives Android iOS desktop.
+one Rust crate drives the desktop app, the client service and the Android
+app (see [Platforms](#platforms) for what is supported).
 
 Author: Sergio Ribera <contact@sergioribera.rs>
 License: MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT),
@@ -11,6 +12,46 @@ License: MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT),
 package as `THIRD-PARTY-NOTICES.html`, `just notices` writes them).
 Security reports: [SECURITY.md](SECURITY.md). Privacy policy:
 [PRIVACY.md](PRIVACY.md).
+
+## Platforms
+
+| Platform | Status | What that means |
+|---|---|---|
+| Linux (x86_64, aarch64): client, node, coordinator | **Supported** | Built, installed and tested on every release ([docs/ops/install.md](docs/ops/install.md#supported-distributions)). The coordinator on SQLite or Postgres. |
+| Android | **Supported** | APKs and `.aab` on every release. |
+| macOS (Apple silicon) | **Preview** | Built, packaged and compile-checked; never run in production. |
+| Windows (x86_64) | **Preview** | Built, packaged and compile-checked; never installed or run in production. |
+| iOS | **Not available** | Does not compile (see below). |
+
+What "preview" means today (from the decision log in [AGENTS.md](AGENTS.md)):
+
+- **Runtime untested.** The client service, the app and the coordinator
+  build and pass clippy for macOS and Windows, but the tunnel device,
+  routes, system DNS (resolver files, NRPT), launchd and the Windows
+  service manager, the socket bypass for exit nodes, pf anchors and the
+  Wintun driver have never run there (AGENTS.md: "Runtime on macOS and
+  Windows is untested", "Not installed on Windows").
+- **Posture reports only the client version** on macOS and Windows: no
+  disk encryption, firewall or OS-update check, so a rule that requires
+  them denies every Mac and Windows device (AGENTS.md, service relay entry
+  of 2026-12-15).
+- **Windows refuses to be an exit node** (`exit.enabled` is a
+  configuration error): its NAT has none of the guards Linux and macOS
+  install (AGENTS.md, "Node hardening"). macOS exit serving (`pf`) only
+  builds.
+- **Key files on Windows inherit the state directory's ACL** (no
+  owner-only ACL helper in istmo yet). The Windows coordinator is
+  preview-only and requires the explicit preview opt-in documented in
+  [docs/ops/install.md](docs/ops/install.md#windows-coordinator-preview).
+- **Installers may be unsigned.** macOS `.pkg`s are signed and notarized
+  and Windows installers Authenticode-signed only when the release had
+  the certificates; the release notes say which
+  ([docs/ops/release-signing.md](docs/ops/release-signing.md)).
+
+**iOS is not available.** The app does not compile for iOS until Freya
+stops depending on `rfd` there ([docs/upstream.md](docs/upstream.md),
+"Freya: no rfd on iOS"); the packet tunnel extension was never built or
+run on a device. No iOS build is released.
 
 ## Install
 
@@ -30,6 +71,7 @@ curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/inst
 curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh -s -- coordinator
 ```
 
+macOS and Windows are **preview** builds ([Platforms](#platforms)).
 Windows (PowerShell, as an administrator for the MSI):
 
 ```powershell
@@ -80,7 +122,8 @@ the same links.
 ## Selected features
 
 - Archetype: `app`
-- Platforms: android ios desktop
+- Platforms: Linux and Android supported; macOS and Windows preview; iOS
+  not available ([Platforms](#platforms))
 - CI: github-actions 
 - Plugins: AppLifecycle DeepLinks istmo-opener 
 - UI framework: `freya` (see `src/app.rs`)
@@ -96,7 +139,7 @@ cargo build         # also runs build.rs: Kotlin / Swift glue, istmo doctor
 git add Cargo.lock   # Nix builds and releases read the locked versions
 just run            # desktop shell
 just build-android  # debug APK (Gradle runs cargo for every ABI)
-just build-ios      # xcodegen + simulator build (Xcode runs cargo)
+just build-ios      # xcodegen + simulator build; fails today (docs/upstream.md)
 just bundle-desktop # deb/rpm/arch/pkg installers of every product via nix-bundle-app
 ```
 
@@ -143,7 +186,7 @@ wires its client in Rust and registers its native backend.
 Three desktop products, each a native installer that registers and
 starts its service:
 
-| Product | Contents | Linux | macOS | Windows |
+| Product | Contents | Linux (supported) | macOS (preview) | Windows (preview) |
 |---|---|---|---|---|
 | `acequia` (client) | `acequia` (app and command line), `acequia-service` | deb, rpm, Arch | pkg | msi, nsis |
 | `acequia-node` | `acequia` (command line only), `acequia-service`, no GUI library | deb, rpm, Arch | pkg | msi, nsis |
@@ -153,7 +196,8 @@ Linux: x86_64 and aarch64; macOS: Apple silicon (nixpkgs dropped
 x86_64-darwin); Windows: x86_64, cross-built from Linux with the MSVC SDK
 (`nix/windows.nix`). The client and the node ship the same service and
 conflict with each other. Android ships per-ABI and universal APKs and a
-Play Store `.aab`.
+Play Store `.aab`. macOS and Windows are preview builds and iOS is not
+released ([Platforms](#platforms)).
 
 `nix/targets.nix` lists what gets built: products and formats per system,
 and the Android ABIs. `nix run .#matrix` turns it into the matrix
@@ -173,7 +217,9 @@ workflow by hand with a tag:
   Linux), through the attic cache at `cache.sergioribera.rs`;
 - builds the APKs and the `.aab` in the Android dev shell
   (`nix develop .#android`);
-- signs when the secrets exist, and ships unsigned otherwise:
+- signs when the secrets exist, and ships unsigned otherwise (every
+  secret and what happens without it:
+  [docs/ops/release-signing.md](docs/ops/release-signing.md)):
   `ANDROID_KEYSTORE_B64` / `ANDROID_STORE_PASSWORD` / `ANDROID_KEY_ALIAS` /
   `ANDROID_KEY_PASSWORD` (release keystore; without it the debug key),
   `APPLE_CERTIFICATE_P12_BASE64` / `APPLE_CERTIFICATE_PASSWORD` (Developer
@@ -186,14 +232,19 @@ workflow by hand with a tag:
   `GPG_PASSPHRASE` (`SHA256SUMS.asc`); `ATTIC_TOKEN` pushes to the cache;
 - publishes the GitHub release with the installers, `install.sh`,
   `install.ps1`, `SHA256SUMS`, notes from git-cliff (`cliff.toml`; a
-  hand-written `release-notes/<tag>.md` wins) and `latest.json`: every
+  hand-written `release-notes/<tag>.md` wins), the platform status and
+  install section of `.github/release-notes.md`, which also says which
+  platforms shipped unsigned, and `latest.json`: every
   file with product, platform, arch, kind, size and sha256, ready for an
   in-app update check. Tags with a `-` are pre-releases.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy` and
-`cargo test --workspace --all-targets` on Linux and macOS, an MSRV check,
-the release APK in the Android dev shell, an iOS simulator build, every
-Linux installer with the install scripts (`nix build .#bundles
-.#install-scripts`) and actionlint. Releases fire on `v*` tags.
+`.github/workflows/ci.yml` runs `just lint`, the tests in four groups,
+the coordinator on Postgres, the end-to-end tests in network namespaces,
+clippy for the Android targets and the debug APK, `cargo deny` and the
+third-party notices, the fuzz targets' build, every Linux installer with
+the install scripts (`nix build .#bundles .#install-scripts`) and
+actionlint. macOS and Windows get clippy and the platform-neutral tests
+only, labelled preview; nothing builds the iOS app. Releases fire on `v*`
+tags.
