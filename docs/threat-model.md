@@ -1,0 +1,196 @@
+# Threat model
+
+What acequia protects, from whom, where the trust boundaries are, what is
+in place, and what is not. Decisions are cited by the date and title of
+their entry in AGENTS.md's decision log; architecture in
+[design.md](design.md). Report vulnerabilities as [SECURITY.md](../SECURITY.md)
+says.
+
+## Assets
+
+| Asset | Where | Loss means |
+|---|---|---|
+| Organization key (`org.key`, Ed25519) | coordinator state directory, every replica | forging device records: any key accepted as any device |
+| Coordinator transport key (`coordinator.key`, X25519) | same | impersonating the control plane and the relay to every node |
+| Integrations key (`integrations.key`) | same | reading webhook signing secrets from a database dump |
+| Database | SQLite file or Postgres | directory, policy and history, invite and token verifiers (not the secrets), sealed webhook secrets, audit; never underlay endpoints |
+| Device keys (`device.key` per saved network) | client service state directory (root, `0600`) | impersonating that device until it is revoked |
+| Invite codes and links, API tokens, webhook secrets, login codes | shown once, bearer secrets | registering a device, calling the admin API, forging webhook events |
+| OIDC/OAuth client secrets | coordinator configuration | signing in through the coordinator's client at the provider |
+| Tunneled traffic and DNS queries | between devices, through relays and exit nodes | confidentiality and integrity of what the mesh carries |
+| Underlay endpoints (devices' real addresses) | coordinator memory only | locating people's devices |
+| Who may reach what | policy, netmaps | lateral movement inside the organization |
+
+## Trust boundaries and actors
+
+```
+ phones ─┐                                   ┌─ replica B ─┐
+ desktops├─ zudp (UDP 7447) ── replica A ────┤  zudp link  ├── shared Postgres
+ servers ┘        │                          └─────────────┘
+    │  data plane (zudp, IK) ── peer devices, relay (UDP 7448), exit nodes
+    │
+ local users ── IPC socket ── acequia-service (root) ── OS: TUN, routes, DNS, firewall
+ browsers ── TLS proxy ── web endpoint (/invite, /auth/callback, /api/v1) ── providers
+```
+
+| Actor | Trusted for | Not trusted for |
+|---|---|---|
+| Coordinator (any replica) | identities, policy, netmaps, introductions, relaying between related devices | reading traffic (it never holds data-plane session keys), learning traffic contents through the relay |
+| Other replicas | the same (they hold the same keys) | nothing less: a compromised replica is a compromised control plane |
+| Database administrator | availability | secrets: keys are not in the database; verifiers only for invites and tokens; webhook secrets sealed |
+| Peer devices | the traffic the policy lets them send | anything else: every packet is checked against the authenticated sender |
+| Relay | forwarding encrypted datagrams | contents, and connecting devices the policy keeps apart |
+| Exit node | forwarding its users' internet traffic (it sees it in clear, like any VPN server) | reaching its own LAN or host on their behalf unless configured |
+| OS administrator (root) | everything on that machine, including stopping the service | n/a: this is the OS's trust boundary |
+| Local non-admin users | reading status, peers, DNS and logs | changing the device, unless they are its operator |
+| Organization admins | what their role permits | approving their own changes; acting beyond their role's reach |
+| Identity providers | asserting `(issuer, subject)` | emails (never used to link accounts) |
+| Phones' OS | the VPN entry point, key storage of the app's process | n/a |
+
+## Attacker models
+
+1. **Network attacker** on the path between a device and the coordinator,
+   relay or a peer (coffee-shop Wi-Fi, an ISP).
+2. **Internet attacker** reaching the coordinator's public ports and web
+   host with no credentials.
+3. **Malicious or compromised member device** holding a valid key and some
+   access.
+4. **Malicious local user** on a shared desktop or server.
+5. **Malicious or careless admin** within an organization.
+6. **Holder of a leaked secret**: invite link, API token, webhook secret,
+   device key, backup.
+7. **Hostile coordinator** named by a phishing invite link.
+8. **Compromised coordinator host or database**.
+
+## Mitigations in place
+
+### Transport and identity
+
+- Control and data plane are zudp with Noise: XX on the control socket,
+  where the handshake proves the device key, and IK-only with a key
+  allowlist on the data plane. Nodes pin the coordinator key from the
+  invite; a different key fails the handshake. (2026-12-14 "Control
+  transport", "Coordinator transport key in its own file"; 2026-12-15
+  "The zudp data plane in the client service".)
+- Device records are signed by the organization key and verified by
+  every node before use. (2026-12-14 "Identity encodings";
+  2026-12-15 "Ids of the home organization travel without their
+  `OrgId`".)
+- Overlay addresses are derived from ids, never assigned; IPv6 sources
+  must be the sender's derived address and IPv4 sources are rewritten
+  from the authenticated session, never read from the packet.
+  (2026-12-13 "Overlay addresses are derived"; 2026-12-15 "IPv4 aliases
+  travel as IPv4".)
+- Invite links pin the organization and coordinator keys; a coordinator
+  presenting other keys is refused before the code is sent. The name in a
+  link is a claim the app shows as one. (2026-12-15 "Invite links
+  implement design/invites.md".)
+- Key files are `0600` in `0700` directories, created exclusively, and
+  refused when readable by others; secrets are zeroized. (2026-12-14
+  "Organization key in its own file"; 2026-12-15 "Coordinator hardening".)
+
+### Policy enforcement
+
+- The coordinator sends each node only the peers its policy allows; the
+  receiver filters every inbound packet by the sender's identity and its
+  rules (indexed filter, connection tracking keyed by peer identity).
+  (2026-12-14 "Policy compilation is indexed by scope"; 2026-12-15
+  "Inbound filter indexed per peer".)
+- Peers on demand: `Connect` and `Lookup` answer only allowed pairs;
+  denied, unknown and offline look alike; pairs are revalidated on every
+  revision and torn down at once. (2026-12-15 "Peers on demand
+  implemented in the control plane".)
+- The relay carries frames only between devices with control sessions on
+  that replica that are related by policy. (2026-12-15 "The coordinator
+  relays data-plane sessions on a socket of its own".)
+- Revocation removes a device from every netmap, ends its sessions and
+  revokes its data-plane key at peers.
+
+### Exit nodes
+
+- Forwarding only for the coordinator's `exit_users`, per packet from the
+  authenticated key; public destinations only; kernel guards keep users
+  off the host's other addresses and networks; flow caps per user.
+  Windows refuses to serve. (2026-12-15 "Security review of exit
+  forwarding", "Node hardening".)
+- Clients keep their own sockets out of the full tunnel per socket, never
+  by destination, so a peer cannot pull traffic out of the tunnel by
+  reporting an endpoint. (2026-12-15 "Exit-node clients keep their own
+  sockets out of the tunnel by socket"; rejected path "Host routes for
+  peer-reported endpoints".)
+
+### Local machine
+
+- The service's IPC is open to every local user and authorized per
+  request from OS credentials: reads for everyone, changes for
+  administrators and the operator; bounded sizes and connections.
+  (2026-12-14 "Daemon IPC is open to every local user"; 2026-12-15
+  "Service IPC"; 2026-12-16 "Any local user joins a device nobody holds".)
+- Invite codes on the command line can be read from standard input
+  instead of argv.
+- The coordinator runs with a dynamic user and only `CAP_NET_ADMIN` and
+  `CAP_NET_BIND_SERVICE` under systemd sandboxing. (Rejected path
+  "The coordinator service runs with the least identity each OS allows".)
+
+### Coordinator surfaces
+
+- Unauthenticated sessions have budgets per replica and per source;
+  invites are checked before taking locks; failed redemptions, joins and
+  logins are limited per source. (2026-12-15 "Coordinator hardening";
+  2026-12-16 "Open enrollment and its limits".)
+- Admin API: every call checks a permission; ids of other organizations
+  are unknown; approvals are decided inside the write under the
+  organization lock; people admins cannot reach role holders. (2026-12-15
+  "Security review of the admin surface"; "Directory reach decided in the
+  write".)
+- Provider sign-in: the coordinator is the confidential client; PKCE
+  towards the provider and towards the app; the login is handed back only
+  to a loopback or `acequia://` redirect on the device that started it and
+  bound to its key; identities are keyed by `(issuer, subject)`, never
+  email. (2026-12-16 "Provider sign-in", "Security review of open
+  enrollment and provider sign-in".)
+- HTTP API: hashed tokens with scopes under a role, IP allowlists read
+  from one configured forwarding header of trusted proxies only,
+  per-token and per-address budgets, idempotency keys, activity log
+  without bodies. (2026-12-16 "API tokens and the HTTP admin API";
+  rejected path "The API reads one configured forwarding header".)
+- Outbound requests the coordinator makes for others (blocklists,
+  webhooks) go only to public addresses unless the operator opts out, and
+  follow no redirects to private ones. (2026-12-15 "One download guard
+  for nodes and coordinators"; 2026-12-16 "Webhooks".)
+
+### Privacy
+
+- Underlay endpoints live only in replica memory, are never persisted and
+  never logged; logs name sessions and device ids, not addresses, query
+  names only at debug level. (2026-12-14 "Endpoints and session messages
+  go through a per-replica router"; [PRIVACY.md](../PRIVACY.md).)
+- Metrics carry only closed label sets ([ops/metrics.md](ops/metrics.md)).
+- Webhooks default to identifiers only.
+
+### Supply chain and verification
+
+- `cargo deny` (licences, advisories, sources), fuzz targets for every
+  parser of untrusted input run nightly, property tests compare the
+  policy compiler with Cedar's evaluator, end-to-end tests in network
+  namespaces, package install tests. (2026-12-21 "CI runs what the
+  release claims".)
+
+## Residual risks
+
+| Risk | Why it stays | Tracked |
+|---|---|---|
+| A compromised coordinator (or any replica, or `org.key`) controls the organization: it can add devices and rewrite policy | the control plane is trusted by design; there is no transparency log or out-of-band device approval | C-10 (key rotation), design.md open questions |
+| Device keys never expire or rotate; a stolen laptop works until revoked | no re-authentication policy yet | S-12 |
+| No external security audit | internal reviews only | C-9 |
+| Posture is self-reported | no attestation | S-14 |
+| Phishing links pin the attacker's keys, which then verify | a link is what the person chose to trust; the app shows domain, host and fingerprints | design/invites.md |
+| Exit nodes see their users' internet traffic in clear | inherent to an exit node | — |
+| Root on a device can stop the service or read its keys | the OS trust boundary; phones need MDM to enforce always-on | 2026-12-21 "Conexión bloqueada" |
+| The web endpoint relies on the operator's TLS proxy and HSTS | no built-in TLS | C-7 ([ops/tls-proxy.md](ops/tls-proxy.md)) |
+| Rate limits are per replica, so N replicas allow N times as much | limits live in memory | C-15 |
+| Open enrollment can be flooded by a distributed attacker | limits are per source; approval mode is the control | 2026-12-16 "Security review of open enrollment" |
+| Windows: key files inherit the state directory's ACL | istmo lacks an owner-only ACL helper | S-9, C-11 |
+| macOS and Windows services never ran; their guards are compile-checked only | no run-time testing | S-8 |
+| A direct sender's packet may be attributed to a session that replaced another at the same address within one batch | zudp session table timing; both keys are allowed peers | 2026-12-15 "Security review of the data plane" |
+| Packages run only on glibc 2.39 / 2.44 and newer | builds link nixpkgs' glibc | S-5 ([ops/install.md](ops/install.md)) |

@@ -1,0 +1,76 @@
+# Administering a network
+
+Administration happens in the app (the Admin tab, shown to people who hold
+a role) or with `acequia admin …` on a device you operate. Both act as
+that device's owner and the coordinator checks that person's roles on
+every call. The coordinator's own command line (`acequia-coordinator …`,
+root on the coordinator host) acts as the operator: it bypasses roles and
+approvals, and is meant for setup and emergencies.
+
+## Roles
+
+| Role | May |
+|---|---|
+| Owner (Propietario) | everything, including roles, organization settings, API tokens and webhooks |
+| Network admin (Admin de red) | access rules, DNS profiles, exit nodes, shares, restore and undo |
+| People admin (Admin de personas) | users, groups, invitations, devices and memberships of people without roles |
+| Auditor | read everything |
+
+Every role can read. A change made as a role that has more than one
+member becomes a **request** another member of that role (or an owner)
+approves; nobody approves their own. The first owner is the user `owner`
+of the coordinator's first invite ([../ops/install.md](../ops/install.md));
+more: `acequia-coordinator role add <user> owner`.
+
+## Access rules
+
+Nothing is reachable until a rule allows it. A rule says who (an
+organization, groups, users or devices, with exceptions) may reach what
+(the same, plus "their own devices" or "the internet through an exit
+node"), optionally on given ports, at given times, and only from devices
+meeting posture checks (disk encryption, firewall, an up-to-date OS,
+screen lock, a minimum client version). A block rule wins over every
+allow.
+
+```sh
+acequia admin rules
+acequia admin preview create --name "devs to staging" --who group:devs --to group:staging --port tcp:22 --port tcp:443
+acequia admin submit --note "release work" create --name "devs to staging" --who group:devs --to group:staging --port tcp:22
+acequia admin requests --box to-approve
+acequia admin request <id>
+acequia admin approve <id>
+acequia admin explain laptop-ana db-1 --port tcp:5432
+```
+
+`preview` shows who gains and loses access and how many devices get a new
+netmap before anything is applied. Every applied change is a policy
+version in the history, with author, approver and impact; undo and
+restore are changes too.
+
+## People and devices
+
+- **Invite**: the app's Invitations screen, or
+  `acequia-coordinator invite create --name ana --group devs --qr`. The
+  link is shown once; it expires after a week and registers one device by
+  default. `--approval` makes the devices it registers wait for an admin.
+- **Approve or reject** waiting devices: the app's approvals screen, or
+  `acequia-coordinator device pending|approve|reject`.
+- **Revoke** a device (it leaves every netmap at once, its sessions end):
+  the app, or `acequia-coordinator device revoke <device>`.
+- **Groups**: `acequia-coordinator group add|add-user|nest …`; rules
+  refer to groups, so membership is how access follows people.
+- **Lock the connection on** for members (owners): the organization
+  settings, or `acequia-coordinator settings set --lock-connection true`.
+
+## Exit nodes and DNS
+
+A device offers itself as an exit node (`acequia exit advertise`), a
+network admin approves it, and a rule grants the internet through it
+([exit-nodes.md](exit-nodes.md)). DNS profiles assign blocklists and
+allowed domains per group; devices download pinned lists themselves.
+
+## Integrations
+
+Owners create API tokens and webhooks from the app (Integraciones).
+Tokens call `https://<web host>/api/v1` ([../api/README.md](../api/README.md));
+webhooks deliver signed events, by default identifiers only.

@@ -63,6 +63,20 @@ link; without it the file holds the code, the coordinator key and the
 `acequia login '<link>'` registers the device; the desktop app opens
 the same links.
 
+## Documentation
+
+- Operators: [install](docs/ops/install.md), [configuration
+  reference](docs/ops/configuration.md), [TLS proxy](docs/ops/tls-proxy.md),
+  [identity providers](docs/ops/providers.md), [upgrade](docs/ops/upgrade.md),
+  [backup and restore](docs/ops/backup.md), [metrics](docs/ops/metrics.md),
+  [HTTP API](docs/api/README.md).
+- Users and admins: [joining](docs/user/join.md), [exit
+  nodes](docs/user/exit-nodes.md), [several networks](docs/user/networks.md),
+  [administering](docs/user/admin.md).
+- Security: [threat model](docs/threat-model.md), [SECURITY.md](SECURITY.md).
+- Design: [docs/design.md](docs/design.md), decision log in
+  [AGENTS.md](AGENTS.md).
+
 ## Selected features
 
 - Archetype: `app`
