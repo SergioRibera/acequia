@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{ClientMessage, ProtocolVersion, ReplicaMessage, ServerMessage, VersionRange};
-use crate::{OrgId, wire};
+use crate::{OrgId, shape, wire};
 
 mod sealed {
     pub trait Sealed {}
@@ -54,7 +54,8 @@ pub enum EncodeError {
 
 /// Why bytes are not a valid frame. The session should be closed (after
 /// answering [`super::ControlError::UnsupportedVersion`] when that is the
-/// cause).
+/// cause), except after [`DecodeError::Unsupported`], which the receiver
+/// answers or skips (docs/compatibility.md).
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
     /// The frame does not even hold a version header.
@@ -83,6 +84,16 @@ pub enum DecodeError {
     TrailingBytes {
         /// How many.
         count: usize,
+    },
+    /// The message is a variant a newer peer appended to `version`
+    /// (docs/compatibility.md); this build does not know it. The frame is
+    /// well formed as far as this build can tell: the session may go on.
+    #[error("{version} control message variant {index} is newer than this build")]
+    Unsupported {
+        /// Version in the frame.
+        version: ProtocolVersion,
+        /// Index of the unknown variant.
+        index: u32,
     },
 }
 
@@ -157,8 +168,13 @@ impl<M: Message> Envelope<M> {
                 supported,
             });
         }
-        let (message, rest) = wire::scoped(home, || postcard::take_from_bytes::<M>(body))
-            .map_err(|source| DecodeError::Body { version, source })?;
+        let (message, rest) =
+            wire::scoped(home, || postcard::take_from_bytes::<M>(body)).map_err(|source| {
+                match shape::unknown_variant::<M>(body) {
+                    Some(index) => DecodeError::Unsupported { version, index },
+                    None => DecodeError::Body { version, source },
+                }
+            })?;
         if !rest.is_empty() {
             return Err(DecodeError::TrailingBytes { count: rest.len() });
         }

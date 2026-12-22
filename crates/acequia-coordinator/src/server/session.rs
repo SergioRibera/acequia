@@ -549,6 +549,11 @@ impl<C: Clock + 'static> Session<C> {
             Err(DecodeError::UnsupportedVersion { .. }) => {
                 return self.unsupported_version().await;
             }
+            // A newer node: refuse that message, keep the session.
+            Err(DecodeError::Unsupported { index, .. }) => {
+                tracing::debug!(session = %self.id, index, "control message newer than this build");
+                return self.error(ControlError::UnexpectedMessage).await;
+            }
             Err(error) => {
                 tracing::debug!(session = %self.id, %error, "malformed control frame");
                 return Flow::Close;

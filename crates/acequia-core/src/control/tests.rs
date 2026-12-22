@@ -494,3 +494,39 @@ fn replica_debug_hides_endpoints() {
     assert!(!format!("{message:?}").contains("192.0.2.1"));
     assert_eq!(ReplicaId([0xab; 16]).to_string(), "ab".repeat(16));
 }
+
+/// A message a newer peer appended to version 1 is recognised as such,
+/// whichever direction it travels.
+#[test]
+fn appended_variants_decode_as_unsupported() {
+    fn newer<M: Message>() -> Vec<u8> {
+        let known = crate::shape::enum_variants::<M>().unwrap().len();
+        vec![1, u8::try_from(known).unwrap(), 0, 0]
+    }
+    fn index<M: Message>() -> u32 {
+        match Envelope::<M>::decode(&newer::<M>(), None) {
+            Err(DecodeError::Unsupported {
+                version: ProtocolVersion::V1,
+                index,
+            }) => index,
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    }
+    assert_eq!(
+        index::<ClientMessage>(),
+        u32::from(newer::<ClientMessage>()[1])
+    );
+    assert_eq!(
+        index::<ServerMessage>(),
+        u32::from(newer::<ServerMessage>()[1])
+    );
+    assert_eq!(
+        index::<ReplicaMessage>(),
+        u32::from(newer::<ReplicaMessage>()[1])
+    );
+    // A known variant with a broken body stays malformed.
+    assert!(matches!(
+        Envelope::<ServerMessage>::decode(&[1, 1, 0xff], None),
+        Err(DecodeError::Body { .. })
+    ));
+}
