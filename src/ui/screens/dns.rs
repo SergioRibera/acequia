@@ -242,7 +242,11 @@ impl Component for BlockedRow {
             .cross_align(Alignment::center())
             .spacing(10.)
             .width(Size::fill())
-            .min_height(Size::px(if look.form.is_phone() { 52. } else { 48. }))
+            .height(Size::px(
+                if look.form.is_phone() { 52. } else { 48. }
+                    + crate::ui::kit::grow(13.)
+                    + crate::ui::kit::grow(12.),
+            ))
             .padding((0., 12.))
             .background(if hovered { p.sunken } else { p.surface })
             .a11y_alt(if self.action.is_some() {

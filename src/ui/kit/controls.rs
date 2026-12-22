@@ -225,7 +225,9 @@ impl Component for Btn {
             .center()
             .spacing(if self.small { 6. } else { 8. })
             // Grows with the system's text size instead of clipping it.
-            .min_height(Size::px(height))
+            .height(Size::px(
+                height + crate::ui::kit::grow(if self.small { 13. } else { 14. }),
+            ))
             .padding((
                 0.,
                 if self.fill {
@@ -661,7 +663,7 @@ impl Component for ChipItem {
             .cross_align(Alignment::center())
             .spacing(4.)
             .width(Size::px(width))
-            .min_height(Size::px(26.))
+            .height(Size::px(26. + crate::ui::kit::grow(12.)))
             .padding((
                 0.,
                 if removable { 6. } else { 10. },
@@ -702,8 +704,8 @@ impl Component for ChipItem {
         };
         let el = if target > 0. {
             rect()
-                .min_height(Size::px(target))
-                .min_width(Size::px(target))
+                .height(Size::px(target + crate::ui::kit::grow(12.)))
+                .width(Size::px(width.max(target)))
                 .center()
                 .child(el)
         } else {
@@ -793,7 +795,13 @@ impl Component for Segmented {
             .horizontal()
             .content(Content::flex())
             .width(Size::fill())
-            .min_height(Size::px(look.form.target().max(32.)))
+            .height(Size::px(
+                if look.form.is_phone() {
+                    look.form.target() + 4.
+                } else {
+                    32.
+                } + crate::ui::kit::grow(13.),
+            ))
             .padding(2.)
             .spacing(2.)
             .corner_radius(8.)
@@ -829,7 +837,7 @@ impl Component for Segment {
         let hovered = *state.hovered.read();
         let mut el = rect()
             .width(Size::flex(1.))
-            .min_height(Size::px(look.form.target().max(32.) - 4.))
+            .height(Size::fill())
             .center()
             .a11y_builder(super::selected(self.selected))
             .corner_radius(6.)
@@ -1250,11 +1258,12 @@ pub fn badge(count: u32, alert: bool, palette: Palette) -> Rect {
     } else {
         (palette.sunken, palette.ink_muted)
     };
+    let height = 18. + super::grow(11.);
     rect()
-        .height(Size::px(18.))
-        .min_width(Size::px(17.))
+        .height(Size::px(height))
+        .min_width(Size::px(height - 1.))
         .padding((0., 5.))
-        .corner_radius(9.)
+        .corner_radius(height / 2.)
         .center()
         .background(bg)
         .child(text(count.to_string(), 11., 600, ink))
@@ -1351,7 +1360,9 @@ impl Component for DayToggle {
         let hovered = *state.hovered.read();
         let mut el = rect()
             .width(Size::flex(1.))
-            .min_height(Size::px(look.form.target().max(36.)))
+            .height(Size::px(
+                look.form.target().max(36.) + crate::ui::kit::grow(13.),
+            ))
             .corner_radius(18.)
             .center()
             .background(if self.on {

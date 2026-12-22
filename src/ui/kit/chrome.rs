@@ -41,8 +41,8 @@ impl Component for RootHeader {
         let avatar_state = use_interaction();
         let target = look.form.target();
         let avatar_el = rect()
-            .min_width(Size::px(target))
-            .min_height(Size::px(target))
+            .width(Size::px(target))
+            .height(Size::px(target))
             .center()
             .corner_radius(target / 2.)
             .maybe(avatar_state.keyboard_focused(), |r| {
@@ -56,7 +56,9 @@ impl Component for RootHeader {
             .cross_align(Alignment::center())
             .spacing(8.)
             .width(Size::fill())
-            .min_height(Size::px(56.))
+            .height(Size::px(
+                56. + crate::ui::kit::grow(15.) + crate::ui::kit::grow(12.),
+            ))
             .padding((0., 12., 0., 12.))
             .background(p.ground)
             .child(rect().width(Size::flex(1.)).child(self.switcher.clone()))
@@ -117,7 +119,7 @@ impl Component for StackHeader {
             .cross_align(Alignment::center())
             .spacing(8.)
             .width(Size::fill())
-            .min_height(Size::px(56.))
+            .height(Size::px(56. + crate::ui::kit::grow(16.)))
             .padding(if back.is_some() {
                 (0., 12., 0., 8.)
             } else {
@@ -165,7 +167,9 @@ impl Component for TabBar {
             .horizontal()
             .content(Content::flex())
             .width(Size::fill())
-            .min_height(Size::px(56.))
+            .height(Size::px(
+                if look.form.is_phone() { 60. } else { 56. } + crate::ui::kit::grow(11.),
+            ))
             .padding((6., 8.))
             .background(p.surface)
             .a11y_role(AccessibilityRole::TabList)
@@ -227,7 +231,7 @@ impl Component for TabItem {
             });
         let el = rect()
             .width(Size::flex(1.))
-            .min_height(Size::px(look.form.target().max(44.)))
+            .height(Size::fill())
             .center()
             .spacing(2.)
             .corner_radius(8.)

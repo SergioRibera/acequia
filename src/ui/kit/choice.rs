@@ -436,7 +436,11 @@ impl Component for PickerRow {
             .cross_align(Alignment::center())
             .spacing(12.)
             .width(Size::fill())
-            .min_height(Size::px(if look.form.is_phone() { 60. } else { 56. }))
+            .height(Size::px(
+                if look.form.is_phone() { 60. } else { 56. }
+                    + crate::ui::kit::grow(look.form.body())
+                    + crate::ui::kit::grow(12.),
+            ))
             .padding((0., 12., 0., 12.))
             .background(bg)
             .a11y_alt(name)

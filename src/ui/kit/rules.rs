@@ -410,7 +410,9 @@ impl Component for ValueField {
             .cross_align(Alignment::center())
             .spacing(8.)
             .width(Size::fill())
-            .min_height(Size::px(if look.form.is_phone() { 48. } else { 36. }))
+            .height(Size::px(
+                if look.form.is_phone() { 48. } else { 36. } + crate::ui::kit::grow(14.),
+            ))
             .padding((0., 12., 0., 10.))
             .corner_radius(8.)
             .background(if hovered { p.sunken } else { p.surface })
@@ -511,14 +513,13 @@ impl Component for AddLink {
         let p = use_look().palette;
         let state = use_interaction();
         let hovered = *state.hovered.read();
+        let width = crate::ui::measure::text_width(&self.label, 13., 600) + 30.;
         let el = rect()
             .horizontal()
             .cross_align(Alignment::center())
             .spacing(4.)
-            .width(Size::px(
-                crate::ui::measure::text_width(&self.label, 13., 600) + 30.,
-            ))
-            .min_height(Size::px(26.))
+            .width(Size::px(width))
+            .height(Size::px(26. + crate::ui::kit::grow(13.)))
             .padding((0., 6.))
             .corner_radius(6.)
             .background(if hovered {
@@ -540,8 +541,8 @@ impl Component for AddLink {
         };
         let el = if target > 0. {
             rect()
-                .min_height(Size::px(target))
-                .min_width(Size::px(target))
+                .height(Size::px(target + crate::ui::kit::grow(13.)))
+                .width(Size::px(width.max(target)))
                 .center()
                 .child(el)
         } else {

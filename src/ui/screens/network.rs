@@ -1037,7 +1037,9 @@ impl Component for ExitRow {
             .cross_align(Alignment::center())
             .spacing(12.)
             .width(Size::fill())
-            .min_height(Size::px(56.))
+            .height(Size::px(
+                56. + crate::ui::kit::grow(14.) + crate::ui::kit::grow(12.),
+            ))
             .padding((0., 12., 0., 10.))
             .background(if hovered { p.sunken } else { p.surface })
             .opacity(if self.enabled { 1. } else { 0.45 })

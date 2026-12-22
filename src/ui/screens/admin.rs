@@ -1483,7 +1483,9 @@ impl Component for InfraRow {
             .cross_align(Alignment::center())
             .spacing(10.)
             .width(Size::fill())
-            .min_height(Size::px(60.))
+            .height(Size::px(
+                60. + crate::ui::kit::grow(14.) + crate::ui::kit::grow(12.),
+            ))
             .padding((0., 12.))
             .child(status_mark(&self.path, p))
             .child(tile(self.icon, TileTone::Neutral, p))

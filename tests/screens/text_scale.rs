@@ -39,8 +39,16 @@ fn check(name: &str, opts: Opts, expect: &[&str]) {
     h.shot(&format!("text-{percent}/{name}"));
 }
 
+/// A screen to check: name, who, where it starts and what it must show.
+type Screen = (
+    &'static str,
+    Scenario,
+    Option<(Tab, Route)>,
+    &'static [&'static str],
+);
+
 fn key_screens(form: FormFactor, suffix: &str, scale: f32) {
-    let screens: [(&str, Scenario, Option<(Tab, Route)>, &[&str]); 7] = [
+    let screens: [Screen; 7] = [
         ("home", Scenario::Member, None, &["Conectado"]),
         (
             "peer",

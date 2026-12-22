@@ -149,17 +149,11 @@ impl Component for TextLink {
         let state = use_interaction();
         let hovered = *state.hovered.read();
         // On phones the link is a 48 dp target around its text.
-        let target = if look.form.is_phone() { 48. } else { 0. };
-        let mut el = rect()
-            .padding((2., 0.))
-            .min_height(Size::px(target))
-            .min_width(Size::px(target))
-            .main_align(Alignment::center())
-            .corner_radius(4.)
-            .child(
-                text(self.label.clone(), 13., 600, self.color)
-                    .maybe(hovered, |l| l.text_decoration(TextDecoration::Underline)),
-            );
+        let pad = if look.form.is_phone() { 16. } else { 2. };
+        let mut el = rect().padding((pad, 0.)).corner_radius(4.).child(
+            text(self.label.clone(), 13., 600, self.color)
+                .maybe(hovered, |l| l.text_decoration(TextDecoration::Underline)),
+        );
         if state.keyboard_focused() {
             el = el.shadow(p.focus_ring()).shadow(p.focus_gap());
         }
@@ -585,7 +579,7 @@ impl Component for SnackAction {
         let dismiss = self.dismiss.clone();
         let target = look.form.target().max(44.);
         let el = rect()
-            .min_height(Size::px(target))
+            .height(Size::px(target + crate::ui::kit::grow(13.)))
             .min_width(Size::px(target))
             .padding((0., 10.))
             .center()

@@ -279,16 +279,22 @@ pub fn use_focus_scope() -> FocusScope {
         backwards: Rc::new(Cell::new(false)),
     });
     // What held the focus before the layer opened gets it back.
-    let previous = use_hook(|| {
+    let (window, previous) = use_hook(|| {
         let platform = Platform::get().current_window();
         let previous = *platform.focused_accessibility_id.peek();
         scope.id.request_focus();
-        previous
+        (platform.id, previous)
     });
     use_hook(|| OPEN_LAYERS.with(|n| n.set(n.get() + 1)));
     use_drop(move || {
         OPEN_LAYERS.with(|n| n.set(n.get().saturating_sub(1)));
-        previous.request_focus();
+        // The window may be closing with the layer in it: nothing to give
+        // the focus back to then.
+        if let Some(window) = Platform::get().try_window(window) {
+            window.send(UserEvent::FocusAccessibilityNode(
+                AccessibilityFocusStrategy::Node(previous),
+            ));
+        }
     });
     let platform = Platform::get().current_window();
     let watched = scope.clone();
@@ -374,6 +380,13 @@ pub fn scaled(size: f32) -> f32 {
     scaled_by(size, text_scale())
 }
 
+/// How much taller a line of `size` px text is at the current text
+/// scale: what a box of fixed height around it must add.
+#[must_use]
+pub fn grow(size: f32) -> f32 {
+    (scaled(size) - size) * 1.35
+}
+
 /// [`scaled`] at an explicit scale.
 #[must_use]
 pub fn scaled_by(size: f32, scale: f32) -> f32 {
@@ -390,7 +403,8 @@ mod tests {
         assert!((scaled_by(14., 1.) - 14.).abs() < f32::EPSILON);
         assert!((scaled_by(14., 2.) - 28.).abs() < f32::EPSILON);
         assert!((scaled_by(32., 2.) - 48.).abs() < f32::EPSILON);
-        assert!((scaled_by(24., 1.3) - 24. * 0.3_f32.mul_add(16. / 24., 1.)).abs() < 1e-4);
+        let expected = 24. * 0.3_f32.mul_add(16. / 24., 1.);
+        assert!((scaled_by(24., 1.3) - expected).abs() < 1e-4);
     }
 
     #[test]

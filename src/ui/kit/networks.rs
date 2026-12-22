@@ -52,7 +52,17 @@ pub fn network_tile(initial: &str, look: TileLook, size: f32, p: Palette) -> Rec
         .corner_radius(if size >= 40. { 12. } else { 8. })
         .background(bg)
         .center()
-        .child(line(initial.to_owned(), font, 600, ink))
+        // A drawing like an icon: its letter keeps the tile's size whatever
+        // the system's text size, and the row around it carries the name.
+        .a11y_builder(super::hidden)
+        .child(
+            label()
+                .text(initial.to_owned())
+                .font_size(font)
+                .font_weight(600)
+                .color(ink)
+                .max_lines(1),
+        )
 }
 
 /// The tile look of `network` in a row.
@@ -267,7 +277,11 @@ impl Component for NetworkSwitcher {
             .cross_align(Alignment::center())
             .spacing(10.)
             .width(Size::fill())
-            .min_height(Size::px(use_look().form.target().max(44.)))
+            .height(Size::px(
+                use_look().form.target().max(44.)
+                    + crate::ui::kit::grow(15.)
+                    + crate::ui::kit::grow(12.),
+            ))
             .padding((4., 8., 4., 4.))
             .corner_radius(10.)
             .background(if self.open || hovered {

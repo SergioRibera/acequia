@@ -175,7 +175,9 @@ impl Component for InviteLink {
                 .horizontal()
                 .cross_align(Alignment::center())
                 .spacing(6.)
-                .min_height(Size::px(if look.form.is_phone() { 40. } else { 36. }))
+                .height(Size::px(
+                    if look.form.is_phone() { 40. } else { 36. } + crate::ui::kit::grow(13.),
+                ))
                 .padding((0., 10., 0., 10.))
                 .corner_radius(8.)
                 .map(fill, Rect::background)
@@ -189,7 +191,9 @@ impl Component for InviteLink {
             .cross_align(Alignment::center())
             .spacing(8.)
             .width(Size::fill())
-            .min_height(Size::px(if look.form.is_phone() { 48. } else { 44. }))
+            .height(Size::px(
+                if look.form.is_phone() { 48. } else { 44. } + crate::ui::kit::grow(13.),
+            ))
             .padding((0., 4., 0., 12.))
             .corner_radius(10.)
             .background(bg)
@@ -503,7 +507,7 @@ impl Component for DetailRow {
             .cross_align(Alignment::center())
             .spacing(12.)
             .width(Size::fill())
-            .min_height(Size::px(self.height))
+            .height(Size::px(self.height + crate::ui::kit::grow(13.)))
             .padding((0., 12., 0., 12.))
             .background(bg)
             .maybe(state.keyboard_focused(), |r| {

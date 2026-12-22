@@ -175,7 +175,7 @@ impl Component for NavRow {
             .cross_align(Alignment::center())
             .spacing(12.)
             .width(Size::fill())
-            .min_height(Size::px(48.))
+            .height(Size::px(48. + crate::ui::kit::grow(look.form.body())))
             .padding((0., 12.))
             .background(if hovered && !is_toggle {
                 p.sunken
@@ -347,7 +347,9 @@ impl Component for PeerRow {
             .cross_align(Alignment::center())
             .spacing(10.)
             .width(Size::fill())
-            .min_height(Size::px(52.))
+            .height(Size::px(
+                52. + crate::ui::kit::grow(look.form.body()) + crate::ui::kit::grow(12.),
+            ))
             .padding((0., 8., 0., 12.))
             .background(bg)
             .a11y_alt(format!(

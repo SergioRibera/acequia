@@ -20,11 +20,14 @@ fn at(scenario: Scenario, form: FormFactor, start: Option<(Tab, Route)>) -> Opts
     }
 }
 
+/// A screen: name, who and where it starts.
+type Screen = (&'static str, Scenario, Option<(Tab, Route)>);
+
 /// The screens every check walks: member and admin, tray and phone.
 fn key_screens() -> Vec<(&'static str, Opts)> {
     let mut screens = Vec::new();
     for (form, suffix) in [(FormFactor::Tray, "tray"), (FormFactor::Phone, "phone")] {
-        let list: [(&str, Scenario, Option<(Tab, Route)>); 9] = [
+        let list: [Screen; 9] = [
             ("home", Scenario::Member, None),
             (
                 "peer",

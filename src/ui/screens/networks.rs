@@ -587,7 +587,7 @@ fn step_row(state: u8, title: String, p: Palette) -> Element {
         .cross_align(Alignment::center())
         .spacing(12.)
         .width(Size::fill())
-        .min_height(Size::px(44.))
+        .height(Size::px(44. + crate::ui::kit::grow(14.)))
         .padding((0., 12.))
         .child(mark)
         .child(line(
