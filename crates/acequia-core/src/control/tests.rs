@@ -308,10 +308,10 @@ fn malformed_frames_are_rejected() {
         Envelope::<ClientMessage>::decode(&[], None),
         Err(DecodeError::Header(_))
     ));
-    // Unknown variant tag.
+    // Unknown variant tag: a newer peer's message, not garbage.
     assert!(matches!(
         Envelope::<ClientMessage>::decode(&[1, 100], None),
-        Err(DecodeError::Body { .. })
+        Err(DecodeError::Unsupported { index: 100, .. })
     ));
     // Truncated snapshot.
     let fx = Fixture::new();
