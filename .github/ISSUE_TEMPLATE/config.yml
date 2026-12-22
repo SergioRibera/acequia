@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/SergioRibera/acequia/blob/main/SECURITY.md
+    about: Report it in private as SECURITY.md says. Do not open an issue.
+  - name: Help with your organization's network
+    url: https://github.com/SergioRibera/acequia/blob/main/SUPPORT.md
+    about: Invites, access and data are handled by your organization's administrators, not by the project.

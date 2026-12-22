@@ -36,13 +36,14 @@ Formats: `.deb`, `.rpm` and Arch packages for x86_64 and aarch64 Linux,
 | iOS | | | | **not available** |
 
 Preview means built, packaged and compile-checked, never run in
-production. Known gaps (decision log in [AGENTS.md](../../AGENTS.md)):
+production. Known gaps ([decision log](../decisions/README.md)):
 the services' tunnel, routes, system DNS, launchd and Windows service
 registration, socket bypass, pf anchors and Wintun loading have never run
-("Runtime on macOS and Windows is untested", "Not installed on Windows");
+(["Runtime on macOS and Windows is untested"](../decisions/data-plane.md#12-15-the-client-service-uses-istmo-vpns),
+["Not installed on Windows"](../decisions/releases.md#12-15-windows-bundles-ship-the-signed-wintun));
 posture reports only the client version, so rules requiring posture deny
 these devices; Windows refuses `exit.enabled` (its NAT lacks the guards,
-"Node hardening") and macOS exit serving only builds; the Windows coordinator
+[Node hardening](../decisions/client-service.md#12-15-node-hardening)) and macOS exit serving only builds; the Windows coordinator
 (owner-only key file ACLs included) has never run, so it needs the
 opt-in in [Windows coordinator (preview)](#windows-coordinator-preview).
 Installers for a platform whose signing certificates were missing ship
@@ -259,9 +260,11 @@ zudp on their control port to route endpoints and messages.
 5. Configure the others the same way with their own `serve.advertise` and
    start them. They find each other through the `replicas` table.
 
-Limits today (docs/production-readiness.md, C-5): a node keeps only the
-first coordinator address of its invite, so it does not fail over to
-another replica; two nodes whose sessions sit on different replicas cannot
+Nodes learn every replica from the coordinator they connect to
+(`serve.advertise_public`, then `[invite] endpoints`) and move to another
+one when theirs stops answering, after its silence timeout.
+
+Limits today (docs/production-readiness.md, C-5): two nodes whose sessions sit on different replicas cannot
 relay to each other (they still connect directly); rate limits are per
 replica. Put the replicas behind one DNS name only if every node can reach
 every replica.

@@ -44,6 +44,7 @@ classify() {
     *.pkg) echo "macos pkg" ;;
     *-setup.exe) echo "windows nsis" ;;
     *.msi) echo "windows msi" ;;
+    *.cdx.json) echo "any sbom" ;;
     install.sh) echo "any install-sh" ;;
     install.ps1) echo "windows install-ps1" ;;
   esac

@@ -1,0 +1,57 @@
+# Changelog
+
+What changes for the people who use or run acequia, newest first. The
+format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and versions follow [semantic versioning](https://semver.org), as the
+[release policy](docs/release-policy.md) spells out.
+
+Each GitHub release carries its own notes, generated from the `feat`,
+`fix` and `perf` commits (`cliff.toml`); this file is the edited summary.
+
+## [Unreleased]
+
+**No version has been released.** The workspace says `0.1.0` and there are
+no tags or packages. This section describes what the first release would
+contain, not changes from an earlier one. What still blocks a 1.0 is in
+[docs/production-readiness.md](docs/production-readiness.md).
+
+### Added
+
+- **Private mesh network.** Devices connect to each other directly,
+  end-to-end encrypted over zudp, and through the coordinator's relay when
+  they cannot. Each device sees only what the organization's rules allow.
+- **Coordinator** on SQLite, or on Postgres with several replicas that
+  devices fail over between. Online backup with verification and restore,
+  rotation of the coordinator and integrations keys, OpenMetrics metrics.
+- **Joining** with invite links and QR codes, open links, and sign-in
+  through OpenID Connect or OAuth 2.0 (GitHub, GitLab, Discord),
+  optionally held for an administrator's approval.
+- **Access rules** over users, groups and devices, with ports, schedules
+  and device checks, a preview of who gains or loses access, approval by a
+  second administrator, history and undo.
+- **Exit nodes** with an optional kill switch, for desktops and phones.
+- **DNS**: names of the network's devices, blocklists per group, and a
+  history of blocked names that stays on the device.
+- **Apps** for the Linux desktop (tray) and Android, in English and
+  Spanish, and the `acequia` command line. Several saved networks with
+  switching.
+- **Connection lock**: an organization can keep its members' connection
+  on.
+- **HTTP admin API** with scoped tokens, and signed webhooks.
+- **Organization analytics**, off by default and shown to members before
+  anything is collected, with exports and alerts.
+- **Diagnostics report** without keys, addresses or names, to share when
+  asking for help.
+- **Packages** for Debian, Ubuntu, Fedora and Arch (x86_64 and aarch64,
+  glibc 2.35 or newer), an install script, SBOMs and build provenance.
+
+### Known limitations
+
+- macOS and Windows packages are unsigned previews that have never run in
+  production. There is no iOS app.
+- Two devices connected to different replicas cannot relay through each
+  other's; they need a direct path.
+- Device keys do not expire. The organization key cannot be rotated.
+- SCIM and suspending a person are not available.
+- The app does not tell you when there is a new version.
+- No external security audit has been done.

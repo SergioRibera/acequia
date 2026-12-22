@@ -1,7 +1,6 @@
 # Observability
 
-Status: proposal. Once a part is approved it goes into the decision log in
-`AGENTS.md`, like every other settled decision. Implemented so far: the
+Status: proposal. Once a part is approved it goes into the [decision log](decisions/README.md), like every other settled decision. Implemented so far: the
 coordinator's operations metrics on a `[metrics]` listener of its own and
 the client service's local `status --metrics`, with a registry and encoder
 in acequia until sismo has them (docs/ops/metrics.md; decision log,
@@ -511,7 +510,7 @@ Prometheus + Loki + Tempo compose file in `deploy/observability/`.
 
 - Wire sismo into every binary (§3.1); the `[diagnostics]` config section.
   ("Export diagnostics" exists without sismo: `Request::Diagnostics`,
-  `acequia diagnostics` and M21b, see AGENTS.md 2026-12-21; the flight
+  `acequia diagnostics` and M21b, see [the decision](decisions/client-service.md#12-21-a-diagnostics-report-a-person-can); the flight
   ring would join that report.)
 - Move `engine::Counters`, `ZudpStats`, `dns::Stats` and `LocalDnsStats`
   onto the registry, with the per-batch tally and per-queue shards; add byte

@@ -8,7 +8,7 @@
 | **Windows** (x86_64) | **Preview** | `.msi` and `-setup.exe` for each product |
 | **iOS** | Not available | none |
 
-Preview builds are built, packaged and compile-checked, but have never run in production: the tunnel, routes, system DNS and service registration are untested there, posture reports only the client version, Windows refuses to be an exit node, and the Windows coordinator starts only with the explicit preview opt-in (`--preview`, `preview = true` or `ACEQUIA_COORDINATOR_PREVIEW=true`, see `docs/ops/install.md`). The install scripts do not repeat this warning. iOS does not compile until Freya stops depending on `rfd` there (`docs/upstream.md`).
+Preview builds are built, packaged and compile-checked, but have never run in production: the tunnel, routes, system DNS and service registration are untested there, posture reports only the client version, Windows refuses to be an exit node, and the Windows coordinator starts only with the explicit preview opt-in (`--preview`, `preview = true` or `ACEQUIA_COORDINATOR_PREVIEW=true`, see `docs/ops/install.md`). The install scripts print this notice on macOS and Windows. iOS does not compile until Freya stops depending on `rfd` there (`docs/upstream.md`).
 
 {{SIGNING}}
 
@@ -26,4 +26,4 @@ Windows (preview, PowerShell): `iwr https://github.com/{{REPO}}/releases/downloa
 
 A new coordinator creates its organization on first start; `sudo cat /var/lib/acequia-coordinator/setup-link` (or `acequia-coordinator setup-link` with the service's environment) shows the first owner's invite. A node then joins with `acequia login '<link>'`.
 
-`SHA256SUMS` lists every file's checksum (`sha256sum -c SHA256SUMS --ignore-missing`).
+`SHA256SUMS` lists every file's checksum (`sha256sum -c SHA256SUMS --ignore-missing`). The `.cdx.json` files are the CycloneDX SBOM of each product. How to check signatures, provenance and SBOMs: `docs/ops/verify-release.md`.

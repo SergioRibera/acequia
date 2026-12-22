@@ -5,7 +5,7 @@ and data team get out of acequia: what can be measured in every service, at
 what grain, how sensitive each dataset is, how it is collected, stored and
 exported, how members are told, and in which order it is built.
 
-Status: **all three phases are implemented** (AGENTS.md, 2026-12-22):
+Status: **all three phases are implemented** ([decision log](decisions/analytics.md), 2026-12-22):
 the organization setting and every collection domain (DNS, connectivity,
 traffic, policy, exit nodes, inventory), the node collector and its
 offline buffer, the coordinator's analytics store with exact
@@ -21,7 +21,10 @@ Differences from this design are listed in those entries; the catalog's
 "Today" column describes the state before analytics was built. Not built:
 DNS-7 (`exit_forwarded` stays 0), DNS-8 (the unblock-request feature does
 not exist), PST-4 (derivable from policy versions), CON-4's handshake and
-control-session histograms, and erasing one person's or device's rows. This document supersedes §4 of [observability.md](observability.md)
+control-session histograms, erasing one person's or device's rows, and
+telling members about any area but DNS (the notice, the join line, Network
+privacy and "see what is sent" show only the DNS level and counters).
+This document supersedes §4 of [observability.md](observability.md)
 ("Business and usage metrics for organizations"), which proposed 15-minute
 delta reports, a fixed per-organization opt-in and HyperLogLog sketches on
 every bucket. What changes and why is in §11. Wire and storage additions
@@ -72,8 +75,8 @@ Already decided for DNS, and taken as given here:
    domain on, and every member device shows what is collected before it
    collects it.
 4. **No "who talks to whom" in the database.** The peers-on-demand design
-   kept pairs out of storage (AGENTS.md 2026-12-15, "Peers on demand
-   implemented in the control plane"); analytics keeps that line. Device to
+   kept pairs out of storage ([Peers on demand implemented in the
+   control plane](decisions/control-protocol.md#12-15-peers-on-demand-implemented-in-the)); analytics keeps that line. Device to
    device pairs are tier D. The finest pairing offered is group to group,
    at tier C, with the k threshold.
 5. **Small cells are suppressed.** Every breakdown cell whose distinct
@@ -81,8 +84,8 @@ Already decided for DNS, and taken as given here:
 6. **Reading analytics is audited**, every read and every export, in the
    app and over the API.
 7. **No underlay addresses, ever.** Endpoints stay in replica memory as
-   today (AGENTS.md 2026-12-14, "Endpoints and session messages go through a
-   per-replica router"); analytics never carries them, not even counted per
+   today ([Endpoints and session messages go through a per-replica
+   router](decisions/coordinator.md#12-14-endpoints-and-session-messages-go-through)); analytics never carries them, not even counted per
    address.
 
 ## 2. Tiers and collection domains
@@ -352,7 +355,7 @@ gives the controller what these laws ask for:
 | Transparency | §4.2 surfaces; notices ahead of tier C; members read exactly what their device sends |
 | Storage limitation | `retention_days` (default 90, tier B and C at most 90), hourly rows kept 14 days then rolled up, partitions dropped on schedule (§6.4) |
 | Access control and accountability | per-domain role table (§7.2), every read and export audited with actor, dataset, range and breakdown, visible to owners |
-| Rights of the data subject | access: Q22/Q24 on the device, and owners can export one person's tier B rows; erasure: "Borrar datos analíticos de esta persona / este dispositivo" deletes tier B rows of that person or device (tier A aggregates are not personal once `k` applies) |
+| Rights of the data subject | access: Q22/Q24 on the device, and owners can export one person's tier B rows; erasure (not built): "Borrar datos analíticos de esta persona / este dispositivo" deletes tier B rows of that person or device (tier A aggregates are not personal once `k` applies) |
 | Employee monitoring | tier B and C are monitoring of employees in most jurisdictions. The app's settings screen says so, recommends a data protection impact assessment and, where applicable, works-council agreement before turning them on. acequia does not decide the lawful basis |
 
 This is a design note, not legal advice.

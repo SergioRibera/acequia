@@ -2,8 +2,10 @@
 
 Self-hosted, open source mesh VPN with policy-driven access and DNS filtering
 
-Multi-platform application built on [istmo](https://crates.io/crates/istmo):
-one Rust crate drives the desktop app, the client service and the Android
+Multi-platform application built on
+[istmo](https://github.com/SergioRibera/istmo) (platform layer) and
+[zudp](https://github.com/OxidShell/zudp) (transport), both taken from git
+revisions pinned in `Cargo.toml`: one Rust crate drives the desktop app, the client service and the Android
 app (see [Platforms](#platforms) for what is supported).
 
 Author: Sergio Ribera <contact@sergioribera.rs>
@@ -11,7 +13,13 @@ License: MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT),
 [LICENSE-APACHE](LICENSE-APACHE); third-party notices ship with every
 package as `THIRD-PARTY-NOTICES.html`, `just notices` writes them).
 Security reports: [SECURITY.md](SECURITY.md). Privacy policy:
-[PRIVACY.md](PRIVACY.md).
+[PRIVACY.md](PRIVACY.md). Help: [SUPPORT.md](SUPPORT.md). Contributing:
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+**Nothing has been released yet.** The version is `0.1.0`; the install
+commands and release links below work once the first release exists. What
+is missing for 1.0 is in
+[docs/production-readiness.md](docs/production-readiness.md).
 
 ## Platforms
 
@@ -23,27 +31,31 @@ Security reports: [SECURITY.md](SECURITY.md). Privacy policy:
 | Windows (x86_64) | **Preview** | Built, packaged and compile-checked; never installed or run in production. |
 | iOS | **Not available** | Does not compile (see below). |
 
-What "preview" means today (from the decision log in [AGENTS.md](AGENTS.md)):
+What "preview" means today (from the [decision log](docs/decisions/README.md)):
 
 - **Runtime untested.** The client service, the app and the coordinator
   build and pass clippy for macOS and Windows, but the tunnel device,
   routes, system DNS (resolver files, NRPT), launchd and the Windows
   service manager, the socket bypass for exit nodes, pf anchors and the
-  Wintun driver have never run there (AGENTS.md: "Runtime on macOS and
-  Windows is untested", "Not installed on Windows").
+  Wintun driver have never run there (["Runtime on macOS and
+  Windows is untested"](docs/decisions/data-plane.md#12-15-the-client-service-uses-istmo-vpns),
+  ["Not installed on Windows"](docs/decisions/releases.md#12-15-windows-bundles-ship-the-signed-wintun)).
 - **Posture reports only the client version** on macOS and Windows: no
   disk encryption, firewall or OS-update check, so a rule that requires
-  them denies every Mac and Windows device (AGENTS.md, service relay entry
-  of 2026-12-15).
+  them denies every Mac and Windows device ([service relay
+  entry](docs/decisions/client-service.md#12-15-the-service-relays-the-admin-api)).
 - **Windows refuses to be an exit node** (`exit.enabled` is a
   configuration error): its NAT has none of the guards Linux and macOS
-  install (AGENTS.md, "Node hardening"). macOS exit serving (`pf`) only
+  install ([Node hardening](docs/decisions/client-service.md#12-15-node-hardening)). macOS exit serving (`pf`) only
   builds.
-- **Key files on Windows inherit the state directory's ACL** (no
-  owner-only ACL helper in istmo yet). The Windows coordinator is
+- **Key files on Windows** are meant to be readable by their owner,
+  `SYSTEM` and administrators only (istmo's `private_files` sets the ACL),
+  but that code has never run there. The Windows coordinator is
   preview-only and requires the explicit preview opt-in documented in
   [docs/ops/install.md](docs/ops/install.md#windows-coordinator-preview).
-- **Installers may be unsigned.** macOS `.pkg`s are signed and notarized
+- **Installers are unsigned.** The project has no Apple or Windows
+  certificates and none are planned for now, so Gatekeeper and SmartScreen
+  warn. The workflow can sign: macOS `.pkg`s are signed and notarized
   and Windows installers Authenticode-signed only when the release had
   the certificates; the release notes say which
   ([docs/ops/release-signing.md](docs/ops/release-signing.md)).
@@ -57,7 +69,8 @@ run on a device. No iOS build is released.
 
 One command picks the right package for your system (`.deb`, `.rpm` or
 Arch package on Linux, `.pkg` on macOS), checks it against the release's
-`SHA256SUMS` and installs it. The services are registered and started by
+`SHA256SUMS` and installs it ([how to verify more than
+that](docs/ops/verify-release.md)). The services are registered and started by
 the package itself.
 
 ```sh
@@ -72,7 +85,7 @@ curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/inst
 ```
 
 macOS and Windows are **preview** builds ([Platforms](#platforms)); the
-install scripts install them without saying so.
+install scripts say so before they download anything.
 Windows (PowerShell, as an administrator for the MSI):
 
 ```powershell
@@ -113,14 +126,18 @@ the same links.
   [identity providers](docs/ops/providers.md), [upgrade](docs/ops/upgrade.md),
   [Postgres](docs/ops/postgres.md), [backup and restore](docs/ops/backup.md), [key
   rotation](docs/ops/key-rotation.md), [metrics](docs/ops/metrics.md),
-  [release signing](docs/ops/release-signing.md),
+  [release signing](docs/ops/release-signing.md), [verifying a
+  release](docs/ops/verify-release.md),
   [HTTP API](docs/api/README.md).
 - Users and admins: [joining](docs/user/join.md), [exit
   nodes](docs/user/exit-nodes.md), [several networks](docs/user/networks.md),
   [administering](docs/user/admin.md).
 - Security: [threat model](docs/threat-model.md), [SECURITY.md](SECURITY.md).
-- Design: [docs/design.md](docs/design.md), decision log in
-  [AGENTS.md](AGENTS.md).
+- Project: [changelog](CHANGELOG.md), [release
+  policy](docs/release-policy.md), [compatibility](docs/compatibility.md),
+  [code of conduct](CODE_OF_CONDUCT.md).
+- Design: [docs/design.md](docs/design.md), [decision
+  log](docs/decisions/README.md).
 
 ## Selected features
 
@@ -133,7 +150,9 @@ the same links.
 - Desktop packaging: nix-bundle-app (`nix build .#bundles`, every product and format of `nix/targets.nix` for the host)
 - Publish targets: github-release 
 
-Requires Rust 1.89 or newer.
+Rust: the toolchain `rust-toolchain.toml` and the flake pin. The 1.89 that
+`Cargo.toml` declares is out of date ([release
+policy](docs/release-policy.md#rust-version)).
 
 ## Quickstart
 
@@ -173,7 +192,8 @@ just bundle-desktop # deb/rpm/arch/pkg installers of every product via nix-bundl
 - `android/` is a plain Gradle project. The `io.github.sergioribera.istmo`
   plugin builds the crate for every ABI, links the plugins' Kotlin sources,
   manifests and dependencies, and applies `[app]`. The launcher activity is
-  `dev.istmo.runtime.IstmoGameActivity`; subclass it to add Kotlin code.
+  `rs.sergioribera.acequia.AcequiaActivity`, a subclass of istmo's
+  `IstmoGameActivity`.
   The repo ships no Gradle wrapper: run `gradle wrapper` once in
   `android/`, and `./gradlew istmoDoctor` to check the toolchain.
 - `ios/` is an xcodegen project. Run one `cargo build` (or `cargo check`)
@@ -234,12 +254,16 @@ workflow by hand with a tag:
   / `WINDOWS_CERTIFICATE_PASSWORD` (Authenticode), `GPG_PRIVATE_KEY` /
   `GPG_PASSPHRASE` (`SHA256SUMS.asc`); `ATTIC_TOKEN` pushes to the cache;
 - publishes the GitHub release with the installers, `install.sh`,
-  `install.ps1`, `SHA256SUMS`, notes from git-cliff (`cliff.toml`; a
+  `install.ps1`, one CycloneDX SBOM per product, `SHA256SUMS`, a build
+  provenance attestation of every file, notes from git-cliff (`cliff.toml`; a
   hand-written `release-notes/<tag>.md` wins), the platform status and
   install section of `.github/release-notes.md`, which also says which
   platforms shipped unsigned, and `latest.json`: every
   file with product, platform, arch, kind, size and sha256, ready for an
-  in-app update check. Tags with a `-` are pre-releases.
+  in-app update check, which does not exist yet. Tags with a `-` are
+  pre-releases.
+
+The workflow has never run on GitHub.
 
 ## Continuous integration
 

@@ -1,0 +1,49 @@
+name: Feature request
+description: Something acequia should do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Two lists are worth a look first: [what is known to be missing](https://github.com/SergioRibera/acequia/blob/main/docs/production-readiness.md) and [what was already rejected, and why](https://github.com/SergioRibera/acequia/blob/main/docs/decisions/rejected.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do and what stops you. Describe the situation before the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: Workarounds, or how another tool solves it.
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who it is for
+      multiple: true
+      options:
+        - Members of a network
+        - Administrators of an organization
+        - Operators of a coordinator
+        - Developers integrating with it
+    validations:
+      required: true
+  - type: input
+    id: size
+    attributes:
+      label: Size of your network
+      description: Roughly how many people and devices, if it matters here.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to work on it.

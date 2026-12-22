@@ -40,11 +40,12 @@ not degrade services.
 | Version | Supported |
 |---|---|
 | Latest release | Yes |
-| The release before it | Security fixes for 3 months after a new release |
-| Older releases, `main` between releases | No |
+| The minor release before it | Security fixes for 3 months after a new minor release |
+| Older releases, pre-releases, `main` between releases | No |
 
 Platforms in "preview" (macOS, Windows) and iOS receive fixes on a best
-effort basis until they are declared supported.
+effort basis until they are declared supported. Nothing has been released yet;
+the [release policy](docs/release-policy.md) has the details.
 
 ## Scope
 
@@ -78,5 +79,6 @@ affected):
 
 The design decisions behind authentication, authorization, the relay
 policy, exit forwarding and secret handling are recorded with their
-security reviews in `AGENTS.md` (decision log) and `docs/design.md`.
+security reviews in the [decision log](docs/decisions/README.md) and in
+`docs/design.md`.
 Untrusted parsers are fuzzed (`fuzz/`, `just fuzz <target>`).
