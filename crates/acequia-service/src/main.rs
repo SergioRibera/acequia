@@ -204,7 +204,7 @@ async fn serve(
     ctx: &ServiceContext,
 ) -> Result<(), ServiceError> {
     let data_plane = ZudpDataPlane::new(settings.dataplane);
-    let daemon = Daemon::start(settings, data_plane, logs).await?;
+    let daemon = Box::pin(Daemon::start(settings, data_plane, logs)).await?;
     if let Err(error) = ctx.ready() {
         tracing::warn!(%error, "cannot report readiness to the service manager");
     }

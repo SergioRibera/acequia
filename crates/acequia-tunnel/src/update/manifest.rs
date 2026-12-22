@@ -218,12 +218,14 @@ impl Manifest {
 
 /// 64 hex digits as bytes.
 fn sha256(text: &str) -> Option<[u8; 32]> {
-    let digits = text.as_bytes();
-    if digits.len() != 64 {
+    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    if pairs.len() != 32 {
         return None;
     }
     let mut hash = [0u8; 32];
-    for (byte, pair) in hash.iter_mut().zip(digits.chunks_exact(2)) {
+    for (byte, pair) in hash.iter_mut().zip(pairs) {
         let mut value = 0;
         for &digit in pair {
             value = value * 16 + char::from(digit).to_digit(16)?;

@@ -704,15 +704,13 @@ impl Updater {
     /// Installs `version`, the one found, and tells how that failed if it
     /// did: a success ends this process.
     async fn install(&mut self, version: &Version) {
-        let outcome = match self.found.clone().filter(|found| found.version == *version) {
-            Some(found) => self.install_found(&found).await,
+        let found = self.found.clone();
+        let Some(found) = found.filter(|found| found.version == *version) else {
             // The manifest moved on between the request and this.
-            None => {
-                self.tell(UpdatePhase::Idle);
-                return;
-            }
+            self.tell(UpdatePhase::Idle);
+            return;
         };
-        if let Err(error) = outcome {
+        if let Err(error) = self.install_found(&found).await {
             tracing::warn!(%version, error = %crate::error_chain(&error), "update not installed");
             if let Err(error) = std::fs::remove_dir_all(self.download_dir()) {
                 tracing::debug!(%error, "update download not removed");

@@ -97,7 +97,7 @@ impl Release {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let files = Files::default();
-        let served = Arc::clone(&files);
+        let content = Arc::clone(&files);
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut request = Vec::new();
@@ -109,7 +109,7 @@ impl Release {
                 }
                 let request = String::from_utf8_lossy(&request).into_owned();
                 let path = request.split(' ').nth(1).unwrap_or_default();
-                let body = served.lock().unwrap().get(path).cloned();
+                let body = content.lock().unwrap().get(path).cloned();
                 let (status, body) = body.map_or(("404 Not Found", Vec::new()), |b| ("200 OK", b));
                 let head = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -323,17 +323,17 @@ async fn a_signed_newer_version_is_told_and_installed_when_asked() {
     assert_eq!(device.problem(), Some(UpdateProblem::NotInstalled));
     assert!(!device.config.state_dir.join(DOWNLOAD_DIR).exists());
     // Restarted as the new one.
-    let updated = Device {
+    let restarted = Device {
         config: UpdateConfig {
             current: Version::new(1, 1, 0),
             ..device.config.clone()
         },
         ..device
     };
-    let mut updater = updated.updater();
-    assert_eq!(updated.problem(), None);
+    let mut updater = restarted.updater();
+    assert_eq!(restarted.problem(), None);
     updater.check(true).await;
-    assert_eq!(updated.shared.updates().available, None);
+    assert_eq!(restarted.shared.updates().available, None);
 }
 
 #[tokio::test]

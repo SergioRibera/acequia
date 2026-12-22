@@ -102,10 +102,8 @@ fn a_version_that_does_not_meet_the_rule_is_not_sold_as_the_fix() {
 #[test]
 fn each_installation_is_told_how() {
     let screen = |status: UpdateStatus| {
-        let mut h = Harness::new(at(Tab::Settings, Route::Updates));
-        h.backend.set_updates(status);
-        h.settle();
-        h
+        // Known before the window opens, so no notice covers the actions.
+        Harness::with(at(Tab::Settings, Route::Updates), |b| b.set_updates(status))
     };
     let command = "sudo acequia update install";
 
