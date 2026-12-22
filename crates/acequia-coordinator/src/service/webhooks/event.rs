@@ -139,6 +139,27 @@ pub(crate) struct EventData {
     /// is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) revision: Option<u64>,
+    /// The analytics alert that fired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) alert: Option<Alert>,
+}
+
+/// An analytics alert that crossed its threshold: the dataset's id and
+/// metric, the value over the window and the threshold, the group it
+/// watches. Never a device, a person or a name below the `k` threshold.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Alert {
+    pub(crate) id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    pub(crate) dataset: String,
+    pub(crate) metric: String,
+    pub(crate) comparison: String,
+    pub(crate) value: i64,
+    pub(crate) threshold: i64,
+    pub(crate) window_hours: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) group: Option<Named>,
 }
 
 impl EventData {
@@ -175,6 +196,12 @@ impl EventData {
         }
         if let Some(by) = &mut self.by {
             by.name = None;
+        }
+        if let Some(alert) = &mut self.alert {
+            alert.name = None;
+            if let Some(group) = &mut alert.group {
+                group.strip();
+            }
         }
         self
     }

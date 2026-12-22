@@ -722,8 +722,7 @@ impl HourReport {
                     &mut seen[3]
                 }
                 Section::Policy(hour) => {
-                    if hour.hits.len() > RULE_HITS_MAX || hour.dropped.len() > DROPPED_SENDERS_MAX
-                    {
+                    if hour.hits.len() > RULE_HITS_MAX || hour.dropped.len() > DROPPED_SENDERS_MAX {
                         return Err(ReportError::TooManyEntries);
                     }
                     &mut seen[4]

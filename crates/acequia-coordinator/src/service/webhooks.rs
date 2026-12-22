@@ -25,7 +25,7 @@ use acequia_core::control::admin::{
 };
 use acequia_core::{OrgPrefix, TokenId, UserId, WebhookId};
 
-pub(crate) use event::{By, EventData, Exit, Invite, InviteTarget, Named, Request, id};
+pub(crate) use event::{Alert, By, EventData, Exit, Invite, InviteTarget, Named, Request, id};
 pub use target::WebhookDestinations;
 
 use super::admin::{Audience, Dispatch};

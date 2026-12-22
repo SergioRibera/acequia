@@ -323,7 +323,13 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::AnalyticsSettings
         | AdminCall::AnalyticsQuery(_)
         | AdminCall::AnalyticsExports { .. }
-        | AdminCall::AnalyticsExport { .. } => return None,
+        | AdminCall::AnalyticsExport { .. }
+        | AdminCall::AnalyticsDomains
+        | AdminCall::AnalyticsAlerts
+        // Audited where they run, with the alert's id.
+        | AdminCall::AnalyticsAlertCreate(_)
+        | AdminCall::AnalyticsAlertUpdate { .. }
+        | AdminCall::AnalyticsAlertDelete { .. } => return None,
     })
 }
 
@@ -452,6 +458,11 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::AnalyticsQuery(_)
             | AdminCall::AnalyticsExports { .. }
             | AdminCall::AnalyticsExport { .. }
+            | AdminCall::AnalyticsDomains
+            | AdminCall::AnalyticsAlerts
+            | AdminCall::AnalyticsAlertCreate(_)
+            | AdminCall::AnalyticsAlertUpdate { .. }
+            | AdminCall::AnalyticsAlertDelete { .. }
             | AdminCall::MyPosture
             | AdminCall::ExplainSelf { .. }
             | AdminCall::ExitAdvertise { .. }
@@ -607,6 +618,15 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::AnalyticsExport { dataset, day } => {
                 self.analytics_export(caller, dataset, day).await
             }
+            AdminCall::AnalyticsDomains => self.analytics_domains_view(caller).await,
+            AdminCall::AnalyticsAlerts => self.analytics_alerts(caller).await,
+            AdminCall::AnalyticsAlertCreate(spec) => {
+                self.save_analytics_alert(caller, None, spec).await
+            }
+            AdminCall::AnalyticsAlertUpdate { id, spec } => {
+                self.save_analytics_alert(caller, Some(id), spec).await
+            }
+            AdminCall::AnalyticsAlertDelete { id } => self.delete_analytics_alert(caller, id).await,
             AdminCall::MyPosture => self.posture_view(caller.device()?).await,
             AdminCall::ExplainSelf { target } => self.explain_self(caller, target).await,
             AdminCall::ExitAdvertise { region } => {

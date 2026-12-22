@@ -194,6 +194,8 @@ struct Streaming {
     analytics_limiter: Limiter,
     /// The analytics policy version last pushed.
     analytics_sent: Option<u32>,
+    /// Digest of the rule tags last pushed.
+    rule_tags_sent: Option<[u8; 32]>,
 }
 
 /// One on-demand pair as the node holds it.
@@ -338,6 +340,10 @@ pub(super) struct Session<C> {
     coordinators: Option<Arc<CoordinatorList>>,
     /// The next coordinator key last announced to the node.
     next_key: Option<CoordinatorKey>,
+    /// The identified session, as analytics counts it.
+    presence: Option<crate::service::analytics::Presence>,
+    /// Why the session ends, once known.
+    end: crate::service::analytics::SessionEnd,
 }
 
 impl<C: Clock + 'static> Session<C> {
@@ -366,6 +372,8 @@ impl<C: Clock + 'static> Session<C> {
             transfers: 0,
             coordinators: None,
             next_key: None,
+            presence: None,
+            end: crate::service::analytics::SessionEnd::Closed,
         }
     }
 
@@ -411,6 +419,7 @@ impl<C: Clock + 'static> Session<C> {
                     }
                     if last_heard.elapsed() > session_timeout {
                         tracing::debug!(session = %self.id, "session silent; closing");
+                        self.end = crate::service::analytics::SessionEnd::Silent;
                         Flow::Close
                     } else if matches!(self.phase, Phase::Waiting(_)) {
                         // A decision on another replica reaches this one
@@ -419,7 +428,10 @@ impl<C: Clock + 'static> Session<C> {
                     } else {
                         // Analytics settings are not part of netmaps: a
                         // change reaches sessions here.
-                        self.offer_analytics().await
+                        match self.offer_analytics().await {
+                            Flow::Continue => self.offer_rule_tags().await,
+                            flow => flow,
+                        }
                     }
                 }
             };
@@ -429,6 +441,9 @@ impl<C: Clock + 'static> Session<C> {
         };
         if flow == Flow::Linger {
             self.linger().await;
+        }
+        if let Some(presence) = self.presence.take() {
+            self.shared.coordinator.presence_end(presence, self.end);
         }
         if let Phase::Waiting(waiting) = &self.phase {
             self.shared.router.detach(waiting.device, self.id);
@@ -1046,8 +1061,10 @@ impl<C: Clock + 'static> Session<C> {
             acked: None,
             analytics_limiter: Limiter::new(ANALYTICS_PER_SEC, ANALYTICS_BURST),
             analytics_sent: None,
+            rule_tags_sent: None,
         }));
         tracing::info!(session = %self.id, %device, "device online");
+        self.presence = self.shared.coordinator.presence_start(device).await;
         if let Some(relay) = &self.shared.relay {
             relay.attach(device, self.key);
             let offer = RelayOffer { port: relay.port() };
@@ -1069,6 +1086,10 @@ impl<C: Clock + 'static> Session<C> {
             return flow;
         }
         let flow = self.offer_analytics().await;
+        if flow != Flow::Continue {
+            return flow;
+        }
+        let flow = self.offer_rule_tags().await;
         if flow != Flow::Continue {
             return flow;
         }
@@ -1225,7 +1246,7 @@ impl<C: Clock + 'static> Session<C> {
         if self.send(ServerMessage::Incoming(incoming)).await != Flow::Continue {
             return Flow::Close;
         }
-        match evicted {
+        let flow = match evicted {
             Some(evicted) => {
                 self.send(ServerMessage::OnDemand(OnDemand {
                     upserts: Vec::new(),
@@ -1234,7 +1255,64 @@ impl<C: Clock + 'static> Session<C> {
                 .await
             }
             None => Flow::Continue,
+        };
+        if flow != Flow::Continue {
+            return flow;
         }
+        self.offer_rule_tags().await
+    }
+
+    /// Counts the answer to one of the node's connects or lookups.
+    fn count_outcome(&self, outcome: &'static str) {
+        if let Some(presence) = &self.presence {
+            self.shared.coordinator.count_outcome(presence, outcome);
+        }
+    }
+
+    /// Pushes the access rule behind each inbound rule the node holds
+    /// (its netmap's and those of its inbound pairs) while the organization
+    /// collects policy analytics, when they changed since last pushed.
+    async fn offer_rule_tags(&mut self) -> Flow {
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let Some(policy) = self
+            .shared
+            .coordinator
+            .analytics_policies()
+            .and_then(|policies| policies.borrow().clone())
+        else {
+            return Flow::Continue;
+        };
+        let now = self.shared.coordinator.now().0;
+        if policy.level_at(acequia_core::control::analytics::DOMAIN_POLICY, now) == 0 {
+            return Flow::Continue;
+        }
+        let device = streaming.device;
+        let inbound: Vec<DeviceId> = streaming
+            .pairs
+            .pairs
+            .iter()
+            .filter(|(_, pair)| pair.inbound)
+            .map(|(&peer, _)| peer)
+            .collect();
+        let tags = match self.shared.coordinator.rule_tags(device, &inbound).await {
+            Ok(tags) => tags,
+            Err(error) => {
+                tracing::debug!(session = %self.id, %error, "rule tags not computed");
+                return Flow::Continue;
+            }
+        };
+        let digest =
+            postcard::to_allocvec(&tags).map_or([0; 32], |bytes| *blake3::hash(&bytes).as_bytes());
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        if streaming.rule_tags_sent == Some(digest) {
+            return Flow::Continue;
+        }
+        streaming.rule_tags_sent = Some(digest);
+        self.send(ServerMessage::RuleTags(tags)).await
     }
 
     /// Takes a request token; false when the session is over its rate.
@@ -1266,6 +1344,7 @@ impl<C: Clock + 'static> Session<C> {
             })
         };
         if !self.allowed() {
+            self.count_outcome("connect_limited");
             return self.send(answer(ConnectOutcome::Limited, Vec::new())).await;
         }
         let Phase::Streaming(streaming) = &self.phase else {
@@ -1288,6 +1367,7 @@ impl<C: Clock + 'static> Session<C> {
             Err(error) => return self.failed(&error).await,
         };
         let Some((mut entry, rules)) = decided else {
+            self.count_outcome("connect_denied");
             return self.send(answer(ConnectOutcome::Denied, Vec::new())).await;
         };
         entry.endpoints = endpoints;
@@ -1298,8 +1378,14 @@ impl<C: Clock + 'static> Session<C> {
             Err(DeliverError::Overloaded) => ConnectOutcome::Limited,
         };
         if outcome != ConnectOutcome::Delivered {
+            self.count_outcome(if outcome == ConnectOutcome::Offline {
+                "connect_offline"
+            } else {
+                "connect_limited"
+            });
             return self.send(answer(outcome, Vec::new())).await;
         }
+        self.count_outcome("connect_delivered");
         if !held {
             let pair = HeldPair {
                 peer,
@@ -1322,6 +1408,7 @@ impl<C: Clock + 'static> Session<C> {
         let Lookup { id, by } = request;
         let answer = |answer| ServerMessage::LookupResult(LookupResult { id, answer });
         if !self.allowed() {
+            self.count_outcome("lookup_limited");
             return self.send(answer(LookupAnswer::Limited)).await;
         }
         let Phase::Streaming(streaming) = &self.phase else {
@@ -1333,8 +1420,10 @@ impl<C: Clock + 'static> Session<C> {
             Err(error) => return self.failed(&error).await,
         };
         let Some(peer) = found else {
+            self.count_outcome("lookup_not_found");
             return self.send(answer(LookupAnswer::NotFound)).await;
         };
+        self.count_outcome("lookup_found");
         let home = self.shared.coordinator.org_id();
         let limit = self.shared.config.max_on_demand;
         let Phase::Streaming(streaming) = &mut self.phase else {
@@ -1750,10 +1839,15 @@ impl<C: Clock + 'static> Session<C> {
         };
         if streaming.mailbox.replaced() {
             tracing::debug!(session = %self.id, "a newer session of the device took over");
+            self.end = crate::service::analytics::SessionEnd::Superseded;
             return Flow::Close;
         }
         if streaming.mailbox.take_stale() {
             let flow = self.follow_revision().await;
+            if flow != Flow::Continue {
+                return flow;
+            }
+            let flow = self.offer_rule_tags().await;
             if flow != Flow::Continue {
                 return flow;
             }
@@ -1804,6 +1898,7 @@ impl<C: Clock + 'static> Session<C> {
         };
         if let Some(reason) = rejection {
             tracing::info!(session = %self.id, ?reason, "device no longer admitted");
+            self.end = crate::service::analytics::SessionEnd::Revoked;
             let rejected = ServerMessage::Auth(AuthResult::Rejected(reason));
             return match self.send(rejected).await {
                 Flow::Continue => Flow::Linger,

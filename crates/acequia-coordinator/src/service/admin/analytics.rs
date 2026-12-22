@@ -6,19 +6,65 @@
 use std::collections::HashMap;
 
 use acequia_core::control::admin::{
-    AdminError, AdminReply, AnalyticsQuery, AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec,
-    AnalyticsSettingsView, Change, Column, Coverage, Dataset, Dimension, ExportDay, Field,
-    Granularity, HOURLY_DAYS, K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX, RETENTION_DAYS, Role, Tier,
+    ALERTS_MAX, AdminError, AdminReply, AlertSpec, AnalyticsDomainsSpec, AnalyticsDomainsView,
+    AnalyticsQuery, AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView,
+    Change, Column, Coverage, Dataset, Dimension, ExportDay, Field, Granularity, HOURLY_DAYS,
+    K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX, RETENTION_DAYS, Role, Tier,
 };
-use acequia_core::control::analytics::{DnsLevel, HourStamp, PURPOSE_MAX};
+use acequia_core::control::analytics::{
+    DOMAIN_CONNECTIVITY, DOMAIN_POLICY, DOMAIN_TRAFFIC, DnsLevel, HourStamp, PURPOSE_MAX,
+    TrafficLevel,
+};
+use acequia_core::{AlertId, GroupId};
+use acequia_policy::rules::{RuleEntry, RuleSet, Target};
 
 use super::changes::{Effect, Prepared};
 use super::{Caller, Permission, bounded, invalid};
 use crate::analytics::query::{Plan, hex};
-use crate::analytics::{dns_from, retention_days};
+use crate::analytics::{dns_from, level_from, retention_days};
 use crate::model::Clock;
 use crate::service::Coordinator;
-use crate::store::{AnalyticsSettingsRow, Tx};
+use crate::store::{AnalyticsSettingsRow, DomainsFrom, Tx};
+
+fn traffic_name(level: TrafficLevel) -> &'static str {
+    match level {
+        TrafficLevel::Off => "Off",
+        TrafficLevel::Counts => "Counts",
+        TrafficLevel::CountsAndGroupPairs => "Counts and group pairs",
+    }
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
+/// The history line of a change of the connectivity, traffic and policy
+/// levels.
+fn domains_summary(before: &AnalyticsDomainsSpec, after: &AnalyticsDomainsSpec) -> String {
+    let mut parts = Vec::new();
+    if before.connectivity != after.connectivity {
+        parts.push(format!(
+            "connectivity: {} → {}",
+            on_off(before.connectivity),
+            on_off(after.connectivity)
+        ));
+    }
+    if before.traffic != after.traffic {
+        parts.push(format!(
+            "traffic: {} → {}",
+            traffic_name(before.traffic),
+            traffic_name(after.traffic)
+        ));
+    }
+    if before.policy != after.policy {
+        parts.push(format!(
+            "policy: {} → {}",
+            on_off(before.policy),
+            on_off(after.policy)
+        ));
+    }
+    format!("Analytics: {}.", parts.join(", "))
+}
 
 /// The subject of every analytics settings change.
 pub(super) const SUBJECT: &str = "analytics";
@@ -114,6 +160,13 @@ impl<C: Clock> Coordinator<C> {
         if before == spec {
             return Err(AdminError::NoChange);
         }
+        let domains = current.as_ref().map(|row| row.domains).unwrap_or_default();
+        if domains.collects() && spec.purpose.trim().is_empty() {
+            return Err(invalid(
+                Field::Description,
+                "say why the organization collects while anything is collected",
+            ));
+        }
         let mut prepared = Prepared::new(
             Change::AnalyticsSettings(spec.clone()),
             SUBJECT.to_owned(),
@@ -142,8 +195,338 @@ impl<C: Clock> Coordinator<C> {
             spec: spec.clone(),
             applied_at: now,
             dns_from: dns_from(current.as_ref(), spec.dns, now),
+            domains: current.as_ref().map(|row| row.domains).unwrap_or_default(),
+            domains_from: current
+                .as_ref()
+                .map(|row| row.domains_from)
+                .unwrap_or_default(),
         };
         tx.insert_analytics_settings(self.org, &row).await?;
+        Ok(())
+    }
+
+    /// Prepares a change of the connectivity, traffic and policy levels.
+    pub(super) async fn prepare_analytics_domains(
+        &self,
+        tx: &mut Tx,
+        spec: AnalyticsDomainsSpec,
+        version: u64,
+    ) -> Result<Prepared, AdminError> {
+        let current = tx.analytics_settings(self.org).await?;
+        let before = current.as_ref().map(|row| row.domains).unwrap_or_default();
+        if before == spec {
+            return Err(AdminError::NoChange);
+        }
+        let purpose = current
+            .as_ref()
+            .map(|row| row.spec.purpose.trim().to_owned())
+            .unwrap_or_default();
+        if spec.collects() && purpose.is_empty() {
+            return Err(invalid(
+                Field::Description,
+                "say why the organization collects before turning anything on",
+            ));
+        }
+        let mut prepared = Prepared::new(
+            Change::AnalyticsDomains(spec),
+            SUBJECT.to_owned(),
+            domains_summary(&before, &spec),
+            Effect::AnalyticsDomains(Box::new(spec)),
+            version,
+        );
+        prepared.immediate = !spec.raises(&before);
+        prepared.set_inverse(Change::AnalyticsDomains(before));
+        Ok(prepared)
+    }
+
+    /// Writes a change of the connectivity, traffic and policy levels
+    /// inside the version's transaction.
+    pub(super) async fn write_analytics_domains(
+        &self,
+        tx: &mut Tx,
+        spec: &AnalyticsDomainsSpec,
+    ) -> Result<(), AdminError> {
+        let current = tx.analytics_settings(self.org).await?;
+        let now = self.now().0;
+        let before = current.as_ref();
+        let row = AnalyticsSettingsRow {
+            version: before.map_or(1, |row| row.version.saturating_add(1)),
+            spec: before.map(|row| row.spec.clone()).unwrap_or_default(),
+            applied_at: now,
+            dns_from: before.map_or(now, |row| row.dns_from),
+            domains: *spec,
+            domains_from: DomainsFrom {
+                connectivity: level_from(
+                    before,
+                    DOMAIN_CONNECTIVITY,
+                    u8::from(spec.connectivity),
+                    false,
+                    now,
+                ),
+                traffic: level_from(
+                    before,
+                    DOMAIN_TRAFFIC,
+                    spec.traffic.code(),
+                    spec.traffic.group_pairs(),
+                    now,
+                ),
+                policy: level_from(before, DOMAIN_POLICY, u8::from(spec.policy), false, now),
+            },
+        };
+        tx.insert_analytics_settings(self.org, &row).await?;
+        Ok(())
+    }
+
+    /// [`AdminCall::AnalyticsDomains`](acequia_core::control::admin::AdminCall::AnalyticsDomains).
+    pub(super) async fn analytics_domains_view(
+        &self,
+        caller: &Caller,
+    ) -> Result<AdminReply, AdminError> {
+        Self::analytics_reader(caller)?;
+        let mut tx = self.store.read().await?;
+        let current = tx.analytics_settings(self.org).await?;
+        tx.commit().await?;
+        let from = current
+            .as_ref()
+            .map(|row| row.domains_from)
+            .unwrap_or_default();
+        Ok(AdminReply::AnalyticsDomains(AnalyticsDomainsView {
+            version: current.as_ref().map_or(0, |row| row.version),
+            spec: current.as_ref().map(|row| row.domains).unwrap_or_default(),
+            connectivity_from: from.connectivity,
+            traffic_from: from.traffic,
+            policy_from: from.policy,
+        }))
+    }
+
+    /// Owners manage alerts; not through tokens.
+    fn alert_owner(caller: &Caller) -> Result<(), AdminError> {
+        if caller.token().is_none() && caller.holds(Role::Owner) {
+            Ok(())
+        } else {
+            Err(AdminError::Forbidden)
+        }
+    }
+
+    fn check_alert(&self, spec: &AlertSpec) -> Result<(), AdminError> {
+        spec.validate()
+            .map_err(|error| invalid(Field::Request, &error.to_string()))?;
+        if spec.group.is_some_and(|group| group.org() != self.org) {
+            return Err(AdminError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// [`AdminCall::AnalyticsAlerts`](acequia_core::control::admin::AdminCall::AnalyticsAlerts).
+    pub(super) async fn analytics_alerts(&self, caller: &Caller) -> Result<AdminReply, AdminError> {
+        Self::analytics_reader(caller)?;
+        let mut tx = self.store.read().await?;
+        let alerts = tx.analytics_alerts(self.org).await?;
+        tx.commit().await?;
+        Ok(AdminReply::AnalyticsAlerts(alerts))
+    }
+
+    /// Creates (`id` is `None`) or replaces an alert.
+    pub(super) async fn save_analytics_alert(
+        &self,
+        caller: &Caller,
+        id: Option<AlertId>,
+        spec: AlertSpec,
+    ) -> Result<AdminReply, AdminError> {
+        Self::alert_owner(caller)?;
+        self.check_alert(&spec)?;
+        if let Some(group) = spec.group {
+            self.known_group(group).await?;
+        }
+        let replace = id.is_some();
+        let id = match id {
+            Some(id) if id.org() != self.org => return Err(AdminError::NotFound),
+            Some(id) => id,
+            None => AlertId::random(self.org).map_err(|_| AdminError::Internal)?,
+        };
+        let now = self.now().0;
+        let mut tx = self.store.write().await?;
+        let alerts = tx.analytics_alerts(self.org).await?;
+        if replace && !alerts.iter().any(|alert| alert.id == id) {
+            return Err(AdminError::NotFound);
+        }
+        if !replace && alerts.len() >= ALERTS_MAX {
+            return Err(invalid(
+                Field::Request,
+                &format!("at most {ALERTS_MAX} alerts"),
+            ));
+        }
+        if !tx.save_analytics_alert(id, &spec, now, replace).await? {
+            return Err(AdminError::NameTaken);
+        }
+        let saved = tx
+            .analytics_alerts(self.org)
+            .await?
+            .into_iter()
+            .find(|alert| alert.id == id)
+            .ok_or(AdminError::Internal)?;
+        tx.commit().await?;
+        let action = if replace {
+            "analytics.alert.update"
+        } else {
+            "analytics.alert.create"
+        };
+        self.record_audit(
+            caller,
+            action,
+            &format!("{} {}", id.local(), spec.dataset.as_str()),
+        )
+        .await?;
+        Ok(AdminReply::AnalyticsAlert(Box::new(saved)))
+    }
+
+    /// Deletes an alert.
+    pub(super) async fn delete_analytics_alert(
+        &self,
+        caller: &Caller,
+        id: AlertId,
+    ) -> Result<AdminReply, AdminError> {
+        Self::alert_owner(caller)?;
+        if id.org() != self.org {
+            return Err(AdminError::NotFound);
+        }
+        let mut tx = self.store.write().await?;
+        let deleted = tx.delete_analytics_alert(id).await?;
+        tx.commit().await?;
+        if !deleted {
+            return Err(AdminError::NotFound);
+        }
+        self.record_audit(caller, "analytics.alert.delete", &id.local().to_string())
+            .await?;
+        Ok(AdminReply::Done)
+    }
+
+    async fn known_group(&self, group: GroupId) -> Result<(), AdminError> {
+        let known = self
+            .on_snapshot(|snapshot| snapshot.group_names().contains_key(&group))
+            .await?;
+        if known {
+            Ok(())
+        } else {
+            Err(AdminError::NotFound)
+        }
+    }
+
+    /// Records today's rule coverage (POL-3): per visual rule, the devices
+    /// on each side, the pairs its scopes span (an upper bound: other rules
+    /// and blocks are not subtracted), the exit users it grants, whether
+    /// it is enabled and scheduled. Replaces the day's snapshot.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::error::Error`].
+    pub(crate) async fn snapshot_rule_coverage(&self, day: u32) -> Result<(), crate::error::Error> {
+        let Some(state) = self.analytics_state() else {
+            return Ok(());
+        };
+        let org = self.org;
+        let rows = self
+            .on_snapshot(|snapshot| {
+                RuleSet::recognise(snapshot.compiler.policy(), org)
+                    .entries()
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        RuleEntry::Visual(rule) => Some(rule),
+                        RuleEntry::Advanced(_) => None,
+                    })
+                    .map(|rule| {
+                        let senders = super::views::covered(snapshot, org, &rule.who).len();
+                        let receivers = super::views::covered(snapshot, org, &rule.reaches).len();
+                        let internet = rule
+                            .reaches
+                            .any_of
+                            .iter()
+                            .any(|target| matches!(target, Target::Internet { .. }));
+                        let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+                        (
+                            hex(rule.id.local().as_bytes()),
+                            [
+                                count(senders),
+                                count(receivers),
+                                count(senders).saturating_mul(count(receivers)),
+                                if internet { count(senders) } else { 0 },
+                                i64::from(rule.enabled),
+                                i64::from(rule.schedule.is_some()),
+                            ],
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await?;
+        state.store.write_coverage(self.org, day, &rows).await?;
+        Ok(())
+    }
+
+    /// Opens and closes the windows of scheduled rules (POL-6) as their
+    /// schedules say at `now`; a change seen since `since` is recorded at
+    /// the instant it happened.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::error::Error`].
+    pub(crate) async fn track_schedule_windows(
+        &self,
+        since: Option<i64>,
+    ) -> Result<(), crate::error::Error> {
+        let Some(state) = self.analytics_state() else {
+            return Ok(());
+        };
+        let org = self.org;
+        let now = self.now().0;
+        let at = acequia_policy::Timestamp::from_unix_seconds(now);
+        let scheduled = self
+            .on_snapshot(|snapshot| {
+                RuleSet::recognise(snapshot.compiler.policy(), org)
+                    .entries()
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        RuleEntry::Visual(rule) if rule.enabled => {
+                            let schedule = rule.schedule.as_ref()?;
+                            // The instant it changed, when that was since the
+                            // last look.
+                            let changed = since
+                                .map(acequia_policy::Timestamp::from_unix_seconds)
+                                .and_then(|since| schedule.next_change(since))
+                                .map(acequia_policy::Timestamp::as_unix_seconds)
+                                .filter(|changed| *changed <= now)
+                                .unwrap_or(now);
+                            let devices = super::views::covered(snapshot, org, &rule.who).len();
+                            Some((
+                                hex(rule.id.local().as_bytes()),
+                                schedule.is_active(at),
+                                changed,
+                                i64::try_from(devices).unwrap_or(i64::MAX),
+                            ))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await?;
+        let open = state.store.open_windows(self.org).await?;
+        for (rule, active, changed, devices) in &scheduled {
+            match (active, open.contains(rule)) {
+                (true, false) => {
+                    state
+                        .store
+                        .open_window(self.org, rule, *changed, *devices)
+                        .await?;
+                }
+                (false, true) => state.store.close_window(self.org, rule, *changed).await?,
+                _ => {}
+            }
+        }
+        // A rule that lost its schedule, was disabled or removed closes.
+        for rule in &open {
+            if !scheduled.iter().any(|(known, ..)| known == rule) {
+                state.store.close_window(self.org, rule, now).await?;
+            }
+        }
         Ok(())
     }
 
@@ -236,7 +619,12 @@ impl<C: Clock> Coordinator<C> {
         let hourly_ok = query.from >= now - i64::from(HOURLY_DAYS) * 86_400;
         let daily_only = matches!(
             query.dataset,
-            Dataset::DnsBlockedDomains | Dataset::DnsDevice
+            Dataset::DnsBlockedDomains
+                | Dataset::DnsDevice
+                | Dataset::ConnectivityPresenceDevice
+                | Dataset::TrafficGroupPairs
+                | Dataset::RuleCoverage
+                | Dataset::ControlHealth
         );
         if query.granularity == Granularity::Hour && (!hourly_ok || daily_only) {
             return Err(refused(
@@ -299,6 +687,28 @@ impl<C: Clock> Coordinator<C> {
         if !computed.sources.is_empty() {
             for pin in state.store.pins(self.org).await? {
                 labels.insert(pin.source, pin.label);
+            }
+        }
+        if !computed.rules.is_empty() {
+            let org = self.org;
+            let names = self
+                .on_snapshot(|snapshot| {
+                    RuleSet::recognise(snapshot.compiler.policy(), org)
+                        .entries()
+                        .iter()
+                        .filter_map(|entry| {
+                            Some((
+                                hex(entry.id()?.local().as_bytes()),
+                                entry.name()?.to_owned(),
+                            ))
+                        })
+                        .collect::<HashMap<_, _>>()
+                })
+                .await?;
+            for rule in &computed.rules {
+                if let Some(name) = names.get(rule) {
+                    labels.insert(rule.clone(), name.clone());
+                }
             }
         }
         if !computed.devices.is_empty() {

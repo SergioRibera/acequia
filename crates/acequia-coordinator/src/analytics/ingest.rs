@@ -15,6 +15,11 @@ use acequia_core::control::analytics::{AnalyticsReport, DnsLevel, HourReport, Ho
 use sqlx::{Any, Transaction};
 use tokio::sync::oneshot;
 
+use acequia_core::control::analytics::{
+    DOMAIN_CONNECTIVITY, DOMAIN_POLICY, DOMAIN_TRAFFIC, TrafficLevel,
+};
+
+use super::metric::{Denial, Levels, Metrics};
 use super::{
     ACCEPT_HOURS_AHEAD, ACCEPT_HOURS_BEHIND, AnalyticsStore, DEVICE_HOUR_CAP, ORG_TOTAL,
     SettingsHistory,
@@ -41,6 +46,18 @@ pub(crate) struct Pending {
     pub(crate) registered: HourStamp,
     pub(crate) report: AnalyticsReport,
     pub(crate) reply: oneshot::Sender<AnalyticsAckOutcome>,
+    /// The drops of each hour's policy section, attributed in memory;
+    /// the senders were taken out of the report.
+    pub(crate) denials: BTreeMap<HourStamp, Vec<Denial>>,
+}
+
+/// What a flush needs besides the reports: the members of each group (as
+/// owner buckets, for the peers' side of group pairs) and what the
+/// coordinator itself saw since the last flush.
+#[derive(Debug, Default)]
+pub(crate) struct FlushContext {
+    pub(crate) peers: HashMap<[u8; 16], Vec<u8>>,
+    pub(crate) coordinator: Metrics,
 }
 
 /// The replica's queue of reports.
@@ -147,7 +164,9 @@ impl Aggregate {
             .chain(pending.groups.iter().copied())
             .collect();
         let source = |pin: &[u8; 32]| pins.get(pin).cloned().unwrap_or_else(|| "other".to_owned());
-        if let Some(dns) = hour.dns() {
+        if level.counts()
+            && let Some(dns) = hour.dns()
+        {
             for &group in &cells {
                 let row = self.dns.entry((hour.hour.0, group)).or_default();
                 let values = [
@@ -227,26 +246,28 @@ impl Aggregate {
 /// Whether a section of `hour` exceeds what one device can produce.
 fn implausible(hour: &HourReport) -> bool {
     let over = |value: u32| value > DEVICE_HOUR_CAP;
-    hour.dns().is_some_and(|dns| {
-        [
-            dns.queries,
-            dns.mesh,
-            dns.forwarded,
-            dns.cache_hits,
-            dns.blocked,
-            dns.doh_blocked,
-            dns.canary,
-            dns.upstream_failures,
-            dns.rate_limited,
-            dns.exit_forwarded,
-        ]
-        .into_iter()
-        .any(over)
-            || dns.lists.iter().any(|list| over(list.blocked))
-            || dns.overrides.iter().any(|entry| over(entry.hits))
-    }) || hour
-        .dns_domains()
-        .is_some_and(|domains| domains.domains.iter().any(|domain| over(domain.hits)))
+    super::metric::implausible(hour)
+        || hour.dns().is_some_and(|dns| {
+            [
+                dns.queries,
+                dns.mesh,
+                dns.forwarded,
+                dns.cache_hits,
+                dns.blocked,
+                dns.doh_blocked,
+                dns.canary,
+                dns.upstream_failures,
+                dns.rate_limited,
+                dns.exit_forwarded,
+            ]
+            .into_iter()
+            .any(over)
+                || dns.lists.iter().any(|list| over(list.blocked))
+                || dns.overrides.iter().any(|entry| over(entry.hits))
+        })
+        || hour
+            .dns_domains()
+            .is_some_and(|domains| domains.domains.iter().any(|domain| over(domain.hits)))
 }
 
 impl AnalyticsStore {
@@ -260,13 +281,24 @@ impl AnalyticsStore {
         settings: &SettingsHistory,
         pins: &HashMap<[u8; 32], String>,
         now: HourStamp,
+        mut context: FlushContext,
     ) -> Result<Flushed, StoreError> {
         let mut report = FlushReport::default();
-        if pending.is_empty() {
+        if pending.is_empty() && context.coordinator.is_empty() {
             return Ok(Flushed::default());
         }
         let mut aggregate = Aggregate::default();
+        let mut metrics = std::mem::take(&mut context.coordinator);
         let mut hours = BTreeSet::new();
+        for key in metrics.hourly.keys() {
+            hours.insert(HourStamp(key.0));
+        }
+        for key in metrics.sensitive.keys() {
+            hours.insert(HourStamp(key.0.saturating_mul(24)));
+        }
+        for activity in &metrics.activity {
+            hours.insert(activity.hour);
+        }
         let oldest = now.0.saturating_sub(ACCEPT_HOURS_BEHIND);
         let newest = now.0.saturating_add(ACCEPT_HOURS_AHEAD);
         let mut tx = self.write().await?;
@@ -276,7 +308,7 @@ impl AnalyticsStore {
                 if hour.hour.0 < oldest
                     || hour.hour.0 > newest
                     || hour.hour < item.registered
-                    || !level.counts()
+                    || !settings.collects_in(hour.hour)
                 {
                     report.out_of_range += 1;
                     continue;
@@ -289,17 +321,40 @@ impl AnalyticsStore {
                     report.duplicates += 1;
                     continue;
                 }
-                if hour.dns_domains().is_some() && !level.domains() {
+                let levels = Levels {
+                    connectivity: settings.level_for_hour(DOMAIN_CONNECTIVITY, hour.hour) > 0,
+                    traffic: TrafficLevel::from_code(
+                        settings.level_for_hour(DOMAIN_TRAFFIC, hour.hour),
+                    ),
+                    policy: settings.level_for_hour(DOMAIN_POLICY, hour.hour) > 0,
+                    per_device: settings.per_device_at(hour.hour.start_secs()),
+                };
+                if refused_sections(hour, level, levels) {
                     report.refused += 1;
                 }
-                let per_device = settings.per_device_at(hour.hour.start_secs());
+                let per_device = levels.per_device;
                 aggregate.add(item, hour, level, per_device, pins);
+                let cells: Vec<[u8; 16]> = std::iter::once(ORG_TOTAL)
+                    .chain(item.groups.iter().copied())
+                    .collect();
+                super::metric::add_report(
+                    &mut metrics,
+                    org,
+                    *item.device.local().as_bytes(),
+                    &cells,
+                    item.bucket,
+                    hour,
+                    levels,
+                    &context.peers,
+                    item.denials.get(&hour.hour).map_or(&[], Vec::as_slice),
+                );
                 hours.insert(hour.hour);
                 report.accepted += 1;
             }
         }
         self.ensure_partitions(&mut tx, &hours).await?;
         report.rows = write_aggregate(&mut tx, org, &aggregate).await?;
+        report.rows += super::metric::write(&mut tx, org, &mut metrics).await?;
         tx.commit()
             .await
             .map_err(StoreError::query("commit analytics"))?;
@@ -500,4 +555,18 @@ async fn write_aggregate(
         rows += 1;
     }
     Ok(rows)
+}
+
+/// Whether `hour` carries a section the levels in force did not allow (it
+/// is not stored).
+fn refused_sections(hour: &HourReport, dns: DnsLevel, levels: Levels) -> bool {
+    use acequia_core::control::analytics::Section;
+    hour.sections.iter().any(|section| match section {
+        Section::Dns(_) => !dns.counts(),
+        Section::DnsDomains(_) => !dns.domains(),
+        Section::Connectivity(_) => !levels.connectivity,
+        Section::Traffic(_) | Section::ServedPorts(_) => !levels.traffic.counts(),
+        Section::GroupPairs(_) => !levels.traffic.group_pairs(),
+        Section::Policy(_) => !levels.policy,
+    })
 }

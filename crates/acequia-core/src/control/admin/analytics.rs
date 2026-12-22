@@ -488,9 +488,9 @@ impl std::str::FromStr for Dimension {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         Self::ALL
-        .into_iter()
-        .find(|dimension| dimension.as_str() == text)
-        .ok_or_else(|| format!("unknown dimension `{text}`"))
+            .into_iter()
+            .find(|dimension| dimension.as_str() == text)
+            .ok_or_else(|| format!("unknown dimension `{text}`"))
     }
 }
 

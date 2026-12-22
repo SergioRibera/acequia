@@ -220,7 +220,7 @@ impl<C: Clock> Coordinator<C> {
         &self.store
     }
 
-    fn now(&self) -> Timestamp {
+    pub(crate) fn now(&self) -> Timestamp {
         self.clock.now()
     }
 

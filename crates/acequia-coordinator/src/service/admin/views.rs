@@ -850,6 +850,7 @@ impl<C: Clock> Coordinator<C> {
                 .compiler
                 .explain(from, to, transport, Some(at))
                 .map_err(|_| AdminError::NotFound)?;
+            self.count_explained(verdict_name(explanation.verdict), "admin");
             let names = rule_names(snapshot, org);
             Ok(AdminReply::Explanation(Box::new(convert::explanation(
                 &explanation,
@@ -876,6 +877,7 @@ impl<C: Clock> Coordinator<C> {
                 .compiler
                 .explain_exit(from, exit, Some(at))
                 .map_err(|_| AdminError::NotFound)?;
+            self.count_explained(verdict_name(explanation.verdict), "admin");
             let names = rule_names(snapshot, org);
             Ok(AdminReply::Explanation(Box::new(convert::explanation(
                 &explanation,
@@ -900,6 +902,12 @@ impl<C: Clock> Coordinator<C> {
                 SelfTarget::Exit(exit) => snapshot.compiler.explain_exit(from, exit, Some(at)),
             };
             // Unknown targets look like targets without access.
+            self.count_explained(
+                explanation
+                    .as_ref()
+                    .map_or("no_rule", |explanation| verdict_name(explanation.verdict)),
+                "self",
+            );
             Ok(AdminReply::SelfAccess(
                 explanation.map_or(wire::SelfAccess::NoAccess, |explanation| {
                     convert::self_access(&explanation)
@@ -1407,6 +1415,16 @@ pub(super) fn version_view(row: crate::store::VersionRow) -> VersionView {
 }
 
 /// Names of the rules of the snapshot's policy, by key.
+/// A verdict's name in analytics (`explain.usage`).
+const fn verdict_name(verdict: acequia_policy::Verdict) -> &'static str {
+    match verdict {
+        acequia_policy::Verdict::Allowed => "allowed",
+        acequia_policy::Verdict::BlockedByRule => "blocked",
+        acequia_policy::Verdict::NoRule => "no_rule",
+        acequia_policy::Verdict::NotNow => "not_now",
+    }
+}
+
 fn rule_names(
     snapshot: &Snapshot,
     org: acequia_core::OrgId,

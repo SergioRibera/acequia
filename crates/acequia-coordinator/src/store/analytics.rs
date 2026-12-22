@@ -1,12 +1,15 @@
 //! The organization's analytics settings and their history (the rows
-//! nodes' reports are judged against live in the analytics store).
+//! nodes' reports are judged against live in the analytics store), and
+//! its analytics alerts.
 
-use acequia_core::OrgId;
-use acequia_core::control::admin::AnalyticsSettingsSpec;
-use acequia_core::control::analytics::DnsLevel;
+use acequia_core::control::admin::{
+    AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsSettingsSpec, Comparison, Dataset,
+};
+use acequia_core::control::analytics::{DnsLevel, TrafficLevel};
+use acequia_core::{AlertId, GroupId, OrgId};
 use sqlx::any::AnyRow;
 
-use super::{RowExt as _, StoreError, Tx, flag, org_blob};
+use super::{RowExt as _, StoreError, Tx, flag, local_blob, org_blob};
 
 /// One applied analytics settings change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,9 +21,24 @@ pub(crate) struct AnalyticsSettingsRow {
     pub(crate) applied_at: i64,
     /// From when its DNS level applies, Unix seconds.
     pub(crate) dns_from: i64,
+    /// The connectivity, traffic and policy levels.
+    pub(crate) domains: AnalyticsDomainsSpec,
+    /// From when each of them applies, Unix seconds.
+    pub(crate) domains_from: DomainsFrom,
 }
 
-const COLUMNS: &str = "version, dns, per_device, retention_days, k, purpose, applied_at, dns_from";
+/// From when the connectivity, traffic and policy levels of a settings
+/// row apply, Unix seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DomainsFrom {
+    pub(crate) connectivity: i64,
+    pub(crate) traffic: i64,
+    pub(crate) policy: i64,
+}
+
+const COLUMNS: &str = "version, dns, per_device, retention_days, k, purpose, applied_at, \
+                       dns_from, connectivity, traffic, policy, connectivity_from, \
+                       traffic_from, policy_from";
 
 fn row(row: &AnyRow) -> Result<AnalyticsSettingsRow, StoreError> {
     let level = match row.get_int("dns")? {
@@ -28,6 +46,12 @@ fn row(row: &AnyRow) -> Result<AnalyticsSettingsRow, StoreError> {
         1 => DnsLevel::Counts,
         2 => DnsLevel::CountsAndDomains,
         other => return Err(StoreError::corrupt("analytics level", other)),
+    };
+    let traffic = match row.get_int("traffic")? {
+        0 => TrafficLevel::Off,
+        1 => TrafficLevel::Counts,
+        2 => TrafficLevel::CountsAndGroupPairs,
+        other => return Err(StoreError::corrupt("analytics traffic level", other)),
     };
     let small = |column: &'static str| -> Result<i64, StoreError> { row.get_int(column) };
     Ok(AnalyticsSettingsRow {
@@ -44,6 +68,60 @@ fn row(row: &AnyRow) -> Result<AnalyticsSettingsRow, StoreError> {
         },
         applied_at: small("applied_at")?,
         dns_from: small("dns_from")?,
+        domains: AnalyticsDomainsSpec {
+            connectivity: row.get_flag("connectivity")?,
+            traffic,
+            policy: row.get_flag("policy")?,
+        },
+        domains_from: DomainsFrom {
+            connectivity: small("connectivity_from")?,
+            traffic: small("traffic_from")?,
+            policy: small("policy_from")?,
+        },
+    })
+}
+
+const ALERT_COLUMNS: &str = "id, name, dataset, metric, group_id, comparison, threshold, \
+                             window_hours, cooldown_hours, enabled, fired_at, last_value, \
+                             evaluated_at";
+
+fn alert(org: OrgId, row: &AnyRow) -> Result<AlertView, StoreError> {
+    let dataset: Dataset = row
+        .get_text("dataset")?
+        .parse()
+        .map_err(|error: String| StoreError::corrupt("alert dataset", error))?;
+    let hours = |column: &'static str| -> Result<u16, StoreError> {
+        u16::try_from(row.get_int(column)?)
+            .map_err(|error| StoreError::corrupt("alert hours", error))
+    };
+    let group = row
+        .get_opt_blob("group_id")?
+        .map(|bytes| {
+            <[u8; 16]>::try_from(bytes.as_slice())
+                .map(|local| GroupId::new(org, acequia_core::LocalId::from(local)))
+                .map_err(|_| StoreError::corrupt("alert group", bytes.len()))
+        })
+        .transpose()?;
+    Ok(AlertView {
+        id: row.get_id(org, "id")?,
+        spec: AlertSpec {
+            name: row.get_text("name")?,
+            dataset,
+            metric: row.get_text("metric")?,
+            group,
+            comparison: if row.get_int("comparison")? == 0 {
+                Comparison::Above
+            } else {
+                Comparison::Below
+            },
+            threshold: row.get_int("threshold")?,
+            window_hours: hours("window_hours")?,
+            cooldown_hours: hours("cooldown_hours")?,
+            enabled: row.get_flag("enabled")?,
+        },
+        fired_at: row.get_opt_int("fired_at")?,
+        last_value: row.get_opt_int("last_value")?,
+        evaluated_at: row.get_opt_int("evaluated_at")?,
     })
 }
 
@@ -113,12 +191,15 @@ impl Tx {
         org: OrgId,
         from: i64,
     ) -> Result<(), StoreError> {
-        sqlx::query("UPDATE analytics_settings SET applied_at = $2, dns_from = $2 WHERE org = $1")
-            .bind(org_blob(org))
-            .bind(from)
-            .execute(&mut *self.inner)
-            .await
-            .map_err(StoreError::query("backdate the analytics settings"))?;
+        sqlx::query(
+            "UPDATE analytics_settings SET applied_at = $2, dns_from = $2, \
+             connectivity_from = $2, traffic_from = $2, policy_from = $2 WHERE org = $1",
+        )
+        .bind(org_blob(org))
+        .bind(from)
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("backdate the analytics settings"))?;
         Ok(())
     }
 
@@ -130,7 +211,7 @@ impl Tx {
     ) -> Result<(), StoreError> {
         let sql = sqlx::AssertSqlSafe(format!(
             "INSERT INTO analytics_settings (org, {COLUMNS}) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
         ));
         sqlx::query(sql)
             .bind(org_blob(org))
@@ -142,9 +223,146 @@ impl Tx {
             .bind(settings.spec.purpose.as_str())
             .bind(settings.applied_at)
             .bind(settings.dns_from)
+            .bind(flag(settings.domains.connectivity))
+            .bind(i64::from(settings.domains.traffic.code()))
+            .bind(flag(settings.domains.policy))
+            .bind(settings.domains_from.connectivity)
+            .bind(settings.domains_from.traffic)
+            .bind(settings.domains_from.policy)
             .execute(&mut *self.inner)
             .await
             .map_err(StoreError::query("save the analytics settings"))?;
         Ok(())
+    }
+
+    /// The organization's alerts, by name.
+    pub(crate) async fn analytics_alerts(
+        &mut self,
+        org: OrgId,
+    ) -> Result<Vec<AlertView>, StoreError> {
+        let sql = sqlx::AssertSqlSafe(format!(
+            "SELECT {ALERT_COLUMNS} FROM analytics_alerts WHERE org = $1 ORDER BY name"
+        ));
+        sqlx::query(sql)
+            .bind(org_blob(org))
+            .fetch_all(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("read analytics alerts"))?
+            .iter()
+            .map(|found| alert(org, found))
+            .collect()
+    }
+
+    /// Inserts or replaces an alert's settings; `false` when another alert
+    /// holds the name.
+    pub(crate) async fn save_analytics_alert(
+        &mut self,
+        id: AlertId,
+        spec: &AlertSpec,
+        now: i64,
+        replace: bool,
+    ) -> Result<bool, StoreError> {
+        let taken = sqlx::query(
+            "SELECT COUNT(*) AS n FROM analytics_alerts WHERE org = $1 AND name = $2 AND id <> $3",
+        )
+        .bind(org_blob(id.org()))
+        .bind(spec.name.trim())
+        .bind(local_blob(id))
+        .fetch_one(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("check an alert's name"))?
+        .get_int("n")?;
+        if taken > 0 {
+            return Ok(false);
+        }
+        let comparison = match spec.comparison {
+            Comparison::Above => 0,
+            Comparison::Below => 1,
+        };
+        let group = spec.group.map(local_blob);
+        let query = if replace {
+            "UPDATE analytics_alerts SET name = $3, dataset = $4, metric = $5, group_id = $6, \
+             comparison = $7, threshold = $8, window_hours = $9, cooldown_hours = $10, \
+             enabled = $11, created_at = CASE WHEN created_at > $12 THEN $12 ELSE created_at END \
+             WHERE org = $1 AND id = $2"
+        } else {
+            "INSERT INTO analytics_alerts (org, id, name, dataset, metric, group_id, \
+             comparison, threshold, window_hours, cooldown_hours, enabled, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
+        };
+        let written = sqlx::query(query)
+            .bind(org_blob(id.org()))
+            .bind(local_blob(id))
+            .bind(spec.name.trim())
+            .bind(spec.dataset.as_str())
+            .bind(spec.metric.as_str())
+            .bind(group)
+            .bind(comparison)
+            .bind(spec.threshold)
+            .bind(i64::from(spec.window_hours))
+            .bind(i64::from(spec.cooldown_hours))
+            .bind(flag(spec.enabled))
+            .bind(now)
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("save an alert"))?
+            .rows_affected();
+        Ok(written > 0)
+    }
+
+    /// Deletes an alert; `false` when it did not exist.
+    pub(crate) async fn delete_analytics_alert(&mut self, id: AlertId) -> Result<bool, StoreError> {
+        let deleted = sqlx::query("DELETE FROM analytics_alerts WHERE org = $1 AND id = $2")
+            .bind(org_blob(id.org()))
+            .bind(local_blob(id))
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("delete an alert"))?
+            .rows_affected();
+        Ok(deleted > 0)
+    }
+
+    /// Records an evaluation of an alert; with `fired`, also that it fired
+    /// then, only when its cooldown had passed (`false` otherwise: another
+    /// replica fired it first).
+    pub(crate) async fn alert_evaluated(
+        &mut self,
+        id: AlertId,
+        value: Option<i64>,
+        now: i64,
+        fired: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        let org = org_blob(id.org());
+        let local = local_blob(id);
+        if let Some(cooldown_secs) = fired {
+            let fired = sqlx::query(
+                "UPDATE analytics_alerts SET fired_at = $3, last_value = $4, evaluated_at = $3 \
+                 WHERE org = $1 AND id = $2 AND (fired_at IS NULL OR fired_at <= $5)",
+            )
+            .bind(&org)
+            .bind(&local)
+            .bind(now)
+            .bind(value)
+            .bind(now - cooldown_secs)
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("record an alert firing"))?
+            .rows_affected();
+            if fired > 0 {
+                return Ok(true);
+            }
+        }
+        sqlx::query(
+            "UPDATE analytics_alerts SET last_value = $3, evaluated_at = $4 \
+             WHERE org = $1 AND id = $2",
+        )
+        .bind(&org)
+        .bind(&local)
+        .bind(value)
+        .bind(now)
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("record an alert evaluation"))?;
+        Ok(false)
     }
 }

@@ -40,7 +40,7 @@ pub(crate) use admin::{
     LockPolicy, PostureRow, ProfileRow, RequestRow, Settings, ShareRow, StoredLock, VersionMeta,
     VersionRow,
 };
-pub(crate) use analytics::AnalyticsSettingsRow;
+pub(crate) use analytics::{AnalyticsSettingsRow, DomainsFrom};
 pub use backup::MigrationRecord;
 pub(crate) use changes::{Changed, Span};
 pub(crate) use devices::NewDevice;
@@ -208,6 +208,26 @@ impl Default for StoreStats {
 }
 
 impl StoreStats {
+    /// How long transactions were held open, every kind together, and the
+    /// bucket bounds.
+    #[must_use]
+    pub fn held(&self) -> (&'static [f64], crate::metrics::HistogramData) {
+        let bounds = self.held.bounds();
+        let mut total = crate::metrics::HistogramData {
+            buckets: vec![0; bounds.len() + 1],
+            count: 0,
+            sum: 0.0,
+        };
+        for (_, data) in self.held.snapshot() {
+            for (sum, bucket) in total.buckets.iter_mut().zip(&data.buckets) {
+                *sum += bucket;
+            }
+            total.count += data.count;
+            total.sum += data.sum;
+        }
+        (bounds, total)
+    }
+
     /// Transactions of `kind` that ended with `outcome` (`commit`,
     /// `rollback`).
     #[must_use]

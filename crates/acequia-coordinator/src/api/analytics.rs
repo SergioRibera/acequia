@@ -27,7 +27,8 @@ pub(crate) struct DatasetDescription {
     pub id: String,
     /// `A` (aggregates), `B` (per device) or `C` (content).
     pub tier: String,
-    /// The collection domain (`dns`).
+    /// The collection domain: `dns`, `connectivity`, `traffic`, `policy`,
+    /// or `always` for what the coordinator itself holds.
     pub domain: String,
     /// Whether the organization collects it now.
     pub enabled: bool,
@@ -113,6 +114,41 @@ pub(crate) struct AnalyticsSettingsBody {
     pub k_domain: u8,
     /// Why the organization collects, as members read it.
     pub purpose: String,
+    /// Connectivity collected.
+    pub connectivity: bool,
+    /// When the connectivity level applies (RFC 3339).
+    pub connectivity_from: String,
+    /// `off`, `counts` or `counts_and_group_pairs`.
+    pub traffic: String,
+    /// When the traffic level applies (RFC 3339).
+    pub traffic_from: String,
+    /// Policy collected.
+    pub policy: bool,
+    /// When the policy level applies (RFC 3339).
+    pub policy_from: String,
+}
+
+/// The name of a traffic level.
+const fn traffic_name(level: acequia_core::control::analytics::TrafficLevel) -> &'static str {
+    use acequia_core::control::analytics::TrafficLevel;
+    match level {
+        TrafficLevel::Off => "off",
+        TrafficLevel::Counts => "counts",
+        TrafficLevel::CountsAndGroupPairs => "counts_and_group_pairs",
+    }
+}
+
+/// The connectivity, traffic and policy levels.
+async fn domains<C: Clock>(
+    ctx: &mut Context<'_, C>,
+) -> Result<acequia_core::control::admin::AnalyticsDomainsView, Fail> {
+    match admin_call(ctx, AdminCall::AnalyticsDomains)
+        .await
+        .map_err(refused)?
+    {
+        AdminReply::AnalyticsDomains(view) => Ok(view),
+        other => Err(unexpected(&other)),
+    }
 }
 
 /// One daily file.
@@ -282,18 +318,33 @@ pub(super) async fn datasets<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply
         other => return Err(unexpected(&other)),
     };
     let spec = settings.spec;
+    let domains = domains(ctx).await?.spec;
     let body: Vec<DatasetDescription> = Dataset::ALL
         .into_iter()
         .map(|dataset| {
+            use acequia_core::control::admin::DatasetDomain;
             let tier = dataset.tier();
+            let (domain, on, content) = match dataset.domain() {
+                DatasetDomain::Dns => ("dns", spec.dns.counts(), spec.dns.domains()),
+                DatasetDomain::Connectivity => {
+                    ("connectivity", domains.connectivity, domains.connectivity)
+                }
+                DatasetDomain::Traffic => (
+                    "traffic",
+                    domains.traffic.counts(),
+                    domains.traffic.group_pairs(),
+                ),
+                DatasetDomain::Policy => ("policy", domains.policy, domains.policy),
+                DatasetDomain::Always => ("always", true, true),
+            };
             DatasetDescription {
                 id: dataset.as_str().to_owned(),
                 tier: format!("{tier:?}"),
-                domain: "dns".to_owned(),
+                domain: domain.to_owned(),
                 enabled: match tier {
-                    Tier::A => spec.dns.counts(),
-                    Tier::B => spec.dns.counts() && spec.per_device,
-                    Tier::C => spec.dns.domains(),
+                    Tier::A => on,
+                    Tier::B => on && spec.per_device,
+                    Tier::C => content,
                 },
                 retention_days: crate::analytics::retention_days(&spec, tier != Tier::A),
                 metrics: dataset
@@ -395,6 +446,7 @@ pub(super) async fn settings<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply
     {
         AdminReply::AnalyticsSettings(view) => {
             let spec = &view.spec;
+            let domains = domains(ctx).await?;
             Reply::json(
                 StatusCode::OK,
                 &AnalyticsSettingsBody {
@@ -413,6 +465,12 @@ pub(super) async fn settings<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply
                     k: spec.k,
                     k_domain: spec.k_domain(),
                     purpose: spec.purpose.clone(),
+                    connectivity: domains.spec.connectivity,
+                    connectivity_from: Timestamp(domains.connectivity_from).to_string(),
+                    traffic: traffic_name(domains.spec.traffic).to_owned(),
+                    traffic_from: Timestamp(domains.traffic_from).to_string(),
+                    policy: domains.spec.policy,
+                    policy_from: Timestamp(domains.policy_from).to_string(),
                 },
             )
         }

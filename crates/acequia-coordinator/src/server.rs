@@ -1170,6 +1170,10 @@ async fn flush_analytics<C: Clock + 'static>(shared: Arc<Shared<C>>) {
         if let Err(error) = shared.coordinator.flush_analytics().await {
             tracing::warn!(%error, "cannot store analytics reports; their nodes send them again");
         }
+        let replica = shared.router.replica().0;
+        if let Err(error) = shared.coordinator.record_control_health(replica).await {
+            tracing::warn!(%error, "cannot record this replica's day");
+        }
     }
 }
 

@@ -18,6 +18,7 @@
 
 mod ingest;
 mod maintain;
+pub(crate) mod metric;
 pub(crate) mod query;
 
 use std::collections::HashSet;
@@ -26,8 +27,8 @@ use std::sync::Mutex;
 
 use acequia_core::control::admin::{AnalyticsSettingsSpec, SENSITIVE_RETENTION_MAX};
 use acequia_core::control::analytics::{
-    AnalyticsPolicy, DOMAIN_DNS, DnsLevel, DomainLevel, HourStamp, READERS_AUDITORS,
-    READERS_NETWORK_ADMINS, READERS_OWNERS,
+    AnalyticsPolicy, DOMAIN_CONNECTIVITY, DOMAIN_DNS, DOMAIN_POLICY, DOMAIN_TRAFFIC, DnsLevel,
+    DomainLevel, HourStamp, READERS_AUDITORS, READERS_NETWORK_ADMINS, READERS_OWNERS,
 };
 use acequia_core::{BlocklistFormat, OrgSigningKey, UserId};
 use sqlx::any::{AnyConnectOptions, AnyPoolOptions};
@@ -36,7 +37,7 @@ use sqlx::{Any, AnyPool, Transaction};
 use zeroize::Zeroizing;
 
 pub use ingest::{AnalyticsAckOutcome, FlushReport, Flushed};
-pub(crate) use ingest::{Ingest, Pending};
+pub(crate) use ingest::{FlushContext, Ingest, Pending};
 pub use maintain::MaintenanceReport;
 
 use crate::store::{AnalyticsSettingsRow, Backend, StoreError};
@@ -173,6 +174,8 @@ impl AnalyticsStore {
         let mut rows = std::collections::BTreeMap::new();
         for table in maintain::TABLES.iter().map(|table| table.name).chain([
             "analytics_cursor",
+            "analytics_activity",
+            "analytics_schedule_windows",
             "analytics_rollups",
             "analytics_blocklist_pins",
             "analytics_reads",
@@ -273,6 +276,43 @@ impl SettingsHistory {
         self.dns_at(start).min(self.dns_at(start + 3_599))
     }
 
+    /// The level of the phase-two domain `code` (connectivity, traffic or
+    /// policy) in force at `at`, as [`SettingsHistory::dns_at`] decides
+    /// DNS's.
+    pub(crate) fn level_at(&self, code: u16, at: i64) -> u8 {
+        let mut level = 0u8;
+        for row in self.rows.iter().take_while(|row| row.applied_at <= at) {
+            let (next, from) = domain_of(row, code);
+            if from <= at || next <= level {
+                level = next;
+            }
+        }
+        level
+    }
+
+    /// The level of domain `code` a report may carry for `hour` (the lower
+    /// of the levels at its start and end).
+    pub(crate) fn level_for_hour(&self, code: u16, hour: HourStamp) -> u8 {
+        if code == DOMAIN_DNS {
+            return self.dns_for_hour(hour).code();
+        }
+        let start = hour.start_secs();
+        self.level_at(code, start)
+            .min(self.level_at(code, start + 3_599))
+    }
+
+    /// Whether anything at all may be reported for `hour`.
+    pub(crate) fn collects_in(&self, hour: HourStamp) -> bool {
+        [
+            DOMAIN_DNS,
+            DOMAIN_CONNECTIVITY,
+            DOMAIN_TRAFFIC,
+            DOMAIN_POLICY,
+        ]
+        .into_iter()
+        .any(|code| self.level_for_hour(code, hour) > 0)
+    }
+
     /// Whether per-device data was kept at `at`.
     pub(crate) fn per_device_at(&self, at: i64) -> bool {
         self.rows
@@ -287,13 +327,24 @@ impl SettingsHistory {
 /// collected, when none were ever set).
 pub(crate) fn policy_of(settings: Option<&AnalyticsSettingsRow>) -> AnalyticsPolicy {
     let spec = settings.map_or_else(AnalyticsSettingsSpec::default, |row| row.spec.clone());
+    let mut domains = vec![DomainLevel {
+        code: DOMAIN_DNS,
+        level: spec.dns.code(),
+        from: settings.map_or(0, |row| row.dns_from),
+    }];
+    if let Some(row) = settings {
+        // Older nodes ignore the codes they do not know; a domain that was
+        // never turned on is left out.
+        for code in [DOMAIN_CONNECTIVITY, DOMAIN_TRAFFIC, DOMAIN_POLICY] {
+            let (level, from) = domain_of(row, code);
+            if level > 0 || from > 0 {
+                domains.push(DomainLevel { code, level, from });
+            }
+        }
+    }
     AnalyticsPolicy {
         version: settings.map_or(0, |row| row.version),
-        domains: vec![DomainLevel {
-            code: DOMAIN_DNS,
-            level: spec.dns.code(),
-            from: settings.map_or(0, |row| row.dns_from),
-        }],
+        domains,
         per_device: spec.per_device,
         retention_days: spec.retention_days,
         purpose: spec.purpose,
@@ -319,6 +370,48 @@ pub(crate) fn dns_from(before: Option<&AnalyticsSettingsRow>, after: DnsLevel, n
         let delay = i64::from(acequia_core::control::admin::DOMAINS_DELAY_HOURS) * 3_600;
         let at = now.saturating_add(delay);
         // Already on a full hour: from then.
+        if at % 3_600 == 0 { at } else { next_hour(at) }
+    } else {
+        next_hour(now)
+    }
+}
+
+/// The level and start of domain `code` in a settings row.
+pub(crate) fn domain_of(row: &AnalyticsSettingsRow, code: u16) -> (u8, i64) {
+    match code {
+        DOMAIN_DNS => (row.spec.dns.code(), row.dns_from),
+        DOMAIN_CONNECTIVITY => (
+            u8::from(row.domains.connectivity),
+            row.domains_from.connectivity,
+        ),
+        DOMAIN_TRAFFIC => (row.domains.traffic.code(), row.domains_from.traffic),
+        DOMAIN_POLICY => (u8::from(row.domains.policy), row.domains_from.policy),
+        _ => (0, 0),
+    }
+}
+
+/// When domain `code` takes level `after`, changed from the row before at
+/// `now`: a rise at the next full hour (`content`: a day after members
+/// were told, then at a full hour), a lowering at once, an unchanged level
+/// when it already did.
+pub(crate) fn level_from(
+    before: Option<&AnalyticsSettingsRow>,
+    code: u16,
+    after: u8,
+    content: bool,
+    now: i64,
+) -> i64 {
+    let (previous, previous_from) = before.map_or((0, now), |row| domain_of(row, code));
+    let next_hour = |at: i64| HourStamp::of_secs(at).next().start_secs();
+    if after < previous {
+        return now;
+    }
+    if after == previous {
+        return before.map_or(now, |_| previous_from);
+    }
+    if content {
+        let delay = i64::from(acequia_core::control::admin::DOMAINS_DELAY_HOURS) * 3_600;
+        let at = now.saturating_add(delay);
         if at % 3_600 == 0 { at } else { next_hour(at) }
     } else {
         next_hour(now)
@@ -417,6 +510,8 @@ mod tests {
             },
             applied_at,
             dns_from,
+            domains: acequia_core::control::admin::AnalyticsDomainsSpec::default(),
+            domains_from: crate::store::DomainsFrom::default(),
         }
     }
 

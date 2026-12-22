@@ -206,7 +206,7 @@ fn source(dataset: Dataset) -> Option<Source> {
             combine: &[Combine::Sum, Combine::Sum, Combine::Sum, Combine::Sum],
             dimension: "device",
         },
-        Dataset::DnsFilterTimeline => return None,
+        _ => return None,
     })
 }
 
@@ -241,6 +241,8 @@ pub(crate) struct Computed {
     pub(crate) groups: Vec<[u8; 16]>,
     pub(crate) sources: Vec<String>,
     pub(crate) devices: Vec<[u8; 16]>,
+    /// Rules named (their local ids, hex).
+    pub(crate) rules: Vec<String>,
 }
 
 impl AnalyticsStore {
@@ -250,6 +252,9 @@ impl AnalyticsStore {
     ///
     /// [`StoreError`].
     pub(crate) async fn compute(&self, org: OrgId, plan: &Plan) -> Result<Computed, StoreError> {
+        if super::metric::is_metric(plan.dataset) {
+            return self.compute_metric(org, plan).await;
+        }
         let Some(source) = source(plan.dataset) else {
             return self.timeline(org, plan).await;
         };
@@ -608,7 +613,7 @@ async fn read(
         .collect()
 }
 
-async fn fetch_owners(
+pub(crate) async fn fetch_owners(
     tx: &mut Transaction<'static, Any>,
     org: OrgId,
     plan: &Plan,
@@ -632,7 +637,10 @@ async fn fetch_owners(
             "list" => "list",
             "entry" => "entry",
             "domain" => "domain",
-            _ => continue,
+            other => match super::metric::owner_dimension(other) {
+                Some(dimension) => dimension,
+                None => continue,
+            },
         };
         let bucket = row.get_int("bucket")?;
         let Ok(bucket) = u32::try_from(bucket) else {
@@ -662,7 +670,7 @@ fn shape(plan: &Plan, source: &Source, base: Vec<Base>, owners: &HashMap<Cell, u
         Dataset::DnsBlocksByList => Some(Dimension::List),
         Dataset::DnsAllowOverrides => Some(Dimension::Entry),
         Dataset::DnsBlockedDomains => Some(Dimension::Domain),
-        Dataset::DnsQueries | Dataset::DnsDevice | Dataset::DnsFilterTimeline => None,
+        _ => None,
     };
     let by_key = key_dimension.is_some_and(|dimension| plan.group_by.contains(&dimension));
     let by_second =
@@ -700,6 +708,7 @@ fn shape(plan: &Plan, source: &Source, base: Vec<Base>, owners: &HashMap<Cell, u
                     row.keys[1].clone()
                 }
                 Dimension::List | Dimension::Entry | Dimension::Domain => row.keys[0].clone(),
+                _ => String::new(),
             });
         }
         let cell_group = if by_group || plan.dataset == Dataset::DnsDevice {
@@ -765,7 +774,7 @@ fn shape(plan: &Plan, source: &Source, base: Vec<Base>, owners: &HashMap<Cell, u
             let kind = match dimension {
                 Dimension::Time => "timestamp",
                 Dimension::Group | Dimension::Device | Dimension::List => "id",
-                Dimension::Entry | Dimension::Domain => "text",
+                _ => "text",
             };
             (dimension.as_str().to_owned(), kind)
         })

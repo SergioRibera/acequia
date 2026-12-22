@@ -114,6 +114,8 @@ pub(super) enum Effect {
     },
     /// New analytics settings.
     AnalyticsSettings(Box<wire::AnalyticsSettingsSpec>),
+    /// New connectivity, traffic and policy levels.
+    AnalyticsDomains(Box<wire::AnalyticsDomainsSpec>),
 }
 
 /// A change ready to apply.
@@ -193,7 +195,7 @@ fn acting_role(caller: &Caller, change: &Change) -> Option<Role> {
         }
         // What members' devices report is the organization's to decide:
         // owners, as owners (tokens are never owners).
-        Change::AnalyticsSettings(_) => {
+        Change::AnalyticsSettings(_) | Change::AnalyticsDomains(_) => {
             return caller.holds(Role::Owner).then_some(Role::Owner);
         }
         Change::TokenCreate(_) => {
@@ -451,6 +453,10 @@ impl<C: Clock> Coordinator<C> {
             Change::TokenCreate(spec) => self.prepare_token(&mut tx, spec, version).await?,
             Change::AnalyticsSettings(spec) => {
                 self.prepare_analytics(&mut tx, spec, version).await?
+            }
+            Change::AnalyticsDomains(spec) => {
+                self.prepare_analytics_domains(&mut tx, spec, version)
+                    .await?
             }
             Change::WebhookCreate(spec) => {
                 self.prepare_webhook_create(&mut tx, spec, version).await?
@@ -993,6 +999,10 @@ impl<C: Clock> Coordinator<C> {
                 self.write_analytics(&mut tx, spec).await?;
                 (current_source, false)
             }
+            Effect::AnalyticsDomains(spec) => {
+                self.write_analytics_domains(&mut tx, spec).await?;
+                (current_source, false)
+            }
         };
         let saved = tx
             .insert_policy_version(self.org, &source, now, changed)
@@ -1042,8 +1052,10 @@ impl<C: Clock> Coordinator<C> {
                 .await?;
         }
         tx.commit().await?;
-        if matches!(prepared.effect, Effect::AnalyticsSettings(_))
-            && let Err(error) = self.refresh_analytics_policy().await
+        if matches!(
+            prepared.effect,
+            Effect::AnalyticsSettings(_) | Effect::AnalyticsDomains(_)
+        ) && let Err(error) = self.refresh_analytics_policy().await
         {
             tracing::warn!(%error, "analytics policy not refreshed; the revision poll will");
         }
@@ -1562,7 +1574,8 @@ impl Measurement {
             | Effect::Token(_)
             | Effect::WebhookCreate(_)
             | Effect::WebhookUpdate { .. }
-            | Effect::AnalyticsSettings(_) => Ok(Self::Done(Box::default())),
+            | Effect::AnalyticsSettings(_)
+            | Effect::AnalyticsDomains(_) => Ok(Self::Done(Box::default())),
         }
     }
 }

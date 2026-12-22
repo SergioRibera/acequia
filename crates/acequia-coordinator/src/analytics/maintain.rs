@@ -45,7 +45,27 @@ pub(super) struct Table {
     pub(super) keep: Keep,
 }
 
-pub(super) const TABLES: [Table; 9] = [
+pub(super) const TABLES: [Table; 13] = [
+    Table {
+        name: "analytics_metric_hourly",
+        grain: Grain::Hour,
+        keep: Keep::Hourly,
+    },
+    Table {
+        name: "analytics_metric_daily",
+        grain: Grain::Day,
+        keep: Keep::Aggregate,
+    },
+    Table {
+        name: "analytics_metric_sensitive_daily",
+        grain: Grain::Day,
+        keep: Keep::Sensitive,
+    },
+    Table {
+        name: "analytics_control_daily",
+        grain: Grain::Day,
+        keep: Keep::Aggregate,
+    },
     Table {
         name: "analytics_dns_hourly",
         grain: Grain::Hour,
@@ -194,6 +214,8 @@ impl AnalyticsStore {
         let mut tx = self.write().await?;
         let days: Vec<i64> = sqlx::query(
             "SELECT DISTINCT hour / 24 AS day FROM analytics_dns_hourly \
+             WHERE org = $1 AND hour < $2 \
+             UNION SELECT DISTINCT hour / 24 AS day FROM analytics_metric_hourly \
              WHERE org = $1 AND hour < $2",
         )
         .bind(&org)
@@ -301,7 +323,18 @@ impl AnalyticsStore {
                 }
             }
         }
-        // Collapsed reads only matter for ten minutes.
+        // Schedule windows are kept like aggregates.
+        let first_kept = (today - i64::from(retention_days)) * 86_400;
+        report.deleted += sqlx::query(
+            "DELETE FROM analytics_schedule_windows WHERE org = $1 AND opened_at < $2 \
+             AND closed_at IS NOT NULL",
+        )
+        .bind(org.as_bytes().to_vec())
+        .bind(first_kept)
+        .execute(&self.pool)
+        .await
+        .map_err(StoreError::query("expire schedule windows"))?
+        .rows_affected();
         Ok(report)
     }
 
@@ -528,6 +561,16 @@ async fn roll_up_day(
          FROM analytics_dns_list_hourly WHERE org = $1 AND hour >= $3 AND hour < $4 \
          GROUP BY org, group_id, source"
             .to_owned(),
+        "DELETE FROM analytics_metric_daily WHERE org = $1 AND day = $2 AND dataset <> $5 \
+         AND $3 <= $4"
+            .to_owned(),
+        "INSERT INTO analytics_metric_daily (org, day, group_id, dataset, k1, k2, \
+         v0, v1, v2, v3, v4, v5, devices, peak) \
+         SELECT org, $2, group_id, dataset, k1, k2, SUM(v0), SUM(v1), SUM(v2), SUM(v3), \
+         SUM(v4), SUM(v5), MAX(devices), MAX(peak) FROM analytics_metric_hourly \
+         WHERE org = $1 AND hour >= $3 AND hour < $4 AND dataset <> $5 \
+         GROUP BY org, group_id, dataset, k1, k2"
+            .to_owned(),
         "DELETE FROM analytics_dns_override_daily WHERE org = $1 AND day = $2".to_owned(),
         "INSERT INTO analytics_dns_override_daily (org, day, group_id, entry, hits, devices) \
          SELECT org, $2, group_id, entry, SUM(hits), MAX(devices) \
@@ -540,11 +583,19 @@ async fn roll_up_day(
         // still accepted by both engines only when referenced, so each
         // binds what it uses.
         let uses_hours = sql.contains("$3");
+        let uses_dataset = sql.contains("$5");
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(org.to_vec())
             .bind(day);
         if uses_hours {
             query = query.bind(first).bind(after);
+        }
+        if uses_dataset {
+            if !uses_hours {
+                // Placeholders are numbered: keep $3 and $4 bound.
+                query = query.bind(first).bind(after);
+            }
+            query = query.bind(acequia_core::control::admin::Dataset::RuleCoverage.as_str());
         }
         query
             .execute(&mut **tx)
