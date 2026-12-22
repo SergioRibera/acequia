@@ -82,6 +82,8 @@ pub struct Recorder {
     pub autostart_fails: Cell<bool>,
     /// Text files handed to the share sheet, by name.
     pub exported: RefCell<Vec<(String, String)>>,
+    /// The app's own log lines the diagnostics report takes.
+    pub app_logs: RefCell<Vec<String>>,
     pub background: Cell<bool>,
     pub dismissed: Cell<u32>,
     /// What the OS allows in the background; `Some` makes this an Android
@@ -147,6 +149,9 @@ impl Platform for Recorder {
     ) -> acequia::ui::shell::PlatformFuture<Result<acequia::ui::shell::Exported, String>> {
         self.exported.borrow_mut().push((name.to_owned(), text));
         Box::pin(async { Ok(acequia::ui::shell::Exported::Shared) })
+    }
+    fn app_logs(&self) -> Vec<String> {
+        self.app_logs.borrow().clone()
     }
     fn foreground(&self) -> bool {
         !self.background.get()

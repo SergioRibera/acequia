@@ -304,6 +304,36 @@ fn share_diagnostics() {
     );
 }
 
+/// The report carries the app's own log lines after the service's
+/// report, scrubbed like the rest: addresses and keys always, the device's
+/// name unless names are included.
+#[test]
+fn share_diagnostics_with_the_apps_log() {
+    let mut h = Harness::new(Opts {
+        start: Some((Tab::Settings, Route::Diagnostics)),
+        ..Opts::default()
+    });
+    h.platform.app_logs.replace(vec![
+        "1 WARN acequia::backend: laptop-sergio lost 192.0.2.7:7447".to_owned(),
+        "2 INFO acequia::ui: opened M21b".to_owned(),
+    ]);
+    h.click("Compartir diagnóstico");
+    h.wait_for("Qué incluye");
+    h.click("Compartir el informe");
+    let exported = h.platform.exported.borrow().clone();
+    assert_eq!(exported.len(), 1);
+    let text = &exported[0].1;
+    let log = text
+        .split("== acequia-app log (2 lines) ==\n")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no app log: {text}"));
+    assert!(
+        log.starts_with("1 WARN acequia::backend: [name] lost [address]\n2 INFO acequia::ui: opened M21b\n"),
+        "{log}"
+    );
+    assert!(!text.contains("192.0.2.7"), "{text}");
+}
+
 /// An owner locks the members' connection after confirming, and releases
 /// it with one tap.
 #[test]

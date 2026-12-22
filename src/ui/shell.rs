@@ -79,6 +79,11 @@ pub trait Platform {
     fn app_crashes(&self) -> Vec<acequia_ipc::diagnostics::CrashReport> {
         Vec::new()
     }
+    /// The app's own recent log lines, oldest first, for the diagnostics
+    /// report (none where the app keeps none).
+    fn app_logs(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Whether the app is in front, which decides snackbar or OS notification.
     fn foreground(&self) -> bool;
     /// Hides the tray popover (Escape at a root screen, focus lost).
