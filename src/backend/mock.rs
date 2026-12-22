@@ -14,6 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use acequia_ipc::updates::{UpdatePhase, UpdateStatus};
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 
 mod analytics;
@@ -215,6 +216,7 @@ struct World {
     integrations: integrations::Integrations,
     /// Organization analytics (page 12).
     analytics: analytics::Analytics,
+    updates: UpdateStatus,
 }
 
 /// The mock backend.
@@ -272,6 +274,12 @@ impl MockBackend {
             world.status.clone()
         };
         self.emit(&BackendEvent::Status(status));
+    }
+
+    /// What the service knows about updates changed, and tells subscribers.
+    pub fn set_updates(&self, updates: UpdateStatus) {
+        self.world.borrow_mut().updates = updates.clone();
+        self.emit(&BackendEvent::Updates(updates));
     }
 
     /// Pushes a notice, as the coordinator does for approvals and access.
@@ -1340,6 +1348,11 @@ impl World {
                 },
             ),
             analytics: analytics::Analytics::seed(),
+            updates: UpdateStatus {
+                phase: UpdatePhase::Idle,
+                checked_at: Some(analytics::NOW - 3 * 3_600),
+                ..UpdateStatus::default()
+            },
         }
     }
 
@@ -3416,6 +3429,17 @@ impl Backend for MockBackend {
 
     fn delete_analytics_alert(&self, id: AlertId) -> Pending<()> {
         self.reply(move |w| w.analytics.delete_alert(id))
+    }
+
+    fn updates(&self) -> Pending<UpdateStatus> {
+        self.answer(false, |w| Ok(w.updates.clone()))
+    }
+
+    fn check_updates(&self) -> Pending<UpdateStatus> {
+        self.answer(false, |w| {
+            w.updates.checked_at = Some(analytics::NOW);
+            Ok(w.updates.clone())
+        })
     }
 
     fn analytics_preview(&self) -> Pending<AnalyticsPreview> {

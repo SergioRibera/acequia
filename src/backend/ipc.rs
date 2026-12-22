@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use super::offload::{UiSender, ui_channel};
 use acequia_core::control::admin::{AdminCall, AdminReply, Notice as CoreNotice, RequestBox};
+use acequia_ipc::updates::UpdateStatus;
 use acequia_ipc::{
     Client, ClientError, Event, IpcError, Join, Login, LoginState, PeerInfo, PreferencesUpdate,
     Reply, Request, SessionState, Topics, TunnelState,
@@ -611,6 +612,7 @@ const SUBSCRIBE_RETRY: Duration = Duration::from_secs(2);
 enum Follow {
     State(Box<acequia_ipc::Status>),
     Peers,
+    Updates,
 }
 
 /// Reads what an event implies but does not carry, off the event thread,
@@ -632,10 +634,12 @@ impl Follower {
                 while let Ok(first) = jobs.recv() {
                     let mut latest = None;
                     let mut peers = false;
+                    let mut updates = false;
                     for job in std::iter::once(first).chain(jobs.try_iter()) {
                         match job {
                             Follow::State(status) => latest = Some(status),
                             Follow::Peers => peers = true,
+                            Follow::Updates => updates = true,
                         }
                     }
                     if let Some(status) = latest {
@@ -648,6 +652,12 @@ impl Follower {
                         if after != before && tx.send(BackendEvent::Status(after)).is_err() {
                             return;
                         }
+                    }
+                    if updates
+                        && let Ok(Reply::Updates(updates)) = client.request(&Request::Updates)
+                        && tx.send(BackendEvent::Updates(*updates)).is_err()
+                    {
+                        return;
                     }
                     if peers
                         && let Some(list) = pollster_peers(&client, &ctx)
@@ -670,6 +680,22 @@ impl Follower {
     fn peers(&self) {
         let _ = self.0.send(Follow::Peers);
     }
+
+    fn updates(&self) {
+        let _ = self.0.send(Follow::Updates);
+    }
+}
+
+/// The updates `call` answers with.
+fn updates(
+    call: impl Future<Output = Result<Reply, BackendError>> + 'static,
+) -> Pending<UpdateStatus> {
+    Box::pin(async move {
+        match call.await? {
+            Reply::Updates(updates) => Ok(*updates),
+            _ => Err(unexpected()),
+        }
+    })
 }
 
 impl Backend for IpcBackend {
@@ -716,6 +742,9 @@ impl Backend for IpcBackend {
                             continue;
                         }
                     };
+                    // Not in the snapshot; a service that just restarted may
+                    // be the new version.
+                    follow.updates();
                     for event in
                         stream
                             .snapshot()
@@ -763,6 +792,7 @@ impl Backend for IpcBackend {
                                     to: to.map(networks::id),
                                 }
                             }
+                            Ok(Event::UpdatesChanged(updates)) => BackendEvent::Updates(*updates),
                             Ok(Event::AnalyticsChanged(change)) => {
                                 match notices::analytics(&change) {
                                     Some(notice) => BackendEvent::Notice(notice),
@@ -1512,6 +1542,12 @@ impl Backend for IpcBackend {
     }
     fn delete_analytics_alert(&self, id: AlertId) -> Pending<()> {
         admin::delete_analytics_alert(&self.admin(), id)
+    }
+    fn updates(&self) -> Pending<UpdateStatus> {
+        updates(self.call(Request::Updates))
+    }
+    fn check_updates(&self) -> Pending<UpdateStatus> {
+        updates(self.call(Request::CheckUpdates))
     }
     fn analytics_preview(&self) -> Pending<AnalyticsPreview> {
         let call = self.call(Request::AnalyticsPreview);

@@ -36,6 +36,8 @@ mod live;
 mod stable;
 #[path = "flows/states.rs"]
 mod states;
+#[path = "flows/updates.rs"]
+mod updates;
 use freya::prelude::{Key, NamedKey};
 
 /// Waits real time, without any input, until `text` is on screen.

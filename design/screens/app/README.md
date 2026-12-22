@@ -126,6 +126,8 @@ of each board next to it, to compare with the Penpot file.
 | `S05-estado-no-disponible*.png` | 12 | S05 not offered by this version: neutral, no action |
 | `S06-estado-sin-red-activa*.png` | 12 | S06 networks saved, none active: "Elegir una red" opens the switcher |
 | `S07-estado-no-se-pudo-cargar*.png`, `S07b-estado-detalles.png` | 12 | S07 any other failure: "Reintentar" and "Detalles" (S07b open) |
+| `AC01-*.png` to `AC05-*.png` | not in the Penpot file | Actualizaciones: AC01 up to date, AC02 a newer version an administrator installs, AC03 one the organization requires (desktop, installs itself; phone, by hand), AC04 installing, AC05 a failed install |
+| `AC06-red-version-requerida.png`, `AC07-ajustes-version-nueva.png` | not in the Penpot file | the Red tab's banner for a required version, and the row in Ajustes |
 | `text-200/state-*.png` | 12 | S01 and S07b at 200 % text, phone and tray |
 
 Phone screenshots leave the status bar and home indicator areas empty: the

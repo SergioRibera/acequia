@@ -165,6 +165,10 @@ impl Component for SettingsScreen {
             NavRow::new(IconName::Activity, t!("settings-diagnostics"))
                 .on_press(move || store.go(Route::Diagnostics))
                 .into_element(),
+            NavRow::new(IconName::Download, t!("updates-title"))
+                .trailing(super::updates::row_value(store))
+                .on_press(move || store.go(Route::Updates))
+                .into_element(),
             NavRow::new(IconName::Info, t!("settings-about"))
                 .value(version)
                 .on_press({

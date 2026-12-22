@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 
+use acequia_ipc::updates::UpdateStatus;
 use freya::prelude::*;
 
 use crate::backend::{
@@ -108,6 +109,8 @@ pub struct Store {
     /// The background permission flow (AP01 to AP06) over the tabs;
     /// empty when closed.
     pub background_flow: State<crate::ui::screens::background::Flow>,
+    /// Newer versions of acequia, as the service told last.
+    pub updates: State<Option<UpdateStatus>>,
     /// The token or webhook being written (K03, W03) and their pickers.
     pub integrations: crate::ui::screens::integrations::Drafts,
 }
