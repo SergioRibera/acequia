@@ -80,10 +80,20 @@ impl Control {
             peer_timeout: Duration::from_millis(1_500),
             ..ServerConfig::default()
         };
-        let server = Server::bind(coordinator, &key, config)
-            .await
-            .unwrap()
-            .with_next_key_file(file.next());
+        // A replica restarted at its address may wait a moment for the
+        // stopped one's socket to go.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let server = loop {
+            match Server::bind(Arc::clone(&coordinator), &key, config.clone()).await {
+                Ok(server) => break server,
+                Err(error) if tokio::time::Instant::now() < deadline => {
+                    eprintln!("bind failed, retrying: {error}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => panic!("cannot bind: {error}"),
+            }
+        }
+        .with_next_key_file(file.next());
         let addr = server.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
