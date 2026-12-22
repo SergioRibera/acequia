@@ -274,6 +274,16 @@ async fn blocked_lookups_reach_the_analytics_api_by_list_and_group() {
         }))
         .await
         .unwrap();
+    admin
+        .apply_as_operator(Change::AnalyticsDomains(
+            acequia_core::control::admin::AnalyticsDomainsSpec {
+                connectivity: true,
+                traffic: acequia_core::control::analytics::TrafficLevel::Counts,
+                policy: true,
+            },
+        ))
+        .await
+        .unwrap();
     // In force at once: the test does not wait for the next hour.
     admin.analytics_settings_from(0).await.unwrap();
     let admin = Arc::new(admin);
@@ -412,6 +422,18 @@ async fn blocked_lookups_reach_the_analytics_api_by_list_and_group() {
             Reply::AnalyticsPreview(preview) if preview.buffered.is_empty() => Some(()),
             _ => None,
         }
+    })
+    .await;
+    // The daemon's hour carried connectivity, traffic and policy too, and
+    // the coordinator counted the session it holds.
+    until("connectivity stored", async || {
+        let datasets = analytics
+            .texts("analytics_metric_hourly", "dataset")
+            .await
+            .unwrap();
+        (datasets.iter().any(|d| d == "connectivity.sessions")
+            && datasets.iter().any(|d| d == "connectivity.presence"))
+        .then_some(())
     })
     .await;
 

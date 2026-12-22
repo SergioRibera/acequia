@@ -77,7 +77,7 @@ impl Values {
     }
 
     fn is_empty(&self) -> bool {
-        self.v.iter().all(|value| *value == 0) && self.peak == 0
+        self.v.iter().all(|value| *value == 0) && self.peak == 0 && self.devices == 0
     }
 }
 
