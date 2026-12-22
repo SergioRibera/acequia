@@ -20,7 +20,8 @@ says.
 | Tunneled traffic and DNS queries | between devices, through relays and exit nodes | confidentiality and integrity of what the mesh carries |
 | Underlay endpoints (devices' real addresses) | coordinator memory only | locating people's devices |
 | Who may reach what | policy, netmaps | lateral movement inside the organization |
-| Analytics store (design, docs/analytics.md) | `analytics.db` or `analytics_*` tables | members' activity patterns over time (per device when tier B is on; blocked domain names when tier C is on) |
+| Names the DNS filter blocked | `dns-history` per network, `0600` in the client service's or the app's private state (at most 500 names, 7 days) | what a person tried to browse |
+| Analytics store ([analytics.md](analytics.md)) | `analytics.db` or `analytics_*` tables | members' activity patterns over time (per device when tier B is on; blocked domain names when tier C is on) |
 
 ## Trust boundaries and actors
 
@@ -166,15 +167,22 @@ says.
   never logged; logs name sessions and device ids, not addresses, query
   names only at debug level. (2026-12-14 "Endpoints and session messages
   go through a per-replica router"; [PRIVACY.md](../PRIVACY.md).)
+- The names the DNS filter blocks are kept on the device only, bounded,
+  readable by the operator and administrators, and can be cleared or
+  turned off. (2026-12-22 "The DNS tab shows what the blocklists
+  blocked".)
+- Diagnostics reports leave only when the person shares one; keys, codes,
+  addresses and, by default, names are removed. (2026-12-21 "A diagnostics
+  report a person can send".)
 - Metrics carry only closed label sets ([ops/metrics.md](ops/metrics.md)).
 - Webhooks default to identifiers only.
 - Organization analytics (every domain of docs/analytics.md built,
   2026-12-22; the relay's per-device bytes come from zudp's per-key
   counters, taken every few seconds and attributed to the device holding
   the key, never to an address):
-  nodes
-  send hourly aggregates only, per domain the organization turns on and
-  members are shown first; no per-query, per-flow or per-packet record,
+  nodes send
+  hourly aggregates only, per domain the organization turns on and
+  members are told about (the app names only the DNS level today); no per-query, per-flow or per-packet record,
   no non-blocked DNS name, no device-to-device pair and no underlay address
   can be expressed in the report types; breakdown cells under `k` distinct
   owners are suppressed; every read and export is audited; per-device
@@ -190,14 +198,19 @@ says.
   policy compiler with Cedar's evaluator, end-to-end tests in network
   namespaces, package install tests. (2026-12-21 "CI runs what the
   release claims".)
+- The release workflow writes an SBOM per product and attests the build
+  provenance of every file, in jobs that hold only the permission they
+  need ([ops/verify-release.md](ops/verify-release.md)). It has never run
+  on GitHub.
 
 ## Residual risks
 
 | Risk | Why it stays | Tracked |
 |---|---|---|
-| A compromised coordinator (or any replica, or `org.key`) controls the organization: it can add devices and rewrite policy | the control plane is trusted by design; there is no transparency log or out-of-band device approval | C-10 (key rotation), design.md open questions |
+| A compromised coordinator (or any replica, or `org.key`) controls the organization: it can add devices and rewrite policy | the control plane is trusted by design; there is no transparency log or out-of-band device approval | design.md open questions |
 | Device keys never expire or rotate; a stolen laptop works until revoked | no re-authentication policy yet | S-12 |
-| No external security audit | internal reviews only | C-9 |
+| A leaked organization key cannot be replaced: every device joins a new organization | the organization's id derives from the key; the coordinator and integrations keys do rotate | C-10 ([ops/key-rotation.md](ops/key-rotation.md)) |
+| No external security audit | internal reviews only; none is planned for now | C-9 |
 | Posture is self-reported | no attestation | S-14 |
 | Phishing links pin the attacker's keys, which then verify | a link is what the person chose to trust; the app shows domain, host and fingerprints | design/invites.md |
 | Exit nodes see their users' internet traffic in clear | inherent to an exit node | — |
@@ -208,12 +221,15 @@ says.
 | Windows: owner-only key file DACLs have never run | istmo's `private_files` is only compile-checked for Windows | S-9, C-11 |
 | macOS and Windows services never ran; their guards are compile-checked only | no run-time testing | S-8 |
 | A direct sender's packet may be attributed to a session that replaced another at the same address within one batch | zudp session table timing; both keys are allowed peers | 2026-12-15 "Security review of the data plane" |
-| Packages run only on glibc 2.39 / 2.44 and newer | builds link nixpkgs' glibc | S-5 ([ops/install.md](ops/install.md)) |
+| macOS and Windows packages are unsigned: the OS cannot tell a genuine one from a tampered one | no certificates; checksums and provenance are the check | P-3 ([ops/verify-release.md](ops/verify-release.md)) |
+| The install scripts check `SHA256SUMS` but not provenance: whoever controls the release controls both | needs the GitHub CLI on the machine | P-13 |
+| Android's backup may copy the app's settings, last status and crash reports to the person's Google account | `allowBackup` is on without exclusion rules; keys and network state are outside its reach | [PRIVACY.md](../PRIVACY.md) |
 | Analytics: a malicious device can inflate its own counters | reports are self-reported; per-device caps, one report per hour, implausibility checks (more online seconds than an hour, more bytes than a link carries) and the owner threshold bound it | docs/analytics.md §4.7 |
 | Analytics: a device names arbitrary senders as dropped to learn rules | dropped senders are attributed only within the reporter's organization, at most 16 per hour, and the attribution (rule or reason) is stored only as a count judged on the senders' owners; nothing is returned to the device | docs/analytics.md §5.5 |
 | Analytics: alert webhooks leak what an alert watches | identifiers-only webhooks carry no alert name or group name; alerts are owners' only, audited | docs/api/README.md |
 | Analytics: an exit node's volumes reveal its only user | `exit.serving` rows are shown only when the exit node served at least `k` users at once in the bucket; users are counted, never named | docs/analytics.md §3.5 |
 | Analytics: coordinator-held rollups (audit, API, webhooks, policy versions) single out an administrator | they count actions, calls and versions by kind, route or event type, never by actor; people admins cannot read them | docs/api/README.md |
 | Analytics: a device lies about what it is (inventory) or how often it crashes | self-reported like posture: bounded fields (codes, 16- and 32-character tokens), one report per hour, people threshold on every facet | docs/analytics.md §4.7 |
-| Analytics (design): an admin can difference two overlapping groups that both pass `k` | suppression is per cell; reads are audited | docs/analytics.md §4.4, §10 |
-| Analytics (design): tier B and C are employee monitoring | the organization decides; the app discloses, delays tier C by a day and lets owners erase per person | docs/analytics.md §4.5 |
+| Analytics: an admin can difference two overlapping groups that both pass `k` | suppression is per cell; reads are audited | docs/analytics.md §4.4, §10 |
+| Analytics: tier B and C are employee monitoring | the organization decides; tier C waits a day after members are told; rows cannot be erased per person or device, only expire | docs/analytics.md §4.5, C-14 |
+| Analytics: members are not told about every area | the app's notice, join line and Network privacy name only the DNS level; connectivity, traffic, policy, exit and inventory collection is not listed | P-14 |

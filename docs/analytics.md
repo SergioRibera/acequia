@@ -21,7 +21,10 @@ Differences from this design are listed in those entries; the catalog's
 "Today" column describes the state before analytics was built. Not built:
 DNS-7 (`exit_forwarded` stays 0), DNS-8 (the unblock-request feature does
 not exist), PST-4 (derivable from policy versions), CON-4's handshake and
-control-session histograms, and erasing one person's or device's rows. This document supersedes §4 of [observability.md](observability.md)
+control-session histograms, erasing one person's or device's rows, and
+telling members about any area but DNS (the notice, the join line, Network
+privacy and "see what is sent" show only the DNS level and counters).
+This document supersedes §4 of [observability.md](observability.md)
 ("Business and usage metrics for organizations"), which proposed 15-minute
 delta reports, a fixed per-organization opt-in and HyperLogLog sketches on
 every bucket. What changes and why is in §11. Wire and storage additions
@@ -352,7 +355,7 @@ gives the controller what these laws ask for:
 | Transparency | §4.2 surfaces; notices ahead of tier C; members read exactly what their device sends |
 | Storage limitation | `retention_days` (default 90, tier B and C at most 90), hourly rows kept 14 days then rolled up, partitions dropped on schedule (§6.4) |
 | Access control and accountability | per-domain role table (§7.2), every read and export audited with actor, dataset, range and breakdown, visible to owners |
-| Rights of the data subject | access: Q22/Q24 on the device, and owners can export one person's tier B rows; erasure: "Borrar datos analíticos de esta persona / este dispositivo" deletes tier B rows of that person or device (tier A aggregates are not personal once `k` applies) |
+| Rights of the data subject | access: Q22/Q24 on the device, and owners can export one person's tier B rows; erasure (not built): "Borrar datos analíticos de esta persona / este dispositivo" deletes tier B rows of that person or device (tier A aggregates are not personal once `k` applies) |
 | Employee monitoring | tier B and C are monitoring of employees in most jurisdictions. The app's settings screen says so, recommends a data protection impact assessment and, where applicable, works-council agreement before turning them on. acequia does not decide the lawful basis |
 
 This is a design note, not legal advice.
