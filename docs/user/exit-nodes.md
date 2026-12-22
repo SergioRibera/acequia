@@ -24,7 +24,7 @@ traffic until it is back. On Linux with strict reverse path filtering,
 set `[exit] loosen_rp_filter = true` or the coordinator connection breaks
 while an exit node is in use (the service warns).
 
-## Offering one (Linux, macOS)
+## Offering one (Linux; macOS preview)
 
 On the server that will forward:
 
@@ -46,5 +46,8 @@ service turns on IP forwarding and source NAT for exactly the users the
 coordinator lists, only towards public addresses (plus `allowed_private`),
 at most `max_flows_per_user` connections each, and answers their DNS.
 Users never reach the exit node's own other addresses or networks through
-it. Windows refuses `exit.enabled` (its NAT has none of these guards).
+it. Windows refuses `exit.enabled` (its NAT has none of these guards). On
+macOS (a preview platform) exit serving through `pf` is built but has
+never run; using an exit node from a Mac or Windows client is untested
+too ([../ops/install.md](../ops/install.md#platform-status)).
 `acequia exit withdraw` stops offering it.

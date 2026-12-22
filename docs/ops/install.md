@@ -22,8 +22,35 @@ Related: [configuration.md](configuration.md) (every key),
 | `acequia-coordinator` | `acequia-coordinator` | `acequia-coordinator` (systemd `DynamicUser`, `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE` only) | |
 
 Formats: `.deb`, `.rpm` and Arch packages for x86_64 and aarch64 Linux,
-`.pkg` for Apple silicon, MSI and NSIS for Windows. macOS and Windows are
-preview builds: compiled and packaged, never run as services.
+`.pkg` for Apple silicon, MSI and NSIS for Windows.
+
+### Platform status
+
+| Platform | Client | Node | Coordinator | Status |
+|---|---|---|---|---|
+| Linux x86_64, aarch64 | yes | yes | yes (SQLite, Postgres) | **supported** |
+| Android | app (tunnel in the app) | | | **supported** |
+| macOS, Apple silicon | `.pkg` | `.pkg` | `.pkg` | **preview** |
+| Windows x86_64 | MSI, NSIS | MSI, NSIS | MSI, NSIS | **preview** |
+| iOS | | | | **not available** |
+
+Preview means built, packaged and compile-checked, never run in
+production. Known gaps (decision log in [AGENTS.md](../../AGENTS.md)):
+the services' tunnel, routes, system DNS, launchd and Windows service
+registration, socket bypass, pf anchors and Wintun loading have never run
+("Runtime on macOS and Windows is untested", "Not installed on Windows");
+posture reports only the client version, so rules requiring posture deny
+these devices; Windows refuses `exit.enabled` (its NAT lacks the guards,
+"Node hardening") and macOS exit serving only builds; key files on Windows
+inherit the state directory's ACL, so the Windows coordinator needs the
+opt-in in [Windows coordinator (preview)](#windows-coordinator-preview).
+Installers for a platform whose signing certificates were missing ship
+unsigned; the release notes say so ([release-signing.md](release-signing.md)).
+The install scripts print no preview notice themselves.
+
+iOS does not compile until Freya stops depending on `rfd` there
+([../upstream.md](../upstream.md), "Freya: no rfd on iOS"); no iOS build
+is released.
 
 Installing a package registers its service, enables it at boot and starts
 it; the commands land in `/usr/bin` (the files in `/opt/<package>`).
@@ -175,6 +202,17 @@ The default. One coordinator, its database in the state directory. Good
 for an organization of any size that tolerates the coordinator's restart
 time as downtime of the control plane (established tunnels keep working
 while it is down; new connections, joins and policy changes wait).
+
+### Windows coordinator (preview)
+
+`acequia-coordinator serve` on Windows refuses to start unless `--preview`
+is passed or `ACEQUIA_COORDINATOR_PREVIEW=1` is set in its environment.
+Its key files (`org.key`, `coordinator.key`, `integrations.key`) inherit
+the state directory's ACL, because istmo has no owner-only ACL helper on
+Windows yet. The installer must create the state directory for
+`LocalSystem` and `Administrators` only before the first start; check it
+(`icacls`) before giving the opt-in. Everything else about Windows is a
+preview too ([Platform status](#platform-status)).
 
 ### Replicated (Postgres)
 

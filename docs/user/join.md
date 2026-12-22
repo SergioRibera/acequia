@@ -13,6 +13,11 @@ device only ever talks to the coordinator the link names. The network
 name in a link is a claim: check the domain and the coordinator host the
 app shows before you tap "Unirme".
 
+Platforms: Linux and Android are supported; macOS and Windows are
+preview builds (built, never run in production; see the platform status
+in [../ops/install.md](../ops/install.md#platform-status)); there is no
+iOS app yet.
+
 ## Phone and desktop app
 
 Open the link (tap it, or scan the QR code from the join screen). The app
