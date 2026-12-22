@@ -1,0 +1,96 @@
+# Release signing: secrets and variables
+
+`.github/workflows/release.yml` signs what it can and ships the rest
+unsigned. Every secret below is optional: a missing one skips the step
+that needs it, the job logs a warning, and the release notes' "Signing"
+section says which platforms shipped unsigned (it is written from which
+secrets exist; a signing step that fails stops the release instead).
+
+No workflow reads repository **variables** (`vars.*`); only the secrets
+below. `ci.yml`, `fuzz.yml` and `packages.yml` read no secrets. The
+GitHub token the release uses to publish is the job's own
+`GITHUB_TOKEN` (`contents: write` on the publish job), not a secret to
+configure.
+
+Set them under Settings > Secrets and variables > Actions > Repository
+secrets. Encode base64 values on one line (`base64 -w0 file`; only the
+Android keystore has line breaks and spaces stripped before decoding).
+Passwords are used as given, except that the Android ones lose line
+breaks.
+
+## Android (supported)
+
+| Secret | Used by | What it is |
+|---|---|---|
+| `ANDROID_KEYSTORE_B64` | `android` job, "keystores" | The release keystore (`.jks`), base64. |
+| `ANDROID_STORE_PASSWORD` | same | The keystore's password. |
+| `ANDROID_KEY_ALIAS` | same | The alias of the signing key in it. |
+| `ANDROID_KEY_PASSWORD` | same | The key's password. |
+
+Without `ANDROID_KEYSTORE_B64` the release APKs and the `.aab` are signed
+with a throwaway debug key generated on the runner: they install, but a
+later release signed with the real key will not update them (users must
+uninstall first), and the Play Store refuses the `.aab`. The other three
+are read only when the keystore is present; a wrong value fails the
+Gradle build.
+
+## macOS (preview)
+
+| Secret | Used by | What it is |
+|---|---|---|
+| `APPLE_CERTIFICATE_P12_BASE64` | `desktop` job on macOS, "signing available" and "sign and notarize" (`.github/scripts/sign-macos.sh`) | Developer ID Application identity (`.p12`), base64: signs the `.app` inside each `.pkg` with the hardened runtime. |
+| `APPLE_CERTIFICATE_PASSWORD` | same | Its password. |
+| `APPLE_INSTALLER_CERTIFICATE_P12_BASE64` | same | Developer ID Installer identity (`.p12`), base64: signs each `.pkg`. |
+| `APPLE_INSTALLER_CERTIFICATE_PASSWORD` | same | Its password. |
+| `APPLE_API_ISSUER_ID` | "sign and notarize" | App Store Connect API key: issuer id. |
+| `APPLE_API_KEY_ID` | same | API key id. |
+| `APPLE_API_KEY_P8_BASE64` | same | The key's `.p8`, base64. |
+
+Signing needs both identities: without either `*_P12_BASE64` the `.pkg`s
+ship unsigned and Gatekeeper blocks them. With both identities but not all
+three `APPLE_API_*`, they are signed but not notarized (Gatekeeper asks
+before opening them). The release notes state which of the three cases
+applied.
+
+## Windows (preview)
+
+| Secret | Used by | What it is |
+|---|---|---|
+| `WINDOWS_CERTIFICATE_PFX_BASE64` | `windows` job, "sign (Authenticode)" (`.github/scripts/sign-windows.sh`, osslsigncode, timestamped by DigiCert) | Code-signing certificate (`.pfx`/`.p12`), base64. |
+| `WINDOWS_CERTIFICATE_PASSWORD` | same | Its password. |
+
+Without the certificate the MSIs and NSIS installers ship unsigned and
+SmartScreen warns. Even when signed, only the installers carry a
+signature: the executables inside them are built in the Nix store and
+stay unsigned.
+
+## iOS (not available)
+
+Nothing is built or signed: the app does not compile for iOS
+([../upstream.md](../upstream.md)).
+
+## Every release
+
+| Secret | Used by | What it is |
+|---|---|---|
+| `GPG_PRIVATE_KEY` | `publish` job, "sign SHA256SUMS (GPG)" | Armored private key: writes `SHA256SUMS.asc`, a detached signature of `SHA256SUMS`. |
+| `GPG_PASSPHRASE` | same | Its passphrase (empty for a key without one). |
+| `ATTIC_TOKEN` | `setup-nix` and `attic-push` actions in the `desktop`, `windows` and `android` jobs | Token for the binary cache `cache.sergioribera.rs` (`main:main`): pushes what the release builds (reads need no token). |
+
+Without `GPG_PRIVATE_KEY` there is no `SHA256SUMS.asc`; the install
+scripts still check every file against `SHA256SUMS`, which protects
+against a corrupted download but not against a tampered release. Linux
+packages themselves are never signed. Without `ATTIC_TOKEN` nothing is
+pushed to the cache; builds still read from it and from the public
+caches (later builds are slower, the result is the same).
+
+## Checking a release
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+gpg --verify SHA256SUMS.asc SHA256SUMS          # when the release has it
+pkgutil --check-signature acequia-*.pkg         # macOS
+spctl --assess --type install -v acequia-*.pkg  # macOS, notarization
+Get-AuthenticodeSignature .\acequia-*.msi       # Windows (PowerShell)
+apksigner verify --print-certs acequia-*.apk    # Android
+```
