@@ -1,0 +1,80 @@
+name: packages
+
+# Installs, upgrades and removes the Linux packages of the three products
+# on Debian, Ubuntu, Fedora and Arch, each in a container booted with
+# systemd (scripts/package-test.sh). The packages are built once, at the
+# release version and repackaged as a later one for the upgrade step
+# (`.#package-test-bundles`). Nightly, by hand, and when packaging changes.
+#
+# Arch must pass. Debian, Ubuntu and Fedora are reported but do not fail
+# the run until the glibc floor is fixed: the binaries and the libraries
+# bundled with them are linked against nixpkgs' glibc (2.44 for the
+# client's and the coordinator's libm symbols, 2.39 for the service), so
+# they do not start on older distributions (docs/production-readiness.md,
+# S-5).
+
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - scripts/package-test.sh
+      - .github/workflows/packages.yml
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - scripts/package-test.sh
+      - .github/workflows/packages.yml
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build the test packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - run: nix build -L .#package-test-bundles -o result-package-test
+      # Plain files in `<product>-<format>[-next]/`, the layout the script
+      # reads.
+      - run: cp -rL result-package-test package-test-bundles
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-test-bundles
+          path: package-test-bundles/
+          retention-days: 3
+
+  test:
+    name: ${{ matrix.distro }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    continue-on-error: ${{ matrix.distro != 'arch' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [debian, ubuntu, fedora, arch]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-test-bundles
+          path: package-test-bundles
+      # The runner is a throwaway VM, so Docker may run systemd privileged.
+      - run: scripts/package-test.sh --distro "${{ matrix.distro }}" package-test-bundles
+        env:
+          CONTAINER_ENGINE: docker

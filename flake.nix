@@ -356,6 +356,30 @@
           };
 
           bundler = pkgs.nixBundleApp;
+          # nix-bundle-app stages systemd units under /lib/systemd/system.
+          # On Arch /lib is the `filesystem` package's symlink, so pacman
+          # refuses the package ("/lib exists in filesystem"); every
+          # supported distribution reads /usr/lib/systemd/system, so the
+          # Linux formats put them there (scripts/package-test.sh).
+          bundle =
+            args:
+            let
+              built = bundler.bundle args;
+            in
+            if
+              builtins.elem args.format [
+                "deb"
+                "rpm"
+                "archlinux"
+              ]
+            then
+              built.overrideAttrs (old: {
+                buildCommand =
+                  lib.replaceStrings [ "/lib/systemd/system" ] [ "/usr/lib/systemd/system" ]
+                    old.buildCommand;
+              })
+            else
+              built;
           # `tar.gz` → `tar_gz`: keeps attr names CLI-friendly.
           attrOf = format: lib.replaceStrings [ "." ] [ "_" ] format;
           bundleAttr = product: format: "${product}-bundle-${attrOf format}";
@@ -375,13 +399,11 @@
                 lib.listToAttrs (
                   map (
                     format:
-                    lib.nameValuePair (bundleAttr product format) (
-                      bundler.bundle {
-                        drv = drvs.${product};
-                        info = def.info target;
-                        inherit format target;
-                      }
-                    )
+                    lib.nameValuePair (bundleAttr product format) (bundle {
+                      drv = drvs.${product};
+                      info = def.info target;
+                      inherit format target;
+                    })
                   ) (formats.${product} or [ ])
                 )
               ) productDefs;
@@ -401,6 +423,49 @@
                 drvs = lib.mapAttrs (_: def: def.native) productDefs;
                 formats = nativeTarget;
               });
+
+          # The Linux installers twice for scripts/package-test.sh: at the
+          # release version (`<product>-<format>`, the same derivations as
+          # `.#bundles`) and repackaged from the same binaries as a later
+          # version (`<product>-<format>-next`, `<version>.1`, newer for dpkg,
+          # rpm and pacman alike), which the upgrade step installs over it.
+          packageTestBundles = lib.optionalAttrs (nativeTarget != null && pkgs.stdenv.hostPlatform.isLinux) {
+            package-test-bundles = pkgs.linkFarm "acequia-${version}-package-test" (
+              lib.concatLists (
+                lib.mapAttrsToList (
+                  product: def:
+                  lib.concatMap (
+                    format:
+                    map
+                      (
+                        { suffix, bundleVersion }:
+                        {
+                          name = "${product}-${attrOf format}${suffix}";
+                          path = bundle {
+                            drv = def.native;
+                            info = def.info null // {
+                              version = bundleVersion;
+                            };
+                            inherit format;
+                            target = null;
+                          };
+                        }
+                      )
+                      [
+                        {
+                          suffix = "";
+                          bundleVersion = version;
+                        }
+                        {
+                          suffix = "-next";
+                          bundleVersion = "${version}.1";
+                        }
+                      ]
+                  ) (nativeTarget.${product} or [ ])
+                ) productDefs
+              )
+            );
+          };
 
           # Windows, cross-built from Linux (nix/windows.nix): `.#windows-bundles`.
           windowsTarget = targets.desktop.x86_64-windows or null;
@@ -467,6 +532,7 @@
             install-scripts = installScripts;
           }
           // nativeBundles
+          // packageTestBundles
           // windowsBundles;
 
           apps.matrix = {

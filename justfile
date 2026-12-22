@@ -57,6 +57,12 @@ build-ios:
 bundle-desktop:
     nix build .#bundles
 
+# Installs, upgrades and removes the Linux packages in systemd containers of
+# Debian, Ubuntu, Fedora and Arch (podman preferred; scripts/package-test.sh).
+# `just package-test --distro arch --product node` narrows it.
+package-test *args:
+    scripts/package-test.sh {{args}}
+
 # Windows installers, cross-built from Linux (x86_64-linux hosts only).
 bundle-windows:
     nix build .#windows-bundles
