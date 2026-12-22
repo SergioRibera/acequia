@@ -24,6 +24,7 @@ pub const fn os() -> &'static str {
 }
 
 /// An icon, a claim and the sentence behind it.
+#[must_use]
 pub fn fact(icon: IconName, title: String, body: &str, p: Palette) -> Element {
     rect()
         .horizontal()
@@ -43,6 +44,7 @@ pub fn fact(icon: IconName, title: String, body: &str, p: Palette) -> Element {
 }
 
 /// What the server of `org` receives, and the policy that says the rest.
+#[must_use]
 pub fn received(org: &str, platform: PlatformHandle, p: Palette) -> Vec<Element> {
     vec![
         section(t!("disclosure-title", org = org), p).into_element(),

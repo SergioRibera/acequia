@@ -70,6 +70,7 @@ on_every_backend!(
 /// Screens over a large organization read the entries, members and
 /// devices they show and nothing else, page by page; nobody without a role
 /// reads any of it.
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 async fn parts_of_a_large_directory_are_read_alone(h: Harness) {
     let (olga, groups) = departments(&h, 1, 60).await;
     let group = groups[0];

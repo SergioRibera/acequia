@@ -71,11 +71,12 @@ pub fn network(store: Store, status: &Status) -> String {
         .unwrap_or_else(|| status.org.clone())
 }
 
-/// The way out of `end`: its label and where it leads. A device the
+/// The way out of `end`: its label and where it leads.
+///
+/// A device the
 /// network no longer takes goes to the network's screen, which removes it
 /// so that it can be joined again; the rest is for whoever reads the
 /// diagnostics.
-#[must_use]
 pub fn action(store: Store, end: SessionEnd) -> (&'static str, impl Fn() + Clone + 'static) {
     let gone = match end {
         SessionEnd::Removed

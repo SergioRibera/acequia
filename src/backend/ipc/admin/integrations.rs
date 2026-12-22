@@ -484,23 +484,25 @@ pub(in super::super) fn webhook_deliveries(
     admin.run(async move |a| {
         let id = a.remote_webhook(id)?;
         let mut before = after.as_ref().map(|last| last.time.saturating_add(1));
-        let (list, more) = loop {
-            let AdminReply::WebhookDeliveries(list) = a
+        let (found, more) = loop {
+            let AdminReply::WebhookDeliveries(found) = a
                 .call(AdminCall::WebhookDeliveries { id, state, before })
                 .await?
             else {
                 return Err(unexpected());
             };
-            let more = list.len() >= PAGE_MAX;
-            let list = after_last(list, |d| after.as_ref().is_some_and(|last| last.id == d.id));
+            let more = found.len() >= PAGE_MAX;
+            let found = after_last(found, |d| {
+                after.as_ref().is_some_and(|last| last.id == d.id)
+            });
             match &after {
-                Some(last) if list.is_empty() && more && before > Some(last.time) => {
+                Some(last) if found.is_empty() && more && before > Some(last.time) => {
                     before = Some(last.time);
                 }
-                _ => break (list, more),
+                _ => break (found, more),
             }
         };
-        let items = list.iter().map(app_delivery).collect();
+        let items = found.iter().map(app_delivery).collect();
         Ok(Page { items, more })
     })
 }

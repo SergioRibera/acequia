@@ -34,10 +34,7 @@ pub fn step(route: &Route) -> Element {
         Route::JoinAddress => JoinAddress { on_back: None }.into_element(),
         Route::ChooseAccess(info) => ChooseAccess { info }.into_element(),
         Route::InviteCode => InviteCode.into_element(),
-        Route::VpnPermission(entry) => VpnPermission {
-            entry: entry.clone(),
-        }
-        .into_element(),
+        Route::VpnPermission(entry) => VpnPermission { entry }.into_element(),
         _ => Welcome.into_element(),
     }
 }

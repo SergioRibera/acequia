@@ -138,7 +138,11 @@ impl<C: Clock> Coordinator<C> {
             );
         }
         for device in devices {
-            if let Some(device) = tx.device(device).await?.filter(|device| device.is_live()) {
+            if let Some(device) = tx
+                .device(device)
+                .await?
+                .filter(crate::model::Device::is_live)
+            {
                 members.push(MemberView {
                     member: GroupMember::Device(device.id),
                     name: device.name.to_string(),

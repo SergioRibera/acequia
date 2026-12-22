@@ -430,6 +430,10 @@ impl<C: Clock> Coordinator<C> {
     /// # Errors
     ///
     /// [`AdminError::Forbidden`] for calls that need a caller.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per call it answers or refuses"
+    )]
     pub async fn operator_view(&self, call: AdminCall) -> Result<AdminReply, AdminError> {
         match call {
             AdminCall::Roles => self.role_views().await,

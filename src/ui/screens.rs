@@ -256,6 +256,7 @@ pub fn loaded<T: Clone>(
 }
 
 /// "Mostrar más" under a list with pages left to read.
+#[must_use]
 pub fn show_more<T: 'static>(pager: Pager<T>) -> Option<Element> {
     let more = pager.state.read().ready().is_some_and(|page| page.more);
     more.then(|| {

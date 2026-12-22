@@ -360,7 +360,9 @@ impl<T: 'static> Pager<T> {
     }
 }
 
-/// Loads a list a page at a time. `fetch` gets what is shown already
+/// Loads a list a page at a time.
+///
+/// `fetch` gets what is shown already
 /// (nothing for the first page) and answers what comes next; whatever it
 /// reads while called (a search, a filter) starts the list over when it
 /// changes.

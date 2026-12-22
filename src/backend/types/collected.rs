@@ -146,7 +146,9 @@ pub fn collected_text(policy: &AnalyticsPolicy) -> String {
 }
 
 /// What a rise announced at `now` adds: the domains still to start, each
-/// under its own time. When none is (the device heard of it late, or only
+/// under its own time.
+///
+/// When none is (the device heard of it late, or only
 /// per-device storage was turned on), all of them with the time each
 /// started.
 #[must_use]
