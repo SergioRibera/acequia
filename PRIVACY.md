@@ -26,9 +26,10 @@ coordinator stores, because the app talks to it.
 
 ## Statistics your organization may collect
 
-> DNS statistics ship from this release; the other areas below are a draft
-> of [docs/analytics.md](docs/analytics.md) and nothing of them is
-> collected yet.
+> DNS, connectivity, traffic and access-rule statistics ship from this
+> release; exit nodes, posture and device inventory below are a draft of
+> [docs/analytics.md](docs/analytics.md) and nothing of them is collected
+> yet.
 
 Your organization's owners can turn on statistics per area: DNS filtering,
 connectivity, traffic, access rules, exit nodes and device inventory. All of
@@ -43,6 +44,17 @@ exactly what it will send ("Ver lo que se envía").
   your organization chooses it, which **blocked** domain names were looked
   up and per-device totals. Your organization is told, and must tell you
   one day ahead, before blocked domain names are collected.
+- **Connectivity, traffic and access rules:** time online and reconnects,
+  how many peers your device reached directly or through a relay, the
+  transport's round-trip times as a histogram, bytes and packets by kind
+  (never by destination), which ports of your device received new
+  connections, how many connections each access rule let in, and the
+  device ids of at most 16 devices per hour whose first packets your
+  device refused. The coordinator turns those ids into the rule or reason
+  that kept them out while it holds the report and stores only that; the
+  ids are never written. Traffic between groups (which group your traffic
+  went to, never which device) is collected only when your organization
+  chooses it, with the same day of notice as blocked domain names.
 - **What is never sent:** names you look up that were not blocked, web
   addresses, the content or destinations of your traffic, which devices you
   talk to, your network addresses, your location, the apps you use, or

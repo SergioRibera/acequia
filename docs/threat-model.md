@@ -168,8 +168,9 @@ says.
   go through a per-replica router"; [PRIVACY.md](../PRIVACY.md).)
 - Metrics carry only closed label sets ([ops/metrics.md](ops/metrics.md)).
 - Webhooks default to identifiers only.
-- Organization analytics (DNS built, 2026-12-22; other domains design
-  only, docs/analytics.md): nodes
+- Organization analytics (DNS, connectivity, traffic and policy built,
+  2026-12-22; exit, posture and inventory design only, docs/analytics.md):
+  nodes
   send hourly aggregates only, per domain the organization turns on and
   members are shown first; no per-query, per-flow or per-packet record,
   no non-blocked DNS name, no device-to-device pair and no underlay address
@@ -206,6 +207,8 @@ says.
 | macOS and Windows services never ran; their guards are compile-checked only | no run-time testing | S-8 |
 | A direct sender's packet may be attributed to a session that replaced another at the same address within one batch | zudp session table timing; both keys are allowed peers | 2026-12-15 "Security review of the data plane" |
 | Packages run only on glibc 2.39 / 2.44 and newer | builds link nixpkgs' glibc | S-5 ([ops/install.md](ops/install.md)) |
-| Analytics (design): a malicious device can inflate its own counters | reports are self-reported; per-device caps, one report per hour and the owner threshold bound it | docs/analytics.md §4.7 |
+| Analytics: a malicious device can inflate its own counters | reports are self-reported; per-device caps, one report per hour, implausibility checks (more online seconds than an hour, more bytes than a link carries) and the owner threshold bound it | docs/analytics.md §4.7 |
+| Analytics: a device names arbitrary senders as dropped to learn rules | dropped senders are attributed only within the reporter's organization, at most 16 per hour, and the attribution (rule or reason) is stored only as a count judged on the senders' owners; nothing is returned to the device | docs/analytics.md §5.5 |
+| Analytics: alert webhooks leak what an alert watches | identifiers-only webhooks carry no alert name or group name; alerts are owners' only, audited | docs/api/README.md |
 | Analytics (design): an admin can difference two overlapping groups that both pass `k` | suppression is per cell; reads are audited | docs/analytics.md §4.4, §10 |
 | Analytics (design): tier B and C are employee monitoring | the organization decides; the app discloses, delays tier C by a day and lets owners erase per person | docs/analytics.md §4.5 |

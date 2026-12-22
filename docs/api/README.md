@@ -192,9 +192,10 @@ that failed leaves its key free.
 
 ## Analytics
 
-DNS statistics the organization chose to collect (docs/analytics.md).
-Owners, network admins and auditors read them in the app; tokens need an
-`analytics:*` scope, which people admins cannot grant.
+Statistics the organization chose to collect (docs/analytics.md): DNS,
+connectivity, traffic and access rules. Owners, network admins and
+auditors read them in the app; tokens need an `analytics:*` scope, which
+people admins cannot grant.
 
 | Call | Scope | Does |
 |---|---|---|
@@ -208,7 +209,41 @@ Owners, network admins and auditors read them in the app; tokens need an
 Datasets: `dns.queries`, `dns.blocks_by_list`, `dns.allow_overrides`,
 `dns.blocked_domains` (only while the level is counts and domains, and
 only domains at least `max(3, k/2)` people blocked), `dns.device` (only
-with per-device data on) and `dns.filter_timeline`. Every read and export
+with per-device data on) and `dns.filter_timeline`.
+
+With connectivity on: `connectivity.activity` (devices and people active
+per day), `connectivity.presence` (online device-hours, from the
+coordinator's sessions), `connectivity.presence_device` (tier B, only with
+per-device data on), `connectivity.sessions` (reconnects, replica changes,
+offline gaps), `connectivity.paths` (peer-minutes direct and relayed,
+dials), `connectivity.latency` (round-trip histogram of the transport),
+`lock.compliance` (seconds with the connection lock in force and seconds
+the tunnel was down under it) and `networks.switching`. Always kept, from
+the coordinator alone: `control.health` (per replica and day: sessions,
+syncs and their 50th/99th percentiles), `connect.outcomes` (connect and
+lookup answers by kind), `rules.coverage` (pairs each rule allows, daily
+snapshot), `explain.usage` (explain calls by verdict) and
+`schedule.windows`.
+
+With traffic on: `traffic.volume` (bytes and packets by scope, protocol
+and direction), `traffic.served_ports` (new inbound flows by port; ports
+above 1023 only when one rule names that single port), `filter.verdicts`
+(admitted by rule, reply or exit, dropped by reason, gate peak), and,
+only at the level with group pairs, `traffic.group_pairs` (tier C, needs
+`analytics:content`: bytes and flows from a group to a peer group, judged
+on both sides' people).
+
+With policy on: `rules.hits` (new flows each rule admitted, tagged by the
+coordinator) and `rules.denials` (dropped senders attributed to the rule
+or reason that kept them out, the way explain decides; the pair is never
+stored).
+
+`GET /api/v1/analytics/settings` also answers `connectivity`, `traffic`
+and `policy` with the time each took effect. Alerts (an owner's threshold
+on one metric of one dataset, evaluated every 5 minutes) are managed in the
+app; one firing sends the `analytics.alert` webhook event (identifiers only
+unless the webhook asks for full details: then the alert's name and group
+too) at most once per its cooldown. Every read and export
 goes to the audit log; repeated reads of one dataset by one token within
 10 minutes are one row. Errors: `422` with `range_out_of_retention`,
 `dimension_not_allowed`, `granularity_not_allowed`, `invalid_range` or

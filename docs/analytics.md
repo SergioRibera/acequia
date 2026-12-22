@@ -5,12 +5,16 @@ and data team get out of acequia: what can be measured in every service, at
 what grain, how sensitive each dataset is, how it is collected, stored and
 exported, how members are told, and in which order it is built.
 
-Status: **phase 1 (DNS) is implemented** (AGENTS.md, 2026-12-22): the
-organization setting, the node collector and its offline buffer, the
+Status: **phases 1 (DNS) and 2 (connectivity, traffic and policy) are
+implemented** (AGENTS.md, 2026-12-22): the organization setting and the
+three further domains, the node collector and its offline buffer, the
 coordinator's analytics store with exact deduplication, the k threshold,
-`/api/v1/analytics`, daily CSV exports, per-list counters on `/metrics`,
-member disclosure and the app's Analítica area. Differences from this
-design are listed there. Everything past phase 1 is design only, unless a
+presence, connect outcomes, control health, rule tags, denial attribution,
+rule coverage, schedule windows, explain verdicts, alerts with their
+webhook, `/api/v1/analytics`, daily CSV exports, per-list counters on
+`/metrics`, member disclosure and the app's Analítica area. Differences
+from this design are listed in those entries. Everything past phase 2 is
+design only, unless a
 catalog row says "exists". This document supersedes §4 of [observability.md](observability.md)
 ("Business and usage metrics for organizations"), which proposed 15-minute
 delta reports, a fixed per-organization opt-in and HyperLogLog sketches on
