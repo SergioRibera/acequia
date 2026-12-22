@@ -26,8 +26,10 @@ pub mod admin;
 pub mod analytics;
 mod chunk;
 mod codec;
+mod device_keys;
 pub mod login;
 mod on_demand;
+mod reauth;
 mod replica;
 
 use std::fmt;
@@ -38,6 +40,7 @@ use serde::{Deserialize, Serialize};
 pub use chunk::{CHUNK_SIZE, NetmapChunk, NetmapPayload, PayloadError, TransferId, split};
 pub use codec::{DecodeError, EncodeError, Envelope, Message, decode_value, encode_value};
 
+pub use device_keys::{NextDeviceKey, NextDeviceKeyAnswer, RotateDeviceKey};
 pub use login::{
     AppState, Enroll, EnrollVia, EnrollmentInfo, EnrollmentMode, LoginCall, LoginCode, LoginLinked,
     LoginProof, LoginRedirect, LoginRejection, LoginReply, LoginRequest, LoginResponse, LoginStart,
@@ -47,6 +50,7 @@ pub use on_demand::{
     Connect, ConnectOutcome, ConnectResult, Forget, HeldPair, Incoming, Lookup, LookupAnswer,
     LookupKey, LookupResult, OnDemand, OnDemandPeer, RequestId,
 };
+pub use reauth::Reauthentication;
 pub use replica::{ReplicaId, ReplicaMessage, SessionClaim};
 
 use crate::{
@@ -153,6 +157,10 @@ pub enum ClientMessage {
     /// [`ServerMessage::AnalyticsAck`] once stored. Sent only to a
     /// coordinator that pushed an [`ServerMessage::AnalyticsPolicy`].
     AnalyticsReport(analytics::AnalyticsReport),
+    /// The key this device moves to; answered with
+    /// [`ServerMessage::NextDeviceKeyAnswer`]. Sent only to a coordinator
+    /// that asked with [`ServerMessage::RotateDeviceKey`].
+    NextDeviceKey(NextDeviceKey),
 }
 
 /// Messages the coordinator sends to a node.
@@ -230,6 +238,14 @@ pub enum ServerMessage {
     /// while the organization collects policy analytics, after each change.
     /// Older nodes skip it.
     RuleTags(analytics::RuleTags),
+    /// The device's key is due to be replaced. Older nodes skip it and
+    /// keep their key.
+    RotateDeviceKey(RotateDeviceKey),
+    /// Answers [`ClientMessage::NextDeviceKey`].
+    NextDeviceKeyAnswer(NextDeviceKeyAnswer),
+    /// When the device must prove its person again. Older nodes skip it;
+    /// an expired one also gets an empty netmap.
+    Reauthentication(Reauthentication),
 }
 
 /// The transport key the coordinators move to

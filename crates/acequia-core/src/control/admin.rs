@@ -21,6 +21,7 @@
 //! requests over a bound answer [`AdminError::Invalid`].
 
 mod analytics;
+mod reauth;
 mod webhook;
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,11 @@ pub use analytics::{
     Column, Comparison, Coverage, DOMAINS_DELAY_HOURS, Dataset, DatasetDomain, Dimension,
     ExportDay, Granularity, HOURLY_DAYS, K_DEFAULT, K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX,
     RETENTION_DAYS, RETENTION_DEFAULT, SENSITIVE_RETENTION_MAX, Tier,
+};
+pub use reauth::{
+    REAUTH_DEVICES_MAX, REAUTH_EXEMPT_MAX, REAUTH_PERIOD_DAYS_MAX, REAUTH_WARNING_DAYS_DEFAULT,
+    REAUTH_WARNING_DAYS_MAX, ReauthenticationDevice, ReauthenticationSpec, ReauthenticationView,
+    WithoutProvider,
 };
 pub use webhook::{
     DeliveryError, DeliveryState, DeliveryView, EventSelection, EventType, WEBHOOK_EVENTS_MAX,
@@ -647,6 +653,16 @@ pub enum AdminCall {
         /// The UTC day, as days since the epoch.
         day: u32,
     },
+    /// The re-authentication setting and the devices it concerns now. Any
+    /// role.
+    Reauthentication,
+    /// Vouches for a device in place of its person: its re-authentication
+    /// period starts again. People admins, owners; never for a device of
+    /// their own.
+    DeviceRenew {
+        /// The device.
+        device: DeviceId,
+    },
 }
 
 /// Groups one invitation may name.
@@ -958,6 +974,8 @@ pub enum Change {
     /// The exit-node and inventory levels replaced. Owners; a rise needs
     /// another owner's approval when there are several.
     AnalyticsMoreDomains(AnalyticsMoreDomainsSpec),
+    /// The re-authentication setting replaced. Owners.
+    Reauthentication(ReauthenticationSpec),
 }
 
 /// A member of a group.
@@ -1826,6 +1844,8 @@ pub enum AdminReply {
     AnalyticsMoreDomains(AnalyticsMoreDomainsView),
     /// [`AdminCall::AnalyticsExportParquet`]: the file.
     AnalyticsParquet(Vec<u8>),
+    /// [`AdminCall::Reauthentication`].
+    Reauthentication(Box<ReauthenticationView>),
 }
 
 /// The session's user's account ([`AdminCall::MyAccount`]).
