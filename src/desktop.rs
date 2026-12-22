@@ -24,6 +24,9 @@ use crate::ui::theme::{FONTS, FormFactor, Insets};
 /// Popover size: the tray boards are 360 by 600.
 const POPOVER: (f64, f64) = (360., 600.);
 
+/// How often a supervised launch checks whether the running instance quit.
+const SUPERVISED_POLL: Duration = Duration::from_millis(500);
+
 /// The running desktop shell's runtime, and what brings later launches to
 /// it.
 #[derive(Debug)]
@@ -39,6 +42,13 @@ pub struct Desktop {
 /// and opens the tray and popover until the app quits. The launch
 /// arguments (`acequia://` links) are read by [`start`].
 pub fn main() -> std::process::ExitCode {
+    // Windows keeps a locked connection's app alive through a watchdog
+    // started from the login entry: that process supervises, never shows.
+    if let Some(code) =
+        istmo_autostart::supervise_if_requested(&istmo_autostart::autostart_config!())
+    {
+        return code;
+    }
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,freya_core=warn,zbus=warn,tracing=warn"),
     )
@@ -75,11 +85,22 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
     // desktop entry, the URL protocol key or `CFBundleURLTypes`); istmo
     // publishes them on its deep-link queue (`backend::links`) and
     // forwards those of a second launch to this instance.
-    let launches = match DocumentsPublisher::start(
-        &runtime,
-        std::env::args_os().skip(1),
-        istmo::single_instance!().as_ref(),
-    ) {
+    let key = istmo::single_instance!();
+    let startup = if istmo_autostart::is_supervised() {
+        // Kept alive for a locked connection: a forward-and-exit would
+        // be started again at once. Wait for a running instance to quit
+        // (or be killed) and take its place.
+        DocumentsPublisher::take_over(
+            &runtime,
+            std::env::args_os().skip(1),
+            key.as_ref(),
+            SUPERVISED_POLL,
+        )
+        .map(Startup::Primary)
+    } else {
+        DocumentsPublisher::start(&runtime, std::env::args_os().skip(1), key.as_ref())
+    };
+    let launches = match startup {
         Ok(Startup::Forwarded) => return Ok(None),
         Ok(Startup::Primary(publisher)) => Some(publisher),
         Err(err) => {
