@@ -14,10 +14,10 @@ topic you are about to change.
 | [foundations.md](foundations.md) | Product shape, components, addressing, identities and what comes from istmo. | 17 |
 | [policy.md](policy.md) | Cedar, the rules model, the compiler, explain and impact. | 8 |
 | [control-protocol.md](control-protocol.md) | Codec, transport, node sessions, netmap delivery, peers on demand and the frozen 1.0 formats. | 10 |
-| [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 17 |
+| [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 18 |
 | [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 12 |
-| [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment and identity providers. | 9 |
-| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 21 |
+| [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment and identity providers. | 10 |
+| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 22 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 7 |
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 8 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 13 |
@@ -121,6 +121,7 @@ In each table, oldest first.
 | 2026-12-21 | [Nodes fail over between replicas (C-5, the node part); a load and soak harness on Postgres (C-4)](coordinator.md#12-21-nodes-fail-over-between-replicas) |
 | 2026-12-22 | [A stopped server lets go of its socket; the soak's slow storm was zudp's per-address handshake budget; nodes keep their coordinator list](coordinator.md#12-22-a-stopped-server-lets-go-of) |
 | 2026-12-22 | [Key rotation (C-10), the Windows coordinator behind a preview opt-in (C-11), Postgres operations (C-8) and honest platform labels (P-3)](coordinator.md#12-22-key-rotation) |
+| 2026-12-22 | [A replica registering an address removes whoever was registered there](coordinator.md#12-22-a-replica-supersedes-its-previous-run) |
 | 2026-12-13 | [The coordinator service runs with the least identity each OS allows](rejected.md#12-13-the-coordinator-service-runs-with-the) (logged under rejected paths, settled) |
 
 ### Administration and integrations
@@ -154,6 +155,7 @@ In each table, oldest first.
 | 2026-12-16 | [Security review of open enrollment and provider sign-in](enrollment.md#12-16-security-review-of-open-enrollment-and) |
 | 2026-12-16 | [Joins without an invite follow the registration rule; links only at `/invite`](enrollment.md#12-16-joins-without-an-invite-follow-the) |
 | 2026-12-16 | [Plain OAuth 2.0 providers (no ID token) next to OIDC issuers; identities key on the provider's stable account id](enrollment.md#12-16-plain-oauth-2-0-providers) |
+| 2026-12-22 | [Invite links are to be signed by the organization](enrollment.md#12-22-invite-links-are-signed) |
 
 ### Data plane
 
@@ -180,6 +182,7 @@ In each table, oldest first.
 | 2026-12-15 | [Connection tracking keeps exit flows apart](data-plane.md#12-15-connection-tracking-keeps-exit-flows-apart) |
 | 2026-12-15 | [Engine hot path](data-plane.md#12-15-engine-hot-path) |
 | 2026-12-15 | [zudp 65ed39b and istmo 6a71e41; the staggered dial stays](data-plane.md#12-15-zudp-65ed39b-and-istmo-6a71e41) |
+| 2026-12-22 | [Relayed sessions look for a direct path at the peer's own addresses](data-plane.md#12-22-relayed-sessions-look-for-a-direct-path) |
 
 ### Exit nodes
 
