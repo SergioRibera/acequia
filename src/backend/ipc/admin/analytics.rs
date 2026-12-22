@@ -6,9 +6,8 @@ use acequia_core::control::admin::{self as core, AdminCall, AdminReply};
 use super::{Admin, unexpected};
 use crate::backend::{
     AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView,
-    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsQuery,
-    AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset, ExportDay, Pending,
-    Submitted,
+    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsQuery, AnalyticsResult,
+    AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset, ExportDay, Pending, Submitted,
 };
 
 pub(in super::super) fn analytics_domains(admin: &Admin) -> Pending<AnalyticsDomainsView> {

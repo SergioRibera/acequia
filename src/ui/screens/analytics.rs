@@ -1,7 +1,7 @@
 //! Admin, Analítica (docs/analytics.md §8), and what members see of it.
 //!
 //! Q01 Resumen, Q02 DNS, Q03 Dominios bloqueados, Q04 Filtros y listas,
-//! Q13 Ajustes and Q14 Exportar; Q21 (the DNS tab's card), Q22 Lo que se
+//! Q13 Ajustes and Q14 Exportar (Q08 to Q12 in `fleet`); Q21 (the DNS tab's card), Q22 Lo que se
 //! envía, Q23 (the notice, from the backend) and Q24 Privacidad de la red.
 //!
 //! Every chart reads the coordinator's aggregates: cells with fewer than
@@ -9,11 +9,16 @@
 //! coverage line says how many devices reported so gaps never read as
 //! quiet. Reading here is an audited read on the coordinator.
 
+mod fleet;
 mod net;
 
 use acequia_i18n::t;
 use freya::prelude::*;
 
+pub use self::fleet::{
+    AnalyticsAdministrationScreen, AnalyticsEnrollmentScreen, AnalyticsExitsScreen,
+    AnalyticsIntegrationsScreen, AnalyticsPostureScreen,
+};
 pub use self::net::{
     AnalyticsAlertScreen, AnalyticsAlertsScreen, AnalyticsCollectScreen,
     AnalyticsConnectivityScreen, AnalyticsRulesScreen, AnalyticsTrafficScreen,
@@ -41,6 +46,17 @@ use crate::ui::theme::{Palette, use_look};
 const SHOWN: usize = 4;
 /// Names Q03 lists at most.
 const TOP_DOMAINS: usize = 25;
+
+/// Whether the viewer is a people admin: they read Altas e identidad
+/// (enrollment, identity and inventory) and nothing else of Analítica.
+fn people_reader(store: Store) -> bool {
+    store
+        .status
+        .read()
+        .as_ref()
+        .and_then(|s| s.admin)
+        .is_some_and(|roles| roles.people)
+}
 
 /// Whether the viewer reads analytics: owners, network admins, auditors.
 #[must_use]
@@ -247,6 +263,14 @@ impl Component for AnalyticsScreen {
             ))
         });
         let is_owner = owner(store);
+        if !reads(store) {
+            // People admins: Altas e identidad only.
+            return page(
+                StackHeader::new(t!("analytics-title"), store.back_action()),
+                vec![fleet::fleet_rows(store, p)],
+                None,
+            );
+        }
         let body = loaded(
             &settings.state.read(),
             p,
@@ -258,7 +282,7 @@ impl Component for AnalyticsScreen {
                     .ready()
                     .is_some_and(|domains| domains.spec.collects());
                 if !view.spec.dns.counts() && !others {
-                    return vec![off_state(store, is_owner)];
+                    return vec![off_state(store, is_owner), fleet::fleet_rows(store, p)];
                 }
                 let mut out = Vec::new();
                 let mut tiles = Vec::new();
@@ -410,6 +434,7 @@ impl Component for AnalyticsScreen {
                         .into_element(),
                 );
                 out.push(rows(p, links).into_element());
+                out.push(fleet::fleet_rows(store, p));
                 out.push(
                     rows(
                         p,
@@ -1554,7 +1579,7 @@ impl Component for AnalyticsPrivacyScreen {
 /// Whether the admin home lists Analítica for this viewer.
 #[must_use]
 pub fn offered(backend: &crate::backend::BackendHandle, store: Store) -> bool {
-    backend.offers(Feature::Analytics) && reads(store)
+    backend.offers(Feature::Analytics) && (reads(store) || people_reader(store))
 }
 
 /// Opens `acequia://analytics/...` links.

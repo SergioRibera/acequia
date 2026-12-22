@@ -6,9 +6,8 @@
 
 use crate::backend::types::{
     AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView,
-    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsPreview,
-    AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset,
-    ExportDay,
+    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsPreview, AnalyticsQuery,
+    AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset, ExportDay,
 };
 use acequia_i18n::t;
 use std::cell::{Cell, RefCell};

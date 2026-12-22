@@ -182,6 +182,16 @@ pub enum Route {
     },
     /// What owners collect of connectivity, traffic and policy.
     AnalyticsCollect,
+    /// Q08 Exit nodes.
+    AnalyticsExits,
+    /// Q09 Postura.
+    AnalyticsPosture,
+    /// Q10 Altas e identidad.
+    AnalyticsEnrollment,
+    /// Q11 Administración.
+    AnalyticsAdministration,
+    /// Q12 Integraciones.
+    AnalyticsIntegrations,
 }
 
 impl Route {

@@ -10,8 +10,8 @@ use super::analytics::{Analytics, NOW};
 use crate::backend::BackendError;
 use crate::backend::types::{
     AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView,
-    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsQuery,
-    AnalyticsResult, AnalyticsRow, Column, Coverage, Dataset, Dimension, Granularity, Submitted,
+    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsQuery, AnalyticsResult,
+    AnalyticsRow, Column, Coverage, Dataset, Dimension, Granularity, Submitted,
 };
 
 /// Groups of the boards: id, name, share of the devices.
@@ -74,7 +74,7 @@ const WEBHOOKS: [(&str, &str, i64); 2] = [
 
 /// Datasets whose level metrics split by their key too (the boards'
 /// distributions), unlike the earlier ones whose people repeat per key.
-fn parted(dataset: Dataset) -> bool {
+const fn parted(dataset: Dataset) -> bool {
     matches!(
         dataset,
         Dataset::Inventory
@@ -87,7 +87,7 @@ fn parted(dataset: Dataset) -> bool {
 }
 
 /// A second key of datasets split two ways, fixed in the boards.
-fn second_key(dataset: Dataset) -> &'static str {
+const fn second_key(dataset: Dataset) -> &'static str {
     match dataset {
         Dataset::Stability => "0.1.0",
         Dataset::ApiUsage => "/api/v1/invites",
@@ -219,8 +219,16 @@ fn keys_of(dataset: Dataset) -> Vec<(&'static str, i64)> {
             ("ExitNodeDown", 10),
         ],
         Dataset::ApiUsage => TOKENS.iter().map(|(id, _, share)| (*id, *share)).collect(),
-        Dataset::WebhookDeliveries => WEBHOOKS.iter().map(|(id, _, share)| (*id, *share)).collect(),
-        Dataset::ApiTokens => vec![("created", 40), ("claimed", 35), ("revoked", 15), ("expired", 10)],
+        Dataset::WebhookDeliveries => WEBHOOKS
+            .iter()
+            .map(|(id, _, share)| (*id, *share))
+            .collect(),
+        Dataset::ApiTokens => vec![
+            ("created", 40),
+            ("claimed", 35),
+            ("revoked", 15),
+            ("expired", 10),
+        ],
         Dataset::PolicyVersions => vec![("rule", 60), ("member", 15), ("dns", 15), ("exit", 10)],
         Dataset::LockCoverage => vec![("locked", 85), ("exempt_role", 10), ("exempt_name", 5)],
         _ => Vec::new(),
@@ -255,7 +263,7 @@ fn base(dataset: Dataset) -> Vec<i64> {
         Dataset::EnrollmentRegistrations => vec![2, 1, 1, 0, 5_400],
         Dataset::IdentitySignIns => vec![6, 5, 1],
         Dataset::DirectoryCounts => vec![58, 2, 7, 41, 6, 22, 5],
-        Dataset::Inventory => vec![58, 41],
+        Dataset::Inventory | Dataset::LockCoverage => vec![58, 41],
         Dataset::Stability => vec![4, 1, 52, 38],
         Dataset::AdminRequests => vec![2, 1, 9_000],
         Dataset::AdminAudit | Dataset::AdminCalls | Dataset::ApiTokens => vec![8],
@@ -263,7 +271,6 @@ fn base(dataset: Dataset) -> Vec<i64> {
         Dataset::ApiUsage => vec![40, 36, 3, 1],
         Dataset::WebhookDeliveries => vec![12, 2, 1, 0, 2_400],
         Dataset::PolicyVersions => vec![2, 1, 0],
-        Dataset::LockCoverage => vec![58, 41],
         Dataset::RelayUsage => vec![180_000, 210_000_000, 14, 3, 2],
         _ => Vec::new(),
     }
