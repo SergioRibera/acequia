@@ -2351,8 +2351,9 @@ async fn starts_past_a_dead_coordinator(laptop: Node, dead: Control, live: &Cont
 }
 
 /// A server stopped in process while its nodes keep sending, by a crash or
-/// by its shutdown, leaves the runtime free: its socket drops what still
-/// arrives instead of spinning (one thread runs everything here, so a spin
+/// by its shutdown, releases its socket (nothing the ended sessions left
+/// behind keeps it) and leaves the runtime free: what still arrives is
+/// dropped instead of spun on (one thread runs everything here, so a spin
 /// would starve the rest).
 #[test]
 fn a_server_stopped_while_nodes_send_leaves_the_runtime_running() {
@@ -2376,12 +2377,26 @@ fn a_server_stopped_while_nodes_send_leaves_the_runtime_running() {
                         let name = format!("node{i}-{crash}");
                         nodes.push(Node::register(&h, &control, &name).await);
                     }
+                    // A few leave first: what their ended sessions leave
+                    // behind must not keep the server's socket.
+                    for node in nodes.split_off(12) {
+                        node.session.shutdown().await;
+                    }
                     let sending: Vec<_> = nodes.into_iter().map(keep_reporting).collect();
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let address = control.addr;
                     if crash {
                         control.kill().await;
                     } else {
                         control.stop().await;
+                    }
+                    let started = std::time::Instant::now();
+                    while std::net::UdpSocket::bind(address).is_err() {
+                        assert!(
+                            started.elapsed() < Duration::from_secs(5),
+                            "the stopped server kept its socket (crash: {crash})"
+                        );
+                        tokio::time::sleep(Duration::from_millis(20)).await;
                     }
                     // What was in flight reaches the stopped server meanwhile.
                     tokio::time::sleep(Duration::from_millis(200)).await;

@@ -442,8 +442,16 @@ impl<C: Clock + 'static> Session<C> {
             }
             return;
         }
+        // The wait holds the server only weakly: a server that stops (and
+        // its control socket) is not kept alive by the devices that left it.
+        let wait = shared.config.exit_down_after;
+        let server = Arc::downgrade(&shared);
+        drop(shared);
         tokio::spawn(async move {
-            tokio::time::sleep(shared.config.exit_down_after).await;
+            tokio::time::sleep(wait).await;
+            let Some(shared) = server.upgrade() else {
+                return;
+            };
             if shared.router.is_online(device) || shared.router.is_online_elsewhere(device) {
                 return;
             }
