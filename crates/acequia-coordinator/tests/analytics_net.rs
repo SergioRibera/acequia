@@ -1006,3 +1006,81 @@ async fn alerts_fire_once_per_cooldown_with_a_signed_webhook(h: Harness) {
     }
     assert_eq!(receiver.alerts().len(), 2);
 }
+
+/// Costs of one hour with every connectivity, traffic and policy section
+/// from `devices` devices: report size, submit, flush (attribution of the
+/// dropped senders included) and the queries the app makes.
+async fn costs(h: Harness, devices: usize) {
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    collect_everything(&admin, &olga, 5, TrafficLevel::CountsAndGroupPairs).await;
+    let todos = group(&h, "todos").await;
+    let peers = group(&h, "servidores").await;
+    let rule = RuleId::new(h.admin.org_id(), LocalId::from([4; 16]));
+    let mut ids = Vec::with_capacity(devices);
+    for n in 0..devices {
+        let device = h.device(&format!("pc-{n}"), &format!("p{n}")).await.id;
+        h.admin.add_device_to_group(device, todos).await.unwrap();
+        ids.push(device);
+    }
+    h.clock.advance(30 * 3_600);
+    let hour = last_hour(&h);
+    let one = net_hour(hour, peers, rule);
+    let size = |hours: Vec<HourReport>| {
+        acequia_core::control::encode_value(&AnalyticsReport { hours }, None)
+            .unwrap()
+            .len()
+    };
+    println!(
+        "report bytes: one hour {}, 24 hours {}",
+        size(vec![one.clone()]),
+        size(vec![one.clone(); 24]),
+    );
+    let start = std::time::Instant::now();
+    for &device in &ids {
+        drop(
+            admin
+                .submit_analytics(
+                    device,
+                    AnalyticsReport {
+                        hours: vec![one.clone()],
+                    },
+                )
+                .await
+                .unwrap(),
+        );
+    }
+    let submitted = start.elapsed();
+    let start = std::time::Instant::now();
+    admin.flush_analytics().await.unwrap();
+    println!(
+        "{devices} devices, one hour each: submit {submitted:?}, flush {:?}",
+        start.elapsed()
+    );
+    let start = std::time::Instant::now();
+    for dataset in [
+        Dataset::ConnectivitySessions,
+        Dataset::ConnectivityLatency,
+        Dataset::TrafficVolume,
+        Dataset::TrafficServedPorts,
+        Dataset::RuleHits,
+        Dataset::RuleDenials,
+    ] {
+        olga.query(&admin, day_query(&h, dataset, &[])).await;
+    }
+    println!("six day queries {:?}", start.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement"]
+async fn costs_sqlite() {
+    costs(Harness::new(Db::Sqlite).await.unwrap(), 1_000).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement"]
+async fn costs_postgres() {
+    if let Some(harness) = Harness::new(Db::Postgres).await {
+        costs(harness, 1_000).await;
+    }
+}
