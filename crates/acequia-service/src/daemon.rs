@@ -341,6 +341,8 @@ impl Daemon {
         if node.prefs.want_up && node.identity.is_some() {
             node.connect();
         }
+        // Before anyone can ask for it.
+        node.follow_dns_history();
         node.shared.publish_state();
         let task = tokio::spawn(node.run(inbox));
         Ok(Self {
@@ -712,7 +714,6 @@ struct Node<D: DataPlane> {
 
 impl<D: DataPlane> Node<D> {
     async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
-        self.follow_dns_history();
         let mut save = tokio::time::interval(SAVE_INTERVAL);
         save.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
