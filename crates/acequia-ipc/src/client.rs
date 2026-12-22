@@ -289,7 +289,7 @@ mod tests {
             "{error:?}"
         );
         let events = client.subscribe(Topics::default()).unwrap();
-        assert!(events.snapshot().is_empty());
+        assert_eq!(events.snapshot(), []);
         assert_eq!(
             events.recv_timeout(Duration::from_secs(1)).unwrap(),
             Some(Event::Peers {

@@ -543,16 +543,16 @@ impl<C: Clock + 'static> Session<C> {
         }
     }
 
-    async fn frame(&mut self, frame: &[u8]) -> Flow {
-        let envelope = match decode(frame, self.shared.coordinator.org_id()) {
-            Ok(envelope) => envelope,
-            Err(DecodeError::UnsupportedVersion { .. }) => {
-                return self.unsupported_version().await;
-            }
+    /// Decodes a client frame; `Err` with what to do when it does not hold
+    /// a message this build knows.
+    async fn decode_frame(&mut self, frame: &[u8]) -> Result<Envelope<ClientMessage>, Flow> {
+        match decode(frame, self.shared.coordinator.org_id()) {
+            Ok(envelope) => Ok(envelope),
+            Err(DecodeError::UnsupportedVersion { .. }) => Err(self.unsupported_version().await),
             // A newer node: refuse that message, keep the session.
             Err(DecodeError::Unsupported { index, .. }) => {
                 tracing::debug!(session = %self.id, index, "control message newer than this build");
-                return self.error(ControlError::UnexpectedMessage).await;
+                Err(self.error(ControlError::UnexpectedMessage).await)
             }
             // An admin call a newer node knows: refuse that call alone.
             Err(DecodeError::Body { .. })
@@ -563,17 +563,24 @@ impl<C: Clock + 'static> Session<C> {
                     field: Field::Request,
                     message: "this coordinator does not know this call; upgrade it".to_owned(),
                 }]);
-                return self
+                Err(self
                     .send(ServerMessage::Admin(Box::new(AdminResponse {
                         id,
                         result: Err(refused),
                     })))
-                    .await;
+                    .await)
             }
             Err(error) => {
                 tracing::debug!(session = %self.id, %error, "malformed control frame");
-                return Flow::Close;
+                Err(Flow::Close)
             }
+        }
+    }
+
+    async fn frame(&mut self, frame: &[u8]) -> Flow {
+        let envelope = match self.decode_frame(frame).await {
+            Ok(envelope) => envelope,
+            Err(flow) => return flow,
         };
         self.shared
             .coordinator
