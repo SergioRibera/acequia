@@ -36,6 +36,7 @@ use sqlx::migrate::Migrator;
 use sqlx::{Any, AnyPool, Transaction};
 use zeroize::Zeroizing;
 
+pub use crate::service::analytics::{Presence, SessionEnd};
 pub use ingest::{AnalyticsAckOutcome, FlushReport, Flushed};
 pub(crate) use ingest::{FlushContext, Ingest, Pending};
 pub use maintain::MaintenanceReport;
@@ -276,7 +277,7 @@ impl SettingsHistory {
         self.dns_at(start).min(self.dns_at(start + 3_599))
     }
 
-    /// The level of the phase-two domain `code` (connectivity, traffic or
+    /// The level of domain `code` (connectivity, traffic or
     /// policy) in force at `at`, as [`SettingsHistory::dns_at`] decides
     /// DNS's.
     pub(crate) fn level_at(&self, code: u16, at: i64) -> u8 {

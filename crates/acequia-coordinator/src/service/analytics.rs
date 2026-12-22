@@ -18,7 +18,7 @@ use acequia_policy::Compiler;
 use acequia_policy::rules::RuleKey;
 use tokio::sync::{oneshot, watch};
 
-pub(crate) use collect::{Presence, SessionEnd};
+pub use collect::{Presence, SessionEnd};
 
 use super::Coordinator;
 use crate::analytics::metric::Denial;
@@ -253,7 +253,7 @@ impl<C: Clock> Coordinator<C> {
     /// A session of `device` was identified: counts it from now (presence,
     /// and the device's first session of the day). `None` without an
     /// analytics store.
-    pub(crate) async fn presence_start(&self, device: DeviceId) -> Option<Presence> {
+    pub async fn presence_start(&self, device: DeviceId) -> Option<Presence> {
         let state = self.analytics.as_ref()?;
         let snapshot = self
             .on_snapshot(|snapshot| {
@@ -294,7 +294,7 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// The session counted by `presence` ended.
-    pub(crate) fn presence_end(&self, presence: Presence, why: SessionEnd) {
+    pub fn presence_end(&self, presence: Presence, why: SessionEnd) {
         if let Some(state) = &self.analytics {
             state.events.end(presence, why, self.now().0);
         }
@@ -302,7 +302,7 @@ impl<C: Clock> Coordinator<C> {
 
     /// A connect or lookup of the session counted by `presence` was
     /// answered `outcome` (`connect_delivered`, `lookup_found`, …).
-    pub(crate) fn count_outcome(&self, presence: &Presence, outcome: &'static str) {
+    pub fn count_outcome(&self, presence: &Presence, outcome: &'static str) {
         if let Some(state) = &self.analytics {
             state.events.outcome(presence, outcome, self.now().0);
         }

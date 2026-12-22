@@ -16,7 +16,7 @@ use crate::analytics::{ORG_TOTAL, SettingsHistory};
 
 /// Why a control session ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SessionEnd {
+pub enum SessionEnd {
     /// The node closed it, or the replica stopped.
     Closed,
     /// Nothing was heard for the session timeout.
@@ -40,7 +40,7 @@ struct Live {
 
 /// One identified session, for the session task to end.
 #[derive(Debug)]
-pub(crate) struct Presence {
+pub struct Presence {
     id: u64,
     cells: Vec<[u8; 16]>,
     bucket: u8,

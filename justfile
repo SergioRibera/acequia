@@ -143,7 +143,7 @@ fuzz-seeds:
 # or else a throwaway one (initdb in a temp dir, Unix socket only, removed
 # afterwards; needs `initdb`/`pg_ctl` from the dev shell). The socket
 # directory is kept short: Unix socket paths are limited to 107 bytes.
-postgres_tests := "--lib --test analytics --test coordinator --test control --test admin --test admin_security --test login --test leave --test api --test webhooks --test migrations --test metrics --test backup --test key_rotation"
+postgres_tests := "--lib --test analytics --test analytics_net --test coordinator --test control --test admin --test admin_security --test login --test leave --test api --test webhooks --test migrations --test metrics --test backup --test key_rotation"
 
 test-postgres:
     #!/usr/bin/env bash
@@ -155,7 +155,7 @@ test-postgres:
         pg_ctl -D "$dir/data" -o "-k $dir -c listen_addresses=''" -l "$dir/log" -w start >/dev/null
         export ACEQUIA_TEST_POSTGRES="postgres://postgres@localhost/postgres?host=$dir"
     fi
-    cargo test --locked -p acequia-coordinator {{postgres_tests}} -- --nocapture postgres::
+    cargo test --locked -p acequia-coordinator ${ACEQUIA_POSTGRES_TESTS:-{{postgres_tests}}} -- --nocapture postgres::
 
 # Load and soak test (crates/acequia-coordinator/tests/soak.rs): two
 # replicas over Postgres and `nodes` real node sessions for `secs` seconds
