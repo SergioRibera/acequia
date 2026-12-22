@@ -2,8 +2,8 @@
 //! states, and the members' Q20 to Q24, light and dark, desktop and
 //! phone, Spanish and English (`shoot` renders both).
 
-use acequia::backend::DnsLevel;
 use acequia::backend::mock::Scenario;
+use acequia::backend::{AnalyticsDomainsSpec, DnsLevel, TrafficLevel};
 use acequia::ui::nav::{Route, Tab};
 
 use super::{admin, dark, member, opts, phone, shoot};
@@ -163,5 +163,120 @@ fn members() {
         member(Some((Tab::Settings, Route::AnalyticsPrivacy))),
         |b| b.with_world(|w| w.analytics_level(DnsLevel::Off)),
         &["No se recoge nada"],
+    );
+}
+
+#[test]
+fn connectivity_traffic_rules_and_alerts() {
+    shoot(
+        "Q05-analitica-conectividad",
+        admin(Route::AnalyticsConnectivity),
+        |_| {},
+        &[
+            "Conectividad",
+            "Dispositivos activos",
+            "Proporción por relay",
+            "Ida y vuelta, mediana",
+        ],
+    );
+    shoot(
+        "DQ05-analitica-conectividad",
+        dark(admin(Route::AnalyticsConnectivity)),
+        |_| {},
+        &["Caminos entre dispositivos"],
+    );
+    shoot(
+        "MQ05-analitica-conectividad",
+        phone(admin(Route::AnalyticsConnectivity)),
+        |_| {},
+        &["Dispositivos activos"],
+    );
+    shoot(
+        "Q06-analitica-trafico",
+        admin(Route::AnalyticsTraffic),
+        |_| {},
+        &["Bytes por ámbito", "Puertos servidos", "tcp 443"],
+    );
+    shoot(
+        "Q06b-analitica-trafico-pares",
+        admin(Route::AnalyticsTraffic),
+        |b| {
+            b.with_world(|w| {
+                w.analytics_domains(AnalyticsDomainsSpec {
+                    connectivity: true,
+                    traffic: TrafficLevel::CountsAndGroupPairs,
+                    policy: true,
+                });
+            });
+        },
+        &["Tráfico entre grupos", "ventas hacia devs"],
+    );
+    shoot(
+        "DQ06-analitica-trafico",
+        dark(admin(Route::AnalyticsTraffic)),
+        |_| {},
+        &["Paquetes descartados por motivo"],
+    );
+    shoot(
+        "Q07-analitica-reglas",
+        admin(Route::AnalyticsRules),
+        |_| {},
+        &[
+            "Conexiones admitidas por regla",
+            "Ventas al ERP",
+            "Denegaciones por motivo",
+            "Cobertura por regla",
+        ],
+    );
+    shoot(
+        "MQ07-analitica-reglas",
+        phone(dark(admin(Route::AnalyticsRules))),
+        |_| {},
+        &["Ventas al ERP"],
+    );
+    shoot(
+        "Q04b-analitica-horarios",
+        admin(Route::AnalyticsFilters),
+        |_| {},
+        &["Horarios de las reglas", "Soporte en horario"],
+    );
+    shoot(
+        "Q15-analitica-alertas",
+        opts(
+            Scenario::SoleAdmin,
+            Some((Tab::Admin, Route::AnalyticsAlerts)),
+        ),
+        |_| {},
+        &["Alertas", "Relay alto en ventas", "Nueva alerta"],
+    );
+    shoot(
+        "Q15b-analitica-alertas-vacia",
+        admin(Route::AnalyticsAlerts),
+        |b| b.with_world(|w| w.analytics_no_alerts()),
+        &["Sin alertas"],
+    );
+    shoot(
+        "Q15c-analitica-nueva-alerta",
+        opts(
+            Scenario::SoleAdmin,
+            Some((Tab::Admin, Route::AnalyticsAlert { id: None })),
+        ),
+        |_| {},
+        &["Nueva alerta", "Qué vigilar", "Umbral"],
+    );
+    shoot(
+        "DQ15-analitica-alertas",
+        dark(admin(Route::AnalyticsAlerts)),
+        |_| {},
+        &["Relay alto en ventas"],
+    );
+    shoot(
+        "Q13b-analitica-que-mas",
+        opts(
+            Scenario::SoleAdmin,
+            Some((Tab::Admin, Route::AnalyticsCollect)),
+        ),
+        |_| {},
+        &["Recoger conectividad", "Recoger reglas"],
     );
 }

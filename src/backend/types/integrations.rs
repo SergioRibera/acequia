@@ -98,6 +98,7 @@ pub fn event_sentence(event: EventType) -> &'static str {
         EventType::ExitUp => t!("backend-exit-node-is-back"),
         EventType::TokenExpiring => t!("backend-api-token-expires-in-7-days"),
         EventType::WebhookTest => t!("backend-test-sent-from-webhook"),
+        EventType::AnalyticsAlert => t!("backend-analytics-alert-fired"),
     }
 }
 

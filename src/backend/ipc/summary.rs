@@ -130,6 +130,7 @@ pub(super) fn describe(
             "backend-changed-analytics",
             level = crate::backend::types::level_text(spec.dns)
         ),
+        Change::AnalyticsDomains(_) => t!("backend-changed-analytics-domains").to_owned(),
     }
 }
 

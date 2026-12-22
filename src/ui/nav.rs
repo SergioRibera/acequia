@@ -168,6 +168,20 @@ pub enum Route {
     AnalyticsSent,
     /// Q24 Privacidad de la red.
     AnalyticsPrivacy,
+    /// Q05 Conectividad.
+    AnalyticsConnectivity,
+    /// Q06 Tráfico.
+    AnalyticsTraffic,
+    /// Q07 Reglas.
+    AnalyticsRules,
+    /// Q15 Alertas.
+    AnalyticsAlerts,
+    /// Q15's form: a new alert, or one to edit.
+    AnalyticsAlert {
+        id: Option<crate::backend::AlertId>,
+    },
+    /// What owners collect of connectivity, traffic and policy.
+    AnalyticsCollect,
 }
 
 impl Route {

@@ -5,8 +5,9 @@
 //! builds, and serving the admin side until the coordinator admin API exists.
 
 use crate::backend::types::{
-    AnalyticsPreview, AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec,
-    AnalyticsSettingsView, Dataset, ExportDay,
+    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsPreview,
+    AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset,
+    ExportDay,
 };
 use acequia_i18n::t;
 use std::cell::{Cell, RefCell};
@@ -16,6 +17,7 @@ use std::time::Duration;
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 
 mod analytics;
+mod analytics_net;
 mod integrations;
 mod networks;
 
@@ -3378,6 +3380,30 @@ impl Backend for MockBackend {
             let request = RequestId(w.fresh_id());
             w.analytics.set(spec, owners, request)
         })
+    }
+
+    fn analytics_domains(&self) -> Pending<AnalyticsDomainsView> {
+        self.read(|w| w.analytics.domains)
+    }
+
+    fn set_analytics_domains(&self, spec: AnalyticsDomainsSpec) -> Pending<Submitted> {
+        self.change(move |w| {
+            let owners = w.integrations.owners;
+            let request = RequestId(w.fresh_id());
+            w.analytics.set_domains(spec, owners, request)
+        })
+    }
+
+    fn analytics_alerts(&self) -> Pending<Vec<AlertView>> {
+        self.read(|w| w.analytics.alerts.clone())
+    }
+
+    fn save_analytics_alert(&self, id: Option<AlertId>, spec: AlertSpec) -> Pending<AlertView> {
+        self.reply(move |w| w.analytics.save_alert(id, spec.clone()))
+    }
+
+    fn delete_analytics_alert(&self, id: AlertId) -> Pending<()> {
+        self.reply(move |w| w.analytics.delete_alert(id))
     }
 
     fn analytics_preview(&self) -> Pending<AnalyticsPreview> {

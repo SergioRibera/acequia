@@ -18,8 +18,9 @@ mod state;
 mod summary;
 
 use crate::backend::types::{
-    AnalyticsPreview, AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec,
-    AnalyticsSettingsView, Dataset, ExportDay,
+    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsPreview,
+    AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset,
+    ExportDay,
 };
 use acequia_i18n::t;
 use std::sync::Arc;
@@ -1488,6 +1489,21 @@ impl Backend for IpcBackend {
     }
     fn set_analytics(&self, spec: AnalyticsSettingsSpec) -> Pending<Submitted> {
         admin::set_analytics(&self.admin(), spec)
+    }
+    fn analytics_domains(&self) -> Pending<AnalyticsDomainsView> {
+        admin::analytics_domains(&self.admin())
+    }
+    fn set_analytics_domains(&self, spec: AnalyticsDomainsSpec) -> Pending<Submitted> {
+        admin::set_analytics_domains(&self.admin(), spec)
+    }
+    fn analytics_alerts(&self) -> Pending<Vec<AlertView>> {
+        admin::analytics_alerts(&self.admin())
+    }
+    fn save_analytics_alert(&self, id: Option<AlertId>, spec: AlertSpec) -> Pending<AlertView> {
+        admin::save_analytics_alert(&self.admin(), id, spec)
+    }
+    fn delete_analytics_alert(&self, id: AlertId) -> Pending<()> {
+        admin::delete_analytics_alert(&self.admin(), id)
     }
     fn analytics_preview(&self) -> Pending<AnalyticsPreview> {
         let call = self.call(Request::AnalyticsPreview);

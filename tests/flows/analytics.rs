@@ -98,3 +98,50 @@ fn readers_export_a_day_as_csv() {
         "{exported:?}"
     );
 }
+
+#[test]
+fn the_summary_leads_to_connectivity_traffic_rules_and_alerts() {
+    let mut h = Harness::new(start(Scenario::Admin, Tab::Admin, Route::Analytics));
+    assert!(h.has("Proporción por relay"), "{:?}", h.texts());
+    h.click("Conectividad");
+    assert!(h.has("Caminos entre dispositivos"), "{:?}", h.texts());
+    let mut h = Harness::new(start(Scenario::Admin, Tab::Admin, Route::Analytics));
+    h.click("Reglas");
+    assert!(h.has("Ventas al ERP"), "{:?}", h.texts());
+    let mut h = Harness::new(start(Scenario::Admin, Tab::Admin, Route::Analytics));
+    h.scroll(180., 300., -600.);
+    h.click("Alertas");
+    assert!(h.has("Relay alto en ventas"), "{:?}", h.texts());
+}
+
+#[test]
+fn an_owner_creates_an_alert() {
+    let mut h = Harness::new(start(
+        Scenario::SoleAdmin,
+        Tab::Admin,
+        Route::AnalyticsAlerts,
+    ));
+    h.click("Nueva alerta");
+    h.click("Por ejemplo, relay alto en ventas");
+    h.type_text("Pocas conexiones");
+    h.click("Dispositivos activos");
+    h.click("por debajo de");
+    h.click("Por ejemplo, 30");
+    h.type_text("10");
+    h.click("Guardar");
+    assert!(h.has("Alerta guardada"), "{:?}", h.texts());
+    assert!(h.has("Pocas conexiones"), "{:?}", h.texts());
+}
+
+#[test]
+fn an_owner_turns_on_group_pairs_with_the_monitoring_warning() {
+    let mut h = Harness::new(start(
+        Scenario::SoleAdmin,
+        Tab::Admin,
+        Route::AnalyticsCollect,
+    ));
+    h.click("Con pares");
+    assert!(h.has("Esto es supervisar a personas"), "{:?}", h.texts());
+    h.click("Guardar");
+    assert!(h.has("Analítica guardada"), "{:?}", h.texts());
+}

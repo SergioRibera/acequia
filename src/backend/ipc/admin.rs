@@ -1486,7 +1486,8 @@ async fn app_change(
         | core::Change::TokenCreate(_)
         | core::Change::WebhookCreate(_)
         | core::Change::WebhookUpdate { .. }
-        | core::Change::AnalyticsSettings(_) => {
+        | core::Change::AnalyticsSettings(_)
+        | core::Change::AnalyticsDomains(_) => {
             app::Change::RuleCreate(Box::new(placeholder(summary)))
         }
     })

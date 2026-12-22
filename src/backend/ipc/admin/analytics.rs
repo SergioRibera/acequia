@@ -5,9 +5,63 @@ use acequia_core::control::admin::{self as core, AdminCall, AdminReply};
 
 use super::{Admin, unexpected};
 use crate::backend::{
-    AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset,
-    ExportDay, Pending, Submitted,
+    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsQuery,
+    AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset, ExportDay, Pending,
+    Submitted,
 };
+
+pub(in super::super) fn analytics_domains(admin: &Admin) -> Pending<AnalyticsDomainsView> {
+    admin.run(async |a| match a.call(AdminCall::AnalyticsDomains).await? {
+        AdminReply::AnalyticsDomains(view) => Ok(view),
+        _ => Err(unexpected()),
+    })
+}
+
+pub(in super::super) fn set_analytics_domains(
+    admin: &Admin,
+    spec: AnalyticsDomainsSpec,
+) -> Pending<Submitted> {
+    admin.run(async move |a| {
+        let me = a.me().await?;
+        let submitted = a
+            .submit_core(core::Change::AnalyticsDomains(spec), String::new())
+            .await?;
+        Ok(a.submitted(&me, &submitted))
+    })
+}
+
+pub(in super::super) fn analytics_alerts(admin: &Admin) -> Pending<Vec<AlertView>> {
+    admin.run(async |a| match a.call(AdminCall::AnalyticsAlerts).await? {
+        AdminReply::AnalyticsAlerts(alerts) => Ok(alerts),
+        _ => Err(unexpected()),
+    })
+}
+
+pub(in super::super) fn save_analytics_alert(
+    admin: &Admin,
+    id: Option<AlertId>,
+    spec: AlertSpec,
+) -> Pending<AlertView> {
+    admin.run(async move |a| {
+        let call = match id {
+            Some(id) => AdminCall::AnalyticsAlertUpdate { id, spec },
+            None => AdminCall::AnalyticsAlertCreate(spec),
+        };
+        match a.call(call).await? {
+            AdminReply::AnalyticsAlert(alert) => Ok(*alert),
+            _ => Err(unexpected()),
+        }
+    })
+}
+
+pub(in super::super) fn delete_analytics_alert(admin: &Admin, id: AlertId) -> Pending<()> {
+    admin.run(
+        async move |a| match a.call(AdminCall::AnalyticsAlertDelete { id }).await? {
+            AdminReply::Done => Ok(()),
+            _ => Err(unexpected()),
+        },
+    )
+}
 
 pub(in super::super) fn analytics_settings(admin: &Admin) -> Pending<AnalyticsSettingsView> {
     admin.run(

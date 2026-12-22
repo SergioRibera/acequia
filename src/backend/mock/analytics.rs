@@ -52,6 +52,10 @@ pub(super) struct Analytics {
     pub(super) empty: bool,
     /// What this device holds and will send.
     pub(super) preview: AnalyticsPreview,
+    /// The connectivity, traffic and policy levels.
+    pub(super) domains: crate::backend::types::AnalyticsDomainsView,
+    /// The organization's alerts.
+    pub(super) alerts: Vec<crate::backend::types::AlertView>,
 }
 
 fn spec(dns: DnsLevel) -> AnalyticsSettingsSpec {
@@ -140,6 +144,8 @@ impl Analytics {
             view,
             empty: false,
             preview: AnalyticsPreview::default(),
+            domains: Self::seed_domains(),
+            alerts: Self::seed_alerts(),
         };
         analytics.refresh_preview();
         analytics
@@ -223,6 +229,9 @@ impl Analytics {
 
     /// A synthetic answer to `query` in the coordinator's shape.
     pub(super) fn query(&self, query: &AnalyticsQuery) -> Result<AnalyticsResult, BackendError> {
+        if query.dataset.domain() != acequia_core::control::admin::DatasetDomain::Dns {
+            return Ok(self.net_query(query));
+        }
         let level = self.view.spec.dns;
         if query.dataset == Dataset::DnsBlockedDomains && !level.domains() {
             return Err(BackendError::Refused(
@@ -233,23 +242,7 @@ impl Analytics {
             Granularity::Hour => 3_600,
             Granularity::Day => 86_400,
         };
-        let metrics: &[&str] = match query.dataset {
-            Dataset::DnsQueries => &[
-                "queries",
-                "blocked",
-                "forwarded",
-                "cache_hits",
-                "mesh",
-                "doh_blocked",
-                "upstream_failures",
-                "devices",
-            ],
-            Dataset::DnsBlocksByList => &["blocked", "devices"],
-            Dataset::DnsAllowOverrides => &["hits", "devices"],
-            Dataset::DnsBlockedDomains => &["hits", "people"],
-            Dataset::DnsDevice => &["queries", "blocked", "forwarded", "cache_hits"],
-            Dataset::DnsFilterTimeline => &["pinned_at", "unpinned_at"],
-        };
+        let metrics: &[&str] = query.dataset.metrics();
         let mut columns: Vec<Column> = query
             .group_by
             .iter()
@@ -258,7 +251,7 @@ impl Analytics {
                 kind: match dimension {
                     Dimension::Time => "timestamp",
                     Dimension::Group | Dimension::List | Dimension::Device => "id",
-                    Dimension::Entry | Dimension::Domain => "text",
+                    _ => "text",
                 }
                 .to_owned(),
             })
@@ -370,7 +363,7 @@ impl Analytics {
                                 });
                             }
                         }
-                        Dataset::DnsDevice | Dataset::DnsFilterTimeline => {}
+                        _ => {}
                     }
                 }
             }
@@ -457,9 +450,24 @@ impl MockWorld<'_> {
         self.0.analytics.empty = true;
     }
 
-    /// The organization collects at `level` (its delay already past).
+    /// The organization collects DNS at `level` (its delay already past);
+    /// `Off` turns the other domains off too.
     pub fn analytics_level(&mut self, level: DnsLevel) {
         self.0.analytics.view.spec.dns = level;
+        if level == DnsLevel::Off {
+            self.0.analytics.domains.spec = crate::backend::types::AnalyticsDomainsSpec::default();
+        }
         self.0.analytics.refresh_preview();
+    }
+
+    /// The organization collects connectivity, traffic and policy as
+    /// `spec` says (their delays already past).
+    pub fn analytics_domains(&mut self, spec: crate::backend::types::AnalyticsDomainsSpec) {
+        self.0.analytics.domains.spec = spec;
+    }
+
+    /// The organization has no alerts.
+    pub fn analytics_no_alerts(&mut self) {
+        self.0.analytics.alerts.clear();
     }
 }

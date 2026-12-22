@@ -9,9 +9,15 @@
 //! coverage line says how many devices reported so gaps never read as
 //! quiet. Reading here is an audited read on the coordinator.
 
+mod net;
+
 use acequia_i18n::t;
 use freya::prelude::*;
 
+pub use self::net::{
+    AnalyticsAlertScreen, AnalyticsAlertsScreen, AnalyticsCollectScreen,
+    AnalyticsConnectivityScreen, AnalyticsRulesScreen, AnalyticsTrafficScreen,
+};
 use super::{loaded, page};
 use crate::backend::{
     AnalyticsPreview, AnalyticsRange, AnalyticsResult, AnalyticsSettingsSpec, Dataset, Dimension,
@@ -27,6 +33,7 @@ use crate::ui::kit::{
 use crate::ui::nav::Route;
 use crate::ui::shell::Exported;
 use crate::ui::shell::use_platform;
+use crate::ui::store::Loader;
 use crate::ui::store::{Store, run, use_backend, use_load, use_store};
 use crate::ui::theme::{Palette, use_look};
 
@@ -96,6 +103,16 @@ fn range_filter(mut range: State<AnalyticsRange>) -> Element {
         }
     })
     .into_element()
+}
+
+/// What a loader holds, through `ready` once loaded.
+fn page_loaded<T: Clone + PartialEq + 'static>(
+    load: &Loader<T>,
+    p: Palette,
+    ready: impl FnOnce(&T) -> Vec<Element>,
+) -> Vec<Element> {
+    let load = *load;
+    loaded(&load.state.read(), p, move || load.reload(), ready)
 }
 
 /// A titled chart card.
@@ -207,9 +224,24 @@ impl Component for AnalyticsScreen {
         let backend = use_backend();
         let now = backend.analytics_now();
         let settings = use_load(|b| b.analytics_settings());
+        let domains = use_load(|b| b.analytics_domains());
         let month = use_load(move |b| {
             b.analytics_query(AnalyticsRange::Month.query(
                 Dataset::DnsQueries,
+                vec![Dimension::Time],
+                now,
+            ))
+        });
+        let active = use_load(move |b| {
+            b.analytics_query(AnalyticsRange::Day.query(
+                Dataset::ConnectivityActivity,
+                Vec::new(),
+                now,
+            ))
+        });
+        let paths = use_load(move |b| {
+            b.analytics_query(AnalyticsRange::Month.query(
+                Dataset::ConnectivityPaths,
                 vec![Dimension::Time],
                 now,
             ))
@@ -220,10 +252,63 @@ impl Component for AnalyticsScreen {
             p,
             move || settings.reload(),
             |view| {
-                if !view.spec.dns.counts() {
+                let others = domains
+                    .state
+                    .read()
+                    .ready()
+                    .is_some_and(|domains| domains.spec.collects());
+                if !view.spec.dns.counts() && !others {
                     return vec![off_state(store, is_owner)];
                 }
                 let mut out = Vec::new();
+                let mut tiles = Vec::new();
+                if let Some(result) = active.state.read().ready()
+                    && let Some(at) = metric_index(result, "active_devices")
+                    && let Some(row) = result.rows.first()
+                {
+                    tiles.push(stat_tile(
+                        p,
+                        number(row.values.get(at).copied().unwrap_or(0)),
+                        t!("analytics-net-active-today"),
+                        &[],
+                    ));
+                }
+                if let Some(result) = paths.state.read().ready()
+                    && !result.rows.is_empty()
+                {
+                    let relayed: Vec<i64> = crate::backend::series(result, "peer_minutes_relayed")
+                        .into_iter()
+                        .map(|(_, v)| v)
+                        .collect();
+                    let direct: i64 = crate::backend::series(result, "peer_minutes_direct")
+                        .into_iter()
+                        .map(|(_, v)| v)
+                        .sum();
+                    let total_relayed: i64 = relayed.iter().sum();
+                    let whole = direct + total_relayed;
+                    let share = if whole == 0 {
+                        0
+                    } else {
+                        total_relayed * 100 / whole
+                    };
+                    tiles.push(stat_tile(
+                        p,
+                        format!("{share} %"),
+                        t!("analytics-net-relay-share"),
+                        &relayed,
+                    ));
+                }
+                if !tiles.is_empty() {
+                    out.push(
+                        rect()
+                            .horizontal()
+                            .content(Content::flex())
+                            .width(Size::fill())
+                            .spacing(8.)
+                            .children(tiles)
+                            .into_element(),
+                    );
+                }
                 match month.state.read().ready() {
                     Some(result) if result.rows.is_empty() => out.push(
                         EmptyState::new(
@@ -274,6 +359,39 @@ impl Component for AnalyticsScreen {
                         .on_press(go(Route::AnalyticsDns))
                         .into_element(),
                 ];
+                if let Some(domains) = domains.state.read().ready() {
+                    let spec = domains.spec;
+                    let on = |on: bool| {
+                        if on {
+                            t!("analytics-net-on")
+                        } else {
+                            t!("analytics-level-off-short")
+                        }
+                    };
+                    links.push(
+                        NavRow::new(IconName::Network, t!("analytics-net-connectivity"))
+                            .value(on(spec.connectivity))
+                            .on_press(go(Route::AnalyticsConnectivity))
+                            .into_element(),
+                    );
+                    links.push(
+                        NavRow::new(IconName::Route, t!("analytics-net-traffic"))
+                            .value(net::traffic_text(spec.traffic))
+                            .on_press(go(Route::AnalyticsTraffic))
+                            .into_element(),
+                    );
+                    links.push(
+                        NavRow::new(IconName::Rules, t!("analytics-net-rules"))
+                            .value(on(spec.policy))
+                            .on_press(go(Route::AnalyticsRules))
+                            .into_element(),
+                    );
+                    links.push(
+                        NavRow::new(IconName::Bell, t!("analytics-net-alerts"))
+                            .on_press(go(Route::AnalyticsAlerts))
+                            .into_element(),
+                    );
+                }
                 if view.spec.dns.domains() {
                     links.push(
                         NavRow::new(IconName::Globe, t!("analytics-blocked-domains"))
@@ -296,6 +414,9 @@ impl Component for AnalyticsScreen {
                     rows(
                         p,
                         vec![
+                            NavRow::new(IconName::Sliders, t!("analytics-net-collect"))
+                                .on_press(go(Route::AnalyticsCollect))
+                                .into_element(),
                             NavRow::new(IconName::Sliders, t!("analytics-settings"))
                                 .value(if is_owner {
                                     String::new()
@@ -756,6 +877,13 @@ impl Component for AnalyticsFiltersScreen {
         );
         let (from, to) = (query.from, query.to);
         let pins = use_load(move |b| b.analytics_query(query.clone()));
+        let windows = use_load(move |b| {
+            b.analytics_query(AnalyticsRange::Month.query(
+                Dataset::ScheduleWindows,
+                vec![Dimension::Time, Dimension::Rule],
+                now,
+            ))
+        });
         let body = loaded(
             &pins.state.read(),
             p,
@@ -830,6 +958,12 @@ impl Component for AnalyticsFiltersScreen {
                 )]
             },
         );
+        let mut body = body;
+        if let Some(result) = windows.state.read().ready()
+            && let Some(card) = net::schedule_card(p, result, from, to)
+        {
+            body.push(card);
+        }
         page(
             StackHeader::new(t!("analytics-filters"), store.back_action()),
             body,

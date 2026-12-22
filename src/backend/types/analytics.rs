@@ -3,11 +3,13 @@
 //! settings, queries and results are the coordinator's own types; the
 //! preview is the service's.
 
+pub use acequia_core::AlertId;
 pub use acequia_core::control::admin::{
-    AnalyticsQuery, AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView,
-    Column, Coverage, Dataset, Dimension, ExportDay, Granularity,
+    AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsQuery,
+    AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView, Column,
+    Comparison, Coverage, Dataset, Dimension, ExportDay, Granularity,
 };
-pub use acequia_core::control::analytics::{AnalyticsPolicy, DnsLevel, HourReport};
+pub use acequia_core::control::analytics::{AnalyticsPolicy, DnsLevel, HourReport, TrafficLevel};
 pub use acequia_ipc::analytics::AnalyticsPreview;
 
 use acequia_i18n::t;

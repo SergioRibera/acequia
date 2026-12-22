@@ -277,6 +277,17 @@ pub trait Backend {
     /// only collects less or the caller is the only owner, a request
     /// otherwise.
     fn set_analytics(&self, spec: AnalyticsSettingsSpec) -> Pending<Submitted>;
+    /// The connectivity, traffic and policy levels in force.
+    fn analytics_domains(&self) -> Pending<AnalyticsDomainsView>;
+    /// Replaces the connectivity, traffic and policy levels (owners), like
+    /// [`Backend::set_analytics`].
+    fn set_analytics_domains(&self, spec: AnalyticsDomainsSpec) -> Pending<Submitted>;
+    /// The organization's analytics alerts.
+    fn analytics_alerts(&self) -> Pending<Vec<AlertView>>;
+    /// Creates (`None`) or replaces an alert (owners).
+    fn save_analytics_alert(&self, id: Option<AlertId>, spec: AlertSpec) -> Pending<AlertView>;
+    /// Deletes an alert (owners).
+    fn delete_analytics_alert(&self, id: AlertId) -> Pending<()>;
     /// What this device collects and sends its organization.
     fn analytics_preview(&self) -> Pending<AnalyticsPreview>;
     /// Now, as Unix seconds, for the ranges of analytics queries (the
