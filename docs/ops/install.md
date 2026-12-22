@@ -47,7 +47,8 @@ inherit the state directory's ACL, so the Windows coordinator needs the
 opt-in in [Windows coordinator (preview)](#windows-coordinator-preview).
 Installers for a platform whose signing certificates were missing ship
 unsigned; the release notes say so ([release-signing.md](release-signing.md)).
-The install scripts print no preview notice themselves.
+`install.sh` and `install.ps1` print the preview notice of macOS and Windows
+(and of the Windows coordinator's opt-in) before they download anything.
 
 iOS does not compile until Freya stops depending on `rfd` there
 ([../upstream.md](../upstream.md), "Freya: no rfd on iOS"); no iOS build
