@@ -7,13 +7,14 @@ use std::collections::HashMap;
 
 use acequia_core::control::admin::{
     ALERTS_MAX, AdminError, AdminReply, AlertSpec, AnalyticsDomainsSpec, AnalyticsDomainsView,
-    AnalyticsQuery, AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView,
-    Change, Column, Coverage, Dataset, Dimension, ExportDay, Field, Granularity, HOURLY_DAYS,
-    K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX, RETENTION_DAYS, Role, Tier,
+    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsQuery, AnalyticsResult,
+    AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView, Change, Column, Coverage, Dataset,
+    Dimension, ExportDay, Field, Granularity, HOURLY_DAYS, K_RANGE, QUERY_DAYS_MAX,
+    RESULT_ROWS_MAX, RETENTION_DAYS, Role, Tier,
 };
 use acequia_core::control::analytics::{
-    DOMAIN_CONNECTIVITY, DOMAIN_POLICY, DOMAIN_TRAFFIC, DnsLevel, HourStamp, PURPOSE_MAX,
-    TrafficLevel,
+    DOMAIN_CONNECTIVITY, DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY, DOMAIN_TRAFFIC, DnsLevel,
+    HourStamp, PURPOSE_MAX, TrafficLevel,
 };
 use acequia_core::{AlertId, GroupId};
 use acequia_policy::rules::{RuleEntry, RuleSet, Target};
@@ -24,7 +25,7 @@ use crate::analytics::query::{Plan, hex};
 use crate::analytics::{dns_from, level_from, retention_days};
 use crate::model::Clock;
 use crate::service::Coordinator;
-use crate::store::{AnalyticsSettingsRow, DomainsFrom, Tx};
+use crate::store::{AnalyticsSettingsRow, DomainsFrom, MoreFrom, Tx};
 
 fn traffic_name(level: TrafficLevel) -> &'static str {
     match level {
@@ -61,6 +62,26 @@ fn domains_summary(before: AnalyticsDomainsSpec, after: AnalyticsDomainsSpec) ->
             "policy: {} → {}",
             on_off(before.policy),
             on_off(after.policy)
+        ));
+    }
+    format!("Analytics: {}.", parts.join(", "))
+}
+
+/// The history line of a change of the exit-node and inventory levels.
+fn more_summary(before: AnalyticsMoreDomainsSpec, after: AnalyticsMoreDomainsSpec) -> String {
+    let mut parts = Vec::new();
+    if before.exit != after.exit {
+        parts.push(format!(
+            "exit nodes: {} → {}",
+            on_off(before.exit),
+            on_off(after.exit)
+        ));
+    }
+    if before.inventory != after.inventory {
+        parts.push(format!(
+            "inventory: {} → {}",
+            on_off(before.inventory),
+            on_off(after.inventory)
         ));
     }
     format!("Analytics: {}.", parts.join(", "))
@@ -161,7 +182,8 @@ impl<C: Clock> Coordinator<C> {
             return Err(AdminError::NoChange);
         }
         let domains = current.as_ref().map(|row| row.domains).unwrap_or_default();
-        if domains.collects() && spec.purpose.trim().is_empty() {
+        let more = current.as_ref().map(|row| row.more).unwrap_or_default();
+        if (domains.collects() || more.collects()) && spec.purpose.trim().is_empty() {
             return Err(invalid(
                 Field::Description,
                 "say why the organization collects while anything is collected",
@@ -199,6 +221,11 @@ impl<C: Clock> Coordinator<C> {
             domains_from: current
                 .as_ref()
                 .map(|row| row.domains_from)
+                .unwrap_or_default(),
+            more: current.as_ref().map(|row| row.more).unwrap_or_default(),
+            more_from: current
+                .as_ref()
+                .map(|row| row.more_from)
                 .unwrap_or_default(),
         };
         tx.insert_analytics_settings(self.org, &row).await?;
@@ -272,9 +299,99 @@ impl<C: Clock> Coordinator<C> {
                 ),
                 policy: level_from(before, DOMAIN_POLICY, u8::from(spec.policy), false, now),
             },
+            more: before.map(|row| row.more).unwrap_or_default(),
+            more_from: before.map(|row| row.more_from).unwrap_or_default(),
         };
         tx.insert_analytics_settings(self.org, &row).await?;
         Ok(())
+    }
+
+    /// Prepares a change of the exit-node and inventory levels.
+    pub(super) async fn prepare_analytics_more(
+        &self,
+        tx: &mut Tx,
+        spec: AnalyticsMoreDomainsSpec,
+        version: u64,
+    ) -> Result<Prepared, AdminError> {
+        let current = tx.analytics_settings(self.org).await?;
+        let before = current.as_ref().map(|row| row.more).unwrap_or_default();
+        if before == spec {
+            return Err(AdminError::NoChange);
+        }
+        let purpose = current
+            .as_ref()
+            .map(|row| row.spec.purpose.trim().to_owned())
+            .unwrap_or_default();
+        if spec.collects() && purpose.is_empty() {
+            return Err(invalid(
+                Field::Description,
+                "say why the organization collects before turning anything on",
+            ));
+        }
+        let mut prepared = Prepared::new(
+            Change::AnalyticsMoreDomains(spec),
+            SUBJECT.to_owned(),
+            more_summary(before, spec),
+            Effect::AnalyticsMoreDomains(Box::new(spec)),
+            version,
+        );
+        prepared.immediate = !spec.raises(&before);
+        prepared.set_inverse(Change::AnalyticsMoreDomains(before));
+        Ok(prepared)
+    }
+
+    /// Writes a change of the exit-node and inventory levels inside the
+    /// version's transaction.
+    pub(super) async fn write_analytics_more(
+        &self,
+        tx: &mut Tx,
+        spec: &AnalyticsMoreDomainsSpec,
+    ) -> Result<(), AdminError> {
+        let current = tx.analytics_settings(self.org).await?;
+        let now = self.now().0;
+        let before = current.as_ref();
+        let row = AnalyticsSettingsRow {
+            version: before.map_or(1, |row| row.version.saturating_add(1)),
+            spec: before.map(|row| row.spec.clone()).unwrap_or_default(),
+            applied_at: now,
+            dns_from: before.map_or(now, |row| row.dns_from),
+            domains: before.map(|row| row.domains).unwrap_or_default(),
+            domains_from: before.map(|row| row.domains_from).unwrap_or_default(),
+            more: *spec,
+            more_from: MoreFrom {
+                exit: level_from(before, DOMAIN_EXIT, u8::from(spec.exit), false, now),
+                inventory: level_from(
+                    before,
+                    DOMAIN_INVENTORY,
+                    u8::from(spec.inventory),
+                    false,
+                    now,
+                ),
+            },
+        };
+        tx.insert_analytics_settings(self.org, &row).await?;
+        Ok(())
+    }
+
+    /// [`AdminCall::AnalyticsMoreDomains`](acequia_core::control::admin::AdminCall::AnalyticsMoreDomains).
+    pub(super) async fn analytics_more_view(
+        &self,
+        caller: &Caller,
+    ) -> Result<AdminReply, AdminError> {
+        Self::analytics_reader(caller)?;
+        let mut tx = self.store.read().await?;
+        let current = tx.analytics_settings(self.org).await?;
+        tx.commit().await?;
+        let from = current
+            .as_ref()
+            .map(|row| row.more_from)
+            .unwrap_or_default();
+        Ok(AdminReply::AnalyticsMoreDomains(AnalyticsMoreDomainsView {
+            version: current.as_ref().map_or(0, |row| row.version),
+            spec: current.as_ref().map(|row| row.more).unwrap_or_default(),
+            exit_from: from.exit,
+            inventory_from: from.inventory,
+        }))
     }
 
     /// [`AdminCall::AnalyticsDomains`](acequia_core::control::admin::AdminCall::AnalyticsDomains).
@@ -543,6 +660,32 @@ impl<C: Clock> Coordinator<C> {
         }
     }
 
+    /// Who may read `dataset` (docs/analytics.md §7.2): owners, network
+    /// admins and auditors read every dataset; people admins read the
+    /// enrollment, identity, directory, inventory and stability datasets
+    /// at tier A (their tier B only for enrollment and inventory).
+    fn dataset_reader(caller: &Caller, dataset: Dataset) -> Result<(), AdminError> {
+        if Self::analytics_reader(caller).is_ok() {
+            return Ok(());
+        }
+        caller.require(Permission::Read)?;
+        let people = matches!(
+            dataset,
+            Dataset::EnrollmentInvites
+                | Dataset::EnrollmentRegistrations
+                | Dataset::IdentitySignIns
+                | Dataset::DirectoryCounts
+                | Dataset::Inventory
+                | Dataset::InventoryDevice
+                | Dataset::Stability
+        );
+        if people && caller.holds(Role::PeopleAdmin) {
+            Ok(())
+        } else {
+            Err(AdminError::Forbidden)
+        }
+    }
+
     /// [`AdminCall::AnalyticsSettings`](acequia_core::control::admin::AdminCall::AnalyticsSettings).
     pub(super) async fn analytics_settings_view(
         &self,
@@ -619,13 +762,9 @@ impl<C: Clock> Coordinator<C> {
         let hourly_ok = query.from >= now - i64::from(HOURLY_DAYS) * 86_400;
         let daily_only = matches!(
             query.dataset,
-            Dataset::DnsBlockedDomains
-                | Dataset::DnsDevice
-                | Dataset::ConnectivityPresenceDevice
-                | Dataset::TrafficGroupPairs
-                | Dataset::RuleCoverage
-                | Dataset::ControlHealth
-        );
+            Dataset::DnsBlockedDomains | Dataset::DnsDevice | Dataset::ControlHealth
+        ) || crate::analytics::metric::source(query.dataset)
+            .is_some_and(|source| source.table != crate::analytics::metric::Table::Hourly);
         if query.granularity == Granularity::Hour && (!hourly_ok || daily_only) {
             return Err(refused(
                 "granularity_not_allowed",
@@ -721,6 +860,7 @@ impl<C: Clock> Coordinator<C> {
             }
             tx.commit().await?;
         }
+        self.integration_labels(&computed, &mut labels).await?;
         let used: std::collections::BTreeSet<&String> = computed
             .rows
             .iter()
@@ -756,6 +896,30 @@ impl<C: Clock> Coordinator<C> {
             k: plan.threshold,
             coverage,
         })
+    }
+
+    /// Names of the tokens and webhooks `computed` names.
+    async fn integration_labels(
+        &self,
+        computed: &crate::analytics::query::Computed,
+        labels: &mut HashMap<String, String>,
+    ) -> Result<(), AdminError> {
+        if computed.tokens.is_empty() && computed.webhooks.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.store.read().await?;
+        if !computed.tokens.is_empty() {
+            for token in tx.tokens(self.org).await? {
+                labels.insert(hex(token.id.local().as_bytes()), token.name);
+            }
+        }
+        if !computed.webhooks.is_empty() {
+            for webhook in tx.webhooks(self.org).await? {
+                labels.insert(hex(webhook.id.local().as_bytes()), webhook.name);
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn coverage(&self, plan: &Plan) -> Result<Coverage, AdminError> {
@@ -818,7 +982,7 @@ impl<C: Clock> Coordinator<C> {
         caller: &Caller,
         query: AnalyticsQuery,
     ) -> Result<AdminReply, AdminError> {
-        Self::analytics_reader(caller)?;
+        Self::dataset_reader(caller, query.dataset)?;
         let plan = self.plan(&query).await?;
         let result = self.run(&plan).await?;
         let dims: Vec<&str> = query
@@ -848,7 +1012,7 @@ impl<C: Clock> Coordinator<C> {
         from_day: u32,
         to_day: u32,
     ) -> Result<AdminReply, AdminError> {
-        Self::analytics_reader(caller)?;
+        Self::dataset_reader(caller, dataset)?;
         let state = self
             .analytics_state()
             .ok_or_else(|| refused("domain_off", "this coordinator keeps no analytics"))?;
@@ -875,6 +1039,60 @@ impl<C: Clock> Coordinator<C> {
         ))
     }
 
+    /// [`AdminCall::AnalyticsExportParquet`](acequia_core::control::admin::AdminCall::AnalyticsExportParquet):
+    /// one closed UTC day as Parquet, the same columns as the CSV file.
+    pub(super) async fn analytics_export_parquet(
+        &self,
+        caller: &Caller,
+        dataset: Dataset,
+        day: u32,
+    ) -> Result<AdminReply, AdminError> {
+        let (result, subject) = self.export_day(caller, dataset, day).await?;
+        let labels: HashMap<String, String> = result.labels.iter().cloned().collect();
+        let file = crate::analytics::parquet::write(&result.columns, &result.rows, &labels)
+            .map_err(|error| {
+                tracing::warn!(%error, dataset = dataset.as_str(), "parquet export failed");
+                AdminError::Internal
+            })?;
+        self.audit_read(caller, "analytics.export", &format!("{subject} parquet"))
+            .await?;
+        Ok(AdminReply::AnalyticsParquet(file))
+    }
+
+    /// One closed UTC day of `dataset`, every dimension, and its audit
+    /// subject.
+    async fn export_day(
+        &self,
+        caller: &Caller,
+        dataset: Dataset,
+        day: u32,
+    ) -> Result<(AnalyticsResult, String), AdminError> {
+        Self::dataset_reader(caller, dataset)?;
+        let today = HourStamp::of_secs(self.now().0).day();
+        if day >= today {
+            return Err(refused(
+                "day_not_closed",
+                "only days that ended are exported",
+            ));
+        }
+        let query = AnalyticsQuery {
+            dataset,
+            from: i64::from(day) * 86_400,
+            to: i64::from(day + 1) * 86_400,
+            granularity: Granularity::Day,
+            group_by: dataset.dimensions().to_vec(),
+            group: None,
+        };
+        let plan = self.plan(&query).await?;
+        let result = self.run(&plan).await?;
+        let subject = format!(
+            "{} {}",
+            dataset.as_str(),
+            crate::model::Timestamp(query.from)
+        );
+        Ok((result, subject))
+    }
+
     /// [`AdminCall::AnalyticsExport`](acequia_core::control::admin::AdminCall::AnalyticsExport):
     /// one closed UTC day as CSV, every dimension of the dataset.
     pub(super) async fn analytics_export(
@@ -883,32 +1101,9 @@ impl<C: Clock> Coordinator<C> {
         dataset: Dataset,
         day: u32,
     ) -> Result<AdminReply, AdminError> {
-        Self::analytics_reader(caller)?;
-        let today = HourStamp::of_secs(self.now().0).day();
-        if day >= today {
-            return Err(refused(
-                "day_not_closed",
-                "only days that ended are exported",
-            ));
-        }
-        let group_by: Vec<Dimension> = dataset.dimensions().to_vec();
-        let query = AnalyticsQuery {
-            dataset,
-            from: i64::from(day) * 86_400,
-            to: i64::from(day + 1) * 86_400,
-            granularity: Granularity::Day,
-            group_by,
-            group: None,
-        };
-        let plan = self.plan(&query).await?;
-        let result = self.run(&plan).await?;
+        let (result, subject) = self.export_day(caller, dataset, day).await?;
         let labels: HashMap<String, String> = result.labels.iter().cloned().collect();
         let csv = crate::analytics::query::csv(&result.columns, &result.rows, &labels);
-        let subject = format!(
-            "{} {}",
-            dataset.as_str(),
-            crate::model::Timestamp(query.from)
-        );
         self.audit_read(caller, "analytics.export", &subject)
             .await?;
         Ok(AdminReply::AnalyticsCsv(csv))

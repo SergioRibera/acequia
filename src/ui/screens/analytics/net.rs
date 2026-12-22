@@ -11,9 +11,9 @@ use freya::prelude::*;
 
 use super::{chart_card, coverage, name_of, number, owner, page_loaded, range_filter, span};
 use crate::backend::{
-    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsRange, AnalyticsResult,
-    Comparison, Dataset, Dimension, Submitted, TrafficLevel, day_text, metric_index, result_label,
-    series,
+    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsMoreDomainsSpec, AnalyticsRange,
+    AnalyticsResult, Comparison, Dataset, Dimension, Submitted, TrafficLevel, day_text,
+    metric_index, result_label, series,
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
@@ -30,7 +30,7 @@ use crate::ui::theme::{Palette, use_look};
 const RANKED: usize = 8;
 
 /// The sum of `metric` per value of dimension column `key`, largest first.
-fn totals(result: &AnalyticsResult, metric: &str, key: usize) -> Vec<(String, i64)> {
+pub(super) fn totals(result: &AnalyticsResult, metric: &str, key: usize) -> Vec<(String, i64)> {
     let Some(at) = metric_index(result, metric) else {
         return Vec::new();
     };
@@ -48,7 +48,7 @@ fn totals(result: &AnalyticsResult, metric: &str, key: usize) -> Vec<(String, i6
 }
 
 /// Values of `metric` per time bucket, in time order.
-fn over_time(result: &AnalyticsResult, metric: &str) -> Vec<i64> {
+pub(super) fn over_time(result: &AnalyticsResult, metric: &str) -> Vec<i64> {
     let mut by_time: Vec<(i64, i64)> = Vec::new();
     for (time, value) in series(result, metric) {
         match by_time.last_mut() {
@@ -60,7 +60,7 @@ fn over_time(result: &AnalyticsResult, metric: &str) -> Vec<i64> {
 }
 
 /// Ranked bars of `items`, named by `name`, valued by `text`.
-fn ranked(
+pub(super) fn ranked(
     items: &[(String, i64)],
     name: impl Fn(&str) -> String,
     text: impl Fn(i64) -> String,
@@ -79,7 +79,7 @@ fn ranked(
 }
 
 /// Bytes in the largest fitting unit.
-fn bytes(n: i64) -> String {
+pub(super) fn bytes(n: i64) -> String {
     let units = [
         ("TB", 1_000_000_000_000),
         ("GB", 1_000_000_000),
@@ -94,7 +94,7 @@ fn bytes(n: i64) -> String {
 }
 
 /// "12 %" of `part` in `whole`.
-fn percent(part: i64, whole: i64) -> String {
+pub(super) fn percent(part: i64, whole: i64) -> String {
     if whole <= 0 {
         return "0 %".to_owned();
     }
@@ -135,7 +135,7 @@ fn rtt_quantile(result: &AnalyticsResult, q: i64) -> String {
 }
 
 /// A dimension key in words: a kind, a port or a reason.
-fn kind_name(key: &str) -> String {
+pub(super) fn kind_name(key: &str) -> String {
     match key {
         "connect_delivered" => t!("analytics-net-connect-delivered").to_owned(),
         "connect_offline" => t!("analytics-net-connect-offline").to_owned(),
@@ -345,7 +345,7 @@ impl Component for AnalyticsConnectivityScreen {
     }
 }
 
-fn no_data(icon: IconName) -> Element {
+pub(super) fn no_data(icon: IconName) -> Element {
     EmptyState::new(
         icon,
         t!("analytics-no-devices-title"),
@@ -727,11 +727,14 @@ impl Component for AnalyticsCollectScreen {
         let store = use_store();
         let backend = use_backend();
         let domains = use_load(|b| b.analytics_domains());
+        let more = use_load(|b| b.analytics_more_domains());
         let chosen = use_state(|| None::<AnalyticsDomainsSpec>);
+        let chosen_more = use_state(|| None::<AnalyticsMoreDomainsSpec>);
         let busy = use_state(|| false);
         let error = use_state(|| None::<String>);
         let is_owner = owner(store);
         let current = domains.state.read().ready().copied();
+        let current_more = more.state.read().ready().map(|view| view.spec);
         let body = super::loaded(
             &domains.state.read(),
             p,
@@ -810,6 +813,52 @@ impl Component for AnalyticsCollectScreen {
                     .into_element(),
                     hint(t!("analytics-net-policy-hint"), p).into_element(),
                 ];
+                if let Some(held) = current_more {
+                    let mut chosen_more = chosen_more;
+                    if chosen_more.read().is_none() {
+                        chosen_more.set(Some(held));
+                    }
+                    let spec_more = chosen_more.read().unwrap_or(held);
+                    let more_toggle =
+                        |label: &str, on: bool, flip: fn(&mut AnalyticsMoreDomainsSpec)| {
+                            NavRow::new(IconName::Activity, label)
+                                .trailing(Trailing::Toggle {
+                                    on,
+                                    locked: !is_owner,
+                                })
+                                .enabled(is_owner)
+                                .on_press(move || {
+                                    let mut next = spec_more;
+                                    flip(&mut next);
+                                    chosen_more.set(Some(next));
+                                })
+                                .into_element()
+                        };
+                    out.extend([
+                        section(t!("analytics-fleet-exits"), p).into_element(),
+                        rows(
+                            p,
+                            vec![more_toggle(
+                                t!("analytics-fleet-collect-exit"),
+                                spec_more.exit,
+                                |s| s.exit = !s.exit,
+                            )],
+                        )
+                        .into_element(),
+                        hint(t!("analytics-fleet-exit-hint"), p).into_element(),
+                        section(t!("analytics-fleet-inventory"), p).into_element(),
+                        rows(
+                            p,
+                            vec![more_toggle(
+                                t!("analytics-fleet-collect-inventory"),
+                                spec_more.inventory,
+                                |s| s.inventory = !s.inventory,
+                            )],
+                        )
+                        .into_element(),
+                        hint(t!("analytics-fleet-inventory-hint"), p).into_element(),
+                    ]);
+                }
                 if spec.traffic.group_pairs() {
                     out.push(
                         Banner::new(
@@ -850,27 +899,40 @@ impl Component for AnalyticsCollectScreen {
                         .on_press(move || {
                             let mut error = error;
                             let spec = chosen.read().unwrap_or(view.spec);
+                            let spec_more = chosen_more.read().or(current_more);
                             error.set(None);
-                            run(
-                                busy,
-                                backend.set_analytics_domains(spec),
-                                move |r| match r {
-                                    Ok(Submitted::Applied { .. } | Submitted::Updated { .. }) => {
-                                        domains.reload();
-                                        store.snack(Snack::success(
-                                            "analytics",
-                                            t!("analytics-saved"),
-                                        ));
-                                    }
-                                    Ok(Submitted::Requested { approver, .. }) => {
-                                        store.snack(Snack::success(
-                                            "analytics",
-                                            t!("analytics-requested", approver = approver),
-                                        ));
-                                    }
-                                    Err(e) => error.set(Some(e.to_string())),
-                                },
-                            );
+                            let more_changed = spec_more.is_some() && spec_more != current_more;
+                            let domains_changed = spec != view.spec || !more_changed;
+                            let first =
+                                domains_changed.then(|| backend.set_analytics_domains(spec));
+                            let second = spec_more
+                                .filter(|_| more_changed)
+                                .map(|spec| backend.set_analytics_more_domains(spec));
+                            let both: crate::backend::Pending<Submitted> = Box::pin(async move {
+                                let done = match first {
+                                    Some(first) => Some(first.await?),
+                                    None => None,
+                                };
+                                let done = match second {
+                                    Some(second) => Some(second.await?),
+                                    None => done,
+                                };
+                                done.ok_or(crate::backend::BackendError::Unavailable)
+                            });
+                            run(busy, both, move |r| match r {
+                                Ok(Submitted::Applied { .. } | Submitted::Updated { .. }) => {
+                                    domains.reload();
+                                    more.reload();
+                                    store.snack(Snack::success("analytics", t!("analytics-saved")));
+                                }
+                                Ok(Submitted::Requested { approver, .. }) => {
+                                    store.snack(Snack::success(
+                                        "analytics",
+                                        t!("analytics-requested", approver = approver),
+                                    ));
+                                }
+                                Err(e) => error.set(Some(e.to_string())),
+                            });
                         })
                         .into_element(),
                 ],

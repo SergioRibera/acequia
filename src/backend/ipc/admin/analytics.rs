@@ -5,9 +5,9 @@ use acequia_core::control::admin::{self as core, AdminCall, AdminReply};
 
 use super::{Admin, unexpected};
 use crate::backend::{
-    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsQuery,
-    AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset, ExportDay, Pending,
-    Submitted,
+    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView,
+    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsQuery, AnalyticsResult,
+    AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset, ExportDay, Pending, Submitted,
 };
 
 pub(in super::super) fn analytics_domains(admin: &Admin) -> Pending<AnalyticsDomainsView> {
@@ -25,6 +25,28 @@ pub(in super::super) fn set_analytics_domains(
         let me = a.me().await?;
         let submitted = a
             .submit_core(core::Change::AnalyticsDomains(spec), String::new())
+            .await?;
+        Ok(a.submitted(&me, &submitted))
+    })
+}
+
+pub(in super::super) fn analytics_more_domains(admin: &Admin) -> Pending<AnalyticsMoreDomainsView> {
+    admin.run(
+        async |a| match a.call(AdminCall::AnalyticsMoreDomains).await? {
+            AdminReply::AnalyticsMoreDomains(view) => Ok(view),
+            _ => Err(unexpected()),
+        },
+    )
+}
+
+pub(in super::super) fn set_analytics_more_domains(
+    admin: &Admin,
+    spec: AnalyticsMoreDomainsSpec,
+) -> Pending<Submitted> {
+    admin.run(async move |a| {
+        let me = a.me().await?;
+        let submitted = a
+            .submit_core(core::Change::AnalyticsMoreDomains(spec), String::new())
             .await?;
         Ok(a.submitted(&me, &submitted))
     })

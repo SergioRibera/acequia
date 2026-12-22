@@ -195,10 +195,16 @@ impl Metrics {
 
 /// The levels a report is judged against for one hour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch per collection domain, as the settings name them"
+)]
 pub(crate) struct Levels {
     pub(crate) connectivity: bool,
     pub(crate) traffic: TrafficLevel,
     pub(crate) policy: bool,
+    pub(crate) exit: bool,
+    pub(crate) inventory: bool,
     pub(crate) per_device: bool,
 }
 
@@ -303,7 +309,26 @@ pub(crate) fn implausible(hour: &HourReport) -> bool {
             || p.hits.iter().any(|hit| over(hit.flows))
             || p.dropped.iter().any(|sender| over(sender.packets))
     });
-    connectivity || traffic || ports || pairs || policy
+    let exit = hour.exit_serving().is_some_and(|e| {
+        e.serving_secs > SECS
+            || over(e.users_peak)
+            || [e.bytes_in, e.bytes_out]
+                .into_iter()
+                .any(|bytes| bytes > BYTES)
+            || [e.packets, e.refused]
+                .into_iter()
+                .any(|packets| packets > PACKETS)
+    }) || hour.exit_use().is_some_and(|u| {
+        u.held_secs > SECS
+            || over(u.fallbacks)
+            || u.exits
+                .iter()
+                .any(|used| used.secs > SECS || used.bytes_in > BYTES || used.bytes_out > BYTES)
+    });
+    let stability = hour.stability().is_some_and(|s| {
+        over(s.starts) || s.crashes.iter().any(|component| over(component.crashes))
+    });
+    connectivity || traffic || ports || pairs || policy || exit || stability
 }
 
 /// What one accepted hour of one device adds, at the levels in force.
@@ -404,6 +429,21 @@ pub(crate) fn add_report(
     if levels.traffic.counts() {
         add_traffic(metrics, at, cells, owner, hour);
     }
+    if levels.exit {
+        add_exit(
+            metrics,
+            org,
+            device,
+            at,
+            cells,
+            owner,
+            hour,
+            levels.per_device,
+        );
+    }
+    if levels.inventory {
+        add_inventory(metrics, device, at, cells, owner, hour, levels.per_device);
+    }
     if levels.traffic.group_pairs()
         && let Some(pairs) = hour.group_pairs()
     {
@@ -476,7 +516,204 @@ pub(crate) fn add_report(
             }
         }
     }
-    let _ = device;
+}
+
+/// The exit-node sections: what an exit node served (organization cell
+/// only, by exit node), what a device used (per group, by exit node).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the report's cells, owner and levels, as add_report has them"
+)]
+fn add_exit(
+    metrics: &mut Metrics,
+    org: OrgId,
+    device: [u8; 16],
+    at: HourStamp,
+    cells: &[[u8; 16]],
+    owner: Option<u8>,
+    hour: &HourReport,
+    per_device: bool,
+) {
+    if let Some(serving) = hour.exit_serving() {
+        let key = hex(&device);
+        metrics.add(
+            at,
+            &[ORG_TOTAL],
+            Dataset::ExitServing,
+            (&key, ""),
+            Values {
+                peak: i(serving.users_peak),
+                ..Values::device(&[
+                    i(serving.serving_secs),
+                    u(serving.bytes_out),
+                    u(serving.bytes_in),
+                    u(serving.packets),
+                    u(serving.refused),
+                ])
+            },
+            None,
+        );
+    }
+    if let Some(used) = hour.exit_use() {
+        let mut total = [0i64; 4];
+        for exit in used.exits.iter().filter(|exit| exit.exit.org() == org) {
+            let key = hex(exit.exit.local().as_bytes());
+            metrics.add(
+                at,
+                cells,
+                Dataset::ExitUse,
+                (&key, ""),
+                Values::device(&[i(exit.secs), u(exit.bytes_out), u(exit.bytes_in)]),
+                owner,
+            );
+            total[0] += i(exit.secs);
+            total[1] = total[1].saturating_add(u(exit.bytes_out));
+            total[2] = total[2].saturating_add(u(exit.bytes_in));
+        }
+        if used.held_secs > 0 || used.fallbacks > 0 {
+            metrics.add(
+                at,
+                cells,
+                Dataset::ExitUse,
+                ("none", ""),
+                Values::device(&[0, 0, 0, i(used.held_secs), i(used.fallbacks)]),
+                owner,
+            );
+        }
+        total[3] = i(used.held_secs);
+        if per_device {
+            metrics.add_sensitive(
+                at.day(),
+                device,
+                Dataset::ExitUseDevice,
+                ("", ""),
+                Values::of(&total),
+                None,
+            );
+        }
+    }
+}
+
+/// The inventory sections: one device per facet and hour (a day's count
+/// is its busiest hour's), starts and crashes by component and version.
+fn add_inventory(
+    metrics: &mut Metrics,
+    device: [u8; 16],
+    at: HourStamp,
+    cells: &[[u8; 16]],
+    owner: Option<u8>,
+    hour: &HourReport,
+    per_device: bool,
+) {
+    if let Some(facts) = hour.inventory() {
+        for facet in inventory_facets(facts) {
+            metrics.add(
+                at,
+                cells,
+                Dataset::Inventory,
+                (&facet, ""),
+                Values::device(&[]),
+                owner,
+            );
+            if per_device {
+                metrics.add_sensitive(
+                    at.day(),
+                    device,
+                    Dataset::InventoryDevice,
+                    (&facet, ""),
+                    Values::of(&[1]),
+                    None,
+                );
+            }
+        }
+    }
+    if let Some(stability) = hour.stability() {
+        let version = if stability.client_version.is_empty() {
+            "unknown".to_owned()
+        } else {
+            stability.client_version.clone()
+        };
+        let component_name = |code: u8| match code {
+            acequia_core::control::analytics::COMPONENT_SERVICE => "service",
+            acequia_core::control::analytics::COMPONENT_TUNNEL => "tunnel",
+            acequia_core::control::analytics::COMPONENT_APP => "app",
+            _ => "other",
+        };
+        let starts_of = |component: &str| {
+            if component == "service" || component == "tunnel" {
+                stability.starts
+            } else {
+                0
+            }
+        };
+        let mut seen = false;
+        for crashes in &stability.crashes {
+            let name = component_name(crashes.component);
+            seen |= name == "service" || name == "tunnel";
+            metrics.add(
+                at,
+                cells,
+                Dataset::Stability,
+                (name, &version),
+                Values::device(&[i(starts_of(name)), i(crashes.crashes)]),
+                owner,
+            );
+        }
+        if !seen && stability.starts > 0 {
+            metrics.add(
+                at,
+                cells,
+                Dataset::Stability,
+                ("service", &version),
+                Values::device(&[i(stability.starts), 0]),
+                owner,
+            );
+        }
+    }
+}
+
+/// The facets of a device's facts, as `os/linux`, `os_version/linux 6`,
+/// `form/desktop`, `arch/x86_64`, `version/0.1.0`, `product/client`.
+pub(crate) fn inventory_facets(
+    facts: &acequia_core::control::analytics::InventoryFacts,
+) -> Vec<String> {
+    use acequia_core::control::analytics::{
+        FORM_PHONE, FORM_SERVER, OS_ANDROID, OS_IOS, OS_LINUX, OS_MACOS, OS_WINDOWS,
+        PRODUCT_MOBILE, PRODUCT_NODE,
+    };
+    let os = match facts.os {
+        OS_LINUX => "linux",
+        OS_MACOS => "macos",
+        OS_WINDOWS => "windows",
+        OS_ANDROID => "android",
+        OS_IOS => "ios",
+        _ => "other",
+    };
+    let form = match facts.form {
+        FORM_PHONE => "phone",
+        FORM_SERVER => "server",
+        _ => "desktop",
+    };
+    let product = match facts.product {
+        PRODUCT_NODE => "node",
+        PRODUCT_MOBILE => "mobile",
+        _ => "client",
+    };
+    let text = |value: &str| {
+        if value.is_empty() {
+            "unknown".to_owned()
+        } else {
+            value.to_owned()
+        }
+    };
+    vec![
+        format!("os/{os}"),
+        format!("os_version/{os} {}", facts.os_major),
+        format!("form/{form}"),
+        format!("arch/{}", text(&facts.arch)),
+        format!("version/{}", text(&facts.client_version)),
+        format!("product/{product}"),
+    ]
 }
 
 fn add_traffic(
@@ -681,62 +918,146 @@ async fn first_of_day(
     Ok(inserted > 0)
 }
 
-/// Where a metric dataset is stored and how its metrics read.
-#[derive(Clone, Copy, Debug)]
-struct Source {
-    /// The hourly table (with its daily rollup), or only the daily
-    /// content table.
-    sensitive: bool,
-    /// Per metric: the column, or `people` for the owners of the cell.
-    columns: &'static [&'static str],
+/// Which table of the shared layout holds a dataset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Table {
+    /// Hourly rows, rolled up into daily ones past the hourly window.
+    Hourly,
+    /// Daily rows only: snapshots and rollups the coordinator writes.
+    Daily,
+    /// Daily content or per-device rows.
+    Sensitive,
 }
 
-fn source(dataset: Dataset) -> Option<Source> {
-    let (sensitive, columns): (bool, &'static [&'static str]) = match dataset {
-        Dataset::ConnectivityActivity => (false, &["v0", "v1", "people"]),
-        Dataset::ConnectivityPresence => (false, &["v0", "v1", "v2", "v3", "v4"]),
-        Dataset::ConnectivityPresenceDevice | Dataset::TrafficGroupPairs => (true, &["v0", "v1"]),
-        Dataset::ConnectivitySessions => (false, &["v0", "v1", "v2", "v3", "devices"]),
-        Dataset::ConnectivityPaths => (false, &["v0", "v1", "v2", "v3", "v4", "devices"]),
+impl Table {
+    /// The daily table rows of this kind live in.
+    pub(crate) const fn daily(self) -> &'static str {
+        match self {
+            Self::Hourly | Self::Daily => "analytics_metric_daily",
+            Self::Sensitive => "analytics_metric_sensitive_daily",
+        }
+    }
+}
+
+/// Where a metric dataset is stored and how its metrics read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Source {
+    /// Its table.
+    pub(crate) table: Table,
+    /// Per metric: the column, or `people` for the owners of the cell.
+    pub(crate) columns: &'static [&'static str],
+}
+
+pub(crate) fn source(dataset: Dataset) -> Option<Source> {
+    use Table::{Daily, Hourly, Sensitive};
+    let (table, columns): (Table, &'static [&'static str]) = match dataset {
+        Dataset::ConnectivityActivity => (Hourly, &["v0", "v1", "people"]),
+        Dataset::ConnectivityPresence => (Hourly, &["v0", "v1", "v2", "v3", "v4"]),
+        Dataset::ConnectivityPresenceDevice | Dataset::TrafficGroupPairs => {
+            (Sensitive, &["v0", "v1"])
+        }
+        Dataset::ConnectivitySessions => (Hourly, &["v0", "v1", "v2", "v3", "devices"]),
+        Dataset::ConnectivityPaths => (Hourly, &["v0", "v1", "v2", "v3", "v4", "devices"]),
         Dataset::ConnectivityLatency
         | Dataset::ConnectOutcomes
         | Dataset::ExplainUsage
-        | Dataset::RuleDenials => (false, &["v0"]),
-        Dataset::TrafficVolume => (false, &["v0", "v1"]),
-        Dataset::TrafficServedPorts | Dataset::RuleHits => (false, &["v0", "people"]),
-        Dataset::FilterVerdicts => (false, &["v0", "peak"]),
-        Dataset::RuleCoverage => (false, &["v0", "v1", "v2", "v3", "v4", "v5"]),
-        Dataset::LockCompliance | Dataset::NetworksSwitching => (false, &["v0", "v1", "devices"]),
+        | Dataset::RuleDenials
+        | Dataset::AdminCalls
+        | Dataset::DnsListHealth => (Hourly, &["v0"]),
+        Dataset::TrafficVolume | Dataset::AdminNotices => (Hourly, &["v0", "v1"]),
+        Dataset::TrafficServedPorts | Dataset::RuleHits => (Hourly, &["v0", "people"]),
+        Dataset::FilterVerdicts => (Hourly, &["v0", "peak"]),
+        Dataset::RuleCoverage | Dataset::EnrollmentInvites => {
+            (Daily, &["v0", "v1", "v2", "v3", "v4", "v5"])
+        }
+        Dataset::LockCompliance | Dataset::NetworksSwitching => (Hourly, &["v0", "v1", "devices"]),
+        Dataset::ExitServing => (Hourly, &["v0", "v1", "v2", "v3", "v4", "peak"]),
+        Dataset::ExitUse => (Hourly, &["v0", "v1", "v2", "v3", "v4", "people"]),
+        Dataset::ExitUseDevice | Dataset::RelayDevice => (Sensitive, &["v0", "v1", "v2", "v3"]),
+        Dataset::PostureCompliance => (Daily, &["v0", "v1", "v2", "v3", "v4", "people"]),
+        Dataset::PostureDevice => (Sensitive, &["v0", "v1"]),
+        Dataset::PostureTransitions | Dataset::InventoryDevice => (Sensitive, &["v0"]),
+        Dataset::EnrollmentRegistrations | Dataset::WebhookDeliveries => {
+            (Daily, &["v0", "v1", "v2", "v3", "v4"])
+        }
+        Dataset::IdentitySignIns | Dataset::ImpactPreviews => (Hourly, &["v0", "v1", "v2"]),
+        Dataset::DirectoryCounts => (Daily, &["v0", "v1", "v2", "v3", "v4", "v5", "peak"]),
+        Dataset::Inventory => (Hourly, &["devices", "people"]),
+        Dataset::Stability => (Hourly, &["v0", "v1", "devices", "people"]),
+        Dataset::AdminRequests | Dataset::PolicyVersions => (Daily, &["v0", "v1", "v2"]),
+        Dataset::AdminAudit | Dataset::ApiTokens => (Daily, &["v0"]),
+        Dataset::ApiUsage => (Daily, &["v0", "v1", "v2", "v3"]),
+        Dataset::LockCoverage => (Daily, &["v0", "people"]),
+        Dataset::RelayUsage => (Hourly, &["v0", "v1", "peak", "v2", "v3"]),
         _ => return None,
     };
-    Some(Source { sensitive, columns })
+    Some(Source { table, columns })
 }
 
 /// Whether `dataset` is held in the shared layout.
 pub(crate) fn is_metric(dataset: Dataset) -> bool {
     source(dataset).is_some()
-        || matches!(dataset, Dataset::ControlHealth | Dataset::ScheduleWindows)
+        || matches!(
+            dataset,
+            Dataset::ControlHealth | Dataset::ScheduleWindows | Dataset::ExitAvailability
+        )
 }
 
 /// Whether cells of `dataset` stand for people and pass the `k` test
-/// (coordinator-held facts about rules, replicas and admins' calls do
-/// not).
+/// (coordinator-held facts about rules, replicas, exit nodes, integrations
+/// and admins' actions do not; per-device rows are per device by
+/// definition).
 pub(crate) fn judged(dataset: Dataset) -> bool {
-    !matches!(
-        dataset,
-        Dataset::RuleCoverage
-            | Dataset::ExplainUsage
-            | Dataset::ControlHealth
-            | Dataset::ScheduleWindows
-            | Dataset::ConnectivityPresenceDevice
-    )
+    use acequia_core::control::admin::Tier;
+    dataset.tier() != Tier::B
+        && !matches!(
+            dataset,
+            Dataset::RuleCoverage
+                | Dataset::ExplainUsage
+                | Dataset::ControlHealth
+                | Dataset::ScheduleWindows
+                | Dataset::ExitAvailability
+                | Dataset::ExitServing
+                | Dataset::EnrollmentInvites
+                | Dataset::EnrollmentRegistrations
+                | Dataset::IdentitySignIns
+                | Dataset::AdminRequests
+                | Dataset::AdminAudit
+                | Dataset::AdminCalls
+                | Dataset::AdminNotices
+                | Dataset::ApiUsage
+                | Dataset::WebhookDeliveries
+                | Dataset::ApiTokens
+                | Dataset::PolicyVersions
+                | Dataset::ImpactPreviews
+                | Dataset::RelayUsage
+                | Dataset::DnsListHealth
+        )
 }
 
 /// Which key a dimension reads: 1 (`k1`), 2 (`k2`), or none.
 fn key_of(dataset: Dataset, dimension: Dimension) -> Option<usize> {
     match (dataset, dimension) {
-        (Dataset::RuleDenials, Dimension::Rule) => Some(2),
-        (_, Dimension::Kind | Dimension::Port | Dimension::PeerGroup | Dimension::Rule) => Some(1),
+        (Dataset::RuleDenials, Dimension::Rule)
+        | (Dataset::Stability, Dimension::Version)
+        | (
+            Dataset::ApiUsage | Dataset::WebhookDeliveries | Dataset::DnsListHealth,
+            Dimension::Kind,
+        ) => Some(2),
+        (
+            _,
+            Dimension::Kind
+            | Dimension::Port
+            | Dimension::PeerGroup
+            | Dimension::Rule
+            | Dimension::ExitNode
+            | Dimension::Check
+            | Dimension::Provider
+            | Dimension::Token
+            | Dimension::Webhook
+            | Dimension::List
+            | Dimension::Replica,
+        ) => Some(1),
         _ => None,
     }
 }
@@ -759,6 +1080,7 @@ impl AnalyticsStore {
         match plan.dataset {
             Dataset::ControlHealth => return self.control_health(org, plan).await,
             Dataset::ScheduleWindows => return self.schedule_windows(org, plan).await,
+            Dataset::ExitAvailability => return self.exit_availability(org, plan).await,
             _ => {}
         }
         let Some(source) = source(plan.dataset) else {
@@ -845,8 +1167,8 @@ impl AnalyticsStore {
         let mut tx = self.read().await?;
         let rows = sqlx::query(
             "SELECT rule, opened_at, closed_at, devices FROM analytics_schedule_windows \
-             WHERE org = $1 AND opened_at < $2 AND (closed_at IS NULL OR closed_at >= $3) \
-             ORDER BY opened_at, rule",
+             WHERE org = $1 AND rule NOT LIKE 'exit:%' AND opened_at < $2 \
+             AND (closed_at IS NULL OR closed_at >= $3) ORDER BY opened_at, rule",
         )
         .bind(org.as_bytes().to_vec())
         .bind(plan.to)
@@ -957,7 +1279,8 @@ impl AnalyticsStore {
     /// [`StoreError`].
     pub(crate) async fn open_windows(&self, org: OrgId) -> Result<BTreeSet<String>, StoreError> {
         sqlx::query(
-            "SELECT rule FROM analytics_schedule_windows WHERE org = $1 AND closed_at IS NULL",
+            "SELECT rule FROM analytics_schedule_windows WHERE org = $1 AND closed_at IS NULL \
+             AND rule NOT LIKE 'exit:%'",
         )
         .bind(org.as_bytes().to_vec())
         .fetch_all(&self.pool)
@@ -1118,8 +1441,17 @@ fn columns_of<'a>(
                 | Dimension::List
                 | Dimension::Rule
                 | Dimension::PeerGroup
-                | Dimension::Replica => "id",
-                Dimension::Entry | Dimension::Domain | Dimension::Port | Dimension::Kind => "text",
+                | Dimension::Replica
+                | Dimension::ExitNode
+                | Dimension::Token
+                | Dimension::Webhook => "id",
+                Dimension::Entry
+                | Dimension::Domain
+                | Dimension::Port
+                | Dimension::Kind
+                | Dimension::Check
+                | Dimension::Provider
+                | Dimension::Version => "text",
             };
             (dimension.as_str().to_owned(), kind)
         })
@@ -1179,22 +1511,8 @@ async fn fetch(
         }
         Ok::<(), StoreError>(())
     };
-    if source.sensitive {
-        read(
-            select("analytics_metric_sensitive_daily", "day"),
-            from_day,
-            to_day,
-            false,
-        )
-        .await?;
-    } else if plan.dataset == Dataset::RuleCoverage {
-        read(
-            select("analytics_metric_daily", "day"),
-            from_day,
-            to_day,
-            false,
-        )
-        .await?;
+    if source.table != Table::Hourly {
+        read(select(source.table.daily(), "day"), from_day, to_day, false).await?;
     } else if plan.granularity == Granularity::Hour {
         let from = plan.from.div_euclid(3_600);
         let to = (plan.to + 3_599).div_euclid(3_600);
@@ -1268,7 +1586,7 @@ fn shape(plan: &Plan, source: Source, base: Vec<Base>, owners: &HashMap<Cell, u6
     let dataset = plan.dataset;
     let by_group = plan.group_by.contains(&Dimension::Group);
     let by_device = plan.group_by.contains(&Dimension::Device);
-    let per_device = dataset == Dataset::ConnectivityPresenceDevice;
+    let per_device = dataset.dimensions().contains(&Dimension::Device);
     let wanted_group = plan.group.unwrap_or(ORG_TOTAL);
     let split = (
         plan.group_by
@@ -1324,6 +1642,20 @@ fn shape(plan: &Plan, source: Source, base: Vec<Base>, owners: &HashMap<Cell, u6
             && let Ok(bytes) = <[u8; 16]>::try_from(unhex(&row.keys[0]).as_slice())
         {
             computed.groups.push(bytes);
+        }
+        if plan.group_by.contains(&Dimension::ExitNode)
+            && let Ok(bytes) = <[u8; 16]>::try_from(unhex(&row.keys[0]).as_slice())
+        {
+            computed.devices.push(bytes);
+        }
+        if plan.group_by.contains(&Dimension::Token) {
+            computed.tokens.push(row.keys[0].clone());
+        }
+        if plan.group_by.contains(&Dimension::Webhook) {
+            computed.webhooks.push(row.keys[0].clone());
+        }
+        if plan.group_by.contains(&Dimension::List) && !row.keys[0].is_empty() {
+            computed.sources.push(row.keys[0].clone());
         }
         if plan.group_by.contains(&Dimension::Rule) {
             let rule = if dataset == Dataset::RuleDenials {
@@ -1389,6 +1721,23 @@ fn shape(plan: &Plan, source: Source, base: Vec<Base>, owners: &HashMap<Cell, u6
         })
         .collect();
     computed.columns = columns_of(plan, dataset.metrics().iter().copied());
+    if dataset == Dataset::ExitServing {
+        // An exit node's volumes stand for its users: shown only when it
+        // served at least `k` of them at once in the bucket.
+        let users = source.columns.len() - 1;
+        let before = rows.len();
+        computed.rows = rows
+            .into_iter()
+            .filter(|row| {
+                row.values
+                    .get(users)
+                    .is_some_and(|peak| *peak >= i64::from(plan.org_threshold))
+            })
+            .collect();
+        computed.suppressed = u32::try_from(before - computed.rows.len()).unwrap_or(u32::MAX);
+        computed.rows.sort_by(|a, b| a.keys.cmp(&b.keys));
+        return computed;
+    }
     if !judged(dataset) {
         computed.rows = rows;
         computed.rows.sort_by(|a, b| a.keys.cmp(&b.keys));
@@ -1521,6 +1870,8 @@ mod tests {
             connectivity: true,
             traffic: TrafficLevel::Counts,
             policy: true,
+            exit: true,
+            inventory: true,
             per_device: false,
         };
         add_report(

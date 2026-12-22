@@ -5,17 +5,23 @@ and data team get out of acequia: what can be measured in every service, at
 what grain, how sensitive each dataset is, how it is collected, stored and
 exported, how members are told, and in which order it is built.
 
-Status: **phases 1 (DNS) and 2 (connectivity, traffic and policy) are
-implemented** (AGENTS.md, 2026-12-22): the organization setting and the
-three further domains, the node collector and its offline buffer, the
-coordinator's analytics store with exact deduplication, the k threshold,
-presence, connect outcomes, control health, rule tags, denial attribution,
-rule coverage, schedule windows, explain verdicts, alerts with their
-webhook, `/api/v1/analytics`, daily CSV exports, per-list counters on
-`/metrics`, member disclosure and the app's Analítica area. Differences
-from this design are listed in those entries. Everything past phase 2 is
-design only, unless a
-catalog row says "exists". This document supersedes §4 of [observability.md](observability.md)
+Status: **all three phases are implemented** (AGENTS.md, 2026-12-22):
+the organization setting and every collection domain (DNS, connectivity,
+traffic, policy, exit nodes, inventory), the node collector and its
+offline buffer, the coordinator's analytics store with exact
+deduplication, the k threshold, presence, connect outcomes, control
+health, rule tags, denial attribution, rule coverage, schedule windows,
+explain verdicts, alerts with their webhook, exit-node availability,
+serving and use, posture, enrollment, identity, directory, inventory,
+stability, administration, integration, lock and relay datasets (per
+replica and, from zudp's per-key relay counters, per device),
+`/api/v1/analytics`, daily CSV and Parquet exports, per-list counters on
+`/metrics`, member disclosure and the app's Analítica area (Q01 to Q15).
+Differences from this design are listed in those entries; the catalog's
+"Today" column describes the state before analytics was built. Not built:
+DNS-7 (`exit_forwarded` stays 0), DNS-8 (the unblock-request feature does
+not exist), PST-4 (derivable from policy versions), CON-4's handshake and
+control-session histograms, and erasing one person's or device's rows. This document supersedes §4 of [observability.md](observability.md)
 ("Business and usage metrics for organizations"), which proposed 15-minute
 delta reports, a fixed per-organization opt-in and HyperLogLog sketches on
 every bucket. What changes and why is in §11. Wire and storage additions

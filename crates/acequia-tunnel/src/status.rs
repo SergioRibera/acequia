@@ -287,15 +287,34 @@ impl Shared {
     /// tunnel and session state, the data plane's dials and paths, and what
     /// the engine counted since the last tick.
     fn net_sample(&self) -> crate::analytics::NetSample {
-        let (up, identified, locked) = {
+        let (up, identified, locked, exit) = {
             let core = read(&self.core);
             (
                 matches!(core.tunnel, TunnelState::Up { .. }),
                 matches!(core.session, SessionState::Connected),
                 core.locked,
+                core.exit.clone(),
             )
         };
         let engine = read(&self.engine).clone();
+        let exit = crate::analytics::ExitSample {
+            serving: matches!(exit.serving, acequia_ipc::ExitServing::Forwarding { .. }),
+            users: engine.as_ref().map_or(0, |engine| {
+                u32::try_from(engine.exit_users_active()).unwrap_or(u32::MAX)
+            }),
+            using: match exit.using {
+                acequia_ipc::ExitUse::Active { exit } => Some(exit),
+                _ => None,
+            },
+            held: matches!(
+                exit.using,
+                acequia_ipc::ExitUse::Unavailable { blocked: true, .. }
+            ),
+            fallback: matches!(
+                exit.using,
+                acequia_ipc::ExitUse::Unavailable { blocked: false, .. }
+            ),
+        };
         let probe = read(&self.probe).clone();
         let metrics = probe.as_ref().map(|probe| probe.metrics());
         let paths = probe.as_ref().map_or_else(Vec::new, |probe| {
@@ -320,6 +339,7 @@ impl Shared {
                 .map_or(0, |engine| engine.held_bytes() as u64),
             paths,
             drained: engine.map(|engine| engine.drain_accounting()),
+            exit,
         }
     }
 

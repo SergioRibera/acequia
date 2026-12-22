@@ -16,7 +16,7 @@ use sqlx::{Any, Transaction};
 use tokio::sync::oneshot;
 
 use acequia_core::control::analytics::{
-    DOMAIN_CONNECTIVITY, DOMAIN_POLICY, DOMAIN_TRAFFIC, TrafficLevel,
+    DOMAIN_CONNECTIVITY, DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY, DOMAIN_TRAFFIC, TrafficLevel,
 };
 
 use super::metric::{Denial, Levels, Metrics};
@@ -274,6 +274,10 @@ impl AnalyticsStore {
     /// Writes `pending` in one transaction; answers each report once it
     /// committed. On failure nothing is answered: the senders are dropped
     /// and the nodes send again.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the queued reports, then one write and the answers"
+    )]
     pub(crate) async fn flush(
         &self,
         org: acequia_core::OrgId,
@@ -327,6 +331,8 @@ impl AnalyticsStore {
                         settings.level_for_hour(DOMAIN_TRAFFIC, hour.hour),
                     ),
                     policy: settings.level_for_hour(DOMAIN_POLICY, hour.hour) > 0,
+                    exit: settings.level_for_hour(DOMAIN_EXIT, hour.hour) > 0,
+                    inventory: settings.level_for_hour(DOMAIN_INVENTORY, hour.hour) > 0,
                     per_device: settings.per_device_at(hour.hour.start_secs()),
                 };
                 if refused_sections(hour, level, levels) {
@@ -568,5 +574,7 @@ fn refused_sections(hour: &HourReport, dns: DnsLevel, levels: Levels) -> bool {
         Section::Traffic(_) | Section::ServedPorts(_) => !levels.traffic.counts(),
         Section::GroupPairs(_) => !levels.traffic.group_pairs(),
         Section::Policy(_) => !levels.policy,
+        Section::ExitServing(_) | Section::ExitUse(_) => !levels.exit,
+        Section::Inventory(_) | Section::Stability(_) => !levels.inventory,
     })
 }

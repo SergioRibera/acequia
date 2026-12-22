@@ -21,6 +21,10 @@ pub const DOMAIN_CONNECTIVITY: u16 = 2;
 pub const DOMAIN_TRAFFIC: u16 = 3;
 /// Domain code of policy analytics (level 0 off, 1 on).
 pub const DOMAIN_POLICY: u16 = 4;
+/// Domain code of exit-node analytics (level 0 off, 1 on).
+pub const DOMAIN_EXIT: u16 = 5;
+/// Domain code of inventory and stability analytics (level 0 off, 1 on).
+pub const DOMAIN_INVENTORY: u16 = 6;
 
 /// Hours one [`AnalyticsReport`] carries at most.
 pub const REPORT_HOURS_MAX: usize = 24;
@@ -317,6 +321,14 @@ pub enum Section {
     /// Admissions per rule and the senders the filter dropped (policy
     /// domain).
     Policy(PolicyHour),
+    /// What this exit node forwarded for its users (exit domain).
+    ExitServing(ExitServingHour),
+    /// The exit nodes this device used (exit domain).
+    ExitUse(ExitUseHour),
+    /// What the device is (inventory domain).
+    Inventory(InventoryFacts),
+    /// Process starts and crashes (inventory domain).
+    Stability(StabilityHour),
 }
 
 /// Buckets of the round-trip histogram ([`ConnectivityHour::rtt`]): bucket
@@ -527,6 +539,131 @@ pub struct PolicyHour {
     pub dropped: Vec<DroppedSender>,
 }
 
+/// Exit nodes one [`ExitUseHour`] names at most.
+pub const EXITS_USED_MAX: usize = 8;
+/// Characters of [`InventoryFacts::arch`].
+pub const ARCH_LEN_MAX: usize = 16;
+/// Characters of [`InventoryFacts::client_version`].
+pub const VERSION_LEN_MAX: usize = 32;
+/// Components one [`StabilityHour`] names at most.
+pub const COMPONENTS_MAX: usize = 4;
+
+/// What an exit node forwarded for its users in one hour. Only totals: no
+/// user, destination or flow is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExitServingHour {
+    /// Seconds the device served as an exit node.
+    pub serving_secs: u32,
+    /// The most users holding flows through it at once (sampled).
+    pub users_peak: u32,
+    /// Bytes forwarded from users to the internet.
+    pub bytes_out: u64,
+    /// Bytes forwarded from the internet back to users.
+    pub bytes_in: u64,
+    /// Packets forwarded, both ways.
+    pub packets: u64,
+    /// Packets refused (destination not public, flow caps).
+    pub refused: u64,
+}
+
+/// One exit node a device used in one hour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitUsed {
+    /// The exit node.
+    pub exit: crate::DeviceId,
+    /// Seconds it carried this device's internet traffic.
+    pub secs: u32,
+    /// Bytes sent through it.
+    pub bytes_out: u64,
+    /// Bytes received through it.
+    pub bytes_in: u64,
+}
+
+/// The exit nodes a device used in one hour.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExitUseHour {
+    /// At most [`EXITS_USED_MAX`], the longest used first.
+    pub exits: Vec<ExitUsed>,
+    /// Seconds the kill switch held internet traffic while the chosen exit
+    /// node was away.
+    pub held_secs: u32,
+    /// Times the chosen exit node went away and traffic went direct.
+    pub fallbacks: u32,
+}
+
+/// Operating system family code: anything not below.
+pub const OS_OTHER: u8 = 0;
+/// Operating system family code: Linux.
+pub const OS_LINUX: u8 = 1;
+/// Operating system family code: macOS.
+pub const OS_MACOS: u8 = 2;
+/// Operating system family code: Windows.
+pub const OS_WINDOWS: u8 = 3;
+/// Operating system family code: Android.
+pub const OS_ANDROID: u8 = 4;
+/// Operating system family code: iOS.
+pub const OS_IOS: u8 = 5;
+
+/// Form factor code: a desktop or laptop.
+pub const FORM_DESKTOP: u8 = 0;
+/// Form factor code: a phone or tablet.
+pub const FORM_PHONE: u8 = 1;
+/// Form factor code: a server (the headless node product).
+pub const FORM_SERVER: u8 = 2;
+
+/// Product code: the client (app and service).
+pub const PRODUCT_CLIENT: u8 = 0;
+/// Product code: the headless node.
+pub const PRODUCT_NODE: u8 = 1;
+/// Product code: the phone app.
+pub const PRODUCT_MOBILE: u8 = 2;
+
+/// What a device is (ENR-5): coarse facts only, no model, name, serial or
+/// hardware identifier.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct InventoryFacts {
+    /// [`OS_LINUX`], [`OS_MACOS`], … or [`OS_OTHER`].
+    pub os: u8,
+    /// The operating system's major version, zero when unknown.
+    pub os_major: u16,
+    /// [`FORM_DESKTOP`], [`FORM_PHONE`] or [`FORM_SERVER`].
+    pub form: u8,
+    /// The CPU architecture (`x86_64`, `aarch64`), at most
+    /// [`ARCH_LEN_MAX`] characters.
+    pub arch: String,
+    /// The client's version, at most [`VERSION_LEN_MAX`] characters.
+    pub client_version: String,
+    /// [`PRODUCT_CLIENT`], [`PRODUCT_NODE`] or [`PRODUCT_MOBILE`].
+    pub product: u8,
+}
+
+/// Component code: the desktop client service or the headless node.
+pub const COMPONENT_SERVICE: u8 = 0;
+/// Component code: the phone tunnel.
+pub const COMPONENT_TUNNEL: u8 = 1;
+/// Component code: the app.
+pub const COMPONENT_APP: u8 = 2;
+
+/// Crashes of one component.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentCrashes {
+    /// [`COMPONENT_SERVICE`], [`COMPONENT_TUNNEL`] or [`COMPONENT_APP`].
+    pub component: u8,
+    /// Crashes.
+    pub crashes: u32,
+}
+
+/// Process starts and crashes in one hour (STB-1).
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StabilityHour {
+    /// The client's version, as in [`InventoryFacts::client_version`].
+    pub client_version: String,
+    /// Times the reporting process started.
+    pub starts: u32,
+    /// Crashes per component, at most [`COMPONENTS_MAX`].
+    pub crashes: Vec<ComponentCrashes>,
+}
+
 /// Tags one [`RuleTags`] carries at most.
 pub const RULE_TAGS_MAX: usize = 8_192;
 
@@ -676,7 +813,7 @@ impl AnalyticsReport {
 impl HourReport {
     fn validate(&self) -> Result<(), ReportError> {
         let (mut dns, mut domains) = (false, false);
-        let mut seen = [false; 5];
+        let mut seen = [false; 9];
         for section in &self.sections {
             let seen = match section {
                 Section::Dns(hour) => {
@@ -726,6 +863,34 @@ impl HourReport {
                         return Err(ReportError::TooManyEntries);
                     }
                     &mut seen[4]
+                }
+                Section::ExitServing(_) => &mut seen[5],
+                Section::ExitUse(hour) => {
+                    if hour.exits.len() > EXITS_USED_MAX {
+                        return Err(ReportError::TooManyEntries);
+                    }
+                    &mut seen[6]
+                }
+                Section::Inventory(facts) => {
+                    if facts.arch.chars().count() > ARCH_LEN_MAX
+                        || facts.client_version.chars().count() > VERSION_LEN_MAX
+                        || !facts.arch.chars().all(token_char)
+                        || !facts.client_version.chars().all(token_char)
+                    {
+                        return Err(ReportError::MalformedName);
+                    }
+                    &mut seen[7]
+                }
+                Section::Stability(hour) => {
+                    if hour.crashes.len() > COMPONENTS_MAX {
+                        return Err(ReportError::TooManyEntries);
+                    }
+                    if hour.client_version.chars().count() > VERSION_LEN_MAX
+                        || !hour.client_version.chars().all(token_char)
+                    {
+                        return Err(ReportError::MalformedName);
+                    }
+                    &mut seen[8]
                 }
             };
             if std::mem::replace(seen, true) {
@@ -797,6 +962,48 @@ impl HourReport {
             _ => None,
         })
     }
+
+    /// What this exit node forwarded, if reported.
+    #[must_use]
+    pub fn exit_serving(&self) -> Option<&ExitServingHour> {
+        self.sections.iter().find_map(|section| match section {
+            Section::ExitServing(hour) => Some(hour),
+            _ => None,
+        })
+    }
+
+    /// The exit nodes used, if reported.
+    #[must_use]
+    pub fn exit_use(&self) -> Option<&ExitUseHour> {
+        self.sections.iter().find_map(|section| match section {
+            Section::ExitUse(hour) => Some(hour),
+            _ => None,
+        })
+    }
+
+    /// The device's facts, if reported.
+    #[must_use]
+    pub fn inventory(&self) -> Option<&InventoryFacts> {
+        self.sections.iter().find_map(|section| match section {
+            Section::Inventory(facts) => Some(facts),
+            _ => None,
+        })
+    }
+
+    /// Starts and crashes, if reported.
+    #[must_use]
+    pub fn stability(&self) -> Option<&StabilityHour> {
+        self.sections.iter().find_map(|section| match section {
+            Section::Stability(hour) => Some(hour),
+            _ => None,
+        })
+    }
+}
+
+/// Whether `c` may appear in an architecture or version reported: ASCII
+/// letters, digits, `.`, `-`, `_` and `+`.
+const fn token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+')
 }
 
 /// Whether `name` is a lowercase DNS name without the trailing dot.

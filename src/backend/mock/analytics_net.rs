@@ -9,8 +9,9 @@ use acequia_core::{LocalId, OrgId};
 use super::analytics::{Analytics, NOW};
 use crate::backend::BackendError;
 use crate::backend::types::{
-    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsQuery,
-    AnalyticsResult, AnalyticsRow, Column, Coverage, Dataset, Dimension, Granularity, Submitted,
+    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView,
+    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsQuery, AnalyticsResult,
+    AnalyticsRow, Column, Coverage, Dataset, Dimension, Granularity, Submitted,
 };
 
 /// Groups of the boards: id, name, share of the devices.
@@ -52,6 +53,48 @@ pub(super) const RULES: [(&str, &str, i64, bool); 5] = [
         true,
     ),
 ];
+
+/// Exit nodes of the boards: id, name, share.
+pub(super) const EXITS: [(&str, &str, i64); 2] = [
+    ("8c1e3a5b7d9f41c3a5e7b9d1f3a5c7e9", "salida-mad", 64),
+    ("9d2f4b6c8e0a42d4b6f8c0e2a4b6d8f0", "salida-scl", 36),
+];
+
+/// API tokens of the boards: id, name, share.
+const TOKENS: [(&str, &str, i64); 2] = [
+    ("a1b2c3d4e5f60718293a4b5c6d7e8f90", "rrhh-onboarding", 70),
+    ("b2c3d4e5f60718293a4b5c6d7e8f90a1", "terraform-red", 30),
+];
+
+/// Webhooks of the boards: id, name, share.
+const WEBHOOKS: [(&str, &str, i64); 2] = [
+    ("c3d4e5f60718293a4b5c6d7e8f90a1b2", "alertas-ops", 60),
+    ("d4e5f60718293a4b5c6d7e8f90a1b2c3", "rrhh-plataforma", 40),
+];
+
+/// Datasets whose level metrics split by their key too (the boards'
+/// distributions), unlike the earlier ones whose people repeat per key.
+const fn parted(dataset: Dataset) -> bool {
+    matches!(
+        dataset,
+        Dataset::Inventory
+            | Dataset::PostureCompliance
+            | Dataset::LockCoverage
+            | Dataset::ExitServing
+            | Dataset::ExitUse
+            | Dataset::Stability
+    )
+}
+
+/// A second key of datasets split two ways, fixed in the boards.
+const fn second_key(dataset: Dataset) -> &'static str {
+    match dataset {
+        Dataset::Stability => "0.1.0",
+        Dataset::ApiUsage => "/api/v1/invites",
+        Dataset::WebhookDeliveries => "device.pending_approval",
+        _ => "",
+    }
+}
 
 /// The id of the mock organization's alerts.
 fn alert_id(n: u8) -> AlertId {
@@ -121,6 +164,73 @@ fn keys_of(dataset: Dataset) -> Vec<(&'static str, i64)> {
             ("not_now", 8),
             ("blocked", 4),
         ],
+        Dataset::ExitAvailability | Dataset::ExitServing | Dataset::ExitUse => {
+            EXITS.iter().map(|(id, _, share)| (*id, *share)).collect()
+        }
+        Dataset::PostureCompliance => vec![
+            ("disk-encrypted", 40),
+            ("screen-lock", 35),
+            ("os-current", 25),
+        ],
+        Dataset::EnrollmentInvites => vec![("person", 40), ("placeholder", 35), ("guest", 25)],
+        Dataset::EnrollmentRegistrations => vec![
+            ("invite", 55),
+            ("provider", 20),
+            ("approval_invite", 15),
+            ("open", 10),
+        ],
+        Dataset::IdentitySignIns => vec![("google", 70), ("github", 30)],
+        Dataset::Inventory => vec![
+            ("os/linux", 40),
+            ("os/windows", 20),
+            ("os/macos", 15),
+            ("os/android", 15),
+            ("os/ios", 10),
+            ("version/0.1.0", 80),
+            ("version/0.0.9", 20),
+            ("form/desktop", 75),
+            ("form/phone", 25),
+        ],
+        Dataset::Stability => vec![("service", 60), ("tunnel", 30), ("app", 10)],
+        Dataset::AdminRequests => vec![
+            ("created", 40),
+            ("applied", 30),
+            ("rejected", 10),
+            ("withdrawn", 10),
+            ("expired", 10),
+        ],
+        Dataset::AdminAudit => vec![
+            ("analytics.read", 35),
+            ("invite.create", 30),
+            ("device.approve", 20),
+            ("device.revoke", 10),
+            ("webhook.test", 5),
+        ],
+        Dataset::AdminCalls => vec![
+            ("Rules/ok", 40),
+            ("AnalyticsQuery/ok", 35),
+            ("Preview/ok", 15),
+            ("Submit/Forbidden", 10),
+        ],
+        Dataset::AdminNotices => vec![
+            ("RequestCreated", 40),
+            ("PostureFailing", 30),
+            ("PolicyChanged", 20),
+            ("ExitNodeDown", 10),
+        ],
+        Dataset::ApiUsage => TOKENS.iter().map(|(id, _, share)| (*id, *share)).collect(),
+        Dataset::WebhookDeliveries => WEBHOOKS
+            .iter()
+            .map(|(id, _, share)| (*id, *share))
+            .collect(),
+        Dataset::ApiTokens => vec![
+            ("created", 40),
+            ("claimed", 35),
+            ("revoked", 15),
+            ("expired", 10),
+        ],
+        Dataset::PolicyVersions => vec![("rule", 60), ("member", 15), ("dns", 15), ("exit", 10)],
+        Dataset::LockCoverage => vec![("locked", 85), ("exempt_role", 10), ("exempt_name", 5)],
         _ => Vec::new(),
     }
 }
@@ -145,6 +255,23 @@ fn base(dataset: Dataset) -> Vec<i64> {
         Dataset::RuleCoverage => vec![64, 12, 768, 0, 1, 0],
         Dataset::LockCompliance => vec![150_000, 1_200, 42],
         Dataset::NetworksSwitching => vec![2, 2, 3],
+        Dataset::ExitAvailability => vec![3_300, 1],
+        Dataset::ExitServing => vec![3_500, 900_000_000, 3_100_000_000, 2_800_000, 120, 9],
+        Dataset::ExitUse => vec![2_400, 300_000_000, 1_100_000_000, 60, 1, 7],
+        Dataset::PostureCompliance => vec![40, 6, 3, 2, 51, 30],
+        Dataset::EnrollmentInvites => vec![3, 2, 1, 1, 1, 1],
+        Dataset::EnrollmentRegistrations => vec![2, 1, 1, 0, 5_400],
+        Dataset::IdentitySignIns => vec![6, 5, 1],
+        Dataset::DirectoryCounts => vec![58, 2, 7, 41, 6, 22, 5],
+        Dataset::Inventory | Dataset::LockCoverage => vec![58, 41],
+        Dataset::Stability => vec![4, 1, 52, 38],
+        Dataset::AdminRequests => vec![2, 1, 9_000],
+        Dataset::AdminAudit | Dataset::AdminCalls | Dataset::ApiTokens => vec![8],
+        Dataset::AdminNotices => vec![10, 1],
+        Dataset::ApiUsage => vec![40, 36, 3, 1],
+        Dataset::WebhookDeliveries => vec![12, 2, 1, 0, 2_400],
+        Dataset::PolicyVersions => vec![2, 1, 0],
+        Dataset::RelayUsage => vec![180_000, 210_000_000, 14, 3, 2],
         _ => Vec::new(),
     }
 }
@@ -169,6 +296,18 @@ fn level_metric(name: &str) -> bool {
             | "db_tx_p95_ms"
             | "revision_lag_max"
             | "peak_bytes"
+            | "meeting"
+            | "failing"
+            | "not_reporting"
+            | "stale"
+            | "required"
+            | "placeholders"
+            | "linked"
+            | "role_holders"
+            | "users_peak"
+            | "clients_peak"
+            | "revoked"
+            | "pending"
     )
 }
 
@@ -187,6 +326,57 @@ impl Analytics {
             traffic_from: NOW - 30 * 86_400,
             policy_from: NOW - 30 * 86_400,
         }
+    }
+
+    /// The exit-node and inventory levels of the boards: both on, for a
+    /// month.
+    pub(super) const fn seed_more() -> AnalyticsMoreDomainsView {
+        AnalyticsMoreDomainsView {
+            version: 2,
+            spec: AnalyticsMoreDomainsSpec {
+                exit: true,
+                inventory: true,
+            },
+            exit_from: NOW - 30 * 86_400,
+            inventory_from: NOW - 30 * 86_400,
+        }
+    }
+
+    /// Applies the exit-node and inventory levels: at once when only
+    /// lowering or a sole owner; a request otherwise.
+    pub(super) fn set_more(
+        &mut self,
+        spec: AnalyticsMoreDomainsSpec,
+        owners: u32,
+        request: crate::backend::types::RequestId,
+    ) -> Result<Submitted, BackendError> {
+        if spec == self.more.spec {
+            return Err(BackendError::Refused(
+                acequia_i18n::t!("analytics-error-no-change").to_owned(),
+            ));
+        }
+        if spec.collects() && self.view.spec.purpose.trim().is_empty() {
+            return Err(BackendError::Refused(
+                acequia_i18n::t!("analytics-error-purpose").to_owned(),
+            ));
+        }
+        if spec.raises(&self.more.spec) && owners > 1 {
+            return Ok(Submitted::Requested {
+                id: request,
+                approver: "ana".to_owned(),
+            });
+        }
+        let before = self.more.spec;
+        let from = |rise: bool| if rise { NOW + 3_600 } else { NOW };
+        self.more = AnalyticsMoreDomainsView {
+            version: self.more.version + 1,
+            spec,
+            exit_from: from(spec.exit && !before.exit),
+            inventory_from: from(spec.inventory && !before.inventory),
+        };
+        Ok(Submitted::Applied {
+            version: u64::from(self.more.version) + 50,
+        })
     }
 
     /// One alert of the boards: the relay share of ventas.
@@ -334,6 +524,8 @@ impl Analytics {
             }
             DatasetDomain::Traffic => self.domains.spec.traffic.counts(),
             DatasetDomain::Policy => self.domains.spec.policy,
+            DatasetDomain::Exit => self.more.spec.exit,
+            DatasetDomain::Inventory => self.more.spec.inventory,
             DatasetDomain::Always | DatasetDomain::Dns => true,
         };
         let metrics = dataset.metrics();
@@ -349,7 +541,10 @@ impl Analytics {
                     | Dimension::Device
                     | Dimension::Rule
                     | Dimension::PeerGroup
-                    | Dimension::Replica => "id",
+                    | Dimension::Replica
+                    | Dimension::ExitNode
+                    | Dimension::Token
+                    | Dimension::Webhook => "id",
                     _ => "text",
                 }
                 .to_owned(),
@@ -384,6 +579,11 @@ impl Analytics {
                 Dimension::PeerGroup,
                 Dimension::Rule,
                 Dimension::Replica,
+                Dimension::ExitNode,
+                Dimension::Check,
+                Dimension::Provider,
+                Dimension::Token,
+                Dimension::Webhook,
             ]
             .into_iter()
             .find(|dimension| by(*dimension));
@@ -403,6 +603,15 @@ impl Analytics {
                 for (id, name, _, _) in RULES {
                     labels.push((id.to_owned(), name.to_owned()));
                 }
+            }
+            let named: &[(&str, &str, i64)] = match key_dimension {
+                Some(Dimension::ExitNode) => &EXITS,
+                Some(Dimension::Token) => &TOKENS,
+                Some(Dimension::Webhook) => &WEBHOOKS,
+                _ => &[],
+            };
+            for (id, name, _) in named {
+                labels.push(((*id).to_owned(), (*name).to_owned()));
             }
             if matches!(key_dimension, Some(Dimension::PeerGroup)) {
                 for (id, name, _) in GROUPS {
@@ -456,6 +665,12 @@ impl Analytics {
                                 .map(|dimension| match dimension {
                                     Dimension::Time => crate::backend::types::iso(time),
                                     Dimension::Group => group.clone(),
+                                    other
+                                        if Some(*other) != key_dimension
+                                            && !second_key(dataset).is_empty() =>
+                                    {
+                                        second_key(dataset).to_owned()
+                                    }
                                     _ => key.clone(),
                                 })
                                 .collect();
@@ -463,7 +678,9 @@ impl Analytics {
                                 .iter()
                                 .zip(&base)
                                 .map(|(name, value)| {
-                                    if level_metric(name) {
+                                    if level_metric(name) && parted(dataset) {
+                                        value * share / 100 * part / 100
+                                    } else if level_metric(name) {
                                         value * share / 100
                                     } else {
                                         value * hours * shape * share / 10_000 * part / 100

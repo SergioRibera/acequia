@@ -188,6 +188,17 @@ impl<C: Clock> Coordinator<C> {
                     tracing::debug!(url = %UrlOrigin(&url), "blocklist unchanged");
                 }
             }
+            let outcome_name = match &outcome {
+                RefreshOutcome::Unchanged => "unchanged",
+                RefreshOutcome::Pinned { .. } => "pinned",
+                RefreshOutcome::Empty => "empty",
+                RefreshOutcome::Failed(_) => "failed",
+            };
+            self.count_fact(
+                acequia_core::control::admin::Dataset::DnsListHealth,
+                (&crate::analytics::source_id(&url, format), outcome_name),
+                &[1],
+            );
             report.sources.push(SourceRefresh {
                 url,
                 format,

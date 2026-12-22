@@ -40,6 +40,10 @@ allow = [
 confidence-threshold = 0.9
 exceptions = [
     # { allow = ["MPL-2.0"], crate = "some-crate" },
+    # tiny-keccak (public domain dedication): const-random's proc macro,
+    # which ahash uses only on wasm32 (under parquet, in the coordinator);
+    # never built for a target acequia ships, and a proc macro either way.
+    { allow = ["CC0-1.0"], crate = "tiny-keccak" },
 ]
 
 [bans]

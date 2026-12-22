@@ -168,8 +168,10 @@ says.
   go through a per-replica router"; [PRIVACY.md](../PRIVACY.md).)
 - Metrics carry only closed label sets ([ops/metrics.md](ops/metrics.md)).
 - Webhooks default to identifiers only.
-- Organization analytics (DNS, connectivity, traffic and policy built,
-  2026-12-22; exit, posture and inventory design only, docs/analytics.md):
+- Organization analytics (every domain of docs/analytics.md built,
+  2026-12-22; the relay's per-device bytes come from zudp's per-key
+  counters, taken every few seconds and attributed to the device holding
+  the key, never to an address):
   nodes
   send hourly aggregates only, per domain the organization turns on and
   members are shown first; no per-query, per-flow or per-packet record,
@@ -210,5 +212,8 @@ says.
 | Analytics: a malicious device can inflate its own counters | reports are self-reported; per-device caps, one report per hour, implausibility checks (more online seconds than an hour, more bytes than a link carries) and the owner threshold bound it | docs/analytics.md §4.7 |
 | Analytics: a device names arbitrary senders as dropped to learn rules | dropped senders are attributed only within the reporter's organization, at most 16 per hour, and the attribution (rule or reason) is stored only as a count judged on the senders' owners; nothing is returned to the device | docs/analytics.md §5.5 |
 | Analytics: alert webhooks leak what an alert watches | identifiers-only webhooks carry no alert name or group name; alerts are owners' only, audited | docs/api/README.md |
+| Analytics: an exit node's volumes reveal its only user | `exit.serving` rows are shown only when the exit node served at least `k` users at once in the bucket; users are counted, never named | docs/analytics.md §3.5 |
+| Analytics: coordinator-held rollups (audit, API, webhooks, policy versions) single out an administrator | they count actions, calls and versions by kind, route or event type, never by actor; people admins cannot read them | docs/api/README.md |
+| Analytics: a device lies about what it is (inventory) or how often it crashes | self-reported like posture: bounded fields (codes, 16- and 32-character tokens), one report per hour, people threshold on every facet | docs/analytics.md §4.7 |
 | Analytics (design): an admin can difference two overlapping groups that both pass `k` | suppression is per cell; reads are audited | docs/analytics.md §4.4, §10 |
 | Analytics (design): tier B and C are employee monitoring | the organization decides; the app discloses, delays tier C by a day and lets owners erase per person | docs/analytics.md §4.5 |

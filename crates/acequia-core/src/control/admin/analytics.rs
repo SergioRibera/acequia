@@ -160,6 +160,60 @@ pub enum Dataset {
     /// `networks.switching`: switches into and out of this organization
     /// (NET-1).
     NetworksSwitching,
+    /// `exit.availability`: when each exit node held a session (EXI-1).
+    ExitAvailability,
+    /// `exit.serving`: what each exit node forwarded for its users (EXI-2).
+    ExitServing,
+    /// `exit.use`: time and bytes through each exit node, per group (EXI-3).
+    ExitUse,
+    /// `exit.use_device`: time and bytes through exit nodes per device and day (EXI-3, tier B).
+    ExitUseDevice,
+    /// `posture.compliance`: devices meeting, failing and not reporting each check, per day (PST-1).
+    PostureCompliance,
+    /// `posture.device`: each device's checks at the end of the day (PST-2, tier B).
+    PostureDevice,
+    /// `posture.transitions`: devices that went failing or back (PST-3, tier B).
+    PostureTransitions,
+    /// `enrollment.invites`: invitations created, used and revoked (ENR-1).
+    EnrollmentInvites,
+    /// `enrollment.registrations`: devices registered, by how, and approval decisions (ENR-2).
+    EnrollmentRegistrations,
+    /// `identity.sign_ins`: provider sign-ins started, finished and failed (ENR-3).
+    IdentitySignIns,
+    /// `directory.counts`: devices and people per group, per day (ENR-4).
+    DirectoryCounts,
+    /// `inventory`: devices by operating system, form, architecture, version and product (ENR-5).
+    Inventory,
+    /// `inventory.device`: what each device is, per day (ENR-5, tier B).
+    InventoryDevice,
+    /// `stability`: process starts and crashes by component and client version (STB-1).
+    Stability,
+    /// `admin.requests`: change requests by outcome and time to decision (ADM-1).
+    AdminRequests,
+    /// `admin.audit`: direct admin actions by action (ADM-2).
+    AdminAudit,
+    /// `admin.calls`: admin calls by call and result (ADM-3).
+    AdminCalls,
+    /// `admin.notices`: notices delivered and missed by kind (ADM-4).
+    AdminNotices,
+    /// `api.usage`: API calls per token, route and status class (INT-1).
+    ApiUsage,
+    /// `webhooks.deliveries`: webhook deliveries per webhook and event type (INT-2).
+    WebhookDeliveries,
+    /// `api.tokens`: tokens created, claimed, revoked and expired (INT-3).
+    ApiTokens,
+    /// `policy.versions`: policy versions by kind of change (POL-4).
+    PolicyVersions,
+    /// `policy.impact_previews`: impact previews by kind of change, nodes affected and compile time (POL-7).
+    ImpactPreviews,
+    /// `lock.coverage`: devices the connection lock holds and exempts, per day (LCK-1).
+    LockCoverage,
+    /// `relay.usage`: each replica's relay, per day (RLY-1).
+    RelayUsage,
+    /// `relay.device`: relayed bytes per device and day (RLY-2, tier B).
+    RelayDevice,
+    /// `dns.list_health`: blocklist refreshes by outcome (DNS-6).
+    DnsListHealth,
 }
 
 /// Collection domain a dataset belongs to.
@@ -175,11 +229,15 @@ pub enum DatasetDomain {
     Policy,
     /// Held by the coordinator, always on.
     Always,
+    /// Exit nodes serving and used (node-reported).
+    Exit,
+    /// What devices are and how stable the client runs.
+    Inventory,
 }
 
 impl Dataset {
     /// Every dataset.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 52] = [
         Self::DnsQueries,
         Self::DnsBlocksByList,
         Self::DnsAllowOverrides,
@@ -205,6 +263,33 @@ impl Dataset {
         Self::ScheduleWindows,
         Self::LockCompliance,
         Self::NetworksSwitching,
+        Self::ExitAvailability,
+        Self::ExitServing,
+        Self::ExitUse,
+        Self::ExitUseDevice,
+        Self::PostureCompliance,
+        Self::PostureDevice,
+        Self::PostureTransitions,
+        Self::EnrollmentInvites,
+        Self::EnrollmentRegistrations,
+        Self::IdentitySignIns,
+        Self::DirectoryCounts,
+        Self::Inventory,
+        Self::InventoryDevice,
+        Self::Stability,
+        Self::AdminRequests,
+        Self::AdminAudit,
+        Self::AdminCalls,
+        Self::AdminNotices,
+        Self::ApiUsage,
+        Self::WebhookDeliveries,
+        Self::ApiTokens,
+        Self::PolicyVersions,
+        Self::ImpactPreviews,
+        Self::LockCoverage,
+        Self::RelayUsage,
+        Self::RelayDevice,
+        Self::DnsListHealth,
     ];
 
     /// The dataset's id.
@@ -236,6 +321,33 @@ impl Dataset {
             Self::ScheduleWindows => "schedule.windows",
             Self::LockCompliance => "lock.compliance",
             Self::NetworksSwitching => "networks.switching",
+            Self::ExitAvailability => "exit.availability",
+            Self::ExitServing => "exit.serving",
+            Self::ExitUse => "exit.use",
+            Self::ExitUseDevice => "exit.use_device",
+            Self::PostureCompliance => "posture.compliance",
+            Self::PostureDevice => "posture.device",
+            Self::PostureTransitions => "posture.transitions",
+            Self::EnrollmentInvites => "enrollment.invites",
+            Self::EnrollmentRegistrations => "enrollment.registrations",
+            Self::IdentitySignIns => "identity.sign_ins",
+            Self::DirectoryCounts => "directory.counts",
+            Self::Inventory => "inventory",
+            Self::InventoryDevice => "inventory.device",
+            Self::Stability => "stability",
+            Self::AdminRequests => "admin.requests",
+            Self::AdminAudit => "admin.audit",
+            Self::AdminCalls => "admin.calls",
+            Self::AdminNotices => "admin.notices",
+            Self::ApiUsage => "api.usage",
+            Self::WebhookDeliveries => "webhooks.deliveries",
+            Self::ApiTokens => "api.tokens",
+            Self::PolicyVersions => "policy.versions",
+            Self::ImpactPreviews => "policy.impact_previews",
+            Self::LockCoverage => "lock.coverage",
+            Self::RelayUsage => "relay.usage",
+            Self::RelayDevice => "relay.device",
+            Self::DnsListHealth => "dns.list_health",
         }
     }
 
@@ -243,7 +355,13 @@ impl Dataset {
     #[must_use]
     pub const fn tier(self) -> Tier {
         match self {
-            Self::DnsDevice | Self::ConnectivityPresenceDevice => Tier::B,
+            Self::DnsDevice
+            | Self::ConnectivityPresenceDevice
+            | Self::ExitUseDevice
+            | Self::PostureDevice
+            | Self::PostureTransitions
+            | Self::InventoryDevice
+            | Self::RelayDevice => Tier::B,
             Self::DnsBlockedDomains | Self::TrafficGroupPairs => Tier::C,
             _ => Tier::A,
         }
@@ -276,7 +394,30 @@ impl Dataset {
             | Self::ControlHealth
             | Self::RuleCoverage
             | Self::ExplainUsage
-            | Self::ScheduleWindows => DatasetDomain::Always,
+            | Self::ScheduleWindows
+            | Self::ExitAvailability
+            | Self::PostureCompliance
+            | Self::PostureDevice
+            | Self::PostureTransitions
+            | Self::EnrollmentInvites
+            | Self::EnrollmentRegistrations
+            | Self::IdentitySignIns
+            | Self::DirectoryCounts
+            | Self::AdminRequests
+            | Self::AdminAudit
+            | Self::AdminCalls
+            | Self::AdminNotices
+            | Self::ApiUsage
+            | Self::WebhookDeliveries
+            | Self::ApiTokens
+            | Self::PolicyVersions
+            | Self::ImpactPreviews
+            | Self::LockCoverage
+            | Self::RelayUsage
+            | Self::RelayDevice
+            | Self::DnsListHealth => DatasetDomain::Always,
+            Self::ExitServing | Self::ExitUse | Self::ExitUseDevice => DatasetDomain::Exit,
+            Self::Inventory | Self::InventoryDevice | Self::Stability => DatasetDomain::Inventory,
         }
     }
 
@@ -290,7 +431,8 @@ impl Dataset {
             | Self::ConnectivitySessions
             | Self::ConnectivityPaths
             | Self::LockCompliance
-            | Self::NetworksSwitching => &[Dimension::Time, Dimension::Group],
+            | Self::NetworksSwitching
+            | Self::DirectoryCounts => &[Dimension::Time, Dimension::Group],
             Self::DnsBlocksByList | Self::DnsFilterTimeline => {
                 &[Dimension::Time, Dimension::Group, Dimension::List]
             }
@@ -307,8 +449,9 @@ impl Dataset {
             Self::ConnectivityLatency
             | Self::ConnectOutcomes
             | Self::TrafficVolume
-            | Self::FilterVerdicts => &[Dimension::Time, Dimension::Group, Dimension::Kind],
-            Self::ControlHealth => &[Dimension::Time, Dimension::Replica],
+            | Self::FilterVerdicts
+            | Self::Inventory => &[Dimension::Time, Dimension::Group, Dimension::Kind],
+            Self::ControlHealth | Self::RelayUsage => &[Dimension::Time, Dimension::Replica],
             Self::TrafficServedPorts => &[Dimension::Time, Dimension::Group, Dimension::Port],
             Self::TrafficGroupPairs => &[Dimension::Time, Dimension::Group, Dimension::PeerGroup],
             Self::RuleHits => &[Dimension::Time, Dimension::Group, Dimension::Rule],
@@ -319,12 +462,39 @@ impl Dataset {
                 Dimension::Rule,
             ],
             Self::RuleCoverage | Self::ScheduleWindows => &[Dimension::Time, Dimension::Rule],
-            Self::ExplainUsage => &[Dimension::Time, Dimension::Kind],
+            Self::ExplainUsage
+            | Self::EnrollmentInvites
+            | Self::EnrollmentRegistrations
+            | Self::AdminRequests
+            | Self::AdminAudit
+            | Self::AdminCalls
+            | Self::AdminNotices
+            | Self::ApiTokens
+            | Self::PolicyVersions
+            | Self::ImpactPreviews
+            | Self::LockCoverage => &[Dimension::Time, Dimension::Kind],
+            Self::ExitAvailability | Self::ExitServing => &[Dimension::Time, Dimension::ExitNode],
+            Self::ExitUse => &[Dimension::Time, Dimension::Group, Dimension::ExitNode],
+            Self::ExitUseDevice | Self::RelayDevice => &[Dimension::Time, Dimension::Device],
+            Self::PostureCompliance => &[Dimension::Time, Dimension::Group, Dimension::Check],
+            Self::PostureDevice => &[Dimension::Time, Dimension::Device, Dimension::Check],
+            Self::PostureTransitions | Self::InventoryDevice => {
+                &[Dimension::Time, Dimension::Device, Dimension::Kind]
+            }
+            Self::IdentitySignIns => &[Dimension::Time, Dimension::Provider],
+            Self::Stability => &[Dimension::Time, Dimension::Kind, Dimension::Version],
+            Self::ApiUsage => &[Dimension::Time, Dimension::Token, Dimension::Kind],
+            Self::WebhookDeliveries => &[Dimension::Time, Dimension::Webhook, Dimension::Kind],
+            Self::DnsListHealth => &[Dimension::Time, Dimension::List, Dimension::Kind],
         }
     }
 
     /// Its metrics, in column order.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per dataset, the catalog's metric columns in one place"
+    )]
     pub const fn metrics(self) -> &'static [&'static str] {
         match self {
             Self::DnsQueries => &[
@@ -377,7 +547,13 @@ impl Dataset {
                 "db_tx_p95_ms",
                 "admin_calls",
             ],
-            Self::ConnectOutcomes | Self::ExplainUsage => &["count"],
+            Self::ConnectOutcomes
+            | Self::ExplainUsage
+            | Self::PostureTransitions
+            | Self::AdminAudit
+            | Self::AdminCalls
+            | Self::ApiTokens
+            | Self::DnsListHealth => &["count"],
             Self::TrafficVolume => &["bytes", "packets"],
             Self::TrafficServedPorts | Self::RuleHits => &["flows", "people"],
             Self::FilterVerdicts => &["packets", "peak_bytes"],
@@ -394,6 +570,82 @@ impl Dataset {
             Self::ScheduleWindows => &["opened_at", "closed_at", "devices"],
             Self::LockCompliance => &["locked_seconds", "locked_down_seconds", "devices"],
             Self::NetworksSwitching => &["switched_in", "switched_out", "devices"],
+            Self::ExitAvailability => &["up_seconds", "ups"],
+            Self::ExitServing => &[
+                "serving_seconds",
+                "bytes_out",
+                "bytes_in",
+                "packets",
+                "refused",
+                "users_peak",
+            ],
+            Self::ExitUse => &[
+                "seconds",
+                "bytes_out",
+                "bytes_in",
+                "held_seconds",
+                "fallbacks",
+                "people",
+            ],
+            Self::ExitUseDevice => &["seconds", "bytes_out", "bytes_in", "held_seconds"],
+            Self::PostureCompliance => &[
+                "meeting",
+                "failing",
+                "not_reporting",
+                "stale",
+                "required",
+                "people",
+            ],
+            Self::PostureDevice => &["meeting", "report_age_hours"],
+            Self::EnrollmentInvites => &[
+                "created",
+                "used",
+                "revoked",
+                "with_groups",
+                "approval",
+                "by_token",
+            ],
+            Self::EnrollmentRegistrations => &[
+                "registered",
+                "pending",
+                "approved",
+                "rejected",
+                "decision_seconds",
+            ],
+            Self::IdentitySignIns => &["started", "finished", "failed"],
+            Self::DirectoryCounts => &[
+                "devices",
+                "pending",
+                "revoked",
+                "people",
+                "placeholders",
+                "linked",
+                "role_holders",
+            ],
+            Self::Inventory | Self::LockCoverage => &["devices", "people"],
+            Self::InventoryDevice => &["reported"],
+            Self::Stability => &["starts", "crashes", "devices", "people"],
+            Self::AdminRequests => &["count", "decided", "decision_seconds"],
+            Self::AdminNotices => &["delivered", "missed"],
+            Self::ApiUsage => &["calls", "ok", "client_errors", "server_errors"],
+            Self::WebhookDeliveries => {
+                &["delivered", "retried", "failed", "dropped", "duration_ms"]
+            }
+            Self::PolicyVersions => &["versions", "approved", "by_token"],
+            Self::ImpactPreviews => &["previews", "nodes", "compile_ms"],
+            Self::RelayUsage => &[
+                "frames",
+                "bytes",
+                "clients_peak",
+                "introductions",
+                "refused",
+            ],
+            Self::RelayDevice => &[
+                "sent_bytes",
+                "received_bytes",
+                "sent_frames",
+                "received_frames",
+            ],
         }
     }
 }
@@ -446,11 +698,23 @@ pub enum Dimension {
     PeerGroup,
     /// A coordinator replica.
     Replica,
+    /// An exit node.
+    ExitNode,
+    /// A posture check.
+    Check,
+    /// An identity provider.
+    Provider,
+    /// A client version.
+    Version,
+    /// An API token.
+    Token,
+    /// A webhook.
+    Webhook,
 }
 
 impl Dimension {
     /// Every dimension.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 17] = [
         Self::Time,
         Self::Group,
         Self::List,
@@ -462,6 +726,12 @@ impl Dimension {
         Self::Kind,
         Self::PeerGroup,
         Self::Replica,
+        Self::ExitNode,
+        Self::Check,
+        Self::Provider,
+        Self::Version,
+        Self::Token,
+        Self::Webhook,
     ];
 
     /// The column name.
@@ -479,6 +749,12 @@ impl Dimension {
             Self::Kind => "kind",
             Self::PeerGroup => "peer_group",
             Self::Replica => "replica",
+            Self::ExitNode => "exit_node",
+            Self::Check => "check",
+            Self::Provider => "provider",
+            Self::Version => "version",
+            Self::Token => "token",
+            Self::Webhook => "webhook",
         }
     }
 }
@@ -631,6 +907,46 @@ pub struct AnalyticsDomainsView {
     pub policy_from: i64,
 }
 
+/// What owners set for the exit-node and inventory domains
+/// ([`super::Change::AnalyticsMoreDomains`]); nothing here is collected
+/// while the purpose is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AnalyticsMoreDomainsSpec {
+    /// What exit nodes forward and which exit nodes devices use.
+    pub exit: bool,
+    /// What devices are (operating system, form, architecture, client
+    /// version) and how often the client starts and crashes.
+    pub inventory: bool,
+}
+
+impl AnalyticsMoreDomainsSpec {
+    /// Whether `self` collects more than `before` in any domain.
+    #[must_use]
+    pub const fn raises(&self, before: &Self) -> bool {
+        (self.exit && !before.exit) || (self.inventory && !before.inventory)
+    }
+
+    /// Whether anything is collected.
+    #[must_use]
+    pub const fn collects(&self) -> bool {
+        self.exit || self.inventory
+    }
+}
+
+/// The exit-node and inventory domains in force
+/// ([`super::AdminCall::AnalyticsMoreDomains`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalyticsMoreDomainsView {
+    /// Version of the settings (shared with [`AnalyticsSettingsView`]).
+    pub version: u32,
+    /// The levels.
+    pub spec: AnalyticsMoreDomainsSpec,
+    /// Unix seconds from which the exit level applies.
+    pub exit_from: i64,
+    /// Unix seconds from which the inventory level applies.
+    pub inventory_from: i64,
+}
+
 /// Alerts one organization holds at most.
 pub const ALERTS_MAX: usize = 50;
 /// Characters of an alert's name.
@@ -715,7 +1031,10 @@ impl AlertSpec {
         if self.dataset.tier() != Tier::A
             || matches!(
                 self.dataset,
-                Dataset::DnsFilterTimeline | Dataset::ScheduleWindows | Dataset::RuleCoverage
+                Dataset::DnsFilterTimeline
+                    | Dataset::ScheduleWindows
+                    | Dataset::RuleCoverage
+                    | Dataset::ExitAvailability
             )
         {
             return Err(AlertSpecError::Dataset);

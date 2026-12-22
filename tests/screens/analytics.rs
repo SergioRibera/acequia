@@ -1,9 +1,9 @@
-//! Page 12 "Admin - Analítica": Q01 to Q04, Q13, Q14 with their empty
-//! states, and the members' Q20 to Q24, light and dark, desktop and
-//! phone, Spanish and English (`shoot` renders both).
+//! Page 12 "Admin - Analítica": Q01 to Q15 with their empty states, and
+//! the members' Q20 to Q24, light and dark, desktop and phone, Spanish
+//! and English (`shoot` renders both).
 
 use acequia::backend::mock::Scenario;
-use acequia::backend::{AnalyticsDomainsSpec, DnsLevel, TrafficLevel};
+use acequia::backend::{AnalyticsDomainsSpec, AnalyticsMoreDomainsSpec, DnsLevel, TrafficLevel};
 use acequia::ui::nav::{Route, Tab};
 
 use super::{admin, dark, member, opts, phone, shoot};
@@ -278,5 +278,132 @@ fn connectivity_traffic_rules_and_alerts() {
         ),
         |_| {},
         &["Recoger conectividad", "Recoger reglas"],
+    );
+}
+
+#[test]
+fn exits_posture_enrollment_administration_and_integrations() {
+    shoot(
+        "Q08-analitica-exit-nodes",
+        admin(Route::AnalyticsExits),
+        |_| {},
+        &[
+            "Disponibilidad por exit node",
+            "salida-mad",
+            "Uso de exit nodes por grupo",
+        ],
+    );
+    shoot(
+        "DQ08-analitica-exit-nodes",
+        dark(admin(Route::AnalyticsExits)),
+        |_| {},
+        &["Disponibilidad por exit node"],
+    );
+    shoot(
+        "MQ08-analitica-exit-nodes",
+        phone(admin(Route::AnalyticsExits)),
+        |_| {},
+        &["Disponibilidad por exit node"],
+    );
+    shoot(
+        "Q08b-analitica-exit-nodes-sin-uso",
+        admin(Route::AnalyticsExits),
+        |b| {
+            b.with_world(|w| {
+                w.analytics_more_domains(AnalyticsMoreDomainsSpec {
+                    exit: false,
+                    inventory: true,
+                });
+            });
+        },
+        &["El uso de exit nodes no se recoge"],
+    );
+    shoot(
+        "Q09-analitica-postura",
+        admin(Route::AnalyticsPosture),
+        |_| {},
+        &[
+            "Disco cifrado",
+            "Dispositivos que no cumplen, por requisito",
+        ],
+    );
+    shoot(
+        "DQ09-analitica-postura",
+        dark(admin(Route::AnalyticsPosture)),
+        |_| {},
+        &["Disco cifrado"],
+    );
+    shoot(
+        "MQ09-analitica-postura",
+        phone(admin(Route::AnalyticsPosture)),
+        |_| {},
+        &["Disco cifrado"],
+    );
+    shoot(
+        "Q10-analitica-altas",
+        admin(Route::AnalyticsEnrollment),
+        |_| {},
+        &[
+            "De la invitación al dispositivo",
+            "Registros por forma de entrar",
+            "Inicios de sesión por proveedor",
+        ],
+    );
+    shoot(
+        "DQ10-analitica-altas",
+        dark(admin(Route::AnalyticsEnrollment)),
+        |_| {},
+        &["De la invitación al dispositivo"],
+    );
+    shoot(
+        "MQ10-analitica-altas",
+        phone(admin(Route::AnalyticsEnrollment)),
+        |_| {},
+        &["De la invitación al dispositivo"],
+    );
+    shoot(
+        "Q11-analitica-administracion",
+        admin(Route::AnalyticsAdministration),
+        |_| {},
+        &["Solicitudes por resultado", "Cambios por tipo"],
+    );
+    shoot(
+        "DQ11-analitica-administracion",
+        dark(admin(Route::AnalyticsAdministration)),
+        |_| {},
+        &["Solicitudes por resultado"],
+    );
+    shoot(
+        "MQ11-analitica-administracion",
+        phone(admin(Route::AnalyticsAdministration)),
+        |_| {},
+        &["Solicitudes por resultado"],
+    );
+    shoot(
+        "Q12-analitica-integraciones",
+        admin(Route::AnalyticsIntegrations),
+        |_| {},
+        &["Llamadas a la API por día", "Llamadas por token"],
+    );
+    shoot(
+        "DQ12-analitica-integraciones",
+        dark(admin(Route::AnalyticsIntegrations)),
+        |_| {},
+        &["Llamadas a la API por día"],
+    );
+    shoot(
+        "MQ12-analitica-integraciones",
+        phone(admin(Route::AnalyticsIntegrations)),
+        |_| {},
+        &["Llamadas a la API por día"],
+    );
+    shoot(
+        "Q13c-analitica-que-mas-flota",
+        opts(
+            Scenario::SoleAdmin,
+            Some((Tab::Admin, Route::AnalyticsCollect)),
+        ),
+        |_| {},
+        &["Recoger el uso de exit nodes", "Recoger el inventario"],
     );
 }

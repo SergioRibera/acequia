@@ -99,10 +99,14 @@ impl RelayClients {
     }
 }
 
+/// Takes what the relay forwarded since the last sample, for analytics.
+pub(super) type RelayRecorder = Arc<dyn Fn(&crate::service::analytics::RelayUsage) + Send + Sync>;
+
 /// The relay socket of a replica.
 pub(super) struct Relay {
     socket: ZudpSocket<RawBytes>,
     clients: Arc<RelayClients>,
+    recorder: Option<RelayRecorder>,
 }
 
 impl std::fmt::Debug for Relay {
@@ -156,7 +160,67 @@ impl Relay {
         socket.set_relay_policy(Some(Arc::new(move |from: &[u8; 32], to: &[u8; 32]| {
             policy.allows(from, to)
         })));
-        Ok(Self { socket, clients })
+        Ok(Self {
+            socket,
+            clients,
+            recorder: None,
+        })
+    }
+
+    /// Hands what the relay forwards to `recorder` on every sample.
+    pub(super) fn set_recorder(&mut self, recorder: RelayRecorder) {
+        self.recorder = Some(recorder);
+    }
+
+    /// Samples the relay's counters into metrics and, with a recorder,
+    /// what it forwarded since `last` and per device.
+    fn sample(&self, last: &mut zudp::EngineStats) {
+        let stats = self.socket.engine_stats();
+        self.clients.metrics.sample_relay_socket(stats.clone());
+        let Some(recorder) = &self.recorder else {
+            return;
+        };
+        let traffic = self.socket.take_relay_key_traffic();
+        let keys = self
+            .clients
+            .keys
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let devices = traffic
+            .iter()
+            .filter_map(|entry| {
+                keys.get(&entry.key).map(|device| {
+                    (
+                        *device,
+                        [
+                            entry.sent_bytes,
+                            entry.received_bytes,
+                            entry.sent_packets,
+                            entry.received_packets,
+                        ],
+                    )
+                })
+            })
+            .collect();
+        let clients = keys.len() as u64;
+        drop(keys);
+        let usage = crate::service::analytics::RelayUsage {
+            frames: stats
+                .relay_forwarded_packets
+                .saturating_sub(last.relay_forwarded_packets),
+            bytes: stats
+                .relay_forwarded_bytes
+                .saturating_sub(last.relay_forwarded_bytes),
+            clients,
+            introductions: stats
+                .relay_introductions
+                .saturating_sub(last.relay_introductions),
+            refused: (stats.relay_dropped_rate_limited + stats.relay_dropped_oversize)
+                .saturating_sub(last.relay_dropped_rate_limited + last.relay_dropped_oversize),
+            devices,
+        };
+        *last = stats;
+        recorder(&usage);
     }
 
     /// Who may use the relay.
@@ -175,13 +239,11 @@ impl Relay {
     pub(super) async fn run(mut self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         let mut sample = super::sample_ticks();
+        let mut last = zudp::EngineStats::default();
         loop {
             tokio::select! {
                 () = &mut stop => break,
-                _ = sample.tick() => self
-                    .clients
-                    .metrics
-                    .sample_relay_socket(self.socket.engine_stats()),
+                _ = sample.tick() => self.sample(&mut last),
                 received = self.socket.recv() => if let Err(error) = received {
                     tracing::error!(%error, "the relay stopped");
                     return;

@@ -1477,3 +1477,67 @@ async fn admissions_count_for_the_rule_the_coordinator_tagged() {
     b.node.stop().await;
     control.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn phones_report_what_they_are_and_their_starts() {
+    use acequia_core::control::admin::{AnalyticsMoreDomainsSpec, AnalyticsSettingsSpec};
+    use acequia_core::control::analytics::{
+        COMPONENT_TUNNEL, DnsLevel, FORM_PHONE, PRODUCT_MOBILE,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start_with(dir.path(), true).await;
+    control
+        .admin
+        .apply_as_operator(Change::AnalyticsSettings(AnalyticsSettingsSpec {
+            dns: DnsLevel::Off,
+            per_device: false,
+            retention_days: 90,
+            k: 3,
+            purpose: "Saber qué versiones hay".to_owned(),
+        }))
+        .await
+        .unwrap();
+    control
+        .admin
+        .apply_as_operator(Change::AnalyticsMoreDomains(AnalyticsMoreDomainsSpec {
+            exit: false,
+            inventory: true,
+        }))
+        .await
+        .unwrap();
+    control.admin.analytics_settings_from(0).await.unwrap();
+    let hub = LoopbackHub::default();
+    let phone = Phone::start(&control, &hub, "phone-a", false).await;
+    let open = wait_for("the inventory in the open hour", async || {
+        match phone.ask(Request::AnalyticsPreview).await {
+            Ok(Reply::AnalyticsPreview(preview)) => preview
+                .open
+                .filter(|open| open.inventory().is_some() && open.stability().is_some()),
+            _ => None,
+        }
+    })
+    .await;
+    let facts = open.inventory().unwrap();
+    assert_eq!((facts.form, facts.product), (FORM_PHONE, PRODUCT_MOBILE));
+    assert_eq!(facts.client_version, env!("CARGO_PKG_VERSION"));
+    let stability = open.stability().unwrap();
+    assert_eq!(stability.starts, 1);
+    assert_eq!(stability.crashes[0].component, COMPONENT_TUNNEL);
+    // Only the inventory domain is on: nothing of the others.
+    assert!(open.connectivity().is_none() && open.exit_use().is_none());
+    phone.node.close_analytics_hour();
+    let store = control.admin.analytics_store().unwrap();
+    wait_for("the facts stored", async || {
+        store
+            .texts("analytics_metric_hourly", "k1")
+            .await
+            .unwrap()
+            .iter()
+            .any(|key| key == "form/phone")
+            .then_some(())
+    })
+    .await;
+    phone.node.stop().await;
+    control.stop().await;
+}

@@ -5,9 +5,10 @@
 
 pub use acequia_core::AlertId;
 pub use acequia_core::control::admin::{
-    AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsQuery,
-    AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView, Column,
-    Comparison, Coverage, Dataset, Dimension, ExportDay, Granularity,
+    AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsMoreDomainsSpec,
+    AnalyticsMoreDomainsView, AnalyticsQuery, AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec,
+    AnalyticsSettingsView, Column, Comparison, Coverage, Dataset, Dimension, ExportDay,
+    Granularity,
 };
 pub use acequia_core::control::analytics::{AnalyticsPolicy, DnsLevel, HourReport, TrafficLevel};
 pub use acequia_ipc::analytics::AnalyticsPreview;
@@ -129,7 +130,29 @@ impl AnalyticsRange {
     ) -> AnalyticsQuery {
         let to = (now / 3_600 + 1) * 3_600;
         let granularity = match dataset {
-            Dataset::DnsBlockedDomains | Dataset::DnsDevice => Granularity::Day,
+            // Daily rows only: snapshots, rollups and per-device data.
+            Dataset::DnsBlockedDomains
+            | Dataset::DnsDevice
+            | Dataset::ConnectivityPresenceDevice
+            | Dataset::TrafficGroupPairs
+            | Dataset::RuleCoverage
+            | Dataset::ControlHealth
+            | Dataset::ExitUseDevice
+            | Dataset::PostureCompliance
+            | Dataset::PostureDevice
+            | Dataset::PostureTransitions
+            | Dataset::EnrollmentInvites
+            | Dataset::EnrollmentRegistrations
+            | Dataset::DirectoryCounts
+            | Dataset::InventoryDevice
+            | Dataset::AdminRequests
+            | Dataset::AdminAudit
+            | Dataset::ApiUsage
+            | Dataset::WebhookDeliveries
+            | Dataset::ApiTokens
+            | Dataset::PolicyVersions
+            | Dataset::LockCoverage
+            | Dataset::RelayDevice => Granularity::Day,
             _ => self.granularity(),
         };
         AnalyticsQuery {

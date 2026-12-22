@@ -12,6 +12,7 @@ mod backup;
 mod blocklists;
 mod changes;
 mod devices;
+mod facts;
 mod groups;
 mod invites;
 mod logins;
@@ -40,10 +41,11 @@ pub(crate) use admin::{
     LockPolicy, PostureRow, ProfileRow, RequestRow, Settings, ShareRow, StoredLock, VersionMeta,
     VersionRow,
 };
-pub(crate) use analytics::{AnalyticsSettingsRow, DomainsFrom};
+pub(crate) use analytics::{AnalyticsSettingsRow, DomainsFrom, MoreFrom};
 pub use backup::MigrationRecord;
 pub(crate) use changes::{Changed, Span};
 pub(crate) use devices::NewDevice;
+pub(crate) use facts::{DeviceFact, PersonFact};
 pub(crate) use logins::{LoginOutcome, LoginRow};
 pub(crate) use netmaps::Slot;
 pub(crate) use tokens::{ActivityRow, TokenRow};

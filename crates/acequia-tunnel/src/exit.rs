@@ -171,6 +171,15 @@ impl ExitFlows {
         self.total
     }
 
+    /// Users holding at least one flow (some may have idled out since).
+    #[must_use]
+    pub fn users(&self) -> usize {
+        self.users
+            .values()
+            .filter(|flows| !flows.is_empty())
+            .count()
+    }
+
     /// Whether no flow is counted.
     #[must_use]
     pub const fn is_empty(&self) -> bool {

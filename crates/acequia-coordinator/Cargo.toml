@@ -37,6 +37,7 @@ hyper-util.workspace         = true
 istmo-core.workspace         = true
 istmo-macros.workspace       = true
 istmo-plugins.workspace      = true
+parquet                      = { version = "60.2.0", default-features = false }
 postcard.workspace           = true
 qrcode.workspace             = true
 reqwest.workspace            = true

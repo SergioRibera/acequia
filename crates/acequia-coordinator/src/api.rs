@@ -328,6 +328,16 @@ impl Reply {
         }
     }
 
+    /// `200` with a Parquet file.
+    pub(crate) fn parquet(file: Vec<u8>) -> Self {
+        Self {
+            status: StatusCode::OK,
+            body: Some(file),
+            content_type: "application/vnd.apache.parquet",
+            object: None,
+        }
+    }
+
     pub(crate) const fn empty() -> Self {
         Self {
             status: StatusCode::NO_CONTENT,

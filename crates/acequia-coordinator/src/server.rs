@@ -544,6 +544,12 @@ impl<C: Clock + 'static> Server<C> {
                 )
                 .await
                 .map_err(|source| ServeError::Relay { addr, source })?;
+                let mut relay = relay;
+                let recorder = Arc::clone(&coordinator);
+                let replica = router.replica().0;
+                relay.set_recorder(Arc::new(move |usage| {
+                    recorder.record_relay(replica, usage);
+                }));
                 Some(relay)
             }
         };
@@ -1271,7 +1277,25 @@ async fn deliver_notices<C: Clock>(shared: &Shared<C>, notices: Vec<Dispatch>) {
                 Err(_) => "missed",
             };
             shared.coordinator.metrics().notices.inc([result]);
+            let kind = notice_kind(&dispatch.notice);
+            let delivered = i64::from(result == "delivered");
+            shared.coordinator.count_fact(
+                acequia_core::control::admin::Dataset::AdminNotices,
+                (kind, ""),
+                &[delivered, 1 - delivered],
+            );
         }
+    }
+}
+
+/// A notice's kind for analytics: the event's variant (`RequestCreated`,
+/// `PostureFailing`, …), never its content.
+fn notice_kind(notice: &acequia_core::control::admin::Notice) -> &'static str {
+    use acequia_core::control::admin::Notice;
+    match notice {
+        Notice::Admin(event) => crate::metrics::variant_name(event),
+        Notice::Access(event) => crate::metrics::variant_name(event),
+        other @ Notice::PolicyChanged { .. } => crate::metrics::variant_name(other),
     }
 }
 

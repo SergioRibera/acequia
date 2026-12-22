@@ -3,7 +3,8 @@
 //! its analytics alerts.
 
 use acequia_core::control::admin::{
-    AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsSettingsSpec, Comparison, Dataset,
+    AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsMoreDomainsSpec, AnalyticsSettingsSpec,
+    Comparison, Dataset,
 };
 use acequia_core::control::analytics::{DnsLevel, TrafficLevel};
 use acequia_core::{AlertId, GroupId, OrgId};
@@ -25,6 +26,18 @@ pub(crate) struct AnalyticsSettingsRow {
     pub(crate) domains: AnalyticsDomainsSpec,
     /// From when each of them applies, Unix seconds.
     pub(crate) domains_from: DomainsFrom,
+    /// The exit-node and inventory levels.
+    pub(crate) more: AnalyticsMoreDomainsSpec,
+    /// From when each of them applies, Unix seconds.
+    pub(crate) more_from: MoreFrom,
+}
+
+/// From when the exit-node and inventory levels of a settings row apply,
+/// Unix seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MoreFrom {
+    pub(crate) exit: i64,
+    pub(crate) inventory: i64,
 }
 
 /// From when the connectivity, traffic and policy levels of a settings
@@ -38,7 +51,7 @@ pub(crate) struct DomainsFrom {
 
 const COLUMNS: &str = "version, dns, per_device, retention_days, k, purpose, applied_at, \
                        dns_from, connectivity, traffic, policy, connectivity_from, \
-                       traffic_from, policy_from";
+                       traffic_from, policy_from, exit, inventory, exit_from, inventory_from";
 
 fn row(row: &AnyRow) -> Result<AnalyticsSettingsRow, StoreError> {
     let level = match row.get_int("dns")? {
@@ -77,6 +90,14 @@ fn row(row: &AnyRow) -> Result<AnalyticsSettingsRow, StoreError> {
             connectivity: small("connectivity_from")?,
             traffic: small("traffic_from")?,
             policy: small("policy_from")?,
+        },
+        more: AnalyticsMoreDomainsSpec {
+            exit: row.get_flag("exit")?,
+            inventory: row.get_flag("inventory")?,
+        },
+        more_from: MoreFrom {
+            exit: small("exit_from")?,
+            inventory: small("inventory_from")?,
         },
     })
 }
@@ -193,7 +214,8 @@ impl Tx {
     ) -> Result<(), StoreError> {
         sqlx::query(
             "UPDATE analytics_settings SET applied_at = $2, dns_from = $2, \
-             connectivity_from = $2, traffic_from = $2, policy_from = $2 WHERE org = $1",
+             connectivity_from = $2, traffic_from = $2, policy_from = $2, exit_from = $2, \
+             inventory_from = $2 WHERE org = $1",
         )
         .bind(org_blob(org))
         .bind(from)
@@ -211,7 +233,8 @@ impl Tx {
     ) -> Result<(), StoreError> {
         let sql = sqlx::AssertSqlSafe(format!(
             "INSERT INTO analytics_settings (org, {COLUMNS}) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
+             $17, $18, $19)"
         ));
         sqlx::query(sql)
             .bind(org_blob(org))
@@ -229,6 +252,10 @@ impl Tx {
             .bind(settings.domains_from.connectivity)
             .bind(settings.domains_from.traffic)
             .bind(settings.domains_from.policy)
+            .bind(flag(settings.more.exit))
+            .bind(flag(settings.more.inventory))
+            .bind(settings.more_from.exit)
+            .bind(settings.more_from.inventory)
             .execute(&mut *self.inner)
             .await
             .map_err(StoreError::query("save the analytics settings"))?;

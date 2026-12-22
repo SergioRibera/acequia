@@ -547,6 +547,17 @@ async fn roll_up_day(
         })
         .collect();
     let columns = DNS_COLUMNS.join(", ");
+    // Datasets the coordinator writes to the daily table itself are left
+    // alone by the rollup.
+    let direct: Vec<String> = acequia_core::control::admin::Dataset::ALL
+        .iter()
+        .filter(|dataset| {
+            super::metric::source(**dataset)
+                .is_some_and(|source| source.table == super::metric::Table::Daily)
+        })
+        .map(|dataset| format!("'{}'", dataset.as_str()))
+        .collect();
+    let direct = direct.join(", ");
     let statements = [
         "DELETE FROM analytics_dns_daily WHERE org = $1 AND day = $2".to_owned(),
         format!(
@@ -561,16 +572,18 @@ async fn roll_up_day(
          FROM analytics_dns_list_hourly WHERE org = $1 AND hour >= $3 AND hour < $4 \
          GROUP BY org, group_id, source"
             .to_owned(),
-        "DELETE FROM analytics_metric_daily WHERE org = $1 AND day = $2 AND dataset <> $5 \
-         AND $3 <= $4"
-            .to_owned(),
-        "INSERT INTO analytics_metric_daily (org, day, group_id, dataset, k1, k2, \
-         v0, v1, v2, v3, v4, v5, devices, peak) \
-         SELECT org, $2, group_id, dataset, k1, k2, SUM(v0), SUM(v1), SUM(v2), SUM(v3), \
-         SUM(v4), SUM(v5), MAX(devices), MAX(peak) FROM analytics_metric_hourly \
-         WHERE org = $1 AND hour >= $3 AND hour < $4 AND dataset <> $5 \
-         GROUP BY org, group_id, dataset, k1, k2"
-            .to_owned(),
+        format!(
+            "DELETE FROM analytics_metric_daily WHERE org = $1 AND day = $2 \
+             AND dataset NOT IN ({direct}) AND $3 <= $4"
+        ),
+        format!(
+            "INSERT INTO analytics_metric_daily (org, day, group_id, dataset, k1, k2, \
+             v0, v1, v2, v3, v4, v5, devices, peak) \
+             SELECT org, $2, group_id, dataset, k1, k2, SUM(v0), SUM(v1), SUM(v2), SUM(v3), \
+             SUM(v4), SUM(v5), MAX(devices), MAX(peak) FROM analytics_metric_hourly \
+             WHERE org = $1 AND hour >= $3 AND hour < $4 AND dataset NOT IN ({direct}) \
+             GROUP BY org, group_id, dataset, k1, k2"
+        ),
         "DELETE FROM analytics_dns_override_daily WHERE org = $1 AND day = $2".to_owned(),
         "INSERT INTO analytics_dns_override_daily (org, day, group_id, entry, hits, devices) \
          SELECT org, $2, group_id, entry, SUM(hits), MAX(devices) \
@@ -583,19 +596,11 @@ async fn roll_up_day(
         // still accepted by both engines only when referenced, so each
         // binds what it uses.
         let uses_hours = sql.contains("$3");
-        let uses_dataset = sql.contains("$5");
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(org.to_vec())
             .bind(day);
         if uses_hours {
             query = query.bind(first).bind(after);
-        }
-        if uses_dataset {
-            if !uses_hours {
-                // Placeholders are numbered: keep $3 and $4 bound.
-                query = query.bind(first).bind(after);
-            }
-            query = query.bind(acequia_core::control::admin::Dataset::RuleCoverage.as_str());
         }
         query
             .execute(&mut **tx)

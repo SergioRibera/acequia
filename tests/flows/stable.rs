@@ -86,6 +86,11 @@ fn screens() -> Vec<(Scenario, Tab, Route)> {
             AnalyticsRules,
             AnalyticsAlerts,
             AnalyticsCollect,
+            AnalyticsExits,
+            AnalyticsPosture,
+            AnalyticsEnrollment,
+            AnalyticsAdministration,
+            AnalyticsIntegrations,
         ]
         .into_iter()
         .map(admin),

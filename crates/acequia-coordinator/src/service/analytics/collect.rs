@@ -186,6 +186,41 @@ impl Events {
         );
     }
 
+    /// Adds `values` to the organization's cell of `dataset` with `keys`
+    /// in the hour of `now`: what the coordinator counts as it happens
+    /// (admin calls, notices, sign-ins, previews, list refreshes, relays).
+    pub(crate) fn count(&self, dataset: Dataset, keys: (&str, &str), values: Values, now: i64) {
+        self.metrics().add(
+            HourStamp::of_secs(now),
+            &[ORG_TOTAL],
+            dataset,
+            keys,
+            values,
+            None,
+        );
+    }
+
+    /// Adds `values` to `device`'s row of `dataset` for the day of `now`
+    /// (per-device data: dropped at the flush unless the organization
+    /// keeps it).
+    pub(crate) fn count_device(
+        &self,
+        dataset: Dataset,
+        device: [u8; 16],
+        keys: (&str, &str),
+        values: Values,
+        now: i64,
+    ) {
+        self.metrics().add_sensitive(
+            HourStamp::of_secs(now).day(),
+            device,
+            dataset,
+            keys,
+            values,
+            None,
+        );
+    }
+
     /// Everything held, live sessions counted up to `now`, without what
     /// the settings did not allow for its hour.
     pub(crate) fn take(&self, settings: &SettingsHistory, now: i64) -> Metrics {
@@ -215,9 +250,20 @@ impl Events {
             _ => false,
         };
         metrics.hourly.retain(|key, _| allowed(key.2, key.0));
+        let always = |dataset: &str| {
+            Dataset::ALL
+                .iter()
+                .any(|known| known.as_str() == dataset && known.domain() == DatasetDomain::Always)
+        };
         metrics.sensitive.retain(|key, _| {
             let first = key.0.saturating_mul(24);
-            connectivity(first) && settings.per_device_at(HourStamp(first).start_secs())
+            if always(key.2) {
+                // What the coordinator sees itself is kept per device
+                // while the organization keeps per-device data now.
+                settings.per_device_at(now)
+            } else {
+                connectivity(first) && settings.per_device_at(HourStamp(first).start_secs())
+            }
         });
         metrics.owners.retain(|owner| {
             let hour = owner.0.saturating_mul(24);

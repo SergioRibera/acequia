@@ -5,9 +5,9 @@
 //! builds, and serving the admin side until the coordinator admin API exists.
 
 use crate::backend::types::{
-    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsPreview,
-    AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset,
-    ExportDay,
+    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView,
+    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsPreview, AnalyticsQuery,
+    AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset, ExportDay,
 };
 use acequia_i18n::t;
 use std::cell::{Cell, RefCell};
@@ -3391,6 +3391,18 @@ impl Backend for MockBackend {
             let owners = w.integrations.owners;
             let request = RequestId(w.fresh_id());
             w.analytics.set_domains(spec, owners, request)
+        })
+    }
+
+    fn analytics_more_domains(&self) -> Pending<AnalyticsMoreDomainsView> {
+        self.read(|w| w.analytics.more)
+    }
+
+    fn set_analytics_more_domains(&self, spec: AnalyticsMoreDomainsSpec) -> Pending<Submitted> {
+        self.change(move |w| {
+            let owners = w.integrations.owners;
+            let request = RequestId(w.fresh_id());
+            w.analytics.set_more(spec, owners, request)
         })
     }
 

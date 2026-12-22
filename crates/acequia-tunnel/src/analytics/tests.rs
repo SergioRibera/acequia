@@ -302,7 +302,134 @@ fn sample(identified: bool, drained: crate::engine::Drained) -> NetSample {
             (acequia_ipc::PeerPath::Relayed, None),
         ],
         drained: Some(drained),
+        exit: ExitSample::default(),
     }
+}
+
+fn exit_and_inventory(version: u32, from_hour: u32) -> AnalyticsPolicy {
+    use acequia_core::control::analytics::{DOMAIN_EXIT, DOMAIN_INVENTORY};
+    let from = HourStamp(from_hour).start_secs();
+    AnalyticsPolicy {
+        domains: vec![
+            DomainLevel {
+                code: DOMAIN_EXIT,
+                level: 1,
+                from,
+            },
+            DomainLevel {
+                code: DOMAIN_INVENTORY,
+                level: 1,
+                from,
+            },
+        ],
+        ..policy(version, DnsLevel::Off, from_hour)
+    }
+}
+
+#[test]
+fn exit_nodes_inventory_and_starts_fill_their_sections() {
+    use acequia_core::control::analytics::{
+        COMPONENT_SERVICE, FORM_DESKTOP, OS_LINUX, PRODUCT_CLIENT, SCOPE_EXIT_SERVE, SCOPE_EXIT_USE,
+    };
+    use acequia_core::{DeviceId, LocalId, OrgId};
+    let exit = DeviceId::new(OrgId::from([4; 32]), LocalId::from([9; 16]));
+    let analytics = collector(AnalyticsLimits::desktop());
+    analytics.set_inventory(InventoryFacts {
+        os: OS_LINUX,
+        os_major: 6,
+        form: FORM_DESKTOP,
+        arch: "x86_64".to_owned(),
+        client_version: "0.1.0".to_owned(),
+        product: PRODUCT_CLIENT,
+    });
+    analytics.record_start(COMPONENT_SERVICE, &[]);
+    analytics.set_policy(exit_and_inventory(1, START), at(START, 0));
+    let using = ExitSample {
+        using: Some(exit),
+        ..ExitSample::default()
+    };
+    let serving = ExitSample {
+        serving: true,
+        users: 7,
+        ..ExitSample::default()
+    };
+    let collecting = analytics.tick_net(
+        &NetSample {
+            exit: using,
+            ..NetSample::default()
+        },
+        at(START, 0),
+    );
+    // Exit volumes come from the engine's traffic counters.
+    assert!(collecting.traffic && !collecting.pairs && !collecting.policy);
+    let drained = crate::engine::Drained {
+        volumes: vec![
+            (SCOPE_EXIT_USE, 1, false, 4_000, 4),
+            (SCOPE_EXIT_USE, 1, true, 9_000, 6),
+            (SCOPE_EXIT_SERVE, 2, true, 500, 5),
+        ],
+        ..crate::engine::Drained::default()
+    };
+    analytics.tick_net(
+        &NetSample {
+            exit: ExitSample {
+                serving: true,
+                ..using
+            },
+            drained: Some(drained),
+            ..NetSample::default()
+        },
+        at(START, 1),
+    );
+    analytics.tick_net(
+        &NetSample {
+            exit: ExitSample {
+                fallback: true,
+                ..serving
+            },
+            ..NetSample::default()
+        },
+        at(START, 2),
+    );
+    analytics.tick_net(
+        &NetSample {
+            exit: ExitSample {
+                held: true,
+                ..ExitSample::default()
+            },
+            ..NetSample::default()
+        },
+        at(START, 3),
+    );
+    analytics.tick(&stats(0, 0), at(START + 1, 0));
+    let hour = analytics.preview().buffered[0].clone();
+    let used = hour.exit_use().expect("exit use");
+    assert_eq!(used.exits.len(), 1);
+    assert_eq!(used.exits[0].exit, exit);
+    assert_eq!(used.exits[0].secs, 60);
+    assert_eq!(
+        (used.exits[0].bytes_out, used.exits[0].bytes_in),
+        (4_000, 9_000)
+    );
+    assert_eq!((used.held_secs, used.fallbacks), (60, 1));
+    let served = hour.exit_serving().expect("exit serving");
+    assert_eq!(served.serving_secs, 120);
+    assert_eq!(served.users_peak, 7);
+    assert_eq!((served.bytes_in, served.packets), (500, 5));
+    let facts = hour.inventory().expect("inventory");
+    assert_eq!((facts.os, facts.os_major), (OS_LINUX, 6));
+    let stability = hour.stability().expect("stability");
+    assert_eq!(stability.starts, 1);
+    assert_eq!(stability.client_version, "0.1.0");
+    // Nothing of the connectivity or traffic domains, which are off.
+    assert!(hour.connectivity().is_none() && hour.traffic().is_none());
+    // Turning the exit domain off drops its sections from the buffer.
+    let mut lowered = exit_and_inventory(2, START);
+    lowered.domains[0].level = 0;
+    analytics.set_policy(lowered, at(START + 1, 5));
+    let hour = analytics.preview().buffered[0].clone();
+    assert!(hour.exit_use().is_none() && hour.exit_serving().is_none());
+    assert!(hour.inventory().is_some());
 }
 
 #[test]

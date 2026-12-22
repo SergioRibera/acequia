@@ -112,7 +112,7 @@ fn the_summary_leads_to_connectivity_traffic_rules_and_alerts() {
     h.click("Reglas");
     assert!(h.has("Ventas al ERP"), "{:?}", h.texts());
     let mut h = Harness::new(start(Scenario::Admin, Tab::Admin, Route::Analytics));
-    h.scroll(180., 300., -600.);
+    h.scroll(180., 300., -300.);
     h.click("Alertas");
     assert!(h.has("Relay alto en ventas"), "{:?}", h.texts());
 }
@@ -190,4 +190,72 @@ fn the_on_screen_keyboard_edits_a_field() {
         }
     }
     assert!(h.has("9015"), "{:?}", h.texts());
+}
+
+#[test]
+fn readers_open_exit_nodes_posture_enrollment_administration_and_integrations() {
+    for (route, title) in [
+        (Route::AnalyticsExits, "Disponibilidad por exit node"),
+        (Route::AnalyticsPosture, "Disco cifrado"),
+        (
+            Route::AnalyticsEnrollment,
+            "De la invitación al dispositivo",
+        ),
+        (Route::AnalyticsAdministration, "Solicitudes por resultado"),
+        (Route::AnalyticsIntegrations, "Llamadas a la API por día"),
+    ] {
+        let mut h = Harness::new(start(Scenario::Admin, Tab::Admin, route));
+        assert!(h.has(title), "{title}: {:?}", h.texts());
+        h.click("Ver como tabla");
+        assert!(h.has("Ver como gráfico"), "{title}: {:?}", h.texts());
+    }
+    let mut h = Harness::new(start(Scenario::Admin, Tab::Admin, Route::Analytics));
+    h.scroll(180., 300., -1600.);
+    h.click("Postura");
+    assert!(h.has("Disco cifrado"), "{:?}", h.texts());
+}
+
+#[test]
+fn an_owner_stops_collecting_exit_node_use() {
+    let mut h = Harness::new(start(
+        Scenario::SoleAdmin,
+        Tab::Admin,
+        Route::AnalyticsCollect,
+    ));
+    h.scroll(180., 300., -600.);
+    h.click_toggle_of("Recoger el uso de exit nodes");
+    h.click("Guardar");
+    assert!(h.has("Analítica guardada"), "{:?}", h.texts());
+    let mut h = Harness::with(
+        start(Scenario::SoleAdmin, Tab::Admin, Route::AnalyticsEnrollment),
+        |b| {
+            b.with_world(|w| {
+                w.analytics_more_domains(acequia::backend::AnalyticsMoreDomainsSpec {
+                    exit: true,
+                    inventory: false,
+                });
+            });
+        },
+    );
+    h.scroll(180., 300., -1600.);
+    assert!(h.has("El inventario no se recoge"), "{:?}", h.texts());
+}
+
+#[test]
+fn people_admins_read_enrollment_only() {
+    let o = start(Scenario::Admin, Tab::Admin, Route::Admin);
+    let mut h = Harness::with(o, |b| {
+        b.with_world(|w| {
+            w.roles(AdminRoles {
+                people: true,
+                ..AdminRoles::default()
+            });
+        });
+    });
+    h.click("Analítica");
+    assert!(h.has("Altas e identidad"), "{:?}", h.texts());
+    assert!(!h.has("Exit nodes"), "{:?}", h.texts());
+    assert!(!h.has("Bloqueadas hoy"), "{:?}", h.texts());
+    h.click("Altas e identidad");
+    assert!(h.has("De la invitación al dispositivo"), "{:?}", h.texts());
 }

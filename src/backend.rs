@@ -282,6 +282,11 @@ pub trait Backend {
     /// Replaces the connectivity, traffic and policy levels (owners), like
     /// [`Backend::set_analytics`].
     fn set_analytics_domains(&self, spec: AnalyticsDomainsSpec) -> Pending<Submitted>;
+    /// The exit-node and inventory levels in force.
+    fn analytics_more_domains(&self) -> Pending<AnalyticsMoreDomainsView>;
+    /// Replaces the exit-node and inventory levels (owners), like
+    /// [`Backend::set_analytics`].
+    fn set_analytics_more_domains(&self, spec: AnalyticsMoreDomainsSpec) -> Pending<Submitted>;
     /// The organization's analytics alerts.
     fn analytics_alerts(&self) -> Pending<Vec<AlertView>>;
     /// Creates (`None`) or replaces an alert (owners).

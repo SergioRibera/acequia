@@ -18,9 +18,9 @@ mod state;
 mod summary;
 
 use crate::backend::types::{
-    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsPreview,
-    AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset,
-    ExportDay,
+    AlertId, AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsDomainsView,
+    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsPreview, AnalyticsQuery,
+    AnalyticsResult, AnalyticsSettingsSpec, AnalyticsSettingsView, Dataset, ExportDay,
 };
 use acequia_i18n::t;
 use std::sync::Arc;
@@ -1496,6 +1496,14 @@ impl Backend for IpcBackend {
     fn set_analytics_domains(&self, spec: AnalyticsDomainsSpec) -> Pending<Submitted> {
         admin::set_analytics_domains(&self.admin(), spec)
     }
+    fn analytics_more_domains(&self) -> Pending<AnalyticsMoreDomainsView> {
+        admin::analytics_more_domains(&self.admin())
+    }
+
+    fn set_analytics_more_domains(&self, spec: AnalyticsMoreDomainsSpec) -> Pending<Submitted> {
+        admin::set_analytics_more_domains(&self.admin(), spec)
+    }
+
     fn analytics_alerts(&self) -> Pending<Vec<AlertView>> {
         admin::analytics_alerts(&self.admin())
     }

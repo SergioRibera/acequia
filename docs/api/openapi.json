@@ -235,6 +235,48 @@
         ]
       }
     },
+    "/api/v1/analytics/exports/{dataset}/{date}.parquet": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "One closed day of a dataset as Parquet; an audited export. Needs\n`analytics:export` (and `analytics:content` for content datasets).",
+        "operationId": "export_parquet",
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "path",
+            "description": "A dataset id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "in": "path",
+            "description": "A closed UTC day (`2026-12-21`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The day as Parquet: the CSV file's columns, `time` as a UTC timestamp in milliseconds, ids and texts as UTF-8, metrics as 64-bit integers",
+            "content": {
+              "application/vnd.apache.parquet": {}
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/analytics/query": {
       "get": {
         "tags": [
@@ -1648,7 +1690,11 @@
           "traffic",
           "traffic_from",
           "policy",
-          "policy_from"
+          "policy_from",
+          "exit",
+          "exit_from",
+          "inventory",
+          "inventory_from"
         ],
         "properties": {
           "connectivity": {
@@ -1666,6 +1712,22 @@
           "dns_from": {
             "type": "string",
             "description": "When the DNS level applies (RFC 3339)."
+          },
+          "exit": {
+            "type": "boolean",
+            "description": "Exit-node serving and use collected."
+          },
+          "exit_from": {
+            "type": "string",
+            "description": "When the exit level applies (RFC 3339)."
+          },
+          "inventory": {
+            "type": "boolean",
+            "description": "Inventory and stability collected."
+          },
+          "inventory_from": {
+            "type": "string",
+            "description": "When the inventory level applies (RFC 3339)."
           },
           "k": {
             "type": "integer",
@@ -2180,7 +2242,8 @@
           "dataset",
           "date",
           "rows",
-          "href"
+          "href",
+          "parquet"
         ],
         "properties": {
           "dataset": {
@@ -2193,7 +2256,11 @@
           },
           "href": {
             "type": "string",
-            "description": "Where to fetch it."
+            "description": "Where to fetch it as CSV."
+          },
+          "parquet": {
+            "type": "string",
+            "description": "Where to fetch it as Parquet."
           },
           "rows": {
             "type": "integer",

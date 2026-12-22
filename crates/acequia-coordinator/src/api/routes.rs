@@ -60,6 +60,8 @@ pub(crate) enum Route {
     AnalyticsExports,
     /// A dataset's day (days since the epoch).
     AnalyticsExport(acequia_core::control::admin::Dataset, u32),
+    /// A dataset's day as Parquet.
+    AnalyticsExportParquet(acequia_core::control::admin::Dataset, u32),
 }
 
 impl Route {
@@ -110,12 +112,17 @@ impl Route {
             ["analytics", "exports"] => pick(Self::AnalyticsExports, get),
             ["analytics", "exports", dataset, file] => {
                 let dataset = dataset.parse().map_err(|_| Fail::not_found())?;
-                let day = file
-                    .strip_suffix(".csv")
-                    .and_then(super::analytics::parse_rfc3339)
-                    .and_then(|secs| u32::try_from(secs.div_euclid(86_400)).ok())
-                    .ok_or_else(Fail::not_found)?;
-                pick(Self::AnalyticsExport(dataset, day), get)
+                let day = |stem: &str| {
+                    super::analytics::parse_rfc3339(stem)
+                        .and_then(|secs| u32::try_from(secs.div_euclid(86_400)).ok())
+                        .ok_or_else(Fail::not_found)
+                };
+                if let Some(stem) = file.strip_suffix(".parquet") {
+                    pick(Self::AnalyticsExportParquet(dataset, day(stem)?), get)
+                } else {
+                    let stem = file.strip_suffix(".csv").ok_or_else(Fail::not_found)?;
+                    pick(Self::AnalyticsExport(dataset, day(stem)?), get)
+                }
             }
             _ => Err(Fail::not_found()),
         }
@@ -154,6 +161,9 @@ impl Route {
             Self::AnalyticsCoverage => "/api/v1/analytics/coverage",
             Self::AnalyticsExports => "/api/v1/analytics/exports",
             Self::AnalyticsExport(..) => "/api/v1/analytics/exports/{dataset}/{date}.csv",
+            Self::AnalyticsExportParquet(..) => {
+                "/api/v1/analytics/exports/{dataset}/{date}.parquet"
+            }
         }
     }
 
@@ -183,7 +193,9 @@ impl Route {
             | Self::AnalyticsQuery
             | Self::AnalyticsSettings
             | Self::AnalyticsCoverage => Scope::AnalyticsRead,
-            Self::AnalyticsExports | Self::AnalyticsExport(..) => Scope::AnalyticsExport,
+            Self::AnalyticsExports
+            | Self::AnalyticsExport(..)
+            | Self::AnalyticsExportParquet(..) => Scope::AnalyticsExport,
         })
     }
 }
@@ -227,6 +239,9 @@ pub(super) async fn dispatch<C: Clock>(
         Route::AnalyticsCoverage => super::analytics::coverage(ctx).await,
         Route::AnalyticsExports => super::analytics::exports(ctx).await,
         Route::AnalyticsExport(dataset, day) => super::analytics::export(ctx, dataset, day).await,
+        Route::AnalyticsExportParquet(dataset, day) => {
+            super::analytics::export_parquet(ctx, dataset, day).await
+        }
     }
 }
 
@@ -1206,6 +1221,7 @@ impl Modify for BearerToken {
         super::analytics::coverage,
         super::analytics::exports,
         super::analytics::export,
+        super::analytics::export_parquet,
     ),
     components(schemas(Problem, schema::FieldError, schema::PlaceholderSpec, schema::EmptyObject)),
     modifiers(&BearerToken),

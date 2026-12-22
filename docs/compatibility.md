@@ -28,8 +28,8 @@ place because nothing had shipped; from then on they are not.
 | `org.key`, `coordinator.key`, `integrations.key` | `acequia-<kind>-key v1` | `acequia_coordinator::keys` | `crates/acequia-coordinator/tests/golden/key_files.txt` |
 | Webhook payload | v1 | `acequia_coordinator` webhooks (`payload`) | `crates/acequia-coordinator/tests/golden/webhook_payload.txt` |
 | HTTP admin API | `/api/v1` | `acequia_coordinator::api` | `docs/api/openapi.json` (drift test in `tests/api.rs`) |
-| Database schema | migration `0012` at the baseline; `0013` to `0015` appended since | `crates/acequia-coordinator/migrations/{sqlite,postgres}` | `crates/acequia-coordinator/tests/golden/migrations.txt` (BLAKE3 per file) |
-| Analytics store schema (added after the baseline, 2026-12-22) | migration `0001`, its own `_analytics_migrations` table | `crates/acequia-coordinator/migrations/analytics/{sqlite,postgres}` | `crates/acequia-coordinator/tests/golden/migrations.txt` |
+| Database schema | migration `0012` at the baseline; `0013` to `0017` appended since | `crates/acequia-coordinator/migrations/{sqlite,postgres}` | `crates/acequia-coordinator/tests/golden/migrations.txt` (BLAKE3 per file) |
+| Analytics store schema (added after the baseline, 2026-12-22) | migrations `0001` and `0002`, its own `_analytics_migrations` table | `crates/acequia-coordinator/migrations/analytics/{sqlite,postgres}` | `crates/acequia-coordinator/tests/golden/migrations.txt` |
 
 Not acequia's to freeze: the link, DNS, forwarding and socket-bypass
 journals (`link.journal`, `dns.journal`, `forward.journal`,

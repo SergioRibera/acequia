@@ -28,6 +28,42 @@ use crate::store::PostureRow;
 /// Seconds between the reports a node is asked for.
 pub const POSTURE_INTERVAL_SECS: u32 = 3_600;
 
+/// The checks enabled allows require, per device, computed once for the
+/// whole organization (analytics snapshots).
+pub(super) fn required_by_device(
+    snapshot: &Snapshot,
+    org: acequia_core::OrgId,
+) -> std::collections::HashMap<DeviceId, BTreeSet<PostureCheck>> {
+    let mut required: std::collections::HashMap<DeviceId, BTreeSet<PostureCheck>> =
+        std::collections::HashMap::new();
+    for entry in RuleSet::recognise(snapshot.compiler.policy(), org).entries() {
+        if let RuleEntry::Visual(rule) = entry
+            && rule.enabled
+            && rule.effect == Effect::Allow
+            && !rule.requires.is_empty()
+        {
+            let checks: Vec<PostureCheck> = rule
+                .requires
+                .iter()
+                .copied()
+                .map(convert::wire_check)
+                .collect();
+            for device in covered(snapshot, org, &rule.who) {
+                required
+                    .entry(device)
+                    .or_default()
+                    .extend(checks.iter().copied());
+            }
+        }
+    }
+    required
+}
+
+/// Whether a device satisfying `satisfied` meets `check`.
+pub(super) fn meets(satisfied: &[PostureCheck], check: PostureCheck) -> bool {
+    convert::compliance(satisfied).satisfies(convert::check(check))
+}
+
 /// The checks enabled allows require of `device`, per rule. Hand-written
 /// rules are not read: their scopes are Cedar.
 fn requirements(snapshot: &Snapshot, device: DeviceId) -> Vec<(RuleId, Vec<PostureCheck>)> {
@@ -182,6 +218,17 @@ impl<C: Clock> Coordinator<C> {
             None
         };
         if let Some(event) = &notice {
+            let transition = if matches!(event, AccessEvent::PostureOk) {
+                "ok"
+            } else {
+                "failing"
+            };
+            self.count_device_fact(
+                acequia_core::control::admin::Dataset::PostureTransitions,
+                device,
+                (transition, ""),
+                &[1],
+            );
             let (kind, checks) = match event {
                 AccessEvent::PostureFailing { checks, .. } => (
                     acequia_core::control::admin::EventType::PostureFailing,
