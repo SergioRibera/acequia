@@ -487,8 +487,10 @@ async fn blocked_lookups_reach_the_analytics_api_by_list_and_group() {
     assert_eq!(status, 200, "{body}");
     assert!(!body.contains("ads.example"), "{body}");
 
-    // Two more people of the group block it.
-    for name in ["tablet", "phone"] {
+    // Six more people of the group block it. People are counted by hash
+    // bucket, a lower bound: with only three, two may share one and the
+    // cell stays hidden.
+    for (n, name) in (1u8..).zip(["tablet", "phone", "tv", "nas", "watch", "printer"]) {
         let device = admin
             .redeem(&acequia_core::control::RedeemInvite {
                 code: admin
@@ -503,7 +505,7 @@ async fn blocked_lookups_reach_the_analytics_api_by_list_and_group() {
                     .unwrap()
                     .1,
                 name: acequia_core::DeviceName::try_from(name).unwrap(),
-                public_key: acequia_core::DevicePublicKey::from([name.as_bytes()[0]; 32]),
+                public_key: acequia_core::DevicePublicKey::from([n; 32]),
                 outbound_budget: u32::MAX,
             })
             .await
@@ -531,8 +533,8 @@ async fn blocked_lookups_reach_the_analytics_api_by_list_and_group() {
     let result: serde_json::Value = serde_json::from_str(&body).unwrap();
     let rows = result["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{body}");
-    assert_eq!(rows[0][3], 3, "three lookups blocked by the list: {body}");
-    assert_eq!(rows[0][4], 3, "by three devices: {body}");
+    assert_eq!(rows[0][3], 7, "seven lookups blocked by the list: {body}");
+    assert_eq!(rows[0][4], 7, "by seven devices: {body}");
     let labels = result["labels"].as_object().unwrap();
     assert!(labels.values().any(|label| label == "ventas"));
     assert!(
@@ -544,7 +546,7 @@ async fn blocked_lookups_reach_the_analytics_api_by_list_and_group() {
 
     let (status, body) = get(web_addr, &names, &token).await;
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("ads.example"), "three people: {body}");
+    assert!(body.contains("ads.example"), "seven people: {body}");
 
     // Nothing but the blocked name is stored, and no address.
     for (table, column) in [
