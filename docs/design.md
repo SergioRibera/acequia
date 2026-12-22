@@ -310,14 +310,11 @@ checks its own grant before forwarding.
   owner-only ACL on Windows, so there they inherit the state directory's ACL
   and the service installer must restrict that directory. To be added to
   istmo.
-- **Keeping the app alive (connection lock).** istmo autostart registers
-  a login entry (XDG autostart, `LaunchAgent`, `Run` key) but nothing
-  relaunches the app after it was killed. The organization's connection
-  lock needs a keep-alive option there: a systemd user unit with
-  `Restart=on-failure` and `WantedBy=graphical-session.target` on Linux,
-  `KeepAlive = { SuccessfulExit = false }` in the `LaunchAgent` on macOS,
-  a Task Scheduler task with restart-on-failure on Windows. To be added
-  to istmo.
+- **Keeping the app alive (connection lock).** Closed: istmo autostart's
+  `KeepAlive` (systemd user unit, `LaunchAgent` `KeepAlive`, a watchdog
+  from the `Run` value on Windows). Left: Flatpak and MSIX have no
+  supervisor (a plain login start), and a user can still stop the
+  supervisor until the next login.
 - **Managed configuration on phones.** Android Enterprise's managed
   configurations (`RestrictionsManager.getApplicationRestrictions`) and
   iOS managed app configuration (`com.apple.configuration.managed`) are

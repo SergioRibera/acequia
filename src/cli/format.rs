@@ -5,8 +5,61 @@ use std::fmt::Write as _;
 use acequia_core::OutboundMode;
 use acequia_ipc::{
     DnsStatus, ExitNodeInfo, ExitServing, ExitUse, LoginState, PeerInfo, PeerPath, Pong,
-    SessionState, Status, SystemDns, TunnelState,
+    SessionState, Status, SystemDns, TunnelMetrics, TunnelState,
 };
+
+/// `status --metrics` output after the status.
+#[must_use]
+pub fn metrics_report(metrics: Option<&TunnelMetrics>) -> String {
+    let Some(m) = metrics else {
+        return "metrics:     the tunnel is down\n".to_owned();
+    };
+    let d = &m.drops;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "traffic:     sent {} packets ({} bytes), received {} packets ({} bytes)",
+        m.packets_sent, m.bytes_sent, m.packets_received, m.bytes_received
+    );
+    let _ = writeln!(
+        out,
+        "offloads:    {} super-packets split, {} forwarded for exit users, {} DNS queries in the tunnel",
+        m.segmented, m.forwarded, m.local_dns
+    );
+    let _ = writeln!(
+        out,
+        "drops:       unroutable {}, malformed {}, rejected {}, filtered {}, device {}, held {}, exit {}, dns {}",
+        d.unroutable,
+        d.malformed,
+        d.rejected,
+        d.filtered,
+        d.write_errors,
+        d.held,
+        d.exit_refused,
+        d.local_dns
+    );
+    let _ = writeln!(
+        out,
+        "data plane:  unknown sender {}, not allowed {}, waiting {}, send {}",
+        d.unknown_sender, d.not_allowed, d.pending, d.send
+    );
+    let _ = writeln!(
+        out,
+        "held:        {} bytes waiting for peers; {} tracked flows",
+        m.gate_held_bytes, m.conntrack_flows
+    );
+    let _ = writeln!(
+        out,
+        "dials:       direct {}, relayed {}, failed {}",
+        m.dials.direct, m.dials.relayed, m.dials.failed
+    );
+    let _ = writeln!(
+        out,
+        "paths:       direct {}, relayed {}, none {}",
+        m.paths.direct, m.paths.relayed, m.paths.none
+    );
+    out
+}
 
 /// A switch's step, as `status` words it.
 fn switch_step(step: acequia_ipc::SwitchStep) -> String {

@@ -539,6 +539,8 @@ impl<C: Clock> Coordinator<C> {
     ) -> AdminOutcome {
         let mut notices = Vec::new();
         let audit = audited(&call);
+        let kind = crate::metrics::variant_name(&call);
+        let started = std::time::Instant::now();
         let actor = match caller.via {
             Via::Session(_) => crate::service::webhooks::Actor::User(caller.user),
             Via::Token(token) => crate::service::webhooks::Actor::Token(token),
@@ -557,6 +559,14 @@ impl<C: Clock> Coordinator<C> {
         if result.is_err() {
             notices.clear();
         }
+        self.metrics
+            .admin_seconds
+            .observe_duration([], started.elapsed());
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(error) => crate::metrics::variant_name(error),
+        };
+        self.metrics.admin_calls.inc([kind, outcome]);
         AdminOutcome { result, notices }
     }
 

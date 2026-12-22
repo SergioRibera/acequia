@@ -45,14 +45,14 @@ use std::time::Duration;
 pub use client::{Client, ClientError, EventStream};
 pub use codec::{CodecError, PROTOCOL_VERSION};
 pub use types::{
-    Access, BlocklistStatus, CoordinatorTarget, DnsStats, DnsStatus, EnrollRequest, EnrollTarget,
-    EnrollmentView, Event, ExitNode, ExitNodeInfo, ExitServing, ExitStatus, ExitUse, InvitePreview,
-    IpcError, Join, JoinError, LockedAction, Login, LoginStartRequest, LoginState, MAX_NETWORKS,
-    Membership, NetmapInfo, NetworkError, NetworkInfo, NetworkLabel, NetworkLabelError,
-    NetworkState, Networks, OperatorName, OperatorNameError, PeerInfo, PeerPage, PeerPath,
-    PinMismatch, Pong, PostureState, Preferences, PreferencesUpdate, Reply, Request, Response,
-    SelfDevice, SessionState, Status, SwitchConfirmation, SwitchProgress, SwitchStep, SystemDns,
-    Topics, Traffic, TunnelState, UNREACHABLE_AFTER_SECS,
+    Access, BlocklistStatus, CoordinatorTarget, Dials, DnsStats, DnsStatus, Drops, EnrollRequest,
+    EnrollTarget, EnrollmentView, Event, ExitNode, ExitNodeInfo, ExitServing, ExitStatus, ExitUse,
+    InvitePreview, IpcError, Join, JoinError, LockedAction, Login, LoginStartRequest, LoginState,
+    MAX_NETWORKS, Membership, NetmapInfo, NetworkError, NetworkInfo, NetworkLabel,
+    NetworkLabelError, NetworkState, Networks, OperatorName, OperatorNameError, PathCounts,
+    PeerInfo, PeerPage, PeerPath, PinMismatch, Pong, PostureState, Preferences, PreferencesUpdate,
+    Reply, Request, Response, SelfDevice, SessionState, Status, SwitchConfirmation, SwitchProgress,
+    SwitchStep, SystemDns, Topics, Traffic, TunnelMetrics, TunnelState, UNREACHABLE_AFTER_SECS,
 };
 
 /// Name of the service's system endpoint.

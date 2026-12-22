@@ -6,12 +6,14 @@
 //! the database and the organization key file ([`keys`]).
 
 pub mod api;
+pub mod backup;
 pub mod config;
 mod error;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
 pub mod keys;
+pub mod metrics;
 pub mod model;
 pub mod oidc;
 pub mod server;

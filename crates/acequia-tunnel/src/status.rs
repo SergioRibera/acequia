@@ -24,6 +24,7 @@ use acequia_ipc::{
     LoginState, NetmapInfo, Networks, PeerInfo, PeerPage, Pong, PostureState, Preferences,
     SelfDevice, SessionState, Status, SwitchProgress, SystemDns, Topics, Traffic, TunnelState,
 };
+use acequia_ipc::{Dials, Drops, PathCounts, PeerPath, TunnelMetrics};
 use tokio::sync::watch;
 
 use crate::dataplane::{PacketIo, PathInfo, PeerPaths};
@@ -39,6 +40,10 @@ pub trait TunnelProbe: Send + Sync + fmt::Debug {
     /// Sends one echo to `peer` and waits up to
     /// [`acequia_ipc::PING_WAIT`] for its reply.
     fn ping(&self, peer: DeviceId) -> Pin<Box<dyn Future<Output = Pong> + Send + '_>>;
+
+    /// The engine's and the data plane's counters, the paths left to
+    /// [`Shared::metrics`].
+    fn metrics(&self) -> TunnelMetrics;
 }
 
 /// The [`TunnelProbe`] of a running engine and its data plane.
@@ -87,6 +92,42 @@ impl<P: PacketIo + PeerPaths + 'static> TunnelProbe for Running<P> {
                 path: self.io.path(peer).path,
             }
         })
+    }
+
+    fn metrics(&self) -> TunnelMetrics {
+        let engine = self.engine.stats();
+        let io = self.io.counters();
+        TunnelMetrics {
+            packets_sent: engine.sent,
+            packets_received: engine.received,
+            bytes_sent: engine.sent_bytes,
+            bytes_received: engine.received_bytes,
+            segmented: engine.segmented,
+            forwarded: engine.forwarded,
+            local_dns: engine.local_dns,
+            drops: Drops {
+                unroutable: engine.unroutable,
+                malformed: engine.malformed,
+                rejected: engine.rejected,
+                filtered: engine.filtered,
+                write_errors: engine.write_errors,
+                held: engine.held_dropped,
+                exit_refused: engine.exit_refused,
+                local_dns: engine.local_dns_dropped,
+                unknown_sender: io.dropped_unknown,
+                not_allowed: io.dropped_not_allowed,
+                pending: io.dropped_pending,
+                send: io.dropped_send,
+            },
+            gate_held_bytes: self.engine.held_bytes() as u64,
+            conntrack_flows: self.engine.flows() as u64,
+            dials: Dials {
+                direct: io.direct_dials,
+                relayed: io.relayed_dials,
+                failed: io.failed_dials,
+            },
+            paths: PathCounts::default(),
+        }
     }
 }
 
@@ -234,6 +275,23 @@ impl Shared {
             return Err(IpcError::Failed("the tunnel is down".to_owned()));
         };
         Ok(probe.ping(peer).await)
+    }
+
+    /// The tunnel's counters and the peers' paths now; `None` while the
+    /// tunnel is down. Counts only: nothing names a peer or an address.
+    pub fn metrics(&self) -> Option<TunnelMetrics> {
+        let probe = read(&self.probe).clone()?;
+        let mut metrics = probe.metrics();
+        let list = Arc::clone(&read(&self.peers));
+        for peer in &list.peers {
+            let count = match probe.path(peer.id).path {
+                PeerPath::Direct => &mut metrics.paths.direct,
+                PeerPath::Relayed => &mut metrics.paths.relayed,
+                PeerPath::None => &mut metrics.paths.none,
+            };
+            *count = count.saturating_add(1);
+        }
+        Some(metrics)
     }
 
     /// Posture reporting now.

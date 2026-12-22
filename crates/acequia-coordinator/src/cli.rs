@@ -1,6 +1,7 @@
 //! Admin command line.
 
 mod access;
+mod backup;
 mod output;
 mod serve;
 mod tokens;
@@ -76,6 +77,19 @@ enum Command {
         /// every replica instead of creating one per replica).
         #[arg(long)]
         create: bool,
+    },
+    /// Back up the database and the key files beside it into a new
+    /// directory (`backup <dir>`), or check a backup (`backup verify`).
+    Backup(backup::BackupArgs),
+    /// Restore a verified SQLite backup and its keys to the configured
+    /// paths. Stop every replica first.
+    Restore {
+        /// The backup directory.
+        dir: PathBuf,
+        /// Move files already there aside (`.before-restore`) instead of
+        /// refusing.
+        #[arg(long)]
+        force: bool,
     },
     #[command(flatten)]
     Admin(AdminCommand),
@@ -475,6 +489,12 @@ pub(crate) enum CliError {
     /// The HTTP endpoint could not start.
     #[error(transparent)]
     Web(#[from] acequia_coordinator::web::WebError),
+    /// The metrics listener failed.
+    #[error(transparent)]
+    Metrics(#[from] acequia_coordinator::metrics::MetricsError),
+    /// A backup, its verification or a restore failed.
+    #[error(transparent)]
+    Backup(#[from] acequia_coordinator::backup::BackupError),
     /// The log filter does not parse.
     #[error("invalid log filter `{filter}`")]
     LogFilter {
@@ -596,6 +616,8 @@ impl Cli {
         let command = match self.command {
             Command::Init { domain } => return init(&settings, domain.as_deref()).await,
             Command::CoordinatorKey { create } => return coordinator_key(&settings, create),
+            Command::Backup(args) => return args.run(&settings).await,
+            Command::Restore { dir, force } => return backup::restore(&settings, dir, force).await,
             Command::SetupLink { new: false } => {
                 print!("{}", acequia_coordinator::setup::read_setup(&settings)?);
                 return Ok(());

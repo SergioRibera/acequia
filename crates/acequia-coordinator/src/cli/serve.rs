@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use acequia_coordinator::api::Api;
 use acequia_coordinator::config::Settings;
+use acequia_coordinator::metrics::MetricsServer;
 use acequia_coordinator::server::Server;
 use acequia_coordinator::web::WebServer;
 use istmo_core::{Runtime, RuntimeConfig, RuntimeInit};
@@ -132,6 +133,21 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
         listen = %server.local_addr()?,
         "coordinator serving"
     );
+    let (metrics_stop, metrics_stopped) = tokio::sync::oneshot::channel::<()>();
+    let metrics_task = match &settings.metrics {
+        Some(metrics) => {
+            let listener = MetricsServer::bind(metrics.clone()).await?;
+            tracing::info!(
+                listen = %listener.local_addr()?,
+                allowed = metrics.allow.len(),
+                "metrics serving"
+            );
+            Some(tokio::spawn(listener.run(Arc::clone(&admin), async {
+                let _ = metrics_stopped.await;
+            })))
+        }
+        None => None,
+    };
     let (web_stop, web_stopped) = tokio::sync::oneshot::channel::<()>();
     let web_task = match web {
         Some(web) => {
@@ -161,6 +177,12 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
         && let Err(error) = task.await
     {
         tracing::error!(%error, "web endpoint task failed");
+    }
+    let _ = metrics_stop.send(());
+    if let Some(task) = metrics_task
+        && let Err(error) = task.await
+    {
+        tracing::error!(%error, "metrics task failed");
     }
     admin.store().close().await;
     Ok(result?)

@@ -79,7 +79,12 @@ impl Component for SettingsScreen {
             if read_platform.background_controls() {
                 super::background::refresh(store, &read_platform);
             }
-            // The shown value is the OS's, not the saved one.
+            // The shown value is the OS's, not the saved one; except while
+            // the organization keeps the app running, which says nothing
+            // about the person's own choice.
+            if store.status.peek().as_ref().is_some_and(|s| s.locked) {
+                return;
+            }
             let autostart = read_platform.autostart();
             detach(async move {
                 if let Some(on) = autostart.await

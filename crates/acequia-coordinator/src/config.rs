@@ -88,6 +88,14 @@
 //! burst = 60
 //! failed_auth_per_minute = 30
 //!
+//! # Operations metrics (OpenMetrics) on a listener of their own, never
+//! # on the web endpoint. Off by default; loopback only unless `allow`
+//! # names other client networks.
+//! [metrics]
+//! enabled = true
+//! listen = "127.0.0.1:9447"
+//! allow = ["127.0.0.1/32", "::1/128"]
+//!
 //! [[providers]]
 //! id = "google"
 //! name = "Google"
@@ -215,6 +223,9 @@ pub struct Config {
     /// The HTTP admin API on the web endpoint.
     #[config(merge = "deep")]
     pub api: ApiConfig,
+    /// Operations metrics.
+    #[config(merge = "deep")]
+    pub metrics: MetricsConfig,
     /// Identity providers, in the order sign-in buttons show them.
     pub providers: Option<Vec<ProviderConfig>>,
 }
@@ -288,6 +299,19 @@ pub struct ApiConfig {
     /// Failed authentications one client address may make per minute
     /// before it is answered 429. Default: 30.
     pub failed_auth_per_minute: Option<u32>,
+}
+
+/// `[metrics]` section: OpenMetrics on a listener of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetricsConfig {
+    /// Serve `/metrics`. Default: false.
+    pub enabled: Option<bool>,
+    /// TCP address of the listener. Default: `127.0.0.1:9447`.
+    pub listen: Option<SocketAddr>,
+    /// Client networks (CIDR) answered; others get 403. Default: loopback
+    /// (`127.0.0.1/32`, `::1/128`).
+    pub allow: Option<Vec<String>>,
 }
 
 /// `providers.kind`.
@@ -607,6 +631,9 @@ pub enum ConfigError {
     /// An `api` limit is zero.
     #[error("api.{0} must be at least 1")]
     ApiZero(&'static str),
+    /// A metrics client network is not a network.
+    #[error("metrics.allow: `{0}` is not a network (address/prefix)")]
+    MetricsAllow(String),
     /// A trusted proxy is not a network.
     #[error("web.trusted_proxies: `{0}` is not a network (address/prefix)")]
     TrustedProxy(String),
@@ -725,6 +752,8 @@ pub struct Settings {
     pub enrollment: EnrollmentSettings,
     /// The HTTP admin API.
     pub api: crate::api::ApiSettings,
+    /// Where metrics are served; `None`: not at all.
+    pub metrics: Option<crate::metrics::MetricsSettings>,
 }
 
 /// Enrollment and sign-in settings with defaults applied.
@@ -827,6 +856,7 @@ impl Config {
         let mut serve = self.serve.resolve()?;
         self.netmap.apply(&mut serve)?;
         let api = resolve_api(&self.api, &self.web)?;
+        let metrics = resolve_metrics(&self.metrics)?;
         let enrollment = resolve_enrollment(
             &self.enrollment,
             &self.web,
@@ -863,8 +893,32 @@ impl Config {
             },
             enrollment,
             api,
+            metrics,
         })
     }
+}
+
+fn resolve_metrics(
+    config: &MetricsConfig,
+) -> Result<Option<crate::metrics::MetricsSettings>, ConfigError> {
+    if config.enabled != Some(true) {
+        return Ok(None);
+    }
+    let defaults = crate::metrics::MetricsSettings::default();
+    let allow = match &config.allow {
+        None => defaults.allow,
+        Some(networks) => networks
+            .iter()
+            .map(|text| {
+                text.parse()
+                    .map_err(|_| ConfigError::MetricsAllow(text.clone()))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    Ok(Some(crate::metrics::MetricsSettings {
+        listen: config.listen.unwrap_or(defaults.listen),
+        allow,
+    }))
 }
 
 fn resolve_api(

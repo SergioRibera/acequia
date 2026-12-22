@@ -75,6 +75,9 @@ pub struct Recorder {
     pub opened: RefCell<Vec<String>>,
     pub shared: RefCell<Vec<String>>,
     pub autostart: Cell<Option<bool>>,
+    /// Every `keep_running` asked for: (kept running, start with the
+    /// system).
+    pub kept: RefCell<Vec<(bool, bool)>>,
     /// The OS refuses autostart changes.
     pub autostart_fails: Cell<bool>,
     /// Text files handed to the share sheet, by name.
@@ -127,6 +130,14 @@ impl Platform for Recorder {
             return Box::pin(async { Err("el sistema lo rechazó".to_owned()) });
         }
         self.autostart.set(Some(on));
+        Box::pin(async { Ok(()) })
+    }
+    fn keep_running(
+        &self,
+        on: bool,
+        start_with_system: bool,
+    ) -> acequia::ui::shell::PlatformFuture<Result<(), String>> {
+        self.kept.borrow_mut().push((on, start_with_system));
         Box::pin(async { Ok(()) })
     }
     fn export_text(

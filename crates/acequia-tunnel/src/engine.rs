@@ -90,6 +90,8 @@ pub enum EngineError {
 #[derive(Debug, Default)]
 struct Counters {
     sent: AtomicU64,
+    sent_bytes: AtomicU64,
+    received_bytes: AtomicU64,
     segmented: AtomicU64,
     received: AtomicU64,
     unroutable: AtomicU64,
@@ -109,6 +111,10 @@ struct Counters {
 pub struct EngineStats {
     /// Packets handed to the data plane.
     pub sent: u64,
+    /// IP bytes of those packets.
+    pub sent_bytes: u64,
+    /// IP bytes of the packets written to the device.
+    pub received_bytes: u64,
     /// GSO super-packets read from the device and split into `sent`
     /// packets. Zero when the device has no offloads or a qdisc split them
     /// before the device.
@@ -417,6 +423,18 @@ impl Engine {
             .map(|at| at.saturating_duration_since(sent_at)))
     }
 
+    /// Flows in the connection table now.
+    #[must_use]
+    pub fn flows(&self) -> usize {
+        self.conntrack().len()
+    }
+
+    /// Bytes the gate holds now for peers being introduced or looked up.
+    #[must_use]
+    pub fn held_bytes(&self) -> usize {
+        self.gate().map_or(0, |gate| gate.held_bytes())
+    }
+
     /// The peers that carried traffic (either way) since the last call.
     #[must_use]
     pub fn take_touched(&self) -> Vec<DeviceId> {
@@ -432,6 +450,8 @@ impl Engine {
         let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         EngineStats {
             sent: get(&c.sent),
+            sent_bytes: get(&c.sent_bytes),
+            received_bytes: get(&c.received_bytes),
             segmented: get(&c.segmented),
             received: get(&c.received),
             unroutable: get(&c.unroutable),
@@ -739,6 +759,9 @@ impl Engine {
             self.counters
                 .received
                 .fetch_add(batch.len() as u64, Ordering::Relaxed);
+            self.counters
+                .received_bytes
+                .fetch_add(batch.bytes() as u64, Ordering::Relaxed);
             match self.frames {
                 FrameFormat::VirtioNet => {
                     coalescer.plan(&batch);
@@ -865,6 +888,9 @@ impl Engine {
         self.counters
             .sent
             .fetch_add(batch.len() as u64, Ordering::Relaxed);
+        self.counters
+            .sent_bytes
+            .fetch_add(batch.bytes() as u64, Ordering::Relaxed);
         batch.clear();
         Ok(())
     }
