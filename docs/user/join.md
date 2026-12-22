@@ -60,3 +60,13 @@ can read status, peers and logs.
 | You are already a member / another network | The device already holds that organization, or you are about to add a second network ([networks.md](networks.md)). |
 | Waiting for approval | An admin approves the device (`acequia-coordinator device approve`, or the app's approvals screen). |
 | `acequia: … denied` | Another local account holds this device; ask it, or an administrator, to act. |
+
+## Sending a diagnostics report
+
+When something does not work, send your admin (or support) a diagnostics
+report: in the app, Ajustes > Diagnóstico > Compartir diagnóstico, or
+`acequia diagnostics -o report.txt` on a computer. It holds versions, the
+platform, the connection's state, counters, peers by path, recent log lines,
+warnings and crashes. It never holds addresses, keys, invitations, links or
+the names looked up through DNS; the names of devices, people, groups and
+the network only when you turn on "Incluir nombres" (`--include-names`).

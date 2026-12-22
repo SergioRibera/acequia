@@ -504,8 +504,10 @@ Prometheus + Loki + Tempo compose file in `deploy/observability/`.
 
 ### 6.2 To add in acequia
 
-- Wire sismo into every binary (§3.1); the `[diagnostics]` config section;
-  "Export diagnostics" over IPC and provider messages.
+- Wire sismo into every binary (§3.1); the `[diagnostics]` config section.
+  ("Export diagnostics" exists without sismo: `Request::Diagnostics`,
+  `acequia diagnostics` and M21b, see AGENTS.md 2026-12-21; the flight
+  ring would join that report.)
 - Move `engine::Counters`, `ZudpStats`, `dns::Stats` and `LocalDnsStats`
   onto the registry, with the per-batch tally and per-queue shards; add byte
   counters per path and scope.
