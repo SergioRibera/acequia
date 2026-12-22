@@ -63,6 +63,7 @@ use crate::engine::{BatchSize, GateConfig, QueueReader, QueueWriter};
 use crate::filter::ConntrackConfig;
 use crate::logs::LogRing;
 use crate::posture::{ClientOnly, PostureProbe};
+use crate::state::networks::NetworkStore;
 use crate::state::{StateDir, StateError};
 use crate::status::{Audience, EventSink, HostReport, Shared};
 
@@ -549,6 +550,21 @@ impl TunnelNode {
     #[must_use]
     pub fn saved_want_up(state_dir: &std::path::Path) -> bool {
         driver::saved_want_up(&StateDir::from(state_dir.to_path_buf()))
+    }
+
+    /// The saved networks as the node under `state_dir` answers
+    /// `Request::Networks`, read from its files without running it: the
+    /// app shows them while its tunnel is stopped. None when the files
+    /// cannot be read.
+    #[must_use]
+    pub fn saved_networks(state_dir: &std::path::Path) -> acequia_ipc::Networks {
+        let store = NetworkStore::of(&StateDir::from(state_dir.to_path_buf()));
+        let index = store.index().unwrap_or_else(|error| {
+            tracing::warn!(%error, "the saved networks cannot be read");
+            Vec::new()
+        });
+        let active = store.active().ok().flatten();
+        crate::saved::view(&store, &index, active)
     }
 
     /// Answers a message from the app ([`AppMessage`], encoded): a

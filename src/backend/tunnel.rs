@@ -84,6 +84,11 @@ pub trait OsTunnel: Send + Sync + std::fmt::Debug + 'static {
     fn stop(&self) -> OsFuture<'_, ()>;
     /// What the tunnel's process saved about the device.
     fn saved(&self) -> SavedDevice;
+    /// The networks the tunnel saved, read from its files while it does not
+    /// run; none where they cannot be read from the app's process.
+    fn saved_networks(&self) -> acequia_ipc::Networks {
+        acequia_ipc::Networks::default()
+    }
 }
 
 /// Why the tunnel could not be reached.
@@ -244,6 +249,9 @@ impl Tunnel {
                 Ok(Reply::Status(Box::new(status)))
             }
             Request::Down | Request::Logout => Ok(Reply::Done),
+            // The saved networks are files the tunnel keeps: shown as they
+            // are, the active one included, while the tunnel is stopped.
+            Request::Networks => Ok(Reply::Networks(Box::new(self.os.saved_networks()))),
             // A link is read without the tunnel; the registration is the
             // last one the tunnel reported.
             Request::InspectInvite(link) => {
@@ -256,7 +264,7 @@ impl Tunnel {
                 Ok(Reply::Invite(Box::new(InvitePreview::new(
                     link,
                     &login,
-                    &acequia_ipc::Networks::default(),
+                    &self.os.saved_networks(),
                 ))))
             }
             _ => Err(IpcError::Offline),
@@ -627,6 +635,11 @@ mod phone {
                 registered,
                 wants_up,
             }
+        }
+
+        #[cfg(target_os = "android")]
+        fn saved_networks(&self) -> acequia_ipc::Networks {
+            acequia_tunnel::mobile::saved_networks()
         }
     }
 }

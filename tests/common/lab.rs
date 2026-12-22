@@ -301,6 +301,10 @@ impl OsTunnel for LabOs {
             wants_up: TunnelNode::saved_want_up(&self.state),
         }
     }
+
+    fn saved_networks(&self) -> acequia_ipc::Networks {
+        TunnelNode::saved_networks(&self.state)
+    }
 }
 
 /// One tunnel node of the lab.
@@ -422,6 +426,23 @@ impl Lab {
     /// it through the real phone transport; returns its backend and an
     /// invitation link to the lab named "Laboratorio".
     #[must_use]
+    /// The app opened again on the last [`fresh_phone`](Self::fresh_phone):
+    /// a new transport and backend over the same tunnel state, as after
+    /// the app's process was closed.
+    pub fn reopen_phone(&self) -> BackendHandle {
+        let os = self
+            .fresh
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .cloned()
+            .expect("a fresh phone");
+        let cache = os.state.with_file_name("tunnel-status");
+        let transport: Arc<dyn Transport> =
+            TunnelTransport::with(Arc::clone(&os) as Arc<dyn OsTunnel>, cache);
+        BackendHandle(std::rc::Rc::new(IpcBackend::new(Client::from(transport))))
+    }
+
     pub fn fresh_phone(&self) -> (BackendHandle, String) {
         let dir = tempfile::tempdir().expect("a directory");
         let os = Arc::new(LabOs {

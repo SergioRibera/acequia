@@ -450,3 +450,40 @@ fn lab_join_from_a_link_reaches_done() {
     h.click_toggle_of("Desconectado");
     crate::shows_in_time(&mut h, "Conectado", Duration::from_secs(30));
 }
+
+/// A phone turned off and opened again shows its saved network as the
+/// tunnel saved it, not as if it had none, before anything starts it.
+#[test]
+fn lab_a_reopened_phone_shows_its_network_while_off() {
+    use std::time::Duration;
+
+    let lab = Lab::start();
+    let (backend, link) = lab.fresh_phone();
+    let mut opts = phone(None);
+    opts.links.push(link);
+    let mut h = Harness::with_backend(opts, backend);
+    crate::shows_in_time(&mut h, "Unirme a Laboratorio", Duration::from_secs(10));
+    h.platform
+        .device_name
+        .replace(Some("telefono-nuevo".to_owned()));
+    h.click("Unirme a Laboratorio");
+    crate::shows_in_time(&mut h, "telefono-nuevo", Duration::from_secs(3));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !h.has("Ya estás en Laboratorio") && std::time::Instant::now() < deadline {
+        if h.has("Continuar") {
+            h.click("Continuar");
+        }
+        h.wait(100);
+    }
+    crate::shows_in_time(&mut h, "Ya estás en Laboratorio", Duration::from_secs(30));
+    h.click("Ver la red");
+    crate::shows_in_time(&mut h, "Conectado", Duration::from_secs(10));
+    h.click_toggle_of("telefono-nuevo");
+    crate::shows_in_time(&mut h, "Desconectado", Duration::from_secs(10));
+    drop(h);
+
+    let mut h = Harness::with_backend(phone(None), lab.reopen_phone());
+    crate::shows_in_time(&mut h, "Desconectado", Duration::from_secs(10));
+    assert!(h.has_part("Laboratorio"), "{:?}", h.texts());
+    assert!(!h.has_part("Sin red activa"), "{:?}", h.texts());
+}

@@ -84,6 +84,14 @@ pub fn wants_up() -> bool {
     TunnelNode::saved_want_up(&state_dir())
 }
 
+/// The saved networks as the tunnel would answer them, read from its
+/// files: the app shows them while the tunnel is stopped (same directories
+/// in every process of the app, files replaced whole).
+#[must_use]
+pub fn saved_networks() -> acequia_ipc::Networks {
+    TunnelNode::saved_networks(&state_dir())
+}
+
 /// The tunnel's state directory, the same in every process of the app.
 fn state_dir() -> std::path::PathBuf {
     istmo_core::path::state_dir().join("tunnel")
