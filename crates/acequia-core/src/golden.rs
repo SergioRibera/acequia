@@ -26,7 +26,13 @@ use std::path::Path;
 
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
 
-use crate::{CoordinatorKey, InviteCode, LocalId, OrgId, OrgSigningKey, wire};
+use std::net::IpAddr;
+use std::num::NonZeroU16;
+
+use crate::{
+    CoordinatorEndpoint, CoordinatorKey, EndpointHost, InviteCode, InviteLink, LocalId, OrgDomain,
+    OrgId, OrgSigningKey, wire,
+};
 
 /// Environment variable that makes [`check`] append missing fixtures.
 pub const UPDATE_ENV: &str = "ACEQUIA_UPDATE_GOLDEN";
@@ -320,6 +326,7 @@ impl Candidates {
             CoordinatorKey::from([5; 32]).to_string(),
             "http://127.0.0.1:1/a".to_owned(),
             "a".repeat(43),
+            invite_link(&invite),
         ];
         let mut bytes: Vec<Vec<u8>> = [32, 16, 64, 20, 8, 4, 24, 12]
             .into_iter()
@@ -328,6 +335,28 @@ impl Candidates {
         bytes.push(key.as_bytes().to_vec());
         Self { strings, bytes }
     }
+}
+
+fn invite_link(code: &InviteCode) -> String {
+    let endpoint = CoordinatorEndpoint::new(
+        EndpointHost::Ip(IpAddr::from([192, 0, 2, 1])),
+        NonZeroU16::MIN,
+    );
+    OrgDomain::try_from("a.example".to_owned())
+        .ok()
+        .and_then(|domain| {
+            InviteLink::new(
+                code.clone(),
+                None,
+                domain,
+                signing_key().public_key(),
+                vec![endpoint],
+                CoordinatorKey::from([5; 32]),
+            )
+            .ok()
+        })
+        .map(|link| link.to_string())
+        .unwrap_or_default()
 }
 
 const INTEGERS: [u64; 7] = [1, 0, 32, 2, 128, 7, 255];

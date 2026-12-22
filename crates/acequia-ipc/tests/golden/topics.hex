@@ -1,0 +1,3 @@
+# IPC protocol 1: the topics of a subscription (codec::encode).
+# Frozen (docs/compatibility.md): lines are appended, never changed.
+default 0101010101
