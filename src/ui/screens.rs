@@ -216,7 +216,7 @@ pub fn failure(err: &BackendError, retry: impl Fn() + 'static) -> Element {
         ),
         BackendError::CoordinatorUnreachable => (
             t!("app-no-connection-to-coordinator"),
-            t!("app-nothing-was-applied-try-again-in").to_owned(),
+            t!("app-shown-while-connected").to_owned(),
         ),
         BackendError::TimedOut => (
             t!("app-acequia-didn-t-answer-in-time"),
