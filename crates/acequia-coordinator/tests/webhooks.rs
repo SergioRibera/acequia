@@ -79,6 +79,7 @@ on_every_backend!(
     tests_retries_and_rotations,
     the_api_reads_webhooks_with_audit_read,
     requests_approvals_and_expiring_tokens_emit_their_events,
+    a_new_integrations_key_reseals_every_secret,
 );
 
 /// One request a receiver got.
@@ -1578,4 +1579,109 @@ async fn requests_approvals_and_expiring_tokens_emit_their_events(h: Harness) {
             .unwrap()
             .contains("mona")
     );
+}
+
+/// `integrations-key rotate`: every secret (current and the one a rotation
+/// keeps for 24 hours) is re-sealed under the new key in one transaction,
+/// replicas must be stopped, the old key stops working and deliveries keep
+/// the same signatures; running it again changes nothing.
+async fn a_new_integrations_key_reseals_every_secret(h: Harness) {
+    let (hooks, old) = hooks(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    let receiver = Receiver::start().await;
+    let (rotated_hook, _) = olga
+        .webhook(
+            &hooks,
+            spec("rotated", &receiver.url, WebhookContent::default()),
+        )
+        .await;
+    let (_, plain_secret) = olga
+        .webhook(
+            &hooks,
+            spec(
+                "plain",
+                &format!("{}/other", receiver.url),
+                WebhookContent::default(),
+            ),
+        )
+        .await;
+    // One webhook holds a replaced secret too.
+    let rotated = olga
+        .call(
+            &hooks,
+            AdminCall::WebhookRotateSecret {
+                id: rotated_hook.id,
+            },
+        )
+        .await
+        .unwrap();
+    let AdminReply::WebhookSecret {
+        secret: current, ..
+    } = rotated
+    else {
+        panic!("unexpected {rotated:?}");
+    };
+    drop(hooks);
+
+    let new = IntegrationsKey::generate().unwrap();
+    let operator = h.replica().await;
+    // A registered replica blocks it, unless forced.
+    let replica = acequia_core::control::ReplicaId::random().unwrap();
+    operator
+        .heartbeat_replica(
+            replica,
+            "127.0.0.1:7447".parse().unwrap(),
+            None,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        operator
+            .reseal_integrations(&old, &new, std::time::Duration::from_secs(30), false)
+            .await,
+        Err(acequia_coordinator::Error::ReplicasRunning { count: 1 })
+    ));
+    operator.forget_replica(replica).await.unwrap();
+    let wrong = IntegrationsKey::generate().unwrap();
+    assert!(matches!(
+        operator
+            .reseal_integrations(&wrong, &new, std::time::Duration::from_secs(30), false)
+            .await,
+        Err(acequia_coordinator::Error::IntegrationsKeyMismatch)
+    ));
+    assert_eq!(
+        operator
+            .reseal_integrations(&old, &new, std::time::Duration::from_secs(30), false)
+            .await
+            .unwrap(),
+        acequia_coordinator::Reseal::Resealed { webhooks: 2 }
+    );
+    assert_eq!(
+        operator
+            .reseal_integrations(&old, &new, std::time::Duration::from_secs(30), false)
+            .await
+            .unwrap(),
+        acequia_coordinator::Reseal::Done
+    );
+
+    // The old key no longer starts a replica; the new one does.
+    assert!(matches!(
+        h.replica()
+            .await
+            .with_webhooks(old.clone(), WebhookDestinations::Any)
+            .await,
+        Err(acequia_coordinator::Error::IntegrationsKeyMismatch)
+    ));
+    let hooks = hooks_with(&h, &new, WebhookDestinations::Any).await;
+    receiver.clear();
+    olga.create_user(&hooks, "after-rotation").await;
+    drain(&hooks).await;
+    let got = receiver.got();
+    let to_rotated = got.iter().find(|r| r.path == "/hooks").unwrap();
+    let to_plain = got.iter().find(|r| r.path == "/hooks/other").unwrap();
+    // The same secrets sign: both of the rotated webhook's, the plain one's.
+    assert!(to_rotated.signed_by(current.expose()));
+    assert_eq!(to_rotated.header("webhook-signature").split(' ').count(), 2);
+    assert!(to_plain.signed_by(&plain_secret));
 }

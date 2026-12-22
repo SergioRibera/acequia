@@ -3,6 +3,7 @@
 mod access;
 mod backup;
 mod output;
+mod rotation;
 mod serve;
 mod tokens;
 mod webhooks;
@@ -63,6 +64,10 @@ enum Command {
         /// UDP address to listen on, overriding serve.listen.
         #[arg(long, value_name = "ADDR")]
         listen: Option<SocketAddr>,
+        /// Run where the coordinator is only a preview (Windows), as
+        /// `preview = true` does.
+        #[arg(long)]
+        preview: bool,
     },
     /// Print the first owner's invite that the first start wrote (or a new
     /// one with --new).
@@ -71,12 +76,20 @@ enum Command {
         #[arg(long)]
         new: bool,
     },
-    /// Print the coordinator key nodes pin.
+    /// Print the coordinator key nodes pin, or rotate it.
     CoordinatorKey {
         /// Create the key file first if it does not exist (copy the file to
         /// every replica instead of creating one per replica).
         #[arg(long)]
         create: bool,
+        /// A step of a key rotation (docs/ops/key-rotation.md).
+        #[command(subcommand)]
+        rotation: Option<rotation::KeyRotation>,
+    },
+    /// Rotate the key webhook secrets are sealed under.
+    IntegrationsKey {
+        #[command(subcommand)]
+        command: rotation::IntegrationsKeyCommand,
     },
     /// Back up the database and the key files beside it into a new
     /// directory (`backup <dir>`), or check a backup (`backup verify`).
@@ -471,6 +484,14 @@ enum NetmapCommand {
 /// Why a command failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
+    /// `serve` on Windows without the preview opt-in.
+    #[cfg(windows)]
+    #[error(
+        "the Windows coordinator is a preview: its key files inherit the state directory's ACL; \
+         pass `serve --preview` or set `preview = true` (ACEQUIA_COORDINATOR_PREVIEW=true) to run it \
+         anyway (docs/ops/install.md)"
+    )]
+    PreviewPlatform,
     /// The configuration is invalid.
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -583,9 +604,10 @@ impl Cli {
             state_dir: self.state_dir.clone(),
             log: self.log.clone(),
             listen: match &self.command {
-                Command::Serve { listen } => *listen,
+                Command::Serve { listen, .. } => *listen,
                 _ => None,
             },
+            preview: matches!(self.command, Command::Serve { preview: true, .. }),
         };
         let settings = Config::load(&file, self.config.is_some(), overrides)?.resolve(&paths)?;
         let filter = tracing_subscriber::EnvFilter::try_new(&settings.log).map_err(|source| {
@@ -615,7 +637,15 @@ impl Cli {
     pub(crate) async fn run(self, settings: Settings) -> Result<(), CliError> {
         let command = match self.command {
             Command::Init { domain } => return init(&settings, domain.as_deref()).await,
-            Command::CoordinatorKey { create } => return coordinator_key(&settings, create),
+            Command::CoordinatorKey {
+                rotation: Some(rotation),
+                ..
+            } => return rotation.run(&settings),
+            Command::CoordinatorKey {
+                create,
+                rotation: None,
+            } => return coordinator_key(&settings, create),
+            Command::IntegrationsKey { command } => return command.run(&settings).await,
             Command::Backup(args) => return args.run(&settings).await,
             Command::Restore { dir, force } => return backup::restore(&settings, dir, force).await,
             Command::SetupLink { new: false } => {

@@ -20,7 +20,7 @@ use acequia_ipc::{
 };
 use acequia_session::{Credentials, SessionConfig};
 
-use super::{Driver, NetworkPrefs, failed, known_coordinators};
+use super::{Driver, NetworkPrefs, failed, known_coordinators, next_coordinator_key};
 use crate::account::PendingJoin;
 use crate::dataplane::DataPlane;
 use crate::node::TunnelHost;
@@ -584,6 +584,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         };
         let config = SessionConfig {
             coordinators: known_coordinators(&dir),
+            next_coordinator_key: next_coordinator_key(&dir, identity.coordinator_key),
             compact: true,
             timeout: LEAVE_WAIT,
             socket_hook: self.host.socket_hook(),
@@ -666,6 +667,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         }
         let config = SessionConfig {
             coordinators: known_coordinators(&dir),
+            next_coordinator_key: next_coordinator_key(&dir, identity.coordinator_key),
             compact: true,
             socket_hook: self.host.socket_hook(),
             ..SessionConfig::new(identity.coordinator, identity.coordinator_key, keypair)

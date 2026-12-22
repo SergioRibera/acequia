@@ -10,7 +10,7 @@ use acequia_core::control::{
     ClientHello, ClientMessage, DecodeError, EndpointReport, Envelope, Keepalive, ProtocolVersion,
     RequestId, ResyncReason, ServerMessage,
 };
-use acequia_core::{CoordinatorEndpoint, OrgId, PostureReport, PostureRequired};
+use acequia_core::{CoordinatorEndpoint, CoordinatorKey, OrgId, PostureReport, PostureRequired};
 use bytes::Bytes;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
@@ -82,6 +82,8 @@ pub(crate) struct Connection {
     home: Option<OrgId>,
     last_heard: Instant,
     keepalive_seq: u64,
+    /// The key the coordinator authenticated with.
+    presented: Option<CoordinatorKey>,
 }
 
 impl Driver {
@@ -286,6 +288,18 @@ impl Driver {
         };
         self.connected = Some(address);
         self.connected_out.send_replace(Some(address));
+        if let Some(next) = self.config.next_coordinator_key
+            && connection.presented == Some(next)
+        {
+            // The coordinators finished rotating: the new key is the pinned
+            // one, the old one is no longer accepted.
+            tracing::info!(
+                "the coordinator authenticated with the announced next key; it replaces the pinned one"
+            );
+            self.config.coordinator_key = next;
+            self.config.next_coordinator_key = None;
+            self.emit(Event::CoordinatorKeyChanged(next)).await?;
+        }
         Ok(connection)
     }
 
@@ -487,6 +501,14 @@ impl Driver {
                     let host = self.connected.unwrap_or(self.config.coordinator).ip();
                     self.emit(Event::Relay(SocketAddr::new(host, port))).await?;
                 }
+                Action::NextCoordinatorKey(key) => {
+                    if key != self.config.coordinator_key
+                        && self.config.next_coordinator_key != Some(key)
+                    {
+                        self.config.next_coordinator_key = Some(key);
+                        self.emit(Event::NextCoordinatorKey(key)).await?;
+                    }
+                }
                 Action::Coordinators(list) => {
                     if let Some(connected) = self.connected {
                         self.targets.learn(connected, &list);
@@ -560,12 +582,17 @@ impl Connection {
         let coordinator_key = *config.coordinator_key.as_bytes();
         // Noise XX with the coordinator's key pinned: a coordinator that
         // answers with another key is told apart from one that does not
-        // answer (IK would only time out).
+        // answer (IK would only time out). During a rotation the next key
+        // is pinned too.
         let mut builder = Zudp::default()
             .bind_ip(bind)
             .port(0)
             .security(keypair)
-            .pin_remote_key(coordinator_key)
+            .pin_remote_key(coordinator_key);
+        if let Some(next) = config.next_coordinator_key {
+            builder = builder.pin_remote_key(*next.as_bytes());
+        }
+        let mut builder = builder
             .handshake_timeout(config.handshake_timeout)
             .peer_timeout(config.timeout);
         if let Some(hook) = &config.socket_hook {
@@ -588,7 +615,11 @@ impl Connection {
                 zudp::Error::KeyMismatch => End::Stop(Stop::CoordinatorKeyMismatch),
                 error => End::Retry(Disconnect::Transport(Arc::new(error))),
             })?;
+        let presented = socket
+            .peer_remote_static_key(peer)
+            .map(CoordinatorKey::from);
         Ok(Self {
+            presented,
             socket,
             peer,
             events,

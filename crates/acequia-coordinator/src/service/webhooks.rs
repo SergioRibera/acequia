@@ -94,6 +94,18 @@ pub(crate) fn actor() -> Option<Actor> {
     ACTOR.try_with(|actor| *actor).ok()
 }
 
+/// What [`Coordinator::reseal_integrations`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reseal {
+    /// The secrets of this many webhooks were re-sealed.
+    Resealed {
+        /// Webhooks.
+        webhooks: usize,
+    },
+    /// They were sealed under the new key already.
+    Done,
+}
+
 /// What one round of the delivery worker did.
 #[derive(Debug, Default)]
 pub struct DeliveryRound {
@@ -160,6 +172,76 @@ impl<C: Clock> Coordinator<C> {
             destinations,
         };
         Ok(self)
+    }
+
+    /// Re-seals every webhook secret, current and replaced, sealed under
+    /// `old` under `new`, and records `new` as the key replicas must hold,
+    /// in one transaction. Every replica must be stopped: one running
+    /// with `old` could no longer open the secrets. Running it again once
+    /// it committed changes nothing ([`Reseal::Done`]), so an interrupted
+    /// rotation can be finished.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ReplicasRunning`] when a replica heartbeat is younger than
+    /// `replica_expiry` (unless `force`), [`Error::IntegrationsKeyMismatch`]
+    /// when the stored check value is neither key's, [`Error::Unseal`] when
+    /// a secret does not open with `old`, [`Error::Randomness`],
+    /// [`Error::Store`].
+    pub async fn reseal_integrations(
+        &self,
+        old: &IntegrationsKey,
+        new: &IntegrationsKey,
+        replica_expiry: std::time::Duration,
+        force: bool,
+    ) -> Result<Reseal, Error> {
+        let now = self.now();
+        let secs = i64::try_from(replica_expiry.as_secs()).unwrap_or(i64::MAX);
+        let mut tx = self.store.write().await?;
+        tx.expire_replicas(self.org, Timestamp(now.0.saturating_sub(secs)))
+            .await?;
+        let running = tx.replicas(self.org).await?.len();
+        if running > 0 && !force {
+            return Err(Error::ReplicasRunning { count: running });
+        }
+        let (old_check, new_check) = (old.check(), new.check());
+        match tx.integrations_key_check(self.org).await? {
+            Some(stored) if stored.as_slice() == new_check.as_slice() => return Ok(Reseal::Done),
+            Some(stored) if stored.as_slice() == old_check.as_slice() => {}
+            // No replica ever started with webhooks: nothing is sealed.
+            None => {}
+            Some(_) => return Err(Error::IntegrationsKeyMismatch),
+        }
+        let sealed = tx.sealed_webhook_secrets(self.org).await?;
+        let count = sealed.len();
+        for (id, secret, previous) in sealed {
+            let local = id.local();
+            let context = local.as_bytes();
+            let secret = new
+                .seal(context, &old.open(context, &secret)?)
+                .map_err(Error::Randomness)?;
+            let previous = previous
+                .map(|previous| {
+                    let plain = old.open(context, &previous)?;
+                    new.seal(context, &plain).map_err(Error::Randomness)
+                })
+                .transpose()?;
+            tx.reseal_webhook_secrets(id, &secret, previous.as_deref())
+                .await?;
+        }
+        if !tx
+            .replace_integrations_key_check(self.org, &old_check, &new_check)
+            .await?
+            && !tx.set_integrations_key_check(self.org, &new_check).await?
+        {
+            return Err(Error::IntegrationsKeyMismatch);
+        }
+        tx.commit().await?;
+        tracing::info!(
+            webhooks = count,
+            "webhook secrets re-sealed under the new integrations key"
+        );
+        Ok(Reseal::Resealed { webhooks: count })
     }
 
     pub(crate) fn integrations_key(&self) -> Result<&IntegrationsKey, Error> {

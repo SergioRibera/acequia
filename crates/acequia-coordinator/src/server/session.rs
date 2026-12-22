@@ -24,11 +24,12 @@ use acequia_core::control::{
     Connect, ConnectOutcome, ConnectResult, ControlError, CoordinatorList, DecodeError,
     EndpointReport, Enroll, Envelope, Forget, HeldPair, Incoming, InviteRejection, LoginCall,
     LoginRejection, LoginReply, LoginRequest, LoginResponse, Lookup, LookupAnswer, LookupResult,
-    NetmapAck, NetmapChunk, NetmapPayload, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion,
-    RedeemInvite, RelayOffer, ServerHello, ServerMessage, TransferId, encode_value, split,
+    NetmapAck, NetmapChunk, NetmapPayload, NextCoordinatorKey, OnDemand, OnDemandPeer,
+    PeerEndpoints, ProtocolVersion, RedeemInvite, RelayOffer, ServerHello, ServerMessage,
+    TransferId, encode_value, split,
 };
 use acequia_core::{
-    DeviceId, DevicePublicKey, NetmapVersion, OrgId, PostureReport, PostureRequired,
+    CoordinatorKey, DeviceId, DevicePublicKey, NetmapVersion, OrgId, PostureReport, PostureRequired,
 };
 use bytes::Bytes;
 use tokio::sync::mpsc;
@@ -321,6 +322,8 @@ pub(super) struct Session<C> {
     transfers: u64,
     /// The coordinator list last sent to the node.
     coordinators: Option<Arc<CoordinatorList>>,
+    /// The next coordinator key last announced to the node.
+    next_key: Option<CoordinatorKey>,
 }
 
 impl<C: Clock + 'static> Session<C> {
@@ -348,6 +351,7 @@ impl<C: Clock + 'static> Session<C> {
             phase: Phase::Hello,
             transfers: 0,
             coordinators: None,
+            next_key: None,
         }
     }
 
@@ -621,7 +625,10 @@ impl<C: Clock + 'static> Session<C> {
             (_, ClientMessage::Keepalive(probe)) => {
                 match self.send(ServerMessage::Keepalive(probe)).await {
                     // The replica set may have changed since it was told.
-                    Flow::Continue => self.offer_coordinators().await,
+                    Flow::Continue => match self.offer_coordinators().await {
+                        Flow::Continue => self.offer_next_key().await,
+                        flow => flow,
+                    },
                     flow => flow,
                 }
             }
@@ -962,7 +969,9 @@ impl<C: Clock + 'static> Session<C> {
                 return Flow::Close;
             }
         }
-        if self.offer_coordinators().await != Flow::Continue {
+        if self.offer_coordinators().await != Flow::Continue
+            || self.offer_next_key().await != Flow::Continue
+        {
             return Flow::Close;
         }
         let flow = self.sync_from(have, "session").await;
@@ -1002,6 +1011,25 @@ impl<C: Clock + 'static> Session<C> {
         let message = ServerMessage::Coordinators((*current).clone());
         self.coordinators = Some(current);
         self.send(message).await
+    }
+
+    /// Tells a streaming node the key the coordinators are rotating to,
+    /// once per key.
+    async fn offer_next_key(&mut self) -> Flow {
+        if !matches!(self.phase, Phase::Streaming(_)) {
+            return Flow::Continue;
+        }
+        let Some(key) = self.shared.next_key() else {
+            return Flow::Continue;
+        };
+        if self.next_key == Some(key) {
+            return Flow::Continue;
+        }
+        self.next_key = Some(key);
+        self.send(ServerMessage::NextCoordinatorKey(NextCoordinatorKey {
+            key,
+        }))
+        .await
     }
 
     /// Rechecks `pairs` against the current policy: pairs whose entry or

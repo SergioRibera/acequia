@@ -1025,6 +1025,68 @@ impl Tx {
             .get_opt_blob("integrations_key_check")
     }
 
+    /// Every webhook's sealed secrets: id, current and replaced one.
+    pub(crate) async fn sealed_webhook_secrets(
+        &mut self,
+        org: OrgId,
+    ) -> Result<Vec<(WebhookId, Vec<u8>, Option<Vec<u8>>)>, StoreError> {
+        let rows = sqlx::query("SELECT id, secret, previous_secret FROM webhooks WHERE org = $1")
+            .bind(org_blob(org))
+            .fetch_all(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("read sealed webhook secrets"))?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.get_id(org, "id")?,
+                    row.get_blob("secret")?,
+                    row.get_opt_blob("previous_secret")?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Replaces a webhook's sealed secrets with the same secrets sealed
+    /// under another key.
+    pub(crate) async fn reseal_webhook_secrets(
+        &mut self,
+        id: WebhookId,
+        secret: &[u8],
+        previous: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE webhooks SET secret = $3, previous_secret = $4 WHERE org = $1 AND id = $2",
+        )
+        .bind(org_blob(id.org()))
+        .bind(local_blob(id))
+        .bind(secret)
+        .bind(previous)
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("reseal a webhook secret"))?;
+        Ok(())
+    }
+
+    /// Replaces the stored check value `old` with `new`; whether it did.
+    pub(crate) async fn replace_integrations_key_check(
+        &mut self,
+        org: OrgId,
+        old: &[u8],
+        new: &[u8],
+    ) -> Result<bool, StoreError> {
+        let done = sqlx::query(
+            "UPDATE orgs SET integrations_key_check = $3 \
+             WHERE id = $1 AND integrations_key_check = $2",
+        )
+        .bind(org_blob(org))
+        .bind(old)
+        .bind(new)
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("replace the integrations key check"))?;
+        Ok(done.rows_affected() == 1)
+    }
+
     /// Stores the check value when none is stored; whether it did.
     pub(crate) async fn set_integrations_key_check(
         &mut self,

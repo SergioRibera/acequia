@@ -39,8 +39,8 @@ use tokio::time::Instant;
 
 use super::tunnel::Retarget;
 use super::{
-    NetworkChange, Node, failed, held_view, known_coordinators, preferences, self_device,
-    system_device_name,
+    NetworkChange, Node, failed, held_view, known_coordinators, next_coordinator_key, preferences,
+    self_device, system_device_name,
 };
 use crate::dataplane::{Attach, DataPlane};
 use crate::state::{Identity, NetworkPrefs, SavedNetwork, Standing};
@@ -376,7 +376,12 @@ impl<D: DataPlane> Node<D> {
                 .map_err(|error| failed(&error))?;
         }
         let keypair = self.registration_keypair()?;
-        let config = self.session_config(adding.coordinator, keypair, adding.coordinators.clone());
+        let config = self.session_config(
+            adding.coordinator,
+            keypair,
+            adding.coordinators.clone(),
+            None,
+        );
         self.shared.update(|core| {
             core.last_error = None;
             core.join_error = None;
@@ -840,7 +845,9 @@ impl<D: DataPlane> Node<D> {
                 address: identity.coordinator,
                 key: identity.coordinator_key,
             };
-            let config = self.session_config(coordinator, keypair, known_coordinators(&state));
+            let next = next_coordinator_key(&state, coordinator.key);
+            let config =
+                self.session_config(coordinator, keypair, known_coordinators(&state), next);
             self.leaves.spawn(async move {
                 match acequia_session::dormant::leave(&config, identity.device, identity.org_key)
                     .await
@@ -920,7 +927,8 @@ impl<D: DataPlane> Node<D> {
             address: identity.coordinator,
             key: identity.coordinator_key,
         };
-        let config = self.session_config(coordinator, keypair, known_coordinators(&state));
+        let next = next_coordinator_key(&state, coordinator.key);
+        let config = self.session_config(coordinator, keypair, known_coordinators(&state), next);
         self.checks.spawn(async move {
             let result = saved::probe(config, &identity).await;
             CheckDone { id, result }

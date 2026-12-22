@@ -65,6 +65,30 @@ impl CoordinatorService for Service {
     }
 }
 
+/// The Windows coordinator is a preview for 1.0: its key files inherit the
+/// state directory's ACL (istmo has no owner-only ACL helper yet), so it
+/// runs only when the operator opts in.
+#[cfg(windows)]
+fn refuse_preview_platform(settings: &Settings) -> Result<(), CliError> {
+    if settings.preview {
+        tracing::warn!(
+            "the Windows coordinator is a preview: key files inherit the state directory's ACL"
+        );
+        Ok(())
+    } else {
+        Err(CliError::PreviewPlatform)
+    }
+}
+
+#[cfg(not(windows))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the Windows check; other platforms are supported"
+)]
+fn refuse_preview_platform(_settings: &Settings) -> Result<(), CliError> {
+    Ok(())
+}
+
 /// Runs the server under the service host until a stop is requested.
 pub(super) fn run(settings: Settings) -> Result<(), CliError> {
     let RuntimeInit { runtime, outbound } =
@@ -94,6 +118,7 @@ pub(super) fn run(settings: Settings) -> Result<(), CliError> {
 }
 
 async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError> {
+    refuse_preview_platform(settings)?;
     // First start of a packaged coordinator: no `init` was run.
     {
         // SQLite creates the database file, not its directory.
@@ -123,7 +148,8 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
     };
     let server = Server::bind(Arc::clone(&admin), &key, settings.serve.clone())
         .await?
-        .with_blocklist_refresh(fetcher(settings)?);
+        .with_blocklist_refresh(fetcher(settings)?)
+        .with_next_key_file(settings.transport_key_file.next());
     let web =
         web.map(|web| web.with_api(Api::from(settings.api.clone()).with_router(server.router())));
     tracing::info!(

@@ -49,8 +49,8 @@ pub use users::ClaimTarget;
 pub use webhooks::{
     DELIVERY_RETENTION_SECS, DeliveryRound, FAILING_NOTICE_AFTER_SECS, HELD_MAX, LEASE_SECS,
     MAX_ATTEMPTS, PAUSE_AFTER_EVENTS, PAUSE_AFTER_SECS, PAYLOAD_MAX, REPLICA_IN_FLIGHT,
-    RETRY_DELAYS, ROTATION_GRACE_SECS, RUNTIME_WINDOW_SECS, SECRET_CLAIM_SECS, WEBHOOK_IN_FLIGHT,
-    WebhookDestinations, next_delay, secret as webhook_secret,
+    RETRY_DELAYS, ROTATION_GRACE_SECS, RUNTIME_WINDOW_SECS, Reseal, SECRET_CLAIM_SECS,
+    WEBHOOK_IN_FLIGHT, WebhookDestinations, next_delay, secret as webhook_secret,
 };
 
 use crate::error::Error;

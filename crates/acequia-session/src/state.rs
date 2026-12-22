@@ -66,6 +66,8 @@ pub(crate) enum Action {
     Relay(u16),
     /// The organization's coordinators, as the connected one lists them.
     Coordinators(acequia_core::control::CoordinatorList),
+    /// The key the coordinators are rotating to.
+    NextCoordinatorKey(acequia_core::CoordinatorKey),
 }
 
 /// The answer to a request.
@@ -345,6 +347,9 @@ impl State {
             ServerMessage::PostureRequired(required) => Ok(vec![Action::PostureRequired(required)]),
             ServerMessage::Relay(offer) => Ok(vec![Action::Relay(offer.port)]),
             ServerMessage::Coordinators(list) => Ok(vec![Action::Coordinators(list)]),
+            ServerMessage::NextCoordinatorKey(next) => {
+                Ok(vec![Action::NextCoordinatorKey(next.key)])
+            }
             ServerMessage::Approval(approval) => Ok(vec![Action::Emit(Event::Approval(approval))]),
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
@@ -956,7 +961,8 @@ mod tests {
                 | Action::Notice(_)
                 | Action::PostureRequired(_)
                 | Action::Relay(_)
-                | Action::Coordinators(_) => None,
+                | Action::Coordinators(_)
+                | Action::NextCoordinatorKey(_) => None,
             })
             .collect()
     }
@@ -972,7 +978,8 @@ mod tests {
                 | Action::Notice(_)
                 | Action::PostureRequired(_)
                 | Action::Relay(_)
-                | Action::Coordinators(_) => None,
+                | Action::Coordinators(_)
+                | Action::NextCoordinatorKey(_) => None,
             })
             .collect()
     }
@@ -1168,7 +1175,8 @@ mod tests {
             | Action::Notice(_)
             | Action::PostureRequired(_)
             | Action::Relay(_)
-            | Action::Coordinators(_) => None,
+            | Action::Coordinators(_)
+            | Action::NextCoordinatorKey(_) => None,
         })
     }
 

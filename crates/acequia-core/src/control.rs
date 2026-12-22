@@ -49,9 +49,9 @@ pub use on_demand::{
 pub use replica::{ReplicaId, ReplicaMessage, SessionClaim};
 
 use crate::{
-    CoordinatorEndpoint, DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapDelta,
-    NetmapVersion, OrgDomain, OrgPublicKey, PostureReport, PostureRequired, SignedDeviceRecord,
-    UserId,
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap,
+    NetmapDelta, NetmapVersion, OrgDomain, OrgPublicKey, PostureReport, PostureRequired,
+    SignedDeviceRecord, UserId,
 };
 
 /// Version of the control protocol.
@@ -211,6 +211,20 @@ pub enum ServerMessage {
     /// where the node reconnects when the replica holding its session goes
     /// away; sent after identification and whenever the set changes.
     Coordinators(CoordinatorList),
+    /// The coordinator key the organization is rotating to: the node keeps
+    /// it next to the pinned one and accepts either from now on, so it
+    /// reaches the replicas once they serve with it. Sent after
+    /// identification while a rotation is under way.
+    NextCoordinatorKey(NextCoordinatorKey),
+}
+
+/// The transport key the coordinators move to
+/// ([`ServerMessage::NextCoordinatorKey`]). It arrives over the session the
+/// pinned key authenticated, so it is as trustworthy as that key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct NextCoordinatorKey {
+    /// The new key.
+    pub key: CoordinatorKey,
 }
 
 /// The public control endpoints of an organization's coordinators

@@ -63,7 +63,9 @@ use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
 use acequia_core::control::{Approval, PeerEndpoints};
-use acequia_core::{CoordinatorEndpoint, DeviceId, DeviceName, Netmap, OrgId, StaticKeypair};
+use acequia_core::{
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, Netmap, OrgId, StaticKeypair,
+};
 use acequia_dns::{
     FetchConfig, Fetcher, MeshDomains, MeshLookup, Resolver, ResolverConfig, Upstreams,
 };
@@ -1208,7 +1210,8 @@ impl<D: DataPlane> Node<D> {
         held: Held,
         coordinators: Vec<CoordinatorEndpoint>,
     ) {
-        let config = self.session_config(coordinator, keypair, coordinators);
+        let next = next_coordinator_key(&self.state, coordinator.key);
+        let config = self.session_config(coordinator, keypair, coordinators, next);
         let (session, events) = Session::resume(config, credentials, held);
         let session = Arc::new(session);
         let shared = Arc::clone(&self.shared);
@@ -1230,6 +1233,30 @@ impl<D: DataPlane> Node<D> {
             .update(|core| core.session = SessionState::Connecting);
     }
 
+    /// Keeps the key the coordinators announced they rotate to (`next`),
+    /// or adopts the one a coordinator authenticated with (`adopted`).
+    fn next_coordinator_key(
+        &mut self,
+        next: Option<CoordinatorKey>,
+        adopted: Option<CoordinatorKey>,
+    ) {
+        if let Some(key) = next
+            && let Err(error) = self.state.save_next_coordinator_key(Some(key))
+        {
+            tracing::warn!(error = %error_chain(&error), "cannot save the next coordinator key");
+        }
+        if let Some(key) = adopted {
+            match self.state.adopt_coordinator_key(key) {
+                Ok(Some(identity)) => self.identity = Some(identity),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(
+                    error = %error_chain(&error),
+                    "cannot save the new coordinator key"
+                ),
+            }
+        }
+    }
+
     /// A session with `coordinator` as `keypair`, the organization's other
     /// `coordinators` tried after it, tuned by the configuration.
     fn session_config(
@@ -1237,10 +1264,12 @@ impl<D: DataPlane> Node<D> {
         coordinator: CoordinatorTarget,
         keypair: StaticKeypair,
         coordinators: Vec<CoordinatorEndpoint>,
+        next_coordinator_key: Option<CoordinatorKey>,
     ) -> SessionConfig {
         let tuning = self.settings.session;
         SessionConfig {
             coordinators,
+            next_coordinator_key,
             keepalive: tuning.keepalive,
             timeout: tuning.timeout,
             backoff_initial: tuning.backoff_initial,
@@ -1366,6 +1395,14 @@ impl<D: DataPlane> Node<D> {
             Event::Relay(address) => {
                 self.relay = Some(address);
                 self.offer_relay();
+                return;
+            }
+            Event::NextCoordinatorKey(key) => {
+                self.next_coordinator_key(Some(key), None);
+                return;
+            }
+            Event::CoordinatorKeyChanged(key) => {
+                self.next_coordinator_key(None, Some(key));
                 return;
             }
             Event::Disconnected(reason) => {
@@ -2008,6 +2045,21 @@ fn failed(error: &StateError) -> IpcError {
 /// the pretty host name, computer name or host name), made a DNS label:
 /// what a join asks for when neither the request nor the configuration
 /// names the device.
+/// The key the network's coordinators announced they rotate to, unless it
+/// is `pinned` already; none when the file cannot be read.
+pub(crate) fn next_coordinator_key(
+    state: &StateDir,
+    pinned: CoordinatorKey,
+) -> Option<CoordinatorKey> {
+    state
+        .next_coordinator_key()
+        .unwrap_or_else(|error| {
+            tracing::warn!(error = %error_chain(&error), "the saved next coordinator key is not used");
+            None
+        })
+        .filter(|next| *next != pinned)
+}
+
 /// The coordinators saved for the network in `state`, tried after the
 /// one its identity names; none when the file cannot be read.
 pub(crate) fn known_coordinators(state: &StateDir) -> Vec<CoordinatorEndpoint> {

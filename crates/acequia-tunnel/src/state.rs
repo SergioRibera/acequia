@@ -18,8 +18,13 @@
 //!   knew them (those an invite or open link named, then the lists
 //!   coordinators send), so a restart can reach another replica when the
 //!   one in `identity` is down.
+//! - `next-coordinator-key`: the transport key the organization's
+//!   coordinators announced they are rotating to, accepted next to the one
+//!   in `identity` until a coordinator authenticates with it (then it
+//!   replaces that one and the file goes).
 //!
-//! `identity`, `prefs`, `netmap`, `on-demand` and `coordinators` are a
+//! `identity`, `prefs`, `netmap`, `on-demand`, `coordinators` and
+//! `next-coordinator-key` are a
 //! magic line followed by postcard, written to a temporary file and
 //! renamed into place.
 //!
@@ -36,7 +41,7 @@ use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use acequia_core::control::{CoordinatorList, OnDemandPeer};
+use acequia_core::control::{CoordinatorList, NextCoordinatorKey, OnDemandPeer};
 use acequia_core::format::newer_version;
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, Netmap, OrgDomain, OrgPublicKey,
@@ -295,8 +300,58 @@ impl StateDir {
         write_file(&self.file(COORDINATORS), &list)
     }
 
+    /// The coordinator key the organization is rotating to, when its
+    /// coordinators announced one.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the file exists but cannot be used.
+    pub fn next_coordinator_key(&self) -> Result<Option<CoordinatorKey>, StateError> {
+        let next: Option<NextCoordinatorKey> =
+            optional(read_file(&self.file(NEXT_COORDINATOR_KEY), MAX_SMALL_FILE))?;
+        Ok(next.map(|next| next.key))
+    }
+
+    /// Saves the coordinator key the organization is rotating to, or
+    /// forgets it (`None`).
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`], or [`StateError::NewerVersion`] when a newer
+    /// acequia wrote the file (it is left as it is).
+    pub fn save_next_coordinator_key(&self, key: Option<CoordinatorKey>) -> Result<(), StateError> {
+        let file = self.file(NEXT_COORDINATOR_KEY);
+        if let Some(key) = key {
+            return write_file(&file, &NextCoordinatorKey { key });
+        }
+        // Read first: a newer acequia's file is not removed.
+        let _held: Option<NextCoordinatorKey> = optional(read_file(&file, MAX_SMALL_FILE))?;
+        remove_if_present(&file.path)
+    }
+
+    /// A coordinator authenticated with the announced next key: it becomes
+    /// the identity's pinned key and the next key is forgotten. Returns
+    /// the updated identity (`None` when there is none).
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the identity cannot be read or written.
+    pub fn adopt_coordinator_key(
+        &self,
+        key: CoordinatorKey,
+    ) -> Result<Option<Identity>, StateError> {
+        let Some(mut identity) = self.identity()? else {
+            return Ok(None);
+        };
+        identity.coordinator_key = key;
+        self.save_identity(&identity)?;
+        self.save_next_coordinator_key(None)?;
+        Ok(Some(identity))
+    }
+
     /// Forgets the identity, the device key, the netmap, the on-demand
-    /// pairs and the coordinators (logout). Preferences stay.
+    /// pairs, the coordinators and the next coordinator key (logout).
+    /// Preferences stay.
     ///
     /// # Errors
     ///
@@ -306,6 +361,7 @@ impl StateDir {
         remove_if_present(&self.file(NETMAP).path)?;
         remove_if_present(&self.file(ON_DEMAND).path)?;
         remove_if_present(&self.file(COORDINATORS).path)?;
+        remove_if_present(&self.file(NEXT_COORDINATOR_KEY).path)?;
         self.device_key().remove()
     }
 
@@ -343,6 +399,10 @@ const ON_DEMAND: Kind = Kind {
 const COORDINATORS: Kind = Kind {
     name: "coordinators",
     magic: b"acequia-coordinators v1\n",
+};
+const NEXT_COORDINATOR_KEY: Kind = Kind {
+    name: "next-coordinator-key",
+    magic: b"acequia-next-coordinator-key v1\n",
 };
 
 /// The `on-demand` file: the pairs and the node that held them.

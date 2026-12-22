@@ -1,5 +1,6 @@
 //! Golden files of the node's state directory (docs/compatibility.md):
-//! `identity`, `netmap`, `on-demand`, `coordinators`, `networks/index`,
+//! `identity`, `netmap`, `on-demand`, `coordinators`,
+//! `next-coordinator-key`, `networks/index`,
 //! `networks/active` and `device.key`, written by this version and read back by the real
 //! readers (what the next version must still read); and files a newer
 //! version wrote, refused and left untouched.
@@ -16,7 +17,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use acequia_core::control::{CoordinatorList, OnDemandPeer};
+use acequia_core::control::{CoordinatorList, NextCoordinatorKey, OnDemandPeer};
 use acequia_core::golden::{self, Form};
 use acequia_core::{DeviceId, Netmap, OrgId, StaticKeypair};
 use acequia_tunnel::state::networks::{NetworkStore, SavedNetwork};
@@ -139,6 +140,20 @@ fn on_demand_files() {
             let (node, _) = postcard::take_from_bytes::<DeviceId>(body(bytes)).unwrap();
             let pairs = state.on_demand(node)?;
             state.save_on_demand(node, &pairs)
+        },
+    );
+}
+
+#[test]
+fn next_coordinator_key_files() {
+    check_file::<NextCoordinatorKey>(
+        "next_coordinator_key.hex",
+        "State file `next-coordinator-key` (acequia-next-coordinator-key v1).",
+        "next-coordinator-key",
+        |state, next| state.save_next_coordinator_key(Some(next.key)).unwrap(),
+        |state, _| {
+            let key = state.next_coordinator_key()?;
+            state.save_next_coordinator_key(key)
         },
     );
 }
@@ -268,6 +283,16 @@ fn newer_files_are_refused_and_left_untouched() {
         "coordinators",
         "acequia-coordinators v9",
         &|state: &StateDir| state.save_coordinators(&[]),
+    );
+    check(
+        "next-coordinator-key",
+        "acequia-next-coordinator-key v9",
+        &|state: &StateDir| state.next_coordinator_key().map(drop),
+    );
+    check(
+        "next-coordinator-key",
+        "acequia-next-coordinator-key v9",
+        &|state: &StateDir| state.save_next_coordinator_key(None),
     );
     check(
         "networks/index",

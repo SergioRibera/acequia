@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
 use acequia_core::control::{Approval, Incoming, LookupKey, OnDemandPeer, PeerEndpoints};
 use acequia_core::{
-    CoordinatorEndpoint, DeviceId, DeviceName, OrgDomain, OrgId, OrgName, OrgPrefix, Peer,
-    StaticKeypair,
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, OrgDomain, OrgId, OrgName,
+    OrgPrefix, Peer, StaticKeypair,
 };
 use acequia_dns::{MeshDomains, MeshLookup, Resolver, Upstreams};
 use acequia_ipc::tunnel::StartOptions;
@@ -77,6 +77,21 @@ fn known_coordinators(state: &StateDir) -> Vec<CoordinatorEndpoint> {
         tracing::warn!(%error, "the saved coordinators are not used");
         Vec::new()
     })
+}
+
+/// The key the network's coordinators announced they rotate to, unless it
+/// is `pinned` already; none when the file cannot be read.
+pub(super) fn next_coordinator_key(
+    state: &StateDir,
+    pinned: CoordinatorKey,
+) -> Option<CoordinatorKey> {
+    state
+        .next_coordinator_key()
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "the saved next coordinator key is not used");
+            None
+        })
+        .filter(|next| *next != pinned)
 }
 
 /// What the user chose for one network, kept in its directory.
@@ -908,6 +923,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
     ) {
         let config = SessionConfig {
             coordinators,
+            next_coordinator_key: next_coordinator_key(&self.state, coordinator.key),
             outbound_budget: self.config.outbound_budget,
             compact: true,
             socket_hook: self.host.socket_hook(),
@@ -1066,6 +1082,20 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             Event::Relay(address) => {
                 self.relay = Some(address);
                 self.offer_relay();
+                return;
+            }
+            Event::NextCoordinatorKey(key) => {
+                if let Err(error) = self.state.save_next_coordinator_key(Some(key)) {
+                    tracing::warn!(%error, "cannot save the next coordinator key");
+                }
+                return;
+            }
+            Event::CoordinatorKeyChanged(key) => {
+                match self.state.adopt_coordinator_key(key) {
+                    Ok(Some(identity)) => self.identity = Some(identity),
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(%error, "cannot save the new coordinator key"),
+                }
                 return;
             }
             Event::Disconnected(reason) => {

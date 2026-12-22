@@ -132,8 +132,14 @@ pub struct SessionConfig {
     /// whichever one answers; [`Session::coordinators`] has the current
     /// list for the host to keep.
     pub coordinators: Vec<CoordinatorEndpoint>,
-    /// The coordinator's transport key; handshakes with any other key fail.
+    /// The coordinator's transport key; handshakes with any other key
+    /// (but [`Self::next_coordinator_key`]) fail.
     pub coordinator_key: CoordinatorKey,
+    /// The key the organization is rotating to, when a coordinator
+    /// announced one ([`Event::NextCoordinatorKey`]): accepted as well, and
+    /// once a coordinator presents it, it replaces
+    /// [`Self::coordinator_key`] ([`Event::CoordinatorKeyChanged`]).
+    pub next_coordinator_key: Option<CoordinatorKey>,
     /// This device's static key pair.
     pub keypair: StaticKeypair,
     /// Interval between keepalive probes.
@@ -194,6 +200,7 @@ impl SessionConfig {
             coordinator,
             coordinators: Vec::new(),
             coordinator_key,
+            next_coordinator_key: None,
             keypair,
             keepalive: Duration::from_secs(15),
             timeout: Duration::from_secs(45),
@@ -303,6 +310,15 @@ pub enum Event {
     /// host, with the coordinator key): the fallback path to peers the
     /// node cannot reach directly. Sent after every identification.
     Relay(SocketAddr),
+    /// The coordinators announced the key they are rotating to: keep it
+    /// with the network and pass it back as
+    /// [`SessionConfig::next_coordinator_key`]; it is accepted from now on.
+    NextCoordinatorKey(CoordinatorKey),
+    /// A coordinator authenticated with the announced next key: it is the
+    /// pinned key now (replace the one kept with the network) and the old
+    /// one is no longer accepted. Comes before the identification events of
+    /// that connection.
+    CoordinatorKeyChanged(CoordinatorKey),
     /// The connection ended; the session reconnects after a backoff.
     Disconnected(Disconnect),
     /// The session ended for good; no more events follow.

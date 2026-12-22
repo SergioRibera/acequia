@@ -54,7 +54,9 @@ use acequia_core::control::{
     ClientMessage, CoordinatorList, DecodeError, Envelope, ProtocolVersion, ReplicaId,
     ReplicaMessage, ServerMessage,
 };
-use acequia_core::{CoordinatorEndpoint, DeviceId, DevicePublicKey, OrgId, StaticKeypair};
+use acequia_core::{
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DevicePublicKey, OrgId, StaticKeypair,
+};
 
 use acequia_dns::Fetcher;
 use bytes::Bytes;
@@ -68,6 +70,7 @@ use router::LinkEndpoints;
 pub use router::measure_router;
 pub use router::{DeliverError, Router};
 
+use crate::keys::TransportKeyFile;
 use crate::model::Clock;
 use crate::{
     Affected, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, Coordinator, Dispatch, LiveReplica,
@@ -359,6 +362,11 @@ struct Shared<C> {
     /// The public control endpoints listed to nodes; replaced (never
     /// changed in place) when the live replicas change.
     coordinators: std::sync::RwLock<Arc<CoordinatorList>>,
+    /// The key the coordinators rotate to, while a rotation is under way:
+    /// announced to nodes. Replicas link only to replicas holding the same
+    /// key, so links between replicas restarted with the new key and those
+    /// not yet restarted wait for the restart to finish.
+    next_key: std::sync::RwLock<Option<CoordinatorKey>>,
 }
 
 impl<C> Shared<C> {
@@ -385,7 +393,31 @@ impl<C> Shared<C> {
             enrollments,
             logins,
             coordinators,
+            next_key: std::sync::RwLock::new(None),
         })
+    }
+
+    /// The key the coordinators rotate to, if a rotation is under way.
+    fn next_key(&self) -> Option<CoordinatorKey> {
+        match self.next_key.read() {
+            Ok(key) => *key,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
+
+    fn set_next_key(&self, key: Option<CoordinatorKey>) {
+        let mut current = match self.next_key.write() {
+            Ok(current) => current,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if *current != key {
+            if let Some(key) = key {
+                tracing::info!(next = %key, "rotating the coordinator key; announcing the next one");
+            } else {
+                tracing::info!("no coordinator key rotation under way");
+            }
+            *current = key;
+        }
     }
 
     /// The list nodes are told now.
@@ -439,6 +471,9 @@ pub struct Server<C> {
     /// The coordinator key's public half: the key replica links prove.
     replica_key: [u8; 32],
     relay: Option<relay::Relay>,
+    /// Where the key of a rotation under way lives, read at start and
+    /// every heartbeat.
+    next_key_file: Option<TransportKeyFile>,
 }
 
 impl<C> std::fmt::Debug for Server<C> {
@@ -518,7 +553,16 @@ impl<C: Clock + 'static> Server<C> {
             router,
             replica_key: *key.public(),
             relay,
+            next_key_file: None,
         })
+    }
+
+    /// Announces the key in `file` to nodes while the file exists ([`TransportKeyFile::next`]); the
+    /// file is read at start and every heartbeat.
+    #[must_use]
+    pub fn with_next_key_file(mut self, file: TransportKeyFile) -> Self {
+        self.next_key_file = Some(file);
+        self
     }
 
     /// Also refreshes blocklist sources when due, downloading with `fetcher`.
@@ -588,6 +632,7 @@ impl<C: Clock + 'static> Server<C> {
             router,
             replica_key,
             relay,
+            next_key_file,
         } = self;
         let mut background = JoinSet::new();
         let relay_clients = relay.as_ref().map(relay::Relay::clients);
@@ -611,6 +656,10 @@ impl<C: Clock + 'static> Server<C> {
             Arc::clone(&stats),
             relay_clients,
         );
+        if let Some(file) = next_key_file {
+            shared.set_next_key(read_next_key(&file));
+            background.spawn(watch_next_key(Arc::clone(&shared), file));
+        }
         background.spawn(watch_revision(Arc::clone(&shared)));
         background.spawn(maintain(Arc::clone(&shared)));
         background.spawn(deliver_webhooks(Arc::clone(&shared)));
@@ -1195,6 +1244,29 @@ async fn tell_exit_presence<C: Clock>(shared: &Shared<C>, device: DeviceId, up: 
 /// Keeps this replica registered at `address` and dials the live replicas
 /// it has no link to and whose id is larger (the other side dials the
 /// rest), handing every dialed peer to the dispatcher.
+/// The public half of the next key in `file`, or `None` when there is no
+/// rotation under way or the file cannot be used (logged).
+fn read_next_key(file: &TransportKeyFile) -> Option<CoordinatorKey> {
+    match file.load_if_present() {
+        Ok(key) => key.map(|key| key.coordinator_key()),
+        Err(error) => {
+            tracing::warn!(%error, "cannot read the next coordinator key; not announcing it");
+            None
+        }
+    }
+}
+
+/// Follows the next key's file, so a rotation starts and is given up
+/// without restarting the replica.
+async fn watch_next_key<C: Clock + 'static>(shared: Arc<Shared<C>>, file: TransportKeyFile) {
+    let mut ticks = tokio::time::interval(shared.config.replica_heartbeat);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        shared.set_next_key(read_next_key(&file));
+    }
+}
+
 async fn heartbeat<C: Clock + 'static>(
     shared: Arc<Shared<C>>,
     address: SocketAddr,

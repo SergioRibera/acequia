@@ -10,6 +10,8 @@
 //!
 //! ```toml
 //! log = "info,sqlx=warn"
+//! # Windows only: the coordinator is a preview there (see docs/ops/install.md).
+//! preview = false
 //! state_dir = "/var/lib/acequia-coordinator"
 //!
 //! [database]
@@ -191,6 +193,9 @@ pub struct Config {
     pub log: Option<String>,
     /// Directory for the SQLite database and the organization key.
     pub state_dir: Option<PathBuf>,
+    /// Run on a platform that is only a preview for the coordinator
+    /// (Windows: key files there inherit the state directory's ACL).
+    pub preview: Option<bool>,
     // Sections merge key by key across layers: overriding one key (say
     // `--database-url`) keeps the section's other keys from the file.
     /// Database settings.
@@ -553,6 +558,8 @@ pub struct Overrides {
     pub log: Option<String>,
     /// `serve --listen`.
     pub listen: Option<SocketAddr>,
+    /// `serve --preview`.
+    pub preview: bool,
 }
 
 impl From<Overrides> for CliSource {
@@ -571,6 +578,9 @@ impl From<Overrides> for CliSource {
         }
         if let Some(log) = overrides.log {
             pairs.push(("log".to_owned(), text(log)));
+        }
+        if overrides.preview {
+            pairs.push(("preview".to_owned(), ConfigValue::Bool(true)));
         }
         if let Some(listen) = overrides.listen {
             pairs.push((
@@ -729,6 +739,8 @@ pub struct InviteLinkSettings {
 pub struct Settings {
     /// `tracing` filter.
     pub log: String,
+    /// Whether to run where the coordinator is only a preview (`preview`).
+    pub preview: bool,
     /// State directory.
     pub state_dir: PathBuf,
     /// Database URL.
@@ -879,6 +891,7 @@ impl Config {
         );
         Ok(Settings {
             log: self.log.unwrap_or_else(|| "info".to_owned()),
+            preview: self.preview == Some(true),
             state_dir,
             database_url,
             max_connections: self.database.max_connections.unwrap_or(8),

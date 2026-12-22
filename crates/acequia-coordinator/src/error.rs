@@ -178,6 +178,13 @@ pub enum Error {
         "integrations.key does not match the key of the other replicas; copy theirs into the state directory"
     )]
     IntegrationsKeyMismatch,
+    /// Replicas are running while an operation needs every replica
+    /// stopped (re-sealing under a new integrations key).
+    #[error("{count} replica(s) are registered as running; stop every replica first")]
+    ReplicasRunning {
+        /// Replicas with a recent heartbeat.
+        count: usize,
+    },
     /// A webhook secret did not open with integrations.key.
     #[error("a webhook secret does not open with integrations.key")]
     Unseal(#[from] crate::keys::UnsealError),
@@ -203,6 +210,7 @@ impl Error {
             Self::Store(_)
             | Self::NoIntegrationsKey
             | Self::IntegrationsKeyMismatch
+            | Self::ReplicasRunning { .. }
             | Self::Unseal(_)
             | Self::Event(_)
             | Self::Key(_)

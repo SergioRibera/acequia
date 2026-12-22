@@ -172,6 +172,50 @@ impl TransportKeyFile {
         let secret = self.0.load()?;
         Ok(StaticKeypair::from_secret(&secret))
     }
+
+    /// The key the coordinators rotate to: the same format beside this
+    /// file, with `.next` appended to its name. While it exists, replicas
+    /// announce its public half to nodes (docs/ops/key-rotation.md).
+    #[must_use]
+    pub fn next(&self) -> Self {
+        Self::from(self.0.with_suffix(".next"))
+    }
+
+    /// Reads the key when the file exists.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError`] when the file exists but cannot be used.
+    pub fn load_if_present(&self) -> Result<Option<StaticKeypair>, KeyError> {
+        match self.load() {
+            Ok(key) => Ok(Some(key)),
+            Err(KeyError::Missing { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Ends a rotation: the next key ([`Self::next`]) replaces this one,
+    /// which is gone afterwards. Checks the next key loads first.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::Missing`] when no rotation is under way, [`KeyError`]
+    /// when the next key cannot be used or the rename fails.
+    pub fn promote_next(&self) -> Result<StaticKeypair, KeyError> {
+        let next = self.next();
+        let key = next.load()?;
+        fs::rename(&next.0.path, &self.0.path).map_err(|source| self.0.io("replace", source))?;
+        Ok(key)
+    }
+
+    /// Deletes the file (a rotation given up).
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::Io`].
+    pub fn remove(&self) -> Result<(), KeyError> {
+        self.0.remove()
+    }
 }
 
 /// Location of the integrations key file.
@@ -245,6 +289,26 @@ impl IntegrationsKeyFile {
     /// [`KeyError::Io`].
     pub fn remove(&self) -> Result<(), KeyError> {
         self.0.remove()
+    }
+
+    /// Where a rotation keeps the new key until the secrets are re-sealed
+    /// under it: this file's name with `.next` appended.
+    #[must_use]
+    pub fn next(&self) -> Self {
+        Self::from(self.0.with_suffix(".next"))
+    }
+
+    /// Ends a rotation: the next key ([`Self::next`]) replaces this one.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::Missing`] when there is no next key, [`KeyError`] when
+    /// it cannot be used or the rename fails.
+    pub fn promote_next(&self) -> Result<IntegrationsKey, KeyError> {
+        let next = self.next();
+        let key = next.load()?;
+        fs::rename(&next.0.path, &self.0.path).map_err(|source| self.0.io("replace", source))?;
+        Ok(key)
     }
 }
 
@@ -356,6 +420,13 @@ struct SecretFile {
 }
 
 impl SecretFile {
+    /// This file's path with `suffix` appended to its name.
+    fn with_suffix(&self, suffix: &str) -> PathBuf {
+        let mut name = self.path.clone().into_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    }
+
     fn create(&self, secret: &[u8; 32]) -> Result<(), KeyError> {
         if let Some(dir) = self.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             create_private_dir(dir)?;
@@ -549,6 +620,34 @@ mod tests {
             fs::set_permissions(file.path(), fs::Permissions::from_mode(0o644)).unwrap();
             assert!(matches!(file.load(), Err(KeyError::Permissions { .. })));
         }
+    }
+
+    #[test]
+    fn next_keys_sit_beside_and_replace_the_current_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = TransportKeyFile::from(dir.path().join("coordinator.key"));
+        file.create(&StaticKeypair::from_secret(&[1; 32])).unwrap();
+        assert_eq!(file.next().path(), dir.path().join("coordinator.key.next"));
+        assert!(file.next().load_if_present().unwrap().is_none());
+        assert!(matches!(file.promote_next(), Err(KeyError::Missing { .. })));
+        let next = StaticKeypair::from_secret(&[2; 32]);
+        file.next().create(&next).unwrap();
+        assert_eq!(
+            file.promote_next().unwrap().coordinator_key(),
+            next.coordinator_key()
+        );
+        assert_eq!(
+            file.load().unwrap().coordinator_key(),
+            next.coordinator_key()
+        );
+        assert!(file.next().load_if_present().unwrap().is_none());
+
+        let integrations = IntegrationsKeyFile::from(dir.path().join("integrations.key"));
+        let (old, _) = integrations.load_or_create().unwrap();
+        let new = IntegrationsKey::generate().unwrap();
+        integrations.next().create(&new).unwrap();
+        assert_eq!(integrations.promote_next().unwrap().check(), new.check());
+        assert_ne!(integrations.load().unwrap().check(), old.check());
     }
 
     #[test]
