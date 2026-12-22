@@ -30,7 +30,8 @@ use acequia_coordinator::analytics::{AnalyticsAckOutcome, AnalyticsStore, source
 use acequia_coordinator::model::{GroupName, UserName};
 use acequia_core::control::admin::{
     AdminCall, AdminError, AdminReply, AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec,
-    Change, Dataset, Dimension, Granularity, Role, Submitted,
+    Change, Dataset, Dimension, Granularity, Role, Scope, Submitted, TokenCreated, TokenLifetime,
+    TokenSpec,
 };
 use acequia_core::control::analytics::{
     AnalyticsReport, DnsDomainsHour, DnsHour, DnsLevel, DomainCount, HourReport, HourStamp,
@@ -71,6 +72,7 @@ on_every_backend!(
     levels_and_ranges_decide_what_is_stored,
     queries_keep_k_and_are_audited,
     exports_and_upkeep,
+    the_api_answers_within_scopes,
 );
 
 const LIST_URL: &str = "https://lists.example/secret-token/ads.txt";
@@ -873,4 +875,190 @@ async fn exports_and_upkeep(h: Harness) {
     admin.maintain_analytics().await.unwrap();
     let rows = admin.analytics_store().unwrap().table_rows().await.unwrap();
     assert_eq!(rows["analytics_dns_daily"], 0);
+}
+
+/// A token of `role` with `scopes`, created by a sole owner; its secret.
+async fn token(admin: &Admin, owner: &Person, name: &str, scopes: &[Scope]) -> String {
+    let spec = TokenSpec {
+        name: name.to_owned(),
+        role: Role::Auditor,
+        scopes: scopes.iter().copied().collect(),
+        ip_allow: Vec::new(),
+        lifetime: TokenLifetime::Days90,
+        acknowledge_no_expiry: false,
+    };
+    match owner
+        .call(
+            admin,
+            AdminCall::TokenCreate {
+                spec,
+                note: String::new(),
+            },
+        )
+        .await
+        .unwrap()
+    {
+        AdminReply::TokenCreated(TokenCreated::Active { secret, .. }) => secret.to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn the_api_answers_within_scopes(h: Harness) {
+    use acequia_coordinator::api::{Api, ApiSettings};
+    use acequia_coordinator::web::WebServer;
+
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    olga.submit(&admin, spec(DnsLevel::CountsAndDomains, 3))
+        .await
+        .unwrap();
+    let group = listed_group(&h, "ventas").await;
+    let mut devices = Vec::new();
+    for person in ["ana", "bea", "carla", "dora", "eva"] {
+        let device = h.device(&format!("{person}-pc"), person).await.id;
+        h.admin.add_device_to_group(device, group).await.unwrap();
+        devices.push(device);
+    }
+    h.clock.advance(26 * 3_600);
+    let hour = HourStamp(now_hour(&h).0 - 1);
+    for device in devices {
+        report(
+            &admin,
+            device,
+            vec![hour_report(hour, 10, 2, &["ads.example"])],
+        )
+        .await;
+    }
+    let read = token(&admin, &olga, "read", &[Scope::AnalyticsRead]).await;
+    let full = token(
+        &admin,
+        &olga,
+        "full",
+        &[
+            Scope::AnalyticsRead,
+            Scope::AnalyticsContent,
+            Scope::AnalyticsExport,
+        ],
+    )
+    .await;
+
+    let web = WebServer::bind("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap()
+        .with_api(Api::from(ApiSettings {
+            enabled: true,
+            ..ApiSettings::default()
+        }));
+    let base = format!("http://{}", web.local_addr().unwrap());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(web.run(Arc::clone(&admin), async {
+        let _ = stopped.await;
+    }));
+    let client = reqwest::Client::new();
+    let get = async |path: &str, token: &str| {
+        let response = client
+            .get(format!("{base}{path}"))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let kind = response
+            .headers()
+            .get("content-type")
+            .map(|value| value.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        let text = response.text().await.unwrap();
+        (status, kind, text)
+    };
+    let now = acequia_coordinator::model::Clock::now(&h.clock).0;
+    let range = format!("from={}&to={}", now - 86_400, now + 3_600);
+
+    let (status, _, text) = get("/api/v1/analytics/datasets", &read).await;
+    assert_eq!(status, 200, "{text}");
+    let datasets: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let names: Vec<&str> = datasets
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|dataset| dataset["id"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"dns.blocks_by_list") && names.contains(&"dns.blocked_domains"));
+
+    let path = format!(
+        "/api/v1/analytics/query?dataset=dns.blocks_by_list&group_by=group&group_by=list&{range}"
+    );
+    let (status, _, text) = get(&path, &read).await;
+    assert_eq!(status, 200, "{text}");
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["rows"][0][2], 10);
+    assert_eq!(body["suppressed"]["k"], 3);
+    assert!(
+        body["labels"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|name| name == "ventas")
+    );
+
+    // Names need analytics:content; files analytics:export.
+    let names_path =
+        format!("/api/v1/analytics/query?dataset=dns.blocked_domains&group_by=domain&{range}");
+    let (status, _, text) = get(&names_path, &read).await;
+    assert_eq!(status, 403, "{text}");
+    assert!(text.contains("analytics:content"));
+    let (status, _, text) = get(&names_path, &full).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("ads.example"));
+    let (status, _, text) = get(
+        &format!("/api/v1/analytics/exports?dataset=dns.queries&{range}"),
+        &read,
+    )
+    .await;
+    assert_eq!(status, 403, "{text}");
+    assert!(text.contains("analytics:export"));
+
+    // Out of retention is its own problem.
+    let old = format!(
+        "/api/v1/analytics/query?dataset=dns.queries&from={}&to={}",
+        now - 300 * 86_400,
+        now
+    );
+    let (status, _, text) = get(&old, &read).await;
+    assert_eq!(status, 422);
+    assert!(text.contains("range_out_of_retention"), "{text}");
+
+    // A day later yesterday's file is listed and served as CSV.
+    h.clock.advance(86_400);
+    let day = hour.day();
+    let (status, _, text) = get(
+        &format!(
+            "/api/v1/analytics/exports?dataset=dns.blocks_by_list&from={}&to={}",
+            i64::from(day) * 86_400,
+            i64::from(day) * 86_400
+        ),
+        &full,
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    let listing: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let href = listing[0]["href"].as_str().unwrap().to_owned();
+    let (status, kind, csv) = get(&href, &full).await;
+    assert_eq!(status, 200, "{csv}");
+    assert!(kind.starts_with("text/csv"));
+    assert!(csv.starts_with("time,group,group_label,list,list_label,blocked,devices\n"));
+    assert!(csv.contains(",ventas,"));
+
+    // The token's reads are in the audit log.
+    let log = h.admin.audit_log(100).await.unwrap();
+    assert!(
+        log.iter()
+            .any(|(_, _, action, _)| action == "analytics.read")
+    );
+    assert!(
+        log.iter()
+            .any(|(_, _, action, _)| action == "analytics.export")
+    );
+    let _ = stop.send(());
+    task.await.unwrap();
 }

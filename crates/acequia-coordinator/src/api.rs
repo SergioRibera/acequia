@@ -15,7 +15,8 @@
 //! `OpenAPI` 3.1 document is served at `/api/v1/openapi.json` and committed
 //! as `docs/api/openapi.json`.
 
-pub(crate) mod client;
+pub(crate) mod analytics;
+mod client;
 pub use client::ForwardedHeader;
 mod limits;
 pub(crate) mod routes;
@@ -296,6 +297,8 @@ const fn field_name(field: Field) -> &'static str {
 pub(crate) struct Reply {
     status: StatusCode,
     body: Option<Vec<u8>>,
+    /// The body's media type.
+    content_type: &'static str,
     /// What the call created or touched (`invite:<id>`), for the activity
     /// log and idempotency keys.
     object: Option<String>,
@@ -310,14 +313,26 @@ impl Reply {
         Ok(Self {
             status,
             body: Some(body),
+            content_type: "application/json",
             object: None,
         })
+    }
+
+    /// `200` with a CSV body.
+    pub(crate) fn csv(text: String) -> Self {
+        Self {
+            status: StatusCode::OK,
+            body: Some(text.into_bytes()),
+            content_type: "text/csv; charset=utf-8",
+            object: None,
+        }
     }
 
     pub(crate) const fn empty() -> Self {
         Self {
             status: StatusCode::NO_CONTENT,
             body: None,
+            content_type: "application/json",
             object: None,
         }
     }
@@ -466,7 +481,15 @@ async fn answer<C: Clock>(
         Ok(reply) => Answered {
             route: template,
             problem: None,
-            response: json_response(reply.status, reply.body.unwrap_or_default(), &request_id),
+            response: {
+                let mut response =
+                    json_response(reply.status, reply.body.unwrap_or_default(), &request_id);
+                response.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static(reply.content_type),
+                );
+                response
+            },
         },
         Err(fail) => failed(template, fail),
     }
