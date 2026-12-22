@@ -692,10 +692,9 @@ impl Component for ShareDiagnosticsScreen {
             toggle,
             hint(t!("settings-diagnostics-include-names-hint"), p).into_element(),
         ];
-        let bundle =
-            report.state.read().ready().map(|report| {
-                DiagnosticsBundle::new(report.clone(), &app_crashes, &app_logs, status.as_ref())
-            });
+        let bundle = report.state.read().ready().map(|report| {
+            DiagnosticsBundle::new(report.clone(), &app_crashes, &app_logs, status.as_ref())
+        });
         let text = bundle.as_ref().map(DiagnosticsBundle::text);
         body.extend(loaded(
             &report.state.read(),

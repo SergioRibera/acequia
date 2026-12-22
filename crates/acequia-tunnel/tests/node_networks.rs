@@ -25,8 +25,9 @@ use acequia_core::{
 };
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
 use acequia_ipc::{
-    CoordinatorTarget, EnrollRequest, EnrollTarget, IpcError, Join, LoginState, NetworkError, NetworkLabel, NetworkState,
-    Networks, Reply, Request, Response, SessionState, Status, TunnelState, codec,
+    CoordinatorTarget, EnrollRequest, EnrollTarget, IpcError, Join, LoginState, NetworkError,
+    NetworkLabel, NetworkState, Networks, Reply, Request, Response, SessionState, Status,
+    TunnelState, codec,
 };
 use acequia_tunnel::dataplane::LoopbackHub;
 use acequia_tunnel::dns::STUB_ADDR;

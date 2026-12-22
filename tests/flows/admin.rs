@@ -328,7 +328,9 @@ fn share_diagnostics_with_the_apps_log() {
         .nth(1)
         .unwrap_or_else(|| panic!("no app log: {text}"));
     assert!(
-        log.starts_with("1 WARN acequia::backend: [name] lost [address]\n2 INFO acequia::ui: opened M21b\n"),
+        log.starts_with(
+            "1 WARN acequia::backend: [name] lost [address]\n2 INFO acequia::ui: opened M21b\n"
+        ),
         "{log}"
     );
     assert!(!text.contains("192.0.2.7"), "{text}");

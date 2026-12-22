@@ -741,13 +741,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 coordinator,
                 org_key,
             };
-            return self.add_aside(
-                &pending,
-                credentials,
-                None,
-                request.activate,
-                coordinators,
-            );
+            return self.add_aside(&pending, credentials, None, request.activate, coordinators);
         }
         self.disconnect().await;
         let keypair = self.keypair()?;
