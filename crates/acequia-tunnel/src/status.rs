@@ -31,6 +31,10 @@ use crate::dataplane::{PacketIo, PathInfo, PeerPaths};
 use crate::engine::Engine;
 use crate::logs::LogRing;
 
+mod diagnostics;
+
+pub use self::diagnostics::HostReport;
+
 /// What the read model asks the running tunnel: how packets reach each
 /// peer, and an echo to one of them.
 pub trait TunnelProbe: Send + Sync + fmt::Debug {

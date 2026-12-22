@@ -73,14 +73,38 @@ impl LogRing {
     pub fn layer(self: &Arc<Self>) -> RingLayer {
         RingLayer {
             ring: Arc::clone(self),
+            forward: None,
         }
     }
 }
 
+/// Where a [`RingLayer`] also hands each line it keeps, with its level
+/// (the system log of a process without a console: logcat).
+pub type Forward = Arc<dyn Fn(Level, &str) + Send + Sync>;
+
 /// `tracing` layer writing into a [`LogRing`].
-#[derive(Debug)]
 pub struct RingLayer {
     ring: Arc<LogRing>,
+    forward: Option<Forward>,
+}
+
+impl fmt::Debug for RingLayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RingLayer")
+            .field("ring", &self.ring)
+            .field("forward", &self.forward.is_some())
+            .finish()
+    }
+}
+
+impl RingLayer {
+    /// Also hands every line kept to `forward`: where `tracing` events
+    /// went before a subscriber was installed (logcat through `log`).
+    #[must_use]
+    pub fn forwarding(mut self, forward: Forward) -> Self {
+        self.forward = Some(forward);
+        self
+    }
 }
 
 impl<S: Subscriber> Layer<S> for RingLayer {
@@ -100,6 +124,12 @@ impl<S: Subscriber> Layer<S> for RingLayer {
         };
         event.record(&mut visitor);
         let message = visitor.message.take().unwrap_or_default();
+        if let Some(forward) = &self.forward {
+            forward(
+                *metadata.level(),
+                &format!("{}: {message}{fields}", metadata.target()),
+            );
+        }
         let line = format!(
             "{seconds} {} {}: {message}{fields}",
             metadata.level(),

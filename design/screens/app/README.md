@@ -35,6 +35,7 @@ of each board next to it, to compare with the Penpot file.
 | `M18-cuenta-invitado.png` | 03 | M18 Cuenta - invitado |
 | `M19-mis-dispositivos.png` | 03 | M19 Mis dispositivos |
 | `M21-diagnostico.png` | 03 | M21 Diagnóstico |
+| `M21b-compartir-diagnostico.png` | 03 | M21b Compartir diagnóstico (not in the Penpot file) |
 | `M22-confirmar-exit-node.png` | 03 | M22 Confirmar exit node |
 | `M23-toast-direccion-copiada.png` | 03 | M23 Toast - dirección copiada |
 | `O1-bienvenida.png` to `O7-servicio-no-instalado.png` | 03 | O1 to O7 onboarding |

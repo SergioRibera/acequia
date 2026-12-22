@@ -323,6 +323,10 @@ impl Platform for IstmoPlatform {
         }
     }
 
+    fn app_crashes(&self) -> Vec<acequia_ipc::diagnostics::CrashReport> {
+        acequia_ipc::diagnostics::crash::read(&crate::app::App::crash_dir())
+    }
+
     fn export_text(&self, name: &str, text: String) -> PlatformFuture<Result<Exported, String>> {
         let share = self.share.clone();
         let clipboard = self.clipboard.clone();

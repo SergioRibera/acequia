@@ -268,6 +268,42 @@ fn export_the_log() {
     assert!(exported[0].1.contains("peers"), "{exported:?}");
 }
 
+/// M21b: the diagnostics report says what it holds, leaves names out
+/// unless the person asks for them, and goes to the share sheet as a file.
+#[test]
+fn share_diagnostics() {
+    let mut h = Harness::new(Opts {
+        start: Some((Tab::Settings, Route::Diagnostics)),
+        ..Opts::default()
+    });
+    h.click("Compartir diagnóstico");
+    h.wait_for("Qué incluye");
+    assert!(h.has("Cierres inesperados"), "{:?}", h.texts());
+    assert!(!h.has_part("laptop-sergio"), "{:?}", h.texts());
+    h.click("Compartir el informe");
+    assert!(h.has("Diagnóstico compartido"), "{:?}", h.texts());
+    let exported = h.platform.exported.borrow().clone();
+    assert_eq!(exported.len(), 1);
+    assert_eq!(exported[0].0, "acequia-diagnostico.txt");
+    let text = &exported[0].1;
+    assert!(text.contains("== acequia-app ==") && text.contains("== acequia-service =="));
+    assert!(text.contains("names included: no") && !text.contains("laptop-sergio"));
+
+    h.click_toggle_of("Incluir nombres");
+    h.wait(200);
+    assert!(h.has_part("device: laptop-sergio"), "{:?}", h.texts());
+    // The snackbar of the first share is gone by now.
+    h.wait(6000);
+    h.click("Compartir el informe");
+    let exported = h.platform.exported.borrow().clone();
+    assert_eq!(exported.len(), 2);
+    assert!(
+        exported[1].1.contains("device: laptop-sergio"),
+        "{}",
+        exported[1].1
+    );
+}
+
 /// An owner locks the members' connection after confirming, and releases
 /// it with one tap.
 #[test]

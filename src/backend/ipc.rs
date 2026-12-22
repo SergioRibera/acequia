@@ -1016,8 +1016,22 @@ impl Backend for IpcBackend {
         })
     }
 
-    fn support_report(&self) -> Pending<String> {
-        self.export_logs()
+    fn diagnostics_report(
+        &self,
+        include_names: bool,
+    ) -> Pending<acequia_ipc::diagnostics::Diagnostics> {
+        let call = self.call(Request::Diagnostics(
+            acequia_ipc::diagnostics::DiagnosticsRequest {
+                include_names,
+                log_lines: acequia_ipc::MAX_LOG_LINES,
+            },
+        ));
+        Box::pin(async move {
+            match call.await? {
+                Reply::Diagnostics(report) => Ok(*report),
+                _ => Err(unexpected()),
+            }
+        })
     }
 
     fn logout(&self) -> Pending<()> {

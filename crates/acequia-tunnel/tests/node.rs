@@ -540,6 +540,38 @@ async fn two_phones_talk_resolve_and_filter_through_the_tunnel_core() {
         }
         other => panic!("no metrics: {other:?}"),
     }
+    // The diagnostics report: the node's counts and paths, no name unless
+    // the person asks for them, the recent log lines.
+    let diagnostics = |include_names| {
+        Request::Diagnostics(acequia_ipc::diagnostics::DiagnosticsRequest {
+            include_names,
+            log_lines: 100,
+        })
+    };
+    match a.request(diagnostics(false)).await {
+        Reply::Diagnostics(report) => {
+            assert_eq!(report.build.component, "acequia-tunnel");
+            assert_eq!(report.peers.total, 1, "{report:?}");
+            assert_eq!(report.peers.paths.direct, 1, "{report:?}");
+            assert_eq!(report.peers.named, Vec::new());
+            assert_eq!(report.state.device, None);
+            assert!(report.metrics.is_some());
+            let text = report.to_text();
+            assert!(
+                !text.contains("phone-a") && !text.contains("phone-b"),
+                "{text}"
+            );
+        }
+        other => panic!("no report: {other:?}"),
+    }
+    match a.request(diagnostics(true)).await {
+        Reply::Diagnostics(report) => {
+            assert_eq!(report.state.device.as_deref(), Some("phone-a"));
+            assert_eq!(report.peers.named.len(), 1);
+            assert_eq!(report.peers.named[0].name, "phone-b");
+        }
+        other => panic!("no report: {other:?}"),
+    }
 
     // A query to the stub inside the tunnel is answered as a packet from
     // the stub: b's name, with b's IPv4 alias as a knows it.

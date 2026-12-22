@@ -33,5 +33,3 @@ allow_attributes_without_reason = "deny"
 acequia-tunnel     = { workspace = true, features = ["mobile"] }
 istmo              = { version = "0.1.1-alpha.14", default-features = false }
 istmo-vpn          = { workspace = true, features = ["tunnel", "tokio"] }
-tracing.workspace  = true
-tracing-subscriber = { workspace = true }

@@ -38,3 +38,10 @@ pub mod state;
 pub use acequia_tunnel::{dataplane, engine, exit, filter, logs, packet, translate};
 
 pub use daemon::{Daemon, DaemonError};
+
+/// The service's name in diagnostics reports and crash reports.
+pub const SERVICE_COMPONENT: &str = "acequia-service";
+
+/// Directory of the state directory where the service records its crashes
+/// ([`acequia_ipc::diagnostics::crash`]); diagnostics reports include them.
+pub const CRASH_DIR: &str = "crashes";

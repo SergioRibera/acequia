@@ -237,6 +237,17 @@ fn lab_dns_settings_devices_and_account() {
     assert!(!h.has_part("son de ."), "{:?}", h.texts());
     let h = open(&lab, Tab::Settings, Route::Diagnostics, "Diagnóstico");
     assert!(h.has_part("conectado"), "{:?}", h.texts());
+    // The phone tunnel's own report: its build and log, no names by default.
+    let mut h = open(&lab, Tab::Settings, Route::ShareDiagnostics, "Qué incluye");
+    assert!(h.has_part("== acequia-tunnel =="), "{:?}", h.texts());
+    assert!(
+        !h.has_part("telefono") && !h.has_part("pc-lab"),
+        "{:?}",
+        h.texts()
+    );
+    h.click_toggle_of("Incluir nombres");
+    h.wait(300);
+    assert!(h.has_part("device: telefono"), "{:?}", h.texts());
 }
 
 /// Usuarios, Grupos and Aprobaciones as the owner.

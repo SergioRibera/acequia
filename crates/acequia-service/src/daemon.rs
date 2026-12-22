@@ -209,6 +209,10 @@ impl Daemon {
     /// # Errors
     ///
     /// As [`Daemon::start`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the daemon's parts are built in order, each a few lines"
+    )]
     pub async fn start_with<D: DataPlane>(
         settings: Settings,
         data_plane: D,
@@ -235,7 +239,13 @@ impl Daemon {
         let mut core = initial_core(identity.as_ref(), &prefs, &net);
         core.networks = acequia_tunnel::saved::view(&store, &saved, active);
         let gate = gate_of(&prefs, operator.as_ref(), !saved.is_empty());
-        let shared = Arc::new(Shared::new(core, gate, Arc::clone(&resolver), logs));
+        let shared = Arc::new(Shared::new(
+            core,
+            gate,
+            Arc::clone(&resolver),
+            logs,
+            settings.state_dir.join(crate::CRASH_DIR),
+        ));
 
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let runtime = Handle::current();

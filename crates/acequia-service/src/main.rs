@@ -15,10 +15,11 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use acequia_ipc::diagnostics::crash::CrashDir;
 use acequia_service::config::{Config, ConfigError, Overrides, Paths, Settings};
 use acequia_service::dataplane::ZudpDataPlane;
 use acequia_service::logs::LogRing;
-use acequia_service::{Daemon, DaemonError};
+use acequia_service::{CRASH_DIR, Daemon, DaemonError, SERVICE_COMPONENT};
 use clap::Parser;
 use istmo_core::{Runtime, RuntimeConfig, RuntimeInit};
 use istmo_plugins::{Readiness, ServiceContext, ServiceHost};
@@ -159,6 +160,13 @@ fn settings(cli: &Cli, logs: &Arc<LogRing>) -> Result<Settings, ServiceError> {
         )
         .with(logs.layer())
         .init();
+    // Panics are recorded for the next diagnostics report.
+    CrashDir::new(
+        settings.state_dir.join(CRASH_DIR),
+        SERVICE_COMPONENT,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .install();
     Ok(settings)
 }
 

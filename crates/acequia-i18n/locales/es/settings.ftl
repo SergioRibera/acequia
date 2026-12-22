@@ -45,9 +45,28 @@ settings-export-log = Exportar registro
 settings-log-shared = Registro compartido
 settings-log-copied-to-clipboard = Registro copiado al portapapeles
 settings-couldn-t-export-it = No se pudo exportar: { $e }
-settings-copy-report-for-support = Copiar informe para soporte
-settings-report-copied = Informe copiado
-settings-couldn-t-build-report = No se pudo armar el informe: { $e }
+settings-share-diagnostics = Compartir diagnóstico
+settings-diagnostics-intro = Un informe para quien administra tu red o para soporte: versiones, estado de la conexión, contadores, registro reciente y cierres inesperados.
+settings-diagnostics-include-names = Incluir nombres
+settings-diagnostics-include-names-hint = De este dispositivo y los demás, de sus personas y grupos, y de la red. Sin ellos, el informe dice [name] en su lugar.
+settings-diagnostics-whats-included = Qué incluye
+settings-diagnostics-never-included = Nunca incluye direcciones, claves, invitaciones, enlaces ni los nombres que se consultan por DNS.
+settings-diagnostics-share-report = Compartir el informe
+settings-diagnostics-preview = Vista previa
+settings-diagnostics-versions = Versiones y sistema
+settings-diagnostics-versions-value = acequia { $version }, { $platform }
+settings-diagnostics-devices = Dispositivos
+settings-diagnostics-devices-value = { $total } en total, { $direct } directos, { $relayed } por relay
+settings-diagnostics-log = Registro
+settings-diagnostics-log-value = { $lines } líneas, { $errors } avisos y errores
+settings-diagnostics-crashes = Cierres inesperados
+settings-diagnostics-crashes-value = { $count ->
+    [0] Ninguno
+    [one] Uno
+   *[other] { $count }
+}
+settings-diagnostics-shared = Diagnóstico compartido
+settings-diagnostics-copied = Diagnóstico copiado al portapapeles
 settings-service-keeps-its-last-1-000 = El servicio guarda sus últimas 1 000 líneas de registro en este equipo; se exportan las últimas 500. No incluye el contenido de tu tráfico.
 settings-language = Idioma
 settings-language-system = Sistema

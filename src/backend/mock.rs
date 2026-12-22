@@ -1944,15 +1944,11 @@ impl Backend for MockBackend {
         })
     }
 
-    fn support_report(&self) -> Pending<String> {
-        self.read(|w| {
-            format!(
-                "acequia {} en {}, {} peers",
-                w.status.version,
-                w.status.org,
-                w.peers.len()
-            )
-        })
+    fn diagnostics_report(
+        &self,
+        include_names: bool,
+    ) -> Pending<acequia_ipc::diagnostics::Diagnostics> {
+        self.read(move |w| mock_diagnostics(w, include_names))
     }
 
     fn logout(&self) -> Pending<()> {
@@ -3592,4 +3588,95 @@ pub fn network_invite_link(seed: u8, name: &str, domain: &str) -> String {
     )
     .map(|link| link.web_uri(&host))
     .unwrap_or_default()
+}
+
+/// A diagnostics report of the mock's world, as the service would send it.
+fn mock_diagnostics(w: &World, include_names: bool) -> acequia_ipc::diagnostics::Diagnostics {
+    use acequia_ipc::diagnostics::{
+        BuildInfo, Detail, Diagnostics, DnsSummary, NamedPeer, PeerSummary, PlatformInfo,
+        StateSummary,
+    };
+    use acequia_ipc::{DnsStats, ExitStatus, PathCounts, Traffic};
+
+    let total = u32::try_from(w.peers.len()).unwrap_or(u32::MAX);
+    let named = if include_names {
+        w.peers
+            .iter()
+            .map(|peer| NamedPeer {
+                name: peer.name.clone(),
+                online: true,
+                on_demand: false,
+                path: acequia_ipc::PeerPath::Direct,
+                rtt: None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Diagnostics {
+        created_at: 1_766_300_000,
+        build: BuildInfo {
+            component: "acequia-service".to_owned(),
+            version: w.status.version.clone(),
+            target: "linux-x86_64".to_owned(),
+            debug: false,
+        },
+        platform: PlatformInfo {
+            os: "linux".to_owned(),
+            os_version: Some("6.18".to_owned()),
+            arch: "x86_64".to_owned(),
+            details: vec![Detail::new("cpu cores", "8")],
+        },
+        names_included: include_names,
+        state: StateSummary {
+            registered: true,
+            device: include_names.then(|| w.status.device.clone()),
+            domain: include_names.then(|| w.status.org.clone()),
+            want_up: true,
+            session: acequia_ipc::SessionState::Connected,
+            tunnel: acequia_ipc::TunnelState::Up {
+                interface: "acequia0".to_owned(),
+            },
+            netmap: None,
+            networks: 1,
+            switching: false,
+            locked: w.status.locked,
+            accept_dns: true,
+            operator: true,
+            exit: ExitStatus::default(),
+            last_error: None,
+            join_error: None,
+            enroll_error: None,
+            traffic: Traffic::default(),
+        },
+        dns: DnsSummary {
+            stub: true,
+            system: acequia_ipc::SystemDns::Configured {
+                backend: "systemd-resolved".to_owned(),
+            },
+            names: total,
+            upstreams: 2,
+            blocklists: Vec::new(),
+            stats: DnsStats::default(),
+        },
+        metrics: None,
+        peers: PeerSummary {
+            total,
+            online: total,
+            on_demand: 0,
+            paths: PathCounts {
+                direct: total,
+                relayed: 0,
+                none: 0,
+            },
+            named,
+        },
+        logs: vec![
+            "1766300000 INFO acequia_tunnel::node: netmap applied peers=3".to_owned(),
+            "1766300001 WARN acequia_session: coordinator slow to answer".to_owned(),
+        ],
+        errors: vec!["1766300001 WARN acequia_session: coordinator slow to answer".to_owned()],
+        crashes: Vec::new(),
+        exits: Vec::new(),
+    }
 }

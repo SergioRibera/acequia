@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use acequia_core::control::EnrollVia;
 use acequia_core::control::admin::{AdminCall, AdminReply};
 use acequia_core::{CoordinatorKey, DeviceName, InviteCode, InviteLink, JoinLink};
+use acequia_ipc::diagnostics::DiagnosticsRequest;
 use acequia_ipc::{
     Client, ClientError, CoordinatorTarget, EnrollRequest, EnrollTarget, Event, ExitNode,
     ExitNodeInfo, InvitePreview, IpcError, Join, Login, LoginState, MAX_PEERS_PAGE, OperatorName,
@@ -215,6 +216,20 @@ pub enum Command {
         #[arg(short = 'n', long, default_value_t = 50)]
         lines: u16,
     },
+    /// A diagnostics report to send to an administrator or to support:
+    /// versions, the platform, the connection's state, counters, peers by
+    /// path, recent log lines, errors and crashes. Addresses, keys,
+    /// invitations and DNS names are never in it; names of devices,
+    /// people, groups and the network only with `--include-names`.
+    Diagnostics {
+        /// Include the names of this device, its peers, their owners and
+        /// groups and the network.
+        #[arg(long)]
+        include_names: bool,
+        /// Write the report to this file instead of standard output.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Administer the organization: access rules, change requests, access
     /// checks and roles, as this device's owner.
     Admin {
@@ -318,6 +333,15 @@ pub enum CliError {
     /// The coordinator refused an admin command.
     #[error("{0}")]
     Refused(String),
+    /// Writing a file failed.
+    #[error("cannot write {}", path.display())]
+    WriteFile {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
 }
 
 /// Runs `cli`, writing its output to `out` (blocking).
@@ -434,6 +458,29 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             }
             _ => Err(CliError::UnexpectedReply),
         },
+        Command::Diagnostics {
+            include_names,
+            output,
+        } => {
+            let request = Request::Diagnostics(DiagnosticsRequest {
+                include_names,
+                log_lines: acequia_ipc::MAX_LOG_LINES,
+            });
+            let Reply::Diagnostics(report) = client.request(&request)? else {
+                return Err(CliError::UnexpectedReply);
+            };
+            let text = report.to_text();
+            match output {
+                Some(path) => {
+                    std::fs::write(&path, text).map_err(|source| CliError::WriteFile {
+                        path: path.clone(),
+                        source,
+                    })?;
+                    write(out, &format!("diagnostics written to {}\n", path.display()))
+                }
+                None => write(out, &text),
+            }
+        }
         Command::Admin { command } => write(out, &admin::run(&client, command)?),
         Command::Network { command } => write(out, &network::run(&client, command)?),
         Command::Exit { command } => write(out, &exit(&client, command)?),

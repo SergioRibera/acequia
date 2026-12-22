@@ -4,11 +4,13 @@
 //! read what concerns the device's owner.
 
 use std::ops::Deref;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use acequia_dns::Resolver;
+use acequia_ipc::diagnostics::{BuildInfo, Detail, PlatformInfo, crash};
 use acequia_ipc::{Access, Event, Topics, codec};
-use acequia_tunnel::status::{Audience, EventSink};
+use acequia_tunnel::status::{Audience, EventSink, HostReport};
 pub(crate) use acequia_tunnel::status::{Core, DnsCore, self_device};
 use istmo_plugins::EventPublisher;
 
@@ -20,6 +22,8 @@ use crate::logs::LogRing;
 pub(crate) struct Shared {
     model: acequia_tunnel::status::Shared,
     sink: Arc<IpcSink>,
+    /// Where the service's panic hook records crashes.
+    crash_dir: PathBuf,
 }
 
 impl std::borrow::Borrow<acequia_tunnel::status::Shared> for Shared {
@@ -37,14 +41,36 @@ impl Deref for Shared {
 }
 
 impl Shared {
-    pub(crate) fn new(core: Core, gate: Gate, resolver: Arc<Resolver>, logs: Arc<LogRing>) -> Self {
+    pub(crate) fn new(
+        core: Core,
+        gate: Gate,
+        resolver: Arc<Resolver>,
+        logs: Arc<LogRing>,
+        crash_dir: PathBuf,
+    ) -> Self {
         let model = acequia_tunnel::status::Shared::new(core, resolver, logs);
         let sink = Arc::new(IpcSink {
             publisher: OnceLock::new(),
             gate: RwLock::new(gate),
         });
         model.set_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
-        Self { model, sink }
+        Self {
+            model,
+            sink,
+            crash_dir,
+        }
+    }
+
+    /// What the service adds to a diagnostics report: its build, the
+    /// platform as istmo samples it (never the device's name or ids) and
+    /// the crashes it recorded.
+    pub(crate) fn host_report(&self) -> HostReport {
+        HostReport {
+            build: BuildInfo::current(crate::SERVICE_COMPONENT, env!("CARGO_PKG_VERSION")),
+            platform: platform(),
+            crashes: crash::read(&self.crash_dir),
+            exits: Vec::new(),
+        }
     }
 
     pub(crate) fn set_publisher(&self, publisher: EventPublisher) {
@@ -112,5 +138,27 @@ impl EventSink for IpcSink {
         }) {
             tracing::debug!(%error, "IPC event not published");
         }
+    }
+}
+
+/// The platform as istmo samples it: OS, version, architecture, model,
+/// CPU cores and memory; the device's name and vendor id are left out.
+fn platform() -> PlatformInfo {
+    let info = istmo_plugins::device_info_sample();
+    let mut details = vec![Detail::new("cpu cores", info.cpu_cores.to_string())];
+    details.extend(info.model.map(|model| Detail::new("model", model)));
+    details.extend(
+        info.manufacturer
+            .map(|manufacturer| Detail::new("manufacturer", manufacturer)),
+    );
+    details.extend(
+        info.ram_total_bytes
+            .map(|bytes| Detail::new("memory", format!("{} MiB", bytes / (1024 * 1024)))),
+    );
+    PlatformInfo {
+        os: info.os_name,
+        os_version: info.os_version,
+        arch: info.arch,
+        details,
     }
 }

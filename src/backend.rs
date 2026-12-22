@@ -136,7 +136,12 @@ pub trait Backend {
     fn check_network(&self, id: NetworkId) -> Pending<()>;
     fn diagnostics(&self) -> Pending<Diagnostics>;
     fn export_logs(&self) -> Pending<String>;
-    fn support_report(&self) -> Pending<String>;
+    /// The service's (or the phone tunnel's) diagnostics report, redacted;
+    /// names only with `include_names`.
+    fn diagnostics_report(
+        &self,
+        include_names: bool,
+    ) -> Pending<acequia_ipc::diagnostics::Diagnostics>;
     fn logout(&self) -> Pending<()>;
     fn explain_self(&self, target: DeviceId) -> Pending<SelfExplanation>;
     fn check_posture(&self) -> Pending<SelfExplanation>;

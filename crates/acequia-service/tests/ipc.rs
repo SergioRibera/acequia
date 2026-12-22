@@ -338,6 +338,89 @@ async fn tunnel_metrics_are_a_local_read_for_anyone() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnostics_are_redacted_unless_names_are_asked_for() {
+    use acequia_ipc::diagnostics::DiagnosticsRequest;
+    use acequia_ipc::diagnostics::crash::CrashDir;
+
+    let dir = tempfile::tempdir().unwrap();
+    seed_network(dir.path(), None);
+    let settings = settings(dir.path());
+    let crashes = CrashDir::new(
+        settings.state_dir.join(acequia_service::CRASH_DIR),
+        acequia_service::SERVICE_COMPONENT,
+        "1.0.0",
+    );
+    crashes
+        .write(&acequia_ipc::diagnostics::CrashReport {
+            component: "acequia-service".to_owned(),
+            version: "1.0.0".to_owned(),
+            time: 1,
+            thread: Some("main".to_owned()),
+            location: Some("src/daemon.rs:1:1".to_owned()),
+            message: "laptop lost 198.51.100.4:7447".to_owned(),
+            backtrace: "   0: acequia_service::daemon".to_owned(),
+        })
+        .unwrap();
+    let logs = Arc::new(LogRing::default());
+    logs.push(
+        "1 INFO acequia_tunnel::node: laptop.acme.example reached 203.0.113.9:7447".to_owned(),
+    );
+    logs.push(
+        "2 WARN acequia_tunnel::node: redeeming aq-ABCDEFGH-12345678 via acequia://join?v=1"
+            .to_owned(),
+    );
+    let daemon = Daemon::start(settings, LoopbackHub::default(), Arc::clone(&logs))
+        .await
+        .unwrap();
+    let anyone = Caller::new(&UserId::from_uid(65_002), false);
+    let request = |include_names| {
+        Request::Diagnostics(DiagnosticsRequest {
+            include_names,
+            log_lines: 500,
+        })
+    };
+
+    let Ok(Reply::Diagnostics(report)) = ask(&daemon, &anyone, request(false)).await else {
+        panic!("no report");
+    };
+    assert!(!report.names_included);
+    assert!(report.state.registered);
+    assert_eq!(report.state.device, None);
+    assert_eq!(report.state.domain, None);
+    assert_eq!(report.build.component, "acequia-service");
+    assert_eq!(report.crashes.len(), 1);
+    assert_eq!(report.errors.len(), 1);
+    let text = report.to_text();
+    for leak in [
+        "laptop",
+        "acme.example",
+        "Acme",
+        "203.0.113.9",
+        "198.51.100.4",
+        "127.0.0.1",
+        "aq-ABCD",
+        "acequia://",
+    ] {
+        assert!(!text.contains(leak), "{leak} leaked:\n{text}");
+    }
+    assert!(text.contains("[name] reached [address]"), "{text}");
+    assert!(text.contains("[name] lost [address]"), "{text}");
+
+    let Ok(Reply::Diagnostics(report)) = ask(&daemon, &anyone, request(true)).await else {
+        panic!("no report");
+    };
+    assert!(report.names_included);
+    assert_eq!(report.state.device.as_deref(), Some("laptop"));
+    let text = report.to_text();
+    assert!(
+        text.contains("laptop.acme.example reached [address]"),
+        "{text}"
+    );
+    assert!(!text.contains("aq-ABCD") && !text.contains("198.51.100.4"));
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn malformed_and_oversized_requests_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(

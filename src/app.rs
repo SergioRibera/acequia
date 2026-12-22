@@ -98,6 +98,23 @@ impl App {
         }
     }
 
+    /// Where the app records its crashes.
+    #[must_use]
+    pub fn crash_dir() -> std::path::PathBuf {
+        istmo::path::data_dir().join("crashes")
+    }
+
+    /// Records the app's panics for the next diagnostics report; call
+    /// once, early in the app's process.
+    pub fn record_crashes() {
+        acequia_ipc::diagnostics::crash::CrashDir::new(
+            Self::crash_dir(),
+            "acequia-app",
+            env!("CARGO_PKG_VERSION"),
+        )
+        .install();
+    }
+
     /// Where the app's own settings live.
     #[must_use]
     pub fn settings() -> crate::ui::store::SettingsFile {

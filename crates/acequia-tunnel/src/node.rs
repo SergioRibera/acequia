@@ -39,11 +39,13 @@ use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use acequia_core::{AliasTable, Netmap, OrgPrefix};
 use acequia_dns::{MeshDomains, ResolverConfig};
+use acequia_ipc::diagnostics::{BuildInfo, PlatformInfo, ProcessExit, crash};
 use acequia_ipc::tunnel::{ADMIN_WAIT, AppMessage, CHANGE_WAIT, RESOLVE_WAIT, StartOptions};
 use acequia_ipc::{
     Event, ExitUse, InvitePreview, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES,
@@ -62,7 +64,7 @@ use crate::filter::ConntrackConfig;
 use crate::logs::LogRing;
 use crate::posture::{ClientOnly, PostureProbe};
 use crate::state::{StateDir, StateError};
-use crate::status::{Audience, EventSink, Shared};
+use crate::status::{Audience, EventSink, HostReport, Shared};
 
 /// MTU of the tunnel interface: IPv6's minimum, so tunneled packets plus
 /// the data plane's overhead fit any underlay without fragmenting.
@@ -314,6 +316,43 @@ pub trait TunnelHost: Send + Sync + 'static {
     fn posture(&self) -> Arc<dyn PostureProbe> {
         Arc::new(ClientOnly)
     }
+
+    /// The platform, for diagnostics reports: the OS and architecture
+    /// alone by default.
+    fn platform(&self) -> impl Future<Output = PlatformInfo> + Send {
+        std::future::ready(PlatformInfo::default())
+    }
+
+    /// How earlier runs of the tunnel's process ended, newest first, as
+    /// the OS tells (Android); none by default.
+    fn process_exits(&self) -> impl Future<Output = Vec<ProcessExit>> + Send {
+        std::future::ready(Vec::new())
+    }
+}
+
+/// Directory of the state directory where the node's process records its
+/// crashes ([`acequia_ipc::diagnostics::crash`]); diagnostics reports
+/// include them.
+pub const CRASH_DIR: &str = "crashes";
+
+/// What the host adds to a diagnostics report, asked anew per report.
+type HostReporter = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = HostReport> + Send>> + Send + Sync>;
+
+/// The reporter of `host`, reading crashes from `crash_dir`.
+fn reporter<H: TunnelHost>(host: &Arc<H>, crash_dir: PathBuf) -> HostReporter {
+    let host = Arc::clone(host);
+    Arc::new(move || {
+        let host = Arc::clone(&host);
+        let crash_dir = crash_dir.clone();
+        Box::pin(async move {
+            HostReport {
+                build: BuildInfo::current("acequia-tunnel", env!("CARGO_PKG_VERSION")),
+                platform: host.platform().await,
+                crashes: crash::read(&crash_dir),
+                exits: host.process_exits().await,
+            }
+        })
+    })
 }
 
 /// Why the node could not start.
@@ -332,6 +371,7 @@ pub struct TunnelNode {
     app: Arc<AppSink>,
     tunnel: watch::Receiver<TunnelState>,
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+    reporter: HostReporter,
 }
 
 impl fmt::Debug for TunnelNode {
@@ -359,6 +399,7 @@ impl TunnelNode {
         let state = StateDir::from(config.state_dir.clone());
         state.create()?;
         let host = Arc::new(host);
+        let reporter = reporter(&host, config.state_dir.join(CRASH_DIR));
         let sender = Arc::clone(&host);
         let app = Arc::new(AppSink {
             topics: RwLock::new(Topics::default()),
@@ -385,6 +426,7 @@ impl TunnelNode {
             app,
             tunnel,
             task: tokio::sync::Mutex::new(Some(task)),
+            reporter,
         })
     }
 
@@ -510,6 +552,12 @@ impl TunnelNode {
             Request::ExitNodes => Ok(Reply::ExitNodes(self.shared.exit_nodes())),
             Request::Ping { peer } => self.shared.ping(peer).await.map(Reply::Pong),
             Request::Metrics => Ok(Reply::Metrics(self.shared.metrics().map(Box::new))),
+            Request::Diagnostics(request) => {
+                let host = (self.reporter)().await;
+                Ok(Reply::Diagnostics(Box::new(
+                    self.shared.diagnostics(request, host),
+                )))
+            }
             Request::InspectInvite(link) => Ok(Reply::Invite(Box::new(InvitePreview::new(
                 &link,
                 &self.shared.status().login,
