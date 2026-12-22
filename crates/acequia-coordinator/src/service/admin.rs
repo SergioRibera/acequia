@@ -13,6 +13,7 @@
 //! notices through its router, on whatever replica the sessions are.
 
 mod analytics;
+mod facts;
 mod api;
 mod changes;
 mod posture;
@@ -325,6 +326,8 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::AnalyticsExports { .. }
         | AdminCall::AnalyticsExport { .. }
         | AdminCall::AnalyticsDomains
+        | AdminCall::AnalyticsMoreDomains
+        | AdminCall::AnalyticsExportParquet { .. }
         | AdminCall::AnalyticsAlerts
         // Audited where they run, with the alert's id.
         | AdminCall::AnalyticsAlertCreate(_)
@@ -459,6 +462,8 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::AnalyticsExports { .. }
             | AdminCall::AnalyticsExport { .. }
             | AdminCall::AnalyticsDomains
+            | AdminCall::AnalyticsMoreDomains
+            | AdminCall::AnalyticsExportParquet { .. }
             | AdminCall::AnalyticsAlerts
             | AdminCall::AnalyticsAlertCreate(_)
             | AdminCall::AnalyticsAlertUpdate { .. }
@@ -588,6 +593,11 @@ impl<C: Clock> Coordinator<C> {
             Err(error) => crate::metrics::variant_name(error),
         };
         self.metrics.admin_calls.inc([kind, outcome]);
+        self.count_fact(
+            acequia_core::control::admin::Dataset::AdminCalls,
+            (&format!("{kind}/{outcome}"), ""),
+            &[1],
+        );
         AdminOutcome { result, notices }
     }
 
@@ -619,6 +629,10 @@ impl<C: Clock> Coordinator<C> {
                 self.analytics_export(caller, dataset, day).await
             }
             AdminCall::AnalyticsDomains => self.analytics_domains_view(caller).await,
+            AdminCall::AnalyticsMoreDomains => self.analytics_more_view(caller).await,
+            AdminCall::AnalyticsExportParquet { dataset, day } => {
+                self.analytics_export_parquet(caller, dataset, day).await
+            }
             AdminCall::AnalyticsAlerts => self.analytics_alerts(caller).await,
             AdminCall::AnalyticsAlertCreate(spec) => {
                 self.save_analytics_alert(caller, None, spec).await

@@ -116,6 +116,8 @@ pub(super) enum Effect {
     AnalyticsSettings(Box<wire::AnalyticsSettingsSpec>),
     /// New connectivity, traffic and policy levels.
     AnalyticsDomains(Box<wire::AnalyticsDomainsSpec>),
+    /// New exit-node and inventory levels.
+    AnalyticsMoreDomains(Box<wire::AnalyticsMoreDomainsSpec>),
 }
 
 /// A change ready to apply.
@@ -195,7 +197,9 @@ fn acting_role(caller: &Caller, change: &Change) -> Option<Role> {
         }
         // What members' devices report is the organization's to decide:
         // owners, as owners (tokens are never owners).
-        Change::AnalyticsSettings(_) | Change::AnalyticsDomains(_) => {
+        Change::AnalyticsSettings(_)
+        | Change::AnalyticsDomains(_)
+        | Change::AnalyticsMoreDomains(_) => {
             return caller.holds(Role::Owner).then_some(Role::Owner);
         }
         Change::TokenCreate(_) => {
@@ -457,6 +461,9 @@ impl<C: Clock> Coordinator<C> {
             Change::AnalyticsDomains(spec) => {
                 self.prepare_analytics_domains(&mut tx, spec, version)
                     .await?
+            }
+            Change::AnalyticsMoreDomains(spec) => {
+                self.prepare_analytics_more(&mut tx, spec, version).await?
             }
             Change::WebhookCreate(spec) => {
                 self.prepare_webhook_create(&mut tx, spec, version).await?
@@ -1003,6 +1010,10 @@ impl<C: Clock> Coordinator<C> {
                 self.write_analytics_domains(&mut tx, spec).await?;
                 (current_source, false)
             }
+            Effect::AnalyticsMoreDomains(spec) => {
+                self.write_analytics_more(&mut tx, spec).await?;
+                (current_source, false)
+            }
         };
         let saved = tx
             .insert_policy_version(self.org, &source, now, changed)
@@ -1054,7 +1065,9 @@ impl<C: Clock> Coordinator<C> {
         tx.commit().await?;
         if matches!(
             prepared.effect,
-            Effect::AnalyticsSettings(_) | Effect::AnalyticsDomains(_)
+            Effect::AnalyticsSettings(_)
+                | Effect::AnalyticsDomains(_)
+                | Effect::AnalyticsMoreDomains(_)
         ) && let Err(error) = self.refresh_analytics_policy().await
         {
             tracing::warn!(%error, "analytics policy not refreshed; the revision poll will");
@@ -1156,9 +1169,20 @@ impl<C: Clock> Coordinator<C> {
         self.check_change_reach(caller, &change).await?;
         let prepared = self.prepare(change).await?;
         self.check_base(&prepared, base_version).await?;
+        let started = std::time::Instant::now();
         let impact = self
             .measure_for(&prepared, online, Some(caller.user))
             .await?;
+        let kind = crate::metrics::variant_name(&prepared.change);
+        self.count_fact(
+            acequia_core::control::admin::Dataset::ImpactPreviews,
+            (kind, ""),
+            &[
+                1,
+                i64::from(impact.updated_nodes),
+                i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
+            ],
+        );
         let needs_approval = self.role_size(role).await? > 1;
         let pending_conflict = self
             .pending_on(&prepared.subject, None)
@@ -1575,7 +1599,8 @@ impl Measurement {
             | Effect::WebhookCreate(_)
             | Effect::WebhookUpdate { .. }
             | Effect::AnalyticsSettings(_)
-            | Effect::AnalyticsDomains(_) => Ok(Self::Done(Box::default())),
+            | Effect::AnalyticsDomains(_)
+            | Effect::AnalyticsMoreDomains(_) => Ok(Self::Done(Box::default())),
         }
     }
 }

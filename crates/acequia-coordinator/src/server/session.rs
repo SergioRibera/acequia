@@ -465,6 +465,10 @@ impl<C: Clock + 'static> Session<C> {
     /// without a session for `exit_down_after` (a restart or a short
     /// network loss says nothing), and that it is back only after that.
     async fn exit_presence(&self, device: DeviceId, up: bool) {
+        self.shared
+            .coordinator
+            .record_exit_presence(device, up)
+            .await;
         let shared = Arc::clone(&self.shared);
         if up {
             let was_down = shared

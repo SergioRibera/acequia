@@ -19,7 +19,9 @@
 mod ingest;
 mod maintain;
 pub(crate) mod metric;
+pub mod parquet;
 pub(crate) mod query;
+pub(crate) mod snapshot;
 
 use std::collections::HashSet;
 use std::str::FromStr;
@@ -27,7 +29,8 @@ use std::sync::Mutex;
 
 use acequia_core::control::admin::{AnalyticsSettingsSpec, SENSITIVE_RETENTION_MAX};
 use acequia_core::control::analytics::{
-    AnalyticsPolicy, DOMAIN_CONNECTIVITY, DOMAIN_DNS, DOMAIN_POLICY, DOMAIN_TRAFFIC, DnsLevel,
+    AnalyticsPolicy, DOMAIN_CONNECTIVITY, DOMAIN_DNS, DOMAIN_EXIT, DOMAIN_INVENTORY,
+    DOMAIN_POLICY, DOMAIN_TRAFFIC, DnsLevel,
     DomainLevel, HourStamp, READERS_AUDITORS, READERS_NETWORK_ADMINS, READERS_OWNERS,
 };
 use acequia_core::{BlocklistFormat, OrgSigningKey, UserId};
@@ -312,6 +315,8 @@ impl SettingsHistory {
             DOMAIN_CONNECTIVITY,
             DOMAIN_TRAFFIC,
             DOMAIN_POLICY,
+            DOMAIN_EXIT,
+            DOMAIN_INVENTORY,
         ]
         .into_iter()
         .any(|code| self.level_for_hour(code, hour) > 0)
@@ -339,7 +344,13 @@ pub(crate) fn policy_of(settings: Option<&AnalyticsSettingsRow>) -> AnalyticsPol
     if let Some(row) = settings {
         // Older nodes ignore the codes they do not know; a domain that was
         // never turned on is left out.
-        for code in [DOMAIN_CONNECTIVITY, DOMAIN_TRAFFIC, DOMAIN_POLICY] {
+        for code in [
+            DOMAIN_CONNECTIVITY,
+            DOMAIN_TRAFFIC,
+            DOMAIN_POLICY,
+            DOMAIN_EXIT,
+            DOMAIN_INVENTORY,
+        ] {
             let (level, from) = domain_of(row, code);
             if level > 0 || from > 0 {
                 domains.push(DomainLevel { code, level, from });
@@ -390,6 +401,8 @@ pub(crate) fn domain_of(row: &AnalyticsSettingsRow, code: u16) -> (u8, i64) {
         ),
         DOMAIN_TRAFFIC => (row.domains.traffic.code(), row.domains_from.traffic),
         DOMAIN_POLICY => (u8::from(row.domains.policy), row.domains_from.policy),
+        DOMAIN_EXIT => (u8::from(row.more.exit), row.more_from.exit),
+        DOMAIN_INVENTORY => (u8::from(row.more.inventory), row.more_from.inventory),
         _ => (0, 0),
     }
 }
@@ -516,6 +529,8 @@ mod tests {
             dns_from,
             domains: acequia_core::control::admin::AnalyticsDomainsSpec::default(),
             domains_from: crate::store::DomainsFrom::default(),
+            more: acequia_core::control::admin::AnalyticsMoreDomainsSpec::default(),
+            more_from: crate::store::MoreFrom::default(),
         }
     }
 

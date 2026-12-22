@@ -243,6 +243,10 @@ pub(crate) struct Computed {
     pub(crate) devices: Vec<[u8; 16]>,
     /// Rules named (their local ids, hex).
     pub(crate) rules: Vec<String>,
+    /// Tokens named (their local ids, hex).
+    pub(crate) tokens: Vec<String>,
+    /// Webhooks named (their local ids, hex).
+    pub(crate) webhooks: Vec<String>,
 }
 
 impl AnalyticsStore {

@@ -244,6 +244,11 @@ impl<C: Clock> Coordinator<C> {
         .await?;
         tx.commit().await?;
         tracing::info!(provider = %start.provider, "provider login started");
+        self.count_fact(
+            acequia_core::control::admin::Dataset::IdentitySignIns,
+            (&start.provider.to_string(), ""),
+            &[1],
+        );
         Ok(LoginStarted {
             url,
             expires_in: u32::try_from(LOGIN_TTL.as_secs()).unwrap_or(u32::MAX),
@@ -313,6 +318,12 @@ impl<C: Clock> Coordinator<C> {
         if !answered {
             return Ok(CallbackOutcome::Unknown);
         }
+        let finished = matches!(outcome, LoginOutcome::Identity { .. });
+        self.count_fact(
+            acequia_core::control::admin::Dataset::IdentitySignIns,
+            (&login.provider, ""),
+            &[0, i64::from(finished), i64::from(!finished)],
+        );
         let mut url =
             url::Url::parse(&login.redirect).map_err(|_| Error::Login(LoginRejection::Invalid))?;
         url.query_pairs_mut()

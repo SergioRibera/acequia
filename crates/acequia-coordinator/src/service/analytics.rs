@@ -20,6 +20,23 @@ use tokio::sync::{oneshot, watch};
 
 pub use collect::{Presence, SessionEnd};
 
+/// What a replica's relay forwarded since the last sample.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelayUsage {
+    /// Frames forwarded.
+    pub frames: u64,
+    /// Inner bytes forwarded.
+    pub bytes: u64,
+    /// Clients allowed now.
+    pub clients: u64,
+    /// Client pairs introduced for hole punching.
+    pub introductions: u64,
+    /// Frames refused by the relay's budgets.
+    pub refused: u64,
+    /// Per device: bytes sent and received, frames sent and received.
+    pub devices: Vec<(DeviceId, [u64; 4])>,
+}
+
 use super::Coordinator;
 use crate::analytics::metric::Denial;
 use crate::analytics::query::hex;
@@ -308,6 +325,99 @@ impl<C: Clock> Coordinator<C> {
         }
     }
 
+    /// Adds `values` to `dataset`'s organization cell with `keys`, in the
+    /// hour now: what the coordinator counts as it happens.
+    pub(crate) fn count_fact(
+        &self,
+        dataset: acequia_core::control::admin::Dataset,
+        keys: (&str, &str),
+        values: &[i64],
+    ) {
+        if let Some(state) = &self.analytics {
+            state.events.count(
+                dataset,
+                keys,
+                crate::analytics::metric::Values::of(values),
+                self.now().0,
+            );
+        }
+    }
+
+    /// Adds `values` to `device`'s row of a per-device `dataset` for the
+    /// day now (kept only while the organization keeps per-device data).
+    pub(crate) fn count_device_fact(
+        &self,
+        dataset: acequia_core::control::admin::Dataset,
+        device: DeviceId,
+        keys: (&str, &str),
+        values: &[i64],
+    ) {
+        if let Some(state) = &self.analytics {
+            state.events.count_device(
+                dataset,
+                *device.local().as_bytes(),
+                keys,
+                crate::analytics::metric::Values::of(values),
+                self.now().0,
+            );
+        }
+    }
+
+    /// An approved exit node's session started (`up`) or ended on this
+    /// replica (EXI-1).
+    pub async fn record_exit_presence(&self, device: DeviceId, up: bool) {
+        let Some(state) = &self.analytics else {
+            return;
+        };
+        let exit = self
+            .on_snapshot(|snapshot| snapshot.directory.is_exit_node(device))
+            .await
+            .unwrap_or(false);
+        if !exit {
+            return;
+        }
+        if let Err(error) = state
+            .store
+            .exit_presence(self.org, *device.local().as_bytes(), up, self.now().0)
+            .await
+        {
+            tracing::warn!(%error, "exit-node availability not recorded");
+        }
+    }
+
+    /// What this replica's relay forwarded since the last sample (RLY-1),
+    /// and per device (RLY-2).
+    pub fn record_relay(&self, replica: [u8; 16], usage: &RelayUsage) {
+        let Some(state) = &self.analytics else {
+            return;
+        };
+        let now = self.now().0;
+        let saturate = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        state.events.count(
+            acequia_core::control::admin::Dataset::RelayUsage,
+            (&hex(&replica), ""),
+            crate::analytics::metric::Values {
+                peak: saturate(usage.clients),
+                ..crate::analytics::metric::Values::of(&[
+                    saturate(usage.frames),
+                    saturate(usage.bytes),
+                    saturate(usage.introductions),
+                    saturate(usage.refused),
+                ])
+            },
+            now,
+        );
+        for (device, traffic) in &usage.devices {
+            state.events.count_device(
+                acequia_core::control::admin::Dataset::RelayDevice,
+                *device.local().as_bytes(),
+                ("", ""),
+                crate::analytics::metric::Values::of(&traffic.map(saturate)),
+                now,
+            );
+        }
+    }
+
     /// An explanation was asked for.
     pub(crate) fn count_explained(&self, verdict: &'static str, view: &'static str) {
         if let Some(state) = &self.analytics {
@@ -579,6 +689,11 @@ impl<C: Clock> Coordinator<C> {
             .unwrap_or_default();
         if let Err(error) = self.snapshot_rule_coverage(today).await {
             tracing::warn!(%error, "rule coverage not recorded");
+        }
+        for day in [today.saturating_sub(1), today] {
+            if let Err(error) = self.snapshot_facts(day).await {
+                tracing::warn!(%error, day, "coordinator analytics not recorded");
+            }
         }
         let mut report = state
             .store

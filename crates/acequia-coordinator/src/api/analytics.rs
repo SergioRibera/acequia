@@ -126,6 +126,14 @@ pub(crate) struct AnalyticsSettingsBody {
     pub policy: bool,
     /// When the policy level applies (RFC 3339).
     pub policy_from: String,
+    /// Exit-node serving and use collected.
+    pub exit: bool,
+    /// When the exit level applies (RFC 3339).
+    pub exit_from: String,
+    /// Inventory and stability collected.
+    pub inventory: bool,
+    /// When the inventory level applies (RFC 3339).
+    pub inventory_from: String,
 }
 
 /// The name of a traffic level.
@@ -135,6 +143,19 @@ const fn traffic_name(level: acequia_core::control::analytics::TrafficLevel) -> 
         TrafficLevel::Off => "off",
         TrafficLevel::Counts => "counts",
         TrafficLevel::CountsAndGroupPairs => "counts_and_group_pairs",
+    }
+}
+
+/// The exit-node and inventory levels.
+async fn more_domains<C: Clock>(
+    ctx: &mut Context<'_, C>,
+) -> Result<acequia_core::control::admin::AnalyticsMoreDomainsView, Fail> {
+    match admin_call(ctx, AdminCall::AnalyticsMoreDomains)
+        .await
+        .map_err(refused)?
+    {
+        AdminReply::AnalyticsMoreDomains(view) => Ok(view),
+        other => Err(unexpected(&other)),
     }
 }
 
@@ -160,8 +181,10 @@ pub(crate) struct ExportListing {
     pub date: String,
     /// Rows it holds.
     pub rows: u32,
-    /// Where to fetch it.
+    /// Where to fetch it as CSV.
     pub href: String,
+    /// Where to fetch it as Parquet.
+    pub parquet: String,
 }
 
 /// A refusal of an analytics call: the coordinator's `code: detail`
@@ -223,7 +246,7 @@ fn instant<C>(ctx: &Context<'_, C>, name: &str) -> Result<i64, Fail> {
 }
 
 /// `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ` as Unix seconds.
-pub(super) fn parse_rfc3339(text: &str) -> Option<i64> {
+pub(crate) fn parse_rfc3339(text: &str) -> Option<i64> {
     let (date, time) = text.split_once('T').unwrap_or((text, "00:00:00Z"));
     let mut parts = date.split('-').map(str::parse::<i64>);
     let (Some(Ok(year)), Some(Ok(month)), Some(Ok(day)), None) =
@@ -319,6 +342,7 @@ pub(super) async fn datasets<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply
     };
     let spec = settings.spec;
     let domains = domains(ctx).await?.spec;
+    let more = more_domains(ctx).await?.spec;
     let body: Vec<DatasetDescription> = Dataset::ALL
         .into_iter()
         .map(|dataset| {
@@ -335,6 +359,8 @@ pub(super) async fn datasets<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply
                     domains.traffic.group_pairs(),
                 ),
                 DatasetDomain::Policy => ("policy", domains.policy, domains.policy),
+                DatasetDomain::Exit => ("exit", more.exit, more.exit),
+                DatasetDomain::Inventory => ("inventory", more.inventory, more.inventory),
                 DatasetDomain::Always => ("always", true, true),
             };
             DatasetDescription {
@@ -447,6 +473,7 @@ pub(super) async fn settings<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply
         AdminReply::AnalyticsSettings(view) => {
             let spec = &view.spec;
             let domains = domains(ctx).await?;
+            let more = more_domains(ctx).await?;
             Reply::json(
                 StatusCode::OK,
                 &AnalyticsSettingsBody {
@@ -471,6 +498,10 @@ pub(super) async fn settings<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply
                     traffic_from: Timestamp(domains.traffic_from).to_string(),
                     policy: domains.spec.policy,
                     policy_from: Timestamp(domains.policy_from).to_string(),
+                    exit: more.spec.exit,
+                    exit_from: Timestamp(more.exit_from).to_string(),
+                    inventory: more.spec.inventory,
+                    inventory_from: Timestamp(more.inventory_from).to_string(),
                 },
             )
         }
@@ -552,6 +583,11 @@ pub(super) async fn exports<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply,
                         file.dataset.as_str(),
                         date(file.day)
                     ),
+                    parquet: format!(
+                        "/api/v1/analytics/exports/{}/{}.parquet",
+                        file.dataset.as_str(),
+                        date(file.day)
+                    ),
                 })
                 .collect::<Vec<_>>(),
         ),
@@ -584,6 +620,35 @@ pub(super) async fn export<C: Clock>(
         .map_err(refused)?
     {
         AdminReply::AnalyticsCsv(csv) => Ok(Reply::csv(csv)),
+        other => Err(unexpected(&other)),
+    }
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/analytics/exports/{dataset}/{date}.parquet", tag = "analytics",
+    params(
+        ("dataset" = String, Path, description = "A dataset id"),
+        ("date" = String, Path, description = "A closed UTC day (`2026-12-21`)"),
+    ),
+    responses((status = 200, description = "The day as Parquet: the CSV file's columns, `time` as a UTC timestamp in milliseconds, ids and texts as UTF-8, metrics as 64-bit integers", content_type = "application/vnd.apache.parquet")),
+    security(("bearer" = []))
+)]
+/// One closed day of a dataset as Parquet; an audited export. Needs
+/// `analytics:export` (and `analytics:content` for content datasets).
+pub(super) async fn export_parquet<C: Clock>(
+    ctx: &mut Context<'_, C>,
+    dataset: Dataset,
+    day: u32,
+) -> Result<Reply, Fail> {
+    let needed = dataset_scope(dataset);
+    if !ctx.token.may(needed) {
+        return Err(scope_missing(needed));
+    }
+    match admin_call(ctx, AdminCall::AnalyticsExportParquet { dataset, day })
+        .await
+        .map_err(refused)?
+    {
+        AdminReply::AnalyticsParquet(file) => Ok(Reply::parquet(file)),
         other => Err(unexpected(&other)),
     }
 }
