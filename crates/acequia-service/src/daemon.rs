@@ -96,11 +96,13 @@ use crate::state::{
     AccountId, Identity, NetworkPrefs, NetworkStore, Operator, Prefs, SavedNetwork, StateDir,
     StateError,
 };
+use crate::update::HostInstaller;
 use acequia_tunnel::account::PendingJoin;
 use acequia_tunnel::blocklists::{BlocklistLimits, Blocklists};
 use acequia_tunnel::error_chain;
 use acequia_tunnel::mesh::Mesh;
 use acequia_tunnel::requests::{Answer, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
+use acequia_tunnel::update::Updates;
 use acequia_tunnel::view::ViewChanges;
 
 /// Interval at which a changed netmap and pairs are written to the state
@@ -195,6 +197,7 @@ pub(crate) enum NetworkChange {
 pub struct Daemon {
     commands: mpsc::Sender<Command>,
     shared: Arc<Shared>,
+    updates: Arc<Updates>,
     task: JoinHandle<()>,
     server: SystemServer,
     runtime: Handle,
@@ -262,7 +265,13 @@ impl Daemon {
 
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let runtime = Handle::current();
-        let handler = IpcHandler::new(Arc::clone(&shared), commands.clone(), runtime.clone());
+        let updates = start_updates(&settings, &shared).await;
+        let handler = IpcHandler::new(
+            Arc::clone(&shared),
+            Arc::clone(&updates),
+            commands.clone(),
+            runtime.clone(),
+        );
         let server = serve_ipc(&settings, handler)?;
         shared.set_publisher(server.publisher());
         let blocklists = start_blocklists(&settings, &resolver, &shared);
@@ -337,6 +346,7 @@ impl Daemon {
         Ok(Self {
             commands,
             shared,
+            updates,
             task,
             server,
             runtime,
@@ -349,6 +359,7 @@ impl Daemon {
     pub fn handler(&self) -> IpcHandler {
         IpcHandler::new(
             Arc::clone(&self.shared),
+            Arc::clone(&self.updates),
             self.commands.clone(),
             self.runtime.clone(),
         )
@@ -433,6 +444,22 @@ fn start_blocklists(
         Arc::clone(resolver),
         report,
     )
+}
+
+/// The update task, with this host's package tool.
+async fn start_updates(settings: &Settings, shared: &Arc<Shared>) -> Arc<Updates> {
+    let config = settings.update.clone();
+    if config.automatic && config.keys.is_empty() {
+        tracing::warn!(
+            "update.automatic is on, but this build pins no release key: updates are told, not installed"
+        );
+    }
+    let installer = Arc::new(HostInstaller::detect().await);
+    Arc::new(Updates::start(
+        config,
+        installer,
+        Arc::clone(shared) as Arc<_>,
+    ))
 }
 
 /// The saved networks as the daemon starts from them.
@@ -779,7 +806,19 @@ impl<D: DataPlane> Node<D> {
                 }
                 Wake::Sweep => self.sweep().await,
             }
+            self.shared.set_unsettled(self.unsettled());
         }
+    }
+
+    /// Whether a restart now would undo something under way: a
+    /// registration, or a switch whose target may still come up.
+    fn unsettled(&self) -> bool {
+        self.pending.is_some()
+            || self.adding.is_some()
+            || self
+                .switch
+                .as_ref()
+                .is_some_and(|switch| switch.deadline().is_some())
     }
 
     async fn change(&mut self, change: Change) -> Result<(), IpcError> {

@@ -176,6 +176,11 @@ the app.
 | `exit.dns_upstreams` | this host's resolvers | `ACEQUIA_SERVICE_EXIT__DNS_UPSTREAMS` | Resolvers (`ip:port`) for exit users' DNS. |
 | `exit.kill_switch` | `false` | `ACEQUIA_SERVICE_EXIT__KILL_SWITCH` | Block internet traffic while the exit node in use is gone (instead of sending it directly). |
 | `exit.loosen_rp_filter` | `false` | `ACEQUIA_SERVICE_EXIT__LOOSEN_RP_FILTER` | Linux: switch strict reverse path filtering to loose while an exit node is in use, and restore it afterwards. |
+| `update.check` | `true` | `ACEQUIA_SERVICE_UPDATE__CHECK` | Read the release manifest about once a day and tell about newer versions ([upgrade.md](upgrade.md#devices-finding-and-installing-new-versions)). |
+| `update.manifest_url` | the project's `latest.json` on GitHub | `ACEQUIA_SERVICE_UPDATE__MANIFEST_URL` | Address of the manifest; its signature is at the same address plus `.sig`. The keys it is checked against are part of the build. |
+| `update.automatic` | `false` | `ACEQUIA_SERVICE_UPDATE__AUTOMATIC` | Install new versions with the system's package tool and restart. |
+| `update.delay_hours` | `24` | `ACEQUIA_SERVICE_UPDATE__DELAY_HOURS` | Hours between seeing a version and installing it by itself, 0 to 720; at once when a rule requires it. |
+| `update.from_private` | `false` | `ACEQUIA_SERVICE_UPDATE__FROM_PRIVATE` | Download the manifest and packages from non-public addresses and over plain `http://` too. |
 <!-- /service-keys -->
 
 A complete example lives in the module documentation of

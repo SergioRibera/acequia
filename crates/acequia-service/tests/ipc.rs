@@ -1328,3 +1328,50 @@ async fn the_dns_history_is_the_operators_and_survives_restarts() {
     assert!(network.dns_history().unwrap().unwrap().recording);
     daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn updates_are_read_by_anyone_and_installed_by_administrators() {
+    use acequia_ipc::updates::UpdatePhase;
+
+    let dir = tempfile::tempdir().unwrap();
+    let operator = Caller::new(&UserId::from_uid(1000), false);
+    seed_network(dir.path(), Some(&operator));
+    let mut settings = settings(dir.path());
+    settings.update.check = false;
+    let daemon = Daemon::start(
+        settings,
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let other = Caller::new(&UserId::from_uid(4242), false);
+    let install = || Request::InstallUpdate {
+        version: "99.0.0".to_owned(),
+    };
+
+    let Ok(Reply::Updates(status)) = ask(&daemon, &other, Request::Updates).await else {
+        panic!("anyone reads the updates");
+    };
+    assert_eq!(status.current, env!("CARGO_PKG_VERSION"));
+    assert_eq!(status.phase, UpdatePhase::Off);
+    assert_eq!(
+        ask(&daemon, &other, Request::CheckUpdates).await,
+        Err(IpcError::Denied)
+    );
+    assert!(matches!(
+        ask(&daemon, &operator, Request::CheckUpdates).await,
+        Ok(Reply::Updates(_))
+    ));
+    // The operator is not an administrator of the computer.
+    for caller in [&other, &operator] {
+        assert_eq!(ask(&daemon, caller, install()).await, Err(IpcError::Denied));
+    }
+    // An administrator installs the version offered and no other.
+    let root = Caller::new(&UserId::from_uid(0), true);
+    assert!(matches!(
+        ask(&daemon, &root, install()).await,
+        Err(IpcError::Invalid(_))
+    ));
+    daemon.shutdown().await;
+}
