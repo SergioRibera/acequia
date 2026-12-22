@@ -34,8 +34,8 @@ use crate::backend::types::{
     HistoryFilter, IdentitySettings, Impact, InfraNode, Infrastructure, Invite, InviteFor,
     InviteId, InviteInfo, InviteMembership, InviteState, InviteUses, JoinProblem, ListTone,
     Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite, NewProvider, Notice, OrgSettings,
-    Peer, PeerAccess, PeerDetail, PeerPath, PendingAction, PickScope, PolicyVersion, PortRange,
-    PostureCheck, PostureItem, Preview, Protocol, Provider, RequestDetail, RequestId,
+    Page, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction, PickScope, PolicyVersion,
+    PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider, RequestDetail, RequestId,
     RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind,
     RuleList, Schedule, SearchHit, SearchResults, Selector, SelfExplanation, Share, ShareId,
     StaleInfo, Status, Submitted, SwitchOutcome, SwitchProgress, Target, TargetKind, UserDetail,
@@ -375,6 +375,26 @@ fn initials(name: &str) -> String {
         .take(2)
         .collect::<String>()
         .to_uppercase()
+}
+
+/// Entries of a page, as many as the coordinator's.
+const PAGE: usize = 50;
+
+/// The page of `items` after the one `is_last` tells, or the first page.
+fn page_after<T>(
+    items: impl IntoIterator<Item = T>,
+    is_last: impl Fn(&T) -> bool,
+    first: bool,
+) -> Page<T> {
+    let mut items = items.into_iter();
+    if !first {
+        let _ = items.by_ref().find(is_last);
+    }
+    let shown: Vec<T> = items.by_ref().take(PAGE).collect();
+    Page {
+        items: shown,
+        more: items.next().is_some(),
+    }
 }
 
 fn group(id: u32, name: &str, people: u32, devices: u32) -> Target {
@@ -2308,18 +2328,19 @@ impl Backend for MockBackend {
         })
     }
 
-    fn users(&self, query: String) -> Pending<Vec<UserSummary>> {
+    fn users(&self, query: String, after: Option<UserId>) -> Pending<Page<UserSummary>> {
         self.read(move |w| {
             let q = query.to_lowercase();
-            w.users
+            let users = w
+                .users
                 .iter()
                 .filter(|u| {
                     q.is_empty()
                         || u.name.to_lowercase().contains(&q)
                         || u.email.as_deref().is_some_and(|e| e.contains(&q))
                 })
-                .cloned()
-                .collect()
+                .cloned();
+            page_after(users, |u| Some(u.id) == after, after.is_none())
         })
     }
 
@@ -2442,8 +2463,23 @@ impl Backend for MockBackend {
         })
     }
 
-    fn groups(&self) -> Pending<Vec<GroupSummary>> {
-        self.read(|w| w.groups.clone())
+    fn groups(&self, query: String, after: Option<GroupId>) -> Pending<Page<GroupSummary>> {
+        self.read(move |w| {
+            let q = query.to_lowercase();
+            let groups = w
+                .groups
+                .iter()
+                .filter(|g| g.name.to_lowercase().contains(&q))
+                .cloned();
+            page_after(groups, |g| Some(g.id) == after, after.is_none())
+        })
+    }
+
+    fn group_members(&self, _id: GroupId, skip: usize) -> Pending<Page<String>> {
+        self.read(move |w| {
+            let names = w.users.iter().map(|u| u.name.clone()).skip(skip);
+            page_after(names, |_| false, true)
+        })
     }
 
     fn create_group(&self, name: String) -> Pending<GroupId> {
@@ -2558,6 +2594,7 @@ impl Backend for MockBackend {
                     "Ana Ruiz".into(),
                     "ci-runner-04".into(),
                 ],
+                members_total: summary.people.max(4),
                 rules,
                 summary,
             })
@@ -3065,17 +3102,18 @@ impl Backend for MockBackend {
         })
     }
 
-    fn history(&self, filter: HistoryFilter) -> Pending<Vec<PolicyVersion>> {
+    fn history(&self, filter: HistoryFilter, before: Option<u64>) -> Pending<Page<PolicyVersion>> {
         self.read(move |w| {
-            w.history
+            let versions = w
+                .history
                 .iter()
                 .filter(|v| match &filter {
                     HistoryFilter::All => true,
                     HistoryFilter::Mine => v.author == "Sergio",
                     HistoryFilter::Rule(id) => v.rule.as_ref().is_some_and(|r| r.id == *id),
                 })
-                .cloned()
-                .collect()
+                .cloned();
+            page_after(versions, |v| Some(v.version) == before, before.is_none())
         })
     }
 
@@ -3180,8 +3218,16 @@ impl Backend for MockBackend {
         })
     }
 
-    fn access_devices(&self) -> Pending<Vec<Peer>> {
-        self.read(|w| w.peers.clone())
+    fn access_devices(&self, query: String, include: Vec<DeviceId>) -> Pending<Vec<Peer>> {
+        self.read(move |w| {
+            let q = query.to_lowercase();
+            w.peers
+                .iter()
+                .filter(|p| p.this_device || include.contains(&p.id) || p.name.contains(&q))
+                .take(PAGE)
+                .cloned()
+                .collect()
+        })
     }
 
     fn decide_exit_node(&self, _device: DeviceId, _approve: bool) -> Pending<Submitted> {
@@ -3274,6 +3320,18 @@ impl Backend for MockBackend {
                     id: GroupId(15),
                     name: "hogar".into(),
                     filter: "Familiar".into(),
+                    allowed: 0,
+                },
+                DnsGroupRow {
+                    id: GroupId(20),
+                    name: "qa".into(),
+                    filter: "Mínimo".into(),
+                    allowed: 0,
+                },
+                DnsGroupRow {
+                    id: GroupId(21),
+                    name: "oficina".into(),
+                    filter: "Estricto".into(),
                     allowed: 0,
                 },
             ],
@@ -3435,12 +3493,26 @@ impl Backend for MockBackend {
         self.reply(|w| w.tokens_list())
     }
 
+    fn past_tokens(&self, after: Option<TokenId>) -> Pending<Page<Token>> {
+        self.reply(move |w| {
+            let past = w.past_tokens_list()?;
+            Ok(page_after(past, |t| Some(t.id) == after, after.is_none()))
+        })
+    }
+
     fn token(&self, id: TokenId) -> Pending<Token> {
         self.reply(move |w| w.token_of(id))
     }
 
-    fn token_activity(&self, id: TokenId) -> Pending<Vec<TokenCall>> {
-        self.reply(move |w| w.token_calls(id))
+    fn token_activity(&self, id: TokenId, after: Option<TokenCall>) -> Pending<Page<TokenCall>> {
+        self.reply(move |w| {
+            let calls = w.token_calls(id)?;
+            Ok(page_after(
+                calls,
+                |c| Some(c) == after.as_ref(),
+                after.is_none(),
+            ))
+        })
     }
 
     fn token_delegable(&self) -> Pending<Vec<DelegableRole>> {
@@ -3471,8 +3543,16 @@ impl Backend for MockBackend {
         &self,
         id: WebhookId,
         state: Option<DeliveryState>,
-    ) -> Pending<Vec<Delivery>> {
-        self.reply(move |w| w.deliveries_of(id, state))
+        after: Option<Delivery>,
+    ) -> Pending<Page<Delivery>> {
+        self.reply(move |w| {
+            let all = w.deliveries_of(id, state)?;
+            Ok(page_after(
+                all,
+                |d| after.as_ref().is_some_and(|last| last.id == d.id),
+                after.is_none(),
+            ))
+        })
     }
 
     fn webhook_delivery(&self, webhook: WebhookId, id: String) -> Pending<Delivery> {

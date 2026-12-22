@@ -1133,6 +1133,61 @@ fn approve_a_device_through_the_service() {
     );
 }
 
+/// An organization past two thousand people on the real backend: a rule
+/// names the last of them, the list reads page after page and the search
+/// asks the coordinator, and only what the screens show is read by id.
+#[cfg(unix)]
+#[test]
+fn a_large_organization_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use acequia_core::control::admin::{Selector, Target};
+    use common::service::{FakeService, person};
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    {
+        let mut world = service.world.lock().unwrap();
+        world.crowd = 2_500;
+        world.rule.who = Selector {
+            any_of: vec![Target::User(person(2_450))],
+            except: Vec::new(),
+        };
+    }
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
+
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::Rules))),
+        backend.clone(),
+    );
+    for _ in 0..500 {
+        if h.has_part("Persona 2450") {
+            break;
+        }
+        h.wait(20);
+    }
+    assert!(h.has_part("Persona 2450"), "{:?}", h.texts());
+    let resolved = service.world.lock().unwrap().resolved;
+    assert!(resolved < 10, "{resolved} entries read for one rule");
+
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::Users))),
+        backend,
+    );
+    h.wait_for("Persona 0049");
+    assert!(!h.has("Persona 0050"), "one page at first");
+    h.scroll(180., 300., -20_000.);
+    h.click("Mostrar más");
+    h.wait_for("Persona 0099");
+    assert!(h.has("Persona 0001"), "the first page stays");
+    h.scroll(180., 300., 40_000.);
+    h.click("Buscar usuarios");
+    h.type_text("persona 2450");
+    h.wait_for("Persona 2450");
+    assert!(!h.has("Persona 0001"), "{:?}", h.texts());
+}
+
 /// A11 and the organization settings on the real backend: the group and
 /// the settings reach the coordinator through the service.
 #[cfg(unix)]

@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use freya::prelude::*;
 
-use super::{loaded, page};
+use super::{loaded, page, show_more};
 use crate::backend::{
     BackendError, GroupId, GroupSummary, Invite, InviteFor, InviteState, InviteUses, NewInvite,
     UserId, UserState, UserSummary,
@@ -21,7 +21,7 @@ use crate::ui::kit::{
 };
 use crate::ui::nav::Route;
 use crate::ui::shell::use_platform;
-use crate::ui::store::{Store, run, use_backend, use_load, use_store};
+use crate::ui::store::{Store, run, use_backend, use_load, use_pages, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// Who an invite is for while it is being written.
@@ -457,7 +457,9 @@ impl Component for PickTargetScreen {
         let d = draft.read().clone();
         let name = use_state(move || d.name);
         let query = use_state(String::new);
-        let users = use_load(move |b| b.users(query.read().clone()));
+        let users = use_pages(move |b, shown: &[UserSummary]| {
+            b.users(query.read().clone(), shown.last().map(|u| u.id))
+        });
         let mut chosen = use_state(move || d.user);
         let mut who = use_state(move || d.who);
         let current = *who.read();
@@ -489,9 +491,8 @@ impl Component for PickTargetScreen {
                     p,
                     move || users.reload(),
                     |list| {
-                        let total = list.len();
-                        let shown: Vec<&UserSummary> = list.iter().take(50).collect();
-                        let items = shown
+                        let items = list
+                            .items
                             .iter()
                             .map(|u| {
                                 let id = u.id;
@@ -513,18 +514,13 @@ impl Component for PickTargetScreen {
                                 )
                             })
                             .collect();
-                        vec![
+                        let mut out = vec![
                             crate::ui::kit::RadioGroup::new(t!("invites-search-people"))
                                 .child(rows(p, items))
                                 .into_element(),
-                            line(
-                                t!("invites-of-people", count = shown.len(), total = total),
-                                12.,
-                                400,
-                                p.ink_subtle,
-                            )
-                            .into_element(),
-                        ]
+                        ];
+                        out.extend(show_more(users));
+                        out
                     },
                 ));
             }
@@ -631,7 +627,9 @@ impl Component for PickGroupsScreen {
         let initial = draft.read().groups.clone();
         let mut chosen = use_state(move || initial);
         let query = use_state(String::new);
-        let groups = use_load(|b| b.groups());
+        let groups = use_pages(move |b, shown: &[GroupSummary]| {
+            b.groups(query.read().clone(), shown.last().map(|g| g.id))
+        });
         let owner = store
             .status
             .read()
@@ -653,7 +651,6 @@ impl Component for PickGroupsScreen {
                     .on_press(move || chosen.write().retain(|(g, _)| *g != id)),
             );
         }
-        let q = query.read().to_lowercase();
         let state = groups.state.read().clone();
         let mut body = vec![SearchField::new(query, t!("invites-search-groups")).into_element()];
         if !picked.is_empty() {
@@ -665,8 +662,8 @@ impl Component for PickGroupsScreen {
             move || groups.reload(),
             |list| {
                 let items: Vec<Element> = list
+                    .items
                     .iter()
-                    .filter(|g| q.is_empty() || g.name.to_lowercase().contains(&q))
                     .map(|g| {
                         let id = g.id;
                         let name = g.name.clone();
@@ -703,8 +700,9 @@ impl Component for PickGroupsScreen {
                         .into_element(),
                     ]
                 } else {
-                    vec![
-                        rows(p, items).into_element(),
+                    let mut out = vec![rows(p, items).into_element()];
+                    out.extend(show_more(groups));
+                    out.push(
                         text(
                             t!("invites-groups-decide-what-device-sees-and"),
                             12.,
@@ -713,7 +711,8 @@ impl Component for PickGroupsScreen {
                         )
                         .width(Size::fill())
                         .into_element(),
-                    ]
+                    );
+                    out
                 }
             },
         ));

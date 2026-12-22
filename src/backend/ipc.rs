@@ -51,7 +51,7 @@ use crate::backend::types::{
 use crate::backend::types::{Ago, BlockedBy, BlockedDomain, DnsHistory};
 use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
-    Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
+    Page, Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
 };
 
 /// How long the notice relay waits before subscribing again after the
@@ -555,7 +555,7 @@ fn refresh_account(client: &Client, ctx: &Context) -> bool {
 
 /// Relays coordinator notices until the app closes: shows them and keeps
 /// the approvals badge and cached lists current.
-fn relay_notices(client: &Client, ctx: &Context, tx: &UiSender<BackendEvent>) {
+fn relay_notices(client: &Client, ctx: &Arc<Context>, tx: &UiSender<BackendEvent>) {
     let mut shown = PostureShown::default();
     loop {
         if tx.is_closed() {
@@ -576,11 +576,19 @@ fn relay_notices(client: &Client, ctx: &Context, tx: &UiSender<BackendEvent>) {
             match stream.recv_timeout(Duration::from_secs(30)) {
                 Ok(Some(Event::Notice(notice))) => {
                     ctx.invalidate();
-                    if let Some(shown) = {
-                        let dir = ctx.directory();
-                        let mut ids = ctx.ids();
-                        notices::describe(&notice, &dir, &mut ids, &mut shown, convert::now())
-                    } && tx.send(BackendEvent::Notice(shown)).is_err()
+                    // Told again once the names it needs were read, as if
+                    // for the first time.
+                    let before = shown.clone();
+                    let admin = admin::Admin {
+                        client: client.clone(),
+                        ctx: Arc::clone(ctx),
+                    };
+                    let told = pollster::block_on(admin.names(None, |n| {
+                        shown.clone_from(&before);
+                        notices::describe(&notice, n.dir, n.ids, &mut shown, convert::now())
+                    }));
+                    if let Some(shown) = told
+                        && tx.send(BackendEvent::Notice(shown)).is_err()
                     {
                         return;
                     }
@@ -1280,8 +1288,8 @@ impl Backend for IpcBackend {
     fn revoke_invite(&self, id: InviteId) -> Pending<()> {
         admin::revoke_invite(&self.admin(), id)
     }
-    fn users(&self, query: String) -> Pending<Vec<UserSummary>> {
-        admin::users(&self.admin(), query)
+    fn users(&self, query: String, after: Option<UserId>) -> Pending<Page<UserSummary>> {
+        admin::users(&self.admin(), query, after)
     }
     fn user(&self, id: UserId) -> Pending<UserDetail> {
         admin::user(&self.admin(), id)
@@ -1304,8 +1312,11 @@ impl Backend for IpcBackend {
     fn revoke_device(&self, id: DeviceId) -> Pending<()> {
         admin::revoke_device(&self.admin(), id)
     }
-    fn groups(&self) -> Pending<Vec<GroupSummary>> {
-        admin::groups(&self.admin())
+    fn groups(&self, query: String, after: Option<GroupId>) -> Pending<Page<GroupSummary>> {
+        admin::groups(&self.admin(), query, after)
+    }
+    fn group_members(&self, id: GroupId, skip: usize) -> Pending<Page<String>> {
+        admin::group_members(&self.admin(), id, skip)
     }
     fn group(&self, id: GroupId) -> Pending<GroupDetail> {
         admin::group(&self.admin(), id)
@@ -1436,8 +1447,8 @@ impl Backend for IpcBackend {
     ) -> Pending<Explanation> {
         admin::explain(&self.admin(), from, to, port, at)
     }
-    fn history(&self, filter: HistoryFilter) -> Pending<Vec<PolicyVersion>> {
-        admin::history(&self.admin(), filter)
+    fn history(&self, filter: HistoryFilter, before: Option<u64>) -> Pending<Page<PolicyVersion>> {
+        admin::history(&self.admin(), filter, before)
     }
     fn version(&self, version: u64) -> Pending<PolicyVersion> {
         admin::version(&self.admin(), version)
@@ -1451,8 +1462,8 @@ impl Backend for IpcBackend {
     fn set_role_member(&self, role: Role, user: UserId, member: bool) -> Pending<()> {
         admin::set_role_member(&self.admin(), role, user, member)
     }
-    fn access_devices(&self) -> Pending<Vec<Peer>> {
-        admin::access_devices(&self.admin())
+    fn access_devices(&self, query: String, include: Vec<DeviceId>) -> Pending<Vec<Peer>> {
+        admin::access_devices(&self.admin(), query, include)
     }
     fn decide_exit_node(&self, device: DeviceId, approve: bool) -> Pending<Submitted> {
         admin::decide_exit_node(&self.admin(), device, approve)
@@ -1531,11 +1542,14 @@ impl Backend for IpcBackend {
     fn tokens(&self) -> Pending<Tokens> {
         admin::tokens(&self.admin())
     }
+    fn past_tokens(&self, after: Option<TokenId>) -> Pending<Page<Token>> {
+        admin::past_tokens(&self.admin(), after)
+    }
     fn token(&self, id: TokenId) -> Pending<Token> {
         admin::token(&self.admin(), id)
     }
-    fn token_activity(&self, id: TokenId) -> Pending<Vec<TokenCall>> {
-        admin::token_activity(&self.admin(), id)
+    fn token_activity(&self, id: TokenId, after: Option<TokenCall>) -> Pending<Page<TokenCall>> {
+        admin::token_activity(&self.admin(), id, after)
     }
     fn token_delegable(&self) -> Pending<Vec<DelegableRole>> {
         admin::token_delegable(&self.admin())
@@ -1559,8 +1573,9 @@ impl Backend for IpcBackend {
         &self,
         id: WebhookId,
         state: Option<DeliveryState>,
-    ) -> Pending<Vec<Delivery>> {
-        admin::webhook_deliveries(&self.admin(), id, state)
+        after: Option<Delivery>,
+    ) -> Pending<Page<Delivery>> {
+        admin::webhook_deliveries(&self.admin(), id, state, after)
     }
     fn webhook_delivery(&self, webhook: WebhookId, id: String) -> Pending<Delivery> {
         admin::webhook_delivery(&self.admin(), webhook, id)

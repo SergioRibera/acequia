@@ -70,3 +70,4 @@ kit-now = AHORA
 kit-organization-keeps-connection-on = Tu organización mantiene esta conexión activa
 kit-connection-locked-by-organization = Conexión bloqueada por tu organización
 kit-dialog = Diálogo
+kit-show-more = Mostrar más

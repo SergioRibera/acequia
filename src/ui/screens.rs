@@ -23,7 +23,7 @@ use crate::backend::{
 };
 use crate::ui::kit::{Action, Art, Btn, StateScreen, loading};
 use crate::ui::nav::{Route, Tab};
-use crate::ui::store::{Load, PageGate, Store, use_backend, use_store};
+use crate::ui::store::{Load, PageGate, Pager, Store, use_backend, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// A route's screen with its [`PageGate`]: [`page`] keeps the body
@@ -253,6 +253,19 @@ pub fn loaded<T: Clone>(
         Load::Failed(err) => vec![failure(err, retry)],
         Load::Ready(v) => ready(v),
     }
+}
+
+/// "Mostrar más" under a list with pages left to read.
+pub fn show_more<T: 'static>(pager: Pager<T>) -> Option<Element> {
+    let more = pager.state.read().ready().is_some_and(|page| page.more);
+    more.then(|| {
+        Btn::new(t!("kit-show-more"))
+            .secondary()
+            .fill()
+            .loading(*pager.busy.read())
+            .on_press(move || pager.more())
+            .into_element()
+    })
 }
 
 /// The full-screen state of a fetch that failed.

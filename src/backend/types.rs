@@ -679,11 +679,20 @@ pub struct GroupSummary {
     pub owner_only: bool,
 }
 
+/// Part of a list, with whether there may be more after it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub more: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GroupDetail {
     pub summary: GroupSummary,
     pub zone: String,
+    /// The first people and devices in it, by name.
     pub members: Vec<String>,
+    pub members_total: u32,
     pub rules: Vec<Rule>,
 }
 

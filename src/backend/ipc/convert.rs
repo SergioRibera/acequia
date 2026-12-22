@@ -64,10 +64,10 @@ impl Names<'_> {
         match *target {
             core::Target::Org(_) => Target::Org {
                 name: self.domain.to_owned(),
-                devices: u32::try_from(self.dir.devices.len()).unwrap_or(u32::MAX),
+                devices: self.dir.counts.devices,
             },
-            core::Target::Group(group) => match self.dir.groups.get(&group) {
-                None if self.dir.complete => Target::Missing {
+            core::Target::Group(group) => match self.dir.group(group) {
+                None if self.dir.lacks_group(group) => Target::Missing {
                     name: short(&group.to_string()),
                 },
                 found => Target::Group {
@@ -77,8 +77,8 @@ impl Names<'_> {
                     devices: found.map_or(0, |g| g.devices),
                 },
             },
-            core::Target::User(user) => match self.dir.users.get(&user) {
-                None if self.dir.complete => Target::Missing {
+            core::Target::User(user) => match self.dir.user(user) {
+                None if self.dir.lacks_user(user) => Target::Missing {
                     name: short(&user.to_string()),
                 },
                 found => Target::User {
@@ -87,8 +87,8 @@ impl Names<'_> {
                     devices: found.map_or(0, |u| u.devices),
                 },
             },
-            core::Target::Device(device) => match self.dir.devices.get(&device) {
-                None if self.dir.complete => Target::Missing {
+            core::Target::Device(device) => match self.dir.device(device) {
+                None if self.dir.lacks_device(device) => Target::Missing {
                     name: short(&device.to_string()),
                 },
                 found => Target::Device {

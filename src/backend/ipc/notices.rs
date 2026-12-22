@@ -14,7 +14,7 @@ use crate::backend::types::{Notice, NoticeChannel};
 const POSTURE_QUIET_SECS: i64 = 24 * 60 * 60;
 
 /// Posture notices already shown, by check, with when.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct PostureShown(HashMap<String, i64>);
 
 impl PostureShown {

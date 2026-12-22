@@ -5,19 +5,19 @@ use freya::prelude::*;
 
 use super::{Access, SecretOf, Shown, TokenDraft, Waiting, access, days_left, in_days};
 use crate::backend::{
-    BackendError, Created, Field, NewToken, PendingToken, Role, Scope, Token, TokenLifetime,
-    TokenState, Tokens, role_scopes, scope_owner, scope_sentence,
+    BackendError, Created, Field, NewToken, PendingToken, Role, Scope, Token, TokenCall,
+    TokenLifetime, TokenState, Tokens, role_scopes, scope_owner, scope_sentence,
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, BadgeTone, Banner, Btn, CheckOption, ChipTone, ConfirmDialog, DetailRow, DetailValue,
     FieldMessage, FieldMode, ListLead, ListRow, Mark, PickKind, PickMode, PickerField, PickerRow,
     SecretField, SecretShow, Segmented, Snack, StackHeader, TextField, Tone, caps, hint, keyed,
-    line, mono, rows, stack_bar,
+    line, loading, mono, rows, stack_bar,
 };
 use crate::ui::nav::Route;
-use crate::ui::screens::{loaded, page};
-use crate::ui::store::{Store, run, use_backend, use_load, use_store};
+use crate::ui::screens::{loaded, page, show_more};
+use crate::ui::store::{Load, Store, run, use_backend, use_load, use_pages, use_store};
 use crate::ui::theme::use_look;
 
 /// Seconds before expiry from which a token's row warns.
@@ -192,6 +192,13 @@ impl Component for TokensScreen {
             let tokens = b.tokens();
             Box::pin(async move { Ok((summary.await?, tokens.await?)) })
         });
+        let past = use_pages(|b, shown: &[Token]| b.past_tokens(shown.last().map(|t| t.id)));
+        let gone = past
+            .state
+            .read()
+            .ready()
+            .map(|page| page.items.clone())
+            .unwrap_or_default();
         let people_tokens = data
             .state
             .read()
@@ -214,7 +221,7 @@ impl Component for TokensScreen {
                         .into_element(),
                     );
                 }
-                if list.tokens.is_empty() && list.pending.is_empty() {
+                if list.tokens.is_empty() && list.pending.is_empty() && gone.is_empty() {
                     let mut empty = crate::ui::kit::StateScreen::new(
                         crate::ui::kit::Art::Empty,
                         t!("tokens-no-tokens-yet"),
@@ -252,15 +259,11 @@ impl Component for TokensScreen {
                         .into_element(),
                     );
                 }
-                let gone: Vec<Element> = list
-                    .tokens
-                    .iter()
-                    .filter(|t| matches!(t.state, TokenState::Expired | TokenState::Revoked))
-                    .map(|t| token_row(t, store))
-                    .collect();
                 if !gone.is_empty() {
                     out.push(caps(t!("tokens-expired-and-revoked"), p).into_element());
+                    let gone = gone.iter().map(|t| token_row(t, store)).collect();
                     out.push(rows(p, gone).into_element());
+                    out.extend(show_more(past));
                 }
                 out
             },
@@ -296,9 +299,10 @@ impl Component for TokenScreen {
         let data = use_load(move |b| {
             let summary = b.integrations();
             let token = b.token(id);
-            let calls = b.token_activity(id);
-            Box::pin(async move { Ok((summary.await?, token.await?, calls.await?)) })
+            Box::pin(async move { Ok((summary.await?, token.await?)) })
         });
+        let activity =
+            use_pages(move |b, shown: &[TokenCall]| b.token_activity(id, shown.last().cloned()));
         let mut confirm = use_state(|| false);
         let revoking = use_state(|| false);
         let claiming = use_state(|| false);
@@ -306,19 +310,19 @@ impl Component for TokenScreen {
             .state
             .read()
             .ready()
-            .is_some_and(|(s, _, _)| s.people_admins_create_tokens);
+            .is_some_and(|(s, _)| s.people_admins_create_tokens);
         let a = access(store, people_tokens);
         let name = data
             .state
             .read()
             .ready()
-            .map(|(_, t, _)| t.name.clone())
+            .map(|(_, t)| t.name.clone())
             .unwrap_or_default();
         let body = loaded(
             &data.state.read(),
             p,
             move || data.reload(),
-            |(_, t, calls)| {
+            |(_, t)| {
                 let mut out = Vec::new();
                 match t.state {
                     TokenState::Expired => out.push({
@@ -507,6 +511,18 @@ impl Component for TokenScreen {
                     .into_element(),
                 );
                 out.push(caps(t!("tokens-recent-activity"), p).into_element());
+                let calls = activity.state.read();
+                let calls = match &*calls {
+                    Load::Loading => {
+                        out.push(loading(p).into_element());
+                        return out;
+                    }
+                    Load::Failed(error) => {
+                        out.push(hint(error.to_string(), p).into_element());
+                        return out;
+                    }
+                    Load::Ready(page) => &page.items,
+                };
                 if calls.is_empty() {
                     out.push(hint(t!("tokens-no-calls-with-this-token-yet"), p).into_element());
                 } else {
@@ -554,12 +570,13 @@ impl Component for TokenScreen {
                         )
                         .into_element(),
                     );
+                    out.extend(show_more(activity));
                 }
                 out
             },
         );
         // "Revocar token" is always on the detail of a live token (K19).
-        let can_revoke = data.state.read().ready().is_some_and(|(_, t, _)| {
+        let can_revoke = data.state.read().ready().is_some_and(|(_, t)| {
             matches!(t.state, TokenState::Active | TokenState::Unclaimed)
                 && (a.owner || (a.people_creator && t.mine))
         });

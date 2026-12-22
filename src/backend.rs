@@ -186,7 +186,8 @@ pub trait Backend {
     fn invites(&self) -> Pending<Vec<Invite>>;
     fn create_invite(&self, invite: NewInvite) -> Pending<Invite>;
     fn revoke_invite(&self, id: InviteId) -> Pending<()>;
-    fn users(&self, query: String) -> Pending<Vec<UserSummary>>;
+    /// People matching `query`, by name, after `after`.
+    fn users(&self, query: String, after: Option<UserId>) -> Pending<Page<UserSummary>>;
     fn user(&self, id: UserId) -> Pending<UserDetail>;
     fn set_user_admin(&self, id: UserId, admin: bool) -> Pending<()>;
     fn suspend_user(&self, id: UserId, suspended: bool) -> Pending<()>;
@@ -196,8 +197,11 @@ pub trait Backend {
     fn rename_device(&self, id: DeviceId, name: String) -> Pending<()>;
     /// Revokes a person's device: it leaves the network at once.
     fn revoke_device(&self, id: DeviceId) -> Pending<()>;
-    fn groups(&self) -> Pending<Vec<GroupSummary>>;
+    /// Groups matching `query`, by name, after `after`.
+    fn groups(&self, query: String, after: Option<GroupId>) -> Pending<Page<GroupSummary>>;
     fn group(&self, id: GroupId) -> Pending<GroupDetail>;
+    /// Names in a group, after the first `skip`.
+    fn group_members(&self, id: GroupId, skip: usize) -> Pending<Page<String>>;
     fn create_group(&self, name: String) -> Pending<GroupId>;
     fn rename_group(&self, id: GroupId, name: String) -> Pending<()>;
     fn delete_group(&self, id: GroupId) -> Pending<()>;
@@ -213,9 +217,9 @@ pub trait Backend {
     // ----- admin: access rules (design/policy-editor.md 9.2) -----
     fn rules_list(&self, filter: RuleFilter, query: String) -> Pending<RuleList>;
     fn rule(&self, id: RuleId) -> Pending<Rule>;
-    /// Every live device of the organization, this one included: what
-    /// Probar acceso picks from.
-    fn access_devices(&self) -> Pending<Vec<Peer>>;
+    /// Devices Probar acceso picks from: this one, those in `include` and
+    /// the first ones matching `query`.
+    fn access_devices(&self, query: String, include: Vec<DeviceId>) -> Pending<Vec<Peer>>;
     /// Approves or rejects an exit node someone advertised.
     fn decide_exit_node(&self, device: DeviceId, approve: bool) -> Pending<Submitted>;
     fn directory_search(
@@ -246,7 +250,8 @@ pub trait Backend {
         port: Option<u16>,
         at: Moment,
     ) -> Pending<Explanation>;
-    fn history(&self, filter: HistoryFilter) -> Pending<Vec<PolicyVersion>>;
+    /// Versions, newest first, before `before`.
+    fn history(&self, filter: HistoryFilter, before: Option<u64>) -> Pending<Page<PolicyVersion>>;
     fn version(&self, version: u64) -> Pending<PolicyVersion>;
     fn roles(&self) -> Pending<Vec<RoleSummary>>;
     fn role(&self, role: Role) -> Pending<RoleDetail>;
@@ -305,11 +310,14 @@ pub trait Backend {
             })
     }
     fn integrations(&self) -> Pending<IntegrationsSummary>;
-    /// Tokens the viewer may list and the ones waiting for approval.
+    /// Tokens the viewer may list that work or wait to be claimed, and the
+    /// ones waiting for approval.
     fn tokens(&self) -> Pending<Tokens>;
+    /// Expired and revoked tokens, newest first, after `after`.
+    fn past_tokens(&self, after: Option<TokenId>) -> Pending<Page<Token>>;
     fn token(&self, id: TokenId) -> Pending<Token>;
-    /// The latest calls made with a token.
-    fn token_activity(&self, id: TokenId) -> Pending<Vec<TokenCall>>;
+    /// Calls made with a token, newest first, after `after`.
+    fn token_activity(&self, id: TokenId, after: Option<TokenCall>) -> Pending<Page<TokenCall>>;
     /// Roles the viewer may delegate to a token, with their scopes.
     fn token_delegable(&self) -> Pending<Vec<DelegableRole>>;
     /// Creates a token: its secret once when applied, a request when
@@ -324,7 +332,8 @@ pub trait Backend {
         &self,
         id: WebhookId,
         state: Option<DeliveryState>,
-    ) -> Pending<Vec<Delivery>>;
+        after: Option<Delivery>,
+    ) -> Pending<Page<Delivery>>;
     fn webhook_delivery(&self, webhook: WebhookId, id: String) -> Pending<Delivery>;
     /// Creates a webhook: its signing secret once when applied, a request
     /// when another owner must approve it.

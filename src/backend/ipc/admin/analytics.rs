@@ -26,7 +26,7 @@ pub(in super::super) fn set_analytics_domains(
         let submitted = a
             .submit_core(core::Change::AnalyticsDomains(spec), String::new())
             .await?;
-        Ok(a.submitted(&me, &submitted))
+        Ok(a.submitted(&me, &submitted).await)
     })
 }
 
@@ -48,7 +48,7 @@ pub(in super::super) fn set_analytics_more_domains(
         let submitted = a
             .submit_core(core::Change::AnalyticsMoreDomains(spec), String::new())
             .await?;
-        Ok(a.submitted(&me, &submitted))
+        Ok(a.submitted(&me, &submitted).await)
     })
 }
 
@@ -149,6 +149,6 @@ pub(in super::super) fn set_analytics(
         let submitted = a
             .submit_core(core::Change::AnalyticsSettings(spec), String::new())
             .await?;
-        Ok(a.submitted(&me, &submitted))
+        Ok(a.submitted(&me, &submitted).await)
     })
 }

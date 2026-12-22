@@ -31,7 +31,6 @@ invites-in-days = En { $n } días
 invites-someone-already-on-network = Alguien que ya está en la red
 invites-adds-device-to-existing-person = Suma un dispositivo a una persona existente.
 invites-search-people = Buscar personas
-invites-of-people = { $count } de { $total } personas
 invites-new-person-with-name = Persona nueva con nombre
 invites-creates-provisional-user-if-they-sign = Crea un usuario provisional; si después inicia sesión, conserva sus dispositivos.
 invites-name = Nombre

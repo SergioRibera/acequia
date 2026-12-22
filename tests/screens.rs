@@ -501,6 +501,7 @@ fn admin_home_and_directory() {
     h.click("Alguien que ya está en la red");
     h.click("Buscar personas");
     h.type_text("luc");
+    h.wait(200);
     h.click("Lucía Gómez");
     assert!(h.has("Listo, Lucía Gómez"), "{:?}", h.texts());
     h.shot("I02-para-quien-alguien-de-la-red");

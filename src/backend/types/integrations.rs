@@ -221,6 +221,10 @@ pub struct Tokens {
 /// One call made with a token (K08, K11).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TokenCall {
+    /// The call's `x-request-id`.
+    pub request: String,
+    /// When, in Unix seconds: where the next page starts.
+    pub time: i64,
     pub at: Ago,
     pub method: String,
     pub route: String,
@@ -329,6 +333,8 @@ pub struct Delivery {
     pub duration_ms: Option<u32>,
     pub error: Option<DeliveryError>,
     pub excerpt: String,
+    /// When, in Unix seconds: where the next page starts.
+    pub time: i64,
     pub at: Ago,
 }
 

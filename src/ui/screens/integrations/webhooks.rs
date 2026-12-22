@@ -17,9 +17,9 @@ use crate::ui::kit::{
     caps, card, hint, keyed, line, mono, rows, stack_bar,
 };
 use crate::ui::nav::Route;
-use crate::ui::screens::{loaded, page};
+use crate::ui::screens::{loaded, page, show_more};
 use crate::ui::shell::use_platform;
-use crate::ui::store::{Store, detach, run, use_backend, use_load, use_store};
+use crate::ui::store::{Store, detach, run, use_backend, use_load, use_pages, use_store};
 use crate::ui::theme::use_look;
 
 fn events_phrase(events: &EventSelection) -> String {
@@ -932,7 +932,9 @@ impl Component for DeliveriesScreen {
         let store = use_store();
         let id = self.id;
         let filter = use_state(|| None::<DeliveryState>);
-        let list = use_load(move |b| b.webhook_deliveries(id, *filter.read()));
+        let list = use_pages(move |b, shown: &[Delivery]| {
+            b.webhook_deliveries(id, *filter.read(), shown.last().cloned())
+        });
         let current = *filter.read();
         let mut chips = rect().horizontal().spacing(6.).width(Size::fill());
         for (label, state) in filters() {
@@ -952,16 +954,17 @@ impl Component for DeliveriesScreen {
             &list.state.read(),
             p,
             move || list.reload(),
-            |list| {
-                if list.is_empty() {
+            |page| {
+                if page.items.is_empty() {
                     return vec![
                         hint(t!("webhooks-no-deliveries-with-this-filter-in"), p).into_element(),
                     ];
                 }
-                vec![
+                let mut out = vec![
                     rows(
                         p,
-                        list.iter()
+                        page.items
+                            .iter()
                             .map(|d| {
                                 let delivery = d.id.clone();
                                 let mut row =
@@ -999,8 +1002,10 @@ impl Component for DeliveriesScreen {
                             .collect(),
                     )
                     .into_element(),
-                    hint(t!("webhooks-deliveries-are-kept-for-30-days"), p).into_element(),
-                ]
+                ];
+                out.extend(show_more(list));
+                out.push(hint(t!("webhooks-deliveries-are-kept-for-30-days"), p).into_element());
+                out
             },
         ));
         page(
