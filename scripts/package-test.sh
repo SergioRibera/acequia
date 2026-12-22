@@ -26,7 +26,8 @@
 #
 #   BUNDLES    the output of `nix build .#package-test-bundles` (built when
 #              left out): `<product>-<format>` and `<product>-<format>-next`.
-#   --distro   debian, ubuntu, fedora, arch (default: all).
+#   --distro   debian (12), ubuntu (24.04), ubuntu-22.04, fedora (42),
+#              fedora-41, arch (default: all).
 #   --product  coordinator, node, client (default: all).
 #
 # Environment: CONTAINER_ENGINE (podman or docker; default: podman when
@@ -34,7 +35,7 @@
 
 set -euo pipefail
 
-all_distros=(debian ubuntu fedora arch)
+all_distros=(debian ubuntu-22.04 ubuntu fedora-41 fedora arch)
 all_products=(coordinator node client)
 distros=()
 products=()
@@ -44,7 +45,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --distro) distros+=("$2"); shift 2 ;;
     --product) products+=("$2"); shift 2 ;;
-    -h | --help) sed -n '2,36p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,34p' "$0"; exit 0 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
     *) bundles="$1"; shift ;;
   esac
@@ -106,7 +107,9 @@ image_of() {
   case "$1" in
     debian) echo "docker.io/library/debian:12" ;;
     ubuntu) echo "docker.io/library/ubuntu:24.04" ;;
+    ubuntu-22.04) echo "docker.io/library/ubuntu:22.04" ;;
     fedora) echo "registry.fedoraproject.org/fedora:42" ;;
+    fedora-41) echo "registry.fedoraproject.org/fedora:41" ;;
     arch) echo "docker.io/library/archlinux:latest" ;;
     *) echo "unknown distribution $1" >&2; return 2 ;;
   esac
@@ -114,8 +117,8 @@ image_of() {
 
 format_of() {
   case "$1" in
-    debian | ubuntu) echo deb ;;
-    fedora) echo rpm ;;
+    debian | ubuntu*) echo deb ;;
+    fedora*) echo rpm ;;
     arch) echo archlinux ;;
   esac
 }
@@ -132,11 +135,11 @@ build_image() {
   local distro="$1" base setup
   base="$(image_of "$distro")"
   case "$distro" in
-    debian | ubuntu)
+    debian | ubuntu*)
       setup='ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus ca-certificates procps'
       ;;
-    fedora) setup='RUN dnf install -y systemd procps-ng && dnf clean all' ;;
+    fedora*) setup='RUN dnf install -y systemd procps-ng && dnf clean all' ;;
     arch) setup='RUN pacman -Sy --noconfirm --needed archlinux-keyring && pacman -Syu --noconfirm --needed systemd procps-ng' ;;
   esac
   "$engine" build -q -t "acequia-package-test-$distro" - >/dev/null <<EOF
