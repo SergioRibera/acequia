@@ -578,11 +578,16 @@ impl TunnelNode {
                     .await
                     .map_err(|error| IpcError::Failed(crate::error_chain(&error)))?;
                 let name = join.link.name().cloned();
+                let coordinators = join.link.coordinators().to_vec();
                 let login = Box::new(join.login(address));
                 let (reply, answer) = oneshot::channel();
-                self.ask(Command::Join(login, name, reply), answer, CHANGE_WAIT)
-                    .await
-                    .map(|()| Reply::Done)
+                self.ask(
+                    Command::Join(login, name, coordinators, reply),
+                    answer,
+                    CHANGE_WAIT,
+                )
+                .await
+                .map(|()| Reply::Done)
             }
             Request::SwitchNetwork { confirmed, .. } => {
                 if !confirmed && let Some(confirmation) = self.switch_confirmation() {

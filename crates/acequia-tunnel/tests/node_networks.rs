@@ -43,6 +43,8 @@ const PATIENCE: Duration = Duration::from_secs(20);
 struct Control {
     admin: Arc<Coordinator<SystemClock>>,
     target: CoordinatorTarget,
+    /// The transport key every replica of the organization holds.
+    key: StaticKeypair,
     stop: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -67,7 +69,16 @@ impl Control {
             .set_policy("permit (principal, action, resource);\n")
             .await
             .unwrap();
-        let key = StaticKeypair::generate().unwrap();
+        Self::serve(admin, StaticKeypair::generate().unwrap()).await
+    }
+
+    /// Another replica of the same organization: another control server
+    /// over the same coordinator, holding the same key.
+    async fn replica(&self) -> Self {
+        Self::serve(Arc::clone(&self.admin), self.key.clone()).await
+    }
+
+    async fn serve(admin: Arc<Coordinator<SystemClock>>, key: StaticKeypair) -> Self {
         let server = Server::bind(
             Arc::clone(&admin),
             &key,
@@ -97,6 +108,7 @@ impl Control {
         Self {
             admin,
             target,
+            key,
             stop,
             task,
         }
@@ -107,6 +119,16 @@ impl Control {
     }
 
     async fn link(&self, name: &str, approval: InviteApproval) -> InviteLink {
+        self.link_via(name, approval, &[self]).await
+    }
+
+    /// A link naming the coordinators of `replicas`, in order.
+    async fn link_via(
+        &self,
+        name: &str,
+        approval: InviteApproval,
+        replicas: &[&Self],
+    ) -> InviteLink {
         let code = self
             .admin
             .create_invite(NewInvite {
@@ -124,7 +146,10 @@ impl Control {
             Some(OrgName::try_from(name).unwrap()),
             self.admin.domain().clone(),
             self.admin.org_key(),
-            vec![CoordinatorEndpoint::try_from(self.target.address).unwrap()],
+            replicas
+                .iter()
+                .map(|replica| CoordinatorEndpoint::try_from(replica.target.address).unwrap())
+                .collect(),
             self.target.key,
         )
         .unwrap()
@@ -139,29 +164,32 @@ impl Control {
 struct Phone {
     node: TunnelNode,
     flow: Arc<PacketFlow>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Phone {
     fn start(hub: &LoopbackHub, join: Join) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::start_in(hub, tempfile::tempdir().unwrap(), Some(join))
+    }
+
+    /// Starts in `dir`, joining with `join` or resuming what `dir` holds.
+    fn start_in(hub: &LoopbackHub, dir: tempfile::TempDir, join: Option<Join>) -> Self {
         let flow = Arc::new(PacketFlow::default());
         let node = TunnelNode::start(
             NodeConfig::mobile(dir.path().join("state")),
             hub.clone(),
             MemoryHost(Arc::clone(&flow)),
-            StartOptions {
-                login: None,
-                join: Some(join),
-            },
+            StartOptions { login: None, join },
             Arc::new(LogRing::default()),
         )
         .unwrap();
-        Self {
-            node,
-            flow,
-            _dir: dir,
-        }
+        Self { node, flow, dir }
+    }
+
+    /// Stops the node and hands back its state directory.
+    async fn halt(self) -> tempfile::TempDir {
+        self.node.stop().await;
+        self.dir
     }
 
     async fn answer(&self, request: Request) -> Response {
@@ -685,4 +713,44 @@ async fn a_phone_keeps_two_networks_and_switches_between_them() {
     for control in [work, home, club] {
         control.stop().await;
     }
+}
+
+/// A phone restarted while the replica it registered with is down reaches
+/// the organization's other replica: it kept the coordinators its invite
+/// link named next to its identity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_phone_reaches_another_replica() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Control::start(dir.path(), "acme.test").await;
+    let b = a.replica().await;
+    let org = a.org();
+    let hub = LoopbackHub::default();
+    let link = a.link_via("Acme", InviteApproval::None, &[&a, &b]).await;
+    let phone = Phone::start(&hub, join(link, "phone", true));
+    phone
+        .until("connected through the first replica", |status| {
+            status.network == Some(org) && status.session == SessionState::Connected
+        })
+        .await;
+    let state = phone.halt().await;
+    let gone = a.target.address;
+    a.stop().await;
+    // The replica is down once its port is free (its socket closed).
+    let started = tokio::time::Instant::now();
+    while std::net::UdpSocket::bind(gone).is_err() {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the stopped replica kept its port"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let phone = Phone::start_in(&hub, state, None);
+    phone
+        .until("connected through the other replica", |status| {
+            status.network == Some(org) && status.session == SessionState::Connected
+        })
+        .await;
+    phone.halt().await;
+    b.stop().await;
 }

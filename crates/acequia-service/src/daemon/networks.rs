@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::control::{EnrollVia, Registration};
-use acequia_core::{DeviceName, OrgId, OrgName, OrgPublicKey};
+use acequia_core::{CoordinatorEndpoint, DeviceName, OrgId, OrgName, OrgPublicKey};
 use acequia_dns::MeshDomains;
 use acequia_ipc::{
     CoordinatorTarget, EnrollRequest, ExitUse, IpcError, JoinError, Login, LoginState,
@@ -38,7 +38,10 @@ use acequia_tunnel::saved::{self, Aside, AsideError, Probe};
 use tokio::time::Instant;
 
 use super::tunnel::Retarget;
-use super::{NetworkChange, Node, failed, held_view, preferences, self_device, system_device_name};
+use super::{
+    NetworkChange, Node, failed, held_view, known_coordinators, preferences, self_device,
+    system_device_name,
+};
 use crate::dataplane::{Attach, DataPlane};
 use crate::state::{Identity, NetworkPrefs, SavedNetwork, Standing};
 use acequia_tunnel::error_chain;
@@ -50,6 +53,8 @@ pub(super) struct Adding {
     org_key: Option<OrgPublicKey>,
     name: Option<OrgName>,
     activate: bool,
+    /// The other coordinators the link named.
+    coordinators: Vec<CoordinatorEndpoint>,
 }
 
 /// How a registration aside ended.
@@ -271,6 +276,9 @@ impl<D: DataPlane> Node<D> {
             core.dns.domain = Some(domain);
             core.preferences = prefs;
         });
+        // The registering session already knows the link's coordinators.
+        self.saved_coordinators.clear();
+        self.save_coordinators();
         self.save_index()
     }
 
@@ -306,6 +314,7 @@ impl<D: DataPlane> Node<D> {
         &mut self,
         login: Login,
         name: Option<OrgName>,
+        coordinators: Vec<CoordinatorEndpoint>,
     ) -> Result<(), IpcError> {
         let coordinator = self.coordinator_of(login.coordinator)?;
         let credentials = Credentials::Invite {
@@ -318,13 +327,18 @@ impl<D: DataPlane> Node<D> {
             org_key: login.org_key,
             name,
             activate: login.activate,
+            coordinators,
         };
         self.start_aside(adding, credentials).await
     }
 
     /// Registers a network without an invite while another one stays
     /// active.
-    pub(super) async fn add_enrolled(&mut self, request: EnrollRequest) -> Result<(), IpcError> {
+    pub(super) async fn add_enrolled(
+        &mut self,
+        request: EnrollRequest,
+        coordinators: Vec<CoordinatorEndpoint>,
+    ) -> Result<(), IpcError> {
         let coordinator = self.coordinator_of(request.target.coordinator)?;
         let credentials = Credentials::Enroll {
             via: request.via,
@@ -336,6 +350,7 @@ impl<D: DataPlane> Node<D> {
             org_key: request.target.org_key,
             name: None,
             activate: request.activate,
+            coordinators,
         };
         self.start_aside(adding, credentials).await
     }
@@ -361,7 +376,7 @@ impl<D: DataPlane> Node<D> {
                 .map_err(|error| failed(&error))?;
         }
         let keypair = self.registration_keypair()?;
-        let config = self.session_config(adding.coordinator, keypair);
+        let config = self.session_config(adding.coordinator, keypair, adding.coordinators.clone());
         self.shared.update(|core| {
             core.last_error = None;
             core.join_error = None;
@@ -473,6 +488,11 @@ impl<D: DataPlane> Node<D> {
             && let Err(error) = state.save_netmap(netmap)
         {
             tracing::warn!(error = %error_chain(&error), "the added network's first netmap is not kept");
+        }
+        if !aside.coordinators.is_empty()
+            && let Err(error) = state.save_coordinators(&aside.coordinators)
+        {
+            tracing::warn!(error = %error_chain(&error), "the added network's coordinators are not kept");
         }
         self.saved.push(SavedNetwork {
             id: org,
@@ -820,7 +840,7 @@ impl<D: DataPlane> Node<D> {
                 address: identity.coordinator,
                 key: identity.coordinator_key,
             };
-            let config = self.session_config(coordinator, keypair);
+            let config = self.session_config(coordinator, keypair, known_coordinators(&state));
             self.leaves.spawn(async move {
                 match acequia_session::dormant::leave(&config, identity.device, identity.org_key)
                     .await
@@ -900,7 +920,7 @@ impl<D: DataPlane> Node<D> {
             address: identity.coordinator,
             key: identity.coordinator_key,
         };
-        let config = self.session_config(coordinator, keypair);
+        let config = self.session_config(coordinator, keypair, known_coordinators(&state));
         self.checks.spawn(async move {
             let result = saved::probe(config, &identity).await;
             CheckDone { id, result }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use acequia_core::control::{Approval, AuthRejection, Registration};
-use acequia_core::{Netmap, OrgPublicKey, TrustedOrgs};
+use acequia_core::{CoordinatorEndpoint, Netmap, OrgPublicKey, TrustedOrgs};
 use acequia_ipc::{NetworkInfo, NetworkState, Networks};
 use acequia_session::{Credentials, Event, Session, SessionConfig, Stop};
 
@@ -118,6 +118,10 @@ pub struct Aside {
     pub pending: bool,
     /// Its first netmap, when it arrived in time.
     pub netmap: Option<Arc<Netmap>>,
+    /// The organization's coordinators as the session knew them when it
+    /// ended (what the link named and what the coordinator listed), to keep
+    /// with the network.
+    pub coordinators: Vec<CoordinatorEndpoint>,
 }
 
 /// Why a registration aside or a check ended without an answer.
@@ -158,6 +162,7 @@ pub async fn register_aside(
                         registration,
                         pending: false,
                         netmap: None,
+                        coordinators: Vec::new(),
                     })
                     .ok_or(AsideError::TimedOut);
             };
@@ -169,6 +174,7 @@ pub async fn register_aside(
                             registration,
                             pending: true,
                             netmap: None,
+                            coordinators: Vec::new(),
                         });
                     }
                 }
@@ -178,6 +184,7 @@ pub async fn register_aside(
                             registration,
                             pending: false,
                             netmap: Some(netmap),
+                            coordinators: Vec::new(),
                         });
                     }
                 }
@@ -188,8 +195,12 @@ pub async fn register_aside(
     })
     .await
     .unwrap_or(Err(AsideError::TimedOut));
+    let known = session.coordinators().borrow().clone();
     session.shutdown().await;
-    outcome
+    outcome.map(|aside| Aside {
+        coordinators: known,
+        ..aside
+    })
 }
 
 /// What a check of a dormant network found.

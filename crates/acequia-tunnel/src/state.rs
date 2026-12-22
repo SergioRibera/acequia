@@ -14,9 +14,14 @@
 //! - `on-demand`: the on-demand pairs held with that netmap, also without
 //!   endpoints, so a restart re-declares them and the coordinator
 //!   revalidates them.
+//! - `coordinators`: the organization's coordinators as the session last
+//!   knew them (those an invite or open link named, then the lists
+//!   coordinators send), so a restart can reach another replica when the
+//!   one in `identity` is down.
 //!
-//! `identity`, `prefs`, `netmap` and `on-demand` are a magic line followed
-//! by postcard, written to a temporary file and renamed into place.
+//! `identity`, `prefs`, `netmap`, `on-demand` and `coordinators` are a
+//! magic line followed by postcard, written to a temporary file and
+//! renamed into place.
 //!
 //! A node keeps several networks ([`networks`]): the state directory holds
 //! what the device shares across them (its `prefs`, the host's) and
@@ -31,9 +36,11 @@ use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use acequia_core::control::OnDemandPeer;
+use acequia_core::control::{CoordinatorList, OnDemandPeer};
 use acequia_core::format::newer_version;
-use acequia_core::{CoordinatorKey, DeviceId, DeviceName, Netmap, OrgDomain, OrgPublicKey};
+use acequia_core::{
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, Netmap, OrgDomain, OrgPublicKey,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -263,8 +270,33 @@ impl StateDir {
         write_file(&self.file(ON_DEMAND), &HeldPairs { node, pairs })
     }
 
-    /// Forgets the identity, the device key, the netmap and the on-demand
-    /// pairs (logout). Preferences stay.
+    /// The coordinators last known for this network, in the order to try
+    /// them; empty when none were saved.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the file exists but cannot be used.
+    pub fn coordinators(&self) -> Result<Vec<CoordinatorEndpoint>, StateError> {
+        let list: Option<CoordinatorList> =
+            optional(read_file(&self.file(COORDINATORS), MAX_SMALL_FILE))?;
+        Ok(list.map(|list| list.endpoints).unwrap_or_default())
+    }
+
+    /// Saves the coordinators to try, in order.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`], or [`StateError::NewerVersion`] when a newer
+    /// acequia wrote the file.
+    pub fn save_coordinators(&self, endpoints: &[CoordinatorEndpoint]) -> Result<(), StateError> {
+        let list = CoordinatorList {
+            endpoints: endpoints.to_vec(),
+        };
+        write_file(&self.file(COORDINATORS), &list)
+    }
+
+    /// Forgets the identity, the device key, the netmap, the on-demand
+    /// pairs and the coordinators (logout). Preferences stay.
     ///
     /// # Errors
     ///
@@ -273,6 +305,7 @@ impl StateDir {
         remove_if_present(&self.file(IDENTITY).path)?;
         remove_if_present(&self.file(NETMAP).path)?;
         remove_if_present(&self.file(ON_DEMAND).path)?;
+        remove_if_present(&self.file(COORDINATORS).path)?;
         self.device_key().remove()
     }
 
@@ -306,6 +339,10 @@ const NETMAP: Kind = Kind {
 const ON_DEMAND: Kind = Kind {
     name: "on-demand",
     magic: b"acequia-on-demand v1\n",
+};
+const COORDINATORS: Kind = Kind {
+    name: "coordinators",
+    magic: b"acequia-coordinators v1\n",
 };
 
 /// The `on-demand` file: the pairs and the node that held them.

@@ -227,7 +227,9 @@ impl IpcHandler {
             }
             Request::Up => self.change(Change::Up),
             Request::Down => self.change(Change::Down),
-            Request::Login(login) => self.change(Change::Login(login, caller.clone(), None)),
+            Request::Login(login) => {
+                self.change(Change::Login(login, caller.clone(), None, Vec::new()))
+            }
             Request::Logout => self.change(Change::Logout),
             Request::SetOperator { user } => self.change(Change::SetOperator(user)),
             Request::SetPreferences(update) => self.change(Change::SetPreferences(update)),
@@ -269,11 +271,22 @@ impl IpcHandler {
                 self.login_command(LoginCommand::Start(target, request.start))
             }
             Request::LinkLogin(proof) => self.login_command(LoginCommand::Link(*proof)),
-            Request::Enroll(mut request) => {
-                request.target = self.resolve(request.target)?;
-                self.change(Change::Enroll(request, caller.clone()))
-            }
+            Request::Enroll(request) => self.enroll(request, caller),
         }
+    }
+
+    /// Resolves an open link's coordinator here, outside the daemon task,
+    /// and hands the daemon the enrollment with every coordinator the link
+    /// names.
+    fn enroll(&self, mut request: Box<acequia_ipc::EnrollRequest>, caller: &Caller) -> Response {
+        let coordinators = request
+            .target
+            .link
+            .as_ref()
+            .map(|link| link.coordinators().to_vec())
+            .unwrap_or_default();
+        request.target = self.resolve(request.target)?;
+        self.change(Change::Enroll(request, caller.clone(), coordinators))
     }
 
     /// Resolves an open link's coordinator here, outside the daemon task.
@@ -321,10 +334,12 @@ impl IpcHandler {
             .block_on(CoordinatorResolver::default().resolve(join.link.coordinators()))
             .map_err(|error| IpcError::Failed(acequia_tunnel::error_chain(&error)))?;
         let name = join.link.name().cloned();
+        let coordinators = join.link.coordinators().to_vec();
         self.change(Change::Login(
             Box::new(join.login(address)),
             caller.clone(),
             name,
+            coordinators,
         ))
     }
 

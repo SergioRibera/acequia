@@ -13,14 +13,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use acequia_core::{Netmap, OrgId, OrgName, OrgPublicKey};
+use acequia_core::{CoordinatorEndpoint, Netmap, OrgId, OrgName, OrgPublicKey};
 use acequia_ipc::{
     IpcError, JoinError, LoginState, NetworkError, NetworkLabel, SessionState, SwitchProgress,
     SwitchStep, UNREACHABLE_AFTER_SECS,
 };
 use acequia_session::{Credentials, SessionConfig};
 
-use super::{Driver, NetworkPrefs, failed};
+use super::{Driver, NetworkPrefs, failed, known_coordinators};
 use crate::account::PendingJoin;
 use crate::dataplane::DataPlane;
 use crate::node::TunnelHost;
@@ -221,6 +221,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         credentials: Credentials,
         org_name: Option<OrgName>,
         activate: bool,
+        coordinators: Vec<CoordinatorEndpoint>,
     ) -> Result<(), IpcError> {
         let keypair = self
             .store
@@ -231,6 +232,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.adding.abort_all();
         let joined = *pending;
         let config = SessionConfig {
+            coordinators,
             outbound_budget: self.config.outbound_budget,
             compact: true,
             socket_hook: self.host.socket_hook(),
@@ -315,6 +317,9 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             state.save_prefs(&NetworkPrefs::default())?;
             if let Some(netmap) = &aside.netmap {
                 state.save_netmap(netmap)?;
+            }
+            if !aside.coordinators.is_empty() {
+                state.save_coordinators(&aside.coordinators)?;
             }
             Ok(())
         });
@@ -578,6 +583,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             return;
         };
         let config = SessionConfig {
+            coordinators: known_coordinators(&dir),
             compact: true,
             timeout: LEAVE_WAIT,
             socket_hook: self.host.socket_hook(),
@@ -659,6 +665,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             tracing::warn!(%error, "the check time is not saved");
         }
         let config = SessionConfig {
+            coordinators: known_coordinators(&dir),
             compact: true,
             socket_hook: self.host.socket_hook(),
             ..SessionConfig::new(identity.coordinator, identity.coordinator_key, keypair)

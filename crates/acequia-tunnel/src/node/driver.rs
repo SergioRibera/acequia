@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
 use acequia_core::control::{Approval, Incoming, LookupKey, OnDemandPeer, PeerEndpoints};
 use acequia_core::{
-    DeviceId, DeviceName, OrgDomain, OrgId, OrgName, OrgPrefix, Peer, StaticKeypair,
+    CoordinatorEndpoint, DeviceId, DeviceName, OrgDomain, OrgId, OrgName, OrgPrefix, Peer,
+    StaticKeypair,
 };
 use acequia_dns::{MeshDomains, MeshLookup, Resolver, Upstreams};
 use acequia_ipc::tunnel::StartOptions;
@@ -67,6 +68,15 @@ impl Default for Prefs {
 /// The saved `want_up` of the device in `root`; on when unreadable.
 pub(super) fn saved_want_up(root: &StateDir) -> bool {
     root.prefs::<Prefs>().map_or(true, |prefs| prefs.want_up)
+}
+
+/// The coordinators saved for the network in `state`, tried after the
+/// one its identity names; none when the file cannot be read.
+fn known_coordinators(state: &StateDir) -> Vec<CoordinatorEndpoint> {
+    state.coordinators().unwrap_or_else(|error| {
+        tracing::warn!(%error, "the saved coordinators are not used");
+        Vec::new()
+    })
 }
 
 /// What the user chose for one network, kept in its directory.
@@ -147,11 +157,13 @@ pub(super) enum Command {
     /// A change from the app: `Up`, `Down`, `Login`, `Logout`,
     /// `SetPreferences` and the saved-network requests.
     Request(Request, oneshot::Sender<Result<(), IpcError>>),
-    /// A join from a link: the login it amounts to and the organization
-    /// name the link claims (the new network's label).
+    /// A join from a link: the login it amounts to, the organization
+    /// name the link claims (the new network's label) and the
+    /// coordinators it names.
     Join(
         Box<Login>,
         Option<OrgName>,
+        Vec<CoordinatorEndpoint>,
         oneshot::Sender<Result<(), IpcError>>,
     ),
     Admin(
@@ -226,6 +238,8 @@ pub(super) struct Driver<D: DataPlane, H: TunnelHost> {
     blocklists: Option<crate::blocklists::Blocklists>,
     system_upstreams: Vec<SocketAddr>,
     dirty: bool,
+    /// The coordinators last written to the active network's state.
+    saved_coordinators: Vec<CoordinatorEndpoint>,
     failures_tx: mpsc::Sender<String>,
     failures: mpsc::Receiver<String>,
     peer_requests_tx: mpsc::Sender<PeerRequest>,
@@ -331,6 +345,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             blocklists,
             system_upstreams: Vec::new(),
             dirty: false,
+            saved_coordinators: Vec::new(),
             failures_tx,
             failures,
             peer_requests_tx,
@@ -384,7 +399,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         options: StartOptions,
     ) {
         let login = match (options.login, options.join) {
-            (Some(login), _) => Some((login, None)),
+            (Some(login), _) => Some((login, None, Vec::new())),
             (None, Some(join)) => {
                 match CoordinatorResolver::default()
                     .resolve(join.link.coordinators())
@@ -392,7 +407,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 {
                     Ok(address) => {
                         let name = join.link.name().cloned();
-                        Some((join.login(address), name))
+                        let coordinators = join.link.coordinators().to_vec();
+                        Some((join.login(address), name, coordinators))
                     }
                     Err(error) => {
                         let reason = crate::error_chain(&error);
@@ -404,8 +420,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             }
             (None, None) => None,
         };
-        if let Some((login, name)) = login {
-            if let Err(error) = self.login(login, name).await {
+        if let Some((login, name, coordinators)) = login {
+            if let Err(error) = self.login(login, name, coordinators).await {
                 tracing::warn!(%error, "login at start refused");
                 self.shared
                     .update(|core| core.last_error = Some(error.to_string()));
@@ -464,8 +480,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                     let _ = reply.send(result);
                     self.shared.publish_state();
                 }
-                Wake::Command(Some(Command::Join(login, name, reply))) => {
-                    let result = self.login(*login, name).await;
+                Wake::Command(Some(Command::Join(login, name, coordinators, reply))) => {
+                    let result = self.login(*login, name, coordinators).await;
                     let _ = reply.send(result);
                     self.shared.publish_state();
                 }
@@ -526,7 +542,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 }
                 Ok(())
             }
-            Request::Login(login) => self.login(*login, None).await,
+            Request::Login(login) => self.login(*login, None, Vec::new()).await,
             Request::Enroll(request) => self.enroll(*request).await,
             Request::Logout => self.logout().await,
             Request::SwitchNetwork { id, .. } => self.switch_to(id).await,
@@ -693,11 +709,17 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 coordinator,
                 org_key,
             };
-            return self.add_aside(&pending, credentials, None, request.activate);
+            return self.add_aside(&pending, credentials, None, request.activate, Vec::new());
         }
         self.disconnect().await;
         let keypair = self.keypair()?;
-        self.start_session(coordinator, keypair, credentials, Held::default());
+        self.start_session(
+            coordinator,
+            keypair,
+            credentials,
+            Held::default(),
+            Vec::new(),
+        );
         self.pending = Some(PendingJoin {
             coordinator,
             org_key,
@@ -714,7 +736,12 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         Ok(())
     }
 
-    async fn login(&mut self, login: Login, org_name: Option<OrgName>) -> Result<(), IpcError> {
+    async fn login(
+        &mut self,
+        login: Login,
+        org_name: Option<OrgName>,
+        coordinators: Vec<CoordinatorEndpoint>,
+    ) -> Result<(), IpcError> {
         self.admits_network(login.org_key)?;
         let coordinator = login.coordinator.ok_or_else(|| {
             IpcError::Invalid("no coordinator: the invite link carries its address and key".into())
@@ -732,11 +759,23 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             org_key: login.org_key,
         };
         if self.identity.is_some() {
-            return self.add_aside(&pending, credentials, org_name, login.activate);
+            return self.add_aside(
+                &pending,
+                credentials,
+                org_name,
+                login.activate,
+                coordinators,
+            );
         }
         self.disconnect().await;
         let keypair = self.keypair()?;
-        self.start_session(coordinator, keypair, credentials, Held::default());
+        self.start_session(
+            coordinator,
+            keypair,
+            credentials,
+            Held::default(),
+            coordinators,
+        );
         self.pending = Some(pending);
         self.pending_name = org_name;
         self.set_want_up(true)?;
@@ -854,7 +893,9 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             netmap: self.mesh.peers().held().cloned(),
             on_demand: self.mesh.peers().pairs().cloned().collect(),
         };
-        self.start_session(coordinator, keypair, credentials, held);
+        let coordinators = known_coordinators(&self.state);
+        self.saved_coordinators.clone_from(&coordinators);
+        self.start_session(coordinator, keypair, credentials, held, coordinators);
     }
 
     fn start_session(
@@ -863,8 +904,10 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         keypair: StaticKeypair,
         credentials: Credentials,
         held: Held,
+        coordinators: Vec<CoordinatorEndpoint>,
     ) {
         let config = SessionConfig {
+            coordinators,
             outbound_budget: self.config.outbound_budget,
             compact: true,
             socket_hook: self.host.socket_hook(),
@@ -952,6 +995,11 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 if let Err(error) = self.adopt_first(&identity, org_name) {
                     tracing::error!(%error, "cannot save the new network");
                 }
+                // The registering session already knows the link's
+                // coordinators; they are kept with the network.
+                self.saved_coordinators.clear();
+                self.identity = Some(identity.clone());
+                self.save_coordinators();
                 tracing::info!(device = %identity.device, "device registered");
                 let device = self_device(&identity);
                 let domain = identity.domain.clone();
@@ -1683,7 +1731,24 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         }
     }
 
+    /// Writes the coordinators the session knows when they changed, so a
+    /// restart can reach another replica.
+    fn save_coordinators(&mut self) {
+        let (Some(session), Some(_)) = (&self.session, &self.identity) else {
+            return;
+        };
+        let known = session.coordinators().borrow().clone();
+        if known.is_empty() || known == self.saved_coordinators {
+            return;
+        }
+        match self.state.save_coordinators(&known) {
+            Ok(()) => self.saved_coordinators = known,
+            Err(error) => tracing::warn!(%error, "cannot save the coordinators"),
+        }
+    }
+
     fn save(&mut self) {
+        self.save_coordinators();
         if !self.dirty {
             return;
         }

@@ -1,6 +1,6 @@
 //! Golden files of the node's state directory (docs/compatibility.md):
-//! `identity`, `netmap`, `on-demand`, `networks/index`, `networks/active`
-//! and `device.key`, written by this version and read back by the real
+//! `identity`, `netmap`, `on-demand`, `coordinators`, `networks/index`,
+//! `networks/active` and `device.key`, written by this version and read back by the real
 //! readers (what the next version must still read); and files a newer
 //! version wrote, refused and left untouched.
 //!
@@ -16,7 +16,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use acequia_core::control::OnDemandPeer;
+use acequia_core::control::{CoordinatorList, OnDemandPeer};
 use acequia_core::golden::{self, Form};
 use acequia_core::{DeviceId, Netmap, OrgId, StaticKeypair};
 use acequia_tunnel::state::networks::{NetworkStore, SavedNetwork};
@@ -144,6 +144,20 @@ fn on_demand_files() {
 }
 
 #[test]
+fn coordinators_files() {
+    check_file::<CoordinatorList>(
+        "coordinators.hex",
+        "State file `coordinators` (acequia-coordinators v1).",
+        "coordinators",
+        |state, list| state.save_coordinators(&list.endpoints).unwrap(),
+        |state, _| {
+            let endpoints = state.coordinators()?;
+            state.save_coordinators(&endpoints)
+        },
+    );
+}
+
+#[test]
 fn network_index_files() {
     check_file::<Vec<SavedNetwork>>(
         "networks_index.hex",
@@ -245,6 +259,16 @@ fn newer_files_are_refused_and_left_untouched() {
     check("on-demand", "acequia-on-demand v9", &|state: &StateDir| {
         state.save_on_demand(device, &[])
     });
+    check(
+        "coordinators",
+        "acequia-coordinators v9",
+        &|state: &StateDir| state.coordinators().map(drop),
+    );
+    check(
+        "coordinators",
+        "acequia-coordinators v9",
+        &|state: &StateDir| state.save_coordinators(&[]),
+    );
     check(
         "networks/index",
         "acequia-networks v9",

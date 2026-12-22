@@ -63,7 +63,7 @@ use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
 use acequia_core::control::{Approval, PeerEndpoints};
-use acequia_core::{DeviceId, DeviceName, Netmap, OrgId, StaticKeypair};
+use acequia_core::{CoordinatorEndpoint, DeviceId, DeviceName, Netmap, OrgId, StaticKeypair};
 use acequia_dns::{
     FetchConfig, Fetcher, MeshDomains, MeshLookup, Resolver, ResolverConfig, Upstreams,
 };
@@ -140,10 +140,21 @@ pub(crate) enum Change {
     Down,
     /// Registers the device; the caller is checked again here, where
     /// logins are taken one at a time, and may become the operator. The
-    /// name is the organization's from the invite link, if it had one.
-    Login(Box<Login>, Caller, Option<acequia_core::OrgName>),
-    /// Registers without an invite, under the same rule as `Login`.
-    Enroll(Box<acequia_ipc::EnrollRequest>, Caller),
+    /// name is the organization's from the invite link, if it had one, and
+    /// the coordinators are the ones the link named.
+    Login(
+        Box<Login>,
+        Caller,
+        Option<acequia_core::OrgName>,
+        Vec<CoordinatorEndpoint>,
+    ),
+    /// Registers without an invite, under the same rule as `Login`, with
+    /// the coordinators an open link named.
+    Enroll(
+        Box<acequia_ipc::EnrollRequest>,
+        Caller,
+        Vec<CoordinatorEndpoint>,
+    ),
     Logout,
     SetOperator(Option<OperatorName>),
     SetPreferences(PreferencesUpdate),
@@ -282,6 +293,7 @@ impl Daemon {
             offline: HashSet::new(),
             tunnel: None,
             dirty: false,
+            saved_coordinators: Vec::new(),
             failures_tx,
             failures,
             peer_requests_tx,
@@ -622,6 +634,8 @@ struct Node<D: DataPlane> {
     tunnel: Option<Tunnel<D::Io>>,
     /// The netmap or the pairs changed since they were saved.
     dirty: bool,
+    /// The coordinators last written to the active network's state.
+    saved_coordinators: Vec<CoordinatorEndpoint>,
     failures_tx: mpsc::Sender<String>,
     failures: mpsc::Receiver<String>,
     peer_requests_tx: mpsc::Sender<PeerRequest>,
@@ -774,29 +788,29 @@ impl<D: DataPlane> Node<D> {
                 self.end_switch();
                 Ok(())
             }
-            Change::Login(login, caller, name) => {
+            Change::Login(login, caller, name, coordinators) => {
                 if !caller.may(Access::Register, &self.gate()) {
                     return Err(IpcError::Denied);
                 }
                 self.check_room(login.org_key.map(|key| key.org_id()))?;
                 if self.identity.is_some() {
-                    return self.add_with_invite(*login, name).await;
+                    return self.add_with_invite(*login, name, coordinators).await;
                 }
                 self.joining_name = name;
-                self.login(*login).await?;
+                self.login(*login, coordinators).await?;
                 self.take_operator(&caller);
                 Ok(())
             }
-            Change::Enroll(request, caller) => {
+            Change::Enroll(request, caller, coordinators) => {
                 if !caller.may(Access::Register, &self.gate()) {
                     return Err(IpcError::Denied);
                 }
                 self.check_room(request.target.org_key.map(|key| key.org_id()))?;
                 if self.identity.is_some() {
-                    return self.add_enrolled(*request).await;
+                    return self.add_enrolled(*request, coordinators).await;
                 }
                 self.joining_name = None;
-                self.enroll(*request).await?;
+                self.enroll(*request, coordinators).await?;
                 self.take_operator(&caller);
                 Ok(())
             }
@@ -955,7 +969,11 @@ impl<D: DataPlane> Node<D> {
 
     /// Registers without an invite: open enrollment or a finished provider
     /// login.
-    async fn enroll(&mut self, request: acequia_ipc::EnrollRequest) -> Result<(), IpcError> {
+    async fn enroll(
+        &mut self,
+        request: acequia_ipc::EnrollRequest,
+        coordinators: Vec<CoordinatorEndpoint>,
+    ) -> Result<(), IpcError> {
         let coordinator = request
             .target
             .coordinator
@@ -994,6 +1012,7 @@ impl<D: DataPlane> Node<D> {
                 org_key,
             },
             Held::default(),
+            coordinators,
         );
         self.pending = Some(PendingJoin {
             coordinator,
@@ -1004,7 +1023,11 @@ impl<D: DataPlane> Node<D> {
         Ok(())
     }
 
-    async fn login(&mut self, login: Login) -> Result<(), IpcError> {
+    async fn login(
+        &mut self,
+        login: Login,
+        coordinators: Vec<CoordinatorEndpoint>,
+    ) -> Result<(), IpcError> {
         let coordinator = login
             .coordinator
             .or(self.settings.coordinator)
@@ -1044,6 +1067,7 @@ impl<D: DataPlane> Node<D> {
                 org_key: login.org_key,
             },
             Held::default(),
+            coordinators,
         );
         self.pending = Some(PendingJoin {
             coordinator,
@@ -1171,7 +1195,9 @@ impl<D: DataPlane> Node<D> {
             netmap: self.mesh.peers().held().cloned(),
             on_demand: self.mesh.peers().pairs().cloned().collect(),
         };
-        self.start_session(coordinator, keypair, credentials, held);
+        let coordinators = known_coordinators(&self.state);
+        self.saved_coordinators.clone_from(&coordinators);
+        self.start_session(coordinator, keypair, credentials, held, coordinators);
     }
 
     fn start_session(
@@ -1180,8 +1206,9 @@ impl<D: DataPlane> Node<D> {
         keypair: StaticKeypair,
         credentials: Credentials,
         held: Held,
+        coordinators: Vec<CoordinatorEndpoint>,
     ) {
-        let config = self.session_config(coordinator, keypair);
+        let config = self.session_config(coordinator, keypair, coordinators);
         let (session, events) = Session::resume(config, credentials, held);
         let session = Arc::new(session);
         let shared = Arc::clone(&self.shared);
@@ -1203,15 +1230,17 @@ impl<D: DataPlane> Node<D> {
             .update(|core| core.session = SessionState::Connecting);
     }
 
-    /// A session with `coordinator` as `keypair`, tuned by the
-    /// configuration.
+    /// A session with `coordinator` as `keypair`, the organization's other
+    /// `coordinators` tried after it, tuned by the configuration.
     fn session_config(
         &self,
         coordinator: CoordinatorTarget,
         keypair: StaticKeypair,
+        coordinators: Vec<CoordinatorEndpoint>,
     ) -> SessionConfig {
         let tuning = self.settings.session;
         SessionConfig {
+            coordinators,
             keepalive: tuning.keepalive,
             timeout: tuning.timeout,
             backoff_initial: tuning.backoff_initial,
@@ -1907,8 +1936,27 @@ impl<D: DataPlane> Node<D> {
         });
     }
 
+    /// Writes the coordinators the session knows when they changed, so a
+    /// restart can reach another replica.
+    fn save_coordinators(&mut self) {
+        let (Some(session), Some(_)) = (&self.session, &self.identity) else {
+            return;
+        };
+        let known = session.coordinators().borrow().clone();
+        if known.is_empty() || known == self.saved_coordinators {
+            return;
+        }
+        match self.state.save_coordinators(&known) {
+            Ok(()) => self.saved_coordinators = known,
+            Err(error) => {
+                tracing::warn!(error = %error_chain(&error), "cannot save the coordinators");
+            }
+        }
+    }
+
     /// Writes the held netmap and the pairs when they changed.
     fn save(&mut self) {
+        self.save_coordinators();
         if !self.dirty {
             return;
         }
@@ -1960,6 +2008,15 @@ fn failed(error: &StateError) -> IpcError {
 /// the pretty host name, computer name or host name), made a DNS label:
 /// what a join asks for when neither the request nor the configuration
 /// names the device.
+/// The coordinators saved for the network in `state`, tried after the
+/// one its identity names; none when the file cannot be read.
+pub(crate) fn known_coordinators(state: &StateDir) -> Vec<CoordinatorEndpoint> {
+    state.coordinators().unwrap_or_else(|error| {
+        tracing::warn!(error = %error_chain(&error), "the saved coordinators are not used");
+        Vec::new()
+    })
+}
+
 fn system_device_name() -> Option<DeviceName> {
     let shown = istmo_plugins::device_name()?;
     let name = DeviceName::from_host_name(&shown);
