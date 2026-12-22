@@ -334,7 +334,10 @@ impl Analytics {
             }
             DatasetDomain::Traffic => self.domains.spec.traffic.counts(),
             DatasetDomain::Policy => self.domains.spec.policy,
-            DatasetDomain::Always | DatasetDomain::Dns => true,
+            DatasetDomain::Always
+            | DatasetDomain::Dns
+            | DatasetDomain::Exit
+            | DatasetDomain::Inventory => true,
         };
         let metrics = dataset.metrics();
         let mut columns: Vec<Column> = query
