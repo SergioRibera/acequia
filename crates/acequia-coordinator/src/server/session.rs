@@ -367,6 +367,9 @@ pub(super) struct Session<C> {
     presence: Option<crate::service::analytics::Presence>,
     /// Where the node was told its person's proof stands.
     reauthentication: Reauthentication,
+    /// The device this session took over before entering a phase that
+    /// holds it.
+    claimed: Option<(DeviceId, Arc<Mailbox>)>,
     /// Why the session ends, once known.
     end: crate::service::analytics::SessionEnd,
 }
@@ -399,6 +402,7 @@ impl<C: Clock + 'static> Session<C> {
             next_key: None,
             presence: None,
             reauthentication: Reauthentication::default(),
+            claimed: None,
             end: crate::service::analytics::SessionEnd::Closed,
         }
     }
@@ -474,6 +478,15 @@ impl<C: Clock + 'static> Session<C> {
         }
         if let Some(presence) = self.presence.take() {
             self.shared.coordinator.presence_end(&presence, self.end);
+        }
+        if let Some((device, _)) = self.claimed.take() {
+            self.shared.router.detach(device, self.id);
+            // The session it took over from left the relay to this one.
+            if !self.shared.router.is_online(device)
+                && let Some(relay) = &self.shared.relay
+            {
+                relay.detach_all(device);
+            }
         }
         if let Phase::Waiting(waiting) = &self.phase {
             self.shared.router.detach(waiting.device, self.id);
@@ -987,6 +1000,14 @@ impl<C: Clock + 'static> Session<C> {
         {
             Ok(result) => {
                 let accepted = matches!(result, AuthResult::Accepted { .. });
+                if accepted {
+                    // Before the answer: a node moving to a new key ends
+                    // its older session as soon as it hears this one was
+                    // accepted, and the device must not look gone (nor
+                    // lose the relay) in between.
+                    let mailbox = self.claim(request.device);
+                    self.claimed = Some((request.device, mailbox));
+                }
                 if self.send(ServerMessage::Auth(result)).await != Flow::Continue {
                     return Flow::Close;
                 }
@@ -1013,6 +1034,21 @@ impl<C: Clock + 'static> Session<C> {
         }
     }
 
+    /// Makes this the device's session, if it is not yet: messages for it
+    /// come here and an older session ends.
+    fn claim(&mut self, device: DeviceId) -> Arc<Mailbox> {
+        if let Some((claimed, mailbox)) = self.claimed.take()
+            && claimed == device
+        {
+            return mailbox;
+        }
+        let mailbox = Arc::new(Mailbox::new(self.inbox.clone()));
+        self.shared
+            .router
+            .attach(device, self.id, Arc::clone(&mailbox));
+        mailbox
+    }
+
     /// Enters streaming as `device` when it is part of the network, or
     /// waits for an admin's approval (telling the node) when it is not yet.
     async fn admit(&mut self, device: DeviceId, budget: u32, held: Vec<HeldPair>) -> Flow {
@@ -1037,12 +1073,9 @@ impl<C: Clock + 'static> Session<C> {
     fn wait(&mut self, device: DeviceId, waits_for: WaitsFor, budget: u32, held: Vec<HeldPair>) {
         self.identified.store(true, Ordering::Relaxed);
         self.gauge.set(SessionState::Waiting);
-        let mailbox = Arc::new(Mailbox::new(self.inbox.clone()));
-        // Attached so messages for the device reach this session, on
-        // whatever replica they start.
-        self.shared
-            .router
-            .attach(device, self.id, Arc::clone(&mailbox));
+        // Messages for the device reach this session, on whatever replica
+        // they start.
+        let mailbox = self.claim(device);
         self.phase = Phase::Waiting(Box::new(Waiting {
             device,
             waits_for,
@@ -1236,11 +1269,8 @@ impl<C: Clock + 'static> Session<C> {
     ) -> Flow {
         self.identified.store(true, Ordering::Relaxed);
         self.gauge.set(SessionState::Streaming);
+        let mailbox = self.claim(device);
         let config = &self.shared.config;
-        let mailbox = Arc::new(Mailbox::new(self.inbox.clone()));
-        self.shared
-            .router
-            .attach(device, self.id, Arc::clone(&mailbox));
         self.phase = Phase::Streaming(Box::new(Streaming {
             device,
             sent: None,
