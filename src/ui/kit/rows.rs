@@ -674,7 +674,7 @@ impl Component for ConnectionCard {
                 true,
                 true,
             ),
-            Connection::Disconnected | Connection::SessionExpired => (
+            Connection::Disconnected | Connection::SessionEnded(_) => (
                 t!("kit-disconnected-2"),
                 IconName::Power,
                 p.ink_subtle,

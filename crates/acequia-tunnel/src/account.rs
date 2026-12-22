@@ -264,6 +264,52 @@ pub async fn forward_notices(session: Arc<Session>, deliver: impl Fn(Notice) + S
 mod tests {
     use super::*;
 
+    /// The words of `SessionState::Stopped` are what tells the app why.
+    #[test]
+    fn every_stop_reads_back_as_its_cause() {
+        use acequia_core::control::{AuthRejection, ProtocolVersion};
+        use acequia_ipc::SessionEnd;
+
+        let presented = acequia_core::OrgSigningKey::from_secret(&[1; 32]).public_key();
+        for (stop, end) in [
+            (Stop::Rejected(AuthRejection::Revoked), SessionEnd::Removed),
+            (
+                Stop::Rejected(AuthRejection::NotApproved),
+                SessionEnd::NotApproved,
+            ),
+            (
+                Stop::Rejected(AuthRejection::UnknownDevice),
+                SessionEnd::UnknownDevice,
+            ),
+            (
+                Stop::Rejected(AuthRejection::KeyMismatch),
+                SessionEnd::DeviceKeyMismatch,
+            ),
+            (
+                Stop::CoordinatorKeyMismatch,
+                SessionEnd::CoordinatorKeyMismatch,
+            ),
+            (
+                Stop::OrgKeyMismatch {
+                    presented: Box::new(presented),
+                },
+                SessionEnd::CoordinatorKeyMismatch,
+            ),
+            (
+                Stop::Refused(ControlError::UnsupportedVersion {
+                    supported: ProtocolVersion::SUPPORTED,
+                }),
+                SessionEnd::UnsupportedVersion,
+            ),
+            (
+                Stop::Refused(ControlError::DeviceKeyTaken),
+                SessionEnd::Other,
+            ),
+        ] {
+            assert_eq!(SessionEnd::of(&crate::error_chain(&stop)), end, "{stop}");
+        }
+    }
+
     #[test]
     fn failed_registrations_map_to_the_invite_error_screens() {
         let pin = acequia_core::OrgSigningKey::from_secret(&[1; 32]).public_key();

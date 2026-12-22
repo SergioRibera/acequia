@@ -1,8 +1,8 @@
 //! Full-screen states: a screen that cannot load says why, from the
 //! service's status first, and offers the action that fixes it.
 
-use acequia::backend::Connection;
 use acequia::backend::mock::{DemoNetwork, Fault, MockConfig, Scenario};
+use acequia::backend::{Connection, SessionEnd};
 use acequia::ui::nav::{Route, Tab};
 use acequia::ui::theme::FormFactor;
 
@@ -150,4 +150,54 @@ fn english_states_read_naturally() {
     assert!(h.has("The connection is off"), "{:?}", h.texts());
     h.click("Connect");
     assert!(!h.has("The connection is off"), "{:?}", h.texts());
+}
+
+/// A device the network no longer takes is told so everywhere, and led to
+/// the screen that removes the network so that it can be joined again.
+#[test]
+fn a_removed_device_is_told_and_led_out() {
+    for form in [FormFactor::Tray, FormFactor::Phone] {
+        let removed = |b: &acequia::backend::mock::MockBackend| {
+            b.with_world(|w| w.connection(Connection::SessionEnded(SessionEnd::Removed)));
+            b.inject(Some(Fault::CoordinatorUnreachable));
+        };
+        let mut h = Harness::with(dns(form), removed);
+        assert!(
+            h.has_part("Este equipo ya no es parte de"),
+            "{:?}",
+            h.texts()
+        );
+        assert!(!h.has_part("Reconectando"), "{:?}", h.texts());
+        h.backend.inject(None);
+        h.click("Ver la red");
+        assert!(h.has("Quitar de este equipo"), "{:?}", h.texts());
+        assert!(
+            h.has_part("unite con una invitación nueva"),
+            "{:?}",
+            h.texts()
+        );
+    }
+}
+
+/// A server with another key is not a reason to join again.
+#[test]
+fn another_servers_key_leads_to_the_diagnostics() {
+    let mut h = Harness::with(
+        Opts {
+            start: None,
+            ..dns(FormFactor::Tray)
+        },
+        |b| {
+            b.with_world(|w| {
+                w.connection(Connection::SessionEnded(SessionEnd::CoordinatorKeyMismatch));
+            });
+        },
+    );
+    assert!(
+        h.has_part("Consultá a un administrador antes de volver a unirte"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("Ver diagnóstico");
+    assert!(h.has("Diagnóstico"), "{:?}", h.texts());
 }

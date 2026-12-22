@@ -41,7 +41,7 @@ fn connection_subtitle(status: &Status, peers: usize) -> Vec<String> {
             vec![t!("network-coordinator-unreachable-peers-keep-working").into()]
         }
         Connection::Disconnected => vec![t!("network-your-traffic-doesn-t-go-through").into()],
-        Connection::SessionExpired => vec![t!("network-this-device-s-session-expired").into()],
+        Connection::SessionEnded(end) => vec![super::ended::short(*end).into()],
         Connection::ServiceDown { retry_in } => {
             vec![t!("network-retrying-in-s", retry_in = retry_in)]
         }
@@ -219,17 +219,18 @@ impl Component for NetworkScreen {
                     .into_element(),
                 );
             }
-            Connection::SessionExpired => body.push(
-                Banner::new(
-                    Tone::Danger,
-                    t!("network-session-expired"),
-                    t!("network-sign-in-again-to-stay-connected"),
-                )
-                .action(t!("network-sign-in"), move || {
-                    store.open(Tab::Settings, Route::Account);
-                })
-                .into_element(),
-            ),
+            Connection::SessionEnded(end) => {
+                let (label, act) = super::ended::action(store, *end);
+                body.push(
+                    Banner::new(
+                        Tone::Danger,
+                        super::ended::title(*end, &super::ended::network(store, &status)),
+                        super::ended::body(*end),
+                    )
+                    .action(label, act)
+                    .into_element(),
+                );
+            }
             _ => {}
         }
         if let Some(list) = approvals.state.read().ready().filter(|l| !l.is_empty()) {
@@ -329,14 +330,16 @@ impl Component for NetworkScreen {
             }
         };
         match &status.connection {
-            Connection::Disconnected
-            | Connection::SessionExpired
-            | Connection::ServiceDown { .. } => {
+            Connection::SessionEnded(_) => body.push(
+                EmptyState::new(
+                    IconName::Network,
+                    t!("network-you-re-off-network"),
+                    t!("ended-no-devices"),
+                )
+                .into_element(),
+            ),
+            Connection::Disconnected | Connection::ServiceDown { .. } => {
                 let (title, text) = match &status.connection {
-                    Connection::SessionExpired => (
-                        t!("network-sign-in-again-to-reconnect"),
-                        t!("network-your-devices-and-groups-are-kept"),
-                    ),
                     Connection::ServiceDown { .. } => (
                         t!("network-no-service-no-network"),
                         t!("network-if-problem-continues-open-diagnostics-in"),

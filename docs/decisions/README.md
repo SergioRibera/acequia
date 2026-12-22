@@ -22,7 +22,7 @@ topic you are about to change.
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 8 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 13 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 9 |
-| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 14 |
+| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 15 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 4 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 7 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 8 |
@@ -259,6 +259,7 @@ In each table, oldest first.
 | 2026-12-21 | [Accessibility of the app: names, states and live regions on every control, the keyboard alone, AA contrast, the system's text size and 48 dp targets; TalkBack through AccessKit's Android adapter. Closes G-5 of docs/production-readiness.md except what needs a device or a screen reader to verify](app.md#12-21-accessibility-of-the-app) |
 | 2026-12-22 | [A screen that cannot load shows a full-screen state, decided from the status before the error](app.md#12-22-a-screen-that-cannot-load-shows) |
 | 2026-12-22 | [Text from Android's on-screen keyboard reaches fields; screens appear whole on their first paint](app.md#12-22-text-from-androids-on-screen-keyboard) |
+| 2026-12-22 | [The end of a session says why and what to do next; supersedes M06 "Sesión expirada"](app.md#12-22-the-end-of-a-session-says-why) |
 
 ### Organization analytics
 

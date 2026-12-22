@@ -5,7 +5,6 @@ network-negotiating-routes-with-1-device-negotiating = { $value ->
     }
 network-coordinator-unreachable-peers-keep-working = Coordinator unreachable; peers keep working
 network-your-traffic-doesn-t-go-through = Your traffic doesn't go through acequia
-network-this-device-s-session-expired = This device's session expired
 network-retrying-in-s = Retrying in { $retry_in } s
 network-coordinator-unreachable = Coordinator unreachable
 network-known-peers-stay-connected-policy-changes = Known peers stay connected; policy changes wait.
@@ -13,9 +12,6 @@ network-see-details = See details
 network-acequia-s-service-isn-t-responding = acequia's service isn't responding
 network-app-can-t-talk-to-acequia = The app can't talk to acequia-service on this device.
 network-retry-now = Retry now
-network-session-expired = The session expired
-network-sign-in-again-to-stay-connected = Sign in again to stay connected.
-network-sign-in = Sign in
 network-1-device-is-waiting-for-approval = { $count ->
         [one] 1 device is waiting for approval
        *[other] { $count } devices are waiting for approval
@@ -29,8 +25,6 @@ network-paused = Paused
 network-exit-node = Exit node
 network-dns-filter = DNS filter
 network-ask-whoever-runs-network-for-invitation = Ask whoever runs the network for an invitation
-network-sign-in-again-to-reconnect = Sign in again to reconnect
-network-your-devices-and-groups-are-kept = Your devices and groups are kept.
 network-no-service-no-network = No service, no network
 network-if-problem-continues-open-diagnostics-in = If the problem continues, open Diagnostics in Settings.
 network-you-re-off-network = You're off the network

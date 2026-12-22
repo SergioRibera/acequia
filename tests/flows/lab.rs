@@ -487,3 +487,26 @@ fn lab_a_reopened_phone_shows_its_network_while_off() {
     assert!(h.has_part("Laboratorio"), "{:?}", h.texts());
     assert!(!h.has_part("Sin red activa"), "{:?}", h.texts());
 }
+
+/// A phone an administrator revokes says so: neither an expired session
+/// nor a service that is down.
+#[test]
+fn lab_a_revoked_phone_says_it_was_removed() {
+    use std::time::Duration;
+
+    let lab = Lab::start();
+    let mut h = Harness::with_backend(phone(None), lab.backend());
+    crate::shows_in_time(&mut h, "Conectado", Duration::from_secs(10));
+    lab.runtime
+        .block_on(lab.coordinator.revoke_device(lab.phone.id))
+        .expect("revoked");
+    crate::shows_in_time(&mut h, "Dado de baja en la red", Duration::from_secs(10));
+    assert!(
+        h.has_part("Este equipo ya no es parte de"),
+        "{:?}",
+        h.texts()
+    );
+    assert!(!h.has_part("Servicio no disponible"), "{:?}", h.texts());
+    h.click("Ver la red");
+    assert!(h.has("Quitar de este equipo"), "{:?}", h.texts());
+}

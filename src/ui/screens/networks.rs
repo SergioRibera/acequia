@@ -1429,17 +1429,38 @@ impl Component for RevokedScreen {
                     .into_element(),
             );
         }
-        let mut body = vec![
-            hero(
-                Some(mark(IconName::Ban, p.danger_subtle, p.danger)),
-                &t!(
+        // The active network says exactly why; of the others only that they
+        // no longer take this device is known.
+        let end = store
+            .status
+            .read()
+            .as_ref()
+            .and_then(super::ended::of)
+            .filter(|_| {
+                let networks = store.networks.read();
+                networks.as_ref().and_then(|n| n.active.as_ref()) == Some(&self.id)
+            });
+        let (title, text) = match end {
+            Some(end) => (
+                super::ended::title(end, &network.label),
+                super::ended::body(end).to_owned(),
+            ),
+            None => (
+                t!(
                     "networks-this-device-is-no-longer-part",
                     network = network.label
                 ),
-                &t!(
+                t!(
                     "networks-admin-of-removed-it-saved-keys",
                     domain = network.domain
                 ),
+            ),
+        };
+        let mut body = vec![
+            hero(
+                Some(mark(IconName::Ban, p.danger_subtle, p.danger)),
+                &title,
+                &text,
                 p,
             )
             .padding((24., 8., 0., 8.))

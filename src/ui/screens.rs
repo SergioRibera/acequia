@@ -4,6 +4,7 @@ pub mod admin;
 pub mod analytics;
 pub mod background;
 pub mod dns;
+pub mod ended;
 pub mod integrations;
 pub mod invites;
 pub mod join;
@@ -16,7 +17,9 @@ pub mod settings;
 use acequia_i18n::t;
 use freya::prelude::*;
 
-use crate::backend::{BackendError, Connection, DeviceId, Enrollment, Networks, RequestId, Status};
+use crate::backend::{
+    BackendError, Connection, DeviceId, Enrollment, Networks, RequestId, SessionEnd, Status,
+};
 use crate::ui::kit::{Action, Art, Btn, StateScreen, loading};
 use crate::ui::nav::{Route, Tab};
 use crate::ui::store::{Load, PageGate, Store, use_backend, use_store};
@@ -279,6 +282,8 @@ pub enum Trouble {
     Unavailable,
     /// No network is active on this device.
     NotJoined,
+    /// The coordinator ended this device's session for good.
+    Ended(SessionEnd),
     /// Anything else, with the error's own words.
     Failed(String),
 }
@@ -328,7 +333,8 @@ impl Trouble {
                 {
                     return Self::Reconnecting;
                 }
-                Connection::Connected | Connection::Degraded | Connection::SessionExpired => {}
+                Connection::SessionEnded(end) => return Self::Ended(end),
+                Connection::Connected | Connection::Degraded => {}
             }
         }
         match err {
@@ -348,7 +354,7 @@ fn reach(status: Option<&Status>) -> u8 {
         return 0;
     }
     match status.connection {
-        Connection::ServiceDown { .. } | Connection::SessionExpired => 0,
+        Connection::ServiceDown { .. } | Connection::SessionEnded(_) => 0,
         Connection::Disconnected => 1,
         Connection::Connecting { .. } => 2,
         Connection::Degraded => 3,
@@ -489,6 +495,15 @@ impl Component for LoadFailure {
                         store.open(Tab::Settings, Route::AddNetwork);
                     })
                 }
+            }
+            Trouble::Ended(end) => {
+                let name = status
+                    .as_ref()
+                    .map(|status| ended::network(store, status))
+                    .unwrap_or_default();
+                let (label, act) = ended::action(store, end);
+                StateScreen::new(Art::Failed, ended::title(end, &name), ended::body(end))
+                    .primary(label, false, act)
             }
             Trouble::Failed(detail) => StateScreen::new(
                 Art::Failed,

@@ -28,7 +28,7 @@ use acequia::backend::mock::{
 };
 use acequia::backend::{
     Connection, DeviceId, GroupId, JoinProblem, PeerPath, PinnedKey, RequestId, Role, RuleId,
-    UserId,
+    SessionEnd, UserId,
 };
 use acequia::ui::nav::{Route, Tab};
 use acequia::ui::theme::FormFactor;
@@ -127,12 +127,52 @@ fn member_network_states() {
             "Sin servicio, sin red",
         ],
     );
-    shoot(
-        "M06-red-sesion-expirada",
-        member(None),
-        |b| b.with_world(|w| w.connection(Connection::SessionExpired)),
-        &["La sesión expiró", "Volvé a entrar para reconectar"],
-    );
+    for (name, end, expect) in [
+        (
+            "M06-red-dado-de-baja",
+            SessionEnd::Removed,
+            "Este equipo ya no es parte de",
+        ),
+        (
+            "M06b-red-no-aprobado",
+            SessionEnd::NotApproved,
+            "no aprobó este equipo",
+        ),
+        (
+            "M06c-red-equipo-desconocido",
+            SessionEnd::UnknownDevice,
+            "no tiene registro de este equipo",
+        ),
+        (
+            "M06d-red-clave-del-equipo",
+            SessionEnd::DeviceKeyMismatch,
+            "no reconoce la clave de este equipo",
+        ),
+        (
+            "M06e-red-clave-del-servidor",
+            SessionEnd::CoordinatorKeyMismatch,
+            "El servidor que responde no es el de",
+        ),
+        (
+            "M06f-red-version-incompatible",
+            SessionEnd::UnsupportedVersion,
+            "Esta versión de acequia no puede hablar con",
+        ),
+        (
+            "M06g-red-sesion-terminada",
+            SessionEnd::Other,
+            "terminó la sesión de este equipo",
+        ),
+    ] {
+        let h = shoot(
+            name,
+            member(None),
+            |b| b.with_world(|w| w.connection(Connection::SessionEnded(end))),
+            &["Estás fuera de la red"],
+        );
+        assert!(h.has_part(expect), "{name}: {:?}", h.texts());
+        assert!(!h.has_part("expiró"), "{name}: {:?}", h.texts());
+    }
     shoot(
         "M07-red-sin-dispositivos",
         member(None),

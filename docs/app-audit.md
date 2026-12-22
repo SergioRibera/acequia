@@ -337,7 +337,7 @@ Effort: S < ½ day, M 1–3 days, L > 3 days. Dep: where the change lives.
 | # | What | Where | Effort | Dep | Penpot |
 |---|---|---|---|---|---|
 | P2-1 | Tray: exit node submenu; "needs attention" for approvals and posture | `desktop.rs:271,294-314` | S | app | Yes (T1) |
-| P2-2 | Map `SessionState::Stopped` reasons to distinct screens (revoked, not approved, key mismatch) instead of M06 | `ipc.rs:285-292` | S | app | Partly |
+| P2-2 | Map `SessionState::Stopped` reasons to distinct screens (revoked, not approved, key mismatch) instead of M06 | `ipc.rs:285-292` | S | app | Yes |
 | P2-3 | Avatar initials from the account, not the device | `ipc.rs:301` | S | app | Yes |
 | P2-4 | DNS: label the counters "desde que arrancó" or add daily counters; the policy group name in `NodeDns` | `ipc.rs:685-704`, IPC | S/M | IPC | Yes (M14) |
 | P2-5 | Probar acceso: device pickers from the directory (all devices, including this one), no mock defaults, neutral empty state | `rules/governance.rs:134-158` | S | app | Yes (P17) |

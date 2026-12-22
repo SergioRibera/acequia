@@ -30,7 +30,7 @@ use super::offload::{UiSender, ui_channel};
 use acequia_core::control::admin::{AdminCall, AdminReply, Notice as CoreNotice, RequestBox};
 use acequia_ipc::{
     Client, ClientError, Event, IpcError, Join, Login, LoginState, PeerInfo, PreferencesUpdate,
-    Reply, Request, SessionState, Topics, TunnelState,
+    Reply, Request, SessionEnd, SessionState, Topics, TunnelState,
 };
 
 use self::admin::Admin;
@@ -370,8 +370,11 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
     ctx.set_domain(org.clone());
     let peers = status.netmap.as_ref().map_or(0, |n| n.peers);
     let connection = match (&status.session, &status.tunnel, status.want_up) {
+        // First: a phone's tunnel also fails when its session ends.
+        (SessionState::Stopped { reason }, _, _) => {
+            Connection::SessionEnded(SessionEnd::of(reason))
+        }
         (_, TunnelState::Failed { .. }, _) => Connection::ServiceDown { retry_in: 5 },
-        (SessionState::Stopped { .. }, _, _) => Connection::SessionExpired,
         (_, _, false) => Connection::Disconnected,
         (SessionState::Connected, TunnelState::Up { .. }, true) => Connection::Connected,
         (SessionState::Disconnected { .. }, TunnelState::Up { .. }, true) => Connection::Degraded,

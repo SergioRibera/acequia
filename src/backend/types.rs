@@ -9,6 +9,7 @@ mod analytics;
 mod integrations;
 mod networks;
 
+pub use acequia_ipc::SessionEnd;
 pub use analytics::*;
 pub use integrations::*;
 pub use networks::*;
@@ -139,7 +140,8 @@ pub enum Connection {
     ServiceDown {
         retry_in: u32,
     },
-    SessionExpired,
+    /// The coordinator ended this device's session for good.
+    SessionEnded(SessionEnd),
 }
 
 impl Connection {
