@@ -317,3 +317,56 @@ fn shipped_migrations_never_change() {
         );
     }
 }
+
+/// A database a newer coordinator migrated is refused with a typed error
+/// and left as it is: this build never runs on a schema it does not know.
+async fn newer_databases_are_refused(db: Db) {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(url) = database(db, dir.path()).await else {
+        return;
+    };
+    let store = Store::connect(&url, 2).await.unwrap();
+    store.migrate().await.unwrap();
+    store.close().await;
+    // What the next release's first migration leaves behind.
+    let pool = AnyPool::connect(&url).await.unwrap();
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations \
+         (version, description, success, checksum, execution_time) \
+         VALUES (9999, 'from a newer acequia', TRUE, $1, 0)",
+    )
+    .bind(vec![0u8; 48])
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = Store::connect(&url, 2).await.unwrap();
+    let error = store.migrate().await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            acequia_coordinator::store::StoreError::Migrate(
+                sqlx::migrate::MigrateError::VersionMissing(9999)
+            )
+        ),
+        "{error:?}"
+    );
+    store.close().await;
+    let newest: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(newest, 9999);
+    pool.close().await;
+}
+
+mod newer {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sqlite_databases_of_a_newer_coordinator_are_refused() {
+        super::newer_databases_are_refused(super::Db::Sqlite).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn postgres_databases_of_a_newer_coordinator_are_refused() {
+        super::newer_databases_are_refused(super::Db::Postgres).await;
+    }
+}
