@@ -71,7 +71,8 @@ curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/inst
 curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh -s -- coordinator
 ```
 
-macOS and Windows are **preview** builds ([Platforms](#platforms)).
+macOS and Windows are **preview** builds ([Platforms](#platforms)); the
+install scripts install them without saying so.
 Windows (PowerShell, as an administrator for the MSI):
 
 ```powershell
