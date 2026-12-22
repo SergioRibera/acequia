@@ -49,6 +49,7 @@ pub fn answer_wait(request: &Request) -> Duration {
         | Request::Metrics
         | Request::Diagnostics(_)
         | Request::DnsHistory(_)
+        | Request::AnalyticsPreview
         | Request::SetOperator { .. } => Duration::ZERO,
         Request::Up
         | Request::Down

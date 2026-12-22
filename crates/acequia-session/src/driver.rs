@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::control::admin::Notice;
+use acequia_core::control::analytics::{AnalyticsPolicy, HourStamp};
 use acequia_core::control::{
     ClientHello, ClientMessage, DecodeError, EndpointReport, Envelope, Keepalive, ProtocolVersion,
     RequestId, ResyncReason, ServerMessage,
@@ -45,6 +46,10 @@ pub(crate) struct Driver {
     connected: Option<SocketAddr>,
     coordinators: watch::Sender<Vec<CoordinatorEndpoint>>,
     connected_out: watch::Sender<Option<SocketAddr>>,
+    analytics: watch::Sender<Option<AnalyticsPolicy>>,
+    /// The analytics report waiting for its acknowledgement: its last
+    /// hour and who waits.
+    analytics_waiting: Option<(HourStamp, crate::AnalyticsWaiter)>,
 }
 
 /// Where the driver hands what is not an [`Event`].
@@ -53,6 +58,7 @@ pub(crate) struct Outlets {
     pub(crate) required: watch::Sender<PostureRequired>,
     pub(crate) coordinators: watch::Sender<Vec<CoordinatorEndpoint>>,
     pub(crate) connected: watch::Sender<Option<SocketAddr>>,
+    pub(crate) analytics: watch::Sender<Option<AnalyticsPolicy>>,
 }
 
 /// A caller waiting for an answer.
@@ -102,6 +108,8 @@ impl Driver {
             connected: None,
             coordinators: outlets.coordinators,
             connected_out: outlets.connected,
+            analytics: outlets.analytics,
+            analytics_waiting: None,
             config,
             state,
             endpoints: None,
@@ -189,6 +197,10 @@ impl Driver {
                 self.posture = Some(report);
                 true
             }
+            Some(Command::Analytics(_, reply)) => {
+                let _gone = reply.send(Err(RequestError::Disconnected));
+                true
+            }
             Some(Command::Lookup(key, reply)) => {
                 // Held peers and negative answers need no coordinator.
                 let answer = match self.state.lookup(key, std::time::Instant::now()) {
@@ -221,6 +233,9 @@ impl Driver {
     }
 
     fn fail_waiting(&mut self, error: RequestError) {
+        if let Some((_, reply)) = self.analytics_waiting.take() {
+            let _gone = reply.send(Err(error));
+        }
         for (_, waiter) in self.waiting.drain() {
             match waiter {
                 Waiter::Connect(reply) => {
@@ -456,6 +471,18 @@ impl Driver {
                 self.posture = Some(report.clone());
                 connection.send(ClientMessage::Posture(report)).await
             }
+            Some(Command::Analytics(report, reply)) => {
+                let Some(through) = report.through() else {
+                    let _gone = reply.send(Err(RequestError::Disconnected));
+                    return Ok(());
+                };
+                if let Some((_, previous)) = self.analytics_waiting.replace((through, reply)) {
+                    let _gone = previous.send(Err(RequestError::Disconnected));
+                }
+                connection
+                    .send(ClientMessage::AnalyticsReport(report))
+                    .await
+            }
             Some(Command::ReapplySocketHook(done)) => {
                 if let Some(hook) = &self.config.socket_hook
                     && let Err(error) = connection
@@ -495,6 +522,21 @@ impl Driver {
                 }
                 Action::PostureRequired(required) => {
                     self.required.send_replace(required);
+                }
+                Action::AnalyticsPolicy(policy) => {
+                    self.analytics.send_if_modified(|held| {
+                        let changed = held.as_ref() != Some(&policy);
+                        *held = Some(policy);
+                        changed
+                    });
+                }
+                Action::AnalyticsAck(through) => {
+                    if let Some((hour, _)) = &self.analytics_waiting
+                        && *hour <= through
+                        && let Some((_, reply)) = self.analytics_waiting.take()
+                    {
+                        let _gone = reply.send(Ok(through));
+                    }
                 }
                 Action::Relay(port) => {
                     // The relay runs on the replica this connection reached.

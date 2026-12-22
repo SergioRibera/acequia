@@ -68,8 +68,11 @@ pub(crate) enum Verdict<'a> {
     /// Resolve normally.
     Pass,
     /// Answer with the configured [`BlockResponse`]; the rule came from
-    /// this source.
-    Block(&'a BlockSource),
+    /// this source, a pinned list's hash when it is one.
+    Block(&'a BlockSource, Option<&'a [u8; 32]>),
+    /// Resolve normally: an allowed domain overrode a list that would
+    /// have blocked the name.
+    Overridden,
     /// The Firefox canary: always NXDOMAIN.
     Canary,
 }
@@ -80,11 +83,19 @@ pub struct Filter {
     /// Blocking rules per source, in the order the lists were added, each
     /// rule only in the first list holding it (a name is attributed to
     /// that list).
-    block: Vec<(BlockSource, RuleSet)>,
+    block: Vec<Attributed>,
     allow: RuleSet,
     doh: RuleSet,
     response: BlockResponse,
     ttl: u32,
+}
+
+/// A list's rules with what they are attributed to.
+#[derive(Clone, Debug)]
+struct Attributed {
+    source: BlockSource,
+    pin: Option<[u8; 32]>,
+    rules: RuleSet,
 }
 
 /// Default TTL of blocked answers, seconds.
@@ -121,7 +132,7 @@ impl Filter {
     pub fn block_rules(&self) -> usize {
         self.block
             .iter()
-            .map(|(_, rules)| rules.len())
+            .map(|list| list.rules.len())
             .sum::<usize>()
             + self.doh.len()
     }
@@ -132,13 +143,18 @@ impl Filter {
             return Verdict::Canary;
         }
         let hashes = NameHashes::new(name);
+        let listed = self.block.iter().find(|list| list.rules.matches(&hashes));
         if self.allow.matches(&hashes) {
-            return Verdict::Pass;
+            return if listed.is_some() || self.doh.matches(&hashes) {
+                Verdict::Overridden
+            } else {
+                Verdict::Pass
+            };
         }
-        if let Some((source, _)) = self.block.iter().find(|(_, rules)| rules.matches(&hashes)) {
-            Verdict::Block(source)
+        if let Some(list) = listed {
+            Verdict::Block(&list.source, list.pin.as_ref())
         } else if self.doh.matches(&hashes) {
-            Verdict::Block(&LOCAL)
+            Verdict::Block(&LOCAL, None)
         } else {
             Verdict::Pass
         }
@@ -225,9 +241,13 @@ impl FilterBuilder {
         let block = self
             .lists
             .iter()
-            .map(Blocklist::source)
             .zip(RuleSet::disjoint(&sets))
             .filter(|(_, rules)| !rules.is_empty())
+            .map(|(list, rules)| Attributed {
+                source: list.source(),
+                pin: list.pin().copied(),
+                rules,
+            })
             .collect();
         let list_allow = RuleSet::merge(self.lists.iter().map(|list| &list.allow));
         let local_allow = RuleSet {
@@ -277,10 +297,13 @@ mod tests {
             .allow("ok.ads.example")
             .unwrap()
             .build();
-        assert_eq!(filter.check("ads.example"), Verdict::Block(&LOCAL));
-        assert_eq!(filter.check("x.tracker.example"), Verdict::Block(&LOCAL));
-        assert_eq!(filter.check("ok.ads.example"), Verdict::Pass);
-        assert_eq!(filter.check("deep.ok.ads.example"), Verdict::Pass);
+        assert_eq!(filter.check("ads.example"), Verdict::Block(&LOCAL, None));
+        assert_eq!(
+            filter.check("x.tracker.example"),
+            Verdict::Block(&LOCAL, None)
+        );
+        assert_eq!(filter.check("ok.ads.example"), Verdict::Overridden);
+        assert_eq!(filter.check("deep.ok.ads.example"), Verdict::Overridden);
         assert_eq!(filter.check("example"), Verdict::Pass);
         assert_eq!(filter.block_rules(), 2);
     }
@@ -295,7 +318,7 @@ mod tests {
             ))
             .build();
         assert_eq!(filter.check("cdn.ads.example"), Verdict::Pass);
-        assert_eq!(filter.check("ads.example"), Verdict::Block(&LOCAL));
+        assert_eq!(filter.check("ads.example"), Verdict::Block(&LOCAL, None));
     }
 
     #[test]
@@ -307,9 +330,12 @@ mod tests {
             .blocklist(list("ads.example\ntracker.example\n").with_origin("https://two.example"))
             .block_doh_endpoints(true)
             .build();
-        assert_eq!(filter.check("ads.example"), Verdict::Block(&first));
-        assert_eq!(filter.check("x.tracker.example"), Verdict::Block(&second));
-        assert_eq!(filter.check("dns.google"), Verdict::Block(&LOCAL));
+        assert_eq!(filter.check("ads.example"), Verdict::Block(&first, None));
+        assert_eq!(
+            filter.check("x.tracker.example"),
+            Verdict::Block(&second, None)
+        );
+        assert_eq!(filter.check("dns.google"), Verdict::Block(&LOCAL, None));
         assert_eq!(filter.block_rules(), 2 + DOH_ENDPOINTS.len());
     }
 
@@ -317,12 +343,15 @@ mod tests {
     fn doh_endpoints_only_when_enabled() {
         assert_eq!(Filter::default().check("dns.google"), Verdict::Pass);
         let filter = Filter::builder().block_doh_endpoints(true).build();
-        assert_eq!(filter.check("dns.google"), Verdict::Block(&LOCAL));
+        assert_eq!(filter.check("dns.google"), Verdict::Block(&LOCAL, None));
         assert_eq!(
             filter.check("mozilla.cloudflare-dns.com"),
-            Verdict::Block(&LOCAL)
+            Verdict::Block(&LOCAL, None)
         );
-        assert_eq!(filter.check("mask.icloud.com"), Verdict::Block(&LOCAL));
+        assert_eq!(
+            filter.check("mask.icloud.com"),
+            Verdict::Block(&LOCAL, None)
+        );
         let allowed = Filter::builder()
             .block_doh_endpoints(true)
             .allow("dns.google")

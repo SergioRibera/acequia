@@ -68,6 +68,10 @@ pub(crate) enum Action {
     Coordinators(acequia_core::control::CoordinatorList),
     /// The key the coordinators are rotating to.
     NextCoordinatorKey(acequia_core::CoordinatorKey),
+    /// What the organization collects.
+    AnalyticsPolicy(acequia_core::control::analytics::AnalyticsPolicy),
+    /// Analytics hours stored up to this one.
+    AnalyticsAck(acequia_core::control::analytics::HourStamp),
 }
 
 /// The answer to a request.
@@ -351,6 +355,8 @@ impl State {
                 Ok(vec![Action::NextCoordinatorKey(next.key)])
             }
             ServerMessage::Approval(approval) => Ok(vec![Action::Emit(Event::Approval(approval))]),
+            ServerMessage::AnalyticsPolicy(policy) => Ok(vec![Action::AnalyticsPolicy(policy)]),
+            ServerMessage::AnalyticsAck(ack) => Ok(vec![Action::AnalyticsAck(ack.through)]),
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
             ServerMessage::Auth(AuthResult::Rejected(reason)) => Err(Stop::Rejected(reason).into()),
@@ -962,7 +968,9 @@ mod tests {
                 | Action::PostureRequired(_)
                 | Action::Relay(_)
                 | Action::Coordinators(_)
-                | Action::NextCoordinatorKey(_) => None,
+                | Action::NextCoordinatorKey(_)
+                | Action::AnalyticsPolicy(_)
+                | Action::AnalyticsAck(_) => None,
             })
             .collect()
     }
@@ -979,7 +987,9 @@ mod tests {
                 | Action::PostureRequired(_)
                 | Action::Relay(_)
                 | Action::Coordinators(_)
-                | Action::NextCoordinatorKey(_) => None,
+                | Action::NextCoordinatorKey(_)
+                | Action::AnalyticsPolicy(_)
+                | Action::AnalyticsAck(_) => None,
             })
             .collect()
     }
@@ -1176,7 +1186,9 @@ mod tests {
             | Action::PostureRequired(_)
             | Action::Relay(_)
             | Action::Coordinators(_)
-            | Action::NextCoordinatorKey(_) => None,
+            | Action::NextCoordinatorKey(_)
+            | Action::AnalyticsPolicy(_)
+            | Action::AnalyticsAck(_) => None,
         })
     }
 

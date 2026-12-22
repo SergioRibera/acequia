@@ -19,6 +19,7 @@ pub struct Blocklist {
     pub(crate) allow: RuleSet,
     skipped: usize,
     origin: Option<Arc<str>>,
+    pin: Option<[u8; 32]>,
 }
 
 /// What blocked a name.
@@ -57,7 +58,9 @@ impl Blocklist {
     /// one; nothing is parsed then.
     pub fn load(reference: &BlocklistRef, content: &[u8]) -> Result<Self, BlocklistError> {
         verify(reference, content)?;
-        Ok(Self::parse(reference.format, content))
+        let mut list = Self::parse(reference.format, content);
+        list.pin = Some(reference.blake3);
+        Ok(list)
     }
 
     /// Parses content whose origin the caller already trusts (e.g. a
@@ -70,6 +73,7 @@ impl Blocklist {
             allow: parsed.allow,
             skipped: parsed.skipped,
             origin: None,
+            pin: None,
         }
     }
 
@@ -81,6 +85,13 @@ impl Blocklist {
     pub fn with_origin(mut self, origin: impl Into<Arc<str>>) -> Self {
         self.origin = Some(origin.into());
         self
+    }
+
+    /// The BLAKE3 pin the list was loaded and verified against; `None`
+    /// for a list parsed from content the caller trusted.
+    #[must_use]
+    pub const fn pin(&self) -> Option<&[u8; 32]> {
+        self.pin.as_ref()
     }
 
     /// What blocking a name with this list is attributed to.

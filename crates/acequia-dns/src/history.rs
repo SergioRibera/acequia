@@ -25,6 +25,9 @@ pub struct BlockEvent<'a> {
     pub name: &'a str,
     /// What blocked it.
     pub source: &'a BlockSource,
+    /// The pinned hash of the list that blocked it; `None` for local rules
+    /// and lists loaded without a pin.
+    pub pin: Option<&'a [u8; 32]>,
     /// When.
     pub at: SystemTime,
 }
@@ -36,6 +39,12 @@ pub struct BlockEvent<'a> {
 pub trait BlockSink: Send + Sync + fmt::Debug {
     /// The filter blocked a lookup.
     fn blocked(&self, event: &BlockEvent<'_>);
+
+    /// An allowed domain let `name` (lowercase, no trailing dot) through
+    /// although a list would have blocked it.
+    fn overridden(&self, name: &str) {
+        let _ = name;
+    }
 }
 
 /// Several sinks fed with the same events, in order.
@@ -46,6 +55,12 @@ impl BlockSink for BlockSinks {
     fn blocked(&self, event: &BlockEvent<'_>) {
         for sink in &self.0 {
             sink.blocked(event);
+        }
+    }
+
+    fn overridden(&self, name: &str) {
+        for sink in &self.0 {
+            sink.overridden(name);
         }
     }
 }
@@ -289,6 +304,7 @@ mod tests {
         history.blocked(&BlockEvent {
             name,
             source,
+            pin: None,
             at: at(secs),
         });
     }
@@ -405,6 +421,7 @@ mod tests {
         sinks.blocked(&BlockEvent {
             name: "ads.example",
             source: &BlockSource::Local,
+            pin: None,
             at: at(0),
         });
         assert_eq!(one.names(at(1)).len(), 1);
