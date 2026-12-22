@@ -208,6 +208,7 @@ pub struct Shared {
     online: RwLock<HashSet<DeviceId>>,
     engine: RwLock<Option<Arc<Engine>>>,
     probe: RwLock<Option<Arc<dyn TunnelProbe>>>,
+    coordinator: RwLock<Option<SocketAddr>>,
     posture: RwLock<PostureState>,
     resolver: Arc<Resolver>,
     dns_history: crate::dns_history::DnsHistory,
@@ -244,6 +245,7 @@ impl Shared {
             online: RwLock::default(),
             engine: RwLock::new(None),
             probe: RwLock::new(None),
+            coordinator: RwLock::new(None),
             posture: RwLock::default(),
             resolver,
             dns_history,
@@ -269,8 +271,59 @@ impl Shared {
     /// Moves the resolver's counters into the analytics' open hour; for
     /// the host's periodic timer.
     pub fn tick_analytics(&self) {
-        self.analytics
-            .tick(&self.resolver.stats(), std::time::SystemTime::now());
+        let now = std::time::SystemTime::now();
+        let sample = self.net_sample();
+        let collecting = self.analytics.tick_net(&sample, now);
+        if let Some(engine) = read(&self.engine).clone() {
+            engine.set_collecting(collecting);
+        }
+        self.analytics.tick(&self.resolver.stats(), now);
+    }
+
+    /// What connectivity, traffic and policy analytics read on a tick:
+    /// tunnel and session state, the data plane's dials and paths, and what
+    /// the engine counted since the last tick.
+    fn net_sample(&self) -> crate::analytics::NetSample {
+        let (up, identified, locked) = {
+            let core = read(&self.core);
+            (
+                matches!(core.tunnel, TunnelState::Up { .. }),
+                matches!(core.session, SessionState::Connected),
+                core.locked,
+            )
+        };
+        let engine = read(&self.engine).clone();
+        let probe = read(&self.probe).clone();
+        let metrics = probe.as_ref().map(|probe| probe.metrics());
+        let paths = probe.as_ref().map_or_else(Vec::new, |probe| {
+            let list = Arc::clone(&read(&self.peers));
+            list.peers
+                .iter()
+                .map(|peer| {
+                    let info = probe.path(peer.id);
+                    (info.path, info.rtt)
+                })
+                .collect()
+        });
+        crate::analytics::NetSample {
+            up,
+            identified,
+            locked,
+            coordinator: *read(&self.coordinator),
+            dials: metrics.map(|metrics| metrics.dials),
+            drops: metrics.map(|metrics| metrics.drops),
+            gate_bytes: engine
+                .as_ref()
+                .map_or(0, |engine| engine.held_bytes() as u64),
+            paths,
+            drained: engine.map(|engine| engine.drain_accounting()),
+        }
+    }
+
+    /// The coordinator the control session is connected to, for analytics
+    /// (a change is a move to another replica).
+    pub fn set_coordinator(&self, coordinator: Option<SocketAddr>) {
+        *write(&self.coordinator) = coordinator;
     }
 
     /// Closes the analytics' open hour now ([`Analytics::close_hour_now`]).

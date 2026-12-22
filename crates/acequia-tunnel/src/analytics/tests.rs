@@ -255,3 +255,120 @@ fn the_sketch_reports_the_most_blocked_names() {
     assert_eq!(top[0].name, "hot.example");
     assert!(top[0].hits >= 50);
 }
+
+fn all_domains(version: u32, from_hour: u32) -> AnalyticsPolicy {
+    use acequia_core::control::analytics::{DOMAIN_CONNECTIVITY, DOMAIN_POLICY, DOMAIN_TRAFFIC};
+    let from = HourStamp(from_hour).start_secs();
+    AnalyticsPolicy {
+        domains: vec![
+            DomainLevel {
+                code: DOMAIN_CONNECTIVITY,
+                level: 1,
+                from,
+            },
+            DomainLevel {
+                code: DOMAIN_TRAFFIC,
+                level: TrafficLevel::CountsAndGroupPairs.code(),
+                from,
+            },
+            DomainLevel {
+                code: DOMAIN_POLICY,
+                level: 1,
+                from,
+            },
+        ],
+        ..policy(version, DnsLevel::Off, from_hour)
+    }
+}
+
+fn sample(identified: bool, drained: crate::engine::Drained) -> NetSample {
+    NetSample {
+        up: true,
+        identified,
+        locked: true,
+        coordinator: None,
+        dials: Some(acequia_ipc::Dials {
+            direct: 2,
+            relayed: 1,
+            failed: 0,
+        }),
+        drops: Some(acequia_ipc::Drops::default()),
+        gate_bytes: 300,
+        paths: vec![
+            (
+                acequia_ipc::PeerPath::Direct,
+                Some(Duration::from_micros(1_500)),
+            ),
+            (acequia_ipc::PeerPath::Relayed, None),
+        ],
+        drained: Some(drained),
+    }
+}
+
+#[test]
+fn connectivity_traffic_and_policy_fill_their_sections() {
+    use acequia_core::control::analytics::{PROTOCOL_TCP, RuleHit, RuleTag, SCOPE_MESH};
+    use acequia_core::{
+        DeviceId, GroupId, InboundRule, LocalId, OrgId, PortRange, Protocol, RuleId, Subject,
+    };
+    let org = OrgId::from([4; 32]);
+    let sender = DeviceId::new(org, LocalId::from([1; 16]));
+    let inbound = InboundRule {
+        from: Subject::Device(sender),
+        protocol: Protocol::Tcp,
+        ports: PortRange::single(8443),
+    };
+    let rule = RuleId::new(org, LocalId::from([2; 16]));
+    let group = GroupId::new(org, LocalId::from([3; 16]));
+    let analytics = collector(AnalyticsLimits::desktop());
+    analytics.set_policy(all_domains(1, START), at(START, 0));
+    analytics.set_rule_tags(&RuleTags {
+        tags: vec![RuleTag { rule, inbound }],
+    });
+    let collecting = analytics.tick_net(
+        &sample(true, crate::engine::Drained::default()),
+        at(START, 0),
+    );
+    assert!(collecting.traffic && collecting.pairs && collecting.policy);
+    let drained = crate::engine::Drained {
+        volumes: vec![(SCOPE_MESH, PROTOCOL_TCP, true, 1_000, 10)],
+        admitted_rule: 10,
+        served: vec![(PROTOCOL_TCP, 8443, 3), (PROTOCOL_TCP, 40_000, 1)],
+        rules: vec![(inbound, 3)],
+        dropped: vec![(sender, PROTOCOL_TCP, 22, 4)],
+        groups: vec![(group, 500, 2)],
+        ..crate::engine::Drained::default()
+    };
+    analytics.tick_net(&sample(false, drained), at(START, 30));
+    analytics.tick_net(
+        &sample(true, crate::engine::Drained::default()),
+        at(START, 40),
+    );
+    analytics.tick(&stats(0, 0), at(START + 1, 0));
+    let hour = analytics.preview().buffered[0].clone();
+    let conn = hour.connectivity().expect("connectivity");
+    assert_eq!(conn.reconnects, 1);
+    assert_eq!(conn.offline.iter().sum::<u32>(), 1);
+    // One round trip per peer that has one, at most once a minute.
+    assert_eq!(conn.rtt.iter().sum::<u32>(), 3);
+    // A tick counts at most two minutes (a suspended host is not up).
+    assert_eq!(conn.locked_secs, 240);
+    let traffic = hour.traffic().expect("traffic");
+    assert_eq!(traffic.admitted_rule, 10);
+    assert_eq!(traffic.volumes[0].bytes, 1_000);
+    let ports = hour.served_ports().expect("ports");
+    // A port neither low nor named by a rule is `other` (zero).
+    assert!(ports.ports.iter().any(|port| port.port == 8443));
+    assert!(ports.ports.iter().any(|port| port.port == 0));
+    assert_eq!(hour.group_pairs().expect("pairs").groups[0].bytes, 500);
+    let policy_hour = hour.policy().expect("policy");
+    assert_eq!(policy_hour.hits, vec![RuleHit { rule, flows: 3 }]);
+    assert_eq!(policy_hour.dropped[0].device, sender);
+    // Lowering traffic to counts drops the group pairs at once.
+    let mut lowered = all_domains(2, START);
+    lowered.domains[1].level = TrafficLevel::Counts.code();
+    analytics.set_policy(lowered, at(START + 1, 5));
+    let preview = analytics.preview();
+    assert!(preview.buffered[0].group_pairs().is_none());
+    assert!(preview.buffered[0].traffic().is_some());
+}

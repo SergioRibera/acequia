@@ -14,7 +14,9 @@ mod conntrack;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use acequia_core::{DeviceId, InboundRule, Netmap, PortRange, Protocol, Subject, Transport};
+use acequia_core::{
+    DeviceId, GroupId, InboundRule, Netmap, PortRange, Protocol, Subject, Transport,
+};
 
 pub use self::conntrack::{Conntrack, ConntrackConfig, FlowScope, Verdict};
 
@@ -100,10 +102,31 @@ fn contains(ranges: &[(u16, u16)], port: u16) -> bool {
         .is_some_and(|&(_, last)| port <= last)
 }
 
+/// What analytics reads about a peer: the rules that apply to it, to name
+/// the one an admission came through, and its groups, to count traffic by
+/// the group it went to. Peers with the same facts share one allocation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+struct Facts {
+    rules: Box<[InboundRule]>,
+    groups: Box<[GroupId]>,
+}
+
+/// Whether `rule` lets `transport` through, whoever sends it.
+const fn admits_transport(rule: &InboundRule, transport: Transport) -> bool {
+    match (rule.protocol, transport) {
+        (Protocol::Any, _) | (Protocol::Icmp, Transport::Icmp) => true,
+        (Protocol::Tcp, Transport::Tcp(port)) | (Protocol::Udp, Transport::Udp(port)) => {
+            rule.ports.contains(port)
+        }
+        _ => false,
+    }
+}
+
 /// The netmap's inbound rules resolved per peer.
 #[derive(Debug, Clone, Default)]
 pub struct InboundFilter {
     peers: HashMap<DeviceId, Arc<Admission>>,
+    facts: HashMap<DeviceId, Arc<Facts>>,
 }
 
 impl InboundFilter {
@@ -116,7 +139,9 @@ impl InboundFilter {
             by_subject.entry(rule.from).or_default().push(rule);
         }
         let mut interned: HashSet<Arc<Admission>> = HashSet::new();
+        let mut interned_facts: HashSet<Arc<Facts>> = HashSet::new();
         let mut peers = HashMap::with_capacity(netmap.peers.len());
+        let mut facts = HashMap::with_capacity(netmap.peers.len());
         let mut matching: Vec<&InboundRule> = Vec::new();
         for (&device, peer) in &netmap.peers {
             matching.clear();
@@ -134,6 +159,20 @@ impl InboundFilter {
                     matching.extend(rules);
                 }
             }
+            let mut rules: Vec<InboundRule> = matching.iter().map(|rule| **rule).collect();
+            rules.sort_unstable();
+            let found = Facts {
+                rules: rules.into_boxed_slice(),
+                groups: peer.groups.iter().copied().collect(),
+            };
+            let shared = if let Some(existing) = interned_facts.get(&found) {
+                Arc::clone(existing)
+            } else {
+                let shared = Arc::new(found);
+                interned_facts.insert(Arc::clone(&shared));
+                shared
+            };
+            facts.insert(device, shared);
             if matching.is_empty() {
                 continue;
             }
@@ -147,7 +186,26 @@ impl InboundFilter {
             };
             peers.insert(device, shared);
         }
-        Self { peers }
+        Self { peers, facts }
+    }
+
+    /// The first of `from`'s rules (in rule order) that admits
+    /// `transport`.
+    #[must_use]
+    pub fn rule_for(&self, from: DeviceId, transport: Transport) -> Option<InboundRule> {
+        self.facts.get(&from).and_then(|facts| {
+            facts
+                .rules
+                .iter()
+                .find(|rule| admits_transport(rule, transport))
+                .copied()
+        })
+    }
+
+    /// The groups of peer `peer`.
+    #[must_use]
+    pub fn groups_of(&self, peer: DeviceId) -> &[GroupId] {
+        self.facts.get(&peer).map_or(&[], |facts| &facts.groups)
     }
 
     /// Whether the rules admit `transport` from `from`. Devices outside the

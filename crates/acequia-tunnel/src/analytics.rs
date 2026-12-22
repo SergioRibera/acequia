@@ -26,11 +26,18 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+mod net;
+
 use acequia_core::control::analytics::{
-    AnalyticsPolicy, AnalyticsReport, DOMAINS_MAX, DnsDomainsHour, DnsHour, DnsLevel, DomainCount,
-    HourReport, HourStamp, LISTS_MAX, ListCount, OVERRIDES_MAX, OverrideCount, REPORT_HOURS_MAX,
-    Section,
+    AnalyticsPolicy, AnalyticsReport, DOMAIN_CONNECTIVITY, DOMAIN_DNS, DOMAIN_POLICY,
+    DOMAIN_TRAFFIC, DOMAINS_MAX, DnsDomainsHour, DnsHour, DnsLevel, DomainCount, HourReport,
+    HourStamp, LISTS_MAX, ListCount, OVERRIDES_MAX, OverrideCount, REPORT_HOURS_MAX, RuleTags,
+    Section, TrafficLevel,
 };
+
+pub use self::net::NetSample;
+use self::net::{Levels, NetHour, NetState};
+use crate::engine::Collecting;
 use acequia_dns::{BlockEvent, BlockSink, Stats};
 use acequia_ipc::analytics::{AnalyticsChange, AnalyticsPreview};
 use acequia_session::{RequestError, Session};
@@ -112,6 +119,8 @@ struct Inner {
     baseline: Option<Stats>,
     bound: Option<Bound>,
     dirty: bool,
+    /// Connectivity, traffic and policy carried between ticks.
+    net: NetState,
     /// Reports wait at most this after their hour closed (tests: zero).
     delay_seed: u64,
 }
@@ -139,7 +148,16 @@ struct Open {
     lists: HashMap<[u8; 32], u32>,
     overrides: HashMap<String, u32>,
     sketch: Sketch,
+    net: NetHour,
 }
+
+/// Everything, for the state file: the open hour is saved whole.
+const ALL_LEVELS: Levels = Levels {
+    dns: DnsLevel::CountsAndDomains,
+    connectivity: true,
+    traffic: TrafficLevel::CountsAndGroupPairs,
+    policy: true,
+};
 
 /// Space-saving top-k of blocked names: a name not held replaces the
 /// least counted one, inheriting its count (an overestimate bounded by
@@ -190,8 +208,9 @@ impl Open {
         }
     }
 
-    /// Everything collected, filtered by `level`; no sections when off.
-    fn report(&self, level: DnsLevel, version: u32) -> HourReport {
+    /// Everything collected, filtered by `levels`; no sections when off.
+    fn report(&self, levels: Levels, version: u32) -> HourReport {
+        let level = levels.dns;
         let mut sections = Vec::new();
         if level.counts() {
             let mut lists: Vec<ListCount> = self
@@ -225,6 +244,7 @@ impl Open {
                 domains: self.sketch.top(),
             }));
         }
+        sections.extend(self.net.sections(levels));
         HourReport {
             hour: self.hour,
             policy_version: version,
@@ -259,6 +279,7 @@ impl Open {
                 .map(|domain| (domain.name.clone(), domain.pin, domain.hits))
                 .collect();
         }
+        open.net = NetHour::restore(report);
         open
     }
 
@@ -311,32 +332,40 @@ fn unix_secs(at: SystemTime) -> i64 {
         })
 }
 
-/// The DNS level a policy names, whenever it applies.
-fn target_level(policy: Option<&AnalyticsPolicy>) -> DnsLevel {
-    policy
-        .and_then(AnalyticsPolicy::dns)
-        .map_or(DnsLevel::Off, |domain| DnsLevel::from_code(domain.level))
+/// The levels a policy names, whenever they apply.
+fn target_levels(policy: Option<&AnalyticsPolicy>) -> Levels {
+    let level = |code| {
+        policy
+            .and_then(|policy| policy.domain(code))
+            .map_or(0, |domain| domain.level)
+    };
+    Levels {
+        dns: DnsLevel::from_code(level(DOMAIN_DNS)),
+        connectivity: level(DOMAIN_CONNECTIVITY) > 0,
+        traffic: TrafficLevel::from_code(level(DOMAIN_TRAFFIC)),
+        policy: level(DOMAIN_POLICY) > 0,
+    }
 }
 
 impl Inner {
-    /// The level in force for `hour` and the policy version it came from:
-    /// the policy's once its `from` passed at the hour's start; before
-    /// that, the lower of it and the previous policy's (a rise waits, a
-    /// lowering applies at once).
-    fn level_for(&self, hour: HourStamp) -> (DnsLevel, u32) {
+    /// The level of domain `code` in force for `hour` and the policy
+    /// version it came from: the policy's once its `from` passed at the
+    /// hour's start; before that, the lower of it and the previous
+    /// policy's (a rise waits, a lowering applies at once).
+    fn domain_for(&self, code: u16, hour: HourStamp) -> (u8, u32) {
         let Some(policy) = &self.policy else {
-            return (DnsLevel::Off, 0);
+            return (0, 0);
         };
         let start = hour.start_secs();
-        let target = target_level(Some(policy));
-        let from = policy.dns().map_or(i64::MIN, |domain| domain.from);
+        let target = policy.domain(code).map_or(0, |domain| domain.level);
+        let from = policy.domain(code).map_or(i64::MIN, |domain| domain.from);
         if from <= start {
             return (target, policy.version);
         }
         let before = self
             .previous
             .as_ref()
-            .map_or(DnsLevel::Off, |previous| previous.dns_at(start));
+            .map_or(0, |previous| previous.level_at(code, start));
         if target <= before {
             (target, policy.version)
         } else {
@@ -347,6 +376,35 @@ impl Inner {
                     .map_or(0, |previous| previous.version),
             )
         }
+    }
+
+    /// Every domain's level for `hour`, and the policy version the hour is
+    /// collected under (the newest any domain applies from).
+    fn levels_for(&self, hour: HourStamp) -> (Levels, u32) {
+        let (dns, v1) = self.domain_for(DOMAIN_DNS, hour);
+        let (connectivity, v2) = self.domain_for(DOMAIN_CONNECTIVITY, hour);
+        let (traffic, v3) = self.domain_for(DOMAIN_TRAFFIC, hour);
+        let (policy, v4) = self.domain_for(DOMAIN_POLICY, hour);
+        (
+            Levels {
+                dns: DnsLevel::from_code(dns),
+                connectivity: connectivity > 0,
+                traffic: TrafficLevel::from_code(traffic),
+                policy: policy > 0,
+            },
+            [(dns, v1), (connectivity, v2), (traffic, v3), (policy, v4)]
+                .into_iter()
+                .filter(|(level, _)| *level > 0)
+                .map(|(_, version)| version)
+                .max()
+                .unwrap_or(v1),
+        )
+    }
+
+    /// The DNS level in force for `hour` and its policy version.
+    fn level_for(&self, hour: HourStamp) -> (DnsLevel, u32) {
+        let (levels, version) = self.levels_for(hour);
+        (levels.dns, version)
     }
 
     fn open_at(&mut self, hour: HourStamp, now: Instant) -> &mut Open {
@@ -361,11 +419,11 @@ impl Inner {
         let Some(open) = self.open.take() else {
             return;
         };
-        let (level, version) = self.level_for(open.hour);
-        if !level.counts() {
+        let (levels, version) = self.levels_for(open.hour);
+        if !levels.any() {
             return;
         }
-        let report = open.report(level, version);
+        let report = open.report(levels, version);
         let bytes = postcard::to_allocvec(&report).map_or(0, |encoded| encoded.len());
         let delay = self.next_delay();
         self.closed.push_back(Closed {
@@ -422,20 +480,27 @@ impl Inner {
         }
     }
 
-    /// Drops from the open hour and the buffer what `level` does not
+    /// Drops from the open hour and the buffer what `levels` do not
     /// collect.
-    fn purge_above(&mut self, level: DnsLevel) {
-        if !level.domains() {
-            if let Some(open) = &mut self.open {
+    fn purge_above(&mut self, levels: Levels) {
+        if let Some(open) = &mut self.open {
+            if !levels.dns.domains() {
                 open.sketch = Sketch::default();
             }
-            for hour in &mut self.closed {
-                hour.report
-                    .sections
-                    .retain(|section| matches!(section, Section::Dns(_)));
+            if !levels.dns.counts() {
+                open.counters = DnsHour::default();
+                open.lists.clear();
+                open.overrides.clear();
             }
+            open.net.purge(levels);
         }
-        if !level.counts() {
+        for hour in &mut self.closed {
+            hour.report
+                .sections
+                .retain(|section| net::allowed(section, levels));
+        }
+        self.closed.retain(|hour| !hour.report.sections.is_empty());
+        if !levels.any() {
             self.open = None;
             self.closed.clear();
             self.dropped = 0;
@@ -447,10 +512,7 @@ impl Inner {
         AnalyticsFile {
             policy: self.policy.clone(),
             previous: self.previous.clone(),
-            open: self
-                .open
-                .as_ref()
-                .map(|open| open.report(DnsLevel::CountsAndDomains, 0)),
+            open: self.open.as_ref().map(|open| open.report(ALL_LEVELS, 0)),
             closed: self.closed.iter().map(|hour| hour.report.clone()).collect(),
             dropped: self.dropped,
         }
@@ -541,6 +603,23 @@ impl Analytics {
         }
         let limits = inner.limits;
         let now = Instant::now();
+        let switching = inner.bound.is_some() && dir.is_some();
+        if switching {
+            let hour = HourStamp::now();
+            if inner.levels_for(hour).0.connectivity
+                && let Some(open) = &mut inner.open
+            {
+                open.net.switched(false);
+                inner.dirty = true;
+            }
+            if inner
+                .bound
+                .as_ref()
+                .is_some_and(|bound| bound.dir.path().exists())
+            {
+                inner.write();
+            }
+        }
         *inner = Inner {
             limits,
             ..Inner::default()
@@ -564,6 +643,13 @@ impl Analytics {
             saved_at: now,
             read_only,
         });
+        if switching {
+            let hour = HourStamp::now();
+            if inner.levels_for(hour).0.connectivity {
+                inner.open_at(hour, now).net.switched(true);
+                inner.dirty = true;
+            }
+        }
         drop(inner);
         // The reporter gives the newly bound network the policy its
         // session holds.
@@ -646,25 +732,30 @@ impl Analytics {
         }
         let secs = unix_secs(now);
         let hour = HourStamp::of(now);
-        let (in_force, _) = inner.level_for(hour);
+        let (in_force, _) = inner.levels_for(hour);
         let before = inner.policy.clone();
-        let old_target = target_level(before.as_ref());
-        let new_target = target_level(Some(&policy));
-        let rose = new_target > old_target
+        let old_target = target_levels(before.as_ref());
+        let new_target = target_levels(Some(&policy));
+        let rose = old_target.below(new_target)
             || (policy.per_device && !before.as_ref().is_some_and(|before| before.per_device));
         // What applies until a rise takes effect: the policy in force now.
         let pending = inner
             .policy
             .as_ref()
-            .and_then(AnalyticsPolicy::dns)
-            .is_some_and(|domain| domain.from > secs);
+            .is_some_and(|held| held.domains.iter().any(|domain| domain.from > secs));
         if !pending {
             inner.previous = before;
         }
         inner.policy = Some(policy.clone());
         inner.dirty = true;
-        if new_target < in_force {
-            inner.purge_above(new_target);
+        if new_target.below(in_force) {
+            let kept = Levels {
+                dns: new_target.dns.min(in_force.dns),
+                connectivity: new_target.connectivity && in_force.connectivity,
+                traffic: new_target.traffic.min(in_force.traffic),
+                policy: new_target.policy && in_force.policy,
+            };
+            inner.purge_above(kept);
         }
         Some(AnalyticsChange { policy, rose })
     }
@@ -687,6 +778,45 @@ impl Analytics {
         first.dropped_hours = inner.dropped;
         inner.in_flight_dropped = inner.dropped;
         Some(AnalyticsReport { hours })
+    }
+
+    /// Folds what the host sampled on its tick into the open hour, at the
+    /// levels in force; returns what the engine should count until the
+    /// next tick.
+    pub fn tick_net(&self, sample: &NetSample, now: SystemTime) -> Collecting {
+        let mut inner = self.inner();
+        if inner.policy.is_none() {
+            return Collecting::default();
+        }
+        let hour = HourStamp::of(now);
+        let secs = unix_secs(now);
+        let (levels, _) = inner.levels_for(hour);
+        let elapsed = inner.net.tick(secs).map_or(0, |elapsed| elapsed.min(120));
+        let instant = Instant::now();
+        // What happened since the last tick belongs to the hour that was
+        // open meanwhile; then the hour may close.
+        let inner = &mut *inner;
+        let open = inner.open.get_or_insert_with(|| Open::new(hour));
+        open.net.add(&mut inner.net, sample, levels, secs, elapsed);
+        if levels.connectivity || levels.traffic.counts() || levels.policy {
+            inner.dirty = true;
+        }
+        let before = inner.closed.len();
+        inner.open_at(hour, instant);
+        if inner.closed.len() != before {
+            self.closed.notify_one();
+        }
+        Collecting {
+            traffic: levels.traffic.counts(),
+            pairs: levels.traffic.group_pairs(),
+            policy: levels.policy,
+        }
+    }
+
+    /// Takes the coordinator's rule tags: admissions count for the rules
+    /// they name.
+    pub fn set_rule_tags(&self, tags: &RuleTags) {
+        self.inner().net.set_tags(tags);
     }
 
     /// When the oldest closed hour may be sent.
@@ -718,8 +848,8 @@ impl Analytics {
     pub fn preview(&self) -> AnalyticsPreview {
         let inner = self.inner();
         let open = inner.open.as_ref().and_then(|open| {
-            let (level, version) = inner.level_for(open.hour);
-            level.counts().then(|| open.report(level, version))
+            let (levels, version) = inner.levels_for(open.hour);
+            levels.any().then(|| open.report(levels, version))
         });
         AnalyticsPreview {
             policy: inner.policy.clone(),
@@ -798,7 +928,13 @@ where
     let shared: &Shared = (*shared).borrow();
     let analytics = shared.analytics();
     let mut policy = session.analytics_policy();
+    let mut tags = session.rule_tags();
+    let mut coordinator = session.connected_coordinator();
     loop {
+        if let Some(held) = tags.borrow_and_update().clone() {
+            analytics.set_rule_tags(&held);
+        }
+        shared.set_coordinator(*coordinator.borrow_and_update());
         // Every round: a network bound since (its buffer loaded) gets the
         // policy the session holds; an unchanged one is left alone.
         let pushed = policy.borrow_and_update().clone();
@@ -836,6 +972,16 @@ where
                 }
             }
             () = analytics.closed.notified() => {}
+            changed = tags.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            changed = coordinator.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
             () = tokio::time::sleep(wait) => {}
         }
     }

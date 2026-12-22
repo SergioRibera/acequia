@@ -39,6 +39,7 @@
 //! iOS), UDP queries to the stub's port 53 leave the outbound path for
 //! [`LocalDns`](crate::dns::LocalDns) instead of going to a peer.
 
+mod accounting;
 mod gate;
 mod probe;
 mod queue;
@@ -54,6 +55,7 @@ use std::time::{Duration, Instant};
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgPrefix, OutboundMode};
 use tokio::sync::mpsc;
 
+pub use self::accounting::{Collecting, Drained};
 use self::gate::{Decision, Gate, Released};
 pub use self::gate::{GateConfig, LARGE_FRAME, PeerRequest};
 use self::probe::Probes;
@@ -64,6 +66,8 @@ use crate::exit::{ExitFlows, ExitMode, FlowTimeouts};
 use crate::filter::{Conntrack, ConntrackConfig, FlowScope, InboundFilter, Verdict};
 use crate::packet::gro::MAX_IOV;
 use crate::packet::gso::{GsoKind, MAX_FRAME, VNET_HDR_LEN, complete_checksum, segment};
+use acequia_core::control::analytics::{SCOPE_EXIT_SERVE, SCOPE_EXIT_USE, SCOPE_MESH};
+
 use crate::packet::{Coalescer, IpHeader, PeerBatch, TransportOf as _, VirtioNetHdr};
 use crate::translate::{Addressing, Delivery, ExitRole, Rejected, outside_mesh};
 
@@ -186,6 +190,10 @@ pub struct Engine {
     probes: Probes,
     batch: BatchSize,
     counters: Counters,
+    /// What analytics collects now, and what it gathered.
+    collect: accounting::Collect,
+    volumes: accounting::Volumes,
+    accounting: Mutex<accounting::Accounting>,
 }
 
 /// How large the packet batches between the engine and the data plane
@@ -249,7 +257,25 @@ impl Engine {
             probes: Probes::default(),
             batch: BatchSize::default(),
             counters: Counters::default(),
+            collect: accounting::Collect::default(),
+            volumes: accounting::Volumes::default(),
+            accounting: Mutex::default(),
         }
+    }
+
+    /// What the engine counts for analytics from now on.
+    pub fn set_collecting(&self, collecting: Collecting) {
+        self.collect.set(collecting);
+    }
+
+    /// What it counted since the last call, peers turned into groups.
+    #[must_use]
+    pub fn drain_accounting(&self) -> Drained {
+        let state = self.snapshot();
+        self.accounting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(&self.volumes, |peer| state.filter.groups_of(peer))
     }
 
     /// Holds the first packets of each new pair (and, on a lazy node,
@@ -581,6 +607,26 @@ impl Engine {
             bump(&self.counters.malformed);
             return Route::Dropped;
         }
+        if self.collect.any() {
+            let scope = match track {
+                Some(FlowScope::Mesh) => SCOPE_MESH,
+                Some(FlowScope::Internet) => SCOPE_EXIT_USE,
+                None => SCOPE_EXIT_SERVE,
+            };
+            self.volumes.add(
+                scope,
+                accounting::protocol_class(&header),
+                false,
+                packet.len(),
+            );
+            if self.collect.get().pairs && track == Some(FlowScope::Mesh) {
+                let opens = accounting::opens_flow(&header, packet);
+                self.accounting
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .outbound(peer, packet.len(), opens);
+            }
+        }
         Route::Peer(peer, hdr)
     }
 
@@ -623,6 +669,9 @@ impl Engine {
         let mut flows = exit.serve.as_ref().map(|_| self.exit_flows());
         // Packets of one peer arrive together: record it once per run.
         let mut last_touched = None;
+        let collecting = self.collect.get();
+        let collects = collecting.traffic || collecting.policy;
+        let mut seen: Vec<accounting::Inbound> = Vec::new();
         batch.retain_mut(|peer, packet, len| {
             let role = ExitRole {
                 is_exit: exit.via == Some(peer),
@@ -645,16 +694,42 @@ impl Engine {
             let tracked = |conntrack: &mut Conntrack, scope: FlowScope| {
                 conntrack.inbound(peer, scope, &header, packet, now) == Verdict::Tracked
             };
+            let mut how = None;
             let admitted = match delivery {
                 Delivery::Mesh => {
-                    tracked(&mut conntrack, FlowScope::Mesh)
-                        || state.filter.admits(peer, header.transport(packet))
+                    let transport = header.transport(packet);
+                    let admitted = if tracked(&mut conntrack, FlowScope::Mesh) {
+                        how = Some(accounting::Admitted::Reply);
+                        true
+                    } else if state.filter.admits(peer, transport)
                         // An exit node answers its users' DNS queries.
-                        || (role.forwards && is_dns(header.transport(packet)))
+                        || (role.forwards && is_dns(transport))
+                    {
+                        how = Some(accounting::Admitted::Rule);
+                        true
+                    } else {
+                        how = Some(accounting::Admitted::Dropped);
+                        false
+                    };
+                    if collects {
+                        seen.push(accounting::Inbound {
+                            peer,
+                            transport,
+                            admitted: how.unwrap_or(accounting::Admitted::Dropped),
+                            opens: accounting::opens_flow(&header, packet),
+                        });
+                    }
+                    admitted
                 }
                 // Only replies to what the node opened come back through
                 // its exit node, whatever the exit node's own rules.
-                Delivery::Internet => tracked(&mut conntrack, FlowScope::Internet),
+                Delivery::Internet => {
+                    let admitted = tracked(&mut conntrack, FlowScope::Internet);
+                    if admitted {
+                        how = Some(accounting::Admitted::Exit);
+                    }
+                    admitted
+                }
                 Delivery::Forward => {
                     let forwarded = match (&exit.serve, flows.as_mut()) {
                         (Some(policy), Some(flows)) => {
@@ -678,6 +753,27 @@ impl Engine {
                 // The reply to the node's own echo: never the device's.
                 return false;
             }
+            if admitted && collecting.traffic {
+                let scope = match delivery {
+                    Delivery::Mesh => SCOPE_MESH,
+                    Delivery::Internet => SCOPE_EXIT_USE,
+                    Delivery::Forward => SCOPE_EXIT_SERVE,
+                };
+                self.volumes.add(
+                    scope,
+                    accounting::protocol_class(&header),
+                    true,
+                    header.total_len,
+                );
+                if how == Some(accounting::Admitted::Exit) {
+                    seen.push(accounting::Inbound {
+                        peer,
+                        transport: header.transport(packet),
+                        admitted: accounting::Admitted::Exit,
+                        opens: false,
+                    });
+                }
+            }
             if !admitted {
                 bump(&self.counters.filtered);
             } else if last_touched != Some(peer)
@@ -688,6 +784,15 @@ impl Engine {
             }
             admitted
         });
+        drop(conntrack);
+        if !seen.is_empty() {
+            self.accounting
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .inbound(collecting, &seen, |peer, transport| {
+                    state.filter.rule_for(peer, transport)
+                });
+        }
     }
 
     fn check_format(&self, queue: FrameFormat) -> Result<(), EngineError> {
