@@ -26,6 +26,8 @@ mod lab;
 mod a11y;
 #[path = "flows/admin.rs"]
 mod admin;
+#[path = "flows/analytics.rs"]
+mod analytics;
 #[path = "flows/integrations.rs"]
 mod integrations;
 #[path = "flows/live.rs"]

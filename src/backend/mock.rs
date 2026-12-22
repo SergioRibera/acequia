@@ -4,6 +4,10 @@
 //! screenshots and interaction tests, selectable at run time in debug
 //! builds, and serving the admin side until the coordinator admin API exists.
 
+use crate::backend::types::{
+    AnalyticsPreview, AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec,
+    AnalyticsSettingsView, Dataset, ExportDay,
+};
 use acequia_i18n::t;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -11,6 +15,7 @@ use std::time::Duration;
 
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 
+mod analytics;
 mod integrations;
 mod networks;
 
@@ -137,6 +142,7 @@ const fn feature_bit(feature: Feature) -> u16 {
         Feature::IdentityProviders => 7,
         Feature::Federation => 8,
         Feature::Integrations => 9,
+        Feature::Analytics => 10,
     }
 }
 
@@ -205,6 +211,8 @@ struct World {
     settings: OrgSettings,
     /// API tokens and webhooks (page 10).
     integrations: integrations::Integrations,
+    /// Organization analytics (page 12).
+    analytics: analytics::Analytics,
 }
 
 /// The mock backend.
@@ -1329,6 +1337,7 @@ impl World {
                     2
                 },
             ),
+            analytics: analytics::Analytics::seed(),
         }
     }
 
@@ -3342,6 +3351,43 @@ impl Backend for MockBackend {
             rules_affected: 1,
         })
     }
+    fn analytics_settings(&self) -> Pending<AnalyticsSettingsView> {
+        self.read(|w| w.analytics.view.clone())
+    }
+
+    fn analytics_query(&self, query: AnalyticsQuery) -> Pending<AnalyticsResult> {
+        self.reply(move |w| w.analytics.query(&query))
+    }
+
+    fn analytics_exports(
+        &self,
+        dataset: Dataset,
+        from_day: u32,
+        to_day: u32,
+    ) -> Pending<Vec<ExportDay>> {
+        self.read(move |w| w.analytics.exports(dataset, from_day, to_day))
+    }
+
+    fn analytics_export(&self, dataset: Dataset, day: u32) -> Pending<String> {
+        self.reply(move |w| w.analytics.csv(dataset, day))
+    }
+
+    fn set_analytics(&self, spec: AnalyticsSettingsSpec) -> Pending<Submitted> {
+        self.change(move |w| {
+            let owners = w.integrations.owners;
+            let request = RequestId(w.fresh_id());
+            w.analytics.set(spec, owners, request)
+        })
+    }
+
+    fn analytics_preview(&self) -> Pending<AnalyticsPreview> {
+        self.read(|w| w.analytics.preview.clone())
+    }
+
+    fn analytics_now(&self) -> i64 {
+        analytics::NOW
+    }
+
     fn integrations(&self) -> Pending<IntegrationsSummary> {
         self.read(World::integrations_summary)
     }

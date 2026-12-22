@@ -1,6 +1,7 @@
 //! Screens, one module per tab or flow.
 
 pub mod admin;
+pub mod analytics;
 pub mod background;
 pub mod dns;
 pub mod integrations;
@@ -111,6 +112,14 @@ pub fn screen(route: &Route) -> Element {
         Route::ExitNodes => rules::ExitNodesScreen.into_element(),
         Route::Shares => rules::SharesScreen.into_element(),
         Route::DnsAdmin => admin::DnsAdminScreen.into_element(),
+        Route::Analytics => analytics::AnalyticsScreen.into_element(),
+        Route::AnalyticsDns => analytics::AnalyticsDnsScreen.into_element(),
+        Route::AnalyticsDomains => analytics::AnalyticsDomainsScreen.into_element(),
+        Route::AnalyticsFilters => analytics::AnalyticsFiltersScreen.into_element(),
+        Route::AnalyticsSettings => analytics::AnalyticsSettingsScreen.into_element(),
+        Route::AnalyticsExport => analytics::AnalyticsExportScreen.into_element(),
+        Route::AnalyticsSent => analytics::AnalyticsSentScreen.into_element(),
+        Route::AnalyticsPrivacy => analytics::AnalyticsPrivacyScreen.into_element(),
         Route::DnsGroup(id) => rules::DnsGroupScreen { id }.into_element(),
         Route::DevicePosture(id) => rules::DevicePostureScreen { id }.into_element(),
         Route::AdvancedRule(id) => rules::AdvancedRuleScreen { id }.into_element(),
@@ -135,6 +144,10 @@ pub fn open_link(store: Store, link: &str) {
         return;
     }
     let path = link.trim_start_matches("acequia://");
+    if let Some(rest) = path.strip_prefix("analytics") {
+        analytics::open_link(store, rest.trim_start_matches('/'));
+        return;
+    }
     if let Some(rest) = path.strip_prefix("integrations") {
         integrations::open_link(store, rest.trim_start_matches('/'));
         return;

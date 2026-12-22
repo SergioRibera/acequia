@@ -1051,6 +1051,32 @@ impl Component for Done {
         let store = use_store();
         let platform = use_platform();
         let org = self.invite.org();
+        let preview = crate::ui::store::use_load(|b| b.analytics_preview());
+        // Q20: what the network collects, right after registering.
+        let disclosure = preview.state.read().ready().and_then(|preview| {
+            let policy = preview.policy.as_ref().filter(|policy| policy.collects())?;
+            Some(
+                rows(
+                    p,
+                    vec![
+                        crate::ui::kit::NavRow::new(
+                            IconName::Eye,
+                            t!(
+                                "analytics-join-line",
+                                what = crate::backend::collected_text(policy)
+                            ),
+                        )
+                        .on_press(move || {
+                            let mut join = store.join;
+                            join.set(Vec::new());
+                            store.go(crate::ui::nav::Route::AnalyticsPrivacy);
+                        })
+                        .into_element(),
+                    ],
+                )
+                .into_element(),
+            )
+        });
         let status = store.status.read().clone();
         let peers = store.peers.read().clone().unwrap_or_default();
         let device = status
@@ -1115,6 +1141,7 @@ impl Component for Done {
                         .width(Size::fill())
                         .padding((0., 14.)),
                     )
+                    .maybe_child(disclosure)
                     .into_element(),
                 rows(
                     p,

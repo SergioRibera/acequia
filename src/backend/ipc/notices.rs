@@ -415,3 +415,25 @@ mod tests {
         );
     }
 }
+
+/// Q23: the organization starts collecting more on this device; told with
+/// the time it starts. Lowerings say nothing.
+pub(super) fn analytics(change: &acequia_ipc::analytics::AnalyticsChange) -> Option<Notice> {
+    if !change.rose {
+        return None;
+    }
+    let policy = &change.policy;
+    let from = policy.dns().map_or(0, |domain| domain.from);
+    Some(notice(
+        format!("analytics-{}", policy.version),
+        t!("analytics-notice-title"),
+        t!(
+            "analytics-notice-body",
+            when = crate::backend::types::date_hour(from),
+            what = crate::backend::types::collected_text(policy)
+        ),
+        Some(t!("analytics-notice-action")),
+        "acequia://analytics/privacy".to_owned(),
+        NoticeChannel::Os,
+    ))
+}

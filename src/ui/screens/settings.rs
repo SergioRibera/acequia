@@ -105,6 +105,9 @@ impl Component for SettingsScreen {
                 .value(org)
                 .on_press(move || store.go(Route::Networks))
                 .into_element(),
+            NavRow::new(IconName::Eye, t!("analytics-privacy"))
+                .on_press(move || store.go(Route::AnalyticsPrivacy))
+                .into_element(),
         ];
         let system: Vec<Element> = if background {
             vec![

@@ -17,6 +17,10 @@ mod sign_in;
 mod state;
 mod summary;
 
+use crate::backend::types::{
+    AnalyticsPreview, AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec,
+    AnalyticsSettingsView, Dataset, ExportDay,
+};
 use acequia_i18n::t;
 use std::sync::Arc;
 use std::time::Duration;
@@ -681,7 +685,7 @@ impl Backend for IpcBackend {
             | Feature::InstallService
             | Feature::IdentityProviders
             | Feature::Federation => false,
-            Feature::Integrations => true,
+            Feature::Integrations | Feature::Analytics => true,
         }
     }
 
@@ -756,6 +760,12 @@ impl Backend for IpcBackend {
                                 BackendEvent::Switched {
                                     from: from.map(networks::id),
                                     to: to.map(networks::id),
+                                }
+                            }
+                            Ok(Event::AnalyticsChanged(change)) => {
+                                match notices::analytics(&change) {
+                                    Some(notice) => BackendEvent::Notice(notice),
+                                    None => continue,
                                 }
                             }
                             Ok(Event::Notice(_) | Event::Posture(_)) | Err(_) => continue,
@@ -1459,6 +1469,35 @@ impl Backend for IpcBackend {
         admin::posture(&self.admin(), device)
     }
 
+    fn analytics_settings(&self) -> Pending<AnalyticsSettingsView> {
+        admin::analytics_settings(&self.admin())
+    }
+    fn analytics_query(&self, query: AnalyticsQuery) -> Pending<AnalyticsResult> {
+        admin::analytics_query(&self.admin(), query)
+    }
+    fn analytics_exports(
+        &self,
+        dataset: Dataset,
+        from_day: u32,
+        to_day: u32,
+    ) -> Pending<Vec<ExportDay>> {
+        admin::analytics_exports(&self.admin(), dataset, from_day, to_day)
+    }
+    fn analytics_export(&self, dataset: Dataset, day: u32) -> Pending<String> {
+        admin::analytics_export(&self.admin(), dataset, day)
+    }
+    fn set_analytics(&self, spec: AnalyticsSettingsSpec) -> Pending<Submitted> {
+        admin::set_analytics(&self.admin(), spec)
+    }
+    fn analytics_preview(&self) -> Pending<AnalyticsPreview> {
+        let call = self.call(Request::AnalyticsPreview);
+        Box::pin(async move {
+            match call.await? {
+                Reply::AnalyticsPreview(preview) => Ok(*preview),
+                _ => Err(unexpected()),
+            }
+        })
+    }
     fn integrations(&self) -> Pending<IntegrationsSummary> {
         admin::integrations(&self.admin())
     }

@@ -11,8 +11,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod analytics;
 mod integrations;
 
+pub(super) use analytics::*;
 pub(super) use integrations::*;
 
 use acequia_core::control::admin::{
@@ -1483,7 +1485,8 @@ async fn app_change(
         | core::Change::Membership { .. }
         | core::Change::TokenCreate(_)
         | core::Change::WebhookCreate(_)
-        | core::Change::WebhookUpdate { .. } => {
+        | core::Change::WebhookUpdate { .. }
+        | core::Change::AnalyticsSettings(_) => {
             app::Change::RuleCreate(Box::new(placeholder(summary)))
         }
     })

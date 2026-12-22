@@ -1,0 +1,167 @@
+//! Page 12 "Admin - Analítica": Q01 to Q04, Q13, Q14 with their empty
+//! states, and the members' Q20 to Q24, light and dark, desktop and
+//! phone, Spanish and English (`shoot` renders both).
+
+use acequia::backend::DnsLevel;
+use acequia::backend::mock::Scenario;
+use acequia::ui::nav::{Route, Tab};
+
+use super::{admin, dark, member, opts, phone, shoot};
+
+fn domains(b: &acequia::backend::mock::MockBackend) {
+    b.with_world(|w| w.analytics_level(DnsLevel::CountsAndDomains));
+}
+
+#[test]
+fn summary() {
+    shoot(
+        "Q01-analitica-resumen",
+        admin(Route::Analytics),
+        |_| {},
+        &["Analítica", "Bloqueadas hoy", "1 146 de 1 200 dispositivos"],
+    );
+    shoot(
+        "DQ01-analitica-resumen",
+        dark(admin(Route::Analytics)),
+        |_| {},
+        &["Bloqueadas hoy"],
+    );
+    shoot(
+        "MQ01-analitica-resumen",
+        phone(admin(Route::Analytics)),
+        |_| {},
+        &["Bloqueadas hoy"],
+    );
+    shoot(
+        "Q01b-analitica-desactivada",
+        admin(Route::Analytics),
+        |b| b.with_world(|w| w.analytics_level(DnsLevel::Off)),
+        &["La analítica está desactivada", "Activar"],
+    );
+    shoot(
+        "Q01c-analitica-sin-datos",
+        admin(Route::Analytics),
+        |b| b.with_world(|w| w.analytics_empty()),
+        &["Aún no hay datos"],
+    );
+}
+
+#[test]
+fn dns() {
+    shoot(
+        "Q02-analitica-dns",
+        admin(Route::AnalyticsDns),
+        |_| {},
+        &[
+            "Consultas y bloqueadas",
+            "Bloqueadas por lista",
+            "Bloqueos por día y hora",
+        ],
+    );
+    shoot(
+        "DQ02-analitica-dns",
+        dark(admin(Route::AnalyticsDns)),
+        |_| {},
+        &["Consultas y bloqueadas"],
+    );
+    shoot(
+        "MQ02-analitica-dns",
+        phone(admin(Route::AnalyticsDns)),
+        |_| {},
+        &["Consultas y bloqueadas"],
+    );
+}
+
+#[test]
+fn domains_filters_settings_and_export() {
+    shoot(
+        "Q03-analitica-dominios",
+        admin(Route::AnalyticsDomains),
+        domains,
+        &[
+            "Solo se muestran dominios bloqueados por al menos 3 personas",
+            "doubleclick.net",
+        ],
+    );
+    shoot(
+        "MQ03-analitica-dominios",
+        phone(dark(admin(Route::AnalyticsDomains))),
+        domains,
+        &["doubleclick.net"],
+    );
+    shoot(
+        "Q04-analitica-filtros",
+        admin(Route::AnalyticsFilters),
+        |_| {},
+        &["Versiones de las listas por grupo, 30 días", "ventas"],
+    );
+    shoot(
+        "Q13-analitica-ajustes",
+        opts(
+            Scenario::SoleAdmin,
+            Some((Tab::Admin, Route::AnalyticsSettings)),
+        ),
+        domains,
+        &[
+            "Datos por dispositivo",
+            "Esto es supervisar a personas",
+            "Para qué",
+        ],
+    );
+    shoot(
+        "DQ13-analitica-ajustes",
+        dark(opts(
+            Scenario::SoleAdmin,
+            Some((Tab::Admin, Route::AnalyticsSettings)),
+        )),
+        |_| {},
+        &["Datos por dispositivo"],
+    );
+    shoot(
+        "Q14-analitica-exportar",
+        admin(Route::AnalyticsExport),
+        |_| {},
+        &["Descargar CSV", "API para tu equipo de datos"],
+    );
+}
+
+#[test]
+fn members() {
+    shoot(
+        "Q21-dns-lo-que-se-recoge",
+        member(Some((Tab::Dns, Route::Dns))),
+        |_| {},
+        &[
+            "Tu organización recibe estadísticas de DNS",
+            "Ver lo que se envía",
+        ],
+    );
+    shoot(
+        "Q22-lo-que-se-envia",
+        member(Some((Tab::Dns, Route::AnalyticsSent))),
+        domains,
+        &["Esta hora, todavía abierta", "doubleclick.net"],
+    );
+    shoot(
+        "MQ22-lo-que-se-envia",
+        phone(dark(member(Some((Tab::Dns, Route::AnalyticsSent))))),
+        |_| {},
+        &["Esta hora, todavía abierta"],
+    );
+    shoot(
+        "Q24-privacidad-de-la-red",
+        member(Some((Tab::Settings, Route::AnalyticsPrivacy))),
+        |_| {},
+        &[
+            "Privacidad de la red",
+            "Recuentos",
+            "Administración y auditoría",
+        ],
+    );
+    shoot(
+        "Q24b-privacidad-nada",
+        member(Some((Tab::Settings, Route::AnalyticsPrivacy))),
+        |b| b.with_world(|w| w.analytics_level(DnsLevel::Off)),
+        &["No se recoge nada"],
+    );
+}

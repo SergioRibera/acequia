@@ -50,6 +50,7 @@ impl Component for AdminHome {
             .as_ref()
             .and_then(|s| s.admin)
             .is_some_and(|roles| roles.owner);
+        let analytics = super::analytics::offered(&backend, store);
         let body = loaded(
             &overview.state.read(),
             p,
@@ -88,7 +89,14 @@ impl Component for AdminHome {
                                 })
                                 .on_press(go(Route::Rules))
                                 .into_element(),
-                        ],
+                        ]
+                        .into_iter()
+                        .chain(analytics.then(|| {
+                            NavRow::new(IconName::Activity, t!("admin-analytics"))
+                                .on_press(go(Route::Analytics))
+                                .into_element()
+                        }))
+                        .collect(),
                     )
                     .into_element(),
                     rows(
