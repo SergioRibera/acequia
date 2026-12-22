@@ -1,0 +1,89 @@
+name: Bug report
+description: Something acequia does wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security problem?** Stop here and follow [SECURITY.md](https://github.com/SergioRibera/acequia/blob/main/SECURITY.md).
+
+        This issue is public. Never paste invite links, API tokens, webhook secrets, key files or a `config.toml` with its secrets.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+      placeholder: |
+        1. Turn the connection on
+        2. Open the exit node picker
+        Expected: ...
+        Got: ...
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Where
+      multiple: true
+      options:
+        - App (desktop)
+        - App (Android)
+        - Client service (acequia-service)
+        - Command line (acequia)
+        - Coordinator
+        - HTTP API or webhooks
+        - Installer or packages
+        - Documentation
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      multiple: true
+      options:
+        - Linux
+        - Android
+        - macOS (preview)
+        - Windows (preview)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`acequia --version`, `acequia-coordinator --version`, or Settings in the app. For a build of your own, the commit."
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution and version, or phone model and Android version.
+      placeholder: Debian 12, x86_64
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        The output of `acequia diagnostics`, or in the app Settings, Diagnostics, "Share diagnostics".
+
+        It contains versions, your system and device model, the connection's state, counters, the last log lines and warnings, and recent crashes. Keys, invite codes and links, IP addresses and looked-up domain names are removed; device, person, group and network names are left out unless you pass `--include-names` (please do not).
+
+        **Read it before posting it.** The removal is automatic and may miss something.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Coordinator log
+      description: Only for coordinator problems, `journalctl -u acequia-coordinator`. It is **not** redacted; remove names and addresses yourself.
+      render: text
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Before sending
+      options:
+        - label: I read what I pasted, and it holds no secrets, addresses or names I do not want to publish.
+          required: true
+        - label: I searched the existing issues.
+          required: true
