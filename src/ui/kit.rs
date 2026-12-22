@@ -13,6 +13,7 @@ mod networks;
 mod rows;
 mod rules;
 mod sheet;
+mod state;
 
 pub use a11y::*;
 pub use choice::*;
@@ -26,6 +27,7 @@ pub use networks::*;
 pub use rows::*;
 pub use rules::*;
 pub use sheet::*;
+pub use state::*;
 
 use std::cell::RefCell;
 

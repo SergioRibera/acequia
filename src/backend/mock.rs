@@ -145,6 +145,13 @@ const fn feature_bit(feature: Feature) -> u16 {
 pub enum Fault {
     ServiceDown,
     CoordinatorUnreachable,
+    TimedOut,
+    /// Calls the service does not offer in this version.
+    Unavailable,
+    Refused(String),
+    /// Like the real service: everything but the status fails while the
+    /// connection is off, and works again once it is on.
+    WhileDisconnected,
 }
 
 #[expect(
@@ -272,6 +279,16 @@ impl MockBackend {
         &self,
         value: impl FnOnce(&mut World) -> Result<T, BackendError> + 'static,
     ) -> Pending<T> {
+        self.answer(true, value)
+    }
+
+    /// [`MockBackend::reply`]; `offline_fails` is false for the calls that
+    /// answer with the connection off (the status).
+    fn answer<T: 'static>(
+        &self,
+        offline_fails: bool,
+        value: impl FnOnce(&mut World) -> Result<T, BackendError> + 'static,
+    ) -> Pending<T> {
         let latency = self.config.get().latency;
         let fault = self.fault.borrow().clone();
         let world = Rc::clone(&self.world);
@@ -281,10 +298,19 @@ impl MockBackend {
             }
             match fault {
                 Some(Fault::ServiceDown) => return Err(BackendError::ServiceDown),
+                // The service answers its status whatever the coordinator
+                // or the call does.
+                Some(_) if !offline_fails => {}
                 Some(Fault::CoordinatorUnreachable) => {
                     return Err(BackendError::CoordinatorUnreachable);
                 }
-                None => {}
+                Some(Fault::TimedOut) => return Err(BackendError::TimedOut),
+                Some(Fault::Unavailable) => return Err(BackendError::Unavailable),
+                Some(Fault::Refused(reason)) => return Err(BackendError::Refused(reason)),
+                Some(Fault::WhileDisconnected) if !world.borrow().status.connection.wants_up() => {
+                    return Err(BackendError::CoordinatorUnreachable);
+                }
+                Some(Fault::WhileDisconnected) | None => {}
             }
             value(&mut world.borrow_mut())
         })
@@ -1728,7 +1754,7 @@ impl Backend for MockBackend {
     }
 
     fn status(&self) -> Pending<Status> {
-        self.read(|w| w.status.clone())
+        self.answer(false, |w| Ok(w.status.clone()))
     }
 
     fn peers(&self) -> Pending<Vec<Peer>> {
@@ -1785,7 +1811,7 @@ impl Backend for MockBackend {
         let latency = self.config.get().latency;
         let fault = self.fault.borrow().clone();
         Box::pin(async move {
-            if fault.is_some()
+            if fault.is_some_and(|f| f != Fault::WhileDisconnected)
                 || matches!(
                     this.world.borrow().status.connection,
                     Connection::ServiceDown { .. }
@@ -1899,7 +1925,7 @@ impl Backend for MockBackend {
     }
 
     fn networks(&self) -> Pending<Networks> {
-        self.read(|w| w.networks.clone())
+        self.answer(false, |w| Ok(w.networks.clone()))
     }
 
     fn switch_network(&self, id: NetworkId, confirmed: bool) -> Pending<SwitchOutcome> {

@@ -1,13 +1,3 @@
-app-acequia-s-service-isn-t-responding = acequia's service isn't responding
-app-app-can-t-talk-to-acequia = The app can't talk to acequia-service on this device.
-app-no-connection-to-coordinator = Not connected to the network
-app-shown-while-connected = This shows while acequia is connected. Turn the connection on in Network, or try again in a moment.
-app-acequia-didn-t-answer-in-time = acequia didn't answer in time
-app-change-may-have-been-applied-check = The change may have been applied. Check it before trying again.
-app-not-available-yet = Not available yet
-app-this-version-of-service-doesn-t = This version of the service doesn't offer this.
-app-couldn-t-load = Couldn't load
-app-retry = Retry
 app-unrestricted = Unrestricted
 app-optimized = Optimized
 app-restricted = Restricted

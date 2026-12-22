@@ -11,9 +11,9 @@ use crate::backend::{
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, BadgeTone, Banner, Btn, CheckOption, ChipTone, ConfirmDialog, DetailRow, DetailValue,
-    EmptyState, FieldMessage, FieldMode, ListLead, ListRow, Mark, PickKind, PickMode, PickerField,
-    PickerRow, SecretField, SecretShow, Segmented, Snack, StackHeader, TextField, Tone, caps, hint,
-    keyed, line, mono, rows, stack_bar,
+    FieldMessage, FieldMode, ListLead, ListRow, Mark, PickKind, PickMode, PickerField, PickerRow,
+    SecretField, SecretShow, Segmented, Snack, StackHeader, TextField, Tone, caps, hint, keyed,
+    line, mono, rows, stack_bar,
 };
 use crate::ui::nav::Route;
 use crate::ui::screens::{loaded, page};
@@ -215,17 +215,17 @@ impl Component for TokensScreen {
                     );
                 }
                 if list.tokens.is_empty() && list.pending.is_empty() {
-                    let mut empty = EmptyState::new(
-                        IconName::Key,
+                    let mut empty = crate::ui::kit::StateScreen::new(
+                        crate::ui::kit::Art::Empty,
                         t!("tokens-no-tokens-yet"),
                         t!("tokens-token-lets-another-system-like-hr"),
                     );
                     if a.creates_tokens() {
-                        empty = empty.button(t!("tokens-new-token"), IconName::Plus, move || {
+                        empty = empty.primary(t!("tokens-new-token"), false, move || {
                             start_form(store, a, None);
                         });
                     }
-                    out.push(crate::ui::kit::card(p).child(empty).into_element());
+                    out.push(empty.into_element());
                     return out;
                 }
                 let mut active: Vec<&Token> = list

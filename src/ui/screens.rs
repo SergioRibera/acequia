@@ -15,11 +15,11 @@ pub mod settings;
 use acequia_i18n::t;
 use freya::prelude::*;
 
-use crate::backend::{BackendError, DeviceId, RequestId};
-use crate::ui::kit::{Banner, Btn, Tone, loading};
+use crate::backend::{BackendError, Connection, DeviceId, Enrollment, Networks, RequestId, Status};
+use crate::ui::kit::{Action, Art, Btn, StateScreen, loading};
 use crate::ui::nav::{Route, Tab};
-use crate::ui::store::{Load, Store};
-use crate::ui::theme::Palette;
+use crate::ui::store::{Load, Store, use_backend, use_store};
+use crate::ui::theme::{Palette, use_look};
 
 /// The component of a route.
 #[must_use]
@@ -207,30 +207,254 @@ pub fn loaded<T: Clone>(
     }
 }
 
-/// Error banner with a retry action.
+/// The full-screen state of a fetch that failed.
 pub fn failure(err: &BackendError, retry: impl Fn() + 'static) -> Element {
-    let (title, body) = match err {
-        BackendError::ServiceDown => (
-            t!("app-acequia-s-service-isn-t-responding"),
-            t!("app-app-can-t-talk-to-acequia").to_owned(),
-        ),
-        BackendError::CoordinatorUnreachable => (
-            t!("app-no-connection-to-coordinator"),
-            t!("app-shown-while-connected").to_owned(),
-        ),
-        BackendError::TimedOut => (
-            t!("app-acequia-didn-t-answer-in-time"),
-            t!("app-change-may-have-been-applied-check").to_owned(),
-        ),
-        BackendError::Unavailable => (
-            t!("app-not-available-yet"),
-            t!("app-this-version-of-service-doesn-t").to_owned(),
-        ),
-        other => (t!("app-couldn-t-load"), other.to_string()),
-    };
-    Banner::new(Tone::Danger, title, body)
-        .action(t!("app-retry"), retry)
-        .into_element()
+    LoadFailure {
+        error: err.clone(),
+        retry: Action::new(retry),
+    }
+    .into_element()
+}
+
+/// Why a screen has nothing to show, decided from what the service
+/// reports first and from the error only after: with the connection off
+/// every fetch fails, and the cause to show is the connection.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Trouble {
+    /// The connection is off (or coming up).
+    ConnectionOff,
+    /// Connected, but the coordinator does not answer.
+    Reconnecting,
+    /// The local service does not answer; `retry_in` when it says when it
+    /// tries again.
+    ServiceDown {
+        retry_in: Option<u32>,
+    },
+    TimedOut,
+    /// This version of the service does not offer it.
+    Unavailable,
+    /// No network is active on this device.
+    NotJoined,
+    /// Anything else, with the error's own words.
+    Failed(String),
+}
+
+impl Trouble {
+    /// The cause of `err` given what the service reports and the saved
+    /// networks. Phones have no separate service: a tunnel that does not
+    /// run is a connection off.
+    #[must_use]
+    pub fn of(
+        status: Option<&Status>,
+        networks: Option<&Networks>,
+        err: &BackendError,
+        phone: bool,
+    ) -> Self {
+        let service_down = |retry_in| {
+            if phone {
+                Self::ConnectionOff
+            } else {
+                Self::ServiceDown { retry_in }
+            }
+        };
+        if *err == BackendError::Unavailable {
+            return Self::Unavailable;
+        }
+        if networks.is_some_and(|n| n.active.is_none() && !n.list.is_empty()) {
+            return Self::NotJoined;
+        }
+        if let Some(status) = status {
+            match status.enrollment {
+                Enrollment::None => return Self::NotJoined,
+                Enrollment::ServiceMissing => return service_down(None),
+                Enrollment::Pending { .. } | Enrollment::Enrolled => {}
+            }
+            match status.connection {
+                Connection::ServiceDown { retry_in } => {
+                    return service_down((retry_in > 0).then_some(retry_in));
+                }
+                Connection::Disconnected | Connection::Connecting { .. } => {
+                    return Self::ConnectionOff;
+                }
+                Connection::Degraded
+                    if matches!(
+                        err,
+                        BackendError::CoordinatorUnreachable | BackendError::TimedOut
+                    ) =>
+                {
+                    return Self::Reconnecting;
+                }
+                Connection::Connected | Connection::Degraded | Connection::SessionExpired => {}
+            }
+        }
+        match err {
+            BackendError::ServiceDown => service_down(None),
+            BackendError::CoordinatorUnreachable => Self::Reconnecting,
+            BackendError::TimedOut => Self::TimedOut,
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
+/// How far the device is from working; a failed fetch is tried again
+/// when the device reaches a working connection.
+fn reach(status: Option<&Status>) -> u8 {
+    let Some(status) = status else { return 0 };
+    if status.enrollment != Enrollment::Enrolled {
+        return 0;
+    }
+    match status.connection {
+        Connection::ServiceDown { .. } | Connection::SessionExpired => 0,
+        Connection::Disconnected => 1,
+        Connection::Connecting { .. } => 2,
+        Connection::Degraded => 3,
+        Connection::Connected => 4,
+    }
+}
+
+/// The lowest [`reach`] of a working connection.
+const WORKING: u8 = 3;
+
+/// How to start the desktop service on this system: a sentence and the
+/// command, when there is one to type.
+fn start_service_hint() -> (String, &'static str) {
+    if cfg!(target_os = "windows") {
+        (
+            t!("state-service-run-as-admin").to_owned(),
+            "sc start acequia-service",
+        )
+    } else if cfg!(target_os = "macos") {
+        (t!("state-service-start-macos").to_owned(), "")
+    } else {
+        (
+            t!("state-service-run-as-admin").to_owned(),
+            "sudo systemctl start acequia-service",
+        )
+    }
+}
+
+/// A fetch that failed, explained as a [`StateScreen`].
+#[derive(Clone, PartialEq)]
+struct LoadFailure {
+    error: BackendError,
+    retry: Action,
+}
+
+impl Component for LoadFailure {
+    fn render(&self) -> impl IntoElement {
+        let look = use_look();
+        let store = use_store();
+        let backend = use_backend();
+        let status = store.status.read().clone();
+        let networks = store.networks.read().clone();
+        let trouble = Trouble::of(
+            status.as_ref(),
+            networks.as_ref(),
+            &self.error,
+            look.form.is_phone(),
+        );
+        // Coming back to a working connection loads again by itself.
+        let mut was = use_state(|| reach(store.status.peek().as_ref()));
+        let retry = self.retry.clone();
+        use_side_effect(move || {
+            let now = reach(store.status.read().as_ref());
+            let before = *was.peek();
+            if now != before {
+                was.set(now);
+                if now > before && now >= WORKING {
+                    retry.call();
+                }
+            }
+        });
+        let retry = self.retry.clone();
+        let again = move || retry.call();
+        match trouble {
+            Trouble::ConnectionOff => {
+                let busy = *store.asked_up.read() == Some(true)
+                    || status
+                        .as_ref()
+                        .is_some_and(|s| matches!(s.connection, Connection::Connecting { .. }));
+                StateScreen::new(
+                    Art::ConnectionOff,
+                    t!("state-connection-off"),
+                    t!("state-connection-off-body"),
+                )
+                .primary(
+                    if busy {
+                        t!("state-connecting")
+                    } else {
+                        t!("state-connect")
+                    },
+                    busy,
+                    move || network::follow_toggle(store, &backend, true),
+                )
+            }
+            Trouble::Reconnecting => StateScreen::new(
+                Art::Reconnecting,
+                t!("state-reconnecting"),
+                t!("state-reconnecting-body"),
+            )
+            .primary(t!("state-try-now"), false, again)
+            .secondary(t!("state-see-diagnostics"), move || {
+                store.open(Tab::Settings, Route::Diagnostics);
+            }),
+            Trouble::ServiceDown { retry_in } => {
+                let (lead, command) = start_service_hint();
+                let screen = StateScreen::new(
+                    Art::ServiceDown,
+                    t!("state-service-down"),
+                    t!("state-service-down-body"),
+                )
+                .primary(t!("state-retry"), false, again)
+                .disclosure(
+                    t!("state-how-to-start-it"),
+                    t!("state-hide-how-to-start-it"),
+                    Some(lead),
+                    command,
+                );
+                match retry_in {
+                    Some(seconds) => screen.note(t!("state-trying-again-in", seconds = seconds)),
+                    None => screen,
+                }
+            }
+            Trouble::TimedOut => StateScreen::new(
+                Art::TimedOut,
+                t!("state-timed-out"),
+                t!("state-timed-out-body"),
+            )
+            .primary(t!("state-retry"), false, again),
+            Trouble::Unavailable => StateScreen::new(
+                Art::Unavailable,
+                t!("state-unavailable"),
+                t!("state-unavailable-body"),
+            ),
+            Trouble::NotJoined => {
+                let saved = networks.as_ref().is_some_and(|n| !n.list.is_empty());
+                let screen = StateScreen::new(
+                    Art::NotJoined,
+                    t!("state-not-joined"),
+                    t!("state-not-joined-body"),
+                );
+                if saved {
+                    screen.primary(t!("state-choose-network"), false, move || {
+                        let mut open = store.switcher;
+                        open.set(true);
+                    })
+                } else {
+                    screen.primary(t!("state-join-network"), false, move || {
+                        store.open(Tab::Settings, Route::AddNetwork);
+                    })
+                }
+            }
+            Trouble::Failed(detail) => StateScreen::new(
+                Art::Failed,
+                t!("state-couldn-t-load"),
+                t!("state-couldn-t-load-body"),
+            )
+            .primary(t!("state-retry"), false, again)
+            .disclosure(t!("state-details"), t!("state-hide-details"), None, detail),
+        }
+    }
 }
 
 /// Two buttons side by side, each half the width.

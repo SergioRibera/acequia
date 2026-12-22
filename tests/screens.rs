@@ -16,6 +16,8 @@ mod common;
 mod integrations;
 #[path = "screens/networks.rs"]
 mod networks;
+#[path = "screens/states.rs"]
+mod states;
 #[path = "screens/text_scale.rs"]
 mod text_scale;
 
