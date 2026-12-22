@@ -15,6 +15,10 @@
 {
   pkgs,
   lib,
+  # Linux: an old nixpkgs whose glibc (2.35) and gcc (12) the packaged
+  # binaries are linked with, so they run on older distributions than
+  # the nixpkgs they are built from. null elsewhere.
+  glibcPkgs ? null,
 }:
 let
   manifest = lib.importTOML ../Cargo.toml;
@@ -137,13 +141,39 @@ let
       s.features != null
     ) "--no-default-features --features ${lib.concatStringsSep "," s.features}";
 
+  # The oldest glibc the packaged Linux binaries need: a GLIBC_ symbol
+  # version above it fails the bundle (nix-bundle-app's `glibcFloor`), and
+  # the packages declare it (`libc6 (>= 2.35)`, `glibc >= 2.35`).
+  glibcFloor = "2.35";
+
+  # `portable`: built for the Linux packages. The C toolchain (gcc 12,
+  # glibc 2.35) comes from `glibcPkgs`, rustc and cargo from `pkgs`. The C
+  # libraries the crates vendor (AWS-LC, SQLite) are built from source and
+  # linked statically instead of taking nixpkgs' shared copies, and the
+  # libraries the app links (fontconfig, freetype, GL, libstdc++) are the
+  # old ones too. Development builds (`nix run`, the dev shell) keep
+  # nixpkgs' glibc, which the GPU drivers they dlopen need.
   build =
     {
       pname,
       steps,
       gui,
+      portable ? false,
     }:
-    pkgs.rustPlatform.buildRustPackage {
+    let
+      cpkgs = if portable then glibcPkgs else pkgs;
+      # nixpkgs' stdenv (buildRustPackage needs its mkDerivation) with the
+      # old compiler wrapper, which links against the old glibc.
+      cstdenv = pkgs.overrideCC pkgs.stdenv glibcPkgs.gcc12Stdenv.cc;
+      rustTarget = pkgs.stdenv.hostPlatform.rust.rustcTarget;
+      ccTarget = lib.replaceStrings [ "-" ] [ "_" ] rustTarget;
+      buildRustPackage =
+        if portable then
+          pkgs.rustPlatform.buildRustPackage.override { stdenv = cstdenv; }
+        else
+          pkgs.rustPlatform.buildRustPackage;
+    in
+    buildRustPackage {
       inherit pname version src;
       cargoLock = {
         inherit lockFile;
@@ -152,28 +182,42 @@ let
         allowBuiltinFetchGit = true;
       };
       nativeBuildInputs = [
-        pkgs.pkg-config
+        cpkgs.pkg-config
         pkgs.cargo-about
       ];
       # Plugins with system libraries add theirs here (the camera plugin:
       # `llvmPackages.libclang` for bindgen and `LIBCLANG_PATH`).
       buildInputs =
         lib.optionals (gui && pkgs.stdenv.hostPlatform.isLinux) (
-          with pkgs;
-          [
-            fontconfig
-            freetype
-            libxcb
-          ]
-          ++ dlopenLibs
+          if portable then
+            # What the app links; `dlopenLibs` come from the host at run
+            # time.
+            with glibcPkgs;
+            [
+              fontconfig
+              freetype
+              xorg.libxcb
+              libglvnd
+              wayland
+            ]
+          else
+            with pkgs;
+            [
+              fontconfig
+              freetype
+              libxcb
+            ]
+            ++ dlopenLibs
         )
         ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ]
         # nixpkgs links the system copies of the C libraries some crates
         # vendor: AWS-LC (rustls' default crypto provider) and SQLite (sqlx).
-        ++ [
+        ++ lib.optionals (!portable) [
           pkgs.aws-lc
           pkgs.sqlite
         ];
+      # Portable builds compile AWS-LC and SQLite from the crates' sources.
+      dontCargoUseSystemLibs = portable;
       # Only the binaries ship; the cdylib and staticlib are the mobile entry.
       buildPhase = ''
         runHook preBuild
@@ -196,12 +240,25 @@ let
         bash scripts/third-party-notices.sh $out/share/licenses/${pname}/THIRD-PARTY-NOTICES.html
         runHook postInstall
       '';
-      env = lib.optionalAttrs (gui && skiaKey != null) {
-        SKIA_BINARIES_URL = "file://${skiaBinaries}";
-      };
+      env =
+        lib.optionalAttrs (gui && skiaKey != null) {
+          SKIA_BINARIES_URL = "file://${skiaBinaries}";
+        }
+        # cargoSetupHook names nixpkgs' own cc as the linker in the cargo
+        # configuration, which the environment overrides. Build scripts and
+        # the cc crate compile with the same old toolchain.
+        // lib.optionalAttrs portable {
+          "CARGO_TARGET_${lib.toUpper ccTarget}_LINKER" = "${cstdenv.cc}/bin/cc";
+          "CC_${ccTarget}" = "${cstdenv.cc}/bin/cc";
+          "CXX_${ccTarget}" = "${cstdenv.cc}/bin/c++";
+          "AR_${ccTarget}" = "${cstdenv.cc.bintools.bintools}/bin/ar";
+        };
       # Tests run in CI with cargo; they need no packaging.
       doCheck = false;
-      passthru = { inherit steps; };
+      passthru = {
+        inherit steps portable;
+        glibcFloor = if portable then glibcFloor else null;
+      };
       meta.mainProgram = (builtins.head steps).installAs;
     };
 
@@ -242,6 +299,15 @@ let
     service
   ];
 
+  # What the installers ship: on Linux the portable builds, elsewhere the
+  # same builds as `nix build`.
+  packaged =
+    args:
+    if pkgs.stdenv.hostPlatform.isLinux && glibcPkgs != null then
+      build (args // { portable = true; })
+    else
+      build args;
+
   # Commands on PATH: every step but the service.
   commands = steps: map (s: s.installAs) (builtins.filter (s: s != service) steps);
 in
@@ -250,6 +316,7 @@ in
     version
     src
     lockFile
+    glibcFloor
     commands
     ;
 
@@ -258,6 +325,11 @@ in
     steps = clientSteps;
     windowsSteps = windowsClientSteps;
     unwrapped = clientUnwrapped;
+    packaged = packaged {
+      pname = "acequia";
+      steps = clientSteps;
+      gui = true;
+    };
     # Only the app opens windows; the other binaries are linked as is.
     wrapped =
       if pkgs.stdenv.hostPlatform.isLinux then
@@ -285,6 +357,11 @@ in
     steps = nodeSteps;
     windowsSteps = nodeSteps;
     unwrapped = nodeUnwrapped;
+    packaged = packaged {
+      pname = "acequia-node";
+      steps = nodeSteps;
+      gui = false;
+    };
     wrapped = nodeUnwrapped;
   };
 
@@ -293,6 +370,11 @@ in
     steps = serverSteps;
     windowsSteps = serverSteps;
     unwrapped = serverUnwrapped;
+    packaged = packaged {
+      pname = "acequia-coordinator";
+      steps = serverSteps;
+      gui = false;
+    };
     wrapped = serverUnwrapped;
   };
 }
