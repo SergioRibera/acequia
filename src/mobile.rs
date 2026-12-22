@@ -145,6 +145,7 @@ fn run(app: &App) {
         {
             Ok(event_loop) => {
                 install_ui_wake(&event_loop);
+                soft_keyboard::follow(app.runtime(), &event_loop);
                 launch(launch_config.with_event_loop(event_loop));
             }
             Err(err) => log::error!("android event loop: {err}"),
@@ -168,4 +169,58 @@ fn install_ui_wake(event_loop: &winit::event_loop::EventLoop<NativeEvent>) {
             action: NativeWindowEventAction::PollRunner,
         }));
     });
+}
+
+/// Hands the on-screen keyboard's edits ([`crate::soft_keyboard`]) to the
+/// window from a thread of its own.
+#[cfg(target_os = "android")]
+mod soft_keyboard {
+    use std::sync::Arc;
+
+    use freya::prelude::{Code, Key, Modifiers};
+    use freya_core::integration::{KeyboardEventName, PlatformEvent};
+    use freya_winit::renderer::{NativeEvent, NativeWindowEvent, NativeWindowEventAction};
+    use istmo::Runtime;
+    use winit::event_loop::{EventLoop, EventLoopProxy};
+
+    use crate::soft_keyboard::{CAPACITY, CHANNEL, Edit};
+
+    pub(super) fn follow(runtime: &Arc<Runtime>, event_loop: &EventLoop<NativeEvent>) {
+        let edits = runtime.early_events().queue(CHANNEL, CAPACITY).subscribe();
+        let proxy = event_loop.create_proxy();
+        let _ = std::thread::Builder::new()
+            .name("acequia-soft-keyboard".into())
+            .spawn(move || {
+                while let Ok(bytes) = edits.recv() {
+                    let Some(edit) = Edit::decode(&bytes) else {
+                        log::warn!("soft keyboard: malformed edit ignored");
+                        continue;
+                    };
+                    for (key, code) in edit.keys() {
+                        if !press(&proxy, &key, code) {
+                            return;
+                        }
+                    }
+                }
+            });
+    }
+
+    /// Key down then key up; false once the window is gone.
+    fn press(proxy: &EventLoopProxy<NativeEvent>, key: &Key, code: Code) -> bool {
+        [KeyboardEventName::KeyDown, KeyboardEventName::KeyUp]
+            .into_iter()
+            .all(|name| {
+                proxy
+                    .send_event(NativeEvent::Window(NativeWindowEvent {
+                        window_id: winit::window::WindowId::from(0),
+                        action: NativeWindowEventAction::PlatformEvent(PlatformEvent::Keyboard {
+                            name,
+                            key: key.clone(),
+                            code,
+                            modifiers: Modifiers::empty(),
+                        }),
+                    }))
+                    .is_ok()
+            })
+    }
 }

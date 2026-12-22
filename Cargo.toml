@@ -175,6 +175,7 @@ gui = [
     "dep:istmo-tray",
     "dep:winit",
     "dep:freya-winit",
+    "dep:freya-core",
     "dep:accesskit_winit",
     "dep:env_logger",
     "dep:pollster",
@@ -332,6 +333,9 @@ winit = { version = "0.30", features = ["android-game-activity"], optional = tru
 # `freya`), so results of worker threads can ask the window to poll its
 # tasks (`mobile::install_ui_wake`). Same version as `freya`'s.
 freya-winit = { version = "0.5", default-features = false, optional = true }
+# The platform events (`PlatformEvent`, `KeyboardEventName`) the on-screen
+# keyboard's text is handed to the window as (`mobile::soft_keyboard`).
+freya-core = { version = "0.5", optional = true }
 # TalkBack: freya-winit's accessibility feature takes accesskit_winit with
 # its defaults, which leave the Android adapter off, so Freya's tree never
 # reached Android's accessibility services. Enabling `accesskit_android`

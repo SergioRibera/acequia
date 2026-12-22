@@ -39,6 +39,9 @@ pub mod ui;
 #[cfg(all(feature = "gui", any(target_os = "android", target_os = "ios")))]
 mod mobile;
 
+#[cfg(feature = "gui")]
+pub mod soft_keyboard;
+
 #[cfg(all(
     feature = "gui",
     not(any(

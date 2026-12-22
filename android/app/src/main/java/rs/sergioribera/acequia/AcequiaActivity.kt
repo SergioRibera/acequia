@@ -3,9 +3,13 @@ package rs.sergioribera.acequia
 import android.os.Bundle
 import android.os.Process
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.androidgamesdk.gametextinput.State
 import dev.istmo.runtime.IstmoGameActivity
 import dev.istmo.runtime.IstmoRuntime
 
@@ -22,8 +26,16 @@ import dev.istmo.runtime.IstmoRuntime
  * Insets (system bars, keyboard, cutout) go to istmo's `istmo.safe_area`
  * stream in dp, with every frame of the keyboard's animation.
  *
- * istmo's runtime does both (`ExitOnDestroy`, `IstmoSafeArea`) from its
- * next published version on; this class can go then.
+ * Text from the on-screen keyboard reaches the interface as edits: winit
+ * only maps key events on Android and drops GameActivity's text input
+ * state, so every change of that state is published on the
+ * `acequia.soft_keyboard` early queue as the characters removed from its
+ * end and the text added there (`SoftKeyboard` in the Rust shell turns them
+ * into Backspace presses and typed text). The editor action ("Done", "Go")
+ * is published as a line break.
+ *
+ * istmo's runtime does the first two (`ExitOnDestroy`, `IstmoSafeArea`)
+ * from its next published version on; this class can go then.
  */
 class AcequiaActivity : IstmoGameActivity() {
     /** Inset animations running: their frames are published instead. */
@@ -74,10 +86,56 @@ class AcequiaActivity : IstmoGameActivity() {
         )
     }
 
+    /** The keyboard's text as last published. */
+    private var typed = ""
+
+    override fun stateChanged(newState: State, dismissed: Boolean) {
+        // Not forwarded to GameActivity's native side: winit drops it there.
+        val now = newState.text ?: ""
+        var common = 0
+        val shorter = minOf(typed.length, now.length)
+        while (common < shorter && typed[common] == now[common]) common += 1
+        // Never split a surrogate pair.
+        if (common > 0 && Character.isHighSurrogate(now.getOrElse(common - 1) { ' ' })) common -= 1
+        val removed = typed.codePointCount(common, typed.length)
+        val added = now.substring(common)
+        typed = now
+        publishEdit(removed, added)
+    }
+
+    override fun onEditorAction(action: Int) {
+        if (action != EditorInfo.IME_ACTION_NONE) publishEdit(0, "\n")
+    }
+
+    override fun onSoftwareKeyboardVisibilityChanged(visible: Boolean) {
+        super.onSoftwareKeyboardVisibilityChanged(visible)
+        if (!visible) {
+            // Each time the keyboard opens it starts from an empty text.
+            typed = ""
+            setTextInputState(State("", 0, 0, -1, -1))
+        }
+    }
+
+    private fun publishEdit(removed: Int, added: String) {
+        if (removed == 0 && added.isEmpty()) return
+        val text = added.toByteArray(Charsets.UTF_8)
+        val payload = ByteBuffer.allocate(4 + text.size)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(removed)
+            .put(text)
+            .array()
+        IstmoRuntime.publishEarlyQueue(SOFT_KEYBOARD_CHANNEL, SOFT_KEYBOARD_CAPACITY, payload)
+    }
+
     override fun onDestroy() {
         if (!isChangingConfigurations) {
             Process.killProcess(Process.myPid())
         }
         super.onDestroy()
+    }
+
+    private companion object {
+        const val SOFT_KEYBOARD_CHANNEL = "acequia.soft_keyboard"
+        const val SOFT_KEYBOARD_CAPACITY = 256
     }
 }

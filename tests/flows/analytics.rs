@@ -4,7 +4,10 @@
 
 use acequia::backend::AdminRoles;
 use acequia::backend::mock::{MockConfig, Scenario};
+use acequia::soft_keyboard::Edit;
 use acequia::ui::nav::{Route, Tab};
+use acequia::ui::theme::FormFactor;
+use freya::prelude::{Key, NamedKey};
 
 use super::{Harness, Opts};
 
@@ -144,4 +147,47 @@ fn an_owner_turns_on_group_pairs_with_the_monitoring_warning() {
     assert!(h.has("Esto es supervisar a personas"), "{:?}", h.texts());
     h.click("Guardar");
     assert!(h.has("Analítica guardada"), "{:?}", h.texts());
+}
+
+#[test]
+fn the_settings_fields_take_what_is_typed() {
+    for form in [FormFactor::Tray, FormFactor::Phone] {
+        let mut o = start(Scenario::SoleAdmin, Tab::Admin, Route::AnalyticsSettings);
+        o.form = form;
+        let mut h = Harness::new(o);
+        h.click("90");
+        h.key(Key::Named(NamedKey::End));
+        h.type_text("1");
+        assert!(h.has("901"), "{form:?}: {:?}", h.texts());
+    }
+}
+
+/// The on-screen keyboard's edits (Android) reach a field as presses:
+/// typed text with accents, a correction, and the editor action.
+#[test]
+fn the_on_screen_keyboard_edits_a_field() {
+    let mut o = start(Scenario::SoleAdmin, Tab::Admin, Route::AnalyticsSettings);
+    o.form = FormFactor::Phone;
+    let mut h = Harness::new(o);
+    h.click("90");
+    h.key(Key::Named(NamedKey::End));
+    for edit in [
+        Edit {
+            removed: 0,
+            added: "1".into(),
+        },
+        Edit {
+            removed: 0,
+            added: "añ".into(),
+        },
+        Edit {
+            removed: 2,
+            added: "5".into(),
+        },
+    ] {
+        for (key, _) in edit.keys() {
+            h.key(key);
+        }
+    }
+    assert!(h.has("9015"), "{:?}", h.texts());
 }
