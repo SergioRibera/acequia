@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 
 pub use analytics::{
     ALERT_HOURS_MAX, ALERT_NAME_MAX, ALERTS_MAX, AlertSpec, AlertSpecError, AlertView,
-    AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsQuery, AnalyticsResult, AnalyticsRow,
+    AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsMoreDomainsSpec,
+    AnalyticsMoreDomainsView, AnalyticsQuery, AnalyticsResult, AnalyticsRow,
     AnalyticsSettingsSpec, AnalyticsSettingsView, Column, Comparison, Coverage,
     DOMAINS_DELAY_HOURS, Dataset, DatasetDomain, Dimension, ExportDay, Granularity, HOURLY_DAYS,
     K_DEFAULT, K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX, RETENTION_DAYS, RETENTION_DEFAULT,
@@ -636,6 +637,17 @@ pub enum AdminCall {
         /// The alert.
         id: crate::AlertId,
     },
+    /// The exit-node and inventory levels in force. Owner, network admin,
+    /// auditor.
+    AnalyticsMoreDomains,
+    /// One day file as Parquet; an audited export. Owner, network admin,
+    /// auditor.
+    AnalyticsExportParquet {
+        /// The dataset.
+        dataset: Dataset,
+        /// The UTC day, as days since the epoch.
+        day: u32,
+    },
 }
 
 /// Groups one invitation may name.
@@ -944,6 +956,9 @@ pub enum Change {
     /// The connectivity, traffic and policy levels replaced. Owners; a rise
     /// needs another owner's approval when there are several.
     AnalyticsDomains(AnalyticsDomainsSpec),
+    /// The exit-node and inventory levels replaced. Owners; a rise needs
+    /// another owner's approval when there are several.
+    AnalyticsMoreDomains(AnalyticsMoreDomainsSpec),
 }
 
 /// A member of a group.
@@ -1808,6 +1823,10 @@ pub enum AdminReply {
     /// [`AdminCall::AnalyticsAlertCreate`] and
     /// [`AdminCall::AnalyticsAlertUpdate`].
     AnalyticsAlert(Box<AlertView>),
+    /// [`AdminCall::AnalyticsMoreDomains`].
+    AnalyticsMoreDomains(AnalyticsMoreDomainsView),
+    /// [`AdminCall::AnalyticsExportParquet`]: the file.
+    AnalyticsParquet(Vec<u8>),
 }
 
 /// The session's user's account ([`AdminCall::MyAccount`]).
