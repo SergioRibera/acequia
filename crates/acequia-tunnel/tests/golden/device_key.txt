@@ -1,0 +1,3 @@
+# State file `device.key` (acequia-device-key v1), one line.
+# Frozen (docs/compatibility.md): lines are appended, never changed.
+device-key acequia-device-key v1 0707070707070707070707070707070707070707070707070707070707070707
