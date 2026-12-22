@@ -294,7 +294,7 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// The session counted by `presence` ended.
-    pub fn presence_end(&self, presence: Presence, why: SessionEnd) {
+    pub fn presence_end(&self, presence: &Presence, why: SessionEnd) {
         if let Some(state) = &self.analytics {
             state.events.end(presence, why, self.now().0);
         }

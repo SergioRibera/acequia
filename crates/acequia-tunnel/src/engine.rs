@@ -660,6 +660,10 @@ impl Engine {
 
     /// Checks, translates and filters inbound packets in place, keeping
     /// those that may reach the node.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the batch: checks, translation, filter and counting"
+    )]
     pub fn admit_inbound(&self, batch: &mut PeerBatch, now: Instant) {
         let state = self.snapshot();
         let exit = self.exit();

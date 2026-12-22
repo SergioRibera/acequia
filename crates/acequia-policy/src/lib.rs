@@ -51,7 +51,7 @@ mod schedule;
 
 pub use compiler::{
     Action, Affected, Change, Compiler, DirectedView, Explanation, Finding, Impact, ImpactOptions,
-    NetmapView, OutboundSize, PairChange, ScheduleState, Verdict,
+    NetmapView, OutboundSize, PairChange, ScheduleState, TaggedRule, Verdict,
 };
 pub use directory::{Directory, DirectoryError, Entity};
 pub use policy::{CompileError, NodeView, Policy, PolicyError};

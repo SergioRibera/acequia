@@ -1455,12 +1455,15 @@ async fn admissions_count_for_the_rule_the_coordinator_tagged() {
     assert!(open.traffic().is_some_and(|t| t.admitted_rule > 0));
     b.node.close_analytics_hour();
     let store = control.admin.analytics_store().unwrap();
-    let rule_key: String = rule
+    let rule_key = rule
         .local()
         .as_bytes()
         .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+        .fold(String::new(), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        });
     wait_for("the hit stored", async || {
         store
             .texts("analytics_metric_hourly", "k1")

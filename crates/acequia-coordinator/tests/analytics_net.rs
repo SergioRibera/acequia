@@ -235,7 +235,11 @@ fn at_key(result: &AnalyticsResult, key: &str, metric: &str) -> Option<i64> {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
 }
 
 /// Submits one report of `device` and flushes; what it was answered.
@@ -663,7 +667,7 @@ async fn rule_tags_follow_the_policy_and_pairs(h: Harness) {
     // The group grant ends: its tag goes with it.
     h.admin.set_policy(&device_permit).await.unwrap();
     let after = admin.rule_tags(server, &[stranger]).await.unwrap();
-    assert!(!after.tags.is_empty());
+    assert_ne!(after.tags.len(), 0);
     assert!(after.tags.iter().all(|tag| tag.rule == single));
 }
 
@@ -689,7 +693,7 @@ async fn presence_adds_up_across_a_failover(h: Harness) {
     }
     h.clock.advance(1_000);
     for presence in on_a {
-        a.presence_end(presence, SessionEnd::Closed);
+        a.presence_end(&presence, SessionEnd::Closed);
     }
     a.flush_analytics().await.unwrap();
     h.clock.advance(5);
@@ -702,7 +706,7 @@ async fn presence_adds_up_across_a_failover(h: Harness) {
     b.flush_analytics().await.unwrap();
     h.clock.advance(1_300);
     for presence in on_b {
-        b.presence_end(presence, SessionEnd::Silent);
+        b.presence_end(&presence, SessionEnd::Silent);
     }
     b.flush_analytics().await.unwrap();
     let presence = olga
@@ -793,9 +797,12 @@ async fn coordinator_datasets_are_recorded(h: Harness) {
 }
 
 /// An HTTP receiver on loopback recording the headers and bodies it gets.
+/// One delivery the receiver took: its headers and body.
+type Delivery = (Vec<(String, String)>, Vec<u8>);
+
 struct Receiver {
     url: String,
-    got: Arc<Mutex<Vec<(Vec<(String, String)>, Vec<u8>)>>>,
+    got: Arc<Mutex<Vec<Delivery>>>,
 }
 
 impl Receiver {
@@ -852,7 +859,7 @@ impl Receiver {
     }
 
     /// The `analytics.alert` deliveries: headers, raw body.
-    fn alerts(&self) -> Vec<(Vec<(String, String)>, Vec<u8>)> {
+    fn alerts(&self) -> Vec<Delivery> {
         self.got
             .lock()
             .unwrap()

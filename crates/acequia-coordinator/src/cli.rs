@@ -805,7 +805,9 @@ impl AdminCommand {
             Self::Posture { device } => access::posture(admin, &device).await?,
             Self::Audit => access::audit(admin).await?,
             Self::Token(command) => command.run(admin).await?,
-            Self::Webhook(command) => command.run(open(settings).await?, settings).await?,
+            Self::Webhook(command) => {
+                Box::pin(command.run(open(settings).await?, settings)).await?;
+            }
             Self::Explain { from, to, port } => {
                 access::explain(admin, &from, &to, port.as_deref()).await?;
             }

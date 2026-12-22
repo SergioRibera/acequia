@@ -68,11 +68,11 @@ impl<C: Clock> Coordinator<C> {
         let mut fired = 0;
         for alert in alerts.iter().filter(|alert| alert.spec.enabled) {
             let value = self.alert_value(state, alert, k, now).await?;
-            let fires = value.is_some_and(|value| alert.spec.fires(value));
+            let breached = value.is_some_and(|value| alert.spec.fires(value));
             let cooldown = i64::from(alert.spec.cooldown_hours) * 3_600;
             let mut tx = self.store.write().await?;
             let now_fired = tx
-                .alert_evaluated(alert.id, value, now, fires.then_some(cooldown))
+                .alert_evaluated(alert.id, value, now, breached.then_some(cooldown))
                 .await?;
             if now_fired && let Some(value) = value {
                 let group = match alert.spec.group {

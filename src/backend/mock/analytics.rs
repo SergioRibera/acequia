@@ -462,7 +462,7 @@ impl MockWorld<'_> {
 
     /// The organization collects connectivity, traffic and policy as
     /// `spec` says (their delays already past).
-    pub fn analytics_domains(&mut self, spec: crate::backend::types::AnalyticsDomainsSpec) {
+    pub const fn analytics_domains(&mut self, spec: crate::backend::types::AnalyticsDomainsSpec) {
         self.0.analytics.domains.spec = spec;
     }
 

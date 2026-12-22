@@ -53,7 +53,7 @@ use rayon::prelude::*;
 
 use affected::edited_policies;
 pub use affected::{Affected, Change};
-pub use directed::{DirectedView, NetmapView};
+pub use directed::{DirectedView, NetmapView, TaggedRule};
 pub use explain::{Explanation, Finding, ScheduleState, Verdict};
 pub use impact::{Impact, ImpactOptions, OutboundSize, PairChange};
 use scope::{Scope, Scoped};

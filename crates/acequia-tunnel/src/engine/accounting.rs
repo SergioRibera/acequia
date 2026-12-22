@@ -479,4 +479,59 @@ mod tests {
         // Drained means gone.
         assert_eq!(accounting.drain(&volumes), Drained::default());
     }
+
+    /// Per-packet cost of the counting on the hot paths, with the
+    /// accounting mutex taken once per batch of 64 as the pumps do.
+    #[test]
+    #[ignore = "measurement: cargo test --release -p acequia-tunnel --lib -- --ignored --nocapture"]
+    fn costs_per_packet() {
+        use crate::testing::NetmapFixture;
+        const ROUNDS: u32 = 100_000;
+        let fx = NetmapFixture::default();
+        let peers: Vec<DeviceId> = (0..64).map(|n| fx.device(n)).collect();
+        let volumes = Volumes::default();
+        let mut accounting = Accounting::default();
+        let all = Collecting {
+            traffic: true,
+            pairs: true,
+            policy: true,
+        };
+        let batch: Vec<Inbound> = peers
+            .iter()
+            .enumerate()
+            .map(|(n, &peer)| Inbound {
+                peer,
+                transport: Transport::Tcp(u16::try_from(n % 8).unwrap_or(0) + 22),
+                admitted: if n % 16 == 0 {
+                    Admitted::Rule
+                } else {
+                    Admitted::Reply
+                },
+                opens: n % 16 == 0,
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        for round in 0..ROUNDS as usize {
+            for (n, &peer) in peers.iter().enumerate() {
+                volumes.add(SCOPE_MESH, PROTOCOL_TCP, false, 1_280);
+                accounting.outbound(peer, 1_280, (round + n) % 64 == 0);
+            }
+        }
+        let outbound = start.elapsed();
+        let start = std::time::Instant::now();
+        for _ in 0..ROUNDS {
+            for _ in &batch {
+                volumes.add(SCOPE_MESH, PROTOCOL_TCP, true, 1_280);
+            }
+            accounting.inbound(all, &batch);
+        }
+        let inbound = start.elapsed();
+        let packets = f64::from(ROUNDS * 64);
+        println!(
+            "outbound {:.1} ns/packet, inbound {:.1} ns/packet",
+            outbound.as_secs_f64() * 1e9 / packets,
+            inbound.as_secs_f64() * 1e9 / packets
+        );
+        assert_ne!(accounting.drain(&volumes).volumes.len(), 0);
+    }
 }

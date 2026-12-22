@@ -3399,7 +3399,7 @@ impl Backend for MockBackend {
     }
 
     fn save_analytics_alert(&self, id: Option<AlertId>, spec: AlertSpec) -> Pending<AlertView> {
-        self.reply(move |w| w.analytics.save_alert(id, spec.clone()))
+        self.reply(move |w| w.analytics.save_alert(id, spec))
     }
 
     fn delete_analytics_alert(&self, id: AlertId) -> Pending<()> {

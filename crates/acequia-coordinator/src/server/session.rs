@@ -443,7 +443,7 @@ impl<C: Clock + 'static> Session<C> {
             self.linger().await;
         }
         if let Some(presence) = self.presence.take() {
-            self.shared.coordinator.presence_end(presence, self.end);
+            self.shared.coordinator.presence_end(&presence, self.end);
         }
         if let Phase::Waiting(waiting) = &self.phase {
             self.shared.router.detach(waiting.device, self.id);

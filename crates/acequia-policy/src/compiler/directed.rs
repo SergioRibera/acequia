@@ -24,6 +24,9 @@ use crate::rules::RuleId;
 use super::{Action, Compiler, Direction, Scratch, SharedAnswers, rules};
 use crate::policy::CompileError;
 
+/// An inbound rule with the access rule it comes from, when it has one.
+pub type TaggedRule = (Option<RuleId>, InboundRule);
+
 /// What a node's netmap carries ahead of time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetmapView {
@@ -183,10 +186,7 @@ impl Compiler {
     /// # Errors
     ///
     /// [`CompileError::UnknownNode`] when the directory lacks `node`.
-    pub fn group_rule_tags(
-        &self,
-        node: DeviceId,
-    ) -> Result<Vec<(Option<RuleId>, InboundRule)>, CompileError> {
+    pub fn group_rule_tags(&self, node: DeviceId) -> Result<Vec<TaggedRule>, CompileError> {
         let at = self.position(node)?;
         let scratch = &mut Scratch::default();
         scratch.begin(self.index.slot_count());
@@ -213,7 +213,7 @@ impl Compiler {
         &self,
         from: DeviceId,
         to: DeviceId,
-    ) -> Result<Option<Vec<(Option<RuleId>, InboundRule)>>, CompileError> {
+    ) -> Result<Option<Vec<TaggedRule>>, CompileError> {
         let (source, target) = (self.position(from)?, self.position(to)?);
         if source == target {
             return Ok(None);

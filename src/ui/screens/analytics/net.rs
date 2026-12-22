@@ -648,7 +648,7 @@ impl Component for AnalyticsRulesScreen {
                     Banner::new(
                         Tone::Info,
                         t!("analytics-net-unused-title"),
-                        &unused.join(", "),
+                        unused.join(", "),
                     )
                     .into_element(),
                 );
@@ -1200,7 +1200,6 @@ impl Component for AnalyticsAlertScreen {
         };
         let mut buttons = vec![save];
         if let Some(id) = id {
-            let backend = backend.clone();
             buttons.insert(
                 0,
                 Btn::new(t!("analytics-net-alert-delete"))

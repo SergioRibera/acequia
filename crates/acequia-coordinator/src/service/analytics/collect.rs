@@ -140,7 +140,7 @@ impl Events {
     }
 
     /// The session ended at `now`, for `why`.
-    pub(crate) fn end(&self, presence: Presence, why: SessionEnd, now: i64) {
+    pub(crate) fn end(&self, presence: &Presence, why: SessionEnd, now: i64) {
         let Some(live) = self.live().remove(&presence.id) else {
             return;
         };

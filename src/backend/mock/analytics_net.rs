@@ -175,7 +175,7 @@ fn level_metric(name: &str) -> bool {
 impl Analytics {
     /// The levels of the boards: connectivity on, traffic counts, policy
     /// on, for a month.
-    pub(super) fn seed_domains() -> AnalyticsDomainsView {
+    pub(super) const fn seed_domains() -> AnalyticsDomainsView {
         AnalyticsDomainsView {
             version: 2,
             spec: AnalyticsDomainsSpec {

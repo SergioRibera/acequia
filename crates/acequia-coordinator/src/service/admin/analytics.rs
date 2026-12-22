@@ -40,7 +40,7 @@ fn on_off(on: bool) -> &'static str {
 
 /// The history line of a change of the connectivity, traffic and policy
 /// levels.
-fn domains_summary(before: &AnalyticsDomainsSpec, after: &AnalyticsDomainsSpec) -> String {
+fn domains_summary(before: AnalyticsDomainsSpec, after: AnalyticsDomainsSpec) -> String {
     let mut parts = Vec::new();
     if before.connectivity != after.connectivity {
         parts.push(format!(
@@ -230,7 +230,7 @@ impl<C: Clock> Coordinator<C> {
         let mut prepared = Prepared::new(
             Change::AnalyticsDomains(spec),
             SUBJECT.to_owned(),
-            domains_summary(&before, &spec),
+            domains_summary(before, spec),
             Effect::AnalyticsDomains(Box::new(spec)),
             version,
         );

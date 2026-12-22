@@ -312,7 +312,8 @@ pub(crate) fn implausible(hour: &HourReport) -> bool {
 /// `denials` the attributed drops of the hour.
 #[expect(
     clippy::too_many_arguments,
-    reason = "every input of the mapping, computed once per flush"
+    clippy::too_many_lines,
+    reason = "every input of the mapping, computed once per flush, mapped section by section"
 )]
 pub(crate) fn add_report(
     metrics: &mut Metrics,
@@ -694,7 +695,7 @@ fn source(dataset: Dataset) -> Option<Source> {
     let (sensitive, columns): (bool, &'static [&'static str]) = match dataset {
         Dataset::ConnectivityActivity => (false, &["v0", "v1", "people"]),
         Dataset::ConnectivityPresence => (false, &["v0", "v1", "v2", "v3", "v4"]),
-        Dataset::ConnectivityPresenceDevice => (true, &["v0", "v1"]),
+        Dataset::ConnectivityPresenceDevice | Dataset::TrafficGroupPairs => (true, &["v0", "v1"]),
         Dataset::ConnectivitySessions => (false, &["v0", "v1", "v2", "v3", "devices"]),
         Dataset::ConnectivityPaths => (false, &["v0", "v1", "v2", "v3", "v4", "devices"]),
         Dataset::ConnectivityLatency
@@ -704,7 +705,6 @@ fn source(dataset: Dataset) -> Option<Source> {
         Dataset::TrafficVolume => (false, &["v0", "v1"]),
         Dataset::TrafficServedPorts | Dataset::RuleHits => (false, &["v0", "people"]),
         Dataset::FilterVerdicts => (false, &["v0", "peak"]),
-        Dataset::TrafficGroupPairs => (true, &["v0", "v1"]),
         Dataset::RuleCoverage => (false, &["v0", "v1", "v2", "v3", "v4", "v5"]),
         Dataset::LockCompliance | Dataset::NetworksSwitching => (false, &["v0", "v1", "devices"]),
         _ => return None,
@@ -1260,6 +1260,10 @@ fn cells_of(
 
 /// Sums `base` into the requested buckets and dimensions and applies the
 /// threshold to every cell each row reveals.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass: bucket, sum, judge each cell, fold what is under k"
+)]
 fn shape(plan: &Plan, source: Source, base: Vec<Base>, owners: &HashMap<Cell, u64>) -> Computed {
     let dataset = plan.dataset;
     let by_group = plan.group_by.contains(&Dimension::Group);
@@ -1452,6 +1456,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "every level of every domain in one table"
+    )]
     fn levels_decide_what_a_report_adds() {
         let group = GroupId::new(org(), LocalId::from([3; 16]));
         let hour = report(vec![
