@@ -34,10 +34,10 @@ enum Kind {
 /// # Errors
 ///
 /// [`ParquetError`] when the writer refuses the data.
-pub fn write(
+pub fn write<S: std::hash::BuildHasher>(
     columns: &[Column],
     rows: &[AnalyticsRow],
-    labels: &HashMap<String, String>,
+    labels: &HashMap<String, String, S>,
 ) -> Result<Vec<u8>, ParquetError> {
     // (name, kind, source column index, whether it is the label of an id)
     let mut layout: Vec<(String, Kind, usize, bool)> = Vec::new();

@@ -431,7 +431,8 @@ impl Dataset {
             | Self::ConnectivitySessions
             | Self::ConnectivityPaths
             | Self::LockCompliance
-            | Self::NetworksSwitching => &[Dimension::Time, Dimension::Group],
+            | Self::NetworksSwitching
+            | Self::DirectoryCounts => &[Dimension::Time, Dimension::Group],
             Self::DnsBlocksByList | Self::DnsFilterTimeline => {
                 &[Dimension::Time, Dimension::Group, Dimension::List]
             }
@@ -448,8 +449,9 @@ impl Dataset {
             Self::ConnectivityLatency
             | Self::ConnectOutcomes
             | Self::TrafficVolume
-            | Self::FilterVerdicts => &[Dimension::Time, Dimension::Group, Dimension::Kind],
-            Self::ControlHealth => &[Dimension::Time, Dimension::Replica],
+            | Self::FilterVerdicts
+            | Self::Inventory => &[Dimension::Time, Dimension::Group, Dimension::Kind],
+            Self::ControlHealth | Self::RelayUsage => &[Dimension::Time, Dimension::Replica],
             Self::TrafficServedPorts => &[Dimension::Time, Dimension::Group, Dimension::Port],
             Self::TrafficGroupPairs => &[Dimension::Time, Dimension::Group, Dimension::PeerGroup],
             Self::RuleHits => &[Dimension::Time, Dimension::Group, Dimension::Rule],
@@ -480,18 +482,19 @@ impl Dataset {
                 &[Dimension::Time, Dimension::Device, Dimension::Kind]
             }
             Self::IdentitySignIns => &[Dimension::Time, Dimension::Provider],
-            Self::DirectoryCounts => &[Dimension::Time, Dimension::Group],
-            Self::Inventory => &[Dimension::Time, Dimension::Group, Dimension::Kind],
             Self::Stability => &[Dimension::Time, Dimension::Kind, Dimension::Version],
             Self::ApiUsage => &[Dimension::Time, Dimension::Token, Dimension::Kind],
             Self::WebhookDeliveries => &[Dimension::Time, Dimension::Webhook, Dimension::Kind],
-            Self::RelayUsage => &[Dimension::Time, Dimension::Replica],
             Self::DnsListHealth => &[Dimension::Time, Dimension::List, Dimension::Kind],
         }
     }
 
     /// Its metrics, in column order.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per dataset, the catalog's metric columns in one place"
+    )]
     pub const fn metrics(self) -> &'static [&'static str] {
         match self {
             Self::DnsQueries => &[
@@ -544,7 +547,13 @@ impl Dataset {
                 "db_tx_p95_ms",
                 "admin_calls",
             ],
-            Self::ConnectOutcomes | Self::ExplainUsage => &["count"],
+            Self::ConnectOutcomes
+            | Self::ExplainUsage
+            | Self::PostureTransitions
+            | Self::AdminAudit
+            | Self::AdminCalls
+            | Self::ApiTokens
+            | Self::DnsListHealth => &["count"],
             Self::TrafficVolume => &["bytes", "packets"],
             Self::TrafficServedPorts | Self::RuleHits => &["flows", "people"],
             Self::FilterVerdicts => &["packets", "peak_bytes"],
@@ -588,11 +597,6 @@ impl Dataset {
                 "people",
             ],
             Self::PostureDevice => &["meeting", "report_age_hours"],
-            Self::PostureTransitions
-            | Self::AdminAudit
-            | Self::AdminCalls
-            | Self::ApiTokens
-            | Self::DnsListHealth => &["count"],
             Self::EnrollmentInvites => &[
                 "created",
                 "used",

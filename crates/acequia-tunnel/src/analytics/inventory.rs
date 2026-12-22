@@ -72,7 +72,7 @@ mod tests {
         assert_eq!(facts.os_major, 14);
         assert_eq!(facts.arch, "aarch64");
         assert_eq!(facts.form, FORM_PHONE);
-        assert!(!facts.client_version.is_empty());
+        assert_eq!(facts.client_version, env!("CARGO_PKG_VERSION"));
         let odd = PlatformInfo {
             os: "plan9".to_owned(),
             os_version: None,

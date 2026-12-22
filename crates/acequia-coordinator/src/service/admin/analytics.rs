@@ -861,20 +861,7 @@ impl<C: Clock> Coordinator<C> {
             }
             tx.commit().await?;
         }
-        if !computed.tokens.is_empty() || !computed.webhooks.is_empty() {
-            let mut tx = self.store.read().await?;
-            if !computed.tokens.is_empty() {
-                for token in tx.tokens(self.org).await? {
-                    labels.insert(hex(token.id.local().as_bytes()), token.name);
-                }
-            }
-            if !computed.webhooks.is_empty() {
-                for webhook in tx.webhooks(self.org).await? {
-                    labels.insert(hex(webhook.id.local().as_bytes()), webhook.name);
-                }
-            }
-            tx.commit().await?;
-        }
+        self.integration_labels(&computed, &mut labels).await?;
         let used: std::collections::BTreeSet<&String> = computed
             .rows
             .iter()
@@ -910,6 +897,30 @@ impl<C: Clock> Coordinator<C> {
             k: plan.threshold,
             coverage,
         })
+    }
+
+    /// Names of the tokens and webhooks `computed` names.
+    async fn integration_labels(
+        &self,
+        computed: &crate::analytics::query::Computed,
+        labels: &mut HashMap<String, String>,
+    ) -> Result<(), AdminError> {
+        if computed.tokens.is_empty() && computed.webhooks.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.store.read().await?;
+        if !computed.tokens.is_empty() {
+            for token in tx.tokens(self.org).await? {
+                labels.insert(hex(token.id.local().as_bytes()), token.name);
+            }
+        }
+        if !computed.webhooks.is_empty() {
+            for webhook in tx.webhooks(self.org).await? {
+                labels.insert(hex(webhook.id.local().as_bytes()), webhook.name);
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn coverage(&self, plan: &Plan) -> Result<Coverage, AdminError> {

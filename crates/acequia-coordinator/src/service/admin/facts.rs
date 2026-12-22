@@ -104,7 +104,7 @@ impl<C: Clock> Coordinator<C> {
         let versions = tx.version_facts(org, range.0, range.1).await?;
         let people = tx.person_facts(org).await?;
         let posture = tx.posture_facts(org).await?;
-        let stale = tx.posture_stale_secs(org).await?;
+        let stale_after = tx.posture_stale_secs(org).await?;
         let roles = tx.role_members(org).await?;
         let lock = tx.stored_lock(org).await?;
         tx.commit().await?;
@@ -406,7 +406,7 @@ impl<C: Clock> Coordinator<C> {
                 let name = check.to_string();
                 let state = match report {
                     None => 2,
-                    Some((_, received)) if now - received > stale => 3,
+                    Some((_, received)) if now - received > stale_after => 3,
                     Some((satisfied, _)) if super::posture::meets(satisfied, *check) => 0,
                     Some(_) => 1,
                 };

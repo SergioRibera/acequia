@@ -1520,7 +1520,7 @@ async fn phones_report_what_they_are_and_their_starts() {
     .await;
     let facts = open.inventory().unwrap();
     assert_eq!((facts.form, facts.product), (FORM_PHONE, PRODUCT_MOBILE));
-    assert!(!facts.client_version.is_empty());
+    assert_eq!(facts.client_version, env!("CARGO_PKG_VERSION"));
     let stability = open.stability().unwrap();
     assert_eq!(stability.starts, 1);
     assert_eq!(stability.crashes[0].component, COMPONENT_TUNNEL);

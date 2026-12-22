@@ -275,6 +275,10 @@ impl AnalyticsStore {
     /// Writes `pending` in one transaction; answers each report once it
     /// committed. On failure nothing is answered: the senders are dropped
     /// and the nodes send again.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the queued reports, then one write and the answers"
+    )]
     pub(crate) async fn flush(
         &self,
         org: acequia_core::OrgId,

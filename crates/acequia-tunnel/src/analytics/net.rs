@@ -25,6 +25,10 @@ use crate::engine::Drained;
 
 /// What every domain collects for one hour.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch per collection domain, as the policy names them"
+)]
 pub(crate) struct Levels {
     pub(crate) dns: DnsLevel,
     pub(crate) connectivity: bool,
@@ -545,6 +549,12 @@ impl NetHour {
                 dropped,
             }));
         }
+        self.more_sections(levels, &mut sections);
+        sections
+    }
+
+    /// The exit-node and inventory sections at `levels`.
+    fn more_sections(&self, levels: Levels, sections: &mut Vec<Section>) {
         if levels.exit {
             if self.serving != ExitServingHour::default() {
                 sections.push(Section::ExitServing(self.serving));
@@ -578,7 +588,6 @@ impl NetHour {
                 sections.push(Section::Stability(self.stability.clone()));
             }
         }
-        sections
     }
 
     /// The hour as a report held it.

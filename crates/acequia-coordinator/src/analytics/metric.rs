@@ -195,6 +195,10 @@ impl Metrics {
 
 /// The levels a report is judged against for one hour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch per collection domain, as the settings name them"
+)]
 pub(crate) struct Levels {
     pub(crate) connectivity: bool,
     pub(crate) traffic: TrafficLevel,
@@ -947,10 +951,12 @@ pub(crate) fn source(dataset: Dataset) -> Option<Source> {
         | Dataset::RuleDenials
         | Dataset::AdminCalls
         | Dataset::DnsListHealth => (Hourly, &["v0"]),
-        Dataset::TrafficVolume => (Hourly, &["v0", "v1"]),
+        Dataset::TrafficVolume | Dataset::AdminNotices => (Hourly, &["v0", "v1"]),
         Dataset::TrafficServedPorts | Dataset::RuleHits => (Hourly, &["v0", "people"]),
         Dataset::FilterVerdicts => (Hourly, &["v0", "peak"]),
-        Dataset::RuleCoverage => (Daily, &["v0", "v1", "v2", "v3", "v4", "v5"]),
+        Dataset::RuleCoverage | Dataset::EnrollmentInvites => {
+            (Daily, &["v0", "v1", "v2", "v3", "v4", "v5"])
+        }
         Dataset::LockCompliance | Dataset::NetworksSwitching => (Hourly, &["v0", "v1", "devices"]),
         Dataset::ExitServing => (Hourly, &["v0", "v1", "v2", "v3", "v4", "peak"]),
         Dataset::ExitUse => (Hourly, &["v0", "v1", "v2", "v3", "v4", "people"]),
@@ -958,17 +964,16 @@ pub(crate) fn source(dataset: Dataset) -> Option<Source> {
         Dataset::PostureCompliance => (Daily, &["v0", "v1", "v2", "v3", "v4", "people"]),
         Dataset::PostureDevice => (Sensitive, &["v0", "v1"]),
         Dataset::PostureTransitions | Dataset::InventoryDevice => (Sensitive, &["v0"]),
-        Dataset::EnrollmentInvites => (Daily, &["v0", "v1", "v2", "v3", "v4", "v5"]),
-        Dataset::EnrollmentRegistrations => (Daily, &["v0", "v1", "v2", "v3", "v4"]),
+        Dataset::EnrollmentRegistrations | Dataset::WebhookDeliveries => {
+            (Daily, &["v0", "v1", "v2", "v3", "v4"])
+        }
         Dataset::IdentitySignIns | Dataset::ImpactPreviews => (Hourly, &["v0", "v1", "v2"]),
         Dataset::DirectoryCounts => (Daily, &["v0", "v1", "v2", "v3", "v4", "v5", "peak"]),
         Dataset::Inventory => (Hourly, &["devices", "people"]),
         Dataset::Stability => (Hourly, &["v0", "v1", "devices", "people"]),
         Dataset::AdminRequests | Dataset::PolicyVersions => (Daily, &["v0", "v1", "v2"]),
         Dataset::AdminAudit | Dataset::ApiTokens => (Daily, &["v0"]),
-        Dataset::AdminNotices => (Hourly, &["v0", "v1"]),
         Dataset::ApiUsage => (Daily, &["v0", "v1", "v2", "v3"]),
-        Dataset::WebhookDeliveries => (Daily, &["v0", "v1", "v2", "v3", "v4"]),
         Dataset::LockCoverage => (Daily, &["v0", "people"]),
         Dataset::RelayUsage => (Hourly, &["v0", "v1", "peak", "v2", "v3"]),
         _ => return None,

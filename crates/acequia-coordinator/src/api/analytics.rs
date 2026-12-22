@@ -97,6 +97,10 @@ pub(crate) struct CoverageBody {
 
 /// The analytics settings in force.
 #[derive(Debug, Serialize, ToSchema)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch per collection domain, as the API answers them"
+)]
 pub(crate) struct AnalyticsSettingsBody {
     /// History index; 0 before anything was set.
     pub version: u32,

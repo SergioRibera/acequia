@@ -1295,7 +1295,7 @@ fn notice_kind(notice: &acequia_core::control::admin::Notice) -> &'static str {
     match notice {
         Notice::Admin(event) => crate::metrics::variant_name(event),
         Notice::Access(event) => crate::metrics::variant_name(event),
-        other => crate::metrics::variant_name(other),
+        other @ Notice::PolicyChanged { .. } => crate::metrics::variant_name(other),
     }
 }
 

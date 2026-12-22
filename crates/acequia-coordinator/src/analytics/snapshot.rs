@@ -390,6 +390,6 @@ mod tests {
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].values.v[0], 3);
         assert_eq!(merged[0].buckets, BTreeSet::from([3, 4]));
-        assert_eq!(owner_keys("a", ""), vec!["".to_owned(), "1:a".to_owned()]);
+        assert_eq!(owner_keys("a", ""), vec![String::new(), "1:a".to_owned()]);
     }
 }
