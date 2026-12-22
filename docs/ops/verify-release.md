@@ -14,6 +14,7 @@ What follows is how the first release is meant to be checked.
 |---|---|---|
 | `SHA256SUMS` | The download is complete and unmodified since publication | anyone, offline |
 | `SHA256SUMS.asc` | The checksums were signed with the project's GPG key. Only when the release has the key ([release-signing.md](release-signing.md)) | anyone holding the public key |
+| `latest.json.sig` | Which files, sizes and hashes the newest version has, signed with the update key pinned in the clients. Only when the release has the key ([release-signing.md](release-signing.md#release-manifest)) | installed clients, before they offer or install a version |
 | Build provenance (a GitHub attestation, not a file) | The file was built by this repository's release workflow, from which commit and on which runner | anyone with the GitHub CLI |
 | `<product>-<version>.cdx.json` | Which crates, at which versions, the product was built from (SBOM) | anyone, with any CycloneDX tool |
 | Platform signatures | Android APKs are signed; macOS and Windows installers are previews and ship **unsigned** unless the release notes say otherwise | the OS |

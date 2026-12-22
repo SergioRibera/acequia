@@ -13,8 +13,9 @@ coordinator stores, because the app talks to it.
 - acequia is self-hosted. The app connects to the **coordinator of the
   organization whose network you join** (the server named in your invite
   link or chosen by you), to the devices of that network, and to the
-  services that organization configures. The publisher runs no server the
-  app talks to and receives no data from it.
+  services that organization configures. It also asks the project's release
+  page on GitHub about new versions. The publisher runs no server the app
+  talks to and receives no data from it.
 - **Your organization, not the publisher, is responsible for the data its
   coordinator holds.** It decides what is collected, for how long and who
   reads it.
@@ -73,6 +74,7 @@ your consent before the first connection.
 | Actions as an administrator (rules, invitations, approvals) | Your organization's coordinator | Running the network, accountability | In the history and audit log, without a time limit |
 | Hourly statistics, only the areas your organization turned on ([below](#statistics-your-organization-may-collect)) | Your organization's coordinator | Statistics for its administrators | As long as your organization sets: 90 days by default, 400 at most |
 | A download of each blocklist your organization uses, which shows your IP address and acequia's version | The host that serves the list | DNS filtering | Whatever that host logs |
+| A download of the list of versions about once a day, and of the new version if it is installed automatically or by command. It shows your IP address and acequia's version, and nothing about you, your device or your organization | The host of the project's releases (GitHub), or the address the computer's administrator set | Telling you about new versions | Whatever that host logs ([GitHub's policy](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)) |
 | Your network traffic | The devices you connect to, or the exit node you choose | The VPN's purpose | Not kept by acequia |
 | A diagnostics report | Whoever you share it with | Only when you create and share one | Up to them |
 
@@ -87,8 +89,12 @@ carry network addresses or traffic. If its programs create an account for
 you before you join, they may store a contact e-mail address with it.
 
 The app opens web pages (its documentation, this policy, your sign-in
-provider) in your browser when you ask it to. It does not look for updates
-by itself.
+provider, the page of a new version) in your browser when you ask it to.
+
+The app looks for new versions by itself about once a day. On a computer,
+its administrator can turn that off (`[update] check = false` in the
+service's configuration). On a phone there is no switch for it yet; it
+happens only while the VPN is on.
 
 ### Google code scanner (Android)
 
@@ -214,6 +220,7 @@ microphone or list of apps.
 
 | You want to | How |
 |---|---|
+| Stop looking for new versions | On a computer, `[update] check = false`; on a phone, only by turning the connection off |
 | Stop everything | Turn the connection off, unless your organization locks it on; on a phone the system can always stop a VPN. Or leave the network |
 | Delete what is on your device | Remove the network in the app, or uninstall the app. On Linux, uninstalling keeps `/var/lib/acequia-service`; delete it by hand |
 | End your device's access | Remove the network and choose to take the device out of it, or ask an administrator. The record of the device stays, marked as revoked |
