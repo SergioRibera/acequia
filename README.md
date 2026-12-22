@@ -150,9 +150,8 @@ the same links.
 - Desktop packaging: nix-bundle-app (`nix build .#bundles`, every product and format of `nix/targets.nix` for the host)
 - Publish targets: github-release 
 
-Rust: the toolchain `rust-toolchain.toml` and the flake pin. The 1.89 that
-`Cargo.toml` declares is out of date ([release
-policy](docs/release-policy.md#rust-version)).
+Rust: 1.95 or newer ([release policy](docs/release-policy.md#rust-version));
+development uses the toolchain `rust-toolchain.toml` and the flake pin.
 
 ## Quickstart
 

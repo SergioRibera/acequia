@@ -27,7 +27,7 @@ mobile = ["dep:istmo-core", "istmo-vpn/tunnel", "istmo-vpn/tokio", "fetch"]
 acequia-core.workspace = true
 # The stub's resolver: mesh records, split DNS, cache. Blocklist downloads
 # (`fetch`) only where the host enables them.
-acequia-dns            = { workspace = true, default-features = false }
+acequia-dns.workspace  = true
 # The node's control session with the coordinator.
 acequia-session.workspace = true
 # The read model answers the service API's messages (`Status`, `Peers`, …).
