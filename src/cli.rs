@@ -43,7 +43,50 @@ use acequia_ipc::{
 };
 use clap::{CommandFactory as _, Parser, Subcommand};
 
-pub use format::{dns_status, exit_nodes_table, metrics_report, peers_table, status_report};
+pub use format::{
+    dns_history_table, dns_status, exit_nodes_table, metrics_report, peers_table, status_report,
+};
+
+/// `dns history`: clears, turns recording on or off, or lists.
+fn dns_history(
+    client: &Client,
+    out: &mut dyn Write,
+    limit: u32,
+    search: Option<String>,
+    clear: bool,
+    record: Option<bool>,
+) -> Result<(), CliError> {
+    if clear {
+        expect_done(&client.request(&Request::ClearDnsHistory)?)?;
+        return out
+            .write_all(b"DNS history cleared\n")
+            .map_err(CliError::Output);
+    }
+    if let Some(record) = record {
+        expect_done(&client.request(&Request::RecordDnsHistory { record })?)?;
+        let said: &[u8] = if record {
+            b"recording blocked names\n"
+        } else {
+            b"not recording blocked names; history cleared\n"
+        };
+        return out.write_all(said).map_err(CliError::Output);
+    }
+    let query = acequia_ipc::dns_history::DnsHistoryQuery {
+        offset: 0,
+        limit: limit.clamp(1, acequia_ipc::dns_history::MAX_DNS_HISTORY_PAGE),
+        search,
+    };
+    match client.request(&Request::DnsHistory(query))? {
+        Reply::DnsHistory(page) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            out.write_all(format::dns_history_table(&page, now).as_bytes())
+                .map_err(CliError::Output)
+        }
+        _ => Err(CliError::UnexpectedReply),
+    }
+}
 
 /// How long `login` waits for the registration by default.
 const LOGIN_WAIT: Duration = Duration::from_secs(30);
@@ -267,6 +310,23 @@ pub enum ExitCommand {
 pub enum DnsCommand {
     /// Stub, system integration, blocklists and counters.
     Status,
+    /// The names the DNS filter blocked on this device, last first. Kept
+    /// on this device only; administrators and the operator only.
+    History {
+        /// Names to show, at most 500.
+        #[arg(short = 'n', long, default_value_t = 50)]
+        limit: u32,
+        /// Only names containing this text.
+        #[arg(long)]
+        search: Option<String>,
+        /// Forget every name, here and on disk.
+        #[arg(long, conflicts_with_all = ["search", "record"])]
+        clear: bool,
+        /// Record blocked names (`true`, the default) or stop and forget
+        /// them (`false`).
+        #[arg(long)]
+        record: Option<bool>,
+    },
 }
 
 /// Settings.
@@ -427,6 +487,15 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             Reply::Dns(dns) => write(out, &dns_status(&dns)),
             _ => Err(CliError::UnexpectedReply),
         },
+        Command::Dns {
+            command:
+                DnsCommand::History {
+                    limit,
+                    search,
+                    clear,
+                    record,
+                },
+        } => dns_history(&client, out, limit, search, clear, record),
         Command::Ping { peer } => {
             let peers = all_peers(&client)?;
             let found = find_peer(&peers, &peer).ok_or(CliError::NoSuchPeer(peer))?;
