@@ -1,7 +1,7 @@
 //! The session task: connect, identify, stream, reconnect.
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -551,9 +551,11 @@ impl Connection {
             public: *config.keypair.public(),
             private: *config.keypair.secret(),
         };
-        let bind = match coordinator {
-            SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-            SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        let bind = match (coordinator, config.local_address) {
+            (SocketAddr::V4(_), Some(local @ IpAddr::V4(_)))
+            | (SocketAddr::V6(_), Some(local @ IpAddr::V6(_))) => local,
+            (SocketAddr::V4(_), _) => Ipv4Addr::UNSPECIFIED.into(),
+            (SocketAddr::V6(_), _) => Ipv6Addr::UNSPECIFIED.into(),
         };
         let coordinator_key = *config.coordinator_key.as_bytes();
         // Noise XX with the coordinator's key pinned: a coordinator that

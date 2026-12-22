@@ -72,7 +72,7 @@ mod state;
 mod targets;
 
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -171,6 +171,10 @@ pub struct SessionConfig {
     /// Runs on every control socket once it is bound: how the host keeps
     /// it out of a tunnel that holds the default route.
     pub socket_hook: Option<SocketHook>,
+    /// Local address the control socket binds when it is of the
+    /// coordinator's family (a host choosing one of its addresses); the
+    /// unspecified address otherwise, so the routing table picks.
+    pub local_address: Option<IpAddr>,
 }
 
 /// Default for [`SessionConfig::max_netmap_bytes`]: room for a netmap of
@@ -204,6 +208,7 @@ impl SessionConfig {
             negative_lookup_ttl: Duration::from_secs(30),
             compact: cfg!(any(target_os = "android", target_os = "ios")),
             socket_hook: None,
+            local_address: None,
         }
     }
 }

@@ -13,7 +13,16 @@
 //! Ignored by default; `just soak` runs it (`ACEQUIA_SOAK_NODES`,
 //! `ACEQUIA_SOAK_SECS`, `ACEQUIA_SOAK_GROUP`, `ACEQUIA_SOAK_POLICY_SECS`,
 //! `ACEQUIA_SOAK_SAMPLE_SECS`, `ACEQUIA_SOAK_POOL`, `ACEQUIA_SOAK_TRAFFIC`
-//! (0: no endpoint reports nor connects), `ACEQUIA_SOAK_LOG`).
+//! (0: no endpoint reports nor connects), `ACEQUIA_SOAK_PER_ADDRESS`,
+//! `ACEQUIA_SOAK_LOG`).
+//!
+//! Nodes bind loopback addresses of their own (`127.1.x.y`, a few nodes
+//! each, `ACEQUIA_SOAK_PER_ADDRESS`, 4 by default) as clients reach a
+//! coordinator from many addresses: zudp holds at most 16 unfinished XX
+//! handshakes per source address and makes the rest prove their address
+//! first, evicting the oldest, so a storm from one address mostly measures
+//! that budget (`ACEQUIA_SOAK_PER_ADDRESS=0` puts every node on
+//! `127.0.0.1` to see it).
 //!
 //! Each replica is a process of its own (this binary, re-run as
 //! `replica_process`), so its memory and CPU are its own and killing it is
@@ -32,7 +41,7 @@
 mod support;
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -59,6 +68,8 @@ struct Plan {
     pool: u32,
     /// Endpoint reports and connects; off to tell their cost apart.
     traffic: bool,
+    /// Nodes per loopback source address; 0 puts them all on `127.0.0.1`.
+    per_address: usize,
 }
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -78,7 +89,18 @@ impl Plan {
             sample_every: Duration::from_secs(env_or("ACEQUIA_SOAK_SAMPLE_SECS", 10)),
             pool: env_or("ACEQUIA_SOAK_POOL", 16),
             traffic: env_or("ACEQUIA_SOAK_TRAFFIC", 1) != 0,
+            per_address: env_or("ACEQUIA_SOAK_PER_ADDRESS", 4),
         }
+    }
+
+    /// The loopback address node `index` sends from: `127.1.x.y`, the
+    /// same for `per_address` nodes in a row.
+    fn source(&self, index: usize) -> Option<IpAddr> {
+        let slot = index.checked_div(self.per_address)?;
+        // `y` stays in 1..=250; `x` counts the blocks of 250 addresses.
+        let x = u8::try_from(slot / 250).expect("fewer than 64 000 source addresses");
+        let y = u8::try_from(slot % 250 + 1).expect("below 251");
+        Some(IpAddr::from([127, 1, x, y]))
     }
 
     fn groups(&self) -> usize {
@@ -356,12 +378,12 @@ struct SimNode {
 }
 
 /// Starts node `index` redeeming `code`, `primary` first and `other` as
-/// the fallback its list starts with.
+/// the fallback its list starts with, sending from `local_address`.
 fn spawn_node(
     index: usize,
     code: InviteCode,
-    primary: SocketAddr,
-    other: SocketAddr,
+    (primary, other): (SocketAddr, SocketAddr),
+    local_address: Option<IpAddr>,
     tally: &Arc<Tally>,
 ) -> SimNode {
     let keypair = StaticKeypair::generate().unwrap();
@@ -374,6 +396,7 @@ fn spawn_node(
         backoff_initial: Duration::from_secs(1),
         backoff_max: Duration::from_secs(8),
         compact: true,
+        local_address,
         ..SessionConfig::new(primary, key, keypair)
     };
     let credentials = Credentials::Invite {
@@ -700,6 +723,10 @@ struct Sample {
     sessions: f64,
     errors: f64,
     refused: f64,
+    /// Packets the control sockets dropped by their rate limits (handshake
+    /// budgets included), and for any reason (peer cap, unauthenticated
+    /// too), counted since each replica started.
+    dropped: [f64; 2],
     disconnects: u64,
 }
 
@@ -775,12 +802,28 @@ impl Sampler {
             errors: total("acequia_coordinator_control_errors_total")
                 + total("acequia_coordinator_db_begin_failures_total"),
             refused: total("acequia_coordinator_sessions_refused_total"),
+            dropped: [
+                &[("socket", "control"), ("reason", "rate_limited")][..],
+                &[("socket", "control")],
+            ]
+            .map(|filter| {
+                all.iter()
+                    .map(|samples| {
+                        sum(
+                            samples,
+                            "acequia_coordinator_transport_dropped_total",
+                            filter,
+                        )
+                    })
+                    .sum()
+            }),
             disconnects: tally.disconnects.load(Ordering::Relaxed),
         };
         eprintln!(
             "soak {:>5.0}s connected {:>5} (a {:>5}) sessions {:>5.0} \
              rss a/b/nodes {:>6.1}/{:>6.1}/{:>6.1} MB cpu a/b/nodes {:>4.0}/{:>4.0}/{:>4.0}% \
-             db used/idle {:>2.0}/{:>2.0} errors {:>3.0} refused {:>3.0} disconnects {:>5}",
+             db used/idle {:>2.0}/{:>2.0} errors {:>3.0} refused {:>3.0} dropped {:>5.0}/{:>5.0} \
+             disconnects {:>5}",
             sample.at.as_secs_f64(),
             sample.connected,
             sample.on_a,
@@ -795,6 +838,8 @@ impl Sampler {
             sample.db_idle,
             sample.errors,
             sample.refused,
+            sample.dropped[0],
+            sample.dropped[1],
             sample.disconnects,
         );
         self.samples.push(sample);
@@ -904,7 +949,7 @@ async fn storm(
         .map(|index| {
             let code = codes[index / plan.group].clone();
             let (primary, other) = if index % 2 == 0 { (a, b) } else { (b, a) };
-            spawn_node(index, code, primary, other, tally)
+            spawn_node(index, code, (primary, other), plan.source(index), tally)
         })
         .collect();
     let mut progress = Instant::now();
