@@ -1642,9 +1642,23 @@
           "retention_days",
           "k",
           "k_domain",
-          "purpose"
+          "purpose",
+          "connectivity",
+          "connectivity_from",
+          "traffic",
+          "traffic_from",
+          "policy",
+          "policy_from"
         ],
         "properties": {
+          "connectivity": {
+            "type": "boolean",
+            "description": "Connectivity collected."
+          },
+          "connectivity_from": {
+            "type": "string",
+            "description": "When the connectivity level applies (RFC 3339)."
+          },
           "dns": {
             "type": "string",
             "description": "`off`, `counts` or `counts_and_domains`."
@@ -1669,6 +1683,14 @@
             "type": "boolean",
             "description": "Per-device data kept."
           },
+          "policy": {
+            "type": "boolean",
+            "description": "Policy collected."
+          },
+          "policy_from": {
+            "type": "string",
+            "description": "When the policy level applies (RFC 3339)."
+          },
           "purpose": {
             "type": "string",
             "description": "Why the organization collects, as members read it."
@@ -1678,6 +1700,14 @@
             "format": "int32",
             "description": "Days data is kept.",
             "minimum": 0
+          },
+          "traffic": {
+            "type": "string",
+            "description": "`off`, `counts` or `counts_and_group_pairs`."
+          },
+          "traffic_from": {
+            "type": "string",
+            "description": "When the traffic level applies (RFC 3339)."
           },
           "version": {
             "type": "integer",
@@ -1959,7 +1989,7 @@
         "properties": {
           "domain": {
             "type": "string",
-            "description": "The collection domain (`dns`)."
+            "description": "The collection domain: `dns`, `connectivity`, `traffic`, `policy`,\nor `always` for what the coordinator itself holds."
           },
           "enabled": {
             "type": "boolean",
