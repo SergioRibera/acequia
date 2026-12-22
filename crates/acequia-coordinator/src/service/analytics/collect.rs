@@ -189,13 +189,7 @@ impl Events {
     /// Adds `values` to the organization's cell of `dataset` with `keys`
     /// in the hour of `now`: what the coordinator counts as it happens
     /// (admin calls, notices, sign-ins, previews, list refreshes, relays).
-    pub(crate) fn count(
-        &self,
-        dataset: Dataset,
-        keys: (&str, &str),
-        values: Values,
-        now: i64,
-    ) {
+    pub(crate) fn count(&self, dataset: Dataset, keys: (&str, &str), values: Values, now: i64) {
         self.metrics().add(
             HourStamp::of_secs(now),
             &[ORG_TOTAL],

@@ -16,8 +16,7 @@ use sqlx::{Any, Transaction};
 use tokio::sync::oneshot;
 
 use acequia_core::control::analytics::{
-    DOMAIN_CONNECTIVITY, DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY, DOMAIN_TRAFFIC,
-    TrafficLevel,
+    DOMAIN_CONNECTIVITY, DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY, DOMAIN_TRAFFIC, TrafficLevel,
 };
 
 use super::metric::{Denial, Levels, Metrics};

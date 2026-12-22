@@ -193,9 +193,9 @@ impl Route {
             | Self::AnalyticsQuery
             | Self::AnalyticsSettings
             | Self::AnalyticsCoverage => Scope::AnalyticsRead,
-            Self::AnalyticsExports | Self::AnalyticsExport(..) | Self::AnalyticsExportParquet(..) => {
-                Scope::AnalyticsExport
-            }
+            Self::AnalyticsExports
+            | Self::AnalyticsExport(..)
+            | Self::AnalyticsExportParquet(..) => Scope::AnalyticsExport,
         })
     }
 }

@@ -3,7 +3,8 @@
 //! its analytics alerts.
 
 use acequia_core::control::admin::{
-    AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsMoreDomainsSpec, AnalyticsSettingsSpec, Comparison, Dataset,
+    AlertSpec, AlertView, AnalyticsDomainsSpec, AnalyticsMoreDomainsSpec, AnalyticsSettingsSpec,
+    Comparison, Dataset,
 };
 use acequia_core::control::analytics::{DnsLevel, TrafficLevel};
 use acequia_core::{AlertId, GroupId, OrgId};

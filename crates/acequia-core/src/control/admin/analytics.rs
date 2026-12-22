@@ -628,13 +628,9 @@ impl Dataset {
             Self::AdminRequests => &["count", "decided", "decision_seconds"],
             Self::AdminNotices => &["delivered", "missed"],
             Self::ApiUsage => &["calls", "ok", "client_errors", "server_errors"],
-            Self::WebhookDeliveries => &[
-                "delivered",
-                "retried",
-                "failed",
-                "dropped",
-                "duration_ms",
-            ],
+            Self::WebhookDeliveries => {
+                &["delivered", "retried", "failed", "dropped", "duration_ms"]
+            }
             Self::PolicyVersions => &["versions", "approved", "by_token"],
             Self::ImpactPreviews => &["previews", "nodes", "compile_ms"],
             Self::RelayUsage => &[

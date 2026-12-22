@@ -312,14 +312,18 @@ pub(crate) fn implausible(hour: &HourReport) -> bool {
     let exit = hour.exit_serving().is_some_and(|e| {
         e.serving_secs > SECS
             || over(e.users_peak)
-            || [e.bytes_in, e.bytes_out].into_iter().any(|bytes| bytes > BYTES)
-            || [e.packets, e.refused].into_iter().any(|packets| packets > PACKETS)
+            || [e.bytes_in, e.bytes_out]
+                .into_iter()
+                .any(|bytes| bytes > BYTES)
+            || [e.packets, e.refused]
+                .into_iter()
+                .any(|packets| packets > PACKETS)
     }) || hour.exit_use().is_some_and(|u| {
         u.held_secs > SECS
             || over(u.fallbacks)
-            || u.exits.iter().any(|used| {
-                used.secs > SECS || used.bytes_in > BYTES || used.bytes_out > BYTES
-            })
+            || u.exits
+                .iter()
+                .any(|used| used.secs > SECS || used.bytes_in > BYTES || used.bytes_out > BYTES)
     });
     let stability = hour.stability().is_some_and(|s| {
         over(s.starts) || s.crashes.iter().any(|component| over(component.crashes))
@@ -426,7 +430,16 @@ pub(crate) fn add_report(
         add_traffic(metrics, at, cells, owner, hour);
     }
     if levels.exit {
-        add_exit(metrics, org, device, at, cells, owner, hour, levels.per_device);
+        add_exit(
+            metrics,
+            org,
+            device,
+            at,
+            cells,
+            owner,
+            hour,
+            levels.per_device,
+        );
     }
     if levels.inventory {
         add_inventory(metrics, device, at, cells, owner, hour, levels.per_device);
@@ -1027,9 +1040,10 @@ fn key_of(dataset: Dataset, dimension: Dimension) -> Option<usize> {
     match (dataset, dimension) {
         (Dataset::RuleDenials, Dimension::Rule)
         | (Dataset::Stability, Dimension::Version)
-        | (Dataset::ApiUsage | Dataset::WebhookDeliveries | Dataset::DnsListHealth, Dimension::Kind) => {
-            Some(2)
-        }
+        | (
+            Dataset::ApiUsage | Dataset::WebhookDeliveries | Dataset::DnsListHealth,
+            Dimension::Kind,
+        ) => Some(2),
         (
             _,
             Dimension::Kind

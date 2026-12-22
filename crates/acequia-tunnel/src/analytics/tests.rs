@@ -329,8 +329,7 @@ fn exit_and_inventory(version: u32, from_hour: u32) -> AnalyticsPolicy {
 #[test]
 fn exit_nodes_inventory_and_starts_fill_their_sections() {
     use acequia_core::control::analytics::{
-        COMPONENT_SERVICE, FORM_DESKTOP, OS_LINUX, PRODUCT_CLIENT, SCOPE_EXIT_SERVE,
-        SCOPE_EXIT_USE,
+        COMPONENT_SERVICE, FORM_DESKTOP, OS_LINUX, PRODUCT_CLIENT, SCOPE_EXIT_SERVE, SCOPE_EXIT_USE,
     };
     use acequia_core::{DeviceId, LocalId, OrgId};
     let exit = DeviceId::new(OrgId::from([4; 32]), LocalId::from([9; 16]));

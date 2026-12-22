@@ -50,7 +50,9 @@ impl Shared {
     ) -> Self {
         let model = acequia_tunnel::status::Shared::new(core, resolver, logs);
         {
-            use acequia_core::control::analytics::{COMPONENT_SERVICE, FORM_DESKTOP, PRODUCT_CLIENT};
+            use acequia_core::control::analytics::{
+                COMPONENT_SERVICE, FORM_DESKTOP, PRODUCT_CLIENT,
+            };
             model
                 .analytics()
                 .set_inventory(acequia_tunnel::analytics::inventory_facts(

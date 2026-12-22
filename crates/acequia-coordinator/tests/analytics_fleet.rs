@@ -147,7 +147,11 @@ impl Person {
         }
     }
 
-    async fn query(&self, admin: &Admin, query: AnalyticsQuery) -> Result<AnalyticsResult, AdminError> {
+    async fn query(
+        &self,
+        admin: &Admin,
+        query: AnalyticsQuery,
+    ) -> Result<AnalyticsResult, AdminError> {
         match self.call(admin, AdminCall::AnalyticsQuery(query)).await? {
             AdminReply::AnalyticsResult(result) => Ok(*result),
             other => panic!("{other:?}"),
@@ -391,7 +395,11 @@ async fn exit_and_inventory_follow_their_domains_and_people(h: Harness) {
     let stability = olga
         .query(
             &admin,
-            day_query(&h, Dataset::Stability, &[Dimension::Kind, Dimension::Version]),
+            day_query(
+                &h,
+                Dataset::Stability,
+                &[Dimension::Kind, Dimension::Version],
+            ),
         )
         .await
         .unwrap();
@@ -585,7 +593,12 @@ async fn coordinator_facts_are_rolled_up(h: Harness) {
         },
     )
     .await
-    .map(|reply| assert!(matches!(reply, AdminReply::TokenCreated(TokenCreated::Active { .. }))))
+    .map(|reply| {
+        assert!(matches!(
+            reply,
+            AdminReply::TokenCreated(TokenCreated::Active { .. })
+        ))
+    })
     .unwrap();
     olga.call(&admin, AdminCall::DeviceRevoke { device: server })
         .await
@@ -619,7 +632,11 @@ async fn coordinator_facts_are_rolled_up(h: Harness) {
     let devices = olga
         .query(
             &admin,
-            day_query(&h, Dataset::PostureDevice, &[Dimension::Device, Dimension::Check]),
+            day_query(
+                &h,
+                Dataset::PostureDevice,
+                &[Dimension::Device, Dimension::Check],
+            ),
         )
         .await
         .unwrap();
@@ -668,16 +685,25 @@ async fn coordinator_facts_are_rolled_up(h: Harness) {
         .unwrap();
     assert_eq!(at_key(&invites, "guest", "created"), Some(1));
     let tokens = olga
-        .query(&admin, day_query(&h, Dataset::ApiTokens, &[Dimension::Kind]))
+        .query(
+            &admin,
+            day_query(&h, Dataset::ApiTokens, &[Dimension::Kind]),
+        )
         .await
         .unwrap();
     assert_eq!(at_key(&tokens, "created", "count"), Some(1));
     assert_eq!(at_key(&tokens, "claimed", "count"), Some(1));
     let audit = olga
-        .query(&admin, day_query(&h, Dataset::AdminAudit, &[Dimension::Kind]))
+        .query(
+            &admin,
+            day_query(&h, Dataset::AdminAudit, &[Dimension::Kind]),
+        )
         .await
         .unwrap();
-    assert!(at_key(&audit, "settings.set", "count").is_some(), "{audit:?}");
+    assert!(
+        at_key(&audit, "settings.set", "count").is_some(),
+        "{audit:?}"
+    );
     let versions = olga
         .query(
             &admin,
@@ -685,10 +711,16 @@ async fn coordinator_facts_are_rolled_up(h: Harness) {
         )
         .await
         .unwrap();
-    assert!(at_key(&versions, "analytics", "versions").unwrap() >= 1, "{versions:?}");
+    assert!(
+        at_key(&versions, "analytics", "versions").unwrap() >= 1,
+        "{versions:?}"
+    );
     assert_eq!(at_key(&versions, "rule", "versions"), Some(1));
     let calls = olga
-        .query(&admin, day_query(&h, Dataset::AdminCalls, &[Dimension::Kind]))
+        .query(
+            &admin,
+            day_query(&h, Dataset::AdminCalls, &[Dimension::Kind]),
+        )
         .await
         .unwrap();
     assert!(
@@ -867,7 +899,10 @@ async fn the_catalog_lists_every_dataset_and_days_export_as_parquet(h: Harness) 
         .iter()
         .map(|column| column.name().to_owned())
         .collect();
-    assert_eq!(columns, ["time", "group", "group_label", "kind", "devices", "people"]);
+    assert_eq!(
+        columns,
+        ["time", "group", "group_label", "kind", "devices", "people"]
+    );
     assert!(reader.metadata().file_metadata().num_rows() > 0);
     let (status, _, csv) = get(&format!("/api/v1/analytics/exports/inventory/{date}.csv")).await;
     assert_eq!(status, 200);
@@ -993,7 +1028,9 @@ async fn costs(h: Harness, devices: usize) {
         Dataset::LockCoverage,
         Dataset::AdminAudit,
     ] {
-        olga.query(&admin, day_query(&h, dataset, &[])).await.unwrap();
+        olga.query(&admin, day_query(&h, dataset, &[]))
+            .await
+            .unwrap();
     }
     println!("six day queries {:?}", start.elapsed());
     h.clock.advance(86_400);

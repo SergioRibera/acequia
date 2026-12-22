@@ -7,15 +7,14 @@ use std::collections::HashMap;
 
 use acequia_core::control::admin::{
     ALERTS_MAX, AdminError, AdminReply, AlertSpec, AnalyticsDomainsSpec, AnalyticsDomainsView,
-    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView,
-    AnalyticsQuery, AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView,
-    Change, Column, Coverage, Dataset, Dimension, ExportDay, Field, Granularity, HOURLY_DAYS,
-    K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX, RETENTION_DAYS, Role, Tier,
+    AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView, AnalyticsQuery, AnalyticsResult,
+    AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView, Change, Column, Coverage, Dataset,
+    Dimension, ExportDay, Field, Granularity, HOURLY_DAYS, K_RANGE, QUERY_DAYS_MAX,
+    RESULT_ROWS_MAX, RETENTION_DAYS, Role, Tier,
 };
 use acequia_core::control::analytics::{
     DOMAIN_CONNECTIVITY, DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY, DOMAIN_TRAFFIC, DnsLevel,
-    HourStamp, PURPOSE_MAX,
-    TrafficLevel,
+    HourStamp, PURPOSE_MAX, TrafficLevel,
 };
 use acequia_core::{AlertId, GroupId};
 use acequia_policy::rules::{RuleEntry, RuleSet, Target};

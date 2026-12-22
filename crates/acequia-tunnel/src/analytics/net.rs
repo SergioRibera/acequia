@@ -11,12 +11,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use acequia_core::control::analytics::{
-    COMPONENTS_MAX, ConnectivityHour, DROPPED_SENDERS_MAX, DnsLevel,
-    DroppedSender, EXITS_USED_MAX, ExitServingHour, ExitUseHour, ExitUsed, GROUP_PAIRS_MAX,
-    GroupPairsHour, GroupTraffic, HourReport, InventoryFacts, OFFLINE_BUCKETS, PolicyHour,
-    RTT_BUCKETS, RULE_HITS_MAX, RuleHit, RuleTags, SCOPE_EXIT_SERVE, SCOPE_EXIT_USE,
-    SERVED_PORTS_MAX, Section, ServedPort, ServedPortsHour, StabilityHour, TrafficHour,
-    TrafficLevel, VOLUMES_MAX, Volume, offline_bucket, rtt_bucket,
+    COMPONENTS_MAX, ConnectivityHour, DROPPED_SENDERS_MAX, DnsLevel, DroppedSender, EXITS_USED_MAX,
+    ExitServingHour, ExitUseHour, ExitUsed, GROUP_PAIRS_MAX, GroupPairsHour, GroupTraffic,
+    HourReport, InventoryFacts, OFFLINE_BUCKETS, PolicyHour, RTT_BUCKETS, RULE_HITS_MAX, RuleHit,
+    RuleTags, SCOPE_EXIT_SERVE, SCOPE_EXIT_USE, SERVED_PORTS_MAX, Section, ServedPort,
+    ServedPortsHour, StabilityHour, TrafficHour, TrafficLevel, VOLUMES_MAX, Volume, offline_bucket,
+    rtt_bucket,
 };
 use acequia_core::{DeviceId, GroupId, InboundRule, RuleId};
 use acequia_ipc::{Dials, Drops, PeerPath};
@@ -300,7 +300,9 @@ impl NetHour {
     pub(crate) fn inventory(&mut self, facts: Option<&InventoryFacts>, stability: &StabilityHour) {
         if let Some(facts) = facts {
             self.facts = Some(facts.clone());
-            self.stability.client_version.clone_from(&facts.client_version);
+            self.stability
+                .client_version
+                .clone_from(&facts.client_version);
         }
         self.stability.starts = self.stability.starts.saturating_add(stability.starts);
         for crashes in &stability.crashes {

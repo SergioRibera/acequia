@@ -425,10 +425,9 @@ impl TunnelNode {
         let shared = driver.shared();
         {
             use acequia_core::control::analytics::{COMPONENT_TUNNEL, FORM_PHONE, PRODUCT_MOBILE};
-            shared.analytics().record_start(
-                COMPONENT_TUNNEL,
-                &crate::analytics::crash_times(&crash_dir),
-            );
+            shared
+                .analytics()
+                .record_start(COMPONENT_TUNNEL, &crate::analytics::crash_times(&crash_dir));
             let analytics = Arc::clone(&shared);
             tokio::spawn(async move {
                 let platform = platform_host.platform().await;

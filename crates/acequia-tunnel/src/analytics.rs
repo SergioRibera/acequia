@@ -32,8 +32,7 @@ use acequia_core::control::analytics::{
     AnalyticsPolicy, AnalyticsReport, ComponentCrashes, DOMAIN_CONNECTIVITY, DOMAIN_DNS,
     DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY, DOMAIN_TRAFFIC, DOMAINS_MAX, DnsDomainsHour,
     DnsHour, DnsLevel, DomainCount, HourReport, HourStamp, InventoryFacts, LISTS_MAX, ListCount,
-    OVERRIDES_MAX, OverrideCount, REPORT_HOURS_MAX, RuleTags, Section, StabilityHour,
-    TrafficLevel,
+    OVERRIDES_MAX, OverrideCount, REPORT_HOURS_MAX, RuleTags, Section, StabilityHour, TrafficLevel,
 };
 
 mod inventory;
@@ -422,10 +421,10 @@ impl Inner {
                 (inventory, v6),
             ]
             .into_iter()
-                .filter(|(level, _)| *level > 0)
-                .map(|(_, version)| version)
-                .max()
-                .unwrap_or(v1),
+            .filter(|(level, _)| *level > 0)
+            .map(|(_, version)| version)
+            .max()
+            .unwrap_or(v1),
         )
     }
 

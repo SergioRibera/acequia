@@ -226,7 +226,9 @@ impl<C: Clock> Coordinator<C> {
             .iter()
             .map(|row| org_row(&row.action, "", &[1]))
             .collect();
-        store.replace_day(org, day, Dataset::AdminAudit, rows).await?;
+        store
+            .replace_day(org, day, Dataset::AdminAudit, rows)
+            .await?;
 
         // INT-1: API calls per token, route and status class.
         let rows = calls
@@ -279,7 +281,9 @@ impl<C: Clock> Coordinator<C> {
             count(token.revoked_at, "revoked");
             count(token.expires_at.filter(|at| *at <= now), "expired");
         }
-        store.replace_day(org, day, Dataset::ApiTokens, rows).await?;
+        store
+            .replace_day(org, day, Dataset::ApiTokens, rows)
+            .await?;
 
         // POL-4: policy versions by what they changed.
         let rows = versions
@@ -356,13 +360,23 @@ impl<C: Clock> Coordinator<C> {
                 .iter()
                 .filter(|owner| person.get(owner).is_some_and(|p| p.linked))
                 .count();
-            let role_holders = owners.iter().filter(|owner| holders.contains(owner)).count();
+            let role_holders = owners
+                .iter()
+                .filter(|owner| holders.contains(owner))
+                .count();
             let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
             rows.push(SnapshotRow {
                 group: *group,
                 values: Values {
                     peak: count(role_holders),
-                    ..Values::of(&[0, 0, 0, count(people_in), count(placeholders), count(linked)])
+                    ..Values::of(&[
+                        0,
+                        0,
+                        0,
+                        count(people_in),
+                        count(placeholders),
+                        count(linked),
+                    ])
                 },
                 ..SnapshotRow::default()
             });

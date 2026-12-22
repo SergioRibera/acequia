@@ -13,9 +13,9 @@
 //! notices through its router, on whatever replica the sessions are.
 
 mod analytics;
-mod facts;
 mod api;
 mod changes;
+mod facts;
 mod posture;
 mod previews;
 mod requests;

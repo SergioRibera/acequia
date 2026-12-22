@@ -29,9 +29,9 @@ use std::sync::Mutex;
 
 use acequia_core::control::admin::{AnalyticsSettingsSpec, SENSITIVE_RETENTION_MAX};
 use acequia_core::control::analytics::{
-    AnalyticsPolicy, DOMAIN_CONNECTIVITY, DOMAIN_DNS, DOMAIN_EXIT, DOMAIN_INVENTORY,
-    DOMAIN_POLICY, DOMAIN_TRAFFIC, DnsLevel,
-    DomainLevel, HourStamp, READERS_AUDITORS, READERS_NETWORK_ADMINS, READERS_OWNERS,
+    AnalyticsPolicy, DOMAIN_CONNECTIVITY, DOMAIN_DNS, DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY,
+    DOMAIN_TRAFFIC, DnsLevel, DomainLevel, HourStamp, READERS_AUDITORS, READERS_NETWORK_ADMINS,
+    READERS_OWNERS,
 };
 use acequia_core::{BlocklistFormat, OrgSigningKey, UserId};
 use sqlx::any::{AnyConnectOptions, AnyPoolOptions};
