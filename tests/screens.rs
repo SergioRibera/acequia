@@ -214,6 +214,60 @@ fn member_exit_node() {
     h.shot("M22-confirmar-exit-node");
 }
 
+/// What the filter blocked on this device (not in the Penpot file).
+#[test]
+fn member_dns_history() {
+    let tab = || Some((Tab::Dns, Route::Dns));
+    let all = || Some((Tab::Dns, Route::DnsHistory));
+    let recent = &["ads.tracker.example", "12 veces, lists.acme.example"];
+    shoot("DH01-dns-historial", member(tab()), |_| {}, recent);
+    let mut h = shoot(
+        "DH02-dns-lo-bloqueado",
+        member(all()),
+        |_| {},
+        &["Lo bloqueado", "cloudflare-dns.com", "10 de 10"],
+    );
+    h.click_header_action();
+    assert!(h.has("¿Borrar lo bloqueado?"));
+    h.shot("DH03-dns-borrar-historial");
+    shoot(
+        "DH04-dns-sin-guardar",
+        member(tab()),
+        |b| b.with_world(|w| w.dns_history_off()),
+        &["No se guarda qué se bloqueó. Activá Guardar lo bloqueado para verlo acá."],
+    );
+    shoot(
+        "DH05-mobile-dns-historial",
+        phone(member(tab())),
+        |_| {},
+        recent,
+    );
+    shoot(
+        "DH06-mobile-dns-lo-bloqueado",
+        phone(member(all())),
+        |_| {},
+        &["Lo bloqueado", "cloudflare-dns.com"],
+    );
+    shoot(
+        "DH07-dns-historial-oscuro",
+        dark(member(tab())),
+        |_| {},
+        recent,
+    );
+    shoot(
+        "DH08-mobile-dns-historial-oscuro",
+        dark(phone(member(tab()))),
+        |_| {},
+        recent,
+    );
+    shoot(
+        "DH09-dns-lo-bloqueado-oscuro",
+        dark(member(all())),
+        |_| {},
+        &["Lo bloqueado"],
+    );
+}
+
 #[test]
 fn member_dns() {
     shoot(
@@ -226,7 +280,7 @@ fn member_dns() {
         "M15-dns-sin-bloqueos",
         member(Some((Tab::Dns, Route::Dns))),
         |b| b.with_world(|w| w.dns_empty()),
-        &["Nada bloqueado en 24 h"],
+        &["Nada bloqueado todavía"],
     );
     shoot(
         "M16-dns-exigido",

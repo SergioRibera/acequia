@@ -18,20 +18,20 @@ pub use networks::{DemoNetwork, LIMIT as NETWORK_LIMIT};
 
 use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
-    Account, AdminOverview, AdminRoles, Ago, BlockList, BlockedDomain, Change, ChangeRequest,
-    Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceId, DeviceKind, DevicePosture,
-    Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsGroupRow, DnsInfo, DnsProfile, Effect, Enrollment,
-    ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview,
-    Field, FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
-    InfraNode, Infrastructure, Invite, InviteFor, InviteId, InviteInfo, InviteMembership,
-    InviteState, InviteUses, JoinProblem, ListTone, Mailbox, Moment, MyDevice, NetworkId, Networks,
-    NewInvite, NewProvider, Notice, OrgSettings, Peer, PeerAccess, PeerDetail, PeerPath,
-    PendingAction, PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview,
-    Protocol, Provider, RequestDetail, RequestId, RequestStatus, Role, RoleDetail, RoleMember,
-    RoleSummary, Rule, RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit, SearchResults,
-    Selector, SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, SwitchOutcome,
-    SwitchProgress, Target, TargetKind, UserDetail, UserId, UserState, UserSummary, Verdict,
-    Warning,
+    Account, AdminOverview, AdminRoles, Ago, BlockList, BlockedBy, BlockedDomain, Change,
+    ChangeRequest, Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceId, DeviceKind,
+    DevicePosture, Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsGroupRow, DnsHistory, DnsInfo,
+    DnsProfile, Effect, Enrollment, ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Feature,
+    Federation, FederationPreview, Field, FieldError, GroupDetail, GroupId, GroupSummary,
+    HistoryFilter, IdentitySettings, Impact, InfraNode, Infrastructure, Invite, InviteFor,
+    InviteId, InviteInfo, InviteMembership, InviteState, InviteUses, JoinProblem, ListTone,
+    Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite, NewProvider, Notice, OrgSettings,
+    Peer, PeerAccess, PeerDetail, PeerPath, PendingAction, PickScope, PolicyVersion, PortRange,
+    PostureCheck, PostureItem, Preview, Protocol, Provider, RequestDetail, RequestId,
+    RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind,
+    RuleList, Schedule, SearchHit, SearchResults, Selector, SelfExplanation, Share, ShareId,
+    StaleInfo, Status, Submitted, SwitchOutcome, SwitchProgress, Target, TargetKind, UserDetail,
+    UserId, UserState, UserSummary, Verdict, Warning,
 };
 use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
@@ -1191,28 +1191,7 @@ impl World {
                 blocked_day: 128,
                 blocked: 128,
                 queries: 3_112,
-                recent: vec![
-                    BlockedDomain {
-                        domain: "ads.tracker.example".into(),
-                        category: "Publicidad".into(),
-                        when: Ago(60),
-                    },
-                    BlockedDomain {
-                        domain: "telemetry.vendor.example".into(),
-                        category: "Rastreo".into(),
-                        when: Ago(240),
-                    },
-                    BlockedDomain {
-                        domain: "dns.google (DoH)".into(),
-                        category: "DNS externo del navegador".into(),
-                        when: Ago(720),
-                    },
-                    BlockedDomain {
-                        domain: "malware-cdn.example".into(),
-                        category: "Malware".into(),
-                        when: Ago(3_600),
-                    },
-                ],
+                history: Some(demo_dns_history()),
             },
             account,
             approvals,
@@ -1832,7 +1811,40 @@ impl Backend for MockBackend {
     }
 
     fn dns(&self) -> Pending<DnsInfo> {
-        self.read(|w| w.dns.clone())
+        self.read(|w| {
+            let mut dns = w.dns.clone();
+            if let Some(history) = &mut dns.history {
+                history.names.truncate(5);
+            }
+            dns
+        })
+    }
+
+    fn dns_history(&self) -> Pending<DnsHistory> {
+        self.read(|w| w.dns.history.clone().unwrap_or_default())
+    }
+
+    fn clear_dns_history(&self) -> Pending<()> {
+        self.change(|w| {
+            if let Some(history) = &mut w.dns.history {
+                history.names.clear();
+                history.total = 0;
+            }
+            Ok(())
+        })
+    }
+
+    fn set_dns_history_recording(&self, recording: bool) -> Pending<()> {
+        self.change(move |w| {
+            if let Some(history) = &mut w.dns.history {
+                history.recording = recording;
+                if !recording {
+                    history.names.clear();
+                    history.total = 0;
+                }
+            }
+            Ok(())
+        })
     }
 
     fn set_dns_enabled(&self, enabled: bool) -> Pending<()> {
@@ -3499,8 +3511,24 @@ impl MockWorld<'_> {
     pub const fn dns_enforced(&mut self, enforced: bool) {
         self.0.dns.enforced = enforced;
     }
+    /// Nothing blocked yet.
+    pub fn dns_history_empty(&mut self) {
+        if let Some(history) = &mut self.0.dns.history {
+            history.names.clear();
+            history.total = 0;
+        }
+    }
+    /// Blocked names are not recorded.
+    pub fn dns_history_off(&mut self) {
+        self.0.dns.history = Some(DnsHistory::default());
+    }
+    /// This person may not read the blocked names (another account's
+    /// device).
+    pub fn dns_history_hidden(&mut self) {
+        self.0.dns.history = None;
+    }
     pub fn dns_empty(&mut self) {
-        self.0.dns.recent.clear();
+        self.dns_history_empty();
         self.0.dns.blocked_day = 0;
         self.0.dns.blocked = 0;
         self.0.dns.queries = 214;
@@ -3678,5 +3706,56 @@ fn mock_diagnostics(w: &World, include_names: bool) -> acequia_ipc::diagnostics:
         errors: vec!["1766300001 WARN acequia_session: coordinator slow to answer".to_owned()],
         crashes: Vec::new(),
         exits: Vec::new(),
+    }
+}
+
+/// The names the boards show blocked, newest first.
+fn demo_dns_history() -> DnsHistory {
+    let list = |host: &str| BlockedBy::List(host.to_owned());
+    let names = [
+        ("ads.tracker.example", list("lists.acme.example"), 60, 12),
+        (
+            "telemetry.vendor.example",
+            list("lists.acme.example"),
+            240,
+            48,
+        ),
+        ("dns.google", BlockedBy::Local, 720, 3),
+        (
+            "malware-cdn.example",
+            list("threats.acme.example"),
+            3_600,
+            1,
+        ),
+        ("pixel.adnet.example", list("lists.acme.example"), 5_400, 7),
+        ("metrics.app.example", list("lists.acme.example"), 9_000, 22),
+        ("beacon.shop.example", list("lists.acme.example"), 30_000, 2),
+        (
+            "cdn.trackers.example",
+            list("lists.acme.example"),
+            90_000,
+            5,
+        ),
+        (
+            "phish-login.example",
+            list("threats.acme.example"),
+            200_000,
+            1,
+        ),
+        ("cloudflare-dns.com", BlockedBy::Local, 300_000, 4),
+    ];
+    let names: Vec<BlockedDomain> = names
+        .into_iter()
+        .map(|(domain, blocked_by, ago, count)| BlockedDomain {
+            domain: domain.to_owned(),
+            blocked_by,
+            when: Ago(ago),
+            count,
+        })
+        .collect();
+    DnsHistory {
+        recording: true,
+        total: u32::try_from(names.len()).unwrap_or(u32::MAX),
+        names,
     }
 }

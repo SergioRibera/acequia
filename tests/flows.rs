@@ -178,6 +178,54 @@ fn dns_pause_and_unblock_request() {
 }
 
 #[test]
+fn dns_history_see_all_search_clear_and_turn_off() {
+    let mut h = Harness::new(opts(Scenario::Member, None));
+    h.click("DNS");
+    // The latest five names, how often and what blocked them.
+    assert!(h.has("ads.tracker.example"), "{:?}", h.texts());
+    assert!(h.has("12 veces, lists.acme.example"), "{:?}", h.texts());
+    assert!(h.has("3 veces, regla local"), "{:?}", h.texts());
+    assert!(h.has("hace 1 min"), "{:?}", h.texts());
+    assert!(!h.has("cloudflare-dns.com"), "only the latest five");
+    h.scroll(180., 300., -300.);
+    h.click("Ver todo");
+    assert!(h.has("Lo bloqueado"), "{:?}", h.texts());
+    assert!(h.has("cloudflare-dns.com"), "{:?}", h.texts());
+    assert!(h.has("10 de 10"), "{:?}", h.texts());
+    h.click("Buscar dominio");
+    h.type_text("phish");
+    assert!(h.has("phish-login.example"), "{:?}", h.texts());
+    assert!(!h.has("ads.tracker.example"));
+    // Clearing asks first.
+    h.click_header_action();
+    assert!(h.has("¿Borrar lo bloqueado?"), "{:?}", h.texts());
+    h.click_last("Borrar");
+    assert!(h.has("Nada bloqueado todavía"), "{:?}", h.texts());
+    assert!(h.has("Historial borrado"), "{:?}", h.texts());
+    // Back on the tab: nothing listed, and recording can be turned off.
+    h.click("DNS");
+    assert!(h.has("Nada bloqueado todavía"), "{:?}", h.texts());
+    assert!(h.has("Se guarda solo en este equipo: no se manda a tu organización ni a nadie."));
+    h.click_toggle_of("Guardar lo bloqueado");
+    assert!(h.has_part("No se guarda qué se bloqueó"), "{:?}", h.texts());
+    h.click_toggle_of("Guardar lo bloqueado");
+    assert!(h.has("Nada bloqueado todavía"), "{:?}", h.texts());
+}
+
+#[test]
+fn dns_history_of_another_account_is_not_shown() {
+    let mut h = Harness::with(opts(Scenario::Member, None), |b| {
+        b.with_world(|w| {
+            w.dns_history_hidden();
+        });
+    });
+    h.click("DNS");
+    assert!(h.has("Qué se bloqueó lo ve solo quien administra este equipo."));
+    assert!(!h.has("Guardar lo bloqueado"));
+    assert!(!h.has("ads.tracker.example"));
+}
+
+#[test]
 fn settings_theme_autostart_and_logout() {
     let mut h = Harness::new(opts(Scenario::Member, None));
     h.click("Ajustes");
