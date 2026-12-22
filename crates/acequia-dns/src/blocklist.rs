@@ -5,6 +5,8 @@
 mod parse;
 pub(crate) mod set;
 
+use std::sync::Arc;
+
 use acequia_core::{BlocklistFormat, BlocklistRef};
 
 use self::set::RuleSet;
@@ -16,6 +18,17 @@ pub struct Blocklist {
     pub(crate) block: RuleSet,
     pub(crate) allow: RuleSet,
     skipped: usize,
+    origin: Option<Arc<str>>,
+}
+
+/// What blocked a name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BlockSource {
+    /// A pinned list, by the origin of its URL (`scheme://host[:port]`).
+    List(Arc<str>),
+    /// A rule of this device: the public DNS-over-HTTPS endpoints, or a
+    /// list configured locally.
+    Local,
 }
 
 /// Why list content was rejected.
@@ -56,7 +69,26 @@ impl Blocklist {
             block: parsed.block,
             allow: parsed.allow,
             skipped: parsed.skipped,
+            origin: None,
         }
+    }
+
+    /// Names where the list comes from, as shown to the person whose
+    /// lookups it blocks: the origin of its URL (`scheme://host[:port]`,
+    /// never its path, which may carry a token). A list without one is a
+    /// local rule ([`BlockSource::Local`]).
+    #[must_use]
+    pub fn with_origin(mut self, origin: impl Into<Arc<str>>) -> Self {
+        self.origin = Some(origin.into());
+        self
+    }
+
+    /// What blocking a name with this list is attributed to.
+    #[must_use]
+    pub fn source(&self) -> BlockSource {
+        self.origin.as_ref().map_or(BlockSource::Local, |origin| {
+            BlockSource::List(Arc::clone(origin))
+        })
     }
 
     /// Number of blocking rules.

@@ -9,6 +9,9 @@
 //!   on truncation, retries, failover and response validation.
 //! - **Filtering** ([`Filter`]): coordinator-pinned [`Blocklist`]s, local
 //!   allowlist, public DoH endpoints, and the Firefox canary.
+//! - **Block history** ([`BlockHistory`]): the names the filter blocked,
+//!   kept on the device for the person using it, fed through one
+//!   [`BlockSink`] hook that other consumers can share.
 //! - **Cache** honoring TTLs, with negative caching (RFC 2308).
 //! - **Server**: UDP + TCP listener with limits and graceful shutdown.
 //! - **Fetcher** (feature `fetch`): downloads pinned lists, verifies them and
@@ -72,12 +75,13 @@ mod cache;
 mod fetch;
 mod filter;
 mod forward;
+mod history;
 mod resolver;
 mod server;
 mod stats;
 mod zone;
 
-pub use blocklist::{Blocklist, BlocklistError};
+pub use blocklist::{BlockSource, Blocklist, BlocklistError};
 pub use cache::CacheConfig;
 #[cfg(feature = "fetch")]
 pub use fetch::{Destinations, FetchConfig, FetchError, Fetcher, Loaded, UrlOrigin};
@@ -86,6 +90,7 @@ pub use filter::{
     InvalidRuleName,
 };
 pub use forward::{ForwardConfig, Upstreams};
+pub use history::{BlockEvent, BlockHistory, BlockSink, BlockSinks, BlockedName, HistoryLimits};
 pub use resolver::{MeshLookup, Resolver, ResolverConfig, Transport};
 pub use server::{RateLimit, Server, ServerConfig, ServerError};
 pub use stats::Stats;
