@@ -524,4 +524,6 @@ async fn a_relayed_session_moves_to_the_lan() {
     alpha.kill();
     beta.kill();
     control.stop().await;
+    // The tests that follow in this namespace use the same subnets.
+    run("iptables", &["-t", "nat", "-F", "INPUT"]);
 }
