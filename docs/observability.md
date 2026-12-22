@@ -1,7 +1,11 @@
 # Observability
 
-Status: proposal. Nothing here is implemented. Once a part is approved it goes
-into the decision log in `AGENTS.md`, like every other settled decision.
+Status: proposal. Once a part is approved it goes into the decision log in
+`AGENTS.md`, like every other settled decision. Implemented so far: the
+coordinator's operations metrics on a `[metrics]` listener of its own and
+the client service's local `status --metrics`, with a registry and encoder
+in acequia until sismo has them (docs/ops/metrics.md; decision log,
+2026-12-21).
 
 This document covers four things. First, how every acequia binary is
 instrumented with sismo (the `AGENTS.md` rule: "Performance and logs are

@@ -79,6 +79,32 @@ pub struct PathInfo {
 pub trait PeerPaths: Send + Sync {
     /// The path to `peer` now.
     fn path(&self, peer: DeviceId) -> PathInfo;
+
+    /// What the transport dropped and dialed so far (nothing for data
+    /// planes that keep no such counters).
+    fn counters(&self) -> DataPlaneCounters {
+        DataPlaneCounters::default()
+    }
+}
+
+/// Drops and dials of a data plane, as [`PeerPaths::counters`] reads
+/// them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DataPlaneCounters {
+    /// Packets from keys the view does not hold.
+    pub dropped_unknown: u64,
+    /// Packets to peers the view does not hold.
+    pub dropped_not_allowed: u64,
+    /// Packets dropped while waiting for a session.
+    pub dropped_pending: u64,
+    /// Packets the transport refused to send.
+    pub dropped_send: u64,
+    /// Sessions opened directly.
+    pub direct_dials: u64,
+    /// Sessions opened through the relay.
+    pub relayed_dials: u64,
+    /// Dials that reached the peer neither way.
+    pub failed_dials: u64,
 }
 
 /// What a node's data plane starts from.

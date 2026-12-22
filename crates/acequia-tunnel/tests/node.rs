@@ -520,6 +520,26 @@ async fn two_phones_talk_resolve_and_filter_through_the_tunnel_core() {
         Reply::Pong(pong) => assert_eq!(pong.rtt, None),
         other => panic!("not a pong: {other:?}"),
     }
+    // The counters saw it: packets and bytes both ways, the filter's
+    // drop at b, a direct path to the peer. Counts only.
+    match a.request(Request::Metrics).await {
+        Reply::Metrics(Some(metrics)) => {
+            assert!(
+                metrics.packets_sent >= 1 && metrics.bytes_sent >= 40,
+                "{metrics:?}"
+            );
+            assert!(metrics.packets_received >= 1, "{metrics:?}");
+            assert!(metrics.bytes_received >= 40, "{metrics:?}");
+            assert_eq!(metrics.paths.direct, 1, "{metrics:?}");
+        }
+        other => panic!("no metrics: {other:?}"),
+    }
+    match b.request(Request::Metrics).await {
+        Reply::Metrics(Some(metrics)) => {
+            assert!(metrics.drops.filtered >= 1, "{metrics:?}");
+        }
+        other => panic!("no metrics: {other:?}"),
+    }
 
     // A query to the stub inside the tunnel is answered as a packet from
     // the stub: b's name, with b's IPv4 alias as a knows it.

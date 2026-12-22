@@ -149,6 +149,9 @@ const PRUNE_INTERVAL: Duration = Duration::from_hours(24);
 /// How often a replica looks for due webhook deliveries.
 const WEBHOOK_POLL: Duration = Duration::from_secs(1);
 
+/// How often the sockets' own counters are copied into the metrics.
+const SOCKET_SAMPLE: Duration = Duration::from_secs(5);
+
 /// Limits and timers of the control server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerConfig {
@@ -414,9 +417,14 @@ impl<C: Clock + 'static> Server<C> {
                     public: *key.public(),
                     private: *key.secret(),
                 };
-                let relay = relay::Relay::bind(keypair, settings, Arc::clone(&router))
-                    .await
-                    .map_err(|source| ServeError::Relay { addr, source })?;
+                let relay = relay::Relay::bind(
+                    keypair,
+                    settings,
+                    Arc::clone(&router),
+                    Arc::clone(coordinator.metrics()),
+                )
+                .await
+                .map_err(|source| ServeError::Relay { addr, source })?;
                 Some(relay)
             }
         };
@@ -552,6 +560,7 @@ impl<C: Clock + 'static> Server<C> {
         };
         tracing::info!("control server running");
         let mut shutdown = std::pin::pin!(shutdown);
+        let mut sample = sample_ticks();
         let result = loop {
             // Events before frames: zudp emits `Migrated` before it delivers
             // frames from the new address, and a frame handled first would
@@ -571,6 +580,7 @@ impl<C: Clock + 'static> Server<C> {
                 Some(peer) = dials.recv() => dispatcher.dialed(&socket, peer),
                 // Finished writers only need reaping; their links are gone.
                 Some(_) = dispatcher.link_writers.join_next() => {}
+                _ = sample.tick() => dispatcher.sample(&socket),
             }
         };
         dispatcher.close_all().await;
@@ -627,7 +637,22 @@ struct Pending {
     identified: Arc<AtomicBool>,
 }
 
+/// Ticks at which a socket's own counters are copied into the metrics.
+fn sample_ticks() -> tokio::time::Interval {
+    let mut ticks = tokio::time::interval(SOCKET_SAMPLE);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticks
+}
+
 impl<C: Clock + 'static> Dispatcher<C> {
+    /// Copies the control socket's counters into the metrics.
+    fn sample(&self, socket: &ZudpSocket<RawBytes>) {
+        self.shared
+            .coordinator
+            .metrics()
+            .sample_control_socket(socket.engine_stats());
+    }
+
     fn frame(&mut self, socket: &ZudpSocket<RawBytes>, peer: PeerAddr, frame: Bytes) {
         if !self.sessions.contains_key(&peer) && !self.links.contains_key(&peer) {
             // Frames can overtake the `Connected` event.
@@ -652,6 +677,11 @@ impl<C: Clock + 'static> Dispatcher<C> {
         };
         if let Err(mpsc::error::TrySendError::Full(_)) = slot.inbox.try_send(Input::Frame(frame)) {
             tracing::warn!(session = %slot.id, "session queue full; closing it");
+            self.shared
+                .coordinator
+                .metrics()
+                .sessions_refused
+                .inc(["queue_full"]);
             self.drop_session(peer);
         }
     }
@@ -713,6 +743,11 @@ impl<C: Clock + 'static> Dispatcher<C> {
         }
         if !self.make_room(Source::from(peer)) {
             self.stats.rejected_sessions.fetch_add(1, Ordering::Relaxed);
+            self.shared
+                .coordinator
+                .metrics()
+                .sessions_refused
+                .inc(["full"]);
             tracing::warn!("session limit reached; dropping a handshake");
             let _known = self.shared.sender.remove_peer(peer);
             return;
@@ -743,6 +778,7 @@ impl<C: Clock + 'static> Dispatcher<C> {
             (peer, id)
         });
         self.sessions.insert(peer, Slot { id, inbox });
+        self.shared.coordinator.metrics().handshakes.inc();
         self.stats
             .sessions
             .store(self.sessions.len(), Ordering::Relaxed);
@@ -794,6 +830,11 @@ impl<C: Clock + 'static> Dispatcher<C> {
     fn evict(&mut self, id: SessionId) {
         if let Some(pending) = self.unidentified.remove(&id) {
             self.stats.evicted_sessions.fetch_add(1, Ordering::Relaxed);
+            self.shared
+                .coordinator
+                .metrics()
+                .sessions_refused
+                .inc(["evicted"]);
             tracing::debug!(session = %id, "unidentified session evicted for a newer one");
             self.drop_session(pending.peer);
         }
@@ -883,6 +924,11 @@ impl<C: Clock + 'static> Dispatcher<C> {
             let _known = writer.sender.remove_peer(peer);
         });
         self.links.insert(peer, task);
+        self.shared
+            .coordinator
+            .metrics()
+            .replica_links
+            .set_count(self.links.len());
         self.shared.router.link_up(peer, out, endpoints);
         tracing::debug!("replica link opened");
     }
@@ -892,6 +938,11 @@ impl<C: Clock + 'static> Dispatcher<C> {
         if let Some(writer) = self.links.remove(&peer) {
             writer.abort();
             self.shared.router.link_down(peer);
+            self.shared
+                .coordinator
+                .metrics()
+                .replica_links
+                .set_count(self.links.len());
         }
     }
 
@@ -936,8 +987,15 @@ async fn watch_revision<C: Clock + 'static>(shared: Arc<Shared<C>>) {
                 continue;
             }
         };
+        let metrics = coordinator.metrics();
+        metrics
+            .revision_database
+            .set(i64::try_from(revision).unwrap_or(i64::MAX));
         let Some(after) = seen.filter(|&after| after < revision) else {
             seen = Some(seen.map_or(revision, |seen| seen.max(revision)));
+            metrics
+                .revision_applied
+                .set(i64::try_from(seen.unwrap_or(revision)).unwrap_or(i64::MAX));
             continue;
         };
         let (through, affected) = match coordinator.affected_since(after).await {
@@ -950,6 +1008,10 @@ async fn watch_revision<C: Clock + 'static>(shared: Arc<Shared<C>>) {
         let told = shared.router.netmap_changed(&affected);
         tracing::debug!(after, through, told, "directory revision moved");
         seen = Some(through.max(revision));
+        metrics.revision_wakes.inc();
+        metrics
+            .revision_applied
+            .set(i64::try_from(through.max(revision)).unwrap_or(i64::MAX));
     }
 }
 
@@ -996,7 +1058,15 @@ async fn deliver_webhooks<C: Clock + 'static>(shared: Arc<Shared<C>>) {
     loop {
         ticks.tick().await;
         match shared.coordinator.deliver_webhooks().await {
-            Ok(round) => deliver_notices(&shared, round.notices).await,
+            Ok(round) => {
+                let deliveries = &shared.coordinator.metrics().webhook_deliveries;
+                deliveries.add(["succeeded"], round.succeeded as u64);
+                deliveries.add(
+                    ["failed"],
+                    round.attempted.saturating_sub(round.succeeded) as u64,
+                );
+                deliver_notices(&shared, round.notices).await;
+            }
             Err(error) => tracing::warn!(%error, "cannot deliver webhooks"),
         }
     }
@@ -1017,7 +1087,11 @@ async fn deliver_notices<C: Clock>(shared: &Shared<C>, notices: Vec<Dispatch>) {
         for device in devices {
             let message = ServerMessage::Notice(Box::new(dispatch.notice.clone()));
             // Offline and overloaded sessions miss it.
-            let _missed = shared.router.deliver(device, message);
+            let result = match shared.router.deliver(device, message) {
+                Ok(()) => "delivered",
+                Err(_) => "missed",
+            };
+            shared.coordinator.metrics().notices.inc([result]);
         }
     }
 }
@@ -1063,6 +1137,12 @@ async fn heartbeat<C: Clock + 'static>(
                 continue;
             }
         };
+        // `live` lists the others; this replica is live too.
+        shared
+            .coordinator
+            .metrics()
+            .replicas
+            .set_count(live.len() + 1);
         for (replica, at) in live {
             if replica <= me || shared.router.is_linked(replica) {
                 continue;
@@ -1091,14 +1171,18 @@ async fn refresh_blocklists<C: Clock>(coordinator: Arc<Coordinator<C>>, fetcher:
     loop {
         ticks.tick().await;
         let scope = RefreshScope::Due(BLOCKLIST_REFRESH_INTERVAL);
-        match coordinator.refresh_blocklists(&fetcher, scope).await {
-            Ok(report) => {
-                if report.changed() {
-                    tracing::info!("blocklist pins changed");
-                }
+        let result = match coordinator.refresh_blocklists(&fetcher, scope).await {
+            Ok(report) if report.changed() => {
+                tracing::info!("blocklist pins changed");
+                "changed"
             }
-            Err(error) => tracing::warn!(%error, "blocklist refresh failed"),
-        }
+            Ok(_) => "unchanged",
+            Err(error) => {
+                tracing::warn!(%error, "blocklist refresh failed");
+                "failed"
+            }
+        };
+        coordinator.metrics().blocklist_refreshes.inc([result]);
     }
 }
 

@@ -576,7 +576,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::LoginStart(_)
             | Request::LinkLogin(_)
             | Request::Networks
-            | Request::Ping { .. } => Err(IpcError::Malformed),
+            | Request::Ping { .. }
+            | Request::Metrics => Err(IpcError::Malformed),
         }
     }
 

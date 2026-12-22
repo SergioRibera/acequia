@@ -155,6 +155,9 @@ pub enum Request {
         /// The peer.
         peer: DeviceId,
     },
+    /// The tunnel's counters ([`Reply::Metrics`]): local diagnostics,
+    /// never sent anywhere.
+    Metrics,
 }
 
 impl Request {
@@ -170,7 +173,8 @@ impl Request {
             | Self::InspectInvite(_)
             | Self::Networks
             | Self::CheckNetwork { .. }
-            | Self::Ping { .. } => Access::Read,
+            | Self::Ping { .. }
+            | Self::Metrics => Access::Read,
             Self::Login(_)
             | Self::Join(_)
             | Self::Enrollment(_)
@@ -256,6 +260,7 @@ impl Request {
             Self::RemoveNetwork { .. } => "remove-network",
             Self::CheckNetwork { .. } => "check-network",
             Self::Ping { .. } => "ping",
+            Self::Metrics => "metrics",
         }
     }
 }
@@ -723,6 +728,89 @@ pub enum Reply {
     Switching,
     /// For [`Request::Ping`].
     Pong(Pong),
+    /// For [`Request::Metrics`]; `None` while the tunnel is down.
+    Metrics(Option<Box<TunnelMetrics>>),
+}
+
+/// Counters of the tunnel since it came up, for `acequia status
+/// --metrics`. Counts only: no address, name or peer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunnelMetrics {
+    /// Packets handed to the data plane.
+    pub packets_sent: u64,
+    /// Packets received from peers and written to the device.
+    pub packets_received: u64,
+    /// IP bytes handed to the data plane.
+    pub bytes_sent: u64,
+    /// IP bytes received from peers and written to the device.
+    pub bytes_received: u64,
+    /// GSO super-packets read from the device and split.
+    pub segmented: u64,
+    /// Packets of exit users forwarded towards the internet.
+    pub forwarded: u64,
+    /// DNS queries answered by the stub inside the tunnel.
+    pub local_dns: u64,
+    /// Packets dropped, by reason.
+    pub drops: Drops,
+    /// Bytes waiting in the gate for a peer's introduction or lookup.
+    pub gate_held_bytes: u64,
+    /// Flows in the connection table.
+    pub conntrack_flows: u64,
+    /// Data-plane sessions dialed, by outcome.
+    pub dials: Dials,
+    /// Peers of the netmap by the path packets take now.
+    pub paths: PathCounts,
+}
+
+/// Packets the tunnel dropped, by reason.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drops {
+    /// Outbound packets to no peer.
+    pub unroutable: u64,
+    /// Frames or packets that could not be parsed.
+    pub malformed: u64,
+    /// Inbound packets with wrong addresses for their sender.
+    pub rejected: u64,
+    /// Inbound packets the filter dropped.
+    pub filtered: u64,
+    /// Frames the device refused.
+    pub write_errors: u64,
+    /// Outbound packets dropped while waiting for a peer.
+    pub held: u64,
+    /// Exit packets refused (destination not public, too many flows).
+    pub exit_refused: u64,
+    /// DNS queries to the stub dropped (queue full).
+    pub local_dns: u64,
+    /// Packets from keys the view does not hold.
+    pub unknown_sender: u64,
+    /// Packets to peers the view does not hold.
+    pub not_allowed: u64,
+    /// Packets dropped while a session was being dialed.
+    pub pending: u64,
+    /// Packets the transport refused to send.
+    pub send: u64,
+}
+
+/// Data-plane sessions this node dialed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dials {
+    /// Opened directly.
+    pub direct: u64,
+    /// Opened through the relay.
+    pub relayed: u64,
+    /// Reached the peer neither way.
+    pub failed: u64,
+}
+
+/// Peers by the path packets to them take now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathCounts {
+    /// A direct session.
+    pub direct: u32,
+    /// A session through the relay.
+    pub relayed: u32,
+    /// No session.
+    pub none: u32,
 }
 
 /// How a [`Request::Ping`] went.

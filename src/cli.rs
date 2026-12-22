@@ -42,7 +42,7 @@ use acequia_ipc::{
 };
 use clap::{CommandFactory as _, Parser, Subcommand};
 
-pub use format::{dns_status, exit_nodes_table, peers_table, status_report};
+pub use format::{dns_status, exit_nodes_table, metrics_report, peers_table, status_report};
 
 /// How long `login` waits for the registration by default.
 const LOGIN_WAIT: Duration = Duration::from_secs(30);
@@ -109,7 +109,12 @@ pub enum Command {
     /// Disconnect: remove the tunnel, routes and DNS settings.
     Down,
     /// The node's state.
-    Status,
+    Status {
+        /// Also the tunnel's counters: traffic, drops by reason, held
+        /// packets, tracked flows, dials and paths. Local only.
+        #[arg(long)]
+        metrics: bool,
+    },
     /// Peers of the netmap.
     Peers,
     /// Register this device with an invite link or code, or with an open
@@ -341,7 +346,16 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             expect_done(&client.request(&Request::Down)?)?;
             write(out, "down: tunnel removed\n")
         }
-        Command::Status => write(out, &status_report(&status(&client)?)),
+        Command::Status { metrics } => {
+            write(out, &status_report(&status(&client)?))?;
+            if !metrics {
+                return Ok(());
+            }
+            match client.request(&Request::Metrics)? {
+                Reply::Metrics(metrics) => write(out, &metrics_report(metrics.as_deref())),
+                _ => Err(CliError::UnexpectedReply),
+            }
+        }
         Command::Peers => write(out, &peers_table(&all_peers(&client)?)),
         Command::Login {
             code,

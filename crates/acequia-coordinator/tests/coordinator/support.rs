@@ -68,8 +68,27 @@ impl Harness {
                 (Store::connect(&url, 4).await.unwrap(), Some(url))
             }
         };
-        store.migrate().await.unwrap();
+        Some(Self::with_store(store, postgres, tempfile::tempdir().unwrap()).await)
+    }
+
+    /// A harness on SQLite in a file (`sqlite_file`'s path), for what an
+    /// in-memory database cannot do (copies of the file).
+    #[allow(
+        dead_code,
+        reason = "used by some of the test binaries sharing this module"
+    )]
+    pub(crate) async fn sqlite_file() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("coordinator.db").display()
+        );
+        let store = Store::connect(&url, 4).await.unwrap();
+        Self::with_store(store, None, dir).await
+    }
+
+    async fn with_store(store: Store, postgres: Option<String>, dir: tempfile::TempDir) -> Self {
+        store.migrate().await.unwrap();
         let key_file = OrgKeyFile::from(dir.path().join("state").join("org.key"));
         let clock = ManualClock::default();
         clock.advance(1_797_240_600);
@@ -81,7 +100,7 @@ impl Harness {
         )
         .await
         .unwrap();
-        Some(Self {
+        Self {
             admin,
             clock,
             store,
@@ -89,7 +108,7 @@ impl Harness {
             dir,
             postgres,
             next_key: AtomicU32::new(1),
-        })
+        }
     }
 
     /// Another replica over the same database and key.

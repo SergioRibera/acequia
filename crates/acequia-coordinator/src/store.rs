@@ -7,6 +7,7 @@
 //! first (the revision bump), reads run in a consistent snapshot.
 
 mod admin;
+mod backup;
 mod blocklists;
 mod changes;
 mod devices;
@@ -23,18 +24,22 @@ mod webhooks;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Instant;
 
 use acequia_core::{Id, IdKind, LocalId, OrgId};
 use sqlx::any::{AnyConnectOptions, AnyPoolOptions, AnyRow};
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::{Any, AnyPool, Row as _, Transaction};
 
+use crate::metrics::{CounterVec, Exposition, HistogramVec, SECONDS};
 use crate::model::Timestamp;
 
 pub(crate) use admin::{
     LockPolicy, PostureRow, ProfileRow, RequestRow, Settings, ShareRow, StoredLock, VersionMeta,
     VersionRow,
 };
+pub use backup::MigrationRecord;
 pub(crate) use changes::{Changed, Span};
 pub(crate) use devices::NewDevice;
 pub(crate) use logins::{LoginOutcome, LoginRow};
@@ -176,6 +181,101 @@ impl StoreError {
 pub struct Store {
     pool: AnyPool,
     backend: Backend,
+    stats: Arc<StoreStats>,
+}
+
+/// How long transactions wait for a connection and stay open, by kind
+/// (`read`, `write`, `snapshot`), and how they end.
+#[derive(Debug)]
+pub struct StoreStats {
+    begin: HistogramVec<1>,
+    held: HistogramVec<1>,
+    ended: CounterVec<2>,
+    begin_failed: CounterVec<1>,
+}
+
+impl Default for StoreStats {
+    fn default() -> Self {
+        Self {
+            begin: HistogramVec::new(SECONDS),
+            held: HistogramVec::new(SECONDS),
+            ended: CounterVec::default(),
+            begin_failed: CounterVec::default(),
+        }
+    }
+}
+
+impl StoreStats {
+    /// Transactions of `kind` that ended with `outcome` (`commit`,
+    /// `rollback`).
+    #[must_use]
+    pub fn ended(&self, kind: &'static str, outcome: &'static str) -> u64 {
+        self.ended.get([kind, outcome])
+    }
+
+    /// Writes the database metrics of `store` (pool and transactions).
+    pub fn render(&self, out: &mut Exposition, store: &Store) {
+        let size = i64::from(store.pool.size());
+        let idle = i64::try_from(store.pool.num_idle()).unwrap_or(i64::MAX);
+        out.gauge(
+            "acequia_coordinator_db_connections",
+            "Database pool connections: idle, in use, and the configured maximum.",
+            ["state"],
+            [
+                (["idle"], idle),
+                (["used"], size.saturating_sub(idle).max(0)),
+                (
+                    ["max"],
+                    i64::from(store.pool.options().get_max_connections()),
+                ),
+            ],
+        );
+        out.histogram(
+            "acequia_coordinator_db_begin_seconds",
+            "Time to get a connection and begin a transaction, by kind.",
+            ["kind"],
+            self.begin.bounds(),
+            self.begin.snapshot(),
+        );
+        out.histogram(
+            "acequia_coordinator_db_transaction_seconds",
+            "Time transactions stayed open, by kind.",
+            ["kind"],
+            self.held.bounds(),
+            self.held.snapshot(),
+        );
+        out.counter(
+            "acequia_coordinator_db_transactions",
+            "Transactions by kind and outcome (commit, rollback).",
+            ["kind", "outcome"],
+            self.ended.snapshot(),
+        );
+        out.counter(
+            "acequia_coordinator_db_begin_failures",
+            "Transactions that could not begin (no connection, database down), by kind.",
+            ["kind"],
+            self.begin_failed.snapshot(),
+        );
+    }
+}
+
+/// Times one transaction; records how it ended when dropped.
+#[derive(Debug)]
+struct TxTimer {
+    stats: Arc<StoreStats>,
+    kind: &'static str,
+    started: Instant,
+    committed: bool,
+}
+
+impl Drop for TxTimer {
+    fn drop(&mut self) {
+        self.stats
+            .held
+            .observe_duration([self.kind], self.started.elapsed());
+        let outcome = if self.committed { "commit" } else { "rollback" };
+        self.stats.ended.inc([self.kind, outcome]);
+    }
 }
 
 impl Store {
@@ -205,7 +305,11 @@ impl Store {
         .connect_with(options)
         .await
         .map_err(connect)?;
-        Ok(Self { pool, backend })
+        Ok(Self {
+            pool,
+            backend,
+            stats: Arc::default(),
+        })
     }
 
     /// Applies pending migrations.
@@ -226,6 +330,39 @@ impl Store {
     #[must_use]
     pub const fn backend(&self) -> Backend {
         self.backend
+    }
+
+    /// Transaction timings of this pool.
+    #[must_use]
+    pub fn stats(&self) -> &StoreStats {
+        &self.stats
+    }
+
+    /// Begins a transaction of `kind` with `begin`, timing it.
+    async fn begin(
+        &self,
+        kind: &'static str,
+        begin: &'static str,
+        what: &'static str,
+    ) -> Result<Tx, StoreError> {
+        let started = Instant::now();
+        let inner = match self.pool.begin_with(begin).await {
+            Ok(inner) => inner,
+            Err(error) => {
+                self.stats.begin_failed.inc([kind]);
+                return Err(StoreError::query(what)(error));
+            }
+        };
+        self.stats.begin.observe_duration([kind], started.elapsed());
+        Ok(Tx::new(
+            inner,
+            TxTimer {
+                stats: Arc::clone(&self.stats),
+                kind,
+                started: Instant::now(),
+                committed: false,
+            },
+        ))
     }
 
     /// Closes every connection.
@@ -273,12 +410,12 @@ impl Store {
 
     /// Starts a transaction that writes.
     pub(crate) async fn write(&self) -> Result<Tx, StoreError> {
-        let inner = self
-            .pool
-            .begin_with(self.backend.begin_write())
-            .await
-            .map_err(StoreError::query("begin a write transaction"))?;
-        Ok(Tx::new(inner))
+        self.begin(
+            "write",
+            self.backend.begin_write(),
+            "begin a write transaction",
+        )
+        .await
     }
 
     /// Starts a transaction that reads one snapshot and writes rows no other
@@ -288,22 +425,18 @@ impl Store {
             Backend::Sqlite => Backend::Sqlite.begin_write(),
             Backend::Postgres => Backend::Postgres.begin_snapshot(),
         };
-        let inner = self
-            .pool
-            .begin_with(begin)
+        self.begin("snapshot", begin, "begin a snapshot transaction")
             .await
-            .map_err(StoreError::query("begin a snapshot transaction"))?;
-        Ok(Tx::new(inner))
     }
 
     /// Starts a transaction whose reads all see one snapshot.
     pub(crate) async fn read(&self) -> Result<Tx, StoreError> {
-        let inner = self
-            .pool
-            .begin_with(self.backend.begin_snapshot())
-            .await
-            .map_err(StoreError::query("begin a read transaction"))?;
-        Ok(Tx::new(inner))
+        self.begin(
+            "read",
+            self.backend.begin_snapshot(),
+            "begin a read transaction",
+        )
+        .await
     }
 }
 
@@ -315,14 +448,16 @@ pub(crate) struct Tx {
     bumped: Option<(OrgId, u64)>,
     /// Changes for the change log, written on commit.
     changes: BTreeSet<Changed>,
+    timer: TxTimer,
 }
 
 impl Tx {
-    fn new(inner: Transaction<'static, Any>) -> Self {
+    fn new(inner: Transaction<'static, Any>, timer: TxTimer) -> Self {
         Self {
             inner,
             bumped: None,
             changes: BTreeSet::new(),
+            timer,
         }
     }
 
@@ -353,7 +488,9 @@ impl Tx {
         self.inner
             .commit()
             .await
-            .map_err(StoreError::query("commit"))
+            .map_err(StoreError::query("commit"))?;
+        self.timer.committed = true;
+        Ok(())
     }
 }
 

@@ -57,6 +57,12 @@ impl PeerBatch {
         self.slots.len()
     }
 
+    /// Bytes of its packets.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.slots.iter().map(|slot| slot.len).sum()
+    }
+
     /// Whether the batch holds no packet.
     #[must_use]
     pub fn is_empty(&self) -> bool {

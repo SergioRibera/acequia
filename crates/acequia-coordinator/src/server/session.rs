@@ -39,6 +39,7 @@ use super::router::{DeliverError, Mailbox};
 use super::sources::Source;
 use super::{Shared, decode, deliver_notices, encode, tell_exit_presence};
 use crate::error::Error;
+use crate::metrics::{SessionGauge, SessionState};
 use crate::model::Clock;
 use crate::service::{Admission, NetmapUpdate};
 
@@ -312,6 +313,8 @@ pub(super) struct Session<C> {
     /// Tells the dispatcher a device identified, so this session is no
     /// longer evicted for newer unidentified ones.
     identified: Arc<std::sync::atomic::AtomicBool>,
+    /// Counts this session in the sessions gauge, by phase.
+    gauge: SessionGauge,
     version: ProtocolVersion,
     phase: Phase,
     /// The last transfer id used.
@@ -328,11 +331,13 @@ impl<C: Clock + 'static> Session<C> {
         identified: Arc<std::sync::atomic::AtomicBool>,
         input: mpsc::Receiver<Input>,
     ) -> Self {
+        let gauge = SessionGauge::new(Arc::clone(shared.coordinator.metrics()));
         Self {
             id,
             peer,
             key,
             shared,
+            gauge,
             input,
             stash: VecDeque::new(),
             inbox,
@@ -549,6 +554,10 @@ impl<C: Clock + 'static> Session<C> {
                 return Flow::Close;
             }
         };
+        self.shared
+            .coordinator
+            .metrics()
+            .client_message(&envelope.message);
         if !matches!(self.phase, Phase::Hello) && envelope.version != self.version {
             return self.refuse(ControlError::UnexpectedMessage).await;
         }
@@ -805,6 +814,7 @@ impl<C: Clock + 'static> Session<C> {
             Ok(Admission::Admitted) => self.stream(device, None, budget, held).await,
             Ok(Admission::Pending) => {
                 self.identified.store(true, Ordering::Relaxed);
+                self.gauge.set(SessionState::Waiting);
                 let mailbox = Arc::new(Mailbox::new(self.inbox.clone()));
                 // Attached so messages for the device reach this session,
                 // on whatever replica they start.
@@ -876,6 +886,7 @@ impl<C: Clock + 'static> Session<C> {
         mut held: Vec<HeldPair>,
     ) -> Flow {
         self.identified.store(true, Ordering::Relaxed);
+        self.gauge.set(SessionState::Streaming);
         let config = &self.shared.config;
         let mailbox = Arc::new(Mailbox::new(self.inbox.clone()));
         self.shared
@@ -908,7 +919,7 @@ impl<C: Clock + 'static> Session<C> {
                 return Flow::Close;
             }
         }
-        let flow = self.sync_from(have).await;
+        let flow = self.sync_from(have, "session").await;
         if flow != Flow::Continue {
             return flow;
         }
@@ -1223,7 +1234,7 @@ impl<C: Clock + 'static> Session<C> {
             .stats
             .revision_syncs
             .fetch_add(1, Ordering::Relaxed);
-        let flow = self.sync_from(have).await;
+        let flow = self.sync_from(have, "revision").await;
         if flow != Flow::Continue {
             return flow;
         }
@@ -1243,21 +1254,31 @@ impl<C: Clock + 'static> Session<C> {
 
     /// Sends what takes the node from `have` (a snapshot when `None`) to
     /// its current netmap, giving up any transfer in flight.
-    async fn sync_from(&mut self, have: Option<NetmapVersion>) -> Flow {
+    async fn sync_from(&mut self, have: Option<NetmapVersion>, trigger: &'static str) -> Flow {
         let Phase::Streaming(streaming) = &self.phase else {
             return Flow::Continue;
         };
         let device = streaming.device;
         let budget = streaming.budget;
-        let (update, peers) = match self
+        let started = Instant::now();
+        let synced = self
             .shared
             .coordinator
             .sync_peers(device, have, budget)
-            .await
-        {
+            .await;
+        let metrics = self.shared.coordinator.metrics();
+        metrics
+            .sync_seconds
+            .observe_duration([trigger], started.elapsed());
+        let (update, peers) = match synced {
             Ok(synced) => synced,
             Err(error) => return self.failed(&error).await,
         };
+        metrics.netmap_updates.inc([match &update {
+            NetmapUpdate::Snapshot(_) => "snapshot",
+            NetmapUpdate::Delta(_) => "delta",
+            NetmapUpdate::Current(_) => "current",
+        }]);
         let Phase::Streaming(streaming) = &mut self.phase else {
             return Flow::Continue;
         };
@@ -1296,6 +1317,18 @@ impl<C: Clock + 'static> Session<C> {
                 return Flow::Close;
             }
         };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a netmap's size in a histogram; precision past 2^52 bytes is moot"
+        )]
+        let size = bytes.len() as f64;
+        self.shared.coordinator.metrics().netmap_bytes.observe(
+            [match payload {
+                NetmapPayload::Snapshot(_) => "snapshot",
+                NetmapPayload::Delta(_) => "delta",
+            }],
+            size,
+        );
         if bytes.len() <= CHUNK_SIZE {
             if self.send(payload.into_message()).await != Flow::Continue {
                 return Flow::Close;
@@ -1409,7 +1442,7 @@ impl<C: Clock + 'static> Session<C> {
             // Woken early (a wait rounds down): wait again.
             return self.resync();
         }
-        self.sync_from(None).await
+        self.sync_from(None, "resync").await
     }
 
     async fn ack(&mut self, ack: NetmapAck) -> Flow {
@@ -1424,7 +1457,14 @@ impl<C: Clock + 'static> Session<C> {
             return Flow::Continue;
         }
         let device = streaming.device;
-        match self.shared.coordinator.ack(device, ack.version).await {
+        let started = Instant::now();
+        let acked = self.shared.coordinator.ack(device, ack.version).await;
+        self.shared
+            .coordinator
+            .metrics()
+            .ack_seconds
+            .observe_duration([], started.elapsed());
+        match acked {
             Ok(()) => {
                 if let Phase::Streaming(streaming) = &mut self.phase {
                     streaming.acked = Some(ack.version);
@@ -1646,6 +1686,7 @@ impl<C: Clock + 'static> Session<C> {
     }
 
     async fn send(&mut self, message: ServerMessage) -> Flow {
+        self.shared.coordinator.metrics().server_message(&message);
         let home = self.shared.coordinator.org_id();
         let Some(frame) = encode(self.version, message, home) else {
             return Flow::Close;

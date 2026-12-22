@@ -18,6 +18,7 @@ mod users;
 pub(crate) mod webhooks;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use acequia_core::control::admin::Member;
 use acequia_core::{
@@ -79,6 +80,8 @@ pub struct Coordinator<C = SystemClock> {
     /// The key webhook secrets are sealed under and where webhooks may
     /// deliver.
     webhooks: webhooks::Settings,
+    /// This replica's operations metrics.
+    metrics: Arc<crate::metrics::Metrics>,
 }
 
 impl<C> std::fmt::Debug for Coordinator<C> {
@@ -156,7 +159,14 @@ impl<C: Clock> Coordinator<C> {
             previews: admin::Previews::default(),
             exit_notices: std::sync::Mutex::default(),
             webhooks: webhooks::Settings::default(),
+            metrics: Arc::default(),
         }
+    }
+
+    /// This replica's operations metrics.
+    #[must_use]
+    pub const fn metrics(&self) -> &Arc<crate::metrics::Metrics> {
+        &self.metrics
     }
 
     /// Sets how many changed entities this replica applies in place before

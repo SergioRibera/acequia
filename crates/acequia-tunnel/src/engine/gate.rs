@@ -351,8 +351,7 @@ impl Gate {
     }
 
     /// Bytes of the frames held.
-    #[cfg(test)]
-    fn held_bytes(&self) -> usize {
+    pub(crate) fn held_bytes(&self) -> usize {
         debug_assert_eq!(
             self.held_bytes,
             self.held.values().map(|held| held.bytes).sum::<usize>()
