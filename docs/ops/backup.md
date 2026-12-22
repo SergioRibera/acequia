@@ -150,9 +150,10 @@ keep at least two offline copies.
 
 ### `org.key` leaked
 
-Whoever holds it can sign device records that every node accepts. Until
-key rotation exists (docs/production-readiness.md C-10) the only remedy is
-the same as losing it: a new organization and every device joining again.
+Whoever holds it can sign device records that every node accepts. The
+organization id derives from the key, so it cannot be rotated in place;
+the remedy is a new organization and every device joining again
+([key-rotation.md](key-rotation.md#when-orgkey-leaked)).
 Keep the file `0600` and out of any image, repository or log.
 
 ### `coordinator.key` lost
@@ -164,10 +165,16 @@ mismatch, which they do not retry. Nothing in the database depends on it.
 Recovery: restore the file from a backup (`backup verify
 --expect-coordinator-key` confirms it is the pinned one). Without one,
 create a new key (`acequia-coordinator coordinator-key --create`, copied to
-every replica) and re-pin every node: there is no re-pin command yet, so
-each device logs out and joins again with an invite or join link carrying
+every replica) and re-pin every node. A rotation
+([key-rotation.md](key-rotation.md#the-coordinator-key)) needs the old key
+to announce the new one, so with the old key gone each device logs out and
+joins again with an invite or join link carrying
 the new key. Their device records, groups and rules stay in the database;
 the new registrations are new devices, so revoke the old ones.
+
+### `coordinator.key` or `integrations.key` leaked
+
+Rotate it: [key-rotation.md](key-rotation.md).
 
 ### `integrations.key` lost
 
