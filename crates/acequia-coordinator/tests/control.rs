@@ -829,6 +829,29 @@ async fn newer_messages_are_refused_without_closing(h: Harness) {
         raw_receive(&mut conn).await,
         ServerMessage::Keepalive(acequia_core::control::Keepalive { seq: 5 })
     );
+    // An admin call a newer node appended is refused with its request id.
+    let mut frame = Envelope::new(
+        ProtocolVersion::V1,
+        ClientMessage::Admin(Box::new(acequia_core::control::admin::AdminRequest {
+            id: acequia_core::control::RequestId(41),
+            call: acequia_core::control::admin::AdminCall::WhoAmI,
+        })),
+    )
+    .encode(Some(conn.home))
+    .unwrap();
+    let calls = acequia_core::shape::enum_variants::<acequia_core::control::admin::AdminCall>()
+        .unwrap()
+        .len();
+    *frame.last_mut().unwrap() = u8::try_from(calls).unwrap();
+    conn.conn.send(RawBytes(Bytes::from(frame))).await.unwrap();
+    let ServerMessage::Admin(answer) = raw_receive(&mut conn).await else {
+        panic!("no admin answer");
+    };
+    assert_eq!(answer.id, acequia_core::control::RequestId(41));
+    assert!(matches!(
+        answer.result,
+        Err(acequia_core::control::admin::AdminError::Invalid(_))
+    ));
     control.stop().await;
 }
 

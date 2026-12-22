@@ -173,23 +173,22 @@ impl IpcHandler {
     }
 
     fn respond(&self, caller: &Caller, bytes: &[u8]) -> Response {
-        let request =
-            codec::decode::<Request>(bytes, MAX_ADMIN_REQUEST_BYTES).map_err(|error| {
-                tracing::debug!(%error, "undecodable IPC request");
-                match error {
-                    codec::CodecError::TooLarge { .. } => IpcError::TooLarge,
-                    // Only admin calls may be this long.
-                    codec::CodecError::Malformed if bytes.len() > MAX_REQUEST_BYTES => {
-                        IpcError::TooLarge
-                    }
-                    codec::CodecError::UnsupportedVersion { .. } => IpcError::UnsupportedVersion {
-                        supported: PROTOCOL_VERSION,
-                    },
-                    // A newer app or command line: say so, keep serving.
-                    codec::CodecError::Unsupported { .. } => IpcError::Unsupported,
-                    codec::CodecError::Malformed | codec::CodecError::Encode => IpcError::Malformed,
+        let request = codec::decode_request(bytes, MAX_ADMIN_REQUEST_BYTES).map_err(|error| {
+            tracing::debug!(%error, "undecodable IPC request");
+            match error {
+                codec::CodecError::TooLarge { .. } => IpcError::TooLarge,
+                // Only admin calls may be this long.
+                codec::CodecError::Malformed if bytes.len() > MAX_REQUEST_BYTES => {
+                    IpcError::TooLarge
                 }
-            })?;
+                codec::CodecError::UnsupportedVersion { .. } => IpcError::UnsupportedVersion {
+                    supported: PROTOCOL_VERSION,
+                },
+                // A newer app or command line: say so, keep serving.
+                codec::CodecError::Unsupported { .. } => IpcError::Unsupported,
+                codec::CodecError::Malformed | codec::CodecError::Encode => IpcError::Malformed,
+            }
+        })?;
         if bytes.len() > request.max_len() {
             return Err(IpcError::TooLarge);
         }

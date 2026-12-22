@@ -121,6 +121,27 @@ pub fn decode_value<T: DeserializeOwned>(
     wire::scoped(home, || postcard::from_bytes(bytes))
 }
 
+impl Envelope<ClientMessage> {
+    /// The request id of `frame` when it is an admin call
+    /// ([`ClientMessage::Admin`]) of a variant a newer node appended to
+    /// [`super::admin::AdminCall`]: the coordinator answers that call
+    /// refused instead of treating the frame as garbage.
+    #[must_use]
+    pub fn newer_admin_call(frame: &[u8]) -> Option<super::RequestId> {
+        let (_, body) = postcard::take_from_bytes::<u16>(frame).ok()?;
+        let (tag, rest) = postcard::take_from_bytes::<u32>(body).ok()?;
+        let admin = shape::enum_variants::<ClientMessage>()?
+            .iter()
+            .position(|name| *name == "Admin")?;
+        if usize::try_from(tag).ok()? != admin {
+            return None;
+        }
+        let (id, call) = postcard::take_from_bytes::<u32>(rest).ok()?;
+        shape::unknown_variant::<super::admin::AdminCall>(call)?;
+        Some(super::RequestId(id))
+    }
+}
+
 impl<M: Message> Envelope<M> {
     /// `message` at the session's negotiated `version`.
     #[must_use]

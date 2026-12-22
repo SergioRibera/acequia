@@ -530,3 +530,47 @@ fn appended_variants_decode_as_unsupported() {
         Err(DecodeError::Body { .. })
     ));
 }
+
+/// An admin call a newer node appended is recognised with its request id,
+/// so the coordinator can refuse that call alone.
+#[test]
+fn newer_admin_calls_are_recognised() {
+    let fx = Fixture::new();
+    let admin = |call: admin::AdminCall| {
+        Envelope::new(
+            ProtocolVersion::V1,
+            ClientMessage::Admin(Box::new(admin::AdminRequest {
+                id: RequestId(300),
+                call,
+            })),
+        )
+        .encode(Some(fx.home()))
+        .unwrap()
+    };
+    let known = admin(admin::AdminCall::WhoAmI);
+    assert_eq!(Envelope::<ClientMessage>::newer_admin_call(&known), None);
+    // The same frame with the call's tag replaced by one past the last.
+    let calls = crate::shape::enum_variants::<admin::AdminCall>()
+        .unwrap()
+        .len();
+    let mut newer = known[..known.len() - 1].to_vec();
+    newer.push(u8::try_from(calls).unwrap());
+    assert!(matches!(
+        Envelope::<ClientMessage>::decode(&newer, Some(fx.home())),
+        Err(DecodeError::Body { .. })
+    ));
+    assert_eq!(
+        Envelope::<ClientMessage>::newer_admin_call(&newer),
+        Some(RequestId(300))
+    );
+    let keepalive = Envelope::new(
+        ProtocolVersion::V1,
+        ClientMessage::Keepalive(Keepalive { seq: 1 }),
+    )
+    .encode(None)
+    .unwrap();
+    assert_eq!(
+        Envelope::<ClientMessage>::newer_admin_call(&keepalive),
+        None
+    );
+}

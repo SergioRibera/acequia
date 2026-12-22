@@ -10,6 +10,7 @@
 //! this build decodes to [`CodecError::Unsupported`], so an older peer
 //! answers or skips it instead of treating it as garbage.
 
+use acequia_core::control::admin::AdminCall;
 use acequia_core::shape;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -120,15 +121,48 @@ pub fn decode_response(bytes: &[u8], max: usize) -> Result<Response, CodecError>
 pub fn decode_app_message(bytes: &[u8], max: usize) -> Result<AppMessage, CodecError> {
     decode::<AppMessage>(bytes, max).map_err(|error| match error {
         CodecError::Malformed => inner_variant(bytes, |tag, inner| {
-            (tag == 0)
-                .then(|| shape::unknown_variant::<Request>(inner))
-                .flatten()
+            (tag == 0).then(|| newer_request(inner)).flatten()
         })
         .map_or(CodecError::Malformed, |index| CodecError::Unsupported {
             index,
         }),
         other => other,
     })
+}
+
+/// [`decode`] for a [`Request`]: a request, or an admin call
+/// ([`Request::Admin`]), of a variant this build does not know is
+/// [`CodecError::Unsupported`].
+///
+/// # Errors
+///
+/// As [`decode`].
+pub fn decode_request(bytes: &[u8], max: usize) -> Result<Request, CodecError> {
+    decode::<Request>(bytes, max).map_err(|error| match error {
+        CodecError::Malformed => postcard::take_from_bytes::<u32>(bytes)
+            .ok()
+            .and_then(|(_, body)| newer_request(body))
+            .map_or(CodecError::Malformed, |index| CodecError::Unsupported {
+                index,
+            }),
+        other => other,
+    })
+}
+
+/// The unknown variant index `body` (a [`Request`]) names: of the request,
+/// or of the admin call it carries.
+fn newer_request(body: &[u8]) -> Option<u32> {
+    if let Some(index) = shape::unknown_variant::<Request>(body) {
+        return Some(index);
+    }
+    let (tag, call) = postcard::take_from_bytes::<u32>(body).ok()?;
+    let admin = shape::enum_variants::<Request>()?
+        .iter()
+        .position(|name| *name == "Admin")?;
+    if usize::try_from(tag).ok()? != admin {
+        return None;
+    }
+    shape::unknown_variant::<AdminCall>(call)
 }
 
 /// Reads the version and the outer variant tag of `bytes` and asks `inner`
@@ -237,6 +271,24 @@ mod tests {
         assert_eq!(
             decode_app_message(&[1, 2], MAX_REQUEST_BYTES),
             Err(CodecError::Unsupported { index: 2 })
+        );
+        // An admin call a newer app appended, alone and from the phone app.
+        let calls = count(shape::enum_variants::<AdminCall>());
+        let mut admin = encode(&Request::Admin(Box::new(AdminCall::WhoAmI))).unwrap();
+        *admin.last_mut().unwrap() = calls;
+        assert_eq!(
+            decode_request(&admin, MAX_REQUEST_BYTES),
+            Err(CodecError::Unsupported {
+                index: u32::from(calls)
+            })
+        );
+        let mut app = vec![1, 0];
+        app.extend_from_slice(&admin[1..]);
+        assert_eq!(
+            decode_app_message(&app, MAX_REQUEST_BYTES),
+            Err(CodecError::Unsupported {
+                index: u32::from(calls)
+            })
         );
     }
 

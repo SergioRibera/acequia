@@ -18,11 +18,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use acequia_core::control::admin::{AdminError, AdminRequest, AdminResponse};
+use acequia_core::control::admin::{AdminError, AdminRequest, AdminResponse, Field, Problem};
 use acequia_core::control::{
     Approval, AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage,
     Connect, ConnectOutcome, ConnectResult, ControlError, DecodeError, EndpointReport, Enroll,
-    Forget, HeldPair, Incoming, InviteRejection, LoginCall, LoginRejection, LoginReply,
+    Envelope, Forget, HeldPair, Incoming, InviteRejection, LoginCall, LoginRejection, LoginReply,
     LoginRequest, LoginResponse, Lookup, LookupAnswer, LookupResult, NetmapAck, NetmapChunk,
     NetmapPayload, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion, RedeemInvite,
     RelayOffer, ServerHello, ServerMessage, TransferId, encode_value, split,
@@ -553,6 +553,22 @@ impl<C: Clock + 'static> Session<C> {
             Err(DecodeError::Unsupported { index, .. }) => {
                 tracing::debug!(session = %self.id, index, "control message newer than this build");
                 return self.error(ControlError::UnexpectedMessage).await;
+            }
+            // An admin call a newer node knows: refuse that call alone.
+            Err(DecodeError::Body { .. })
+                if let Some(id) = Envelope::<ClientMessage>::newer_admin_call(frame) =>
+            {
+                tracing::debug!(session = %self.id, "admin call newer than this build");
+                let refused = AdminError::Invalid(vec![Problem {
+                    field: Field::Request,
+                    message: "this coordinator does not know this call; upgrade it".to_owned(),
+                }]);
+                return self
+                    .send(ServerMessage::Admin(Box::new(AdminResponse {
+                        id,
+                        result: Err(refused),
+                    })))
+                    .await;
             }
             Err(error) => {
                 tracing::debug!(session = %self.id, %error, "malformed control frame");
