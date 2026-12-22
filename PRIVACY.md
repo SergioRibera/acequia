@@ -1,6 +1,6 @@
 # Privacy policy
 
-Last updated: 2026-12-21
+Last updated: 2026-12-21 (draft additions 2026-12-22, marked as such)
 
 This policy covers the acequia app for Android, Linux, macOS and Windows,
 the `acequia-service` client service and the `acequia` command line
@@ -19,6 +19,43 @@ coordinator stores, because the app talks to it.
   the publisher or anyone else.
 - Logs stay on the device.
 - Your traffic is not inspected, logged or sold.
+- *(Draft, not in any release yet: see "Statistics your organization may
+  collect" below.)* Your organization may turn on hourly statistics that
+  your device sends to **its own coordinator**, never to the publisher. The
+  app tells you what is collected before it is collected.
+
+## Statistics your organization may collect (draft)
+
+> Draft for the organization analytics described in
+> [docs/analytics.md](docs/analytics.md). It applies once a release ships
+> that feature; until then nothing below is collected.
+
+Your organization's owners can turn on statistics per area: DNS filtering,
+connectivity, traffic, access rules, exit nodes and device inventory. All of
+it is off until they do, and the app shows you, before collection starts:
+what is collected, why (the purpose your organization wrote), how long it is
+kept, and which administrators can read it. You can see, on your device,
+exactly what it will send ("Ver lo que se envía").
+
+- **What is sent:** counters per hour (for example how many DNS lookups the
+  filter blocked, per blocklist; bytes through the network, by direct or
+  relayed path; how many connections an access rule admitted), and, only if
+  your organization chooses it, which **blocked** domain names were looked
+  up and per-device totals. Your organization is told, and must tell you
+  one day ahead, before blocked domain names are collected.
+- **What is never sent:** names you look up that were not blocked, web
+  addresses, the content or destinations of your traffic, which devices you
+  talk to, your network addresses, your location, the apps you use, or
+  anything about other networks you have joined.
+- **Who reads it:** the roles your organization allows (by default owners,
+  network administrators and auditors). Every read is recorded in your
+  organization's audit log. Breakdowns that would cover fewer than five
+  people (or the number your organization sets) are hidden.
+- **How long:** 90 days by default; per-device and domain statistics at most
+  90 days.
+- **Your rights:** your organization is responsible for this data. Ask its
+  administrators for access to or deletion of the statistics about your
+  devices; they can delete them per person or device.
 
 ## The VPN service (Android `VpnService`)
 
@@ -51,6 +88,7 @@ function: without it the devices cannot reach each other.
 | Admin actions you take (rules, invitations, approvals) | Your organization's coordinator | Administering the network | In the organization's history and audit log |
 | Requests for blocklist files your organization pins | The host serving each list | DNS filtering your organization enables | Whatever that host logs about a download |
 | Your network traffic | The devices of your network you connect to, or an exit node you select | The VPN's purpose | Not kept by acequia |
+| Hourly statistics (draft, only the areas your organization turns on; see above) | Your organization's coordinator | Statistics for your organization's administrators | Your organization's retention, 90 days by default |
 
 The coordinator is run by your organization, not by the publisher of the
 app. Your organization decides how long it keeps its data, who

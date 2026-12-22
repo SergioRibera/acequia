@@ -256,6 +256,11 @@ first").
 
 ## 4. Business and usage metrics for organizations
 
+> Superseded by [analytics.md](analytics.md), which keeps the catalog's
+> spirit and changes transport (hourly, exact dedup), settings (per domain,
+> in the app), thresholds (owners) and access (`/api/v1/analytics`); its §11
+> lists the differences. Kept for the record.
+
 The aim is that admins can see adoption and impact (devices joining, people
 using the network, exit-node demand, compliance, connection quality). This
 supports renewals and internal rollouts, without turning acequia into

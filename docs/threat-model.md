@@ -20,6 +20,7 @@ says.
 | Tunneled traffic and DNS queries | between devices, through relays and exit nodes | confidentiality and integrity of what the mesh carries |
 | Underlay endpoints (devices' real addresses) | coordinator memory only | locating people's devices |
 | Who may reach what | policy, netmaps | lateral movement inside the organization |
+| Analytics store (design, docs/analytics.md) | `analytics.db` or `analytics_*` tables | members' activity patterns over time (per device when tier B is on; blocked domain names when tier C is on) |
 
 ## Trust boundaries and actors
 
@@ -167,6 +168,16 @@ says.
   go through a per-replica router"; [PRIVACY.md](../PRIVACY.md).)
 - Metrics carry only closed label sets ([ops/metrics.md](ops/metrics.md)).
 - Webhooks default to identifiers only.
+- *(Design, docs/analytics.md, not built.)* Organization analytics: nodes
+  send hourly aggregates only, per domain the organization turns on and
+  members are shown first; no per-query, per-flow or per-packet record,
+  no non-blocked DNS name, no device-to-device pair and no underlay address
+  can be expressed in the report types; breakdown cells under `k` distinct
+  owners are suppressed; every read and export is audited; per-device
+  (tier B) and content (tier C) data are off by default and kept at most
+  90 days. Denial attribution holds a (sender, receiver) pair in one
+  replica's memory for the duration of one report and writes only the rule
+  and reason.
 
 ### Supply chain and verification
 
@@ -194,3 +205,6 @@ says.
 | macOS and Windows services never ran; their guards are compile-checked only | no run-time testing | S-8 |
 | A direct sender's packet may be attributed to a session that replaced another at the same address within one batch | zudp session table timing; both keys are allowed peers | 2026-12-15 "Security review of the data plane" |
 | Packages run only on glibc 2.39 / 2.44 and newer | builds link nixpkgs' glibc | S-5 ([ops/install.md](ops/install.md)) |
+| Analytics (design): a malicious device can inflate its own counters | reports are self-reported; per-device caps, one report per hour and the owner threshold bound it | docs/analytics.md §4.7 |
+| Analytics (design): an admin can difference two overlapping groups that both pass `k` | suppression is per cell; reads are audited | docs/analytics.md §4.4, §10 |
+| Analytics (design): tier B and C are employee monitoring | the organization decides; the app discloses, delays tier C by a day and lets owners erase per person | docs/analytics.md §4.5 |
