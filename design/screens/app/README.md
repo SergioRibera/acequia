@@ -104,6 +104,14 @@ of each board next to it, to compare with the Penpot file.
 | `W01-*.png` to `W14-*.png` | 10 | Webhooks: W01 empty, W02 list, W03 form, W04 events, W05 secret once, W06 detail, W07 deliveries, W08 delivery, W09 test delivered, W10 test failed, W11 paused for failures, W12 delete, W13 errors, W14 read only |
 | `MI01-*.png` to `MI10-*.png` | 10 | MI01 hub, MI02 token list, MI03 new token, MI04 token shown, MI05 revoke, MI06 deliveries, MI10 never expires (phone) |
 | `DI01-*.png` to `DI10-*.png` | 10 | DI01 hub, DI02 token shown, DI03 deliveries, DI05 new token, DI06 revoke, DI08 phone token list, DI10 never expires acknowledged (dark) |
+| `S01-estado-conexion-apagada*.png` | 12 - Estados | S01 a screen that cannot load while the connection is off: "Conectar" turns it on (tray, `-oscuro`, `-mobile`, `-mobile-oscuro`) |
+| `S02-estado-reconectando*.png` | 12 | S02 connected, the coordinator does not answer: "Probar ahora", "Ver diagnóstico" |
+| `S03-estado-servicio-no-responde*.png`, `S03b-estado-servicio-como-iniciarlo.png` | 12 | S03 the desktop service does not answer ("Reintentando en 5 s"); S03b with "Cómo iniciarlo" open. On a phone (`-mobile`) the same cause is the connection off |
+| `S04-estado-tiempo-agotado*.png` | 12 | S04 no answer in time: "Reintentar" |
+| `S05-estado-no-disponible*.png` | 12 | S05 not offered by this version: neutral, no action |
+| `S06-estado-sin-red-activa*.png` | 12 | S06 networks saved, none active: "Elegir una red" opens the switcher |
+| `S07-estado-no-se-pudo-cargar*.png`, `S07b-estado-detalles.png` | 12 | S07 any other failure: "Reintentar" and "Detalles" (S07b open) |
+| `text-200/state-*.png` | 12 | S01 and S07b at 200 % text, phone and tray |
 
 Phone screenshots leave the status bar and home indicator areas empty: the
 OS draws them (the boards show a mock of them).

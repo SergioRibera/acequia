@@ -12,9 +12,9 @@ use crate::backend::{
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, BadgeTone, Banner, Btn, ChipItem, ChipTone, ConfirmDialog, DetailRow, DetailValue,
-    EmptyState, InviteLink, ListEnd, ListLead, ListRow, Mark, NavRow, PickKind, PickMode,
-    PickerField, PickerRow, SecretField, SecretShow, Segmented, Snack, StackHeader, TextField,
-    Tone, Trailing, caps, card, hint, keyed, line, mono, rows, stack_bar,
+    InviteLink, ListEnd, ListLead, ListRow, Mark, NavRow, PickKind, PickMode, PickerField,
+    PickerRow, SecretField, SecretShow, Segmented, Snack, StackHeader, TextField, Tone, Trailing,
+    caps, card, hint, keyed, line, mono, rows, stack_bar,
 };
 use crate::ui::nav::Route;
 use crate::ui::screens::{loaded, page};
@@ -124,18 +124,17 @@ impl Component for WebhooksScreen {
                     );
                 }
                 if list.is_empty() {
-                    let mut empty = EmptyState::new(
-                        IconName::Webhook,
+                    let mut empty = crate::ui::kit::StateScreen::new(
+                        crate::ui::kit::Art::Empty,
                         t!("webhooks-no-webhooks-yet"),
                         t!("webhooks-webhook-tells-another-system-what-happens"),
                     );
                     if a.owner {
-                        empty =
-                            empty.button(t!("webhooks-new-webhook"), IconName::Plus, move || {
-                                start_form(store, None);
-                            });
+                        empty = empty.primary(t!("webhooks-new-webhook"), false, move || {
+                            start_form(store, None);
+                        });
                     }
-                    out.push(card(p).child(empty).into_element());
+                    out.push(empty.into_element());
                     return out;
                 }
                 let items = list

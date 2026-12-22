@@ -168,6 +168,7 @@ gui = [
     "dep:futures-channel",
     "dep:futures-util",
     "dep:qrcode",
+    "dep:bytes",
     "dep:istmo-vpn",
     "dep:istmo-autostart",
     "dep:istmo-plugins",
@@ -271,6 +272,9 @@ futures-util = { version = "0.3", optional = true }
 flume = { version = "0.11", default-features = false, features = ["async"], optional = true }
 # Invitation QR codes, drawn as Freya rectangles.
 qrcode = { version = "0.14", default-features = false, optional = true }
+# Illustrations of full-screen states, SVG built from the palette at run
+# time (Freya's image source takes `Bytes`; already in Freya's tree).
+bytes = { workspace = true, optional = true }
 # The packet tunnel of phones (`VpnClient` in the app; on Android the
 # tunnel itself, in the `:tunnel` process). A dependency on every target
 # although only phones use it: istmo-build writes the Xcode fragment

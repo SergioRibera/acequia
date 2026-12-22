@@ -194,14 +194,15 @@ impl Component for ApprovalsScreen {
             |list| {
                 if list.is_empty() {
                     let backend = backend.clone();
-                    let mut empty = vec![
-                        EmptyState::new(
-                            IconName::Check,
-                            t!("admin-no-devices-waiting"),
-                            t!("admin-new-joins-that-need-approval-show"),
-                        )
-                        .into_element(),
-                    ];
+                    let offers = backend.offers(Feature::ApproveMembers);
+                    let state = crate::ui::kit::StateScreen::new(
+                        crate::ui::kit::Art::Done,
+                        t!("admin-no-devices-waiting"),
+                        t!("admin-new-joins-that-need-approval-show"),
+                    );
+                    // Inline when the members' setting follows it.
+                    let mut empty =
+                        vec![if offers { state.inline() } else { state }.into_element()];
                     if backend.offers(Feature::ApproveMembers) {
                         empty.push(
                             card(p)

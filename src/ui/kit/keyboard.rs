@@ -120,6 +120,29 @@ fn correction(field: (f32, f32), viewport: (f32, f32)) -> f32 {
     if above > 0. { -above } else { 0. }
 }
 
+/// The room of the [`KeyboardScroll`] around a node, for content that
+/// fills what is left of it ([`StateScreen`](super::StateScreen)).
+#[derive(Clone, Copy, PartialEq)]
+pub struct ScrollRoom {
+    viewport: State<Option<(f32, f32)>>,
+    controller: ScrollController,
+}
+
+impl ScrollRoom {
+    /// Height of the visible body.
+    #[must_use]
+    pub fn height(self) -> Option<f32> {
+        (*self.viewport.read()).map(|(top, bottom)| bottom - top)
+    }
+
+    /// Where `area` starts in the scrolled content, whatever the scroll
+    /// position (so it does not move as the body scrolls).
+    #[must_use]
+    pub fn offset_of(self, area: &Area) -> Option<f32> {
+        (*self.viewport.peek()).map(|(top, _)| area.min_y() - top - self.controller.position().y)
+    }
+}
+
 /// A vertical scroll view that keeps the field being typed in visible
 /// while the on-screen keyboard is up.
 #[derive(Clone, PartialEq)]
@@ -171,6 +194,10 @@ impl Component for KeyboardScroll {
         let look = use_look();
         let controller = use_scroll_controller(ScrollConfig::default);
         let mut viewport = use_state(|| None::<(f32, f32)>);
+        use_provide_context(|| ScrollRoom {
+            viewport,
+            controller,
+        });
         let active = use_try_consume::<ActiveField>();
         let field = active.and_then(|ActiveField(a)| *a.read());
         // Act when the keyboard, the field or the room change, never when

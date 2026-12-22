@@ -11,9 +11,9 @@ use crate::backend::{
 };
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
-    Action, Banner, Btn, CardMode, ChipItem, ChipTone, EmptyState, PillTone, RuleCard, Snack,
-    StackHeader, TextField, Tone, action_bar, avatar, caps, card, diff, hint, interactive, line,
-    modal, note, pill, stat_row, text, use_interaction,
+    Action, Banner, Btn, CardMode, ChipItem, ChipTone, PillTone, RuleCard, Snack, StackHeader,
+    TextField, Tone, action_bar, avatar, caps, card, diff, hint, interactive, line, modal, note,
+    pill, stat_row, text, use_interaction,
 };
 use crate::ui::nav::Route;
 use crate::ui::store::{Store, run, use_backend, use_load, use_store};
@@ -65,11 +65,12 @@ impl Component for RequestsScreen {
             |items| {
                 if items.is_empty() {
                     return vec![
-                        EmptyState::new(
-                            IconName::Check,
+                        crate::ui::kit::StateScreen::new(
+                            crate::ui::kit::Art::Done,
                             t!("requests-no-requests-here"),
                             t!("requests-change-requests-you-need-to-review"),
                         )
+                        .inline()
                         .into_element(),
                     ];
                 }

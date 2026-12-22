@@ -105,3 +105,40 @@ fn tray_screens_at_200_percent_text() {
 fn phone_screens_at_130_percent_text() {
     key_screens(FormFactor::Phone, "phone", 1.3);
 }
+
+/// The full-screen states at 200 %: the copy wraps instead of being cut,
+/// a failure's details included, and the body scrolls to the actions.
+#[test]
+fn states_at_200_percent_text() {
+    use acequia::backend::Connection;
+    use acequia::backend::mock::Fault;
+    for (form, suffix) in [(FormFactor::Phone, "phone"), (FormFactor::Tray, "tray")] {
+        let opts = at(Scenario::Member, form, Some((Tab::Dns, Route::Dns)), 2.);
+        let mut h = Harness::with(opts.clone(), |b| {
+            b.with_world(|w| w.connection(Connection::Disconnected));
+            b.inject(Some(Fault::WhileDisconnected));
+        });
+        assert!(h.has("La conexión está apagada"), "{:?}", h.texts());
+        let clipped = h.clipped_texts();
+        assert!(clipped.is_empty(), "connection off {suffix}: {clipped:?}");
+        h.shot(&format!("text-200/state-connection-off-{suffix}"));
+
+        let mut h = Harness::with(opts, |b| {
+            b.inject(Some(Fault::Refused(
+                "la respuesta del servicio no se pudo leer".to_owned(),
+            )));
+        });
+        // At this size the actions are below the fold: the body scrolls.
+        h.scroll(180., 300., -800.);
+        h.click("Detalles");
+        h.scroll(180., 300., -800.);
+        assert!(
+            h.has("la respuesta del servicio no se pudo leer"),
+            "{:?}",
+            h.texts()
+        );
+        let clipped = h.clipped_texts();
+        assert!(clipped.is_empty(), "failure {suffix}: {clipped:?}");
+        h.shot(&format!("text-200/state-failed-{suffix}"));
+    }
+}

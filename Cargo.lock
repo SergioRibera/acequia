@@ -153,6 +153,7 @@ dependencies = [
  "android_logger",
  "async-io",
  "blake3",
+ "bytes",
  "clap",
  "env_logger",
  "flume 0.11.1",
