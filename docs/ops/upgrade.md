@@ -36,7 +36,9 @@ database (`serve` and every command-line call), with sqlx's migrator
 are forward only: there is no downgrade, and a binary refuses a database
 that holds a migration it does not know. Some migrations drop stored
 netmaps (every node then gets a fresh snapshot on its next sync, a burst
-of work on the first start after the upgrade).
+of work on the first start after the upgrade). Postgres specifics (index
+builds during migrations, Postgres major upgrades) are in
+[postgres.md](postgres.md).
 
 So, for every coordinator upgrade:
 

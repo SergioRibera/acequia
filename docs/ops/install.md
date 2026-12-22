@@ -11,6 +11,7 @@ Related: [configuration.md](configuration.md) (every key),
 [tls-proxy.md](tls-proxy.md) (the public web endpoint),
 [providers.md](providers.md) (sign-in), [upgrade.md](upgrade.md),
 [backup.md](backup.md), [metrics.md](metrics.md),
+[postgres.md](postgres.md) (replicated coordinators),
 [../threat-model.md](../threat-model.md).
 
 ## Packages
@@ -222,8 +223,9 @@ plane. Each replica serves its own nodes; replicas link to each other over
 zudp on their control port to route endpoints and messages.
 
 1. Create a database and a role: `CREATE ROLE acequia LOGIN PASSWORD '…';
-   CREATE DATABASE acequia OWNER acequia;` (CI tests Postgres 17; the
-   coordinator migrates the schema itself).
+   CREATE DATABASE acequia OWNER acequia;` (Postgres 17 and 18 are
+   tested; the coordinator migrates the schema itself). Pool sizes, server
+   `max_connections`, autovacuum, backups and upgrades: [postgres.md](postgres.md).
 2. On the first replica, before starting it:
 
    ```toml
