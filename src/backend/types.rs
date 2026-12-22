@@ -235,14 +235,44 @@ pub struct DnsInfo {
     /// Blocked and handled since the filter started.
     pub blocked: u32,
     pub queries: u32,
-    pub recent: Vec<BlockedDomain>,
+    /// What the filter blocked on this device, newest first: the first
+    /// few names and whether they are recorded. `None` when this person
+    /// may not read them (another account's device) or the service keeps
+    /// none.
+    pub history: Option<DnsHistory>,
 }
 
+/// The names the DNS filter blocked on this device, kept on the device
+/// only.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct DnsHistory {
+    /// Blocked names are recorded ("Guardar lo bloqueado").
+    pub recording: bool,
+    /// Names recorded in all.
+    pub total: u32,
+    /// Newest first.
+    pub names: Vec<BlockedDomain>,
+}
+
+/// One name the filter blocked.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BlockedDomain {
     pub domain: String,
-    pub category: String,
+    /// What blocked it.
+    pub blocked_by: BlockedBy,
+    /// Since it was last blocked.
     pub when: Ago,
+    /// Times blocked.
+    pub count: u64,
+}
+
+/// What blocked a name.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum BlockedBy {
+    /// A list of the organization, by where it is served from.
+    List(String),
+    /// A rule of this device (browsers' own DNS servers).
+    Local,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

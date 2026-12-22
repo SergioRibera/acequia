@@ -172,6 +172,10 @@ impl IpcHandler {
         encoded.unwrap_or_else(|error| codec::encode(&Response::Err(error)).unwrap_or_default())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per request of the API, each short"
+    )]
     fn respond(&self, caller: &Caller, bytes: &[u8]) -> Response {
         let request = codec::decode_request(bytes, MAX_ADMIN_REQUEST_BYTES).map_err(|error| {
             tracing::debug!(%error, "undecodable IPC request");
@@ -241,6 +245,19 @@ impl IpcHandler {
                 .block_on(self.shared.ping(peer))
                 .map(Reply::Pong),
             Request::Metrics => Ok(Reply::Metrics(self.shared.metrics().map(Box::new))),
+            Request::DnsHistory(query) => self
+                .shared
+                .dns_history()
+                .page(&query)
+                .map(|page| Reply::DnsHistory(Box::new(page))),
+            Request::ClearDnsHistory => {
+                self.shared.dns_history().clear();
+                Ok(Reply::Done)
+            }
+            Request::RecordDnsHistory { record } => {
+                self.shared.dns_history().set_recording(record);
+                Ok(Reply::Done)
+            }
             Request::Diagnostics(request) => Ok(Reply::Diagnostics(Box::new(
                 self.shared.diagnostics(request, self.shared.host_report()),
             ))),

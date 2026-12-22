@@ -11,7 +11,7 @@ use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use acequia_core::{DeviceName, OrgId};
 
@@ -22,6 +22,7 @@ use hickory_proto::rr::{DNSClass, LowerName, RData, Record, RecordType};
 use crate::cache::{Cache, CacheConfig, CacheKey, Cached};
 use crate::filter::{BlockResponse, Filter, Verdict};
 use crate::forward::{ForwardConfig, Forwarder, Upstreams};
+use crate::history::{BlockEvent, BlockSink};
 use crate::stats::{Counters, Stats};
 use crate::zone::MeshZones;
 
@@ -98,6 +99,7 @@ pub struct Resolver {
     zones: RwLock<Arc<MeshZones>>,
     mesh_lookup: RwLock<Option<Arc<dyn MeshLookup>>>,
     filter: RwLock<Arc<Filter>>,
+    block_sink: RwLock<Option<Arc<dyn BlockSink>>>,
     cache: Cache,
     forwarder: Forwarder,
     counters: Counters,
@@ -113,6 +115,7 @@ impl Resolver {
             zones: RwLock::default(),
             mesh_lookup: RwLock::new(None),
             filter: RwLock::default(),
+            block_sink: RwLock::new(None),
             cache: Cache::new(config.cache),
             forwarder: Forwarder::new(config.forward, upstreams),
             counters: Counters::default(),
@@ -147,6 +150,16 @@ impl Resolver {
     pub fn set_filter(&self, filter: Filter) {
         tracing::info!(rules = filter.block_rules(), "DNS filter updated");
         *self.filter.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(filter);
+    }
+
+    /// Sets (or clears) what receives every blocked lookup: the local
+    /// history, plus any other consumer through a
+    /// [`BlockSinks`](crate::BlockSinks).
+    pub fn set_block_sink(&self, sink: Option<Arc<dyn BlockSink>>) {
+        *self
+            .block_sink
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = sink;
     }
 
     /// Replaces the upstream resolvers and empties the cache, whose answers
@@ -238,12 +251,24 @@ impl Resolver {
                 response.metadata.response_code = ResponseCode::NXDomain;
                 return response;
             }
-            Verdict::Block => {
+            Verdict::Block(source) => {
                 Counters::bump(&self.counters.blocked);
                 self.counters
                     .blocked_hourly
                     .bump(crate::stats::current_hour());
                 tracing::debug!(name = %query.name(), qtype = %query.query_type(), "blocked");
+                let sink = self
+                    .block_sink
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if let Some(sink) = sink {
+                    sink.blocked(&BlockEvent {
+                        name: normalized,
+                        source,
+                        at: SystemTime::now(),
+                    });
+                }
                 blocked(&mut response, query, &filter);
                 return response;
             }

@@ -48,6 +48,7 @@ pub fn answer_wait(request: &Request) -> Duration {
         | Request::Networks
         | Request::Metrics
         | Request::Diagnostics(_)
+        | Request::DnsHistory(_)
         | Request::SetOperator { .. } => Duration::ZERO,
         Request::Up
         | Request::Down
@@ -58,7 +59,9 @@ pub fn answer_wait(request: &Request) -> Duration {
         | Request::CancelSwitch
         | Request::RenameNetwork { .. }
         | Request::RemoveNetwork { .. }
-        | Request::CheckNetwork { .. } => CHANGE_WAIT,
+        | Request::CheckNetwork { .. }
+        | Request::ClearDnsHistory
+        | Request::RecordDnsHistory { .. } => CHANGE_WAIT,
         Request::Admin(_) | Request::LinkLogin(_) => ADMIN_WAIT,
         Request::Ping { .. } => crate::PING_WAIT,
         Request::Join(_) | Request::Enroll(_) => RESOLVE_WAIT.saturating_add(CHANGE_WAIT),

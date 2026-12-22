@@ -1239,3 +1239,92 @@ async fn a_locked_connection_is_turned_off_by_administrators_only() {
     assert!(!status.locked);
     daemon.shutdown().await;
 }
+
+/// The names the DNS filter blocked reveal what the person browses: only
+/// administrators and the operator read, clear or stop them, and they
+/// survive restarts in the active network's directory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_dns_history_is_the_operators_and_survives_restarts() {
+    use acequia_ipc::dns_history::{DnsBlock, DnsBlockSource, DnsHistoryQuery};
+    use acequia_tunnel::state::DnsHistoryFile;
+
+    let dir = tempfile::tempdir().unwrap();
+    let operator = Caller::new(&UserId::from_uid(4343), false);
+    seed_network(dir.path(), Some(&operator));
+    let state = StateDir::from(settings(dir.path()).state_dir);
+    let store = NetworkStore::of(&state);
+    let network = store.network(store.active().unwrap().unwrap());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    network
+        .save_dns_history(&DnsHistoryFile {
+            recording: true,
+            names: vec![DnsBlock {
+                name: "ads.example".to_owned(),
+                first_at: now - 120,
+                last_at: now - 60,
+                count: 3,
+                blocked_by: DnsBlockSource::List {
+                    origin: "https://lists.example".to_owned(),
+                },
+            }],
+        })
+        .unwrap();
+    let daemon = Daemon::start(
+        settings(dir.path()),
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let page = || {
+        Request::DnsHistory(DnsHistoryQuery {
+            offset: 0,
+            limit: 50,
+            search: None,
+        })
+    };
+    let other = Caller::new(&UserId::from_uid(4242), false);
+    for request in [
+        page(),
+        Request::ClearDnsHistory,
+        Request::RecordDnsHistory { record: false },
+    ] {
+        assert_eq!(ask(&daemon, &other, request).await, Err(IpcError::Denied));
+    }
+
+    let Ok(Reply::DnsHistory(history)) = ask(&daemon, &operator, page()).await else {
+        panic!("the operator reads the history");
+    };
+    assert!(history.recording);
+    assert_eq!(history.total, 1);
+    assert_eq!(history.names[0].name, "ads.example");
+    assert_eq!(history.names[0].count, 3);
+
+    let root = Caller::new(&UserId::from_uid(0), true);
+    assert_eq!(
+        ask(&daemon, &root, Request::RecordDnsHistory { record: false }).await,
+        Ok(Reply::Done)
+    );
+    // Off: forgotten on disk at once, and nothing is recorded.
+    let file = network.dns_history().unwrap().unwrap();
+    assert!(!file.recording);
+    assert_eq!(file.names.len(), 0);
+    assert_eq!(
+        ask(
+            &daemon,
+            &operator,
+            Request::RecordDnsHistory { record: true }
+        )
+        .await,
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        ask(&daemon, &operator, Request::ClearDnsHistory).await,
+        Ok(Reply::Done)
+    );
+    assert!(network.dns_history().unwrap().unwrap().recording);
+    daemon.shutdown().await;
+}

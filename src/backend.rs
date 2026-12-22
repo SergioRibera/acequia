@@ -114,6 +114,13 @@ pub trait Backend {
     fn dns(&self) -> Pending<DnsInfo>;
     fn set_dns_enabled(&self, enabled: bool) -> Pending<()>;
     fn request_unblock(&self, domain: String) -> Pending<()>;
+    /// Every name the DNS filter blocked on this device (at most 500),
+    /// newest first.
+    fn dns_history(&self) -> Pending<DnsHistory>;
+    /// Forgets the blocked names, on the device and on disk.
+    fn clear_dns_history(&self) -> Pending<()>;
+    /// Starts or stops recording blocked names; stopping forgets them.
+    fn set_dns_history_recording(&self, recording: bool) -> Pending<()>;
     fn request_access(&self, peer: DeviceId) -> Pending<()>;
     fn account(&self) -> Pending<Account>;
     fn my_devices(&self) -> Pending<Vec<MyDevice>>;

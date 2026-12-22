@@ -30,6 +30,7 @@ pub fn screen(route: &Route) -> Element {
         Route::ExitNode => network::ExitNodeScreen.into_element(),
         Route::PostureBlocked(id) => network::PostureBlockedScreen { id }.into_element(),
         Route::Dns => dns::DnsScreen.into_element(),
+        Route::DnsHistory => dns::DnsHistoryScreen.into_element(),
         Route::Settings => settings::SettingsScreen.into_element(),
         Route::Account => settings::AccountScreen.into_element(),
         Route::MyDevices => settings::MyDevicesScreen.into_element(),

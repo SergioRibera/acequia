@@ -97,11 +97,53 @@ impl RuleSet {
         self.exact.len() + self.subtree.len()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub(crate) fn merge<'a>(sets: impl IntoIterator<Item = &'a Self> + Clone) -> Self {
         Self {
             exact: DomainSet::merge(sets.clone().into_iter().map(|set| &set.exact)),
             subtree: DomainSet::merge(sets.into_iter().map(|set| &set.subtree)),
         }
+    }
+
+    /// The sets split so no rule repeats: each rule stays only in the
+    /// first set holding it. Together they match exactly what
+    /// [`RuleSet::merge`] of them matches, with the same number of rules.
+    pub(crate) fn disjoint(sets: &[&Self]) -> Vec<Self> {
+        let exact = DomainSet::disjoint(sets.iter().map(|set| &set.exact));
+        let subtree = DomainSet::disjoint(sets.iter().map(|set| &set.subtree));
+        exact
+            .into_iter()
+            .zip(subtree)
+            .map(|(exact, subtree)| Self { exact, subtree })
+            .collect()
+    }
+}
+
+impl DomainSet {
+    /// One set per input, each without the hashes an earlier input holds.
+    fn disjoint<'a>(sets: impl ExactSizeIterator<Item = &'a Self>) -> Vec<Self> {
+        let count = sets.len();
+        let mut tagged: Vec<(u64, usize)> = sets
+            .enumerate()
+            .flat_map(|(index, set)| set.0.iter().map(move |&hash| (hash, index)))
+            .collect();
+        tagged.sort_unstable();
+        tagged.dedup_by_key(|(hash, _)| *hash);
+        let mut out = vec![Vec::new(); count];
+        for (hash, index) in tagged {
+            if let Some(hashes) = out.get_mut(index) {
+                hashes.push(hash);
+            }
+        }
+        out.into_iter()
+            .map(|mut hashes| {
+                hashes.shrink_to_fit();
+                Self(hashes)
+            })
+            .collect()
     }
 }
 
@@ -160,6 +202,16 @@ mod tests {
         let b: DomainSet = [3, 4].into_iter().collect();
         let merged = DomainSet::merge([&a, &b]);
         assert_eq!(merged.0, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn disjoint_keeps_each_rule_in_its_first_set() {
+        let a: DomainSet = [1, 2, 3].into_iter().collect();
+        let b: DomainSet = [3, 4, 2].into_iter().collect();
+        let c: DomainSet = [1].into_iter().collect();
+        let split = DomainSet::disjoint([&a, &b, &c].into_iter());
+        let hashes: Vec<&[u64]> = split.iter().map(|set| set.0.as_slice()).collect();
+        assert_eq!(hashes, vec![&[1, 2, 3][..], &[4][..], &[][..]]);
     }
 
     #[test]

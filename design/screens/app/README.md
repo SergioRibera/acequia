@@ -31,6 +31,11 @@ of each board next to it, to compare with the Penpot file.
 | `M14-dns-activo.png` | 03 | M14 DNS - activo |
 | `M15-dns-sin-bloqueos.png` | 03 | M15 DNS - sin bloqueos |
 | `M16-dns-exigido.png` | 03 | M16 DNS - exigido por la organización |
+| `DH01-dns-historial.png` | not in the file | DNS tab with what the filter blocked on this device (kept on the device only) |
+| `DH02-dns-lo-bloqueado.png` | not in the file | Lo bloqueado: every name kept, with search |
+| `DH03-dns-borrar-historial.png` | not in the file | Borrar historial, confirmation |
+| `DH04-dns-sin-guardar.png` | not in the file | Guardar lo bloqueado off |
+| `DH05-*.png` to `DH09-*.png` | not in the file | phone and dark copies of DH01 and DH02 |
 | `M17-ajustes.png` | 03 | M17 Ajustes |
 | `M18-cuenta-invitado.png` | 03 | M18 Cuenta - invitado |
 | `M19-mis-dispositivos.png` | 03 | M19 Mis dispositivos |

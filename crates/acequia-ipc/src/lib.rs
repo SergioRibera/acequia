@@ -32,11 +32,13 @@
 //! operator may make them ([`Access::Account`]); the coordinator then
 //! authorizes each call by that person's roles. The same rule applies to
 //! reading what the coordinator tells that person ([`Topics::notices`],
-//! [`Request::Posture`]).
+//! [`Request::Posture`]), and to the names the DNS filter blocked on the
+//! device ([`dns_history`]), which reveal what the person browses.
 
 mod client;
 pub mod codec;
 pub mod diagnostics;
+pub mod dns_history;
 pub mod transport;
 pub mod tunnel;
 mod types;

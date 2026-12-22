@@ -43,6 +43,7 @@ use crate::backend::types::{
     SearchResults, SelfExplanation, Share, Status, Submitted, SwitchOutcome, TargetKind,
     UserDetail, UserId, UserSummary,
 };
+use crate::backend::types::{Ago, BlockedBy, BlockedDomain, DnsHistory};
 use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
     Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
@@ -124,6 +125,60 @@ impl IpcBackend {
             Ok(())
         })
     }
+}
+
+/// Blocked names the DNS tab shows before "Ver todo".
+const RECENT_BLOCKED: u32 = 5;
+
+/// The first `limit` names of the DNS history.
+const fn history_page(limit: u32) -> Request {
+    Request::DnsHistory(acequia_ipc::dns_history::DnsHistoryQuery {
+        offset: 0,
+        limit,
+        search: None,
+    })
+}
+
+/// The DNS history the service answered, timed from now.
+fn dns_history(reply: Reply) -> Option<DnsHistory> {
+    use acequia_ipc::dns_history::DnsBlockSource;
+
+    let Reply::DnsHistory(page) = reply else {
+        return None;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    Some(DnsHistory {
+        recording: page.recording,
+        total: page.total,
+        names: page
+            .names
+            .into_iter()
+            .map(|name| BlockedDomain {
+                domain: name.name,
+                blocked_by: match name.blocked_by {
+                    DnsBlockSource::List { origin } => BlockedBy::List(list_host(&origin)),
+                    DnsBlockSource::Local => BlockedBy::Local,
+                },
+                when: Ago(now.saturating_sub(name.last_at)),
+                count: name.count,
+            })
+            .collect(),
+    })
+}
+
+/// A list's host, as people know it ("lists.example" for
+/// `https://lists.example:8443`).
+fn list_host(origin: &str) -> String {
+    let host = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if !name.ends_with(']') && port.bytes().all(|b| b.is_ascii_digit()) => {
+            name
+        }
+        _ => host,
+    };
+    host.to_owned()
 }
 
 fn parse_link(text: &str) -> Result<acequia_core::InviteLink, BackendError> {
@@ -886,6 +941,7 @@ impl Backend for IpcBackend {
     fn dns(&self) -> Pending<DnsInfo> {
         let call = self.call(Request::Dns);
         let status = self.call(Request::Status);
+        let history = self.call(history_page(RECENT_BLOCKED));
         Box::pin(async move {
             let Reply::Dns(dns) = call.await? else {
                 return Err(unexpected());
@@ -899,10 +955,23 @@ impl Backend for IpcBackend {
                 blocked_day: u32::try_from(dns.stats.blocked_last_day).unwrap_or(u32::MAX),
                 blocked: u32::try_from(dns.stats.blocked).unwrap_or(u32::MAX),
                 queries: u32::try_from(dns.stats.queries).unwrap_or(u32::MAX),
-                // The service keeps no query history (names stay at DEBUG).
-                recent: vec![],
+                // Another account's device, or a service without it.
+                history: history.await.ok().and_then(dns_history),
             })
         })
+    }
+
+    fn dns_history(&self) -> Pending<DnsHistory> {
+        let call = self.call(history_page(acequia_ipc::dns_history::MAX_DNS_HISTORY_PAGE));
+        Box::pin(async move { dns_history(call.await?).ok_or_else(unexpected) })
+    }
+
+    fn clear_dns_history(&self) -> Pending<()> {
+        self.done(Request::ClearDnsHistory)
+    }
+
+    fn set_dns_history_recording(&self, recording: bool) -> Pending<()> {
+        self.done(Request::RecordDnsHistory { record: recording })
     }
 
     fn set_dns_enabled(&self, enabled: bool) -> Pending<()> {

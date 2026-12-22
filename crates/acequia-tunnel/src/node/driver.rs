@@ -372,6 +372,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         };
         driver.publish_networks();
         driver.load_held();
+        driver.follow_dns_history();
         Ok(driver)
     }
 
@@ -621,7 +622,10 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::Networks
             | Request::Ping { .. }
             | Request::Metrics
-            | Request::Diagnostics(_) => Err(IpcError::Malformed),
+            | Request::Diagnostics(_)
+            | Request::DnsHistory(_)
+            | Request::ClearDnsHistory
+            | Request::RecordDnsHistory { .. } => Err(IpcError::Malformed),
         }
     }
 
@@ -1789,8 +1793,17 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         }
     }
 
+    /// Binds the DNS history to the active network's directory.
+    pub(super) fn follow_dns_history(&self) {
+        self.shared
+            .dns_history()
+            .follow(self.active.map(|org| self.store.network(org)));
+    }
+
     fn save(&mut self) {
         self.save_coordinators();
+        self.follow_dns_history();
+        self.shared.dns_history().save_if_due();
         if !self.dirty {
             return;
         }
@@ -1809,6 +1822,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
 
     async fn stop(&mut self) {
         self.save();
+        self.shared.dns_history().save();
         self.stop_session().await;
         self.close_tunnel();
         self.set_tunnel(TunnelState::Down);
