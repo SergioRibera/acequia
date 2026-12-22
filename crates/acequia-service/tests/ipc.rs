@@ -1311,7 +1311,7 @@ async fn the_dns_history_is_the_operators_and_survives_restarts() {
     // Off: forgotten on disk at once, and nothing is recorded.
     let file = network.dns_history().unwrap().unwrap();
     assert!(!file.recording);
-    assert!(file.names.is_empty());
+    assert_eq!(file.names.len(), 0);
     assert_eq!(
         ask(
             &daemon,
