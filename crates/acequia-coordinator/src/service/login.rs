@@ -454,6 +454,7 @@ impl<C: Clock> Coordinator<C> {
             created_at: now,
             revoked_at: None,
             pending: self.enrollment.approval,
+            expired: false,
             invite: None,
         };
         match tx.insert_new_device(&device).await? {
@@ -504,7 +505,10 @@ impl<C: Clock> Coordinator<C> {
     /// Binds the identity of the login `proof` redeems to the owner of
     /// `device` (whose session holds `key`): a guest account becomes the
     /// identity's account, or merges into it when the identity already has
-    /// one; a member without an identity is bound to it.
+    /// one; a member without an identity is bound to it. Whoever it was, the
+    /// device is proven to be theirs: its re-authentication period starts
+    /// again and an expired device returns, the latter only for the person
+    /// it already belonged to.
     ///
     /// # Errors
     ///
@@ -523,6 +527,16 @@ impl<C: Clock> Coordinator<C> {
         let vouched = self.redeem_login(&mut tx, key, proof).await?;
         let owner = self.load_user(&mut tx, found.owner).await?;
         let holder = tx.user_by_identity(self.org, &vouched.identity).await?;
+        let known = matches!(
+            &owner.kind,
+            UserKind::Member { identity: Some(bound) } if *bound == vouched.identity
+        );
+        if found.expired && !known {
+            // Whoever holds an expired device could make it theirs: only the
+            // person it is known to belong to brings it back this way.
+            return Err(Error::Login(LoginRejection::NoAccount));
+        }
+        tx.prove_device(device, self.now()).await?;
         let linked = match (&owner.kind, holder) {
             (
                 UserKind::Member {
@@ -575,6 +589,8 @@ impl<C: Clock> Coordinator<C> {
             linked.owner,
             if linked.claimed {
                 "login.claim"
+            } else if known {
+                "device.prove"
             } else {
                 "login.link"
             },
@@ -582,6 +598,11 @@ impl<C: Clock> Coordinator<C> {
             self.now(),
         )
         .await?;
+        if known {
+            tx.commit().await?;
+            tracing::info!(%device, owner = %linked.owner, provider = %vouched.provider, "device proven by its person");
+            return Ok(linked);
+        }
         let user = self.user_named(&mut tx, linked.owner).await?;
         let data = super::webhooks::EventData {
             by: Some(super::webhooks::By {

@@ -25,6 +25,7 @@ mod webhooks;
 
 pub(super) use previews::Previews;
 
+pub(super) use changes::{Effect, Prepared};
 use std::collections::BTreeSet;
 
 use acequia_core::control::admin::{
@@ -209,6 +210,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::GroupRename { group, name } => ("group.rename", format!("{group} {name}")),
         AdminCall::GroupDelete { group } => ("group.delete", group.to_string()),
         AdminCall::DeviceRename { device, name } => ("device.rename", format!("{device} {name}")),
+        AdminCall::DeviceRenew { device } => ("device.renew", device.to_string()),
         AdminCall::DeviceRevoke { device } => ("device.revoke", device.to_string()),
         AdminCall::InviteCreate {
             target,
@@ -326,6 +328,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::AnalyticsExports { .. }
         | AdminCall::AnalyticsExport { .. }
         | AdminCall::AnalyticsDomains
+        | AdminCall::Reauthentication
         | AdminCall::AnalyticsMoreDomains
         | AdminCall::AnalyticsExportParquet { .. }
         | AdminCall::AnalyticsAlerts
@@ -338,7 +341,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
 
 /// Maps a coordinator error to what the caller is told. Internal failures
 /// are logged here and never described to the node.
-fn refused(error: Error) -> AdminError {
+pub(super) fn refused(error: Error) -> AdminError {
     match error {
         Error::UnknownUser(_)
         | Error::UnknownGroup(_)
@@ -358,6 +361,8 @@ fn refused(error: Error) -> AdminError {
         Error::PlaceholderTarget(_) | Error::NotPlaceholder(_) => {
             invalid(Field::Request, "not possible for this person")
         }
+        Error::InvalidReauthentication(reason) => invalid(Field::Request, reason),
+        Error::ReauthenticationRequired(_) => AdminError::Forbidden,
         Error::NotPending(_) => invalid(Field::Request, "the device is not waiting for approval"),
         Error::InviteAuthorApproval(_) => AdminError::SelfApproval,
         Error::NoIntegrationsKey => invalid(
@@ -455,6 +460,7 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::Shares => self.share_views().await,
             AdminCall::Users { query, cursor } => self.user_views(&query, cursor).await,
             AdminCall::PendingDevices => self.pending_device_views().await,
+            AdminCall::Reauthentication => self.reauthentication_view().await,
             AdminCall::WhoAmI
             | AdminCall::MyAccount
             | AdminCall::AnalyticsSettings
@@ -482,6 +488,7 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::Devices { .. }
             | AdminCall::DeviceRename { .. }
             | AdminCall::DeviceRevoke { .. }
+            | AdminCall::DeviceRenew { .. }
             | AdminCall::Search { .. }
             | AdminCall::Invites
             | AdminCall::InviteCreate { .. }
@@ -529,6 +536,9 @@ impl<C: Clock> Coordinator<C> {
     pub async fn caller(&self, device: DeviceId) -> Result<Caller, Error> {
         let mut tx = self.store.read().await?;
         let found = self.load_live_device(&mut tx, device).await?;
+        if found.expired {
+            return Err(Error::ReauthenticationRequired(device));
+        }
         let roles = tx.roles_of(found.owner).await?;
         tx.commit().await?;
         Ok(Caller {
@@ -694,6 +704,22 @@ impl<C: Clock> Coordinator<C> {
                     .await
                     .map_err(refused)?;
                 self.device_view(renamed).await
+            }
+            AdminCall::Reauthentication => {
+                caller.require(Permission::Read)?;
+                self.reauthentication_view().await
+            }
+            AdminCall::DeviceRenew { device } => {
+                caller.require(Permission::People)?;
+                // Renewing is someone else vouching for the person.
+                if self.owns(caller, device).await? {
+                    return Err(AdminError::Forbidden);
+                }
+                let renewed = self
+                    .renew_device_within(device, caller.reach())
+                    .await
+                    .map_err(refused)?;
+                self.device_view(renewed).await
             }
             AdminCall::DeviceRevoke { device } => {
                 caller.require(Permission::People)?;
@@ -999,6 +1025,11 @@ impl<C: Clock> Coordinator<C> {
         let log = tx.audit_log(self.org, limit).await?;
         tx.commit().await?;
         Ok(log)
+    }
+
+    async fn reauthentication_view(&self) -> Result<AdminReply, AdminError> {
+        let view = self.reauthentication().await.map_err(refused)?;
+        Ok(AdminReply::Reauthentication(Box::new(view)))
     }
 
     /// Whether the caller owns `device`.

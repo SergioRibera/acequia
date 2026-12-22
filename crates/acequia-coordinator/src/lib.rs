@@ -29,11 +29,11 @@ pub use service::{
     ApiInviteTarget, ApiUserOrigin, Audience, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED,
     CLAIM_WINDOW_SECS, CONTACT_EMAIL_MAX, CallbackOutcome, CallbackQuery, Caller, ClaimTarget,
     Coordinator, DEFAULT_INCREMENTAL_LIMIT, Dispatch, EXIT_NOTICE_COOLDOWN_SECS, EXTERNAL_REF_MAX,
-    Enrollment, GroupMembers, InviteLinks, InviteMade, KEY_RETENTION_SECS, LOGIN_TTL, LiveReplica,
-    MAX_LIVE_TOKENS, MAX_LOGINS_PER_KEY, MAX_PENDING_PER_AUTHOR, MemberChange, NetmapCacheStats,
-    NetmapUpdate, NewInvite, NewInviteTarget, PEER_CAP, POSTURE_INTERVAL_SECS, PolicyReport,
-    RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh, TOKEN_RETENTION_SECS, TokenRefusal,
-    UserFilter, Via,
+    Enrollment, GroupMembers, InviteLinks, InviteMade, KEY_RETENTION_SECS, KeyRotation, LOGIN_TTL,
+    LiveReplica, MAX_LIVE_TOKENS, MAX_LOGINS_PER_KEY, MAX_PENDING_PER_AUTHOR, MemberChange,
+    NetmapCacheStats, NetmapUpdate, NewInvite, NewInviteTarget, PEER_CAP, POSTURE_INTERVAL_SECS,
+    PolicyReport, RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh, TOKEN_RETENTION_SECS,
+    TokenRefusal, Upkeep, UserFilter, Via,
 };
 pub use service::{
     DELIVERY_RETENTION_SECS, DeliveryRound, FAILING_NOTICE_AFTER_SECS, HELD_MAX, LEASE_SECS,

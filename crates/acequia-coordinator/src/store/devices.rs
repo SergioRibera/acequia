@@ -84,7 +84,8 @@ impl Tx {
 
     pub(crate) async fn device(&mut self, id: DeviceId) -> Result<Option<Device>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite, \
+             expired \
              FROM devices WHERE org = $1 AND id = $2",
         )
         .bind(org_blob(id.org()))
@@ -102,7 +103,8 @@ impl Tx {
         name: &DeviceName,
     ) -> Result<Option<Device>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite, \
+             expired \
              FROM devices WHERE org = $1 AND name = $2 AND revoked_at IS NULL",
         )
         .bind(org_blob(org))
@@ -120,7 +122,8 @@ impl Tx {
         key: &DevicePublicKey,
     ) -> Result<Option<Device>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite, \
+             expired \
              FROM devices WHERE org = $1 AND public_key = $2 AND revoked_at IS NULL",
         )
         .bind(org_blob(org))
@@ -134,7 +137,8 @@ impl Tx {
     /// Every device, revoked ones included, ordered by name.
     pub(crate) async fn devices(&mut self, org: OrgId) -> Result<Vec<Device>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite, \
+             expired \
              FROM devices WHERE org = $1 ORDER BY name, created_at",
         )
         .bind(org_blob(org))
@@ -238,7 +242,8 @@ impl Tx {
     ) -> Result<Vec<Device>, StoreError> {
         let org = owner.org();
         let rows = sqlx::query(
-            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite, \
+             expired \
              FROM devices WHERE org = $1 AND owner = $2 AND revoked_at IS NULL \
              ORDER BY name, id",
         )
@@ -253,7 +258,8 @@ impl Tx {
     /// Live devices waiting for approval, oldest first.
     pub(crate) async fn pending_devices(&mut self, org: OrgId) -> Result<Vec<Device>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite \
+            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite, \
+             expired \
              FROM devices WHERE org = $1 AND pending = 1 AND revoked_at IS NULL \
              ORDER BY created_at, id",
         )
@@ -363,6 +369,7 @@ pub(super) fn device_from_row(org: OrgId, row: &AnyRow) -> Result<Device, StoreE
         created_at: row.get_time("created_at")?,
         revoked_at: row.get_opt_time("revoked_at")?,
         pending: row.get_flag("pending")?,
+        expired: row.get_flag("expired")?,
         invite: row
             .get_opt_blob("invite")?
             .map(|blob| {

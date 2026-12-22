@@ -15,6 +15,7 @@ mod login;
 mod netmap;
 mod policy;
 mod replicas;
+mod upkeep;
 mod users;
 pub(crate) mod webhooks;
 
@@ -46,6 +47,7 @@ pub use netmap::{
     Affected, DEFAULT_INCREMENTAL_LIMIT, NetmapCacheStats, NetmapUpdate, PolicyReport,
 };
 pub use replicas::LiveReplica;
+pub use upkeep::{KeyRotation, Upkeep};
 pub use users::ClaimTarget;
 pub use webhooks::{
     DELIVERY_RETENTION_SECS, DeliveryRound, FAILING_NOTICE_AFTER_SECS, HELD_MAX, LEASE_SECS,
@@ -87,6 +89,8 @@ pub struct Coordinator<C = SystemClock> {
     /// Organization analytics: the store reports land in; `None` when this
     /// replica has none.
     analytics: Option<Arc<analytics::State>>,
+    /// When devices replace their keys.
+    rotation: upkeep::KeyRotation,
 }
 
 impl<C> std::fmt::Debug for Coordinator<C> {
@@ -166,6 +170,7 @@ impl<C: Clock> Coordinator<C> {
             webhooks: webhooks::Settings::default(),
             metrics: Arc::default(),
             analytics: None,
+            rotation: upkeep::KeyRotation::default(),
         }
     }
 

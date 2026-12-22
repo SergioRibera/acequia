@@ -75,7 +75,7 @@ pub(super) fn conflicts(a: &str, b: &str) -> bool {
 
 /// What applying a change writes.
 #[derive(Clone, Debug)]
-pub(super) enum Effect {
+pub(in crate::service) enum Effect {
     /// A new policy text.
     Policy(String),
     Exit {
@@ -118,11 +118,13 @@ pub(super) enum Effect {
     AnalyticsDomains(Box<wire::AnalyticsDomainsSpec>),
     /// New exit-node and inventory levels.
     AnalyticsMoreDomains(Box<wire::AnalyticsMoreDomainsSpec>),
+    /// A new re-authentication setting.
+    Reauthentication(Box<wire::ReauthenticationSpec>),
 }
 
 /// A change ready to apply.
 #[derive(Clone, Debug)]
-pub(super) struct Prepared {
+pub(in crate::service) struct Prepared {
     /// The concrete change (an undo resolved to the change it makes).
     pub(super) change: Change,
     pub(super) subject: String,
@@ -141,12 +143,12 @@ pub(super) struct Prepared {
 
 impl Prepared {
     /// Sets what undoes the change.
-    pub(super) fn set_inverse(&mut self, inverse: Change) {
+    pub(in crate::service) fn set_inverse(&mut self, inverse: Change) {
         self.inverse = Some(inverse);
     }
 
     /// A change that touches neither rules nor access and has no inverse.
-    pub(super) const fn new(
+    pub(in crate::service) const fn new(
         change: Change,
         subject: String,
         summary: String,
@@ -197,7 +199,9 @@ fn acting_role(caller: &Caller, change: &Change) -> Option<Role> {
         }
         // What members' devices report is the organization's to decide:
         // owners, as owners (tokens are never owners).
-        Change::AnalyticsSettings(_)
+        // How long a device goes without its person is theirs too.
+        Change::Reauthentication(_)
+        | Change::AnalyticsSettings(_)
         | Change::AnalyticsDomains(_)
         | Change::AnalyticsMoreDomains(_) => {
             return caller.holds(Role::Owner).then_some(Role::Owner);
@@ -464,6 +468,10 @@ impl<C: Clock> Coordinator<C> {
             }
             Change::AnalyticsMoreDomains(spec) => {
                 self.prepare_analytics_more(&mut tx, spec, version).await?
+            }
+            Change::Reauthentication(spec) => {
+                self.prepare_reauthentication(&mut tx, spec, version)
+                    .await?
             }
             Change::WebhookCreate(spec) => {
                 self.prepare_webhook_create(&mut tx, spec, version).await?
@@ -1012,6 +1020,10 @@ impl<C: Clock> Coordinator<C> {
             }
             Effect::AnalyticsMoreDomains(spec) => {
                 self.write_analytics_more(&mut tx, spec).await?;
+                (current_source, false)
+            }
+            Effect::Reauthentication(spec) => {
+                self.save_reauthentication(&mut tx, spec).await?;
                 (current_source, false)
             }
         };
@@ -1600,7 +1612,8 @@ impl Measurement {
             | Effect::WebhookUpdate { .. }
             | Effect::AnalyticsSettings(_)
             | Effect::AnalyticsDomains(_)
-            | Effect::AnalyticsMoreDomains(_) => Ok(Self::Done(Box::default())),
+            | Effect::AnalyticsMoreDomains(_)
+            | Effect::Reauthentication(_) => Ok(Self::Done(Box::default())),
         }
     }
 }

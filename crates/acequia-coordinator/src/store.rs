@@ -21,6 +21,7 @@ mod orgs;
 mod policies;
 mod replicas;
 mod tokens;
+mod upkeep;
 mod users;
 mod webhooks;
 
@@ -50,6 +51,7 @@ pub(crate) use logins::{LoginOutcome, LoginRow};
 pub(crate) use netmaps::Slot;
 pub(crate) use tokens::{ActivityRow, TokenRow};
 pub use tokens::{AuditRow, KeyUse};
+pub(crate) use upkeep::ProofRow;
 pub(crate) use webhooks::{
     Attempted, Claimed, DeliveryCounts, DeliveryRow, EventRow, PauseKind, WebhookRow, base32,
 };

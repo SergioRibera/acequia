@@ -61,6 +61,9 @@
 //! key_file = "/var/lib/acequia-coordinator/integrations.key"
 //! allow_private_destinations = false
 //!
+//! [keys]
+//! rotation_days = 30            # age at which devices replace their keys; 0: only when asked
+//!
 //! # Devices joining without an invite and identity providers.
 //! [enrollment]
 //! mode = "providers"            # "invite" (default), "providers" or "open"
@@ -230,6 +233,9 @@ pub struct Config {
     /// Webhook deliveries.
     #[config(merge = "deep")]
     pub webhooks: WebhooksConfig,
+    /// Replacing devices' keys.
+    #[config(merge = "deep")]
+    pub keys: KeysConfig,
     /// Devices joining without an invite.
     #[config(merge = "deep")]
     pub enrollment: EnrollmentConfig,
@@ -453,6 +459,15 @@ pub struct WebhooksConfig {
     /// coordinator reach internal services through a webhook URL (the
     /// organization's mesh stays reachable). Default: false.
     pub allow_private_destinations: Option<bool>,
+}
+
+/// `[keys]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeysConfig {
+    /// Age in days at which a connected device replaces its key by itself;
+    /// 0: only when asked with `device rotate-key`. Default: 30.
+    pub rotation_days: Option<u16>,
 }
 
 /// `[netmap]` section.
@@ -797,6 +812,8 @@ pub struct Settings {
     pub integrations_key_file: IntegrationsKeyFile,
     /// Where webhooks may deliver.
     pub webhook_destinations: crate::WebhookDestinations,
+    /// When devices replace their keys.
+    pub key_rotation: crate::KeyRotation,
     /// Enrollment without invites and identity providers.
     pub enrollment: EnrollmentSettings,
     /// The HTTP admin API.
@@ -968,12 +985,27 @@ impl Config {
             } else {
                 crate::WebhookDestinations::Public
             },
+            key_rotation: self.keys.resolve(),
             enrollment,
             api,
             metrics,
             analytics_url,
             analytics_max_connections: self.analytics.max_connections.unwrap_or(4).max(1),
         })
+    }
+}
+
+impl KeysConfig {
+    fn resolve(&self) -> crate::KeyRotation {
+        let defaults = crate::KeyRotation::default();
+        crate::KeyRotation {
+            every: match self.rotation_days {
+                None => defaults.every,
+                Some(0) => None,
+                Some(days) => Some(Duration::from_hours(u64::from(days) * 24)),
+            },
+            ..defaults
+        }
     }
 }
 

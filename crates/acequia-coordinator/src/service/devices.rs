@@ -153,7 +153,8 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// Checks that `device` may resume a session whose transport
-    /// authenticated `key`.
+    /// authenticated `key`: the registered key, or the one it announced
+    /// ([`Self::announce_next_key`]), which becomes the registered one.
     ///
     /// # Errors
     ///
@@ -169,7 +170,24 @@ impl<C: Clock> Coordinator<C> {
         } else {
             None
         };
+        let next = match &found {
+            Some(device) if device.is_live() && device.public_key != *key => {
+                tx.upkeep(device.id).await?.and_then(|row| row.next_key)
+            }
+            _ => None,
+        };
         tx.commit().await?;
+        // The session proved it holds the key the device said it moves to:
+        // that key is the device's from here on, the old one is nobody's.
+        let found = match found {
+            Some(mut device)
+                if next == Some(*key) && self.adopt_next_key(device.id, key).await? =>
+            {
+                device.public_key = *key;
+                Some(device)
+            }
+            found => found,
+        };
         let result = match found {
             None => AuthResult::Rejected(AuthRejection::UnknownDevice),
             Some(found) if !found.is_live() && found.pending => {

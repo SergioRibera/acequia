@@ -230,6 +230,9 @@ pub struct Device {
     /// holds its name and key but is outside every netmap. A rejected
     /// device is revoked and stays pending.
     pub pending: bool,
+    /// Its person did not prove it is theirs in time: it keeps its
+    /// registration but is outside every netmap until it is renewed.
+    pub expired: bool,
     /// The invite it registered with, if any.
     pub invite: Option<InviteId>,
 }
@@ -242,10 +245,11 @@ impl Device {
         self.revoked_at.is_none()
     }
 
-    /// Whether the device is part of the network: live and approved.
+    /// Whether the device is part of the network: live, approved and not
+    /// expired.
     #[must_use]
     pub const fn is_admitted(&self) -> bool {
-        self.revoked_at.is_none() && !self.pending
+        self.revoked_at.is_none() && !self.pending && !self.expired
     }
 
     /// The record the organization signs for it.

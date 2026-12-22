@@ -63,7 +63,7 @@ impl Names {
         name_or_id(&self.devices, id)
     }
 
-    fn group_list<'a>(&self, groups: impl IntoIterator<Item = &'a GroupId>) -> String {
+    pub(super) fn group_list<'a>(&self, groups: impl IntoIterator<Item = &'a GroupId>) -> String {
         let names: Vec<String> = groups.into_iter().map(|&id| self.group(id)).collect();
         if names.is_empty() {
             "-".to_owned()
@@ -289,6 +289,7 @@ fn state(device: &Device) -> String {
         (Some(at), true) => format!("rejected {at}"),
         (Some(at), false) => format!("revoked {at}"),
         (None, true) => "waiting for approval".to_owned(),
+        (None, false) if device.expired => "expired".to_owned(),
         (None, false) => "live".to_owned(),
     }
 }

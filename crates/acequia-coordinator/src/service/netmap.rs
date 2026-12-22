@@ -1008,11 +1008,16 @@ impl<C: Clock> Coordinator<C> {
     /// # Errors
     ///
     /// [`Error::UnknownDevice`], [`Error::DeviceRevoked`],
-    /// [`Error::AwaitingApproval`], [`Error::Compile`], [`Error::Store`].
+    /// [`Error::AwaitingApproval`], [`Error::ReauthenticationRequired`],
+    /// [`Error::Compile`], [`Error::Store`].
     pub async fn netmap(&self, device: DeviceId) -> Result<Netmap, Error> {
         let mut tx = self.store.read().await?;
-        if self.load_live_device(&mut tx, device).await?.pending {
+        let found = self.load_live_device(&mut tx, device).await?;
+        if found.pending {
             return Err(Error::AwaitingApproval(device));
+        }
+        if found.expired {
+            return Err(Error::ReauthenticationRequired(device));
         }
         let netmap = self
             .with_snapshot(&mut tx, |snapshot| snapshot.build(device, u32::MAX))
@@ -1090,7 +1095,9 @@ impl<C: Clock> Coordinator<C> {
         budget: u32,
     ) -> Result<(NetmapUpdate, Arc<[DeviceId]>), Error> {
         let mut tx = self.store.snapshot_write().await?;
-        self.load_live_device(&mut tx, device).await?;
+        if self.load_live_device(&mut tx, device).await?.expired {
+            return Err(Error::ReauthenticationRequired(device));
+        }
         let Built {
             netmap: current,
             peers,

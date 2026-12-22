@@ -156,6 +156,12 @@ pub enum Error {
     /// The device waits for approval: it has no netmap.
     #[error("device {0} waits for approval")]
     AwaitingApproval(DeviceId),
+    /// The device's person has to prove it is theirs: it has no netmap.
+    #[error("device {0} has to be renewed by its person")]
+    ReauthenticationRequired(DeviceId),
+    /// A re-authentication setting that makes no sense.
+    #[error("{0}")]
+    InvalidReauthentication(&'static str),
     /// The invite needs someone other than its author to approve its
     /// devices.
     #[error("the author of device {0}'s invite cannot approve it")]
@@ -248,6 +254,8 @@ impl Error {
             | Self::InvalidBlocklist(_)
             | Self::NotPending(_)
             | Self::AwaitingApproval(_)
+            | Self::ReauthenticationRequired(_)
+            | Self::InvalidReauthentication(_)
             | Self::InviteAuthorApproval(_)
             | Self::TooManyInviteGroups { .. } => ControlError::Internal,
         }

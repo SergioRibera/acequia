@@ -370,6 +370,9 @@ struct Shared<C> {
     /// key, so links between replicas restarted with the new key and those
     /// not yet restarted wait for the restart to finish.
     next_key: std::sync::RwLock<Option<CoordinatorKey>>,
+    /// When this replica last asked a device to replace its key because of
+    /// its age.
+    rotation_at: std::sync::Mutex<Option<tokio::time::Instant>>,
 }
 
 impl<C> Shared<C> {
@@ -397,7 +400,23 @@ impl<C> Shared<C> {
             logins,
             coordinators,
             next_key: std::sync::RwLock::new(None),
+            rotation_at: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Whether another device may be asked to replace its key now: one a
+    /// second, since each replacement is a directory change every peer
+    /// hears of.
+    fn rotation_turn(&self) -> bool {
+        let mut last = self
+            .rotation_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let turn = last.is_none_or(|at| at.elapsed() >= Duration::from_secs(1));
+        if turn {
+            *last = Some(tokio::time::Instant::now());
+        }
+        turn
     }
 
     /// The key the coordinators rotate to, if a rotation is under way.
@@ -1224,6 +1243,9 @@ async fn maintain<C: Clock + 'static>(shared: Arc<Shared<C>>) {
         match coordinator.sweep_postures().await {
             Ok(notices) => deliver_notices(&shared, notices).await,
             Err(error) => tracing::warn!(%error, "cannot sweep posture reports"),
+        }
+        if let Err(error) = coordinator.sweep_reauthentication().await {
+            tracing::warn!(%error, "cannot sweep re-authentication");
         }
         if let Err(error) = coordinator.sweep_tokens().await {
             tracing::warn!(%error, "cannot sweep API tokens");

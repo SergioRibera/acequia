@@ -24,12 +24,13 @@ use acequia_core::control::{
     Connect, ConnectOutcome, ConnectResult, ControlError, CoordinatorList, DecodeError,
     EndpointReport, Enroll, Envelope, Forget, HeldPair, Incoming, InviteRejection, LoginCall,
     LoginRejection, LoginReply, LoginRequest, LoginResponse, Lookup, LookupAnswer, LookupResult,
-    NetmapAck, NetmapChunk, NetmapPayload, NextCoordinatorKey, OnDemand, OnDemandPeer,
-    PeerEndpoints, ProtocolVersion, RedeemInvite, RelayOffer, ServerHello, ServerMessage,
-    TransferId, encode_value, split,
+    NetmapAck, NetmapChunk, NetmapPayload, NextCoordinatorKey, NextDeviceKey, NextDeviceKeyAnswer,
+    OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion, Reauthentication, RedeemInvite,
+    RelayOffer, RotateDeviceKey, ServerHello, ServerMessage, TransferId, encode_value, split,
 };
 use acequia_core::{
-    CoordinatorKey, DeviceId, DevicePublicKey, NetmapVersion, OrgId, PostureReport, PostureRequired,
+    CoordinatorKey, DeviceId, DevicePublicKey, Netmap, NetmapVersion, OrgId, PostureReport,
+    PostureRequired,
 };
 use bytes::Bytes;
 use tokio::sync::mpsc;
@@ -61,6 +62,13 @@ const ANALYTICS_ACK_WAIT: std::time::Duration = std::time::Duration::from_secs(3
 
 /// Underlay endpoints a node may report at once.
 const MAX_ENDPOINTS: usize = 16;
+
+/// How often the upkeep of a device (its key's age, its person's proof) is
+/// looked at when no change says to.
+const UPKEEP_INTERVAL: std::time::Duration = std::time::Duration::from_mins(10);
+/// How long until a node that was asked to replace its key and did not is
+/// asked again.
+const ROTATION_RETRY: std::time::Duration = std::time::Duration::from_hours(1);
 
 /// How long a send that failed waits for the dispatcher to say the node
 /// moved before the session gives up on it.
@@ -135,16 +143,27 @@ enum Phase {
     /// Waiting for a registration or authentication.
     Identify,
     /// A device is registered or authenticated and waits for an admin's
-    /// approval: no netmap, relay, endpoints or requests until then.
+    /// approval, or for its person to prove it is theirs again: no netmap,
+    /// relay, endpoints or requests until then.
     Waiting(Box<Waiting>),
     /// A device is registered or authenticated.
     Streaming(Box<Streaming>),
 }
 
-/// State of a session whose device waits for approval. Memory only.
+/// What a waiting device waits for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WaitsFor {
+    /// An admin's approval.
+    Approval,
+    /// Its person proving it is theirs (or an admin renewing it).
+    Proof,
+}
+
+/// State of a session whose device waits to be let in. Memory only.
 #[derive(Debug)]
 struct Waiting {
     device: DeviceId,
+    waits_for: WaitsFor,
     /// Woken when the device's netmap may have changed (approval changes
     /// it) or a message for it arrives.
     mailbox: Arc<Mailbox>,
@@ -196,6 +215,10 @@ struct Streaming {
     analytics_sent: Option<u32>,
     /// Digest of the rule tags last pushed.
     rule_tags_sent: Option<[u8; 32]>,
+    /// When the node was last asked to replace its key.
+    rotation_asked: Option<Instant>,
+    /// When the device's upkeep was last looked at.
+    upkeep_at: Instant,
 }
 
 /// One on-demand pair as the node holds it.
@@ -342,6 +365,8 @@ pub(super) struct Session<C> {
     next_key: Option<CoordinatorKey>,
     /// The identified session, as analytics counts it.
     presence: Option<crate::service::analytics::Presence>,
+    /// Where the node was told its person's proof stands.
+    reauthentication: Reauthentication,
     /// Why the session ends, once known.
     end: crate::service::analytics::SessionEnd,
 }
@@ -373,6 +398,7 @@ impl<C: Clock + 'static> Session<C> {
             coordinators: None,
             next_key: None,
             presence: None,
+            reauthentication: Reauthentication::default(),
             end: crate::service::analytics::SessionEnd::Closed,
         }
     }
@@ -428,10 +454,14 @@ impl<C: Clock + 'static> Session<C> {
                     } else {
                         // Analytics settings are not part of netmaps: a
                         // change reaches sessions here.
-                        match self.offer_analytics().await {
-                            Flow::Continue => self.offer_rule_tags().await,
-                            flow => flow,
+                        let mut flow = self.offer_analytics().await;
+                        if flow == Flow::Continue {
+                            flow = self.offer_rule_tags().await;
                         }
+                        if flow == Flow::Continue && self.upkeep_due() {
+                            flow = self.upkeep().await;
+                        }
+                        flow
                     }
                 }
             };
@@ -453,7 +483,7 @@ impl<C: Clock + 'static> Session<C> {
             self.shared.router.detach(device, self.id);
             if !self.shared.router.is_online(device) {
                 if let Some(relay) = &self.shared.relay {
-                    relay.detach(self.key);
+                    relay.detach_all(device);
                 }
                 self.exit_presence(device, false).await;
             }
@@ -747,6 +777,7 @@ impl<C: Clock + 'static> Session<C> {
                 | ClientMessage::Admin(_)
                 | ClientMessage::Posture(_)
                 | ClientMessage::AnalyticsReport(_)
+                | ClientMessage::NextDeviceKey(_)
                 | ClientMessage::Leave,
             ) => self.error(ControlError::NotAuthenticated).await,
             (Phase::Streaming(_) | Phase::Waiting(_), ClientMessage::Leave) => self.leave().await,
@@ -775,7 +806,8 @@ impl<C: Clock + 'static> Session<C> {
                 | ClientMessage::Lookup(_)
                 | ClientMessage::Forget(_)
                 | ClientMessage::Posture(_)
-                | ClientMessage::AnalyticsReport(_),
+                | ClientMessage::AnalyticsReport(_)
+                | ClientMessage::NextDeviceKey(_),
             ) => Flow::Continue,
             (_, ClientMessage::Hello(_)) => self.error(ControlError::UnexpectedMessage).await,
             (Phase::Streaming(_), ClientMessage::Ack(ack)) => self.ack(ack).await,
@@ -790,6 +822,9 @@ impl<C: Clock + 'static> Session<C> {
             (Phase::Streaming(_), ClientMessage::AnalyticsReport(report)) => {
                 self.analytics_report(report);
                 Flow::Continue
+            }
+            (Phase::Streaming(_), ClientMessage::NextDeviceKey(next)) => {
+                self.next_device_key(next).await
             }
         }
     }
@@ -867,8 +902,10 @@ impl<C: Clock + 'static> Session<C> {
         let LoginRequest { id, call } = request;
         let device = match &self.phase {
             Phase::Streaming(streaming) => Some(streaming.device),
+            Phase::Waiting(waiting) if waiting.waits_for == WaitsFor::Proof => Some(waiting.device),
             Phase::Hello | Phase::Identify | Phase::Waiting(_) => None,
         };
+        let mut proven = false;
         let identified = matches!(self.phase, Phase::Streaming(_));
         let result = match call {
             LoginCall::Enrollment => Ok(LoginReply::Enrollment(
@@ -893,13 +930,20 @@ impl<C: Clock + 'static> Session<C> {
                 }
             }
             LoginCall::Finish(proof) => match device {
-                Some(device) if self.allowed() => self
-                    .shared
-                    .coordinator
-                    .link_login(device, &self.key, &proof)
-                    .await
-                    .map(LoginReply::Linked)
-                    .map_err(|error| self.login_rejection(&error)),
+                Some(device)
+                    if self.allowed()
+                        || !identified && self.shared.logins.take(Source::from(self.peer)) =>
+                {
+                    let linked = self
+                        .shared
+                        .coordinator
+                        .link_login(device, &self.key, &proof)
+                        .await;
+                    proven = linked.is_ok();
+                    linked
+                        .map(LoginReply::Linked)
+                        .map_err(|error| self.login_rejection(&error))
+                }
                 Some(_) => Err(LoginRejection::Limited),
                 // Registering devices present their code in `Enroll`; a
                 // waiting device links nothing before it is admitted.
@@ -907,7 +951,16 @@ impl<C: Clock + 'static> Session<C> {
             },
         };
         let answer = LoginResponse { id, result };
-        self.send(ServerMessage::Login(Box::new(answer))).await
+        let flow = self.send(ServerMessage::Login(Box::new(answer))).await;
+        if !proven || flow != Flow::Continue {
+            return flow;
+        }
+        // The device's proof just moved.
+        if identified {
+            self.upkeep().await
+        } else {
+            self.recheck_approval().await
+        }
     }
 
     /// What a node is told when a login call failed.
@@ -966,22 +1019,13 @@ impl<C: Clock + 'static> Session<C> {
         match self.shared.coordinator.admission(device).await {
             Ok(Admission::Admitted) => self.stream(device, None, budget, held).await,
             Ok(Admission::Pending) => {
-                self.identified.store(true, Ordering::Relaxed);
-                self.gauge.set(SessionState::Waiting);
-                let mailbox = Arc::new(Mailbox::new(self.inbox.clone()));
-                // Attached so messages for the device reach this session,
-                // on whatever replica they start.
-                self.shared
-                    .router
-                    .attach(device, self.id, Arc::clone(&mailbox));
-                self.phase = Phase::Waiting(Box::new(Waiting {
-                    device,
-                    mailbox,
-                    budget,
-                    held,
-                }));
+                self.wait(device, WaitsFor::Approval, budget, held);
                 tracing::info!(session = %self.id, %device, "device waits for approval");
                 self.send(ServerMessage::Approval(Approval::Pending)).await
+            }
+            Ok(Admission::Expired) => {
+                self.wait(device, WaitsFor::Proof, budget, held);
+                self.tell_expired(device).await
             }
             Ok(Admission::Rejected) => self.turned_away(AuthRejection::NotApproved).await,
             Ok(Admission::Gone) => self.turned_away(AuthRejection::Revoked).await,
@@ -989,22 +1033,174 @@ impl<C: Clock + 'static> Session<C> {
         }
     }
 
+    /// Keeps the session identified but outside the network.
+    fn wait(&mut self, device: DeviceId, waits_for: WaitsFor, budget: u32, held: Vec<HeldPair>) {
+        self.identified.store(true, Ordering::Relaxed);
+        self.gauge.set(SessionState::Waiting);
+        let mailbox = Arc::new(Mailbox::new(self.inbox.clone()));
+        // Attached so messages for the device reach this session, on
+        // whatever replica they start.
+        self.shared
+            .router
+            .attach(device, self.id, Arc::clone(&mailbox));
+        self.phase = Phase::Waiting(Box::new(Waiting {
+            device,
+            waits_for,
+            mailbox,
+            budget,
+            held,
+        }));
+    }
+
+    /// The streaming device expired: it loses the relay, its endpoints and
+    /// its netmap now, and keeps the session to be renewed over it.
+    async fn expire(&mut self) -> Flow {
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let device = streaming.device;
+        let budget = streaming.budget;
+        let held = streaming.pairs.held();
+        self.shared.router.detach(device, self.id);
+        if let Some(relay) = &self.shared.relay {
+            relay.detach_all(device);
+        }
+        if let Some(presence) = self.presence.take() {
+            self.shared
+                .coordinator
+                .presence_end(&presence, crate::service::analytics::SessionEnd::Closed);
+        }
+        self.wait(device, WaitsFor::Proof, budget, held);
+        self.tell_expired(device).await
+    }
+
+    /// Takes the netmap from an expired device (an empty one, so nodes of
+    /// any version drop their peers) and tells it why.
+    async fn tell_expired(&mut self, device: DeviceId) -> Flow {
+        tracing::info!(session = %self.id, %device, "device expired; waiting for its person");
+        let state = match self.shared.coordinator.upkeep(device).await {
+            Ok(upkeep) => Reauthentication {
+                expired: true,
+                ..upkeep.reauthentication
+            },
+            Err(error) => return self.failed(&error).await,
+        };
+        self.reauthentication = state;
+        let ended = match &self.phase {
+            Phase::Waiting(waiting) => waiting.held.iter().map(|pair| pair.peer).collect(),
+            Phase::Hello | Phase::Identify | Phase::Streaming(_) => Vec::new(),
+        };
+        let mut messages = vec![
+            ServerMessage::Reauthentication(state),
+            ServerMessage::Snapshot(Box::new(Netmap::empty(device))),
+        ];
+        if !ended.is_empty() {
+            messages.push(ServerMessage::OnDemand(OnDemand {
+                upserts: Vec::new(),
+                removed: ended,
+            }));
+        }
+        for message in messages {
+            if self.send(message).await != Flow::Continue {
+                return Flow::Close;
+            }
+        }
+        Flow::Continue
+    }
+
+    /// Whether the device's upkeep is due a look without anything having
+    /// told the session to.
+    fn upkeep_due(&self) -> bool {
+        matches!(&self.phase, Phase::Streaming(streaming)
+            if streaming.upkeep_at.elapsed() >= UPKEEP_INTERVAL)
+    }
+
+    /// Asks the node to replace its key when that is due and tells it where
+    /// its person's proof stands when that changed.
+    async fn upkeep(&mut self) -> Flow {
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        streaming.upkeep_at = Instant::now();
+        let device = streaming.device;
+        let upkeep = match self.shared.coordinator.upkeep(device).await {
+            Ok(upkeep) => upkeep,
+            Err(error) => return self.failed(&error).await,
+        };
+        if upkeep.reauthentication != self.reauthentication && !upkeep.reauthentication.expired {
+            self.reauthentication = upkeep.reauthentication;
+            let state = ServerMessage::Reauthentication(upkeep.reauthentication);
+            if self.send(state).await != Flow::Continue {
+                return Flow::Close;
+            }
+        }
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        let asked = streaming
+            .rotation_asked
+            .is_some_and(|at| at.elapsed() < ROTATION_RETRY);
+        if !upkeep.rotate || asked || !(upkeep.rotate_now || self.shared.rotation_turn()) {
+            return Flow::Continue;
+        }
+        streaming.rotation_asked = Some(Instant::now());
+        tracing::debug!(session = %self.id, "device key due to be replaced");
+        let overlap = self.shared.coordinator.key_rotation().overlap.as_secs();
+        self.send(ServerMessage::RotateDeviceKey(RotateDeviceKey {
+            overlap_secs: u32::try_from(overlap).unwrap_or(u32::MAX),
+        }))
+        .await
+    }
+
+    /// The node made the key it moves to: remember it, so the node can
+    /// authenticate with it.
+    async fn next_device_key(&mut self, next: NextDeviceKey) -> Flow {
+        if !self.allowed() {
+            // The node asks again when it is next told to.
+            return Flow::Continue;
+        }
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let device = streaming.device;
+        let accepted = match self
+            .shared
+            .coordinator
+            .announce_next_key(device, &self.key, &next.key)
+            .await
+        {
+            Ok(accepted) => accepted,
+            Err(error) => return self.failed(&error).await,
+        };
+        self.send(ServerMessage::NextDeviceKeyAnswer(NextDeviceKeyAnswer {
+            key: next.key,
+            accepted,
+        }))
+        .await
+    }
+
     /// Looks again whether the waiting device was decided: streams once it
-    /// is approved, ends the session once it is turned away.
+    /// is approved or renewed, ends the session once it is turned away.
     async fn recheck_approval(&mut self) -> Flow {
         let Phase::Waiting(waiting) = &self.phase else {
             return Flow::Continue;
         };
         let device = waiting.device;
+        let waits_for = waiting.waits_for;
         match self.shared.coordinator.admission(device).await {
-            Ok(Admission::Pending) => Flow::Continue,
+            Ok(Admission::Pending | Admission::Expired) => Flow::Continue,
             Ok(Admission::Admitted) => {
                 let Phase::Waiting(waiting) = std::mem::replace(&mut self.phase, Phase::Identify)
                 else {
                     return Flow::Continue;
                 };
-                tracing::info!(session = %self.id, %device, "device approved");
-                if self.send(ServerMessage::Approval(Approval::Approved)).await != Flow::Continue {
+                tracing::info!(session = %self.id, %device, ?waits_for, "device let in");
+                self.reauthentication = Reauthentication::default();
+                let let_in = match waits_for {
+                    WaitsFor::Approval => ServerMessage::Approval(Approval::Approved),
+                    WaitsFor::Proof => ServerMessage::Reauthentication(self.reauthentication),
+                };
+                if self.send(let_in).await != Flow::Continue {
                     self.shared.router.detach(device, self.id);
                     return Flow::Close;
                 }
@@ -1066,11 +1262,13 @@ impl<C: Clock + 'static> Session<C> {
             analytics_limiter: Limiter::new(ANALYTICS_PER_SEC, ANALYTICS_BURST),
             analytics_sent: None,
             rule_tags_sent: None,
+            rotation_asked: None,
+            upkeep_at: Instant::now(),
         }));
         tracing::info!(session = %self.id, %device, "device online");
         self.presence = self.shared.coordinator.presence_start(device).await;
         if let Some(relay) = &self.shared.relay {
-            relay.attach(device, self.key);
+            self.retire_relay_keys(relay.attach(device, self.key), device);
             let offer = RelayOffer { port: relay.port() };
             if self.send(ServerMessage::Relay(offer)).await != Flow::Continue {
                 return Flow::Close;
@@ -1097,15 +1295,43 @@ impl<C: Clock + 'static> Session<C> {
         if flow != Flow::Continue {
             return flow;
         }
+        let flow = self.upkeep().await;
+        if flow != Flow::Continue {
+            return flow;
+        }
         self.exit_presence(device, true).await;
         held.retain(|pair| pair.peer != device && (pair.outbound || pair.inbound));
         held.sort_unstable_by_key(|pair| pair.peer);
         held.dedup_by_key(|pair| pair.peer);
         held.truncate(self.shared.config.max_on_demand);
         if held.is_empty() {
+            // Ends what the session it took over from left behind.
+            self.shared
+                .router
+                .set_pairs(device, self.id, BTreeSet::new());
             return Flow::Continue;
         }
         self.revalidate(held).await
+    }
+
+    /// The device moved from the keys `old`: the relay goes on carrying
+    /// their sessions for the overlap, so peers that did not hear yet are
+    /// not cut off.
+    fn retire_relay_keys(&self, old: Vec<DevicePublicKey>, device: DeviceId) {
+        if old.is_empty() {
+            return;
+        }
+        let overlap = self.shared.coordinator.key_rotation().overlap;
+        // Weak: a server that stops is not kept alive by this wait.
+        let server = Arc::downgrade(&self.shared);
+        tokio::spawn(async move {
+            tokio::time::sleep(overlap).await;
+            if let Some(relay) = server.upgrade().and_then(|shared| shared.relay.clone()) {
+                for key in old {
+                    relay.detach(device, key);
+                }
+            }
+        });
     }
 
     /// Tells a streaming node where the organization's coordinators are,
@@ -1523,6 +1749,10 @@ impl<C: Clock + 'static> Session<C> {
         if flow != Flow::Continue {
             return flow;
         }
+        let flow = self.upkeep().await;
+        if flow != Flow::Continue {
+            return flow;
+        }
         let held = match &self.phase {
             Phase::Streaming(streaming) => streaming.pairs.held(),
             Phase::Hello | Phase::Identify | Phase::Waiting(_) => Vec::new(),
@@ -1553,6 +1783,7 @@ impl<C: Clock + 'static> Session<C> {
             .observe_duration([trigger], started.elapsed());
         let (update, peers) = match synced {
             Ok(synced) => synced,
+            Err(Error::ReauthenticationRequired(_)) => return self.expire().await,
             Err(error) => return self.failed(&error).await,
         };
         metrics.netmap_updates.inc([match &update {

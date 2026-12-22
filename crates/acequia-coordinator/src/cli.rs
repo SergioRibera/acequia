@@ -3,6 +3,7 @@
 mod access;
 mod backup;
 mod output;
+mod reauth;
 mod rotation;
 mod serve;
 mod tokens;
@@ -150,6 +151,9 @@ enum AdminCommand {
     /// Show or change organization settings.
     #[command(subcommand)]
     Settings(access::SettingsCommand),
+    /// Show or change how often people prove their devices are theirs.
+    #[command(subcommand)]
+    Reauth(reauth::ReauthCommand),
     /// Show a device's last posture report.
     Posture {
         /// Device name or id.
@@ -380,6 +384,17 @@ enum DeviceCommand {
     },
     /// Revoke a device: it leaves every netmap.
     Revoke {
+        /// Device name or id.
+        device: String,
+    },
+    /// Have a device replace its key as soon as it is connected.
+    RotateKey {
+        /// Device name or id.
+        device: String,
+    },
+    /// Vouch for a device: its re-authentication period starts again, and
+    /// an expired device returns.
+    Renew {
         /// Device name or id.
         device: String,
     },
@@ -802,6 +817,13 @@ impl AdminCommand {
             Self::Role(command) => command.run(admin).await?,
             Self::Exit(command) => command.run(admin).await?,
             Self::Settings(command) => command.run(admin).await?,
+            Self::Reauth(command) => {
+                // The providers decide who renews a device by signing in.
+                let admin = open(settings).await?.with_enrollment(enrollment(settings)?);
+                let result = command.run(&admin).await;
+                admin.store().close().await;
+                result?;
+            }
             Self::Posture { device } => access::posture(admin, &device).await?,
             Self::Audit => access::audit(admin).await?,
             Self::Token(command) => command.run(admin).await?,
@@ -1058,6 +1080,16 @@ impl DeviceCommand {
                 let device = admin.device(&device).await?;
                 admin.revoke_device(device.id).await?;
                 println!("revoked device {} ({})", device.name, device.id);
+            }
+            Self::RotateKey { device } => {
+                let device = admin.device(&device).await?;
+                admin.rotate_device_key(device.id).await?;
+                println!("device {} replaces its key once connected", device.name);
+            }
+            Self::Renew { device } => {
+                let device = admin.device(&device).await?;
+                admin.renew_device(device.id).await?;
+                println!("renewed device {} ({})", device.name, device.id);
             }
             Self::Pending => {
                 let names = output::Names::load(admin).await?;

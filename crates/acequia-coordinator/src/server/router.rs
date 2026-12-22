@@ -96,6 +96,9 @@ struct Attached {
     netmap_peers: Arc<[DeviceId]>,
     /// The node's on-demand pairs.
     pairs: BTreeSet<DeviceId>,
+    /// What the session this one took over from watched, until this one
+    /// says: the relay carries the device's frames meanwhile.
+    inherited: BTreeSet<DeviceId>,
 }
 
 impl Attached {
@@ -285,10 +288,11 @@ impl Router {
         let state = self.lock();
         let watches = |from: DeviceId, to: DeviceId| {
             state.sessions.get(&from).is_some_and(|attached| {
-                state
-                    .watchers
-                    .get(&to)
-                    .is_some_and(|watchers| watchers.contains(&attached.slot))
+                attached.inherited.contains(&to)
+                    || state
+                        .watchers
+                        .get(&to)
+                        .is_some_and(|watchers| watchers.contains(&attached.slot))
             })
         };
         watches(a, b) || watches(b, a)
@@ -301,15 +305,21 @@ impl Router {
     }
 
     /// Makes `session` the one session of `device`; an older one is told it
-    /// was replaced and ends.
+    /// was replaced and ends. The endpoints it reported stay the device's
+    /// until the new session reports, so its peers do not see it leave.
     pub(super) fn attach(&self, device: DeviceId, session: SessionId, mailbox: Arc<Mailbox>) {
         let mut state = self.lock();
         // A session here supersedes what another replica said about it.
         state.directory.remove(&device);
         state.remote_endpoints.remove(&device);
-        if let Some(previous) = state.take_session(device) {
-            previous.mailbox.replace();
-        }
+        let (endpoints, inherited) = match state.replace_session(device) {
+            Some(previous) => {
+                previous.mailbox.replace();
+                let watched = previous.watched();
+                (previous.endpoints, watched)
+            }
+            None => (Vec::new(), BTreeSet::new()),
+        };
         let slot = state.allocate_slot(device);
         let since = now_millis();
         state.sessions.insert(
@@ -319,9 +329,10 @@ impl Router {
                 since,
                 slot,
                 mailbox,
-                endpoints: Vec::new(),
+                endpoints,
                 netmap_peers: Arc::from(Vec::new()),
                 pairs: BTreeSet::new(),
+                inherited,
             },
         );
         state.broadcast(&ReplicaMessage::Sessions {
@@ -360,7 +371,10 @@ impl Router {
         session: SessionId,
         pairs: BTreeSet<DeviceId>,
     ) {
-        self.update_watched(device, session, |attached| attached.pairs = pairs);
+        self.update_watched(device, session, |attached| {
+            attached.pairs = pairs;
+            attached.inherited.clear();
+        });
     }
 
     /// Changes what a session watches: queues the known endpoints of the
@@ -469,6 +483,18 @@ impl State {
     /// replicas stop watching it here, and its watchers learn it has no
     /// endpoints.
     fn take_session(&mut self, device: DeviceId) -> Option<Attached> {
+        let attached = self.replace_session(device)?;
+        self.remote_watchers.remove(&device);
+        self.forget_due_endpoints(device);
+        if !attached.endpoints.is_empty() {
+            self.post_to_watchers(device, &[]);
+        }
+        Some(attached)
+    }
+
+    /// Removes the session of `device` for a newer one here: it stops
+    /// watching anything, who watches the device goes on.
+    fn replace_session(&mut self, device: DeviceId) -> Option<Attached> {
         let attached = self.sessions.remove(&device)?;
         for peer in attached.watched() {
             self.unwatch(attached.slot, peer);
@@ -476,11 +502,6 @@ impl State {
         if let Some(free) = self.slots.get_mut(attached.slot as usize) {
             *free = None;
             self.free_slots.push(attached.slot);
-        }
-        self.remote_watchers.remove(&device);
-        self.forget_due_endpoints(device);
-        if !attached.endpoints.is_empty() {
-            self.post_to_watchers(device, &[]);
         }
         Some(attached)
     }

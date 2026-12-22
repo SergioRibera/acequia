@@ -37,6 +37,8 @@ pub enum Admission {
     Admitted,
     /// Waiting for an admin's approval.
     Pending,
+    /// Its person has to prove it is theirs again.
+    Expired,
     /// Turned away while it waited.
     Rejected,
     /// Unknown, or revoked after it was admitted.
@@ -384,6 +386,7 @@ impl<C: Clock> Coordinator<C> {
         Ok(match found {
             Some(found) if found.is_admitted() => Admission::Admitted,
             Some(found) if found.pending && found.is_live() => Admission::Pending,
+            Some(found) if found.expired && found.is_live() => Admission::Expired,
             Some(found) if found.pending => Admission::Rejected,
             None | Some(_) => Admission::Gone,
         })
@@ -643,6 +646,7 @@ impl<C: Clock> Coordinator<C> {
             created_at: now,
             revoked_at: None,
             pending: invite.approval.required(),
+            expired: false,
             invite: Some(id),
         };
         // The checks above saw no conflict, but a concurrent registration may
@@ -811,6 +815,7 @@ mod tests {
             created_at: Timestamp(0),
             revoked_at: None,
             pending: false,
+            expired: false,
             invite: None,
         }
     }

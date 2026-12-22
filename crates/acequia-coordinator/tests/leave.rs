@@ -178,12 +178,18 @@ async fn a_waiting_device_is_checked_without_a_session(h: Harness) {
     let config = session_config(addr, coordinator_key, keypair);
     let org_key = h.admin.org_key();
     assert_eq!(
-        dormant::check(&config, device, org_key).await.unwrap(),
+        dormant::check(&config, device, org_key)
+            .await
+            .unwrap()
+            .standing,
         Standing::Pending
     );
     coordinator.approve_device(device).await.unwrap();
     assert_eq!(
-        dormant::check(&config, device, org_key).await.unwrap(),
+        dormant::check(&config, device, org_key)
+            .await
+            .unwrap()
+            .standing,
         Standing::Admitted
     );
     // Another organization's key is refused before anything is sent.
@@ -204,7 +210,10 @@ async fn a_waiting_device_is_checked_without_a_session(h: Harness) {
     coordinator.reject_device(rejected).await.unwrap();
     let config = session_config(addr, coordinator_key, keypair);
     assert_eq!(
-        dormant::check(&config, rejected, org_key).await.unwrap(),
+        dormant::check(&config, rejected, org_key)
+            .await
+            .unwrap()
+            .standing,
         Standing::Refused(AuthRejection::NotApproved)
     );
 }
@@ -230,7 +239,10 @@ async fn a_device_leaves_by_itself(h: Harness) {
     );
     // It can no longer come back; leaving again is a no-op.
     assert_eq!(
-        dormant::check(&config, device, org_key).await.unwrap(),
+        dormant::check(&config, device, org_key)
+            .await
+            .unwrap()
+            .standing,
         Standing::Refused(AuthRejection::Revoked)
     );
     dormant::leave(&config, device, org_key).await.unwrap();

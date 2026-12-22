@@ -59,24 +59,49 @@ impl RelayClients {
     }
 
     /// `device`'s session is identified here: its key may use the relay.
-    pub(super) fn attach(&self, device: DeviceId, key: DevicePublicKey) {
+    /// The other keys it still uses it with, from before it replaced its
+    /// key.
+    pub(super) fn attach(&self, device: DeviceId, key: DevicePublicKey) -> Vec<DevicePublicKey> {
         let key = *key.as_bytes();
-        {
+        let older = {
             let mut keys = self.keys.write().unwrap_or_else(PoisonError::into_inner);
             keys.insert(key, device);
             self.metrics.relay_clients.set_count(keys.len());
-        }
+            keys.iter()
+                .filter(|&(held, &of)| of == device && *held != key)
+                .map(|(held, _)| DevicePublicKey::from(*held))
+                .collect()
+        };
         if let Err(error) = self.sender.allow_key(key) {
             tracing::error!(%error, "cannot allow a key on the relay");
         }
+        older
     }
 
-    /// The replica holds no session of the device with `key` any more: its
-    /// relayed sessions end now.
-    pub(super) fn detach(&self, key: DevicePublicKey) {
+    /// The replica holds no session of the device any more: its relayed
+    /// sessions end now, whatever key they use.
+    pub(super) fn detach_all(&self, device: DeviceId) {
+        let held: Vec<DevicePublicKey> = self
+            .keys
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|&(_, &of)| of == device)
+            .map(|(held, _)| DevicePublicKey::from(*held))
+            .collect();
+        for key in held {
+            self.detach(device, key);
+        }
+    }
+
+    /// `key` stops using the relay, if it is still `device`'s.
+    pub(super) fn detach(&self, device: DeviceId, key: DevicePublicKey) {
         let key = *key.as_bytes();
         {
             let mut keys = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+            if keys.get(&key) != Some(&device) {
+                return;
+            }
             keys.remove(&key);
             self.metrics.relay_clients.set_count(keys.len());
         }
