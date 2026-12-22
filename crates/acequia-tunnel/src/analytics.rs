@@ -47,6 +47,9 @@ const MAX_AGE_HOURS: u32 = 7 * 24;
 const RECHECK: Duration = Duration::from_secs(30);
 /// Longest a change waits before it is written.
 const SAVE_EVERY: Duration = Duration::from_secs(60);
+/// Longest wait for a report's acknowledgement (the coordinator flushes
+/// every minute by default).
+const ACK_WAIT: Duration = Duration::from_secs(180);
 
 /// How much a node buffers and how it spreads its reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +95,8 @@ impl Default for AnalyticsLimits {
 #[derive(Debug, Default)]
 pub struct Analytics {
     inner: Mutex<Inner>,
+    /// Woken when an hour closes, so the reporter looks again.
+    closed: tokio::sync::Notify,
 }
 
 #[derive(Debug, Default)]
@@ -497,6 +502,7 @@ impl Analytics {
                 limits,
                 ..Inner::default()
             }),
+            closed: tokio::sync::Notify::new(),
         }
     }
 
@@ -558,6 +564,10 @@ impl Analytics {
             saved_at: now,
             read_only,
         });
+        drop(inner);
+        // The reporter gives the newly bound network the policy its
+        // session holds.
+        self.closed.notify_one();
     }
 
     /// The host's save tick: moves the resolver's counters into the open
@@ -582,7 +592,11 @@ impl Analytics {
             if delta.queries > 0 {
                 inner.dirty = true;
             }
+            let before = inner.closed.len();
             inner.open_at(hour, instant);
+            if inner.closed.len() != before {
+                self.closed.notify_one();
+            }
         } else {
             inner.close(instant);
         }
@@ -593,6 +607,26 @@ impl Analytics {
         if inner.dirty && due {
             inner.write();
         }
+    }
+
+    /// Closes the open hour now, with the resolver's counters so far, and
+    /// makes it due at once: what the hour boundary does, for tests that
+    /// cannot wait for it. The rest of the hour opens it again and is sent
+    /// again, which the coordinator counts as a duplicate.
+    #[doc(hidden)]
+    pub fn close_hour_now(&self, stats: &Stats) {
+        let mut inner = self.inner();
+        let delta = stats_delta(stats, inner.baseline.as_ref());
+        inner.baseline = Some(*stats);
+        if let Some(open) = &mut inner.open {
+            open.add_stats(&delta);
+        }
+        let limits = inner.limits;
+        inner.limits.send_delay_max = Duration::ZERO;
+        inner.close(Instant::now());
+        inner.limits = limits;
+        drop(inner);
+        self.closed.notify_one();
     }
 
     /// Writes what changed now (the node stops).
@@ -765,6 +799,8 @@ where
     let analytics = shared.analytics();
     let mut policy = session.analytics_policy();
     loop {
+        // Every round: a network bound since (its buffer loaded) gets the
+        // policy the session holds; an unchanged one is left alone.
         let pushed = policy.borrow_and_update().clone();
         if let Some(pushed) = pushed
             && let Some(change) = analytics.set_policy(pushed, SystemTime::now())
@@ -772,14 +808,17 @@ where
             shared.publish_analytics(change);
         }
         if let Some(report) = analytics.next_report(Instant::now()) {
-            match session.report_analytics(report).await {
-                Ok(through) => {
+            // The coordinator answers once its next flush stored the hours;
+            // one that never does (over its rate, restarted) is asked again.
+            match tokio::time::timeout(ACK_WAIT, session.report_analytics(report)).await {
+                Ok(Ok(through)) => {
                     tracing::debug!(%through, "analytics hours acknowledged");
                     analytics.acked(through);
                     continue;
                 }
-                Err(RequestError::Ended) => return,
-                Err(error) => tracing::debug!(%error, "analytics report not acknowledged"),
+                Ok(Err(RequestError::Ended)) => return,
+                Ok(Err(error)) => tracing::debug!(%error, "analytics report not acknowledged"),
+                Err(_elapsed) => tracing::debug!("analytics report unanswered; sending again later"),
             }
         }
         let wait = analytics
@@ -794,6 +833,7 @@ where
                     return;
                 }
             }
+            () = analytics.closed.notified() => {}
             () = tokio::time::sleep(wait) => {}
         }
     }

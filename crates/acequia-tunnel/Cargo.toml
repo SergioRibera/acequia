@@ -66,7 +66,7 @@ istmo-vpn = { workspace = true, features = ["tokio"] }
 # Golden vectors of the frozen state files.
 acequia-core = { workspace = true, features = ["golden"] }
 # The end-to-end node test runs a coordinator in process.
-acequia-coordinator.workspace = true
+acequia-coordinator = { workspace = true, features = ["testing"] }
 # Fixtures and the in-memory packet flow in integration tests.
 acequia-tunnel     = { path = ".", features = ["test-support", "fetch"] }
 # Pins of the blocklists the node tests serve.

@@ -143,6 +143,20 @@ impl<C: Clock> Coordinator<C> {
         Ok(answer)
     }
 
+    /// Makes the settings in force apply from `from` (Unix seconds), as if
+    /// they were applied then: tests that cannot wait for the next hour.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`].
+    #[cfg(feature = "testing")]
+    pub async fn analytics_settings_from(&self, from: i64) -> Result<(), Error> {
+        let mut tx = self.store.write().await?;
+        tx.backdate_analytics_settings(self.org, from).await?;
+        tx.commit().await?;
+        self.refresh_analytics_policy().await
+    }
+
     /// Reports waiting for the flush on this replica.
     #[must_use]
     pub fn analytics_queued(&self) -> usize {

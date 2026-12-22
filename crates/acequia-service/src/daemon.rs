@@ -360,6 +360,19 @@ impl Daemon {
         self.shared.status_line()
     }
 
+    /// What the node collects for its organization's analytics.
+    #[must_use]
+    pub fn analytics(&self) -> &acequia_tunnel::analytics::Analytics {
+        self.shared.analytics()
+    }
+
+    /// Closes the analytics' open hour now, for tests that cannot wait
+    /// for the hour boundary.
+    #[doc(hidden)]
+    pub fn close_analytics_hour(&self) {
+        self.shared.close_analytics_hour();
+    }
+
     /// Whether the IPC endpoint still serves.
     #[must_use]
     pub fn is_serving(&self) -> bool {

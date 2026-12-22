@@ -273,6 +273,14 @@ impl Shared {
             .tick(&self.resolver.stats(), std::time::SystemTime::now());
     }
 
+    /// Closes the analytics' open hour now ([`Analytics::close_hour_now`]).
+    ///
+    /// [`Analytics::close_hour_now`]: crate::analytics::Analytics::close_hour_now
+    #[doc(hidden)]
+    pub fn close_analytics_hour(&self) {
+        self.analytics.close_hour_now(&self.resolver.stats());
+    }
+
     /// Tells state subscribers the organization changed what it collects.
     pub fn publish_analytics(&self, change: acequia_ipc::analytics::AnalyticsChange) {
         self.publish(&Event::AnalyticsChanged(Box::new(change)), |topics| {

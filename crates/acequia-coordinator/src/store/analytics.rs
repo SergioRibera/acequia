@@ -106,6 +106,22 @@ impl Tx {
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
+    /// Makes every settings change apply from `from` (tests).
+    #[cfg(feature = "testing")]
+    pub(crate) async fn backdate_analytics_settings(
+        &mut self,
+        org: OrgId,
+        from: i64,
+    ) -> Result<(), StoreError> {
+        sqlx::query("UPDATE analytics_settings SET applied_at = $2, dns_from = $2 WHERE org = $1")
+            .bind(org_blob(org))
+            .bind(from)
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("backdate the analytics settings"))?;
+        Ok(())
+    }
+
     /// Appends a settings change.
     pub(crate) async fn insert_analytics_settings(
         &mut self,
