@@ -24,6 +24,24 @@ use freya::prelude::*;
 
 use super::Action;
 
+/// Per-thread state: each window renders on its own thread (tests run
+/// several at once).
+mod tls {
+    #![allow(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializers are const; clippy for Android targets still flags the expansion"
+    )]
+
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static OPEN_LAYERS: Cell<u32> = const { Cell::new(0) };
+        pub(super) static TEXT_SCALE: Cell<f32> = const { Cell::new(1.) };
+    }
+}
+
+use tls::{OPEN_LAYERS, TEXT_SCALE};
+
 /// Politeness of a live region.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Announce {
@@ -256,10 +274,6 @@ impl FocusScope {
     }
 }
 
-thread_local! {
-    static OPEN_LAYERS: Cell<u32> = const { Cell::new(0) };
-}
-
 /// Whether a dialog or sheet is open in this window's thread: the keys it
 /// handles (Escape closes it) must not also act on the screen below.
 #[must_use]
@@ -341,10 +355,6 @@ pub fn use_scope_member(id: AccessibilityId) {
 /// Largest text scale honoured: Android's largest font size and twice
 /// the default elsewhere; layouts are checked at it.
 pub const MAX_TEXT_SCALE: f32 = 2.;
-
-thread_local! {
-    static TEXT_SCALE: Cell<f32> = const { Cell::new(1.) };
-}
 
 /// Sizes text for the system's text scale `scale` from now on, on this
 /// thread (each window renders on its own; tests run several at once).
