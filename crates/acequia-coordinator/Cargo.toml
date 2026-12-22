@@ -55,6 +55,8 @@ zeroize.workspace            = true
 zudp                         = { workspace = true, features = ["relay"] }
 
 [dev-dependencies]
+# Golden vectors of the frozen formats.
+acequia-core              = { workspace = true, features = ["golden"] }
 # The crate's own tests use the fake provider.
 acequia-coordinator       = { path = ".", features = ["testing"] }
 acequia-session.workspace = true

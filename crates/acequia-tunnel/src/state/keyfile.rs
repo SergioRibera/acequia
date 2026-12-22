@@ -73,7 +73,7 @@ impl DeviceKeyFile {
             path: self.path.clone(),
         };
         let hex = text.trim_end().strip_prefix(HEADER).ok_or_else(|| {
-            super::newer_version(HEADER.as_bytes(), text.as_bytes()).map_or_else(
+            acequia_core::format::newer_version(HEADER.as_bytes(), text.as_bytes()).map_or_else(
                 malformed,
                 |found| StateError::NewerVersion {
                     path: self.path.clone(),

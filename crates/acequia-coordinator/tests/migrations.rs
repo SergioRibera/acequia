@@ -271,3 +271,49 @@ fn both_backends_have_the_same_migrations() {
     };
     assert_eq!(names(Backend::Sqlite), names(Backend::Postgres));
 }
+
+/// Migrations are append-only (docs/compatibility.md): a migration that
+/// shipped is never edited, renamed or removed, on either backend. A new
+/// one gets its digest with `ACEQUIA_UPDATE_GOLDEN=1`.
+#[test]
+fn shipped_migrations_never_change() {
+    use acequia_core::golden::{self, Form};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut entries = Vec::new();
+    for backend in ["sqlite", "postgres"] {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(root.join(backend))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        files.sort();
+        for file in files {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            let digest = blake3::hash(&std::fs::read(&file).unwrap());
+            entries.push((
+                format!("{backend}/{name}"),
+                digest.to_hex().as_str().as_bytes().to_vec(),
+            ));
+        }
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/migrations.txt");
+    golden::check(
+        &fixture,
+        "Database schema: BLAKE3 of every migration that shipped (append-only).",
+        Form::Text,
+        &entries,
+        &|bytes: &[u8]| Ok(bytes.to_vec()),
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+    // Every recorded migration still exists.
+    let listed = std::fs::read_to_string(&fixture).unwrap();
+    for label in listed
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once(' ').map(|(label, _)| label))
+    {
+        assert!(
+            entries.iter().any(|(name, _)| name == label),
+            "migration {label} shipped and was removed"
+        );
+    }
+}

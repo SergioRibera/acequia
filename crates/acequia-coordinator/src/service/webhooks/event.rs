@@ -330,4 +330,56 @@ mod tests {
         assert_eq!(body["data"]["revision"], 7);
         assert_eq!(body["data"]["device"]["name"], "ana-laptop");
     }
+
+    /// Webhook payload v1 is frozen (docs/compatibility.md): the envelope
+    /// and the data of every event type, in both content modes.
+    #[test]
+    fn payloads_are_frozen() {
+        use acequia_core::golden::{self, Form};
+
+        /// What a receiver of payload v1 reads.
+        #[derive(Serialize, Deserialize)]
+        struct Receiver {
+            id: String,
+            #[serde(rename = "type")]
+            kind: String,
+            timestamp: String,
+            org: String,
+            data: EventData,
+        }
+
+        let kinds = golden::generate::<EventType>(None);
+        assert!(kinds.uncovered.is_empty(), "{:?}", kinds.uncovered);
+        let mut entries = Vec::new();
+        for sample in &kinds.samples {
+            for (content, mode) in [
+                (WebhookContent::Identifiers, "identifiers"),
+                (WebhookContent::Full, "full"),
+            ] {
+                let event = EventRow {
+                    id: "evt_aaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                    kind: sample.value,
+                    occurred_at: Timestamp(1_797_240_600),
+                    revision: Some(7),
+                    data: serde_json::to_string(&full()).unwrap(),
+                };
+                let label = format!("{}/{mode}", sample.value.as_str());
+                entries.push((label, payload(&event, "acme.example", content).unwrap()));
+            }
+        }
+        let reencode = |bytes: &[u8]| {
+            let read: Receiver = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+            serde_json::to_vec(&read).map_err(|e| e.to_string())
+        };
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden/webhook_payload.txt");
+        golden::check(
+            &fixture,
+            "Webhook payload v1: one JSON body per event type and content mode.",
+            Form::Text,
+            &entries,
+            &reencode,
+        )
+        .unwrap_or_else(|report| panic!("{report}"));
+    }
 }

@@ -14,6 +14,7 @@ pub mod control;
 mod device;
 mod dns;
 mod filter;
+pub mod format;
 #[cfg(feature = "golden")]
 #[doc(hidden)]
 pub mod golden;

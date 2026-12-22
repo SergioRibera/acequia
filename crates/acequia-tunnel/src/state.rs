@@ -32,6 +32,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use acequia_core::control::OnDemandPeer;
+use acequia_core::format::newer_version;
 use acequia_core::{CoordinatorKey, DeviceId, DeviceName, Netmap, OrgDomain, OrgPublicKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -378,21 +379,6 @@ fn write_file<T: Serialize>(file: &StateFile, value: &T) -> Result<(), StateErro
         .and_then(|()| out.sync_all())
         .map_err(|source| StateError::io("write", &temporary, source))?;
     fs::rename(&temporary, path).map_err(|source| StateError::io("replace", path, source))
-}
-
-/// The version `bytes` declare when they start with the header `ours`
-/// (`acequia-<kind> v<N>` followed by a newline or a space) at a higher
-/// version. `None` for this version, an older one or anything else.
-fn newer_version(ours: &[u8], bytes: &[u8]) -> Option<u32> {
-    fn version(text: &[u8]) -> Option<u32> {
-        let digits = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
-        let digits = text.get(..digits).filter(|digits| !digits.is_empty())?;
-        std::str::from_utf8(digits).ok()?.parse().ok()
-    }
-    let at = ours.windows(2).rposition(|pair| pair == b" v")? + 2;
-    let (prefix, own) = ours.split_at(at);
-    let found = version(bytes.strip_prefix(prefix)?)?;
-    (found > version(own)?).then_some(found)
 }
 
 /// Fails when `path` holds what a newer acequia wrote with the header
