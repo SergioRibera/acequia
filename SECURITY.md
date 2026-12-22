@@ -78,5 +78,6 @@ affected):
 
 The design decisions behind authentication, authorization, the relay
 policy, exit forwarding and secret handling are recorded with their
-security reviews in `AGENTS.md` (decision log) and `docs/design.md`.
+security reviews in the [decision log](docs/decisions/README.md) and in
+`docs/design.md`.
 Untrusted parsers are fuzzed (`fuzz/`, `just fuzz <target>`).

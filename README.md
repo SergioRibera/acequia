@@ -23,21 +23,22 @@ Security reports: [SECURITY.md](SECURITY.md). Privacy policy:
 | Windows (x86_64) | **Preview** | Built, packaged and compile-checked; never installed or run in production. |
 | iOS | **Not available** | Does not compile (see below). |
 
-What "preview" means today (from the decision log in [AGENTS.md](AGENTS.md)):
+What "preview" means today (from the [decision log](docs/decisions/README.md)):
 
 - **Runtime untested.** The client service, the app and the coordinator
   build and pass clippy for macOS and Windows, but the tunnel device,
   routes, system DNS (resolver files, NRPT), launchd and the Windows
   service manager, the socket bypass for exit nodes, pf anchors and the
-  Wintun driver have never run there (AGENTS.md: "Runtime on macOS and
-  Windows is untested", "Not installed on Windows").
+  Wintun driver have never run there (["Runtime on macOS and
+  Windows is untested"](docs/decisions/data-plane.md#12-15-the-client-service-uses-istmo-vpns),
+  ["Not installed on Windows"](docs/decisions/releases.md#12-15-windows-bundles-ship-the-signed-wintun)).
 - **Posture reports only the client version** on macOS and Windows: no
   disk encryption, firewall or OS-update check, so a rule that requires
-  them denies every Mac and Windows device (AGENTS.md, service relay entry
-  of 2026-12-15).
+  them denies every Mac and Windows device ([service relay
+  entry](docs/decisions/client-service.md#12-15-the-service-relays-the-admin-api)).
 - **Windows refuses to be an exit node** (`exit.enabled` is a
   configuration error): its NAT has none of the guards Linux and macOS
-  install (AGENTS.md, "Node hardening"). macOS exit serving (`pf`) only
+  install ([Node hardening](docs/decisions/client-service.md#12-15-node-hardening)). macOS exit serving (`pf`) only
   builds.
 - **Key files on Windows inherit the state directory's ACL** (no
   owner-only ACL helper in istmo yet). The Windows coordinator is
@@ -119,8 +120,8 @@ the same links.
   nodes](docs/user/exit-nodes.md), [several networks](docs/user/networks.md),
   [administering](docs/user/admin.md).
 - Security: [threat model](docs/threat-model.md), [SECURITY.md](SECURITY.md).
-- Design: [docs/design.md](docs/design.md), decision log in
-  [AGENTS.md](AGENTS.md).
+- Design: [docs/design.md](docs/design.md), [decision
+  log](docs/decisions/README.md).
 
 ## Selected features
 

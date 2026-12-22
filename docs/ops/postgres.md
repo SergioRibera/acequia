@@ -43,8 +43,8 @@ reservation. A replica uses them for:
   fills the pool.
 
 Measured with `just soak` (two replicas, Postgres 18 on tmpfs, a pool of
-16 per replica, release build; AGENTS.md, entries of 2026-12-21 and
-2026-12-22):
+16 per replica, release build; decision log, [2026-12-21](../decisions/coordinator.md#12-21-nodes-fail-over-between-replicas) and
+[2026-12-22](../decisions/coordinator.md#12-22-a-stopped-server-lets-go-of)):
 
 | Phase | Pool in use per replica |
 |---|---|

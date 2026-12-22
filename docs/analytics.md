@@ -5,7 +5,7 @@ and data team get out of acequia: what can be measured in every service, at
 what grain, how sensitive each dataset is, how it is collected, stored and
 exported, how members are told, and in which order it is built.
 
-Status: **all three phases are implemented** (AGENTS.md, 2026-12-22):
+Status: **all three phases are implemented** ([decision log](decisions/analytics.md), 2026-12-22):
 the organization setting and every collection domain (DNS, connectivity,
 traffic, policy, exit nodes, inventory), the node collector and its
 offline buffer, the coordinator's analytics store with exact
@@ -72,8 +72,8 @@ Already decided for DNS, and taken as given here:
    domain on, and every member device shows what is collected before it
    collects it.
 4. **No "who talks to whom" in the database.** The peers-on-demand design
-   kept pairs out of storage (AGENTS.md 2026-12-15, "Peers on demand
-   implemented in the control plane"); analytics keeps that line. Device to
+   kept pairs out of storage ([Peers on demand implemented in the
+   control plane](decisions/control-protocol.md#12-15-peers-on-demand-implemented-in-the)); analytics keeps that line. Device to
    device pairs are tier D. The finest pairing offered is group to group,
    at tier C, with the k threshold.
 5. **Small cells are suppressed.** Every breakdown cell whose distinct
@@ -81,8 +81,8 @@ Already decided for DNS, and taken as given here:
 6. **Reading analytics is audited**, every read and every export, in the
    app and over the API.
 7. **No underlay addresses, ever.** Endpoints stay in replica memory as
-   today (AGENTS.md 2026-12-14, "Endpoints and session messages go through a
-   per-replica router"); analytics never carries them, not even counted per
+   today ([Endpoints and session messages go through a per-replica
+   router](decisions/coordinator.md#12-14-endpoints-and-session-messages-go-through)); analytics never carries them, not even counted per
    address.
 
 ## 2. Tiers and collection domains

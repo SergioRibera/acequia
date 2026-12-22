@@ -1,7 +1,7 @@
 # acequia: invite links and QR
 
 Status: proposal, 2026-12-15. Extends the invite codes of the decision log
-(`AGENTS.md`, "Invite codes: selector plus secret, verifier stored") so an
+([Invite codes: selector plus secret, verifier stored](../docs/decisions/enrollment.md#12-14-invite-codes)) so an
 invite travels as one link, and as a QR of the same link, that carries
 everything a device needs to join. Nobody types an address, a key or a code.
 

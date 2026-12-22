@@ -3,7 +3,7 @@
 Read-only gap audit of the acequia client app (`src/ui`, `src/backend`,
 `src/platform.rs`, `src/desktop.rs`, `src/mobile.rs`) against the Penpot file
 (design/UX.md, design/screens/app/README.md), design/policy-editor.md §9,
-design/integrations.md, design/networks.md and the decision log in AGENTS.md.
+design/integrations.md, design/networks.md and the [decision log](decisions/README.md).
 It starts from the real-device report of 2026-12-16 (POCO X4 Pro running
 Android, plus a Linux PC node): "many screens not implemented, much data
 missing, it doesn't work in the background".
@@ -27,7 +27,7 @@ phone, full screen. Register: operate.
 | 10 Admin - Integraciones | G01–G06 (hub, per-role hubs, "Admin de personas crea tokens" setting) | 6 | `AdminCall::Settings/SettingsSet` exist (`people_admins_create_tokens`); the app never calls them |
 | 10 | K01–K22 API tokens (list, new, role and scope pickers, shown once, copied, detail and activity, revoke, expired, revoked, waiting for approval, approve, errors, claim once, never expires ×4, people admin ×2, read-only) | 22 | Complete: `Tokens, Token, TokenActivity, TokenDelegable, TokenCreate, TokenClaim, TokenRevoke`, `Change::TokenCreate` |
 | 10 | W01–W14 webhooks (list, new, events, content mode, secret once, detail, deliveries, delivery detail, test ok/failed, paused, delete, errors, read-only) | 14 | Complete: `Webhooks … WebhookResume`, `Change::WebhookCreate/Update` |
-| 10 | S01–S12 SCIM | 12 | **None**: the coordinator has no SCIM yet (AGENTS.md, API tokens entry: "SCIM follow") |
+| 10 | S01–S12 SCIM | 12 | **None**: the coordinator has no SCIM yet ([API tokens](decisions/admin-api.md#12-16-api-tokens-and-the-http-admin): "SCIM follow") |
 | 10 | H01–H04 HR onboarding through the API (invite "Creada por el token …", external reference, placeholder made by the API) | 4 | Partly: `InviteView.{created_by_token, external_ref}` exist in core; `UserView` has no API origin |
 | 10 | MI01–MI10 phone, DI01–DI10 dark | 20 | Same as above |
 | **Total page 10** | | **78** | |
@@ -159,7 +159,7 @@ coordinator could supply.
 
 | Area | State | Evidence |
 |---|---|---|
-| **Foreground service and ongoing notification** | None. The tunnel runs in the app process under istmo's `IstmoVpnService` (`foregroundServiceType=systemExempted`), but nothing sets its foreground notification (AGENTS.md: "Android needs `IstmoVpnService`'s optional foreground notification set from Kotlin"). Nothing in `crates/acequia-tunnel/src/mobile.rs` or the app configures it. Without it, MIUI/HyperOS (POCO) kills the process once the activity goes to the background, and with it the tunnel. This is the most likely cause of "doesn't work in the background" | `mobile.rs` (no notification), istmo gap |
+| **Foreground service and ongoing notification** | None. The tunnel runs in the app process under istmo's `IstmoVpnService` (`foregroundServiceType=systemExempted`), but nothing sets its foreground notification ([The tunnel core is its own crate](decisions/mobile.md#12-15-the-tunnel-core-is-its-own): "Android needs `IstmoVpnService`'s optional foreground notification set from Kotlin"). Nothing in `crates/acequia-tunnel/src/mobile.rs` or the app configures it. Without it, MIUI/HyperOS (POCO) kills the process once the activity goes to the background, and with it the tunnel. This is the most likely cause of "doesn't work in the background" | `mobile.rs` (no notification), istmo gap |
 | Battery and autostart restrictions | The app never asks to be excluded from battery optimization (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) and never points the user to MIUI's autostart setting | istmo gap (opener intents / power plugin) |
 | Always-on VPN | `StartOptions::default()` is stored as the profile configuration, so an always-on start resumes the device (`tunnel.rs:148-153`). But the app never offers the system "Always-on VPN" setting, and on phones "Iniciar con el sistema" is a no-op (`platform.rs:222-223`). A tunnel the OS stopped is restarted only when the UI asks for `Status` (`tunnel.rs:253-261`) | app + istmo (open `Settings.ACTION_VPN_SETTINGS`) |
 | Blocklists | Not downloaded on phones: "the node does not … download blocklists" (`crates/acequia-tunnel/src/node.rs:19-21`). DNS shows pinned lists that block nothing | tunnel |
@@ -179,14 +179,14 @@ coordinator could supply.
 | Tray | Works (five states, menu, network submenu). The exit node entry is not a submenu (`desktop.rs:271`); "attention" ignores approvals and posture (`desktop.rs:305`); the menu re-reads Status and Networks over blocking IPC on every event (`desktop.rs:419-424`) |
 | Autostart | `istmo_autostart` registered (`desktop.rs:95-97`). The UI toggle defaults to `true` and never reads the OS state, so it can claim autostart is on when it is not (`store.rs:24-30`) |
 | Service missing (O7) | "Instalar servicio" answers `Unavailable` (`ipc.rs:940`) |
-| Windows | `acequia-app.exe` and the bundles are built but were never run on Windows (AGENTS.md) |
+| Windows | `acequia-app.exe` and the bundles are built but were never run on Windows ([Windows bundles](decisions/releases.md#12-15-windows-bundles-ship-the-signed-wintun)) |
 | macOS | Popover placement and the `.pkg` are untested at run time |
 
 ### 3.3 iOS
 
 The app does not compile for iOS: freya-winit 0.5 pulls `rfd` on every target
-but Android, and rfd has no iOS backend (AGENTS.md, "Freya's rfd comes from
-crates.io again"; the change Freya needs is in docs/upstream.md). The tunnel
+but Android, and rfd has no iOS backend ([Freya's rfd comes from
+crates.io again](decisions/mobile.md#12-15-freyas-rfd-comes-from-crates-io); the change Freya needs is in docs/upstream.md). The tunnel
 extension crate (`crates/acequia-ios-tunnel`) is clippy-checked but has never
 run. Rendering would be software-only (Freya has no iOS GPU driver).
 

@@ -3,8 +3,8 @@
 What acequia promises across releases about the bytes it puts on the
 wire, on disk and in the database, and how far apart two acequia
 versions may be and still work together. The baseline is **1.0**: every
-format below is frozen as it was at the 2026-12-21 decision "The 1.0 wire
-and state baseline" in AGENTS.md. Before that, formats were changed in
+format below is frozen as it was at the 2026-12-21 decision [The 1.0 wire
+and state baseline](decisions/control-protocol.md#12-21-the-1-0-wire-and-state). Before that, formats were changed in
 place because nothing had shipped; from then on they are not.
 
 ## 1. The frozen surfaces

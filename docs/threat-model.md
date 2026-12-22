@@ -2,7 +2,7 @@
 
 What acequia protects, from whom, where the trust boundaries are, what is
 in place, and what is not. Decisions are cited by the date and title of
-their entry in AGENTS.md's decision log; architecture in
+their entry in the [decision log](decisions/README.md); architecture in
 [design.md](design.md). Report vulnerabilities as [SECURITY.md](../SECURITY.md)
 says.
 

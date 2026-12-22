@@ -1,7 +1,7 @@
 # acequia design
 
-Status: draft. Settled decisions live in the decision log in `AGENTS.md`; this
-document describes the architecture and lists what is still open.
+Status: draft. Settled decisions live in the [decision log](decisions/README.md);
+this document describes the architecture and lists what is still open.
 
 ## Goals
 
@@ -64,7 +64,8 @@ document describes the architecture and lists what is still open.
 
 Status: implemented in the control plane (coordinator, `acequia-session`,
 protocol v1 changed in place); the client service does not consume incoming
-connections and on-demand pairs yet. See the 2026-12-15 entries in `AGENTS.md`.
+connections and on-demand pairs yet. See [the control plane](decisions/control-protocol.md#12-15-peers-on-demand-implemented-in-the) and
+[the client service](decisions/client-service.md#12-15-the-client-service-consumes-peers-on) in the decision log.
 
 **Problem.** Today a node's netmap holds every device it may reach *or that
 may reach it*. A service every device may reach (a git server, the
@@ -74,7 +75,7 @@ by a field count (to be replaced by measurements), so 100k devices is tens of
 megabytes per such node, every
 registration anywhere is a delta to all of them, and the coordinator caches
 those views (64.6 M peer entries for one department move at 100k, see
-`AGENTS.md`). The iOS packet tunnel extension runs under a tight memory
+[the change log entry](decisions/coordinator.md#12-14-replicas-apply-a-change-log)). The iOS packet tunnel extension runs under a tight memory
 limit.
 
 **Split by direction.**
@@ -402,5 +403,6 @@ so it lands without migrations.
 ## Open questions
 
 - Invite codes: rights of a device under a placeholder user by default (exit
-  nodes, expiry). Multi-use codes and revocation are settled (`AGENTS.md`).
+  nodes, expiry). Multi-use codes and revocation are settled
+  ([decision log](decisions/enrollment.md#12-14-invite-codes)).
 - Device posture checks and key expiry/re-authentication policy.
