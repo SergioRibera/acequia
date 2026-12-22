@@ -39,7 +39,7 @@ analytics-fleet-check-version = Client version
 
 analytics-fleet-devices = Devices
 analytics-fleet-people = People
-analytics-fleet-pending = Waiting for approval
+analytics-fleet-pending = To approve
 analytics-fleet-funnel = From invitation to device
 analytics-fleet-funnel-created = Invitations created
 analytics-fleet-funnel-used = Invitations used

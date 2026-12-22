@@ -307,6 +307,7 @@ fn level_metric(name: &str) -> bool {
             | "users_peak"
             | "clients_peak"
             | "revoked"
+            | "pending"
     )
 }
 
