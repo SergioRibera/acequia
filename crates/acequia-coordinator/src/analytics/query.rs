@@ -317,7 +317,7 @@ impl AnalyticsStore {
         .map_err(StoreError::query("count reporting devices"))?
         .get_int("n")?;
         let dropped = sqlx::query(
-            "SELECT COALESCE(SUM(dropped), 0) AS n FROM analytics_dns_hourly \
+            "SELECT CAST(COALESCE(SUM(dropped), 0) AS BIGINT) AS n FROM analytics_dns_hourly \
              WHERE org = $1 AND group_id = $2 AND hour >= $3 AND hour < $4",
         )
         .bind(&org)

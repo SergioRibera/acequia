@@ -188,6 +188,28 @@ impl AnalyticsStore {
         Ok(rows)
     }
 
+    /// The sum of `table.column` over organization totals: for tests.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Query`].
+    pub async fn org_total(&self, table: &str, column: &str) -> Result<i64, StoreError> {
+        use crate::store::RowExt as _;
+        let valid = |name: &str| name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        if !valid(table) || !valid(column) {
+            return Ok(0);
+        }
+        let sql = sqlx::AssertSqlSafe(format!(
+            "SELECT CAST(COALESCE(SUM({column}), 0) AS BIGINT) AS v FROM {table} WHERE group_id = $1"
+        ));
+        sqlx::query(sql)
+            .bind(ORG_TOTAL.to_vec())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(StoreError::query("sum analytics"))?
+            .get_int("v")
+    }
+
     /// Every text value stored in `table.column`: for tests that check
     /// nothing but blocked names and list ids is stored.
     ///

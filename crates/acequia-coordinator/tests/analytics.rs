@@ -1,0 +1,876 @@
+//! Organization analytics on the coordinator (docs/analytics.md, phase 1):
+//! the settings owners change, node reports counted exactly once per
+//! device and hour across replicas, the levels and ranges a report is
+//! judged against, the `k` threshold, audited reads and exports, and the
+//! store's upkeep. The clock is moved by hand. Every test runs on SQLite
+//! and on Postgres when `ACEQUIA_TEST_POSTGRES` names a server
+//! (`just test-postgres`).
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test bodies and helpers outside #[test] functions panic on failures"
+)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "each scenario reads top to bottom as the contract describes it"
+)]
+
+#[path = "coordinator/support.rs"]
+#[expect(
+    dead_code,
+    reason = "shared with the coordinator tests; not every helper is used here"
+)]
+mod support;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use acequia_coordinator::Coordinator;
+use acequia_coordinator::analytics::{AnalyticsAckOutcome, AnalyticsStore, source_id};
+use acequia_coordinator::model::{GroupName, UserName};
+use acequia_core::control::admin::{
+    AdminCall, AdminError, AdminReply, AnalyticsQuery, AnalyticsResult, AnalyticsSettingsSpec,
+    Change, Dataset, Dimension, Granularity, Role, Submitted,
+};
+use acequia_core::control::analytics::{
+    AnalyticsReport, DnsDomainsHour, DnsHour, DnsLevel, DomainCount, HourReport, HourStamp,
+    ListCount, Section,
+};
+use acequia_core::{BlocklistFormat, DeviceId, GroupId, UserId};
+use support::{Db, Harness, ManualClock};
+
+type Admin = Arc<Coordinator<ManualClock>>;
+
+macro_rules! on_every_backend {
+    ($($name:ident),* $(,)?) => {
+        mod sqlite {
+            $(
+                #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+                async fn $name() {
+                    let harness = super::Harness::new(super::Db::Sqlite).await.unwrap();
+                    super::$name(harness).await;
+                }
+            )*
+        }
+        mod postgres {
+            $(
+                #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+                async fn $name() {
+                    if let Some(harness) = super::Harness::new(super::Db::Postgres).await {
+                        super::$name(harness).await;
+                    }
+                }
+            )*
+        }
+    };
+}
+
+on_every_backend!(
+    owners_set_analytics_and_rises_need_a_second_owner,
+    reports_count_once_across_replicas_and_resends,
+    levels_and_ranges_decide_what_is_stored,
+    queries_keep_k_and_are_audited,
+    exports_and_upkeep,
+);
+
+const LIST_URL: &str = "https://lists.example/secret-token/ads.txt";
+const PIN: [u8; 32] = [7; 32];
+
+/// The analytics store of `h`: a file beside the SQLite test database
+/// (shared by replicas), the same database on Postgres.
+async fn analytics_store(h: &Harness) -> AnalyticsStore {
+    let url = h.postgres.clone().unwrap_or_else(|| {
+        format!(
+            "sqlite://{}?mode=rwc",
+            h.dir.path().join("analytics.db").display()
+        )
+    });
+    let store = AnalyticsStore::connect(&url, 4).await.unwrap();
+    store.migrate().await.unwrap();
+    store
+}
+
+async fn replica(h: &Harness) -> Admin {
+    let admin = h.replica().await.with_analytics(analytics_store(h).await);
+    admin.refresh_analytics_policy().await.unwrap();
+    Arc::new(admin)
+}
+
+struct Person {
+    user: UserId,
+    device: DeviceId,
+}
+
+impl Person {
+    async fn new(h: &Harness, name: &str, roles: &[Role]) -> Self {
+        let user = h
+            .admin
+            .create_user(UserName::try_from(name).unwrap(), false, None)
+            .await
+            .unwrap();
+        for &role in roles {
+            h.admin
+                .apply_as_operator(Change::RoleSet {
+                    user: user.id,
+                    role,
+                    member: true,
+                })
+                .await
+                .unwrap();
+        }
+        let device = h.device(&format!("{name}-laptop"), name).await;
+        Self {
+            user: user.id,
+            device: device.id,
+        }
+    }
+
+    async fn call(&self, admin: &Admin, call: AdminCall) -> Result<AdminReply, AdminError> {
+        admin.admin(self.device, call, &|_| false).await.result
+    }
+
+    async fn submit(
+        &self,
+        admin: &Admin,
+        spec: AnalyticsSettingsSpec,
+    ) -> Result<Submitted, AdminError> {
+        let base_version = match self.call(admin, AdminCall::WhoAmI).await.unwrap() {
+            AdminReply::WhoAmI(who) => who.policy_version,
+            other => panic!("{other:?}"),
+        };
+        match self
+            .call(
+                admin,
+                AdminCall::Submit {
+                    change: Change::AnalyticsSettings(spec),
+                    base_version,
+                    note: String::new(),
+                },
+            )
+            .await?
+        {
+            AdminReply::Submitted(submitted) => Ok(submitted),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn query(
+        &self,
+        admin: &Admin,
+        query: AnalyticsQuery,
+    ) -> Result<AnalyticsResult, AdminError> {
+        match self.call(admin, AdminCall::AnalyticsQuery(query)).await? {
+            AdminReply::AnalyticsResult(result) => Ok(*result),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn spec(dns: DnsLevel, k: u8) -> AnalyticsSettingsSpec {
+    AnalyticsSettingsSpec {
+        dns,
+        per_device: false,
+        retention_days: 90,
+        k,
+        purpose: "Saber qué bloquea el filtro".to_owned(),
+    }
+}
+
+fn hour_report(hour: HourStamp, queries: u32, blocked: u32, domains: &[&str]) -> HourReport {
+    let mut sections = vec![Section::Dns(DnsHour {
+        queries,
+        blocked,
+        lists: vec![ListCount { pin: PIN, blocked }],
+        ..DnsHour::default()
+    })];
+    if !domains.is_empty() {
+        sections.push(Section::DnsDomains(DnsDomainsHour {
+            domains: domains
+                .iter()
+                .map(|name| DomainCount {
+                    name: (*name).to_owned(),
+                    pin: PIN,
+                    hits: 2,
+                })
+                .collect(),
+        }));
+    }
+    HourReport {
+        hour,
+        policy_version: 1,
+        dropped_hours: 0,
+        sections,
+    }
+}
+
+/// Submits one report of `device` and flushes; what it was answered.
+async fn report(admin: &Admin, device: DeviceId, hours: Vec<HourReport>) -> Option<HourStamp> {
+    let answer = admin
+        .submit_analytics(device, AnalyticsReport { hours })
+        .await
+        .unwrap();
+    admin.flush_analytics().await.unwrap();
+    match answer.await {
+        Ok(AnalyticsAckOutcome::Through(through)) => Some(through),
+        Err(_) => None,
+    }
+}
+
+fn now_hour(h: &Harness) -> HourStamp {
+    HourStamp::of_secs(acequia_coordinator::model::Clock::now(&h.clock).0)
+}
+
+fn day_query(h: &Harness, dataset: Dataset, group_by: &[Dimension]) -> AnalyticsQuery {
+    let now = acequia_coordinator::model::Clock::now(&h.clock).0;
+    AnalyticsQuery {
+        dataset,
+        from: now - 2 * 86_400,
+        to: now + 3_600,
+        granularity: Granularity::Day,
+        group_by: group_by.to_vec(),
+        group: None,
+    }
+}
+
+/// The value of `metric` summed over every row of `result`.
+fn total(result: &AnalyticsResult, metric: &str) -> i64 {
+    let dims = result.columns.len() - result.rows.first().map_or(0, |row| row.values.len());
+    let at = result
+        .columns
+        .iter()
+        .position(|column| column.name == metric)
+        .unwrap()
+        - dims;
+    result.rows.iter().map(|row| row.values[at]).sum()
+}
+
+/// A group with a pinned list.
+async fn listed_group(h: &Harness, name: &str) -> GroupId {
+    let group = h
+        .admin
+        .create_group(GroupName::try_from(name).unwrap(), BTreeSet::new())
+        .await
+        .unwrap();
+    h.admin
+        .assign_blocklist(group.id, LIST_URL, BlocklistFormat::Hosts, Some(PIN))
+        .await
+        .unwrap();
+    group.id
+}
+
+async fn owners_set_analytics_and_rises_need_a_second_owner(h: Harness) {
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    let nico = Person::new(&h, "nico", &[Role::NetworkAdmin]).await;
+    let mona = Person::new(&h, "mona", &[]).await;
+    // Nothing collected yet: the policy says so.
+    let policy = admin
+        .analytics_policies()
+        .unwrap()
+        .borrow()
+        .clone()
+        .unwrap();
+    assert_eq!(policy.version, 0);
+    assert_eq!(policy.dns_at(i64::MAX), DnsLevel::Off);
+
+    for other in [&nico, &mona] {
+        assert_eq!(
+            other.submit(&admin, spec(DnsLevel::Counts, 5)).await,
+            Err(AdminError::Forbidden)
+        );
+    }
+    let mut no_purpose = spec(DnsLevel::Counts, 5);
+    no_purpose.purpose.clear();
+    assert!(matches!(
+        olga.submit(&admin, no_purpose).await,
+        Err(AdminError::Invalid(_))
+    ));
+    let mut bad_k = spec(DnsLevel::Counts, 2);
+    bad_k.k = 2;
+    assert!(matches!(
+        olga.submit(&admin, bad_k).await,
+        Err(AdminError::Invalid(_))
+    ));
+
+    // A sole owner applies at once; counts start at the next full hour.
+    let applied_at = acequia_coordinator::model::Clock::now(&h.clock).0;
+    assert!(matches!(
+        olga.submit(&admin, spec(DnsLevel::Counts, 5))
+            .await
+            .unwrap(),
+        Submitted::Applied { .. }
+    ));
+    let policy = admin
+        .analytics_policies()
+        .unwrap()
+        .borrow()
+        .clone()
+        .unwrap();
+    assert_eq!(policy.version, 1);
+    assert_eq!(policy.dns().unwrap().level, DnsLevel::Counts.code());
+    assert_eq!(
+        policy.dns().unwrap().from,
+        HourStamp::of_secs(applied_at).next().start_secs()
+    );
+    assert!(!policy.purpose.is_empty());
+    match nico
+        .call(&admin, AdminCall::AnalyticsSettings)
+        .await
+        .unwrap()
+    {
+        AdminReply::AnalyticsSettings(view) => {
+            assert_eq!(view.version, 1);
+            assert_eq!(view.spec.dns, DnsLevel::Counts);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        mona.call(&admin, AdminCall::AnalyticsSettings).await,
+        Err(AdminError::Forbidden)
+    );
+
+    // With two owners a rise is a request the other approves; it collects
+    // names a day after it applied.
+    let oscar = Person::new(&h, "oscar", &[Role::Owner]).await;
+    let Submitted::Requested { id, .. } = olga
+        .submit(&admin, spec(DnsLevel::CountsAndDomains, 5))
+        .await
+        .unwrap()
+    else {
+        panic!("a rise with two owners is a request");
+    };
+    assert_eq!(
+        olga.call(&admin, AdminCall::Approve { id }).await,
+        Err(AdminError::SelfApproval)
+    );
+    h.clock.advance(600);
+    let approved_at = acequia_coordinator::model::Clock::now(&h.clock).0;
+    oscar.call(&admin, AdminCall::Approve { id }).await.unwrap();
+    let policy = admin
+        .analytics_policies()
+        .unwrap()
+        .borrow()
+        .clone()
+        .unwrap();
+    assert_eq!(policy.version, 2);
+    let from = policy.dns().unwrap().from;
+    assert!(from >= approved_at + 24 * 3_600 && from % 3_600 == 0);
+
+    // Lowering applies at once, even with two owners.
+    assert!(matches!(
+        oscar
+            .submit(&admin, spec(DnsLevel::Counts, 5))
+            .await
+            .unwrap(),
+        Submitted::Applied { .. }
+    ));
+    let policy = admin
+        .analytics_policies()
+        .unwrap()
+        .borrow()
+        .clone()
+        .unwrap();
+    assert_eq!(policy.version, 3);
+    assert_eq!(
+        policy.dns().unwrap().from,
+        acequia_coordinator::model::Clock::now(&h.clock).0
+    );
+    // The history names each change.
+    match olga
+        .call(
+            &admin,
+            AdminCall::History {
+                before: None,
+                rule: None,
+                author: None,
+            },
+        )
+        .await
+        .unwrap()
+    {
+        AdminReply::History(versions) => {
+            let summaries: Vec<&str> = versions.iter().map(|v| v.summary.as_str()).collect();
+            assert!(
+                summaries.iter().any(|s| s.contains("Off → Counts")),
+                "{summaries:?}"
+            );
+            assert!(
+                summaries
+                    .iter()
+                    .any(|s| s.contains("Counts → Counts and domains")),
+                "{summaries:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let _ = olga.user;
+}
+
+async fn reports_count_once_across_replicas_and_resends(h: Harness) {
+    let a = replica(&h).await;
+    let b = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    olga.submit(&a, spec(DnsLevel::Counts, 3)).await.unwrap();
+    let devices: Vec<DeviceId> = [
+        h.device("d1", "ana").await.id,
+        h.device("d2", "bea").await.id,
+        h.device("d3", "carla").await.id,
+    ]
+    .to_vec();
+    h.clock.advance(8 * 3_600);
+    let hour = HourStamp(now_hour(&h).0 - 1);
+
+    // The same hour to both replicas, and again after its ack: once.
+    assert_eq!(
+        report(&a, devices[0], vec![hour_report(hour, 10, 1, &[])]).await,
+        Some(hour)
+    );
+    assert_eq!(
+        report(&b, devices[0], vec![hour_report(hour, 10, 1, &[])]).await,
+        Some(hour)
+    );
+    assert_eq!(
+        report(&a, devices[0], vec![hour_report(hour, 10, 1, &[])]).await,
+        Some(hour)
+    );
+
+    // Two replicas holding the same hour in their queues at once.
+    let first = a
+        .submit_analytics(
+            devices[1],
+            AnalyticsReport {
+                hours: vec![hour_report(hour, 20, 0, &[])],
+            },
+        )
+        .await
+        .unwrap();
+    let second = b
+        .submit_analytics(
+            devices[1],
+            AnalyticsReport {
+                hours: vec![hour_report(hour, 20, 0, &[])],
+            },
+        )
+        .await
+        .unwrap();
+    let (flushed_a, flushed_b) = tokio::join!(a.flush_analytics(), b.flush_analytics());
+    let (flushed_a, flushed_b) = (flushed_a.unwrap(), flushed_b.unwrap());
+    assert_eq!(flushed_a.accepted + flushed_b.accepted, 1);
+    assert_eq!(flushed_a.duplicates + flushed_b.duplicates, 1);
+    assert!(first.await.is_ok() && second.await.is_ok());
+
+    // A replica that dies before its flush acknowledged nothing: the node
+    // sends again elsewhere and it counts once.
+    let lost = a
+        .submit_analytics(
+            devices[2],
+            AnalyticsReport {
+                hours: vec![hour_report(hour, 30, 0, &[])],
+            },
+        )
+        .await
+        .unwrap();
+    drop(a);
+    assert!(lost.await.is_err(), "nothing answered before a flush");
+    assert_eq!(
+        report(&b, devices[2], vec![hour_report(hour, 30, 0, &[])]).await,
+        Some(hour)
+    );
+
+    // Random interleavings of resends over both replicas never count an
+    // hour twice.
+    let c = replica(&h).await;
+    let mut seed = 0x9e37_79b9_u64;
+    let mut sent = BTreeSet::new();
+    for _ in 0..40 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let back = u32::try_from(seed % 5).unwrap() + 2;
+        let target = if seed & 1 == 0 { &b } else { &c };
+        let at = HourStamp(now_hour(&h).0 - back);
+        let device = devices[usize::try_from(seed >> 8).unwrap() % 3];
+        target
+            .submit_analytics(
+                device,
+                AnalyticsReport {
+                    hours: vec![hour_report(at, 1, 0, &[])],
+                },
+            )
+            .await
+            .unwrap();
+        if seed & 4 == 0 {
+            target.flush_analytics().await.unwrap();
+        }
+        sent.insert((device, at));
+    }
+    b.flush_analytics().await.unwrap();
+    c.flush_analytics().await.unwrap();
+
+    // Each device's cursor only moves forward, so an older hour sent after
+    // a newer one is refused: at most one count per (device, hour).
+    let queries = b
+        .analytics_store()
+        .unwrap()
+        .org_total("analytics_dns_hourly", "queries")
+        .await
+        .unwrap();
+    assert!(queries <= 10 + 20 + 30 + i64::try_from(sent.len()).unwrap());
+    assert!(
+        queries >= 60,
+        "the first hour of each device counted: {queries}"
+    );
+    let rows = b.analytics_store().unwrap().table_rows().await.unwrap();
+    assert_eq!(rows["analytics_cursor"], 3);
+}
+
+async fn levels_and_ranges_decide_what_is_stored(h: Harness) {
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    let group = listed_group(&h, "ventas").await;
+    let device = h.device("d1", "ana").await.id;
+    h.admin.add_device_to_group(device, group).await.unwrap();
+    let before = now_hour(&h);
+
+    // Off: nothing is taken, but the node is answered and drops the hour.
+    assert_eq!(
+        report(&admin, device, vec![hour_report(before, 5, 1, &[])]).await,
+        Some(before)
+    );
+    olga.submit(&admin, spec(DnsLevel::Counts, 3))
+        .await
+        .unwrap();
+    h.clock.advance(3 * 3_600);
+    let hour = HourStamp(now_hour(&h).0 - 1);
+    let store = admin.analytics_store().unwrap();
+    // Names at the counts level are refused; counts are stored.
+    report(
+        &admin,
+        device,
+        vec![hour_report(hour, 9, 2, &["ads.example"])],
+    )
+    .await;
+    assert!(
+        store
+            .texts("analytics_dns_domain_daily", "domain")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Too old, ahead of the clock, implausible: answered, not stored.
+    let ancient = HourStamp(hour.0 - 8 * 24);
+    assert_eq!(
+        report(&admin, device, vec![hour_report(ancient, 1, 0, &[])]).await,
+        Some(ancient)
+    );
+    let ahead = HourStamp(hour.0 + 5);
+    assert_eq!(
+        report(&admin, device, vec![hour_report(ahead, 1, 0, &[])]).await,
+        Some(ahead)
+    );
+    let mut huge = hour_report(HourStamp(hour.0 + 1), 0, 0, &[]);
+    huge.sections = vec![Section::Dns(DnsHour {
+        queries: 5_000_000,
+        ..DnsHour::default()
+    })];
+    report(&admin, device, vec![huge]).await;
+    // Before the device existed.
+    let late = h.device("d2", "bea").await.id;
+    assert_eq!(
+        report(
+            &admin,
+            late,
+            vec![hour_report(HourStamp(before.0 - 3), 1, 0, &[])]
+        )
+        .await,
+        Some(HourStamp(before.0 - 3))
+    );
+    let rows = store.table_rows().await.unwrap();
+    // Organization total and the group: one hour.
+    assert_eq!(rows["analytics_dns_hourly"], 2);
+    // The list is stored by its source id, never its URL.
+    let sources = store
+        .texts("analytics_dns_list_hourly", "source")
+        .await
+        .unwrap();
+    assert!(
+        sources
+            .iter()
+            .all(|source| *source == source_id(LIST_URL, BlocklistFormat::Hosts))
+    );
+    let labels = store
+        .texts("analytics_blocklist_pins", "label")
+        .await
+        .unwrap();
+    assert_eq!(labels, vec!["https://lists.example (hosts)".to_owned()]);
+    assert_eq!(
+        admin
+            .metrics()
+            .analytics_blocked("https://lists.example (hosts)"),
+        2
+    );
+}
+
+async fn queries_keep_k_and_are_audited(h: Harness) {
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    let aida = Person::new(&h, "aida", &[Role::Auditor]).await;
+    let pablo = Person::new(&h, "pablo", &[Role::PeopleAdmin]).await;
+    let mona = Person::new(&h, "mona", &[]).await;
+    olga.submit(&admin, spec(DnsLevel::CountsAndDomains, 3))
+        .await
+        .unwrap();
+    let ventas = listed_group(&h, "ventas").await;
+    let solo = listed_group(&h, "solo").await;
+    // Three people in ventas, one person with four devices in solo.
+    // Five people: their owner buckets (a lower bound of the people) reach
+    // three whatever the hash does with them.
+    let mut ventas_devices = Vec::new();
+    for person in ["ana", "bea", "carla", "dora", "eva"] {
+        let device = h.device(&format!("{person}-pc"), person).await.id;
+        h.admin.add_device_to_group(device, ventas).await.unwrap();
+        ventas_devices.push(device);
+    }
+    let mut solo_devices = Vec::new();
+    for n in 0..4 {
+        let device = h.device(&format!("dani-{n}"), "dani").await.id;
+        h.admin.add_device_to_group(device, solo).await.unwrap();
+        solo_devices.push(device);
+    }
+    // Past the day's delay for names.
+    h.clock.advance(26 * 3_600);
+    let hour = HourStamp(now_hour(&h).0 - 1);
+    for (n, &device) in ventas_devices.iter().enumerate() {
+        let names: &[&str] = if n == 0 || n == 1 {
+            &["ads.example", "only-two.example"]
+        } else {
+            &["ads.example"]
+        };
+        report(&admin, device, vec![hour_report(hour, 50, 4, names)]).await;
+    }
+    for &device in &solo_devices {
+        report(
+            &admin,
+            device,
+            vec![hour_report(hour, 50, 4, &["dani.example"])],
+        )
+        .await;
+    }
+
+    let by_group = day_query(
+        &h,
+        Dataset::DnsBlocksByList,
+        &[Dimension::Group, Dimension::List],
+    );
+    let result = aida.query(&admin, by_group.clone()).await.unwrap();
+    // Ventas passes; solo (one person behind four devices) is folded and
+    // its `other` cell, one person too, is not shown.
+    assert_eq!(result.rows.len(), 1, "{:?}", result.rows);
+    assert_eq!(result.rows[0].values[0], 20);
+    assert_eq!(result.suppressed, 1);
+    assert!(result.labels.iter().any(|(_, name)| name == "ventas"));
+    assert!(
+        result
+            .labels
+            .iter()
+            .any(|(_, name)| name == "https://lists.example (hosts)")
+    );
+    // The organization total counts all seven devices.
+    let total_result = aida
+        .query(
+            &admin,
+            day_query(&h, Dataset::DnsQueries, &[Dimension::Time]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(total(&total_result, "queries"), 450);
+    assert_eq!(total_result.coverage.devices_reporting, 9);
+
+    // Names: only one blocked by at least three people.
+    let names = aida
+        .query(
+            &admin,
+            day_query(&h, Dataset::DnsBlockedDomains, &[Dimension::Domain]),
+        )
+        .await
+        .unwrap();
+    let shown: Vec<&str> = names.rows.iter().map(|row| row.keys[0].as_str()).collect();
+    // Names blocked by fewer people only ever show folded into `other`
+    // (here the two people of one name and the one of another, together
+    // three).
+    assert!(shown.contains(&"ads.example"), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .all(|name| *name == "ads.example" || *name == "other"),
+        "{shown:?}"
+    );
+    // Nothing but blocked names is stored, and no address.
+    let store = admin.analytics_store().unwrap();
+    let stored: BTreeSet<String> = store
+        .texts("analytics_dns_domain_daily", "domain")
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    let reported: BTreeSet<String> = ["ads.example", "only-two.example", "dani.example"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert!(stored.is_subset(&reported));
+    for (table, column) in [
+        ("analytics_owners_daily", "key"),
+        ("analytics_dns_list_hourly", "source"),
+        ("analytics_dns_override_hourly", "entry"),
+    ] {
+        for text in store.texts(table, column).await.unwrap() {
+            assert!(
+                text.parse::<std::net::IpAddr>().is_err(),
+                "{table}.{column}: {text}"
+            );
+            assert!(!text.contains("secret-token"));
+        }
+    }
+
+    // Who reads: owners, network admins, auditors; not people admins or
+    // members. Per device needs the organization to keep it.
+    for refused in [&pablo, &mona] {
+        assert_eq!(
+            refused.query(&admin, by_group.clone()).await,
+            Err(AdminError::Forbidden)
+        );
+    }
+    let per_device = day_query(&h, Dataset::DnsDevice, &[Dimension::Device]);
+    assert!(matches!(
+        olga.query(&admin, per_device).await,
+        Err(AdminError::Invalid(problems)) if problems[0].message.starts_with("tier_not_allowed")
+    ));
+    let mut old = by_group.clone();
+    old.from -= 200 * 86_400;
+    assert!(matches!(
+        olga.query(&admin, old).await,
+        Err(AdminError::Invalid(problems)) if problems[0].message.starts_with("range_out_of_retention")
+    ));
+
+    // Every read is audited; identical reads within ten minutes are one
+    // entry.
+    let reads = |log: &[(
+        acequia_coordinator::model::Timestamp,
+        UserId,
+        String,
+        String,
+    )]| {
+        log.iter()
+            .filter(|(_, _, action, _)| action == "analytics.read")
+            .count()
+    };
+    let before = reads(&h.admin.audit_log(100).await.unwrap());
+    aida.query(&admin, by_group.clone()).await.unwrap();
+    aida.query(&admin, by_group.clone()).await.unwrap();
+    assert_eq!(reads(&h.admin.audit_log(100).await.unwrap()), before);
+    h.clock.advance(601);
+    aida.query(&admin, by_group).await.unwrap();
+    assert_eq!(reads(&h.admin.audit_log(100).await.unwrap()), before + 1);
+}
+
+async fn exports_and_upkeep(h: Harness) {
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    olga.submit(&admin, spec(DnsLevel::Counts, 3))
+        .await
+        .unwrap();
+    let group = listed_group(&h, "ventas").await;
+    let mut devices = Vec::new();
+    for person in ["ana", "bea", "carla", "dora", "eva"] {
+        let device = h.device(&format!("{person}-pc"), person).await.id;
+        h.admin.add_device_to_group(device, group).await.unwrap();
+        devices.push(device);
+    }
+    h.clock.advance(2 * 3_600);
+    for device in devices {
+        let hour = HourStamp(now_hour(&h).0 - 1);
+        report(&admin, device, vec![hour_report(hour, 7, 3, &[])]).await;
+    }
+    let day = now_hour(&h).day();
+    // Today is not exported yet.
+    assert!(matches!(
+        olga.call(
+            &admin,
+            AdminCall::AnalyticsExport {
+                dataset: Dataset::DnsBlocksByList,
+                day
+            }
+        )
+        .await,
+        Err(AdminError::Invalid(_))
+    ));
+    h.clock.advance(86_400);
+    match olga
+        .call(
+            &admin,
+            AdminCall::AnalyticsExports {
+                dataset: Dataset::DnsBlocksByList,
+                from_day: day - 3,
+                to_day: day + 3,
+            },
+        )
+        .await
+        .unwrap()
+    {
+        AdminReply::AnalyticsExports(days) => {
+            assert_eq!(days.iter().map(|d| d.day).collect::<Vec<_>>(), vec![day]);
+        }
+        other => panic!("{other:?}"),
+    }
+    let csv = match olga
+        .call(
+            &admin,
+            AdminCall::AnalyticsExport {
+                dataset: Dataset::DnsBlocksByList,
+                day,
+            },
+        )
+        .await
+        .unwrap()
+    {
+        AdminReply::AnalyticsCsv(csv) => csv,
+        other => panic!("{other:?}"),
+    };
+    let mut lines = csv.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "time,group,group_label,list,list_label,blocked,devices"
+    );
+    let row = lines.next().unwrap();
+    assert!(
+        row.contains(",ventas,") && row.contains("https://lists.example (hosts)"),
+        "{row}"
+    );
+    assert!(row.ends_with(",15,5"), "{row}");
+    let log = h.admin.audit_log(100).await.unwrap();
+    assert!(
+        log.iter()
+            .any(|(_, _, action, _)| action == "analytics.export")
+    );
+
+    // A day later the day is rolled up; past the hourly window its hourly
+    // rows go and the daily ones answer.
+    let report = admin.maintain_analytics().await.unwrap();
+    assert_eq!(report.rolled_up, 1);
+    h.clock.advance(20 * 86_400);
+    admin.maintain_analytics().await.unwrap();
+    let rows = admin.analytics_store().unwrap().table_rows().await.unwrap();
+    if admin.analytics_store().unwrap().backend() == acequia_coordinator::store::Backend::Sqlite {
+        assert_eq!(rows["analytics_dns_hourly"], 0);
+    }
+    assert!(rows["analytics_dns_daily"] >= 2);
+    let mut query = day_query(&h, Dataset::DnsBlocksByList, &[Dimension::Time]);
+    query.from -= 25 * 86_400;
+    let result = olga.query(&admin, query).await.unwrap();
+    assert_eq!(total(&result, "blocked"), 15);
+    // Beyond retention, everything goes (whole partitions on Postgres).
+    h.clock.advance(130 * 86_400);
+    admin.maintain_analytics().await.unwrap();
+    let rows = admin.analytics_store().unwrap().table_rows().await.unwrap();
+    assert_eq!(rows["analytics_dns_daily"], 0);
+}

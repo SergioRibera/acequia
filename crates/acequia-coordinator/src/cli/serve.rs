@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use acequia_coordinator::analytics::AnalyticsStore;
 use acequia_coordinator::api::Api;
 use acequia_coordinator::config::Settings;
 use acequia_coordinator::metrics::MetricsServer;
@@ -141,7 +142,15 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
         Some(links) => admin.with_invite_links(links),
         None => admin,
     };
-    let admin = Arc::new(admin.with_enrollment(enrollment(settings)?));
+    let analytics =
+        AnalyticsStore::connect(&settings.analytics_url, settings.analytics_max_connections)
+            .await?;
+    analytics.migrate().await?;
+    let admin = admin
+        .with_enrollment(enrollment(settings)?)
+        .with_analytics(analytics);
+    admin.refresh_analytics_policy().await?;
+    let admin = Arc::new(admin);
     let web = match settings.enrollment.web_listen {
         Some(addr) => Some(WebServer::bind(addr).await?),
         None => None,
@@ -209,6 +218,9 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
         && let Err(error) = task.await
     {
         tracing::error!(%error, "metrics task failed");
+    }
+    if let Some(analytics) = admin.analytics_store() {
+        analytics.close().await;
     }
     admin.store().close().await;
     Ok(result?)
