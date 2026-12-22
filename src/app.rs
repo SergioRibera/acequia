@@ -86,7 +86,10 @@ impl App {
         match istmo_vpn::VpnClient::acquire() {
             Ok(vpn) => {
                 let transport: Arc<dyn acequia_ipc::transport::Transport> =
-                    crate::backend::tunnel::TunnelTransport::new(vpn);
+                    crate::backend::tunnel::TunnelTransport::with(
+                        Arc::new(crate::backend::tunnel::IstmoTunnel(vpn)),
+                        istmo::path::data_dir().join("tunnel-status"),
+                    );
                 BackendHandle(Rc::new(crate::backend::ipc::IpcBackend::new(
                     acequia_ipc::Client::from(transport),
                 )))

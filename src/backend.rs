@@ -11,7 +11,6 @@ pub mod offload;
 pub mod types;
 
 pub mod ipc;
-#[cfg(any(target_os = "android", target_os = "ios"))]
 pub mod tunnel;
 
 use acequia_i18n::t;

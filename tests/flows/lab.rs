@@ -405,3 +405,48 @@ fn lab_home_follows_the_tunnel_without_input() {
     assert!(matches!(lab.tell_phone(Request::Up), Ok(Reply::Done)));
     crate::shows_in_time(&mut h, "Conectado", Duration::from_secs(10));
 }
+
+/// A phone that never joined opens an invite link: its tunnel only starts
+/// once "Unirme" asked for it, and J03 reaches J04 by itself once the
+/// network is up, then the Red tab shows it connected. Turning it off
+/// stops the tunnel; turning it on starts it again and turns the device
+/// on there.
+#[test]
+fn lab_join_from_a_link_reaches_done() {
+    use std::time::Duration;
+
+    let lab = Lab::start();
+    let (backend, link) = lab.fresh_phone();
+    let mut opts = phone(None);
+    opts.links.push(link);
+    let mut h = Harness::with_backend(opts, backend);
+    crate::shows_in_time(&mut h, "Unirme a Laboratorio", Duration::from_secs(10));
+    h.platform
+        .device_name
+        .replace(Some("telefono-nuevo".to_owned()));
+    h.click("Unirme a Laboratorio");
+    crate::shows_in_time(&mut h, "telefono-nuevo", Duration::from_secs(3));
+    h.click("Continuar");
+    crate::shows_in_time(
+        &mut h,
+        "Falta un permiso del sistema",
+        Duration::from_secs(3),
+    );
+    // MJ03 replaces J02 under the same button: press again until it goes.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while h.has("Falta un permiso del sistema") && std::time::Instant::now() < deadline {
+        if h.has("Continuar") {
+            h.click("Continuar");
+        }
+        h.wait(100);
+    }
+    crate::shows_in_time(&mut h, "Ya estás en Laboratorio", Duration::from_secs(30));
+    h.click("Ver la red");
+    crate::shows_in_time(&mut h, "Conectado", Duration::from_secs(10));
+
+    h.click_toggle_of("telefono-nuevo");
+    crate::shows_in_time(&mut h, "Desconectado", Duration::from_secs(10));
+    h.wait(1_000);
+    h.click_toggle_of("Desconectado");
+    crate::shows_in_time(&mut h, "Conectado", Duration::from_secs(30));
+}

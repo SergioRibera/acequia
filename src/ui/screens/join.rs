@@ -816,9 +816,13 @@ impl Component for Connecting {
         let p = use_look().palette;
         let store = use_store();
         let backend = use_backend();
-        let registered = self.registered;
+        // J03 stays mounted when the registration answers (only its props
+        // change), so the effect and the follower read it as state.
+        let registered_now = use_reactive(&self.registered);
+        let stalled = use_state(|| false);
         let joined = self.invite.clone();
         use_side_effect(move || {
+            let registered = *registered_now.read();
             let connected = store
                 .status
                 .read()
@@ -835,6 +839,11 @@ impl Component for Connecting {
                 close(store).call();
             }
         });
+        let follower = backend.clone();
+        use_hook(move || {
+            spawn(follow_setup(follower, store, registered_now, stalled));
+        });
+        let registered = self.registered;
         let (first, second, third) = if registered {
             (Progress::Done, Progress::Done, Progress::Running)
         } else {
@@ -868,12 +877,35 @@ impl Component for Connecting {
                     p.warning,
                 )
             });
+        // Registered, but the network has not come up for a long while:
+        // say so, and let the person go to the network tab, which shows
+        // the connection as the device reports it.
+        let not_ready = (registered && *stalled.read()).then(|| {
+            let reason = store
+                .status
+                .read()
+                .as_ref()
+                .and_then(|s| s.registration_problem.clone());
+            note(
+                IconName::Alert,
+                &match reason {
+                    Some(reason) => t!("join-network-not-ready-yet-reason", reason = reason),
+                    None => t!("join-network-not-ready-yet").into(),
+                },
+                p.warning_subtle,
+                p.warning,
+            )
+        });
         let cancel = move || {
             let future = backend.cancel_enrollment();
             detach(async move {
                 let _ = future.await;
             });
             close(store).call();
+        };
+        let see_network = move || {
+            close(store).call();
+            store.open(Tab::Network, Route::Network);
         };
         page(
             StackHeader::closing(t!("join-join-2", org = org), close(store)),
@@ -931,21 +963,67 @@ impl Component for Connecting {
             ]
             .into_iter()
             .chain(problem)
+            .chain(not_ready)
             .collect(),
             Some(
                 stack_bar(
-                    vec![
-                        Btn::new(t!("join-cancel"))
-                            .ghost()
-                            .fill()
-                            .on_press(cancel)
-                            .into_element(),
-                    ],
+                    (registered && *stalled.read())
+                        .then(|| {
+                            Btn::new(t!("join-see-network"))
+                                .fill()
+                                .on_press(see_network)
+                                .into_element()
+                        })
+                        .into_iter()
+                        .chain(std::iter::once(
+                            Btn::new(t!("join-cancel"))
+                                .ghost()
+                                .fill()
+                                .on_press(cancel)
+                                .into_element(),
+                        ))
+                        .collect(),
                     p,
                 )
                 .into_element(),
             ),
         )
+    }
+}
+
+/// How often J03 reads the status itself, whatever the events do.
+const SETUP_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a registered device may take to bring its network up before
+/// J03 says so (the registration itself gives up after as long).
+const SETUP_WAIT: std::time::Duration = std::time::Duration::from_secs(75);
+
+/// Reads the status every [`SETUP_POLL`] while J03 is on screen, so a
+/// lost event never leaves it waiting; once registered, marks `stalled`
+/// after [`SETUP_WAIT`] without a connection. Ends with the screen.
+#[expect(
+    clippy::future_not_send,
+    reason = "a task of the UI executor, which polls it on the window's thread"
+)]
+async fn follow_setup(
+    backend: crate::backend::BackendHandle,
+    store: Store,
+    registered: State<bool>,
+    mut stalled: State<bool>,
+) {
+    let mut status = store.status;
+    let mut since = None::<std::time::Instant>;
+    loop {
+        crate::backend::sleep(SETUP_POLL).await;
+        if let Ok(now) = backend.status().await {
+            status.set_if_modified(Some(now));
+        }
+        if !*registered.peek() {
+            continue;
+        }
+        let since = *since.get_or_insert_with(std::time::Instant::now);
+        if since.elapsed() >= SETUP_WAIT && !*stalled.peek() {
+            stalled.set(true);
+        }
     }
 }
 

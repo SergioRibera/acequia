@@ -5,19 +5,24 @@
 //! OS runs in another process (`:tunnel` on Android, the packet tunnel
 //! extension on iOS), sharing no memory with this one.
 //!
-//! [`TunnelTransport`] sends `acequia_ipc::tunnel::AppMessage`s with
-//! `VpnClient::send_message` and turns `VpnClient::tunnel_messages` into the
-//! subscription's events. It also drives the OS tunnel, which only runs
-//! while the device is connected: `Up`, `Login` and `Join` start it (asking
-//! for the VPN consent first) when it does not run, `Down` stops it once the
-//! node saved its choice, and reads while it is down are answered from the
-//! last state the tunnel reported, kept in the app's data directory.
+//! [`TunnelTransport`] sends `acequia_ipc::tunnel::AppMessage`s to the
+//! tunnel and turns its messages into the subscription's events. It also
+//! drives the OS tunnel, which only runs while the device is connected:
+//! `Up`, `Login` and `Join` start it (asking for the VPN consent first)
+//! when it does not run, `Down` stops it once the node saved its choice,
+//! and reads while it is down are answered from the last state the tunnel
+//! reported, kept in the app's data directory.
+//!
+//! What the OS does is behind [`OsTunnel`]: istmo's `VpnClient` on phones,
+//! a tunnel node in the test process for the lab tests.
 //!
 //! Every request runs on a worker thread ([`super::offload`]): waiting for
 //! the node, the coordinator behind it or the VPN consent never holds the
 //! UI thread, which on Android also answers the activity's lifecycle.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -28,28 +33,66 @@ use acequia_ipc::{
     Request, Response, SessionState, Status, Topics, TunnelState, codec,
 };
 use futures_util::future::{Either, select};
-use istmo_vpn::{Consent, VpnClient, VpnError, VpnProfile};
 
 use super::offload::{WorkerGone, offload, sleep};
 
-/// Name of the VPN profile the OS shows.
-const PROFILE_NAME: &str = "Acequia";
 /// How long a start waits for the tunnel to answer requests.
 const START_WAIT: Duration = Duration::from_secs(20);
 /// How often a start asks whether the tunnel answers yet.
 const START_POLL: Duration = Duration::from_millis(250);
 
+/// A future of an [`OsTunnel`].
+pub type OsFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, OsTunnelError>> + Send + 'a>>;
+
+/// What the OS answered about its tunnel.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OsTunnelError {
+    /// No tunnel runs: nothing answers messages.
+    #[error("the tunnel is not running")]
+    NotRunning,
+    /// The person did not allow the VPN.
+    #[error("the VPN was not allowed")]
+    Consent,
+    /// Anything else the plugin or the OS reported.
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// What the tunnel's process saved about the device, read without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedDevice {
+    /// A network is registered and active.
+    pub registered: bool,
+    /// The device was not turned off (the tunnel's saved choice).
+    pub wants_up: bool,
+}
+
+/// The OS tunnel as the app reaches it.
+pub trait OsTunnel: Send + Sync + std::fmt::Debug + 'static {
+    /// Asks for the VPN consent and starts the tunnel with the encoded
+    /// `StartOptions`.
+    fn start(&self, options: Vec<u8>) -> OsFuture<'_, ()>;
+    /// Sends one encoded `AppMessage` and returns the tunnel's answer.
+    fn send(&self, message: Vec<u8>) -> OsFuture<'_, Vec<u8>>;
+    /// The tunnel's messages to the app, each an encoded `Event`.
+    ///
+    /// # Errors
+    ///
+    /// [`OsTunnelError`] when the plugin cannot carry them.
+    fn messages(&self) -> Result<std::sync::mpsc::Receiver<Vec<u8>>, OsTunnelError>;
+    /// Stops the tunnel.
+    fn stop(&self) -> OsFuture<'_, ()>;
+    /// What the tunnel's process saved about the device.
+    fn saved(&self) -> SavedDevice;
+}
+
 /// Why the tunnel could not be reached.
 #[derive(Debug, thiserror::Error)]
 enum TunnelUnreachable {
-    #[error("the tunnel is not running")]
-    NotRunning,
-    #[error("the VPN plugin is not available: {0}")]
-    Plugin(String),
+    #[error(transparent)]
+    Os(#[from] OsTunnelError),
     #[error("the tunnel did not answer within {0:?}")]
     TimedOut(Duration),
-    #[error("the VPN was not allowed")]
-    Consent,
     #[error("the tunnel did not start: {0}")]
     Start(String),
     #[error("malformed message")]
@@ -65,16 +108,16 @@ pub struct TunnelTransport {
 }
 
 impl TunnelTransport {
-    /// The transport over `vpn`.
+    /// The transport over `os`, keeping the tunnel's last status in
+    /// `cache`.
     #[must_use]
-    pub fn new(vpn: VpnClient) -> Arc<Self> {
-        let cache = istmo::path::data_dir().join("tunnel-status");
+    pub fn with(os: Arc<dyn OsTunnel>, cache: PathBuf) -> Arc<Self> {
         let last = std::fs::read(&cache)
             .ok()
             .and_then(|bytes| codec::decode::<Status>(&bytes, MAX_MESSAGE_BYTES as usize).ok());
         Arc::new(Self {
             tunnel: Arc::new(Tunnel {
-                vpn,
+                os,
                 last: Mutex::new(last),
                 cache,
                 topics: Mutex::new(Topics::default()),
@@ -87,7 +130,7 @@ impl TunnelTransport {
 /// The tunnel as the worker threads reach it.
 #[derive(Debug)]
 struct Tunnel {
-    vpn: VpnClient,
+    os: Arc<dyn OsTunnel>,
     /// The last status the tunnel reported, for reads while it is down.
     last: Mutex<Option<Status>>,
     cache: PathBuf,
@@ -161,14 +204,10 @@ impl Tunnel {
     }
 
     /// Whether a registration is saved and was not turned off: the
-    /// tunnel's state directory names an active network and the last
-    /// reported state (if any) wanted the node up.
+    /// tunnel's state names an active network and neither the tunnel's
+    /// saved choice nor the last reported state turned the device off.
     fn resumes(&self) -> bool {
-        let registered = istmo::path::state_dir()
-            .join("tunnel")
-            .join("networks")
-            .join("active")
-            .exists();
+        let saved = self.os.saved();
         let turned_off = self
             .last
             .lock()
@@ -177,12 +216,7 @@ impl Tunnel {
             .is_some_and(|status| {
                 !status.want_up && matches!(status.login, LoginState::LoggedIn(_))
             });
-        // The notification's "Desconectar" turns the device off while the
-        // app may not hear it: the tunnel's own saved choice decides (its
-        // process writes the same state directory this one reads).
-        #[cfg(target_os = "android")]
-        let turned_off = turned_off || !acequia_tunnel::mobile::wants_up();
-        registered && !turned_off
+        saved.registered && saved.wants_up && !turned_off
     }
 
     /// The last status, shown as down: the tunnel does not run.
@@ -232,36 +266,7 @@ impl Tunnel {
     /// Asks for the VPN consent and starts the tunnel with `options`.
     async fn start(&self, options: &StartOptions) -> Result<(), TunnelUnreachable> {
         let options = codec::encode(options).map_err(|_| TunnelUnreachable::Codec)?;
-        // The profile's configuration is what always-on and on-demand
-        // starts read: they resume the registered device.
-        let resume =
-            codec::encode(&StartOptions::default()).map_err(|_| TunnelUnreachable::Codec)?;
-        let mut profile = VpnProfile::new(PROFILE_NAME, "acequia");
-        profile.provider_configuration = resume;
-        let consent = self
-            .vpn
-            .prepare(profile)
-            .await
-            .map_err(|error| TunnelUnreachable::Plugin(error.to_string()))?;
-        log::info!("VPN consent: {consent:?}");
-        if consent != Consent::Granted {
-            return Err(TunnelUnreachable::Consent);
-        }
-        // Android keeps a VPN service alive only in the foreground, which
-        // needs its notification from the first moment; the tunnel keeps it
-        // current from then on.
-        #[cfg(target_os = "android")]
-        if let Err(error) = self
-            .vpn
-            .set_notification(Some(acequia_tunnel::mobile::connecting_notification()))
-            .await
-        {
-            log::warn!("the VPN notification was not set: {error}");
-        }
-        self.vpn
-            .start(options)
-            .await
-            .map_err(|error| TunnelUnreachable::Start(error.to_string()))?;
+        self.os.start(options).await?;
         // The OS reports the start before the provider answers messages.
         let status = AppMessage::Request(Request::Status);
         let deadline = std::time::Instant::now() + START_WAIT;
@@ -288,19 +293,23 @@ impl Tunnel {
         let bytes = codec::encode(message).map_err(|_| TunnelUnreachable::Codec)?;
         // The tunnel runs in another process (Android's `:tunnel`, iOS's
         // extension); a tunnel not running answers at once.
-        let answer = async move {
-            self.vpn
-                .send_message(bytes)
-                .await
-                .map_err(|error| match VpnError::from(error) {
-                    VpnError::NotRunning => TunnelUnreachable::NotRunning,
-                    other => TunnelUnreachable::Plugin(other.to_string()),
-                })
-        };
+        let answer = async move { self.os.send(bytes).await.map_err(TunnelUnreachable::from) };
         match select(Box::pin(answer), Box::pin(sleep(wait))).await {
             Either::Left((answer, _)) => answer,
             Either::Right(((), _)) => Err(TunnelUnreachable::TimedOut(wait)),
         }
+    }
+
+    /// Sends `message` to a tunnel that just started.
+    async fn forward(
+        &self,
+        message: &AppMessage,
+        wait: Duration,
+    ) -> Result<Vec<u8>, TransportError> {
+        self.send(message, wait).await.map_err(|error| match error {
+            TunnelUnreachable::TimedOut(after) => TransportError::timed_out(after),
+            other => TransportError::new(other),
+        })
     }
 
     async fn request(&self, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
@@ -316,8 +325,13 @@ impl Tunnel {
                 return Err(TransportError::timed_out(after));
             }
             Err(_) => match &request {
-                // Nothing runs: these bring the tunnel up.
-                Request::Up => encode(&self.started(&StartOptions::default()).await)?,
+                // Nothing runs: bring the tunnel up, then turn the device
+                // on there. A tunnel the app starts keeps the device's
+                // saved choice, which `Down` turned off.
+                Request::Up => match self.start(&StartOptions::default()).await {
+                    Ok(()) => self.forward(&message, wait).await?,
+                    Err(error) => encode(&Err(start_error(error)))?,
+                },
                 Request::Login(login) => encode(
                     &self
                         .started(&StartOptions {
@@ -339,15 +353,7 @@ impl Tunnel {
                 // state says it was turned off.
                 Request::Status if self.resumes() => {
                     match self.start(&StartOptions::default()).await {
-                        Ok(()) => self
-                            .send(&message, wait)
-                            .await
-                            .map_err(|error| match error {
-                                TunnelUnreachable::TimedOut(after) => {
-                                    TransportError::timed_out(after)
-                                }
-                                other => TransportError::new(other),
-                            })?,
+                        Ok(()) => self.forward(&message, wait).await?,
                         Err(error) => {
                             log::warn!("resuming the tunnel failed: {error}");
                             encode(&self.offline(&request))?
@@ -362,7 +368,7 @@ impl Tunnel {
         self.remember(&response);
         if matches!(request, Request::Down | Request::Logout) && response.is_ok() {
             // The node saved the choice; the OS tunnel ends with it.
-            if let Err(error) = self.vpn.stop().await {
+            if let Err(error) = self.os.stop().await {
                 log::warn!("stopping the VPN failed: {error}");
             }
         }
@@ -377,11 +383,35 @@ impl Tunnel {
             .map(|()| Reply::Done)
             .map_err(start_error)
     }
+
+    /// The node's events, as the OS carries its tunnel messages.
+    fn events(&self) -> Result<flume::Receiver<Vec<u8>>, TransportError> {
+        let stream = self
+            .os
+            .messages()
+            .map_err(|error| TransportError::new(TunnelUnreachable::Os(error)))?;
+        let (events, receiver) = flume::unbounded();
+        self.local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(events.clone());
+        std::thread::Builder::new()
+            .name("acequia-tunnel-events".into())
+            .spawn(move || {
+                while let Ok(bytes) = stream.recv() {
+                    if events.send(bytes).is_err() {
+                        return;
+                    }
+                }
+            })
+            .map_err(TransportError::new)?;
+        Ok(receiver)
+    }
 }
 
 fn start_error(error: TunnelUnreachable) -> IpcError {
     match error {
-        TunnelUnreachable::Consent => IpcError::Denied,
+        TunnelUnreachable::Os(OsTunnelError::Consent) => IpcError::Denied,
         other => IpcError::Failed(other.to_string()),
     }
 }
@@ -426,35 +456,6 @@ impl Transport for TunnelTransport {
             events: self.tunnel.events()?,
             topics,
         }))
-    }
-}
-
-impl Tunnel {
-    /// The node's events, as the VPN plugin carries its tunnel messages.
-    fn events(&self) -> Result<flume::Receiver<Vec<u8>>, TransportError> {
-        let stream = self
-            .vpn
-            .tunnel_messages()
-            .map_err(|error| TransportError::new(TunnelUnreachable::Plugin(error.to_string())))?;
-        let (events, receiver) = flume::unbounded();
-        self.local
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(events.clone());
-        std::thread::Builder::new()
-            .name("acequia-tunnel-events".into())
-            .spawn(move || {
-                while let Ok(item) = stream.recv() {
-                    let istmo::StreamItem::Event(bytes) = item else {
-                        return;
-                    };
-                    if events.send(bytes).is_err() {
-                        return;
-                    }
-                }
-            })
-            .map_err(TransportError::new)?;
-        Ok(receiver)
     }
 }
 
@@ -509,5 +510,123 @@ impl Subscription for TunnelEvents {
                 }
             }
         })
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use phone::IstmoTunnel;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod phone {
+    use super::{OsFuture, OsTunnel, OsTunnelError, SavedDevice};
+    use acequia_ipc::codec;
+    use acequia_ipc::tunnel::StartOptions;
+    use istmo_vpn::{Consent, VpnClient, VpnError, VpnProfile};
+
+    /// Name of the VPN profile the OS shows.
+    const PROFILE_NAME: &str = "Acequia";
+
+    /// The tunnel the OS runs, through istmo's VPN plugin.
+    #[derive(Debug)]
+    pub struct IstmoTunnel(pub VpnClient);
+
+    impl OsTunnel for IstmoTunnel {
+        fn start(&self, options: Vec<u8>) -> OsFuture<'_, ()> {
+            Box::pin(async move {
+                // The profile's configuration is what always-on and
+                // on-demand starts read: they resume the registered device.
+                let resume = codec::encode(&StartOptions::default())
+                    .map_err(|error| OsTunnelError::Failed(error.to_string()))?;
+                let mut profile = VpnProfile::new(PROFILE_NAME, "acequia");
+                profile.provider_configuration = resume;
+                let consent = self
+                    .0
+                    .prepare(profile)
+                    .await
+                    .map_err(|error| OsTunnelError::Failed(error.to_string()))?;
+                log::info!("VPN consent: {consent:?}");
+                if consent != Consent::Granted {
+                    return Err(OsTunnelError::Consent);
+                }
+                // Android keeps a VPN service alive only in the foreground,
+                // which needs its notification from the first moment; the
+                // tunnel keeps it current from then on.
+                #[cfg(target_os = "android")]
+                if let Err(error) = self
+                    .0
+                    .set_notification(Some(acequia_tunnel::mobile::connecting_notification()))
+                    .await
+                {
+                    log::warn!("the VPN notification was not set: {error}");
+                }
+                self.0
+                    .start(options)
+                    .await
+                    .map_err(|error| OsTunnelError::Failed(error.to_string()))
+            })
+        }
+
+        fn send(&self, message: Vec<u8>) -> OsFuture<'_, Vec<u8>> {
+            Box::pin(async move {
+                self.0
+                    .send_message(message)
+                    .await
+                    .map_err(|error| match VpnError::from(error) {
+                        VpnError::NotRunning => OsTunnelError::NotRunning,
+                        other => OsTunnelError::Failed(other.to_string()),
+                    })
+            })
+        }
+
+        fn messages(&self) -> Result<std::sync::mpsc::Receiver<Vec<u8>>, OsTunnelError> {
+            let stream = self
+                .0
+                .tunnel_messages()
+                .map_err(|error| OsTunnelError::Failed(error.to_string()))?;
+            let (events, receiver) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("acequia-tunnel-messages".into())
+                .spawn(move || {
+                    while let Ok(item) = stream.recv() {
+                        let istmo::StreamItem::Event(bytes) = item else {
+                            return;
+                        };
+                        if events.send(bytes).is_err() {
+                            return;
+                        }
+                    }
+                })
+                .map_err(|error| OsTunnelError::Failed(error.to_string()))?;
+            Ok(receiver)
+        }
+
+        fn stop(&self) -> OsFuture<'_, ()> {
+            Box::pin(async move {
+                self.0
+                    .stop()
+                    .await
+                    .map_err(|error| OsTunnelError::Failed(error.to_string()))
+            })
+        }
+
+        fn saved(&self) -> SavedDevice {
+            let registered = istmo::path::state_dir()
+                .join("tunnel")
+                .join("networks")
+                .join("active")
+                .exists();
+            // The notification's "Desconectar" turns the device off while
+            // the app may not hear it: the tunnel's own saved choice
+            // decides (its process writes the same state directory this one
+            // reads).
+            #[cfg(target_os = "android")]
+            let wants_up = acequia_tunnel::mobile::wants_up();
+            #[cfg(not(target_os = "android"))]
+            let wants_up = true;
+            SavedDevice {
+                registered,
+                wants_up,
+            }
+        }
     }
 }
