@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use acequia::backend::BackendHandle;
 use acequia::backend::ipc::IpcBackend;
+use acequia::backend::tunnel::{OsFuture, OsTunnel, OsTunnelError, SavedDevice, TunnelTransport};
 use acequia_coordinator::keys::OrgKeyFile;
 use acequia_coordinator::model::{InviteApproval, SystemClock};
 use acequia_coordinator::server::{Server, ServerConfig};
@@ -22,7 +23,8 @@ use acequia_coordinator::store::Store;
 use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
 use acequia_core::control::admin::{Change, Effect, Role, RuleSpec, Selector, Target};
 use acequia_core::{
-    BlocklistFormat, DeviceId, DeviceName, GroupId, OrgDomain, OrgPrefix, StaticKeypair, UserId,
+    BlocklistFormat, CoordinatorEndpoint, DeviceId, DeviceName, GroupId, InviteLink, OrgDomain,
+    OrgName, OrgPrefix, StaticKeypair, UserId,
 };
 use acequia_ipc::transport::{BoxFuture, Subscription, Transport, TransportError};
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
@@ -204,6 +206,103 @@ impl Subscription for LabEvents {
     }
 }
 
+/// The OS of a phone that starts from nothing: no tunnel runs until the
+/// app starts one, which then hosts a node as istmo's tunnel handler does
+/// for a start the app asked for (the options as given, the device's
+/// saved choice kept).
+pub struct LabOs {
+    runtime: tokio::runtime::Handle,
+    hub: LoopbackHub,
+    subscribers: Arc<Subscribers>,
+    flow: Arc<PacketFlow>,
+    state: std::path::PathBuf,
+    node: Mutex<Option<Arc<TunnelNode>>>,
+    _dir: tempfile::TempDir,
+}
+
+impl std::fmt::Debug for LabOs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LabOs").finish_non_exhaustive()
+    }
+}
+
+impl LabOs {
+    fn running(&self) -> Option<Arc<TunnelNode>> {
+        self.node
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl OsTunnel for LabOs {
+    fn start(&self, options: Vec<u8>) -> OsFuture<'_, ()> {
+        Box::pin(async move {
+            if self.running().is_some() {
+                return Ok(());
+            }
+            let options = codec::decode::<StartOptions>(&options, 1 << 20)
+                .map_err(|error| OsTunnelError::Failed(error.to_string()))?;
+            let host = LabHost {
+                memory: MemoryHost(Arc::clone(&self.flow)),
+                subscribers: Arc::clone(&self.subscribers),
+            };
+            let (hub, state) = (self.hub.clone(), self.state.clone());
+            let node = self
+                .runtime
+                .spawn(async move {
+                    TunnelNode::start(
+                        NodeConfig::mobile(state),
+                        hub,
+                        host,
+                        options,
+                        Arc::new(LogRing::default()),
+                    )
+                })
+                .await
+                .map_err(|error| OsTunnelError::Failed(error.to_string()))?
+                .map_err(|error| OsTunnelError::Failed(error.to_string()))?;
+            *self.node.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(node));
+            Ok(())
+        })
+    }
+
+    fn send(&self, message: Vec<u8>) -> OsFuture<'_, Vec<u8>> {
+        Box::pin(async move {
+            let node = self.running().ok_or(OsTunnelError::NotRunning)?;
+            self.runtime
+                .spawn(async move { node.app_message(&message).await })
+                .await
+                .map_err(|error| OsTunnelError::Failed(error.to_string()))
+        })
+    }
+
+    fn messages(&self) -> Result<mpsc::Receiver<Vec<u8>>, OsTunnelError> {
+        Ok(self.subscribers.add())
+    }
+
+    fn stop(&self) -> OsFuture<'_, ()> {
+        Box::pin(async move {
+            let node = self
+                .node
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(node) = node {
+                let _ = self.runtime.spawn(async move { node.stop().await }).await;
+            }
+            Ok(())
+        })
+    }
+
+    fn saved(&self) -> SavedDevice {
+        SavedDevice {
+            registered: self.state.join("networks").join("active").exists(),
+            wants_up: TunnelNode::saved_want_up(&self.state),
+        }
+    }
+}
+
 /// One tunnel node of the lab.
 pub struct LabNode {
     pub tunnel: Arc<TunnelNode>,
@@ -222,6 +321,10 @@ pub struct Lab {
     pub phone: LabNode,
     pub pc: LabNode,
     subscribers: Arc<Subscribers>,
+    hub: LoopbackHub,
+    /// Phones started from scratch ([`Lab::fresh_phone`]), stopped with
+    /// the lab.
+    fresh: Mutex<Vec<Arc<LabOs>>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     _dir: tempfile::TempDir,
 }
@@ -238,9 +341,10 @@ impl Lab {
             .expect("a runtime");
         let dir = tempfile::tempdir().expect("a directory");
         let subscribers = Arc::new(Subscribers::default());
+        let hub = LoopbackHub::default();
         let (coordinator, target, stop) = runtime.block_on(coordinator(dir.path()));
         let (owner, group, phone, pc) =
-            runtime.block_on(organization(&coordinator, target, &subscribers));
+            runtime.block_on(organization(&coordinator, target, &hub, &subscribers));
         let lab = Self {
             runtime,
             coordinator,
@@ -250,6 +354,8 @@ impl Lab {
             phone,
             pc,
             subscribers,
+            hub,
+            fresh: Mutex::new(Vec::new()),
             stop: Some(stop),
             _dir: dir,
         };
@@ -311,6 +417,60 @@ impl Lab {
         codec::decode::<Response>(&answer, 1 << 20).expect("an answer")
     }
 
+    /// A phone that never joined: its tunnel does not run until the app
+    /// starts it, exactly as Android's `:tunnel` process. The app reaches
+    /// it through the real phone transport; returns its backend and an
+    /// invitation link to the lab named "Laboratorio".
+    #[must_use]
+    pub fn fresh_phone(&self) -> (BackendHandle, String) {
+        let dir = tempfile::tempdir().expect("a directory");
+        let os = Arc::new(LabOs {
+            runtime: self.runtime.handle().clone(),
+            hub: self.hub.clone(),
+            subscribers: Arc::new(Subscribers::default()),
+            flow: Arc::new(PacketFlow::default()),
+            state: dir.path().join("tunnel"),
+            node: Mutex::new(None),
+            _dir: dir,
+        });
+        self.fresh
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::clone(&os));
+        let cache = os.state.with_file_name("tunnel-status");
+        let transport: Arc<dyn Transport> =
+            TunnelTransport::with(Arc::clone(&os) as Arc<dyn OsTunnel>, cache);
+        let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(Client::from(transport))));
+        let coordinator = Arc::clone(&self.coordinator);
+        let group = self.group;
+        let (_, code) = self
+            .runtime
+            .block_on(async move {
+                coordinator
+                    .create_invite(NewInvite {
+                        target: NewInviteTarget::NamedPlaceholder(
+                            "nuevo".try_into().expect("a name"),
+                        ),
+                        max_uses: Some(1),
+                        ttl: Duration::from_secs(3600),
+                        groups: vec![group],
+                        approval: InviteApproval::None,
+                    })
+                    .await
+            })
+            .expect("an invitation");
+        let link = InviteLink::new(
+            code,
+            Some(OrgName::try_from("Laboratorio").expect("a name")),
+            OrgDomain::try_from(DOMAIN).expect("a domain"),
+            self.coordinator.org_key(),
+            vec![CoordinatorEndpoint::try_from(self.target.address).expect("an endpoint")],
+            self.target.key,
+        )
+        .expect("a link");
+        (backend, link.to_string())
+    }
+
     /// Applies `change` as the coordinator's operator.
     pub fn apply(&self, change: Change) {
         self.runtime
@@ -325,9 +485,19 @@ impl Drop for Lab {
             let _ = stop.send(());
         }
         let (phone, pc) = (Arc::clone(&self.phone.tunnel), Arc::clone(&self.pc.tunnel));
+        let fresh: Vec<Arc<TunnelNode>> = self
+            .fresh
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(|os| os.running())
+            .collect();
         self.runtime.block_on(async move {
             let _ = tokio::time::timeout(Duration::from_secs(5), phone.stop()).await;
             let _ = tokio::time::timeout(Duration::from_secs(5), pc.stop()).await;
+            for node in fresh {
+                let _ = tokio::time::timeout(Duration::from_secs(5), node.stop()).await;
+            }
         });
     }
 }
@@ -384,6 +554,7 @@ async fn coordinator(
 async fn organization(
     coordinator: &Arc<Coordinator<SystemClock>>,
     target: CoordinatorTarget,
+    hub: &LoopbackHub,
     subscribers: &Arc<Subscribers>,
 ) -> (UserId, GroupId, LabNode, LabNode) {
     let owner = coordinator
@@ -448,12 +619,11 @@ async fn organization(
         })
         .await
         .expect("an invitation");
-    let hub = LoopbackHub::default();
-    let pc = node(coordinator, target, &hub, owner, "pc-lab", None).await;
+    let pc = node(coordinator, target, hub, owner, "pc-lab", None).await;
     let phone = node(
         coordinator,
         target,
-        &hub,
+        hub,
         owner,
         "telefono",
         Some(subscribers),
