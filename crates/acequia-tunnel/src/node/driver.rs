@@ -387,6 +387,19 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         Arc::clone(&self.shared)
     }
 
+    /// A login or join the start asked for went nowhere: the device is
+    /// logged out again (the start showed it registering) unless a
+    /// session is registering or it already belongs to a network.
+    fn refused_at_start(&self, reason: String) {
+        let registering = self.pending.is_some();
+        self.shared.update(|core| {
+            if !registering && matches!(core.login, LoginState::Registering) {
+                core.login = LoginState::LoggedOut;
+            }
+            core.last_error = Some(reason);
+        });
+    }
+
     /// The netmap and pairs the device held when it last stopped.
     fn load_held(&mut self) {
         let Some(identity) = &self.identity else {
@@ -436,7 +449,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                     Err(error) => {
                         let reason = crate::error_chain(&error);
                         tracing::warn!(%reason, "join at start refused");
-                        self.shared.update(|core| core.last_error = Some(reason));
+                        self.refused_at_start(reason);
                         None
                     }
                 }
@@ -446,8 +459,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         if let Some((login, name, coordinators)) = login {
             if let Err(error) = self.login(login, name, coordinators).await {
                 tracing::warn!(%error, "login at start refused");
-                self.shared
-                    .update(|core| core.last_error = Some(error.to_string()));
+                self.refused_at_start(error.to_string());
             }
         } else if self.prefs.want_up && self.identity.is_some() {
             self.connect();

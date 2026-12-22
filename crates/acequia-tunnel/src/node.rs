@@ -48,7 +48,7 @@ use acequia_dns::{MeshDomains, ResolverConfig};
 use acequia_ipc::diagnostics::{BuildInfo, PlatformInfo, ProcessExit, crash};
 use acequia_ipc::tunnel::{ADMIN_WAIT, AppMessage, CHANGE_WAIT, RESOLVE_WAIT, StartOptions};
 use acequia_ipc::{
-    Event, ExitUse, InvitePreview, IpcError, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES,
+    Event, ExitUse, InvitePreview, IpcError, LoginState, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES,
     MAX_PEERS_PAGE, Reply, Request, Response, SwitchConfirmation, Topics, TunnelState, codec,
 };
 use acequia_session::{CoordinatorResolver, SocketHook};
@@ -418,6 +418,19 @@ impl TunnelNode {
             tunnel_tx,
         )?;
         let shared = driver.shared();
+        // A start that registers is registering from the moment it answers:
+        // the app reads the status as soon as the start returns, before the
+        // driver resolved the link's coordinators and opened the session.
+        if (options.login.is_some() || options.join.is_some())
+            && matches!(shared.status().login, LoginState::LoggedOut)
+        {
+            shared.update(|core| {
+                core.login = LoginState::Registering;
+                core.last_error = None;
+                core.join_error = None;
+                core.enroll_error = None;
+            });
+        }
         let task = tokio::spawn(driver.run(inbox, options));
         Ok(Self {
             commands,
