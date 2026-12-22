@@ -550,6 +550,16 @@ fn start_join(
     invite: Invitation,
     name: String,
 ) {
+    // A second press before J03 replaces the button (a double tap) would
+    // send the invitation twice and the second would be refused as used.
+    if store
+        .join
+        .peek()
+        .iter()
+        .any(|step| matches!(step, JoinStep::Connecting(..)))
+    {
+        return;
+    }
     push(
         store,
         JoinStep::Connecting(invite.clone(), name.clone(), false),
