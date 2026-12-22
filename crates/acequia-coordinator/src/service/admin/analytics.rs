@@ -255,8 +255,10 @@ impl<C: Clock> Coordinator<C> {
             Some(group) => Some(*group.local().as_bytes()),
             None => None,
         };
-        let content = query.dataset == Dataset::DnsBlockedDomains;
-        let threshold = if content { spec.k_domain() } else { spec.k };
+        // Domain cells need `k_domain` people; every other cell, a domain
+        // row's list included, needs `k`.
+        let by_domain = query.group_by.contains(&Dimension::Domain);
+        let threshold = if by_domain { spec.k_domain() } else { spec.k };
         Ok(Plan {
             dataset: query.dataset,
             granularity: query.granularity,
@@ -266,7 +268,7 @@ impl<C: Clock> Coordinator<C> {
             to: query.to,
             today: HourStamp::of_secs(now).day(),
             threshold,
-            org_threshold: threshold,
+            org_threshold: spec.k,
         })
     }
 

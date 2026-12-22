@@ -71,6 +71,7 @@ on_every_backend!(
     reports_count_once_across_replicas_and_resends,
     levels_and_ranges_decide_what_is_stored,
     queries_keep_k_and_are_audited,
+    a_list_one_person_hit_is_not_shown,
     exports_and_upkeep,
     the_api_answers_within_scopes,
 );
@@ -774,6 +775,110 @@ async fn queries_keep_k_and_are_audited(h: Harness) {
     aida.query(&admin, by_group).await.unwrap();
     assert_eq!(reads(&h.admin.audit_log(100).await.unwrap()), before + 1);
 }
+
+/// Rows split by list are judged by that list's own people: a list only
+/// one person hit stays hidden however many people blocked the domain.
+async fn a_list_one_person_hit_is_not_shown(h: Harness) {
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    let aida = Person::new(&h, "aida", &[Role::Auditor]).await;
+    olga.submit(&admin, spec(DnsLevel::CountsAndDomains, 3))
+        .await
+        .unwrap();
+    let ventas = listed_group(&h, "ventas").await;
+    let solo = h
+        .admin
+        .create_group(GroupName::try_from("solo").unwrap(), BTreeSet::new())
+        .await
+        .unwrap()
+        .id;
+    h.admin
+        .assign_blocklist(solo, LONELY_URL, BlocklistFormat::Hosts, Some(LONELY_PIN))
+        .await
+        .unwrap();
+    let mut crowd = Vec::new();
+    for person in ["ana", "bea", "carla", "dora", "eva", "fede"] {
+        let device = h.device(&format!("{person}-pc"), person).await.id;
+        h.admin.add_device_to_group(device, ventas).await.unwrap();
+        crowd.push(device);
+    }
+    let zoe = h.device("zoe-pc", "zoe").await.id;
+    h.admin.add_device_to_group(zoe, ventas).await.unwrap();
+    h.admin.add_device_to_group(zoe, solo).await.unwrap();
+    h.clock.advance(26 * 3_600);
+    let hour = HourStamp(now_hour(&h).0 - 1);
+    for &device in &crowd {
+        report(
+            &admin,
+            device,
+            vec![hour_report(hour, 50, 4, &["ads.example"])],
+        )
+        .await;
+    }
+    // Zoe blocks the same name, but through the list only she has.
+    let mut lonely = hour_report(hour, 50, 8, &[]);
+    lonely.sections = vec![
+        Section::Dns(DnsHour {
+            queries: 50,
+            blocked: 8,
+            lists: vec![
+                ListCount {
+                    pin: PIN,
+                    blocked: 4,
+                },
+                ListCount {
+                    pin: LONELY_PIN,
+                    blocked: 4,
+                },
+            ],
+            ..DnsHour::default()
+        }),
+        Section::DnsDomains(DnsDomainsHour {
+            domains: vec![DomainCount {
+                name: "ads.example".to_owned(),
+                pin: LONELY_PIN,
+                hits: 4,
+            }],
+        }),
+    ];
+    report(&admin, zoe, vec![lonely]).await;
+
+    let shared = source_id(LIST_URL, BlocklistFormat::Hosts);
+    let alone = source_id(LONELY_URL, BlocklistFormat::Hosts);
+    for split in [
+        vec![Dimension::List],
+        vec![Dimension::Domain, Dimension::List],
+    ] {
+        let result = aida
+            .query(&admin, day_query(&h, Dataset::DnsBlockedDomains, &split))
+            .await
+            .unwrap();
+        let lists: Vec<&str> = result
+            .rows
+            .iter()
+            .map(|row| row.keys[split.len() - 1].as_str())
+            .collect();
+        assert!(lists.contains(&shared.as_str()), "{split:?}: {lists:?}");
+        assert!(!lists.contains(&alone.as_str()), "{split:?}: {lists:?}");
+        assert!(result.suppressed >= 1, "{split:?}");
+    }
+    // Blocks by list hide it the same way.
+    let by_list = aida
+        .query(
+            &admin,
+            day_query(&h, Dataset::DnsBlocksByList, &[Dimension::List]),
+        )
+        .await
+        .unwrap();
+    assert!(
+        by_list.rows.iter().all(|row| row.keys[0] != alone),
+        "{:?}",
+        by_list.rows
+    );
+}
+
+const LONELY_URL: &str = "https://lists.example/lonely.txt";
+const LONELY_PIN: [u8; 32] = [9; 32];
 
 async fn exports_and_upkeep(h: Harness) {
     let admin = replica(&h).await;

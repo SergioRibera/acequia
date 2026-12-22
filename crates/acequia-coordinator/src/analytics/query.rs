@@ -46,6 +46,9 @@ pub(crate) struct Base {
     pub(crate) values: Vec<i64>,
 }
 
+/// A second cell a row must pass and the owners it needs.
+pub(crate) type SecondCell = Option<(Cell, u8)>;
+
 /// One result row before formatting: its dimension values, the cell the
 /// threshold is decided on, and its metrics.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +57,9 @@ pub(crate) struct OutRow {
     pub keys: Vec<String>,
     /// The cell judged.
     pub cell: Cell,
+    /// A second cell the row must also pass, with its own threshold (the
+    /// list of a domain row split by list).
+    pub also: SecondCell,
     /// Metric values.
     pub values: Vec<i64>,
 }
@@ -85,7 +91,11 @@ pub(crate) fn suppress(
     let mut folded: BTreeMap<Vec<String>, (Vec<i64>, u64)> = BTreeMap::new();
     let mut suppressed = std::collections::BTreeSet::new();
     for row in rows {
-        if count(&row.cell) >= u32::from(threshold) {
+        let also_passes = row
+            .also
+            .as_ref()
+            .is_none_or(|(cell, k)| count(cell) >= u32::from(*k));
+        if also_passes && count(&row.cell) >= u32::from(threshold) {
             kept.push(row);
             continue;
         }
@@ -117,6 +127,7 @@ pub(crate) fn suppress(
                     dimension: "other",
                     key: OTHER.to_owned(),
                 },
+                also: None,
                 values,
             });
         }
@@ -212,8 +223,11 @@ pub(crate) struct Plan {
     pub(crate) to: i64,
     /// Today, as days since the epoch.
     pub(crate) today: u32,
+    /// Owners the cell of each row must reach (`k_domain` for rows split
+    /// by domain, `k` otherwise).
     pub(crate) threshold: u8,
-    /// Organization-level owners a cell's organization must reach first.
+    /// `k`: what the organization (or the filtered group) must reach first,
+    /// and the list cell of a domain row split by list.
     pub(crate) org_threshold: u8,
 }
 
@@ -285,6 +299,7 @@ impl AnalyticsStore {
                     dimension: "list",
                     key: String::new(),
                 },
+                also: None,
                 values: vec![pin.pinned_at, pin.unpinned_at.unwrap_or(0)],
             });
         }
@@ -657,7 +672,7 @@ fn shape(plan: &Plan, source: &Source, base: Vec<Base>, owners: &HashMap<Cell, u
         Granularity::Hour => 3_600,
         Granularity::Day => 86_400,
     };
-    let mut sums: BTreeMap<(Vec<String>, Cell), Vec<i64>> = BTreeMap::new();
+    let mut sums: BTreeMap<(Vec<String>, Cell, SecondCell), Vec<i64>> = BTreeMap::new();
     let mut computed = Computed::default();
     for row in base {
         if row.time < plan.from.div_euclid(bucket_secs) * bucket_secs || row.time >= plan.to {
@@ -687,18 +702,38 @@ fn shape(plan: &Plan, source: &Source, base: Vec<Base>, owners: &HashMap<Cell, u
                 Dimension::List | Dimension::Entry | Dimension::Domain => row.keys[0].clone(),
             });
         }
-        let cell = Cell {
-            group: if by_group || plan.dataset == Dataset::DnsDevice {
-                row.group
-            } else {
-                wanted_group
-            },
-            dimension: if by_key { source.dimension } else { "group" },
-            key: if by_key {
-                row.keys[0].clone()
-            } else {
-                String::new()
-            },
+        let cell_group = if by_group || plan.dataset == Dataset::DnsDevice {
+            row.group
+        } else {
+            wanted_group
+        };
+        // A row is judged by the people behind its own key: the domain (or
+        // list, entry) when split by it, the list when a domain row is split
+        // by list only, the whole group otherwise; split by both, the list
+        // must pass too.
+        let list_cell = by_second.then(|| Cell {
+            group: cell_group,
+            dimension: "list",
+            key: row.keys[1].clone(),
+        });
+        let (cell, also) = match (by_key, list_cell) {
+            (true, list) => (
+                Cell {
+                    group: cell_group,
+                    dimension: source.dimension,
+                    key: row.keys[0].clone(),
+                },
+                list.map(|list| (list, plan.org_threshold)),
+            ),
+            (false, Some(list)) => (list, None),
+            (false, None) => (
+                Cell {
+                    group: cell_group,
+                    dimension: "group",
+                    key: String::new(),
+                },
+                None,
+            ),
         };
         if by_group {
             computed.groups.push(row.group);
@@ -714,7 +749,7 @@ fn shape(plan: &Plan, source: &Source, base: Vec<Base>, owners: &HashMap<Cell, u
             });
         }
         let total = sums
-            .entry((keys, cell))
+            .entry((keys, cell, also))
             .or_insert_with(|| vec![0; row.values.len()]);
         for ((sum, value), how) in total.iter_mut().zip(&row.values).zip(source.combine) {
             *sum = match how {
@@ -744,7 +779,12 @@ fn shape(plan: &Plan, source: &Source, base: Vec<Base>, owners: &HashMap<Cell, u
     let mut combine = source.combine.to_vec();
     let mut rows: Vec<OutRow> = sums
         .into_iter()
-        .map(|((keys, cell), values)| OutRow { keys, cell, values })
+        .map(|((keys, cell, also), values)| OutRow {
+            keys,
+            cell,
+            also,
+            values,
+        })
         .collect();
     if plan.dataset == Dataset::DnsBlockedDomains {
         columns.push(("people".to_owned(), "count"));
