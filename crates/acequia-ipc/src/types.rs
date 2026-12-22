@@ -179,6 +179,19 @@ pub enum Request {
     /// What this device sends its organization's analytics
     /// ([`Reply::AnalyticsPreview`]).
     AnalyticsPreview,
+    /// Updates of acequia as the service knows them ([`Reply::Updates`]).
+    Updates,
+    /// Read the release manifest now, at most once a minute; answered
+    /// [`Reply::Updates`] at once, the outcome arrives as
+    /// [`Event::UpdatesChanged`].
+    CheckUpdates,
+    /// Download, verify and install the available version `version`;
+    /// answered once accepted. The service restarts when it is installed.
+    InstallUpdate {
+        /// The version the person saw: a newer one found meanwhile is not
+        /// installed instead.
+        version: String,
+    },
 }
 
 impl Request {
@@ -196,7 +209,8 @@ impl Request {
             | Self::CheckNetwork { .. }
             | Self::Ping { .. }
             | Self::Metrics
-            | Self::Diagnostics(_) => Access::Read,
+            | Self::Diagnostics(_)
+            | Self::Updates => Access::Read,
             Self::Login(_)
             | Self::Join(_)
             | Self::Enrollment(_)
@@ -209,8 +223,9 @@ impl Request {
             | Self::SwitchNetwork { .. }
             | Self::CancelSwitch
             | Self::RenameNetwork { .. }
-            | Self::RemoveNetwork { .. } => Access::Change,
-            Self::SetOperator { .. } => Access::Admin,
+            | Self::RemoveNetwork { .. }
+            | Self::CheckUpdates => Access::Change,
+            Self::SetOperator { .. } | Self::InstallUpdate { .. } => Access::Admin,
             Self::Admin(_)
             | Self::Posture
             | Self::LinkLogin(_)
@@ -294,6 +309,9 @@ impl Request {
             Self::ClearDnsHistory => "clear-dns-history",
             Self::RecordDnsHistory { .. } => "record-dns-history",
             Self::AnalyticsPreview => "analytics-preview",
+            Self::Updates => "updates",
+            Self::CheckUpdates => "check-updates",
+            Self::InstallUpdate { .. } => "install-update",
         }
     }
 }
@@ -769,6 +787,8 @@ pub enum Reply {
     DnsHistory(Box<DnsHistoryPage>),
     /// For [`Request::AnalyticsPreview`].
     AnalyticsPreview(Box<crate::analytics::AnalyticsPreview>),
+    /// For [`Request::Updates`] and [`Request::CheckUpdates`].
+    Updates(Box<crate::updates::UpdateStatus>),
 }
 
 /// Counters of the tunnel since it came up, for `acequia status
@@ -1400,7 +1420,8 @@ impl Topics {
             | Event::NetworkSwitched { .. }
             | Event::SwitchProgress(_)
             | Event::NetworksChanged(_)
-            | Event::AnalyticsChanged(_) => self.state,
+            | Event::AnalyticsChanged(_)
+            | Event::UpdatesChanged(_) => self.state,
             Event::Peers { .. } => self.peers,
             Event::Notice(_) => self.notices,
             Event::Posture(_) => self.posture,
@@ -1445,6 +1466,8 @@ pub enum Event {
     /// The active network's organization changed what it collects. Sent
     /// to state subscribers.
     AnalyticsChanged(Box<crate::analytics::AnalyticsChange>),
+    /// What is known about updates changed. Sent to state subscribers.
+    UpdatesChanged(Box<crate::updates::UpdateStatus>),
 }
 
 #[cfg(test)]

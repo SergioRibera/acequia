@@ -43,6 +43,7 @@ pub mod dns_history;
 pub mod transport;
 pub mod tunnel;
 mod types;
+pub mod updates;
 
 use std::time::Duration;
 
