@@ -128,6 +128,12 @@ What happened after the backup is lost, and some of it matters:
   to the public, for instance with the control port firewalled.
 - Devices registered after the backup are unknown: their nodes stop with
   `UnknownDevice` and must join again with a new invite.
+- Devices that replaced their key after the backup find their way back: each
+  keeps its previous key, which is the one the database knows. One that
+  replaced it twice since (a backup older than a month or two) stops with a
+  key mismatch and joins again.
+- Devices renewed after the backup may be past their date again; their
+  people sign in once more, or an admin renews them.
 - Rules, groups, invites and roles changed after the backup are back to
   their old state; change requests made since are gone.
 - Webhook events not yet delivered are lost; deliveries already made are

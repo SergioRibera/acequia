@@ -14,12 +14,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use acequia::cli::Cli;
 use acequia::cli::sign_in::{Browser, SignIn};
 use acequia_coordinator::keys::OrgKeyFile;
-use acequia_coordinator::model::{SystemClock, UserKind};
+use acequia_coordinator::model::{Clock, SystemClock, Timestamp, UserKind};
 use acequia_coordinator::oidc::Oidc;
 use acequia_coordinator::oidc::testing::oauth2::{FakeOAuth2, Shape};
 use acequia_coordinator::oidc::testing::{FakeIssuer, browse};
@@ -27,7 +28,8 @@ use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::store::Store;
 use acequia_coordinator::web::WebServer;
 use acequia_coordinator::{Coordinator, Enrollment, InviteLinks};
-use acequia_core::control::{EnrollmentMode, ProviderId};
+use acequia_core::control::admin::ReauthenticationSpec;
+use acequia_core::control::{EnrollmentMode, ProviderId, Reauthentication};
 use acequia_core::{CoordinatorEndpoint, DeviceName, OrgDomain, StaticKeypair};
 use acequia_ipc::{Client, EnrollTarget, LoginState, Reply, Request, Status};
 use acequia_service::Daemon;
@@ -41,10 +43,21 @@ use tokio::sync::oneshot;
 const PATIENCE: Duration = Duration::from_secs(30);
 const POLICY: &str = "permit (principal, action == Acequia::Action::\"connect\", resource);\n";
 
+/// The host's clock, moved forward by as many seconds as a test asks.
+#[derive(Clone, Default)]
+struct TestClock(Arc<AtomicI64>);
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp(SystemClock.now().0 + self.0.load(Ordering::Relaxed))
+    }
+}
+
 /// The coordinator, its web callback and the fake providers: `corp`
 /// (`OpenID`) and `hub` (plain OAuth 2.0, GitHub's shape).
 struct Control {
-    admin: Arc<Coordinator<SystemClock>>,
+    admin: Arc<Coordinator<TestClock>>,
+    clock: TestClock,
     issuer: FakeIssuer,
     hub: FakeOAuth2,
     open_link: acequia_core::OpenLink,
@@ -55,6 +68,7 @@ struct Control {
 
 impl Control {
     async fn start(dir: &Path) -> Self {
+        let clock = TestClock::default();
         let store = Store::connect("sqlite::memory:", 1).await.unwrap();
         store.migrate().await.unwrap();
         let key_file = OrgKeyFile::from(dir.join("coordinator").join("org.key"));
@@ -62,13 +76,13 @@ impl Control {
             store,
             OrgDomain::try_from("acme.example").unwrap(),
             &key_file,
-            SystemClock,
+            clock.clone(),
         )
         .await
         .unwrap();
         coordinator.set_policy(POLICY).await.unwrap();
-        let issuer =
-            FakeIssuer::start(|| acequia_coordinator::model::Clock::now(&SystemClock).0).await;
+        let issuer_clock = clock.clone();
+        let issuer = FakeIssuer::start(move || issuer_clock.now().0).await;
         let web = WebServer::bind("127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
@@ -84,6 +98,7 @@ impl Control {
             listen: "127.0.0.1:0".parse().unwrap(),
             session_timeout: Duration::from_secs(5),
             revision_poll: Duration::from_millis(50),
+            sweep_interval: Duration::from_millis(500),
             linger: Duration::from_millis(300),
             ..ServerConfig::default()
         };
@@ -132,6 +147,7 @@ impl Control {
         }));
         Self {
             admin,
+            clock,
             issuer,
             hub,
             open_link,
@@ -412,6 +428,103 @@ async fn oauth2_sign_in_registers_through_the_cli() {
     assert_eq!(identity.subject, "583231");
     assert_eq!(control.hub.tokens(), 1);
     assert_eq!(control.issuer.tokens(), 0);
+
+    daemon.shutdown().await;
+    control.stop().await;
+}
+
+async fn asked_until(client: &Client, what: &str, done: impl Fn(Reauthentication) -> bool) {
+    within(what, async {
+        loop {
+            let asking = client.clone();
+            let reply = blocking(move || asking.request(&Request::Reauthentication)).await;
+            if let Ok(Reply::Reauthentication(state)) = reply
+                && done(state)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+}
+
+/// A device whose person has a provider expires; someone else signing in
+/// does not bring it back, its person does, on the same registration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn an_expired_device_returns_by_signing_in_through_the_cli() {
+    loopback_up().await;
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let settings = settings(dir.path());
+    let run_dir: PathBuf = settings.ipc_directory.clone().unwrap();
+    let daemon = Daemon::start(
+        settings,
+        LoopbackHub::default(),
+        Arc::new(LogRing::default()),
+    )
+    .await
+    .unwrap();
+    let client = Client::from(acequia_ipc::endpoint().with_directory(&run_dir));
+    control.issuer.sign_in_as(
+        "dana-sub",
+        &serde_json::json!({"preferred_username": "dana"}),
+    );
+    let request = |link| SignIn {
+        provider: Some(ProviderId::try_from("corp").unwrap()),
+        target: EnrollTarget {
+            link,
+            ..EnrollTarget::default()
+        },
+        name: None,
+        wait: Some(PATIENCE),
+    };
+    within(
+        "sign-in",
+        sign_in(&run_dir, request(Some(control.open_link.clone()))),
+    )
+    .await
+    .unwrap();
+    let before = fetch_status(&client).await.login;
+
+    control
+        .admin
+        .set_reauthentication(&ReauthenticationSpec {
+            period_days: 30,
+            warning_days: 1,
+            ..ReauthenticationSpec::default()
+        })
+        .await
+        .unwrap();
+    let day = 86_400;
+    control.clock.0.fetch_add(29 * day + 60, Ordering::Relaxed);
+    asked_until(&client, "warned", |state| state.due.is_some()).await;
+    control.clock.0.fetch_add(2 * day, Ordering::Relaxed);
+    asked_until(&client, "expired", |state| state.expired && state.sign_in).await;
+
+    // Someone else at the keyboard proves nothing about dana.
+    control
+        .issuer
+        .sign_in_as("eve-sub", &serde_json::json!({"preferred_username": "eve"}));
+    within("eve", sign_in(&run_dir, request(None)))
+        .await
+        .unwrap_err();
+    asked_until(&client, "still expired", |state| state.expired).await;
+
+    control.issuer.sign_in_as(
+        "dana-sub",
+        &serde_json::json!({"preferred_username": "dana"}),
+    );
+    let out = within("dana", sign_in(&run_dir, request(None)))
+        .await
+        .unwrap();
+    assert!(out.contains("account linked"), "{out}");
+    asked_until(&client, "back", |state| {
+        state == Reauthentication::default()
+    })
+    .await;
+    assert_eq!(fetch_status(&client).await.login, before);
 
     daemon.shutdown().await;
     control.stop().await;

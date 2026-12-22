@@ -20,8 +20,9 @@ A switch that would stop the exit node in use, or leave internet blocked
 by the kill switch until the other network is up, asks for confirmation
 (`--yes` on the command line). Names of dormant networks never leave the
 device: the DNS stub answers them as not found and never forwards them.
-A network waiting for approval is checked every 15 minutes, or when you
-open the switcher.
+A network waiting for approval, or for you to sign in again, is checked
+every 15 minutes, or when you open the switcher. Switch to a network that
+asks you to sign in to do it.
 
 `acequia logout` forgets the active network (its key and identity) but
 leaves the device listed by the organization; `network remove` also asks

@@ -13,12 +13,12 @@ use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use acequia::cli::Cli;
 use acequia_coordinator::keys::OrgKeyFile;
-use acequia_coordinator::model::SystemClock;
+use acequia_coordinator::model::{Clock, SystemClock, Timestamp};
 use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::store::Store;
 use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
@@ -105,9 +105,27 @@ pub(crate) fn net_ns(pid: &str) -> Option<PathBuf> {
 /// address, whichever way packets reach it.
 pub(crate) const COORDINATOR: Ipv4Addr = Ipv4Addr::new(10, 255, 0, 1);
 
+/// The host's clock, moved forward by as many seconds as a test asks.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TestClock(Arc<AtomicI64>);
+
+impl TestClock {
+    pub(crate) fn advance(&self, by: Duration) {
+        self.0
+            .fetch_add(i64::try_from(by.as_secs()).unwrap(), Ordering::Relaxed);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp(SystemClock.now().0 + self.0.load(Ordering::Relaxed))
+    }
+}
+
 /// The coordinator, listening on [`COORDINATOR`].
 pub(crate) struct Control {
-    pub(crate) admin: Arc<Coordinator<SystemClock>>,
+    pub(crate) admin: Arc<Coordinator<TestClock>>,
+    pub(crate) clock: TestClock,
     pub(crate) port: u16,
     pub(crate) key: StaticKeypair,
     pub(crate) stop: oneshot::Sender<()>,
@@ -122,19 +140,31 @@ impl Control {
     /// A coordinator of an organization of its own (`domain`), listening
     /// on `address` (which must be local to this namespace).
     pub(crate) async fn start_at(dir: &Path, address: Ipv4Addr, domain: &str) -> Self {
+        Self::start_tuned(dir, address, domain, |coordinator| coordinator).await
+    }
+
+    /// [`Control::start_at`] with the coordinator changed by `tune` before
+    /// it serves.
+    pub(crate) async fn start_tuned(
+        dir: &Path,
+        address: Ipv4Addr,
+        domain: &str,
+        tune: impl FnOnce(Coordinator<TestClock>) -> Coordinator<TestClock>,
+    ) -> Self {
+        let clock = TestClock::default();
         let store = Store::connect("sqlite::memory:", 1).await.unwrap();
         store.migrate().await.unwrap();
         let key_file = OrgKeyFile::from(dir.join(format!("coordinator-{domain}")).join("org.key"));
-        let admin = Arc::new(
+        let admin = Arc::new(tune(
             Coordinator::init(
                 store,
                 OrgDomain::try_from(domain).unwrap(),
                 &key_file,
-                SystemClock,
+                clock.clone(),
             )
             .await
             .unwrap(),
-        );
+        ));
         let key = StaticKeypair::generate().unwrap();
         let server = Server::bind(
             Arc::clone(&admin),
@@ -142,6 +172,7 @@ impl Control {
             ServerConfig {
                 listen: SocketAddr::new(address.into(), 0),
                 revision_poll: Duration::from_millis(50),
+                sweep_interval: Duration::from_millis(500),
                 linger: Duration::from_millis(300),
                 relay: Some(0),
                 ..ServerConfig::default()
@@ -161,6 +192,7 @@ impl Control {
         });
         Self {
             admin,
+            clock,
             port,
             key,
             stop,

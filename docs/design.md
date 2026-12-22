@@ -409,5 +409,3 @@ so it lands without migrations.
 - Invite codes: rights of a device under a placeholder user by default (exit
   nodes, expiry). Multi-use codes and revocation are settled
   ([decision log](decisions/enrollment.md#12-14-invite-codes)).
-- Device key expiry and re-authentication policy. (Posture checks are
-  built.)

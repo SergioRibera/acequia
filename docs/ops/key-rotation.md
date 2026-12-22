@@ -182,3 +182,36 @@ treat the whole state directory as compromised and assume
 Nodes of the old organization never trust the new one by accident: they
 pin the old organization key and coordinator key, and the new
 organization has a different id, prefix and keys.
+
+## Device keys
+
+Every device has a key of its own per network (`device.key` in the node's
+state directory). It identifies the device to the coordinator and to its
+peers. Nobody has to do anything about it: a connected device replaces a
+key older than `keys.rotation_days` (30) by itself.
+
+1. The coordinator asks. The device writes its next key to disk and
+   announces it over its session, which the current key authenticated.
+2. The device connects a second time with the new key. That connection is
+   what makes the coordinator take the new key, sign the device's record
+   again and refuse the old one. Its first session ends after that.
+3. The device answers its peers on both keys for ten minutes, and the relay
+   carries both. Peers move as their netmaps arrive; connections stay up.
+
+A step that is lost costs nothing: the device keeps its current, next and
+previous keys and tries each, and the coordinator holds the one it last
+took. A device that was off for weeks connects with its old key and
+replaces it then. A saved network that is not active replaces its key once
+it is.
+
+To replace one now, for example because a disk image leaked:
+
+```sh
+acequia-coordinator device rotate-key laptop-ana
+```
+
+If the device itself was stolen, revoke it instead: its key follows it.
+
+A device that stops with a key mismatch although nobody reinstalled it
+means someone else replaced its key with a copy of the old one. Revoke it
+and have it join again.

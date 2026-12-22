@@ -87,6 +87,19 @@ says.
   presenting other keys is refused before the code is sent. The name in a
   link is a claim the app shows as one. (2026-12-15 "Invite links
   implement design/invites.md".)
+- Device keys are replaced every 30 days without anyone noticing. The new
+  key is accepted only after the device announced it over a session its
+  current key authenticated and then connected with it, so neither key
+  alone moves a device; the old one is refused from then on, and peers and
+  the relay stop taking it after a bounded overlap. A copy of a device key
+  is therefore good until the next change, and a thief who uses it to
+  replace the key locks the real device out (key mismatch), which shows.
+  (2026-12-22 "Devices replace their keys, and prove their person again
+  when asked".)
+- An organization may require people to sign in again every so often. A
+  device past its date is out of every netmap and gets none, but stays
+  registered; only the identity its owner is already bound to brings it
+  back, or an admin. (same entry.)
 - Key files are `0600` in `0700` directories, created exclusively, and
   refused when readable by others; secrets are zeroized. (2026-12-14
   "Organization key in its own file"; 2026-12-15 "Coordinator hardening".)
@@ -208,7 +221,8 @@ says.
 | Risk | Why it stays | Tracked |
 |---|---|---|
 | A compromised coordinator (or any replica, or `org.key`) controls the organization: it can add devices and rewrite policy | the control plane is trusted by design; there is no transparency log or out-of-band device approval | design.md open questions |
-| Device keys never expire or rotate; a stolen laptop works until revoked | no re-authentication policy yet | S-12 |
+| A stolen, unlocked laptop works until revoked or until its next proof is due | key changes follow the device, so whoever holds it keeps it; signing in again is off by default and as strong as the provider's own session (the browser may still be signed in) | off by default |
+| Devices of people without a provider never expire unless owners say so, and at least one device of an owner never does | nobody could sign in for the first; the second keeps an organization from locking itself out | by design |
 | A leaked organization key cannot be replaced: every device joins a new organization | the organization's id derives from the key; the coordinator and integrations keys do rotate | C-10 ([ops/key-rotation.md](ops/key-rotation.md)) |
 | No external security audit | internal reviews only; none is planned for now | C-9 |
 | Posture is self-reported | no attestation | S-14 |

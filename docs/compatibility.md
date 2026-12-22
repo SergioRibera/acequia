@@ -25,10 +25,11 @@ place because nothing had shipped; from then on they are not.
 | Node state file `analytics` (added after the baseline, 2026-12-22) | `acequia-analytics v1` | `acequia_tunnel::state::StateDir::analytics` (hours collected and not yet acknowledged) | `crates/acequia-tunnel/tests/golden/analytics.hex` |
 | `networks/index`, `networks/active` | `acequia-networks v2`, `acequia-active-network v1` | `acequia_tunnel::state::networks` | `crates/acequia-tunnel/tests/golden/networks_*.hex` |
 | `device.key` | `acequia-device-key v1` | `acequia_tunnel::state::DeviceKeyFile` | `crates/acequia-tunnel/tests/golden/device_key.txt` |
+| `next-device-key`, `previous-device-key` (added after the baseline, 2026-12-22) | `acequia-device-key v1`, the format of `device.key` | `acequia_tunnel::state::DeviceKeys` | the fixture of `device.key` |
 | `org.key`, `coordinator.key`, `integrations.key` | `acequia-<kind>-key v1` | `acequia_coordinator::keys` | `crates/acequia-coordinator/tests/golden/key_files.txt` |
 | Webhook payload | v1 | `acequia_coordinator` webhooks (`payload`) | `crates/acequia-coordinator/tests/golden/webhook_payload.txt` |
 | HTTP admin API | `/api/v1` | `acequia_coordinator::api` | `docs/api/openapi.json` (drift test in `tests/api.rs`) |
-| Database schema | migration `0012` at the baseline; `0013` to `0017` appended since | `crates/acequia-coordinator/migrations/{sqlite,postgres}` | `crates/acequia-coordinator/tests/golden/migrations.txt` (BLAKE3 per file) |
+| Database schema | migration `0012` at the baseline; `0013` to `0018` appended since | `crates/acequia-coordinator/migrations/{sqlite,postgres}` | `crates/acequia-coordinator/tests/golden/migrations.txt` (BLAKE3 per file) |
 | Analytics store schema (added after the baseline, 2026-12-22) | migrations `0001` and `0002`, its own `_analytics_migrations` table | `crates/acequia-coordinator/migrations/analytics/{sqlite,postgres}` | `crates/acequia-coordinator/tests/golden/migrations.txt` |
 
 Not acequia's to freeze: the link, DNS, forwarding and socket-bypass

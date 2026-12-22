@@ -59,13 +59,14 @@ what is missing for 1.0, with the state of each item.
   organization analytics.
 - **Coordinator:** SQLite and Postgres, admin API over the control session,
   HTTP API with tokens and webhooks, metrics, backup and restore, key
-  rotation (not the organization key).
+  rotation (not the organization key), device keys replaced by themselves
+  and, when owners ask for it, people signing in again.
 - **App:** the Penpot interface in English and Spanish for tray and phone,
   over the service's IPC; `ACEQUIA_BACKEND=mock` in debug builds.
 - **Platforms:** Linux and Android supported; macOS and Windows build but
   never ran (preview); the iOS app does not compile until Freya drops rfd
   there ([docs/upstream.md](docs/upstream.md)).
-- **Not built:** SCIM and suspending people, federation, device key expiry,
+- **Not built:** SCIM and suspending people, federation,
   relaying across replicas, in-app update checks.
 - **Formats are frozen** as of the 1.0 baseline: wire, IPC, state files, links
   and migrations only grow ([docs/compatibility.md](docs/compatibility.md)).

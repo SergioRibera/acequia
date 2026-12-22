@@ -56,6 +56,20 @@ can read status, peers and logs.
   can lock the connection on, in which case only an OS administrator can
   turn it off.
 
+## Signing in again
+
+Some organizations ask you to sign in again every so often. The app and
+`acequia status` say so days before. Sign in from the notice, or with
+`acequia sign-in`, using the account the device is registered with.
+
+If the date passes, the device loses its access but not its place: sign in
+and it is back with the same name and address. If you joined with an
+invitation and have no account to sign in with, an administrator renews it.
+
+If you use an exit node that blocks internet when it is unavailable, the
+sign-in page cannot open while the device is out: run `acequia exit off`
+first.
+
 ## Problems
 
 | You see | Meaning |
@@ -63,6 +77,7 @@ can read status, peers and logs.
 | The invite has expired, been used up or revoked | Ask the admin for a new one. |
 | The keys do not match | The coordinator answering is not the one the link pins. Do not retry; tell the admin. |
 | You are already a member / another network | The device already holds that organization, or you are about to add a second network ([networks.md](networks.md)). |
+| This device's access expired | Sign in again (`acequia sign-in`), or ask an admin to renew it. |
 | Waiting for approval | An admin approves the device (`acequia-coordinator device approve`, or the app's approvals screen). |
 | `acequia: … denied` | Another local account holds this device; ask it, or an administrator, to act. |
 

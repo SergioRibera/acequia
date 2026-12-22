@@ -57,6 +57,32 @@ restore are changes too.
   `acequia-coordinator device pending|approve|reject`.
 - **Revoke** a device (it leaves every netmap at once, its sessions end):
   the app, or `acequia-coordinator device revoke <device>`.
+- **Have people sign in again** (owners, off by default): the app's Admin
+  tab, "Signing in again", or
+
+  ```sh
+  acequia-coordinator reauth set --days 90 --warning-days 7 \
+    --exempt-group servers
+  acequia-coordinator reauth show      # the setting and who is due
+  acequia-coordinator reauth off       # expired devices return
+  ```
+
+  With several owners, a change made in the app waits for another one.
+  A device past its date loses its access and keeps its registration; it
+  returns with the same name, address, groups and rules.
+
+  | Device of | What happens |
+  |---|---|
+  | Someone who signs in with a provider | They are told days before, and sign in again before or after the date. Only their own account counts. |
+  | A guest, or someone added by hand | Never expires, unless you turn "They expire too" on (`--without-provider admin`): then a people admin renews it. |
+  | A server nobody sits at | Put it in an exempt group (`--exempt-group`) or exempt it by name (`--exempt-device`). |
+  | An owner | Expires like the others, but one device of an owner always keeps its access, so someone can still change this. |
+
+  No device expires before the whole warning has passed, even when you turn
+  this on for devices that are years old. The warning also runs while a
+  device is off, so one that was away may find its access already expired.
+- **Renew** a device yourself: tap it on that screen, or
+  `acequia-coordinator device renew <device>`.
 - **Groups**: `acequia-coordinator group add|add-user|nest …`; rules
   refer to groups, so membership is how access follows people.
 - **Lock the connection on** for members (owners): the organization
