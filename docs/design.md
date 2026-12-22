@@ -324,6 +324,16 @@ checks its own grant before forwarding.
   how an MDM tells an app its organization's settings; istmo reads
   neither. With them the app could learn the lock (and the coordinator)
   before its first netmap. To be added to istmo.
+- **Text size on iOS and macOS.** istmo's theme preference reports the
+  system's text scale on Android (`fontScale`), Linux (GNOME's
+  `text-scaling-factor`) and Windows (`TextScaleFactor`); its iOS observer
+  leaves `font_scale` at `1.0` (Dynamic Type's
+  `preferredContentSizeCategory` is not mapped) and macOS has no system
+  text size for AppKit applications. To be added to istmo for iOS.
+- **Labels of text inputs.** Freya 0.5's `Input` names its accessibility
+  node after its value or placeholder and offers no `labelled_by`, so a
+  field's visible label reaches assistive technology only as the name of
+  the group around it. To be added to Freya (docs/upstream.md).
 - **Sleep and wake for system services.** The service re-reports posture
   after a reconnection or a network change instead of on resume; istmo has
   no suspend/resume notification for a system daemon (logind

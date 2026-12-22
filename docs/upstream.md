@@ -77,3 +77,28 @@ to poll its runner, e.g. `Platform::waker() -> Arc<dyn Fn() + Send + Sync>`
 or a public `RunnerWaker` built from the proxy, and document that results
 of other threads should use it. Once it exists, acequia drops the
 `freya-winit` dependency and builds its `UiWake` from it.
+
+## Freya: accessibility of inputs, names and the Android adapter
+
+**Blocks:** nothing; each item is worked around in acequia's kit
+(`src/ui/kit/a11y.rs`, `controls.rs`).
+
+- `Input` (freya-components 0.5) sets its node's label to its value or
+  placeholder and takes no `a11y_*` builder, so a field cannot be
+  `labelled_by` its visible label. acequia names the group around the
+  field instead. Change: let `Input` take a label (or forward
+  `a11y_builder`), keeping the value as the node's value.
+- `AccessibilityTree::create_node` overwrites a node's label with the text
+  of its first child that has one, even when the element set `a11y_alt`
+  (a tab with a pending count, a row named "label, value"). acequia wraps
+  such texts in a plain `rect`. Change: keep an explicit label and expose
+  the child text as the description.
+- freya-winit's `accessibility` feature takes `accesskit_winit` with its
+  default features, which do not include `accesskit_android`, so Android
+  apps get no accessibility tree. acequia enables the feature itself
+  (`accesskit_winit` as an Android dependency). Change: enable it in
+  freya-winit for Android.
+- Focus traps for modal layers: Freya moves the focus with Tab over the
+  whole tree. acequia keeps it inside dialogs and sheets with a scope of
+  its own (`FocusScope`). Change: a focus group that Tab cycles within.
+
