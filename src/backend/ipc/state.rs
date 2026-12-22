@@ -2,6 +2,7 @@
 //! use for the coordinator's ids, the directory names rules and requests
 //! are shown with, and who the device's owner is.
 
+use acequia_core::control::Reauthentication;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -223,6 +224,7 @@ impl Account {
 pub(super) struct StatusExtras {
     pub(super) exits: Vec<acequia_ipc::ExitNodeInfo>,
     pub(super) blocked_day: Option<u32>,
+    pub(super) reauthentication: Reauthentication,
 }
 
 /// Everything the backend shares between calls and its event threads.
@@ -237,6 +239,8 @@ pub(super) struct Context {
     /// saved and none active the app shows the switcher, not onboarding.
     saved: Mutex<usize>,
     extras: Mutex<StatusExtras>,
+    /// What the person was last told about signing in again.
+    told: Mutex<Reauthentication>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -277,6 +281,18 @@ impl Context {
     }
     pub(super) fn set_extras(&self, extras: StatusExtras) {
         *lock(&self.extras) = extras;
+    }
+    pub(super) fn set_reauthentication(&self, state: Reauthentication) {
+        lock(&self.extras).reauthentication = state;
+    }
+    /// What to tell the person about signing in again, once per date and
+    /// when access is lost: `None` when nothing is due or they know.
+    pub(super) fn reauthentication_news(&self) -> Option<Reauthentication> {
+        let state = lock(&self.extras).reauthentication;
+        if state.due.is_none() && !state.expired {
+            return None;
+        }
+        (std::mem::replace(&mut *lock(&self.told), state) != state).then_some(state)
     }
     /// Forgets what the coordinator said, so the next read asks again.
     pub(super) fn invalidate(&self) {

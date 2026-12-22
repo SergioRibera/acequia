@@ -24,3 +24,6 @@ ongoing-no-other-device-online = Ningún otro dispositivo en línea
 ongoing-1-device-online = 1 dispositivo en línea
 ongoing-devices-online = { $n } dispositivos en línea
 ongoing-connecting = Conectando
+ongoing-access-to-expired = Venció el acceso a { $net }
+ongoing-sign-in-again-to-return = Volvé a iniciar sesión para volver a la red
+ongoing-an-administrator-has-to-renew-it = Un administrador tiene que renovarlo

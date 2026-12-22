@@ -53,6 +53,8 @@ pub enum Route {
     NetworkPending(NetworkId),
     /// N13.
     NetworkLogin(NetworkId),
+    /// Proving again whose device this is, on the network in use.
+    SignInAgain,
     /// N14.
     NetworkRevoked(NetworkId),
     /// N20 / MN08 / DN07.
@@ -121,6 +123,8 @@ pub enum Route {
         device: DeviceId,
     },
     OrgSettings,
+    /// How often devices prove their person again.
+    ReauthSettings,
     /// G02 / G05 / G06 Integraciones.
     Integrations,
     /// K01 / K02 / K18 / K22.

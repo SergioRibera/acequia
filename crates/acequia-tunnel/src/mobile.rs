@@ -456,6 +456,7 @@ async fn follow_status(client: Arc<TunnelClient>, node: Arc<TunnelNode>) {
             &node.status(),
             &node.networks(),
             &node.exit_nodes(),
+            node.reauthentication(),
             std::time::Instant::now(),
         );
         if let Some(notice) = notice

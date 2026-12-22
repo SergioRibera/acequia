@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use acequia_core::OutboundMode;
+use acequia_core::control::Reauthentication;
 use acequia_ipc::{
     DnsStatus, ExitNodeInfo, ExitServing, ExitUse, LoginState, PeerInfo, PeerPath, Pong,
     SessionState, Status, SystemDns, TunnelMetrics, TunnelState,
@@ -125,6 +126,23 @@ fn switch_step(step: acequia_ipc::SwitchStep) -> String {
         acequia_ipc::SwitchStep::Unreachable { next_attempt } => {
             format!("no answer from the coordinator, next try in {next_attempt} s")
         }
+    }
+}
+
+/// The `status` line about proving again whose device this is.
+pub(super) fn reauthentication(state: Reauthentication, now: i64) -> String {
+    let how = if state.sign_in {
+        "`acequia sign-in` renews it"
+    } else {
+        "an administrator renews it"
+    };
+    match state.due {
+        _ if state.expired => format!("access:      expired; {how}\n"),
+        Some(due) => {
+            let days = due.saturating_sub(now).max(0) / 86_400;
+            format!("access:      expires in {days} days; {how}\n")
+        }
+        None => String::new(),
     }
 }
 

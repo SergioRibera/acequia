@@ -432,6 +432,7 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
         }
         Command::Status { metrics } => {
             write(out, &status_report(&status(&client)?))?;
+            write(out, &reauthentication_line(&client))?;
             if !metrics {
                 return Ok(());
             }
@@ -618,6 +619,23 @@ const fn expect_done(reply: &Reply) -> Result<(), CliError> {
         Reply::Done => Ok(()),
         _ => Err(CliError::UnexpectedReply),
     }
+}
+
+/// What the network asks of this device's person; nothing when it asks
+/// nothing, or when the service predates the question.
+fn reauthentication_line(client: &Client) -> String {
+    match client.request(&Request::Reauthentication) {
+        Ok(Reply::Reauthentication(state)) => format::reauthentication(state, now()),
+        _ => String::new(),
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or(0)
 }
 
 fn status(client: &Client) -> Result<Status, CliError> {

@@ -7,6 +7,7 @@ use std::time::Duration;
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::control::{
     EnrollVia, EnrollmentInfo, LoginLinked, LoginProof, LoginRejection, LoginStart, LoginStarted,
+    Reauthentication,
 };
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, InviteCode, InviteLink, OpenLink,
@@ -179,6 +180,9 @@ pub enum Request {
     /// What this device sends its organization's analytics
     /// ([`Reply::AnalyticsPreview`]).
     AnalyticsPreview,
+    /// Whether the person has to prove the device is theirs again, and by
+    /// when ([`Reply::Reauthentication`]).
+    Reauthentication,
 }
 
 impl Request {
@@ -196,7 +200,8 @@ impl Request {
             | Self::CheckNetwork { .. }
             | Self::Ping { .. }
             | Self::Metrics
-            | Self::Diagnostics(_) => Access::Read,
+            | Self::Diagnostics(_)
+            | Self::Reauthentication => Access::Read,
             Self::Login(_)
             | Self::Join(_)
             | Self::Enrollment(_)
@@ -294,6 +299,7 @@ impl Request {
             Self::ClearDnsHistory => "clear-dns-history",
             Self::RecordDnsHistory { .. } => "record-dns-history",
             Self::AnalyticsPreview => "analytics-preview",
+            Self::Reauthentication => "reauthentication",
         }
     }
 }
@@ -769,6 +775,8 @@ pub enum Reply {
     DnsHistory(Box<DnsHistoryPage>),
     /// For [`Request::AnalyticsPreview`].
     AnalyticsPreview(Box<crate::analytics::AnalyticsPreview>),
+    /// For [`Request::Reauthentication`].
+    Reauthentication(Reauthentication),
 }
 
 /// Counters of the tunnel since it came up, for `acequia status
@@ -1400,7 +1408,8 @@ impl Topics {
             | Event::NetworkSwitched { .. }
             | Event::SwitchProgress(_)
             | Event::NetworksChanged(_)
-            | Event::AnalyticsChanged(_) => self.state,
+            | Event::AnalyticsChanged(_)
+            | Event::Reauthentication(_) => self.state,
             Event::Peers { .. } => self.peers,
             Event::Notice(_) => self.notices,
             Event::Posture(_) => self.posture,
@@ -1445,6 +1454,9 @@ pub enum Event {
     /// The active network's organization changed what it collects. Sent
     /// to state subscribers.
     AnalyticsChanged(Box<crate::analytics::AnalyticsChange>),
+    /// The active network asks for the person's proof by another time, or
+    /// no longer, or stopped waiting for it. Sent to state subscribers.
+    Reauthentication(Reauthentication),
 }
 
 #[cfg(test)]

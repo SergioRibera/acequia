@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use acequia_core::control::{Approval, AuthRejection, Registration};
-use acequia_core::{CoordinatorEndpoint, Netmap, OrgPublicKey, TrustedOrgs};
+use acequia_core::{CoordinatorEndpoint, DevicePublicKey, Netmap, OrgPublicKey, TrustedOrgs};
 use acequia_ipc::{NetworkInfo, NetworkState, Networks};
 use acequia_session::{Credentials, Event, Session, SessionConfig, Stop};
 
-use crate::state::Identity;
 use crate::state::networks::{NetworkStore, SavedNetwork, Standing};
+use crate::state::{Identity, StateDir};
 
 /// How often a dormant network waiting for approval is checked.
 pub const PENDING_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -95,6 +95,34 @@ pub const fn info_state(standing: Standing) -> NetworkState {
         Standing::Approved => NetworkState::Approved,
         Standing::NeedsLogin => NetworkState::NeedsLogin,
         Standing::Revoked => NetworkState::Revoked,
+    }
+}
+
+/// The standing of a dormant network whose check found `probe`, which
+/// stood as `before`.
+#[must_use]
+pub const fn standing(probe: &Probe, before: Standing) -> Standing {
+    match (probe, before) {
+        (Probe::Pending, _) => Standing::Pending,
+        (Probe::Expired, _) => Standing::NeedsLogin,
+        (Probe::Admitted(_), Standing::Pending) => Standing::Approved,
+        (Probe::Admitted(_), _) => Standing::Ready,
+        (Probe::Refused(reason), _) => refused(*reason),
+    }
+}
+
+/// Whether a dormant network standing as `standing` is worth asking: it
+/// may be admitted by now.
+#[must_use]
+pub const fn waits(standing: Standing) -> bool {
+    matches!(standing, Standing::Pending | Standing::NeedsLogin)
+}
+
+/// Keeps the key a coordinator turned out to have for the device of
+/// `state`.
+pub fn keep_key(state: &StateDir, key: DevicePublicKey) {
+    if let Err(error) = state.adopt_device_key(key) {
+        tracing::warn!(error = %crate::error_chain(&error), "the device's key is not saved; found again next time");
     }
 }
 
@@ -210,8 +238,20 @@ pub enum Probe {
     Admitted(Option<Arc<Netmap>>),
     /// Still waiting for approval.
     Pending,
+    /// Its person has to prove it is theirs again.
+    Expired,
     /// Refused for good.
     Refused(AuthRejection),
+}
+
+/// How a check went.
+#[derive(Debug)]
+pub struct Probed {
+    /// Where the device stands.
+    pub probe: Probe,
+    /// The key the coordinator has for it, when it is not the current one
+    /// ([`StateDir::adopt_device_key`]).
+    pub key: Option<DevicePublicKey>,
 }
 
 /// Authenticates as the device of `identity` on a short session and
@@ -222,12 +262,13 @@ pub enum Probe {
 /// # Errors
 ///
 /// [`AsideError`].
-pub async fn probe(config: SessionConfig, identity: &Identity) -> Result<Probe, AsideError> {
+pub async fn probe(config: SessionConfig, identity: &Identity) -> Result<Probed, AsideError> {
     let credentials = Credentials::Device {
         device: identity.device,
         org_key: identity.org_key,
     };
     let (session, mut events) = Session::start(config, credentials, None);
+    let mut key = None;
     let outcome = tokio::time::timeout(ASIDE_WAIT, async {
         let mut connected = false;
         loop {
@@ -246,7 +287,9 @@ pub async fn probe(config: SessionConfig, identity: &Identity) -> Result<Probe, 
                 };
             };
             match event {
+                Event::DeviceKeyChanged(changed) => key = Some(changed),
                 Event::Connected { .. } => connected = true,
+                Event::Reauthentication(state) if state.expired => return Ok(Probe::Expired),
                 Event::Approval(Approval::Pending) => return Ok(Probe::Pending),
                 Event::Netmap { netmap, .. } => return Ok(Probe::Admitted(Some(netmap))),
                 Event::Stopped(Stop::Rejected(reason)) => return Ok(Probe::Refused(reason)),
@@ -258,7 +301,7 @@ pub async fn probe(config: SessionConfig, identity: &Identity) -> Result<Probe, 
     .await
     .unwrap_or(Err(AsideError::TimedOut));
     session.shutdown().await;
-    outcome
+    outcome.map(|probe| Probed { probe, key })
 }
 
 /// Whether `netmap` (a held one, read back from disk) still verifies

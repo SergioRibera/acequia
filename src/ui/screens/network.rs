@@ -186,6 +186,7 @@ impl Component for NetworkScreen {
             })
         };
 
+        let backend_now = backend.analytics_now();
         let mut body = Vec::new();
         match &status.connection {
             Connection::Degraded => body.push(
@@ -231,6 +232,9 @@ impl Component for NetworkScreen {
                 .into_element(),
             ),
             _ => {}
+        }
+        if let Some(banner) = super::reauth::banner(store, status.reauthentication, backend_now) {
+            body.push(banner);
         }
         if let Some(list) = approvals.state.read().ready().filter(|l| !l.is_empty()) {
             let names: Vec<String> = list.iter().map(|a| a.name.clone()).collect();

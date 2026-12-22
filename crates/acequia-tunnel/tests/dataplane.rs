@@ -51,6 +51,7 @@ async fn hooked_node(plane: &ZudpDataPlane, n: u8, socket_hook: Option<&SocketHo
             // Only the route towards it matters: loopback.
             coordinator: "127.0.0.1:9".parse().unwrap(),
             socket_hook,
+            endpoints_changed: None,
         })
         .await
         .unwrap();
@@ -350,6 +351,7 @@ async fn a_key_moving_between_devices_in_one_delta_is_allowed() {
                 keypair: &keypair,
                 coordinator: "127.0.0.1:9".parse().unwrap(),
                 socket_hook: None,
+                endpoints_changed: None,
             })
             .await
             .unwrap();
@@ -417,4 +419,149 @@ async fn a_key_moving_between_devices_in_one_delta_is_allowed() {
     .await
     .expect("the device holding the moved key was never allowed");
     assert_eq!(got, vec![(taker.id, b"with the moved key".to_vec())]);
+}
+
+/// Sends numbered packets both ways every few milliseconds while `change`
+/// runs, and returns the numbers each end never got.
+async fn lost_during(a: &Node, b: &Node, change: impl Future<Output = ()>) -> (Vec<u32>, Vec<u32>) {
+    let running = std::sync::atomic::AtomicBool::new(true);
+    let sender = async |from: &Node, to: DeviceId| {
+        let mut sent = 0u32;
+        while running.load(Ordering::Relaxed) {
+            send(from, to, &sent.to_be_bytes()).await;
+            sent += 1;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        sent
+    };
+    let receiver = async |at: &Node, from: DeviceId| {
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            match receive(at, Duration::from_millis(500)).await {
+                Some(got) => {
+                    for (peer, packet) in got {
+                        assert_eq!(peer, from, "attributed to another device");
+                        seen.insert(u32::from_be_bytes(packet.try_into().unwrap()));
+                    }
+                }
+                None if running.load(Ordering::Relaxed) => {}
+                None => return seen,
+            }
+        }
+    };
+    let changing = async {
+        change.await;
+        running.store(false, Ordering::Relaxed);
+    };
+    let (from_a, from_b, at_a, at_b, ()) = tokio::join!(
+        sender(a, b.id),
+        sender(b, a.id),
+        receiver(a, b.id),
+        receiver(b, a.id),
+        changing,
+    );
+    let missing = |sent: u32, seen: &std::collections::BTreeSet<u32>| {
+        (0..sent).filter(|n| !seen.contains(n)).collect::<Vec<_>>()
+    };
+    assert!(from_a > 100 && from_b > 100, "traffic flowed throughout");
+    (missing(from_a, &at_b), missing(from_b, &at_a))
+}
+
+/// A node replacing its key keeps its peers' packets coming: the old
+/// socket serves until the peer moved, and is gone after the overlap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_is_replaced_under_traffic() {
+    let plane = plane();
+    let a = node(&plane, 1).await;
+    let b = node(&plane, 2).await;
+    allow(&plane, &a, &b);
+    allow(&plane, &b, &a);
+    endpoints(&plane, &a, &b);
+    endpoints(&plane, &b, &a);
+    deliver(&a, &b, &u32::MAX.to_be_bytes()).await;
+    deliver(&b, &a, &u32::MAX.to_be_bytes()).await;
+
+    let next = StaticKeypair::generate().unwrap();
+    let change = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        plane
+            .rotate(&b.io, &next, Duration::from_secs(4))
+            .await
+            .unwrap();
+        assert!(b.io.replacing());
+        // The coordinator's news reaches the peer a moment later.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(plane.allow_peer(&a.io, b.id, next.device_key()));
+        endpoints(&plane, &a, &b);
+        until("the old socket closed", || !b.io.replacing()).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    let (mut to_b, mut to_a) = lost_during(&a, &b, change).await;
+    // The numbers sent before the measurement are not part of it.
+    to_b.retain(|n| *n != u32::MAX);
+    to_a.retain(|n| *n != u32::MAX);
+    assert_eq!(to_b, [] as [u32; 0], "lost on the way to the node");
+    assert_eq!(to_a, [] as [u32; 0], "lost on the way from the node");
+    assert_eq!(a.io.relayed(b.id), Some(false));
+
+    // Whoever kept the old key is nobody now.
+    let thief = Node {
+        id: b.id,
+        keypair: b.keypair.clone(),
+        io: plane
+            .attach(Attach {
+                node: b.id,
+                keypair: &b.keypair,
+                coordinator: "127.0.0.1:9".parse().unwrap(),
+                socket_hook: None,
+                endpoints_changed: None,
+            })
+            .await
+            .unwrap(),
+    };
+    allow(&plane, &thief, &a);
+    endpoints(&plane, &thief, &a);
+    for _ in 0..5 {
+        send(&thief, a.id, b"with the old key").await;
+    }
+    assert_eq!(receive(&a, Duration::from_secs(2)).await, None);
+}
+
+/// A node with a configured data-plane port gets it back once the old key's
+/// socket is gone, and says its endpoints changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_configured_port_is_kept_across_a_key_change() {
+    let port = std::net::UdpSocket::bind("0.0.0.0:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let plane = ZudpDataPlane::new(ZudpSettings {
+        port,
+        ..ZudpSettings::default()
+    });
+    let keypair = StaticKeypair::generate().unwrap();
+    let changed = Arc::new(tokio::sync::Notify::new());
+    let io = plane
+        .attach(Attach {
+            node: device(1),
+            keypair: &keypair,
+            coordinator: "127.0.0.1:9".parse().unwrap(),
+            socket_hook: None,
+            endpoints_changed: Some(&changed),
+        })
+        .await
+        .unwrap();
+    assert_eq!(io.port(), port);
+    let next = StaticKeypair::generate().unwrap();
+    plane
+        .rotate(&io, &next, Duration::from_millis(200))
+        .await
+        .unwrap();
+    assert_ne!(io.port(), port, "both sockets are open meanwhile");
+    tokio::time::timeout(PATIENCE, changed.notified())
+        .await
+        .expect("the host is told");
+    until("the port is back", || io.port() == port).await;
+    until("one socket is left", || !io.replacing()).await;
 }

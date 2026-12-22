@@ -16,6 +16,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
+use acequia_core::control::Reauthentication;
 use acequia_core::control::admin::Notice;
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgId, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
@@ -210,6 +211,7 @@ pub struct Shared {
     probe: RwLock<Option<Arc<dyn TunnelProbe>>>,
     coordinator: RwLock<Option<SocketAddr>>,
     posture: RwLock<PostureState>,
+    reauthentication: RwLock<Reauthentication>,
     resolver: Arc<Resolver>,
     dns_history: crate::dns_history::DnsHistory,
     analytics: Arc<crate::analytics::Analytics>,
@@ -247,6 +249,7 @@ impl Shared {
             probe: RwLock::new(None),
             coordinator: RwLock::new(None),
             posture: RwLock::default(),
+            reauthentication: RwLock::default(),
             resolver,
             dns_history,
             analytics,
@@ -362,6 +365,19 @@ impl Shared {
         self.publish(&Event::AnalyticsChanged(Box::new(change)), |topics| {
             topics.state
         });
+    }
+
+    /// Whether the active network asks for the person's proof again.
+    pub fn reauthentication(&self) -> Reauthentication {
+        *read(&self.reauthentication)
+    }
+
+    /// Records what the active network asks for and tells state
+    /// subscribers when it changed.
+    pub fn set_reauthentication(&self, state: Reauthentication) {
+        if std::mem::replace(&mut *write(&self.reauthentication), state) != state {
+            self.publish(&Event::Reauthentication(state), |topics| topics.state);
+        }
     }
 
     /// Changes the core state.

@@ -10,6 +10,7 @@ pub mod join;
 pub mod network;
 pub mod networks;
 pub mod onboarding;
+pub mod reauth;
 pub mod rules;
 pub mod settings;
 
@@ -54,6 +55,8 @@ pub fn screen(route: &Route) -> Element {
         Route::RenameNetwork(id) => networks::RenameScreen { id }.into_element(),
         Route::AddNetwork => networks::AddScreen.into_element(),
         Route::NetworkPending(id) => networks::PendingScreen { id }.into_element(),
+        Route::SignInAgain => reauth::SignInAgainScreen.into_element(),
+        Route::ReauthSettings => reauth::ReauthSettingsScreen.into_element(),
         Route::NetworkLogin(id) => networks::LoginScreen { id }.into_element(),
         Route::NetworkRevoked(id) => networks::RevokedScreen { id }.into_element(),
         Route::NetworkLimit => networks::LimitScreen.into_element(),
@@ -199,6 +202,7 @@ pub fn open_link(store: Store, link: &str) {
             Tab::Settings,
             Route::NetworkDetail(crate::backend::NetworkId(id.to_owned())),
         ),
+        (Some("sign-in-again"), _) => store.open(Tab::Settings, Route::SignInAgain),
         (Some("networks"), _) => store.open(Tab::Settings, Route::Networks),
         (Some("dns"), _) => store.open(Tab::Dns, Route::Dns),
         (Some("peer"), Some(id)) => {

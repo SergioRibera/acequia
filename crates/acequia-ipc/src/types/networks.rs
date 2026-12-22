@@ -238,9 +238,13 @@ impl NetworkError {
     #[must_use]
     pub const fn of_state(state: NetworkState) -> Option<Self> {
         match state {
-            NetworkState::Active | NetworkState::Dormant | NetworkState::Approved => None,
+            // One that asks for its person again is switched to in order to
+            // sign in: its login travels over its own session.
+            NetworkState::Active
+            | NetworkState::Dormant
+            | NetworkState::Approved
+            | NetworkState::NeedsLogin => None,
             NetworkState::Pending => Some(Self::Pending),
-            NetworkState::NeedsLogin => Some(Self::NeedsLogin),
             NetworkState::Revoked => Some(Self::Revoked),
         }
     }

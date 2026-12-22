@@ -10,6 +10,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use acequia_core::control::Reauthentication;
 use acequia_i18n::{Lang, t};
 
 use acequia_ipc::{ExitNodeInfo, ExitUse, LoginState, Networks, SessionState, Status, TunnelState};
@@ -79,6 +80,9 @@ pub enum OngoingState {
     CoordinatorUnreachable,
     /// Registered, waiting for an administrator's approval.
     PendingApproval,
+    /// Out of the network until its person signs in again (or an
+    /// administrator renews it).
+    SignIn,
     /// The session ended for good (revoked, refused) or the device is off.
     Stopped,
 }
@@ -119,11 +123,19 @@ impl OngoingTracker {
         status: &Status,
         networks: &Networks,
         exits: &[ExitNodeInfo],
+        reauthentication: Reauthentication,
         now: Instant,
     ) -> Option<OngoingNotice> {
-        let state = self.classify(status, now);
+        let state = match self.classify(status, now) {
+            OngoingState::Connected if reauthentication.expired => OngoingState::SignIn,
+            state => state,
+        };
         let network = network_label(status, networks);
-        let (title, text, big_text) = copy(state, status, network.as_deref(), exits);
+        let (title, text, big_text) = if state == OngoingState::SignIn {
+            expired_copy(network.as_deref(), reauthentication.sign_in)
+        } else {
+            copy(state, status, network.as_deref(), exits)
+        };
         let since_ms = match &self.shown {
             Some(shown) if shown.state == state => shown.since_ms,
             _ => epoch_ms(),
@@ -267,12 +279,28 @@ fn copy(
                 ),
             }
         }
+        OngoingState::SignIn => expired_copy(network, true),
         OngoingState::Stopped => (
             t!("ongoing-no-connection-to", net = net),
             t!("ongoing-open-acequia-to-see-what-happened").to_owned(),
             None,
         ),
     }
+}
+
+/// What a device waiting for its person's proof says.
+fn expired_copy(network: Option<&str>, sign_in: bool) -> (String, String, Option<String>) {
+    let net = network.unwrap_or(t!("ongoing-your-network"));
+    let text = if sign_in {
+        t!("ongoing-sign-in-again-to-return")
+    } else {
+        t!("ongoing-an-administrator-has-to-renew-it")
+    };
+    (
+        t!("ongoing-access-to-expired", net = net),
+        text.to_owned(),
+        None,
+    )
 }
 
 /// "3 dispositivos en línea".
@@ -354,6 +382,7 @@ mod tests {
                 &status(SessionState::Connected, 3),
                 &Networks::default(),
                 &[],
+                Reauthentication::default(),
                 now,
             )
             .unwrap();
@@ -369,6 +398,7 @@ mod tests {
                 &status(SessionState::Connected, 1),
                 &Networks::default(),
                 &[],
+                Reauthentication::default(),
                 now,
             )
             .unwrap();
@@ -379,6 +409,7 @@ mod tests {
                 &status(SessionState::Connected, 0),
                 &Networks::default(),
                 &[],
+                Reauthentication::default(),
                 now,
             )
             .unwrap();
@@ -393,12 +424,24 @@ mod tests {
         let connected = status(SessionState::Connected, 2);
         assert!(
             tracker
-                .update(&connected, &Networks::default(), &[], now)
+                .update(
+                    &connected,
+                    &Networks::default(),
+                    &[],
+                    Reauthentication::default(),
+                    now
+                )
                 .is_some()
         );
         assert!(
             tracker
-                .update(&connected, &Networks::default(), &[], now)
+                .update(
+                    &connected,
+                    &Networks::default(),
+                    &[],
+                    Reauthentication::default(),
+                    now
+                )
                 .is_none()
         );
     }
@@ -413,6 +456,7 @@ mod tests {
                 &status(SessionState::Connecting, 0),
                 &Networks::default(),
                 &[],
+                Reauthentication::default(),
                 start,
             )
             .unwrap();
@@ -421,6 +465,7 @@ mod tests {
             &status(SessionState::Connected, 2),
             &Networks::default(),
             &[],
+            Reauthentication::default(),
             start,
         );
         let lost = status(
@@ -430,14 +475,26 @@ mod tests {
             2,
         );
         let reconnecting = tracker
-            .update(&lost, &Networks::default(), &[], start)
+            .update(
+                &lost,
+                &Networks::default(),
+                &[],
+                Reauthentication::default(),
+                start,
+            )
             .unwrap();
         assert_eq!(reconnecting.state, OngoingState::Reconnecting);
         assert_eq!(reconnecting.title, "Reconectando a acme.example");
         assert_eq!(reconnecting.text, "Probando de nuevo");
         let later = start + UNREACHABLE_AFTER;
         let gone = tracker
-            .update(&lost, &Networks::default(), &[], later)
+            .update(
+                &lost,
+                &Networks::default(),
+                &[],
+                Reauthentication::default(),
+                later,
+            )
             .unwrap();
         assert_eq!(gone.state, OngoingState::CoordinatorUnreachable);
         assert_eq!(gone.title, "acme.example: coordinador sin conexión");
@@ -453,11 +510,36 @@ mod tests {
                 &status(SessionState::PendingApproval, 0),
                 &Networks::default(),
                 &[],
+                Reauthentication::default(),
                 Instant::now(),
             )
             .unwrap();
         assert_eq!(notice.title, "Esperando aprobación en acme.example");
         assert_eq!(notice.text, "Código 4F2A 9C10");
+    }
+
+    #[test]
+    fn an_expired_device_asks_for_its_person() {
+        spanish();
+        let mut tracker = OngoingTracker::default();
+        let connected = status(SessionState::Connected, 0);
+        let mut expired = Reauthentication {
+            due: Some(1),
+            expired: true,
+            sign_in: true,
+        };
+        let networks = Networks::default();
+        let notice = tracker
+            .update(&connected, &networks, &[], expired, Instant::now())
+            .unwrap();
+        assert_eq!(notice.state, OngoingState::SignIn);
+        assert_eq!(notice.title, "Venció el acceso a acme.example");
+        assert_eq!(notice.text, "Volvé a iniciar sesión para volver a la red");
+        expired.sign_in = false;
+        let notice = tracker
+            .update(&connected, &networks, &[], expired, Instant::now())
+            .unwrap();
+        assert_eq!(notice.text, "Un administrador tiene que renovarlo");
     }
 
     #[test]
@@ -474,7 +556,13 @@ mod tests {
             selected: true,
         }];
         let notice = tracker
-            .update(&connected, &Networks::default(), &exits, Instant::now())
+            .update(
+                &connected,
+                &Networks::default(),
+                &exits,
+                Reauthentication::default(),
+                Instant::now(),
+            )
             .unwrap();
         assert_eq!(
             notice.big_text.as_deref(),
@@ -491,6 +579,7 @@ mod tests {
                 &status(SessionState::Connected, 1),
                 &Networks::default(),
                 &[],
+                Reauthentication::default(),
                 Instant::now(),
             )
             .unwrap();

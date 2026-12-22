@@ -515,6 +515,12 @@ impl TunnelNode {
         self.shared.exit_nodes()
     }
 
+    /// Whether the active network asks for the person's proof again.
+    #[must_use]
+    pub fn reauthentication(&self) -> acequia_core::control::Reauthentication {
+        self.shared.reauthentication()
+    }
+
     /// Turns the device off or on, as `Down` and `Up` from the app do: the
     /// choice is saved, so the next start keeps it.
     ///
@@ -629,6 +635,9 @@ impl TunnelNode {
             Request::RecordDnsHistory { record } => {
                 self.shared.dns_history().set_recording(record);
                 Ok(Reply::Done)
+            }
+            Request::Reauthentication => {
+                Ok(Reply::Reauthentication(self.shared.reauthentication()))
             }
             Request::AnalyticsPreview => Ok(Reply::AnalyticsPreview(Box::new(
                 self.shared.analytics().preview(),

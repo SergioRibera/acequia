@@ -1152,6 +1152,7 @@ async fn a_locked_phone_refuses_to_turn_off() {
                 status,
                 &acequia_ipc::Networks::default(),
                 &[],
+                acequia_core::control::Reauthentication::default(),
                 std::time::Instant::now(),
             )
             .unwrap()

@@ -1305,7 +1305,6 @@ impl Component for LoginScreen {
         let p = use_look().palette;
         let store = use_store();
         let backend = use_backend();
-        let busy = use_state(|| false);
         let Some(network) = find(store, &self.id) else {
             return page(
                 StackHeader::new(t!("networks-network"), store.back_action()),
@@ -1353,14 +1352,13 @@ impl Component for LoginScreen {
             body.push(rows(p, details).into_element());
         }
         let provider = network.provider.clone().unwrap_or_default();
+        // The proof travels over that network's own session: switch to it,
+        // then sign in there.
         let sign_in = {
-            let provider = provider.clone();
+            let id = network.id.clone();
             move || {
-                let future = backend.sign_in(provider.clone());
-                crate::ui::store::run(busy, future, move |result| match result {
-                    Ok(_) => store.back(),
-                    Err(e) => store.snack(Snack::error("network", format!("{e}"))),
-                });
+                request_switch(store, &backend, id.clone(), true);
+                store.open(Tab::Settings, Route::SignInAgain);
             }
         };
         let continue_label = if provider.is_empty() {
@@ -1376,7 +1374,6 @@ impl Component for LoginScreen {
                     vec![
                         Btn::new(continue_label)
                             .fill()
-                            .loading(*busy.read())
                             .on_press(sign_in)
                             .into_element(),
                         Btn::new(t!("networks-not-now"))

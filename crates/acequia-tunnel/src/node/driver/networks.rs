@@ -24,7 +24,7 @@ use super::{Driver, NetworkPrefs, failed, known_coordinators, next_coordinator_k
 use crate::account::PendingJoin;
 use crate::dataplane::DataPlane;
 use crate::node::TunnelHost;
-use crate::saved::{self, Aside, AsideError, Probe};
+use crate::saved::{self, Aside, AsideError, Probe, Probed};
 use crate::state::networks::{SavedNetwork, Standing};
 use crate::state::{Identity, StateError};
 use crate::status::self_device;
@@ -91,7 +91,7 @@ pub(super) struct Added {
 #[derive(Debug)]
 pub(super) struct Checked {
     org: OrgId,
-    outcome: Result<Probe, AsideError>,
+    outcome: Result<Probed, AsideError>,
 }
 
 impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
@@ -198,6 +198,13 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
     }
 
     /// Records where the device stands with the active network.
+    pub(super) fn active_standing(&self) -> Option<Standing> {
+        self.saved
+            .iter()
+            .find(|network| Some(network.id) == self.active)
+            .map(|network| network.standing)
+    }
+
     pub(super) fn set_active_standing(&mut self, standing: Standing) {
         let Some(active) = self.active else {
             return;
@@ -371,9 +378,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             .find(|network| network.id == to)
             .ok_or(IpcError::Network(NetworkError::Unknown))?;
         let refused = match network.standing {
-            Standing::Ready | Standing::Approved => None,
+            Standing::Ready | Standing::Approved | Standing::NeedsLogin => None,
             Standing::Pending => Some(NetworkError::Pending),
-            Standing::NeedsLogin => Some(NetworkError::NeedsLogin),
             Standing::Revoked => Some(NetworkError::Revoked),
         };
         if let Some(refused) = refused {
@@ -579,20 +585,24 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
     /// session with that network's key (read now: its files go next).
     fn leave(&mut self, id: OrgId) {
         let dir = self.store.network(id);
-        let (Ok(Some(identity)), Ok(keypair)) = (dir.identity(), dir.device_key().load()) else {
+        let (Ok(Some(identity)), Ok(keys)) = (dir.identity(), dir.device_keys()) else {
             tracing::warn!(
                 "the removed network's key or identity is unreadable; not asking its coordinator"
             );
             return;
         };
-        let config = SessionConfig {
+        let config = keys.configure(SessionConfig {
             coordinators: known_coordinators(&dir),
             next_coordinator_key: next_coordinator_key(&dir, identity.coordinator_key),
             compact: true,
             timeout: LEAVE_WAIT,
             socket_hook: self.host.socket_hook(),
-            ..SessionConfig::new(identity.coordinator, identity.coordinator_key, keypair)
-        };
+            ..SessionConfig::new(
+                identity.coordinator,
+                identity.coordinator_key,
+                keys.current.clone(),
+            )
+        });
         self.leaving.spawn(async move {
             let left = tokio::time::timeout(
                 LEAVE_WAIT,
@@ -614,15 +624,15 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         });
     }
 
-    /// Checks now whether a dormant network waiting for approval was
-    /// approved (at most once a minute).
+    /// Checks now whether a dormant network waiting for approval, or for
+    /// its person, takes the device by now (at most once a minute).
     pub(super) fn check_network(&mut self, id: OrgId) -> Result<(), IpcError> {
         let network = self
             .saved
             .iter()
             .find(|network| network.id == id)
             .ok_or(IpcError::Network(NetworkError::Unknown))?;
-        if self.active == Some(id) || network.standing != Standing::Pending {
+        if self.active == Some(id) || !saved::waits(network.standing) {
             return Ok(());
         }
         let now = saved::now_secs();
@@ -644,7 +654,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             .iter()
             .filter(|network| {
                 Some(network.id) != self.active
-                    && network.standing == Standing::Pending
+                    && saved::waits(network.standing)
                     && network.checked_at.is_none_or(|at| {
                         now.saturating_sub(at) >= saved::CHECK_MIN_INTERVAL.as_secs()
                     })
@@ -658,7 +668,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
 
     fn start_check(&mut self, id: OrgId) {
         let dir = self.store.network(id);
-        let (Ok(Some(identity)), Ok(keypair)) = (dir.identity(), dir.device_key().load()) else {
+        let (Ok(Some(identity)), Ok(keys)) = (dir.identity(), dir.device_keys()) else {
             tracing::warn!("a pending network's key or identity is unreadable");
             return;
         };
@@ -668,13 +678,17 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         if let Err(error) = self.store.save_index(&self.saved) {
             tracing::warn!(%error, "the check time is not saved");
         }
-        let config = SessionConfig {
+        let config = keys.configure(SessionConfig {
             coordinators: known_coordinators(&dir),
             next_coordinator_key: next_coordinator_key(&dir, identity.coordinator_key),
             compact: true,
             socket_hook: self.host.socket_hook(),
-            ..SessionConfig::new(identity.coordinator, identity.coordinator_key, keypair)
-        };
+            ..SessionConfig::new(
+                identity.coordinator,
+                identity.coordinator_key,
+                keys.current.clone(),
+            )
+        });
         self.checks.spawn(async move {
             let outcome = saved::probe(config, &identity).await;
             Checked { org: id, outcome }
@@ -684,15 +698,13 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
     /// A check of a dormant network ended.
     pub(super) fn checked(&mut self, checked: Checked) {
         let Checked { org, outcome } = checked;
-        let standing = match outcome {
-            Ok(Probe::Pending) => return,
-            Ok(Probe::Admitted(netmap)) => {
-                if let Some(netmap) = netmap {
-                    self.hold(org, &netmap);
+        let probe = match outcome {
+            Ok(probed) => {
+                if let Some(key) = probed.key {
+                    saved::keep_key(&self.store.network(org), key);
                 }
-                Standing::Approved
+                probed.probe
             }
-            Ok(Probe::Refused(reason)) => saved::refused(reason),
             Err(error) => {
                 tracing::debug!(error = %crate::error_chain(&error), "pending network not checked");
                 return;
@@ -701,9 +713,16 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         if self.active == Some(org) {
             return;
         }
+        if let Probe::Admitted(Some(netmap)) = &probe {
+            self.hold(org, netmap);
+        }
         let Some(network) = self.saved_mut(org) else {
             return;
         };
+        let standing = saved::standing(&probe, network.standing);
+        if standing == network.standing {
+            return;
+        }
         network.set_standing(standing, saved::now_secs());
         tracing::info!(%org, ?standing, "pending network checked");
         if let Err(error) = self.save_index() {

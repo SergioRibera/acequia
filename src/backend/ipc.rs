@@ -53,6 +53,7 @@ use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
     Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
 };
+use crate::backend::types::{ReauthSettings, Reauthentication};
 
 /// How long the notice relay waits before subscribing again after the
 /// service refused (not the operator) or went away.
@@ -427,6 +428,7 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
         version: status.version.clone(),
         registration_problem,
         locked: status.locked,
+        reauthentication: extras.reauthentication,
     }
 }
 
@@ -479,7 +481,16 @@ fn read_extras(client: &Client, status: &acequia_ipc::Status, ctx: &Context) {
         Ok(Reply::Dns(dns)) => Some(u32::try_from(dns.stats.blocked_last_day).unwrap_or(u32::MAX)),
         _ => None,
     };
-    ctx.set_extras(state::StatusExtras { exits, blocked_day });
+    // An older service has no answer for it.
+    let reauthentication = match client.request(&Request::Reauthentication) {
+        Ok(Reply::Reauthentication(state)) => state,
+        _ => Reauthentication::default(),
+    };
+    ctx.set_extras(state::StatusExtras {
+        exits,
+        blocked_day,
+        reauthentication,
+    });
 }
 
 async fn all_peers(client: Client, ctx: Arc<Context>) -> Result<Vec<PeerInfo>, BackendError> {
@@ -644,6 +655,13 @@ impl Follower {
                             refresh_account(&client, &ctx);
                         }
                         read_extras(&client, &status, &ctx);
+                        if let Some(state) = ctx.reauthentication_news()
+                            && tx
+                                .send(BackendEvent::Notice(notices::reauthentication(state)))
+                                .is_err()
+                        {
+                            return;
+                        }
                         let after = map_status(&status, &ctx);
                         if after != before && tx.send(BackendEvent::Status(after)).is_err() {
                             return;
@@ -700,6 +718,7 @@ impl Backend for IpcBackend {
             .name("acequia-ipc-events".into())
             .spawn(move || {
                 let tx = state_tx;
+                let mut last: Option<Box<acequia_ipc::Status>> = None;
                 loop {
                     let stream = match client.subscribe(Topics {
                         state: true,
@@ -736,7 +755,8 @@ impl Backend for IpcBackend {
                         let mapped = match event {
                             Ok(Event::State(status)) => {
                                 let mapped = BackendEvent::Status(map_status(&status, &ctx));
-                                follow.state(*status);
+                                follow.state((*status).clone());
+                                last = Some(status);
                                 mapped
                             }
                             Ok(Event::Peers { .. }) => {
@@ -769,6 +789,22 @@ impl Backend for IpcBackend {
                                     None => continue,
                                 }
                             }
+                            Ok(Event::Reauthentication(state)) => {
+                                ctx.set_reauthentication(state);
+                                if let Some(state) = ctx.reauthentication_news()
+                                    && tx
+                                        .send(BackendEvent::Notice(notices::reauthentication(
+                                            state,
+                                        )))
+                                        .is_err()
+                                {
+                                    return;
+                                }
+                                match &last {
+                                    Some(status) => BackendEvent::Status(map_status(status, &ctx)),
+                                    None => continue,
+                                }
+                            }
                             Ok(Event::Notice(_) | Event::Posture(_)) | Err(_) => continue,
                         };
                         if tx.send(mapped).is_err() {
@@ -797,6 +833,7 @@ impl Backend for IpcBackend {
         let saved = self.call(Request::Networks);
         let exits = self.call(Request::ExitNodes);
         let dns = self.call(Request::Dns);
+        let asked = self.call(Request::Reauthentication);
         Box::pin(async move {
             match call.await {
                 Ok(Reply::Status(status)) => {
@@ -813,9 +850,15 @@ impl Backend for IpcBackend {
                         }
                         _ => None,
                     };
-                    admin
-                        .ctx
-                        .set_extras(state::StatusExtras { exits, blocked_day });
+                    let reauthentication = match asked.await {
+                        Ok(Reply::Reauthentication(state)) => state,
+                        _ => Reauthentication::default(),
+                    };
+                    admin.ctx.set_extras(state::StatusExtras {
+                        exits,
+                        blocked_day,
+                        reauthentication,
+                    });
                     if connected(&status) && !admin.ctx.account().fresh() {
                         // Roles decide whether the Admin tab shows; a member
                         // or a user who is not the operator has none.
@@ -839,6 +882,7 @@ impl Backend for IpcBackend {
                     version: String::new(),
                     registration_problem: None,
                     locked: false,
+                    reauthentication: Reauthentication::default(),
                 }),
                 Err(err) => Err(err),
             }
@@ -1254,6 +1298,21 @@ impl Backend for IpcBackend {
             ctx.invalidate();
             Ok(())
         })
+    }
+
+    fn reauthentication(&self) -> Pending<ReauthSettings> {
+        admin::reauthentication(&self.admin())
+    }
+    fn set_reauthentication(&self, settings: ReauthSettings) -> Pending<Submitted> {
+        admin::set_reauthentication(&self.admin(), settings)
+    }
+    fn renew_device(&self, id: DeviceId) -> Pending<()> {
+        admin::renew_device(&self.admin(), id)
+    }
+    fn sign_in_providers(&self) -> Pending<Vec<String>> {
+        let client = self.client.clone();
+        let joining = Arc::clone(&self.joining);
+        Box::pin(async move { Ok(sign_in::providers(&client, &joining).await) })
     }
 
     fn admin_overview(&self) -> Pending<AdminOverview> {

@@ -3,6 +3,10 @@
 //!
 //! - `device.key`: the device's X25519 static key, its identity
 //!   ([`DeviceKeyFile`]). Never leaves this directory.
+//! - `next-device-key`: the key the device is moving to, stored before the
+//!   coordinator hears of it and until it accepts the device with it.
+//! - `previous-device-key`: the key before `device.key`, for a coordinator
+//!   restored to before the device replaced it ([`DeviceKeys`]).
 //! - `identity`: who the device is once registered ([`Identity`]): device
 //!   id, organization key and domain, coordinator address and pinned
 //!   transport key, device name.
@@ -48,14 +52,52 @@ use acequia_core::control::analytics::{AnalyticsPolicy, HourReport};
 use acequia_core::control::{CoordinatorList, NextCoordinatorKey, OnDemandPeer};
 use acequia_core::format::newer_version;
 use acequia_core::{
-    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, Netmap, OrgDomain, OrgPublicKey,
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, Netmap, OrgDomain,
+    OrgPublicKey, StaticKeypair,
 };
 use acequia_ipc::dns_history::DnsBlock;
+use acequia_session::SessionConfig;
 use istmo_plugins::private_files::{self, Exposure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use self::keyfile::DeviceKeyFile;
+
+/// The keys a device holds: the one it uses and those a replacement cut
+/// short may have left the coordinator with.
+#[derive(Debug, Clone)]
+pub struct DeviceKeys {
+    /// The device's key.
+    pub current: StaticKeypair,
+    /// The key it is moving to.
+    pub next: Option<StaticKeypair>,
+    /// The key it had before.
+    pub previous: Option<StaticKeypair>,
+}
+
+impl From<StaticKeypair> for DeviceKeys {
+    /// The key of a device that never replaced one.
+    fn from(current: StaticKeypair) -> Self {
+        Self {
+            current,
+            next: None,
+            previous: None,
+        }
+    }
+}
+
+impl DeviceKeys {
+    /// Hands the keys to a session of the device.
+    #[must_use]
+    pub fn configure(&self, config: SessionConfig) -> SessionConfig {
+        SessionConfig {
+            keypair: self.current.clone(),
+            next_keypair: self.next.clone(),
+            previous_keypair: self.previous.clone(),
+            ..config
+        }
+    }
+}
 
 /// Largest netmap snapshot read back (bytes).
 const MAX_NETMAP_FILE: u64 = 64 << 20;
@@ -220,6 +262,82 @@ impl StateDir {
     #[must_use]
     pub fn device_key(&self) -> DeviceKeyFile {
         DeviceKeyFile::from(self.root.join("device.key"))
+    }
+
+    fn next_device_key(&self) -> DeviceKeyFile {
+        DeviceKeyFile::from(self.root.join("next-device-key"))
+    }
+
+    fn previous_device_key(&self) -> DeviceKeyFile {
+        DeviceKeyFile::from(self.root.join("previous-device-key"))
+    }
+
+    /// The device's keys. The next and previous ones are left out when
+    /// their files cannot be used: the device works without them.
+    ///
+    /// # Errors
+    ///
+    /// As [`DeviceKeyFile::load`] for the current key.
+    pub fn device_keys(&self) -> Result<DeviceKeys, StateError> {
+        let spare = |file: &DeviceKeyFile| {
+            optional(file.load()).unwrap_or_else(|error| {
+                tracing::warn!(error = %crate::error_chain(&error), "a spare device key cannot be used");
+                None
+            })
+        };
+        Ok(DeviceKeys {
+            current: self.device_key().load()?,
+            next: spare(&self.next_device_key()),
+            previous: spare(&self.previous_device_key()),
+        })
+    }
+
+    /// The key the device moves to: the one an earlier attempt stored, or
+    /// a new one. It is on disk when this returns.
+    ///
+    /// # Errors
+    ///
+    /// As [`DeviceKeyFile::load_or_create`].
+    pub fn prepare_next_device_key(&self) -> Result<StaticKeypair, StateError> {
+        let file = self.next_device_key();
+        let key = file.load_or_create()?;
+        sync_parent(file.path())?;
+        Ok(key)
+    }
+
+    /// Throws the next key away (the coordinator does not take it).
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`].
+    pub fn drop_next_device_key(&self) -> Result<(), StateError> {
+        self.next_device_key().remove()
+    }
+
+    /// The coordinator accepted the device with `key`, its next or its
+    /// previous one: that is the device's key now, and the one it used
+    /// becomes the previous one. Every step leaves files a restart can go
+    /// on from. Returns the keys as they are afterwards.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the keys cannot be read or written; the
+    /// coordinator still knows one of those on disk.
+    pub fn adopt_device_key(&self, key: DevicePublicKey) -> Result<DeviceKeys, StateError> {
+        let keys = self.device_keys()?;
+        let is = |held: &Option<StaticKeypair>| {
+            held.as_ref().is_some_and(|held| held.device_key() == key)
+        };
+        if is(&keys.next) {
+            self.previous_device_key().replace(&keys.current)?;
+            self.next_device_key().rename_to(&self.device_key())?;
+        } else if is(&keys.previous) {
+            self.next_device_key().replace(&keys.current)?;
+            self.previous_device_key().rename_to(&self.device_key())?;
+            self.next_device_key()
+                .rename_to(&self.previous_device_key())?;
+        }
+        self.device_keys()
     }
 
     /// The registered identity, if any.
@@ -447,6 +565,8 @@ impl StateDir {
         remove_if_present(&self.file(NEXT_COORDINATOR_KEY).path)?;
         remove_if_present(&self.file(DNS_HISTORY).path)?;
         remove_if_present(&self.file(ANALYTICS).path)?;
+        self.next_device_key().remove()?;
+        self.previous_device_key().remove()?;
         self.device_key().remove()
     }
 
@@ -600,6 +720,20 @@ fn remove_if_present(path: &Path) -> Result<(), StateError> {
     }
 }
 
+/// Makes a rename or a new file in the directory of `path` survive a power
+/// loss (Unix; Windows has no such call and orders them itself).
+fn sync_parent(path: &Path) -> Result<(), StateError> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::File::open(dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|source| StateError::io("write", dir, source))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// Creates `dir` and its parents; the directories it creates are private
 /// (`0700` on Unix, an owner-only DACL on Windows).
 fn create_private_dir(dir: &Path) -> Result<(), StateError> {
@@ -628,6 +762,71 @@ mod tests {
 
     use super::*;
     use crate::testing::NetmapFixture;
+
+    #[test]
+    fn a_key_replacement_survives_a_stop_at_every_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateDir::from(dir.path().join("state"));
+        let old = state.device_key().load_or_create().unwrap();
+        let next = state.prepare_next_device_key().unwrap();
+        // Asked again, the same key goes on.
+        assert_eq!(
+            state.prepare_next_device_key().unwrap().device_key(),
+            next.device_key()
+        );
+        let public = |keys: &DeviceKeys| {
+            (
+                keys.current.device_key(),
+                keys.next.as_ref().map(StaticKeypair::device_key),
+                keys.previous.as_ref().map(StaticKeypair::device_key),
+            )
+        };
+        // Stopped after keeping the old key: both are still there.
+        state.previous_device_key().replace(&old).unwrap();
+        assert_eq!(
+            public(&state.device_keys().unwrap()),
+            (
+                old.device_key(),
+                Some(next.device_key()),
+                Some(old.device_key())
+            )
+        );
+        let moved = (next.device_key(), None, Some(old.device_key()));
+        assert_eq!(
+            public(&state.adopt_device_key(next.device_key()).unwrap()),
+            moved
+        );
+        // Told again: nothing to do.
+        assert_eq!(
+            public(&state.adopt_device_key(next.device_key()).unwrap()),
+            moved
+        );
+        // Back to the old one, after the coordinator was restored; stopped
+        // half way, the newer key waits as the next one.
+        state.next_device_key().replace(&next).unwrap();
+        state
+            .previous_device_key()
+            .rename_to(&state.device_key())
+            .unwrap();
+        assert_eq!(
+            public(&state.device_keys().unwrap()),
+            (old.device_key(), Some(next.device_key()), None)
+        );
+        state.adopt_device_key(next.device_key()).unwrap();
+        assert_eq!(
+            public(&state.adopt_device_key(old.device_key()).unwrap()),
+            (old.device_key(), None, Some(next.device_key()))
+        );
+        state.prepare_next_device_key().unwrap();
+        state.drop_next_device_key().unwrap();
+        assert!(state.device_keys().unwrap().next.is_none());
+        state.forget().unwrap();
+        assert!(matches!(
+            state.device_keys(),
+            Err(StateError::Missing { .. })
+        ));
+        assert_eq!(fs::read_dir(state.path()).unwrap().count(), 0);
+    }
 
     /// Preferences as a host might keep them.
     #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

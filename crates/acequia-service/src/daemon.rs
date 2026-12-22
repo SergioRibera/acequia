@@ -62,9 +62,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
-use acequia_core::control::{Approval, PeerEndpoints};
+use acequia_core::control::{Approval, PeerEndpoints, Reauthentication};
 use acequia_core::{
-    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, Netmap, OrgId, StaticKeypair,
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, Netmap, OrgId,
+    StaticKeypair,
 };
 use acequia_dns::{
     FetchConfig, Fetcher, MeshDomains, MeshLookup, Resolver, ResolverConfig, Upstreams,
@@ -101,6 +102,8 @@ use acequia_tunnel::blocklists::{BlocklistLimits, Blocklists};
 use acequia_tunnel::error_chain;
 use acequia_tunnel::mesh::Mesh;
 use acequia_tunnel::requests::{Answer, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
+use acequia_tunnel::state::DeviceKeys;
+use acequia_tunnel::state::networks::Standing;
 use acequia_tunnel::view::ViewChanges;
 
 /// Interval at which a changed netmap and pairs are written to the state
@@ -296,6 +299,9 @@ impl Daemon {
             tunnel: None,
             dirty: false,
             saved_coordinators: Vec::new(),
+            key_overlap: acequia_tunnel::dataplane::KEY_OVERLAP,
+            endpoints_changed: Arc::new(Notify::new()),
+            reauthentication_told: true,
             failures_tx,
             failures,
             peer_requests_tx,
@@ -602,6 +608,8 @@ enum Wake {
     SwitchDeadline,
     /// Time to check the networks waiting for approval.
     PendingChecks,
+    /// The data plane's own endpoints changed.
+    Endpoints,
 }
 
 /// The daemon task's state.
@@ -651,6 +659,13 @@ struct Node<D: DataPlane> {
     dirty: bool,
     /// The coordinators last written to the active network's state.
     saved_coordinators: Vec<CoordinatorEndpoint>,
+    /// How long the data plane goes on with the key being replaced.
+    key_overlap: Duration,
+    /// The data plane's own endpoints changed.
+    endpoints_changed: Arc<Notify>,
+    /// Whether this session's coordinator said what it asks of the
+    /// person, or passed the point where it would have.
+    reauthentication_told: bool,
     failures_tx: mpsc::Sender<String>,
     failures: mpsc::Receiver<String>,
     peer_requests_tx: mpsc::Sender<PeerRequest>,
@@ -707,6 +722,7 @@ impl<D: DataPlane> Node<D> {
                     Err(_) => continue,
                 },
                 Some(_) = self.leaves.join_next(), if !self.leaves.is_empty() => continue,
+                () = self.endpoints_changed.notified() => Wake::Endpoints,
                 () = until(deadline) => Wake::SwitchDeadline,
                 _ = pending_checks.tick() => Wake::PendingChecks,
                 command = commands.recv() => Wake::Command(command),
@@ -744,6 +760,7 @@ impl<D: DataPlane> Node<D> {
                 Wake::Checked(done) => self.check_done(*done),
                 Wake::SwitchDeadline => self.switch_overdue(),
                 Wake::PendingChecks => self.check_pending(),
+                Wake::Endpoints => self.report_endpoints().await,
                 Wake::Command(Some(Command::Admin(call, reply))) => self.admin(call, reply),
                 Wake::Command(Some(Command::Login(command, reply))) => {
                     self.login_command(*command, reply);
@@ -774,6 +791,7 @@ impl<D: DataPlane> Node<D> {
                 | Wake::Answer(None) => {}
                 Wake::Answer(Some(answer)) => self.on_answer(answer).await,
                 Wake::Save => {
+                    self.settle_reauthentication();
                     self.save();
                     self.touch().await;
                 }
@@ -1021,7 +1039,7 @@ impl<D: DataPlane> Node<D> {
         self.disconnect().await;
         self.start_session(
             coordinator,
-            keypair,
+            &keypair.into(),
             Credentials::Enroll {
                 via: request.via,
                 name: name.clone(),
@@ -1076,7 +1094,7 @@ impl<D: DataPlane> Node<D> {
         self.disconnect().await;
         self.start_session(
             coordinator,
-            keypair,
+            &keypair.into(),
             Credentials::Invite {
                 code: login.code,
                 name: name.clone(),
@@ -1190,10 +1208,10 @@ impl<D: DataPlane> Node<D> {
         let Some(identity) = &self.identity else {
             return;
         };
-        let keypair = match self.keypair() {
-            Ok(keypair) => keypair,
+        let keys = match self.state.device_keys() {
+            Ok(keys) => keys,
             Err(error) => {
-                let reason = error.to_string();
+                let reason = error_chain(&error);
                 tracing::error!(%reason, "cannot load the device key");
                 self.shared.update(|core| core.last_error = Some(reason));
                 return;
@@ -1213,19 +1231,19 @@ impl<D: DataPlane> Node<D> {
         };
         let coordinators = known_coordinators(&self.state);
         self.saved_coordinators.clone_from(&coordinators);
-        self.start_session(coordinator, keypair, credentials, held, coordinators);
+        self.start_session(coordinator, &keys, credentials, held, coordinators);
     }
 
     fn start_session(
         &mut self,
         coordinator: CoordinatorTarget,
-        keypair: StaticKeypair,
+        keys: &DeviceKeys,
         credentials: Credentials,
         held: Held,
         coordinators: Vec<CoordinatorEndpoint>,
     ) {
         let next = next_coordinator_key(&self.state, coordinator.key);
-        let config = self.session_config(coordinator, keypair, coordinators, next);
+        let config = self.session_config(coordinator, keys, coordinators, next);
         let (session, events) = Session::resume(config, credentials, held);
         let session = Arc::new(session);
         let shared = Arc::clone(&self.shared);
@@ -1276,17 +1294,17 @@ impl<D: DataPlane> Node<D> {
         }
     }
 
-    /// A session with `coordinator` as `keypair`, the organization's other
+    /// A session with `coordinator` as the holder of `keys`, the organization's other
     /// `coordinators` tried after it, tuned by the configuration.
     fn session_config(
         &self,
         coordinator: CoordinatorTarget,
-        keypair: StaticKeypair,
+        keys: &DeviceKeys,
         coordinators: Vec<CoordinatorEndpoint>,
         next_coordinator_key: Option<CoordinatorKey>,
     ) -> SessionConfig {
         let tuning = self.settings.session;
-        SessionConfig {
+        keys.configure(SessionConfig {
             coordinators,
             next_coordinator_key,
             keepalive: tuning.keepalive,
@@ -1295,8 +1313,8 @@ impl<D: DataPlane> Node<D> {
             backoff_max: tuning.backoff_max,
             outbound_budget: self.settings.outbound_budget,
             socket_hook: Some(self.underlay.hook()),
-            ..SessionConfig::new(coordinator.address, coordinator.key, keypair)
-        }
+            ..SessionConfig::new(coordinator.address, coordinator.key, keys.current.clone())
+        })
     }
 
     /// Stops the session and takes the tunnel down.
@@ -1371,6 +1389,7 @@ impl<D: DataPlane> Node<D> {
                 let name = record.unverified().name.clone();
                 self.rename(name);
                 self.identified = true;
+                self.reauthentication_told = false;
                 self.shared
                     .update(|core| core.session = SessionState::Connected);
                 self.switch_up().await;
@@ -1388,7 +1407,10 @@ impl<D: DataPlane> Node<D> {
                     };
                 });
             }
-            Event::Netmap { netmap, changes } => self.apply_netmap(netmap, changes).await,
+            Event::Netmap { netmap, changes } => {
+                self.settle_reauthentication();
+                self.apply_netmap(netmap, changes).await;
+            }
             Event::Incoming(incoming) => {
                 self.on_incoming(*incoming).await;
                 return;
@@ -1424,6 +1446,25 @@ impl<D: DataPlane> Node<D> {
                 self.next_coordinator_key(None, Some(key));
                 return;
             }
+            Event::KeyRotationDue { overlap } => {
+                self.key_overlap = overlap;
+                self.announce_next_key().await;
+                return;
+            }
+            Event::NextKeyRefused(_) => {
+                if let Err(error) = self.state.drop_next_device_key() {
+                    tracing::warn!(error = %error_chain(&error), "the refused device key is not removed");
+                }
+                return;
+            }
+            Event::DeviceKeyChanged(key) => {
+                self.device_key_changed(key).await;
+                return;
+            }
+            Event::Reauthentication(state) => {
+                self.reauthentication_told = true;
+                self.reauthentication(state);
+            }
             Event::Disconnected(reason) => {
                 let reason = error_chain(&reason);
                 tracing::info!(%reason, "control session disconnected; reconnecting");
@@ -1435,6 +1476,79 @@ impl<D: DataPlane> Node<D> {
             Event::Stopped(stop) => self.on_stop(&stop).await,
         }
         self.shared.publish_state();
+    }
+
+    /// The device's key is due to be replaced: the next one is stored
+    /// before the coordinator hears of it.
+    async fn announce_next_key(&self) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        match self.state.prepare_next_device_key() {
+            Ok(next) => {
+                if session.rotate_key(next).await.is_err() {
+                    tracing::debug!("the next device key waits: the session ended");
+                }
+            }
+            Err(error) => tracing::warn!(
+                error = %error_chain(&error),
+                "cannot store the next device key; keeping this one"
+            ),
+        }
+    }
+
+    /// The coordinator accepted the device with another of its keys: the
+    /// data plane follows.
+    async fn device_key_changed(&mut self, key: DevicePublicKey) {
+        let keys = match self.state.adopt_device_key(key) {
+            Ok(keys) => keys,
+            Err(error) => {
+                // The keys on disk still lead back here.
+                tracing::error!(error = %error_chain(&error), "cannot save the device's new key");
+                return;
+            }
+        };
+        let Some(tunnel) = &self.tunnel else {
+            return;
+        };
+        if let Err(error) = self
+            .data_plane
+            .rotate(tunnel.io(), &keys.current, self.key_overlap)
+            .await
+        {
+            tracing::error!(error = %error_chain(&error), "cannot open the data plane with the new key; restarting the tunnel");
+            self.close_tunnel().await;
+            self.open_tunnel().await;
+        }
+    }
+
+    /// A coordinator that asks for the person's proof says so before the
+    /// first netmap of a session: past it, silence ends an earlier
+    /// warning.
+    fn settle_reauthentication(&mut self) {
+        if self.identified && !self.reauthentication_told {
+            self.reauthentication_told = true;
+            self.reauthentication(Reauthentication::default());
+        }
+    }
+
+    /// What the active network asks of the device's person.
+    fn reauthentication(&mut self, state: Reauthentication) {
+        if let Some(active) = self.active {
+            let waits = self
+                .saved
+                .iter()
+                .any(|network| network.id == active && network.standing == Standing::NeedsLogin);
+            if state.expired {
+                tracing::warn!(
+                    "this device's person has to sign in again; it is out of the network until then"
+                );
+                self.set_standing(active, Standing::NeedsLogin);
+            } else if waits {
+                self.set_standing(active, Standing::Ready);
+            }
+        }
+        self.shared.set_reauthentication(state);
     }
 
     async fn on_stop(&mut self, stop: &Stop) {
@@ -1890,6 +2004,7 @@ impl<D: DataPlane> Node<D> {
                     keypair: &keypair,
                     coordinator: identity.coordinator,
                     socket_hook: Some(&self.underlay.hook()),
+                    endpoints_changed: Some(&self.endpoints_changed),
                 })
                 .await
             {

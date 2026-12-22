@@ -130,6 +130,10 @@ pub(super) fn describe(
             "backend-changed-analytics",
             level = crate::backend::types::level_text(spec.dns)
         ),
+        Change::Reauthentication(spec) if spec.enabled() => {
+            t!("backend-asks-devices-to-prove", days = spec.period_days)
+        }
+        Change::Reauthentication(_) => t!("backend-stopped-asking-devices").to_owned(),
         Change::AnalyticsDomains(_) | Change::AnalyticsMoreDomains(_) => {
             t!("backend-changed-analytics-domains").to_owned()
         }

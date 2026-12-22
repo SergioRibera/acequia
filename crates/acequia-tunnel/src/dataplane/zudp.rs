@@ -43,6 +43,16 @@
 //! routing table uses towards the coordinator; addresses behind NAT are
 //! found by the relay's introductions.
 //!
+//! # Keys that are replaced
+//!
+//! A socket has one static key, so a node that moves to a new key
+//! ([`DataPlane::rotate`]) opens a second socket with it and keeps the
+//! first for a while: packets take the session of either, the new key's
+//! once there is one. A peer whose key changes is reached through the old
+//! key's session until the new key has one, both attributed to it; the old
+//! key is revoked shortly after, or after [`RETIRING_MAX`] at the latest.
+//! A node with a fixed port gets it back once the old socket is gone.
+//!
 //! # Underlay sockets
 //!
 //! The host's [`SocketHook`] (from [`Attach::socket_hook`]) runs on the
@@ -56,7 +66,9 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+    Arc, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+};
 use std::time::Duration;
 
 use ::zudp::{
@@ -64,7 +76,7 @@ use ::zudp::{
     RawBytes, RecvBufferSizes, Zudp, ZudpSender, ZudpSocket,
 };
 use acequia_core::control::PeerEndpoints;
-use acequia_core::{DeviceId, DevicePublicKey};
+use acequia_core::{DeviceId, DevicePublicKey, StaticKeypair};
 use acequia_session::SocketHook;
 use bytes::{Bytes, BytesMut};
 use tokio::sync::{Notify, mpsc, watch};
@@ -87,7 +99,6 @@ const PROBE_MIN: Duration = Duration::from_secs(30);
 const PROBE_MAX: Duration = Duration::from_secs(300);
 /// Local endpoints reported, the most the coordinator keeps per device
 /// (interfaces are listed only on desktop).
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 const MAX_LOCAL_ENDPOINTS: usize = 16;
 /// Endpoints kept for peers the daemon has not allowed yet.
 const MAX_UNALLOWED_ENDPOINTS: usize = 4096;
@@ -100,6 +111,18 @@ const RELAY_RETRY_MAX: Duration = Duration::from_secs(30);
 /// How long [`DataPlane::reapply_socket_hook`] waits for the receive pump
 /// to run the hook on the live socket.
 const REAPPLY_WAIT: Duration = Duration::from_secs(1);
+
+/// How long a peer's old key still counts once its new one has a session.
+const RETIRING_SOON: Duration = Duration::from_secs(5);
+/// How long a peer's old key counts when its new one gets no session.
+const RETIRING_MAX: Duration = Duration::from_secs(60);
+/// How long the socket on a temporary port stays once the one on the fixed
+/// port took its place.
+const PORT_OVERLAP: Duration = Duration::from_secs(5);
+/// How long the fixed port may take to be free again.
+const PORT_WAIT: Duration = Duration::from_secs(2);
+/// How long ending the sessions of a replaced socket may take.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 /// Settings of the zudp data plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +197,8 @@ pub struct ZudpStats {
 #[derive(Debug)]
 struct Slot {
     key: [u8; 32],
+    /// The key it had before, while its session still counts.
+    retiring: Option<Retiring>,
     /// The session packets to the peer take.
     route: Option<PeerAddr>,
     endpoints: Vec<SocketAddr>,
@@ -187,10 +212,37 @@ struct Slot {
     probe_wait: Duration,
 }
 
+/// A peer's replaced key.
+#[derive(Debug)]
+struct Retiring {
+    key: [u8; 32],
+    route: Option<PeerAddr>,
+    /// When it is revoked.
+    until: Instant,
+}
+
 impl Slot {
+    /// The session packets to the peer take now.
+    fn way(&self) -> Option<PeerAddr> {
+        self.route
+            .or_else(|| self.retiring.as_ref().and_then(|old| old.route))
+    }
+
+    /// The session of `key`, one of the peer's.
+    fn route_of(&self, key: [u8; 32]) -> Option<PeerAddr> {
+        if key == self.key {
+            return self.route;
+        }
+        self.retiring
+            .as_ref()
+            .filter(|old| old.key == key)
+            .and_then(|old| old.route)
+    }
+
     fn new(key: [u8; 32], endpoints: Vec<SocketAddr>) -> Self {
         Self {
             key,
+            retiring: None,
             route: None,
             endpoints,
             pending: VecDeque::new(),
@@ -253,6 +305,10 @@ struct Shared {
     stats: Arc<ZudpStats>,
     /// Runs on every underlay socket of the data plane.
     socket_hook: Option<SocketHook>,
+    /// Wakes the task revoking replaced keys ([`Retiring::until`] moved).
+    retire_check: Notify,
+    /// The socket with the node's newer key, once there is one.
+    successor: OnceLock<Weak<Self>>,
     /// Asks the receive pump, which holds the socket, to run the hook on
     /// it again; `reapplied` gets an answer each time it did.
     reapply: Notify,
@@ -311,19 +367,31 @@ impl Shared {
         }
     }
 
-    /// `peer` is reached through `route` now; the packets it held go out.
-    async fn routed(&self, peer: DeviceId, route: PeerAddr) {
+    /// `peer` is reached through `route`, a session of its `key`, now; the
+    /// packets it held go out.
+    async fn routed(&self, peer: DeviceId, route: PeerAddr, key: [u8; 32]) {
         let pending: Vec<RawBytes> = {
             let mut table = self.write();
             let Some(slot) = table.peers.get_mut(&peer) else {
                 return;
             };
-            slot.route = Some(route);
-            slot.dialing = false;
-            slot.retry_at = None;
-            slot.retry_wait = RETRY_MIN;
-            if slot.probe_soon() {
-                self.probe_check.notify_one();
+            if slot.key == key {
+                slot.route = Some(route);
+                slot.dialing = false;
+                slot.retry_at = None;
+                slot.retry_wait = RETRY_MIN;
+                if let Some(old) = &mut slot.retiring {
+                    old.until = old.until.min(Instant::now() + RETIRING_SOON);
+                    self.retire_check.notify_one();
+                }
+                if slot.probe_soon() {
+                    self.probe_check.notify_one();
+                }
+            } else if let Some(old) = slot.retiring.as_mut().filter(|old| old.key == key) {
+                old.route = Some(route);
+            } else {
+                // Dialed before the peer's key changed.
+                return;
             }
             slot.pending.drain(..).map(RawBytes).collect()
         };
@@ -356,14 +424,145 @@ impl Shared {
         self.stats.failed_dials.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Forgets `route` wherever packets took it (the session ended).
+    /// Forgets `route` wherever packets took it (the session ended). A
+    /// peer that ended the session of a key being replaced, its own or the
+    /// node's, has the new one: that one is dialed at once.
     fn forget_route(&self, route: PeerAddr) {
+        let successor = self.successor.get().and_then(Weak::upgrade);
         let mut table = self.write();
-        for slot in table.peers.values_mut() {
+        let mut lost = Vec::new();
+        for (peer, slot) in &mut table.peers {
             if slot.route == Some(route) {
                 slot.route = None;
+                if successor.is_some() {
+                    lost.push(*peer);
+                }
+            }
+            if let Some(old) = &mut slot.retiring
+                && old.route == Some(route)
+            {
+                old.route = None;
+                old.until = Instant::now();
+                self.retire_check.notify_one();
+                lost.push(*peer);
             }
         }
+        if let Some(successor) = successor {
+            drop(table);
+            successor.dial_now(&lost);
+        } else {
+            self.dial_locked(&mut table, &lost);
+        }
+    }
+
+    /// Dials those of `peers` without a session, whatever they back off.
+    fn dial_now(&self, peers: &[DeviceId]) {
+        self.dial_locked(&mut self.write(), peers);
+    }
+
+    fn dial_locked(&self, table: &mut Table, peers: &[DeviceId]) {
+        for peer in peers {
+            let Some(slot) = table.peers.get_mut(peer) else {
+                continue;
+            };
+            if slot.route.is_none() {
+                slot.retry_at = None;
+                slot.retry_wait = RETRY_MIN;
+                self.want_dial(table, *peer);
+            }
+        }
+    }
+
+    /// Revokes the replaced keys whose time came; when the next one's
+    /// does.
+    fn retire_due(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        let mut due = Vec::new();
+        {
+            let mut table = self.write();
+            for (peer, slot) in &mut table.peers {
+                if let Some(old) = slot.retiring.take_if(|old| old.until <= now) {
+                    due.push((*peer, old.key));
+                } else if let Some(old) = &slot.retiring {
+                    next = Some(next.map_or(old.until, |next| next.min(old.until)));
+                }
+            }
+            due.retain(|(peer, key)| table.release_key(*key, *peer));
+        }
+        for (_, key) in due {
+            self.revoke(key);
+        }
+        next
+    }
+
+    /// Ends the sessions of `key`, on both sides, and refuses new ones.
+    fn revoke(&self, key: [u8; 32]) {
+        if let Err(error) = self.sender.revoke_key(key) {
+            tracing::error!(%error, "cannot revoke a peer's key on the data plane");
+        }
+    }
+
+    fn allow(&self, key: [u8; 32]) {
+        if let Err(error) = self.sender.allow_key(key) {
+            tracing::error!(%error, "cannot allow a peer's key on the data plane");
+        }
+    }
+
+    /// Knows and allows what `other`, the socket it replaces, does.
+    fn take_after(&self, other: &Self) {
+        let mut table = self.write();
+        {
+            let known = other.read();
+            for (peer, slot) in &known.peers {
+                self.allow(slot.key);
+                table.by_key.insert(slot.key, *peer);
+                table
+                    .peers
+                    .insert(*peer, Slot::new(slot.key, slot.endpoints.clone()));
+            }
+            table.unallowed.clone_from(&known.unallowed);
+        }
+        drop(table);
+        let relay = *other.relay.borrow();
+        self.offer_relay(relay);
+    }
+
+    /// Lets go of the peers without a session: a socket on its way out
+    /// only serves those it has.
+    fn keep_connected_peers(&self) {
+        let gone: Vec<[u8; 32]> = {
+            let mut table = self.write();
+            let gone: Vec<(DeviceId, [u8; 32])> = table
+                .peers
+                .iter()
+                .filter(|(_, slot)| slot.way().is_none())
+                .map(|(peer, slot)| (*peer, slot.key))
+                .collect();
+            for (peer, key) in &gone {
+                table.peers.remove(peer);
+                table.release_key(*key, *peer);
+            }
+            table.unallowed = HashMap::new();
+            table.peers.shrink_to_fit();
+            table.by_key.shrink_to_fit();
+            gone.into_iter().map(|(_, key)| key).collect()
+        };
+        for key in gone {
+            self.revoke(key);
+        }
+    }
+
+    fn offer_relay(&self, relay: Option<RelayTarget>) {
+        if let Some(relay) = relay {
+            self.allow(*relay.key.as_bytes());
+            self.sender.accept_relayed_from(relay.address);
+        }
+        self.relay.send_if_modified(|current| {
+            let changed = *current != relay;
+            *current = relay;
+            changed
+        });
     }
 
     /// Whether packets on `route` go straight to the peer: a session opened
@@ -444,7 +643,7 @@ impl Shared {
                 };
                 counter.fetch_add(1, Ordering::Relaxed);
                 tracing::debug!(%peer, relayed = route.is_relayed(), "data-plane session");
-                self.routed(peer, route).await;
+                self.routed(peer, route, key).await;
                 return;
             }
         }
@@ -460,7 +659,7 @@ impl Shared {
                 }
                 self.stats.relayed_dials.fetch_add(1, Ordering::Relaxed);
                 tracing::debug!(%peer, "relayed data-plane session");
-                self.routed(peer, route).await;
+                self.routed(peer, route, key).await;
                 return;
             }
         }
@@ -493,13 +692,13 @@ impl Shared {
             if table
                 .peers
                 .get(&peer)
-                .is_some_and(|slot| slot.route.is_some() && !slot.dialing)
+                .is_some_and(|slot| slot.route_of(key).is_some() && !slot.dialing)
             {
                 return;
             }
             peer
         };
-        self.routed(peer, addr).await;
+        self.routed(peer, addr, key).await;
     }
 
     fn relay_at(&self) -> Option<SocketAddr> {
@@ -526,6 +725,11 @@ impl Shared {
         for slot in table.peers.values_mut() {
             if slot.route == Some(from) {
                 slot.route = Some(to);
+            }
+            if let Some(old) = &mut slot.retiring
+                && old.route == Some(from)
+            {
+                old.route = Some(to);
             }
         }
     }
@@ -578,22 +782,88 @@ struct Receiver {
     next: usize,
 }
 
-/// One node's zudp data plane.
-pub struct ZudpIo {
+impl Receiver {
+    /// Waits until packets are there to hand out. Loses nothing when
+    /// cancelled: it only waits on a channel and appends to `packets` once
+    /// that returns.
+    async fn ready(&mut self, shared: &Shared, limit: usize) -> Result<(), PacketIoError> {
+        while self.next >= self.packets.len() {
+            self.packets.clear();
+            self.next = 0;
+            tokio::select! {
+                outcome = self.socket.recv_many(&mut self.packets, limit) => {
+                    outcome.map_err(|_| PacketIoError::Closed)?;
+                }
+                () = shared.reapply.notified() => shared.reapply_on(&self.socket),
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands out what is there as long as `batch` has room; whether
+    /// anything was.
+    async fn deliver(&mut self, shared: &Shared, batch: &mut PeerBatch) -> bool {
+        let mut appended = false;
+        let mut unrouted: Vec<(DeviceId, PeerAddr, [u8; 32])> = Vec::new();
+        {
+            let table = shared.read();
+            // Consecutive packets usually share a sender: resolve it once.
+            let mut last: Option<(PeerAddr, Option<DeviceId>)> = None;
+            while let Some(packet) = self.packets.get(self.next) {
+                let device = match last {
+                    Some((from, device)) if from == packet.from => device,
+                    _ => {
+                        let key = match packet.from {
+                            PeerAddr::Relayed { key, .. } => Some(key),
+                            PeerAddr::Direct(_) => self.socket.peer_remote_static_key(packet.from),
+                        };
+                        let known = key.and_then(|key| Some((*table.by_key.get(&key)?, key)));
+                        if let Some((device, key)) = known
+                            && table
+                                .peers
+                                .get(&device)
+                                .is_some_and(|slot| slot.route_of(key).is_none())
+                        {
+                            unrouted.push((device, packet.from, key));
+                        }
+                        let device = known.map(|(device, _)| device);
+                        last = Some((packet.from, device));
+                        device
+                    }
+                };
+                let Some(device) = device else {
+                    shared.stats.dropped_unknown.fetch_add(1, Ordering::Relaxed);
+                    self.next += 1;
+                    continue;
+                };
+                if batch.push(device, &packet.msg.0).is_err() {
+                    if batch.is_empty() {
+                        // Larger than the whole batch: never fits.
+                        self.next += 1;
+                        continue;
+                    }
+                    break;
+                }
+                appended = true;
+                self.next += 1;
+            }
+        }
+        // Replies go back on the session a peer opened towards us.
+        for (device, from, key) in unrouted {
+            shared.routed(device, from, key).await;
+        }
+        appended
+    }
+}
+
+/// One socket, with one key of the node.
+struct End {
     receiver: tokio::sync::Mutex<Receiver>,
     shared: Arc<Shared>,
     tasks: Vec<tokio::task::AbortHandle>,
 }
 
-impl std::fmt::Debug for ZudpIo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ZudpIo")
-            .field("port", &self.shared.port)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for ZudpIo {
+impl Drop for End {
     fn drop(&mut self) {
         for task in &self.tasks {
             task.abort();
@@ -601,67 +871,271 @@ impl Drop for ZudpIo {
     }
 }
 
+impl End {
+    /// Tells every peer the session is over, once the receive pump let go
+    /// of the socket.
+    async fn close(&self) {
+        let closed = tokio::time::timeout(CLOSE_WAIT, async {
+            self.receiver.lock().await.socket.close().await;
+        });
+        if closed.await.is_err() {
+            tracing::debug!("a data socket was dropped without telling every peer");
+        }
+    }
+}
+
+/// The node's sockets.
+#[derive(Clone)]
+struct Ends {
+    current: Arc<End>,
+    /// The one it replaced, while peers move over.
+    previous: Option<Arc<End>>,
+}
+
+impl Ends {
+    fn all(&self) -> impl Iterator<Item = &Arc<Shared>> {
+        std::iter::once(&self.current)
+            .chain(&self.previous)
+            .map(|end| &end.shared)
+    }
+
+    /// The session packets to `peer` take, and the socket it is on.
+    fn way(&self, peer: DeviceId) -> Option<(&Arc<Shared>, PeerAddr)> {
+        self.all().find_map(|shared| {
+            let route = shared.read().peers.get(&peer).and_then(Slot::way)?;
+            Some((shared, route))
+        })
+    }
+}
+
+/// What every socket of the node is opened with.
+#[derive(Clone)]
+struct Binding {
+    settings: ZudpSettings,
+    coordinator: SocketAddr,
+    socket_hook: Option<SocketHook>,
+    stats: Arc<ZudpStats>,
+    endpoints_changed: Option<Arc<Notify>>,
+}
+
+impl Binding {
+    fn endpoints_changed(&self) {
+        if let Some(host) = &self.endpoints_changed {
+            host.notify_one();
+        }
+    }
+}
+
+/// One node's zudp data plane.
+pub struct ZudpIo {
+    ends: Arc<watch::Sender<Ends>>,
+    binding: Binding,
+    /// The task that ends the replaced socket.
+    retiring: Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+impl std::fmt::Debug for ZudpIo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZudpIo")
+            .field("port", &self.port())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for ZudpIo {
+    fn drop(&mut self) {
+        self.stop_retiring();
+    }
+}
+
 impl ZudpIo {
+    fn ends(&self) -> Ends {
+        self.ends.borrow().clone()
+    }
+
+    fn current(&self) -> Arc<Shared> {
+        Arc::clone(&self.ends.borrow().current.shared)
+    }
+
+    fn stop_retiring(&self) {
+        let task = self
+            .retiring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+        }
+    }
+
     /// The UDP port the data plane listens on.
     #[must_use]
     pub fn port(&self) -> u16 {
-        self.shared.port
+        self.ends.borrow().current.shared.port
     }
 
     /// Live counters.
     #[must_use]
     pub fn stats(&self) -> Arc<ZudpStats> {
-        Arc::clone(&self.shared.stats)
+        Arc::clone(&self.binding.stats)
     }
 
     /// Whether the session with the relay is up.
     #[must_use]
     pub fn relay_up(&self) -> bool {
-        self.shared.relay_at().is_some()
+        self.current().relay_at().is_some()
     }
 
     /// Whether packets to `peer` currently go through the relay (`None`:
     /// no session).
     #[must_use]
     pub fn relayed(&self, peer: DeviceId) -> Option<bool> {
-        self.shared
-            .read()
-            .peers
-            .get(&peer)
-            .and_then(|slot| slot.route)
-            .map(|route| !self.shared.is_direct(route))
+        self.ends()
+            .way(peer)
+            .map(|(shared, route)| !shared.is_direct(route))
+    }
+
+    /// Whether the socket with the node's previous key is still open.
+    #[must_use]
+    pub fn replacing(&self) -> bool {
+        self.ends.borrow().previous.is_some()
     }
 
     /// Ends every session (authenticated `Close`), so peers drop them at
     /// once instead of by timeout.
     pub async fn close(&self) {
-        self.receiver.lock().await.socket.close().await;
+        self.stop_retiring();
+        let ends = self.ends();
+        ends.current.receiver.lock().await.socket.close().await;
+        if let Some(previous) = ends.previous {
+            previous.receiver.lock().await.socket.close().await;
+        }
+    }
+
+    /// Moves to a socket with `keypair`; the current one goes on for
+    /// `overlap`.
+    async fn rotate(
+        &self,
+        keypair: &StaticKeypair,
+        overlap: Duration,
+    ) -> Result<(), PacketIoError> {
+        self.stop_retiring();
+        let Ends { current, previous } = self.ends();
+        // The key before the last one is not waited for any longer.
+        if let Some(previous) = previous {
+            self.ends.send_modify(|ends| ends.previous = None);
+            previous.close().await;
+        }
+        if self.binding.settings.compact {
+            current.shared.keep_connected_peers();
+        }
+        // The current socket has the fixed port, if there is one.
+        let next = Arc::new(open(&self.binding, keypair, 0).await?);
+        next.shared.take_after(&current.shared);
+        let _first = current.shared.successor.set(Arc::downgrade(&next.shared));
+        self.ends.send_replace(Ends {
+            current: Arc::clone(&next),
+            previous: Some(Arc::clone(&current)),
+        });
+        tracing::info!("data plane moved to the device's new key");
+        let task = tokio::spawn(retire_socket(
+            Arc::clone(&self.ends),
+            self.binding.clone(),
+            keypair.clone(),
+            overlap,
+        ));
+        *self.retiring.lock().unwrap_or_else(PoisonError::into_inner) = Some(task.abort_handle());
+        Ok(())
+    }
+}
+
+/// Ends the replaced socket after `overlap`, then takes the fixed port
+/// again, if there is one: a third socket, with the same key as the
+/// second, whose sessions replace that one's.
+async fn retire_socket(
+    ends: Arc<watch::Sender<Ends>>,
+    binding: Binding,
+    keypair: StaticKeypair,
+    overlap: Duration,
+) {
+    tokio::time::sleep(overlap).await;
+    end_previous(&ends).await;
+    binding.endpoints_changed();
+    tracing::debug!("the socket with the device's previous key is closed");
+    let port = binding.settings.port;
+    if port == 0 {
+        return;
+    }
+    let deadline = Instant::now() + PORT_WAIT;
+    let settled = loop {
+        match open(&binding, &keypair, port).await {
+            Ok(end) => break Arc::new(end),
+            Err(_) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    port,
+                    error = %crate::error_chain(&error),
+                    "cannot listen on the configured port again; staying on another until the next start"
+                );
+                return;
+            }
+        }
+    };
+    let temporary = Arc::clone(&ends.borrow().current);
+    settled.shared.take_after(&temporary.shared);
+    // Both have the same key: the relay keeps the session of one.
+    temporary.shared.offer_relay(None);
+    let connected: Vec<DeviceId> = temporary
+        .shared
+        .read()
+        .peers
+        .iter()
+        .filter(|(_, slot)| slot.way().is_some())
+        .map(|(peer, _)| *peer)
+        .collect();
+    let _first = temporary
+        .shared
+        .successor
+        .set(Arc::downgrade(&settled.shared));
+    ends.send_replace(Ends {
+        current: Arc::clone(&settled),
+        previous: Some(temporary),
+    });
+    settled.shared.dial_now(&connected);
+    binding.endpoints_changed();
+    tokio::time::sleep(PORT_OVERLAP).await;
+    end_previous(&ends).await;
+    binding.endpoints_changed();
+}
+
+async fn end_previous(ends: &watch::Sender<Ends>) {
+    let mut ended = None;
+    ends.send_modify(|ends| ended = ends.previous.take());
+    if let Some(ended) = ended {
+        ended.close().await;
     }
 }
 
 impl super::PeerPaths for ZudpIo {
     fn path(&self, peer: DeviceId) -> super::PathInfo {
-        let route = self
-            .shared
-            .read()
-            .peers
-            .get(&peer)
-            .and_then(|slot| slot.route);
-        let Some(route) = route else {
+        let ends = self.ends();
+        let Some((shared, route)) = ends.way(peer) else {
             return super::PathInfo::default();
         };
         super::PathInfo {
-            path: if self.shared.is_direct(route) {
+            path: if shared.is_direct(route) {
                 acequia_ipc::PeerPath::Direct
             } else {
                 acequia_ipc::PeerPath::Relayed
             },
-            rtt: self.shared.sender.peer_srtt(route),
+            rtt: shared.sender.peer_srtt(route),
         }
     }
 
     fn counters(&self) -> super::DataPlaneCounters {
-        let stats = &self.shared.stats;
+        let stats = &self.binding.stats;
         let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         super::DataPlaneCounters {
             dropped_unknown: get(&stats.dropped_unknown),
@@ -677,80 +1151,52 @@ impl super::PeerPaths for ZudpIo {
 
 impl PacketIo for ZudpIo {
     async fn recv_many(&self, batch: &mut PeerBatch) -> Result<(), PacketIoError> {
-        let mut receiver = self.receiver.lock().await;
-        let Receiver {
-            socket,
-            packets,
-            next,
-        } = &mut *receiver;
+        let mut changes = self.ends.subscribe();
         loop {
-            if *next >= packets.len() {
-                packets.clear();
-                *next = 0;
-                let limit = batch.free_slots().max(1);
-                // `recv_many` loses nothing when cancelled: it only waits
-                // on a channel and appends to `packets` once it returns.
+            let ends = changes.borrow_and_update().clone();
+            let limit = batch.free_slots().max(1);
+            // Another pump may hold the sockets for as long as nothing
+            // arrives; it lets go when they change.
+            let mut current = tokio::select! {
+                receiver = ends.current.receiver.lock() => receiver,
+                changed = changes.changed() => {
+                    changed.map_err(|_| PacketIoError::Closed)?;
+                    continue;
+                }
+            };
+            let Some(previous) = &ends.previous else {
                 tokio::select! {
-                    outcome = socket.recv_many(packets, limit) => {
-                        outcome.map_err(|_| PacketIoError::Closed)?;
-                    }
-                    () = self.shared.reapply.notified() => {
-                        self.shared.reapply_on(socket);
+                    ready = current.ready(&ends.current.shared, limit) => ready?,
+                    changed = changes.changed() => {
+                        changed.map_err(|_| PacketIoError::Closed)?;
                         continue;
                     }
                 }
-            }
-            let mut appended = false;
-            let mut unrouted: Vec<(DeviceId, PeerAddr)> = Vec::new();
-            {
-                let table = self.shared.read();
-                // Consecutive packets usually share a sender: resolve it once.
-                let mut last: Option<(PeerAddr, Option<DeviceId>)> = None;
-                while let Some(packet) = packets.get(*next) {
-                    let device = match last {
-                        Some((from, device)) if from == packet.from => device,
-                        _ => {
-                            let key = match packet.from {
-                                PeerAddr::Relayed { key, .. } => Some(key),
-                                PeerAddr::Direct(_) => socket.peer_remote_static_key(packet.from),
-                            };
-                            let device = key.and_then(|key| table.by_key.get(&key).copied());
-                            if let Some(device) = device
-                                && table
-                                    .peers
-                                    .get(&device)
-                                    .is_some_and(|slot| slot.route.is_none())
-                            {
-                                unrouted.push((device, packet.from));
-                            }
-                            last = Some((packet.from, device));
-                            device
-                        }
-                    };
-                    let Some(device) = device else {
-                        self.shared
-                            .stats
-                            .dropped_unknown
-                            .fetch_add(1, Ordering::Relaxed);
-                        *next += 1;
-                        continue;
-                    };
-                    if batch.push(device, &packet.msg.0).is_err() {
-                        if batch.is_empty() {
-                            // Larger than the whole batch: never fits.
-                            *next += 1;
-                            continue;
-                        }
-                        break;
-                    }
-                    appended = true;
-                    *next += 1;
+                if current.deliver(&ends.current.shared, batch).await {
+                    return Ok(());
                 }
-            }
-            // Replies go back on the session a peer opened towards us.
-            for (device, from) in unrouted {
-                self.shared.routed(device, from).await;
-            }
+                continue;
+            };
+            let mut older = tokio::select! {
+                receiver = previous.receiver.lock() => receiver,
+                changed = changes.changed() => {
+                    changed.map_err(|_| PacketIoError::Closed)?;
+                    continue;
+                }
+            };
+            let appended = tokio::select! {
+                ready = current.ready(&ends.current.shared, limit) => {
+                    ready?;
+                    current.deliver(&ends.current.shared, batch).await
+                }
+                Ok(()) = older.ready(&previous.shared, limit) => {
+                    older.deliver(&previous.shared, batch).await
+                }
+                changed = changes.changed() => {
+                    changed.map_err(|_| PacketIoError::Closed)?;
+                    continue;
+                }
+            };
             if appended {
                 return Ok(());
             }
@@ -761,26 +1207,39 @@ impl PacketIo for ZudpIo {
         &self,
         batch: &PeerBatch,
     ) -> impl Future<Output = Result<(), PacketIoError>> + Send {
+        let ends = self.ends();
         // Runs of packets to one peer, each copied once into one buffer
         // (zudp copies it again into the buffer it seals in).
-        let mut routed: Vec<(PeerAddr, Vec<RawBytes>)> = Vec::new();
+        let mut routed: Vec<(Arc<Shared>, PeerAddr, Vec<RawBytes>)> = Vec::new();
         {
-            let shared = &self.shared;
+            let shared = &ends.current.shared;
+            let older = ends.previous.as_ref().map(|end| &end.shared);
+            let raw = |packets: Vec<Bytes>| packets.into_iter().map(RawBytes).collect();
+            // Those without a session of the keys in use now; the packets
+            // that no other session took wait for it.
             let mut unrouted: Vec<(DeviceId, Vec<Bytes>)> = Vec::new();
             {
                 let table = shared.read();
                 for (peer, packets) in runs(batch) {
-                    match table.peers.get(&peer) {
-                        Some(Slot {
-                            route: Some(route), ..
-                        }) => routed.push((*route, packets.into_iter().map(RawBytes).collect())),
-                        Some(_) => unrouted.push((peer, packets)),
-                        None => {
-                            shared
-                                .stats
-                                .dropped_not_allowed
-                                .fetch_add(packets.len() as u64, Ordering::Relaxed);
+                    let Some(slot) = table.peers.get(&peer) else {
+                        shared
+                            .stats
+                            .dropped_not_allowed
+                            .fetch_add(packets.len() as u64, Ordering::Relaxed);
+                        continue;
+                    };
+                    if let Some(route) = slot.way() {
+                        routed.push((Arc::clone(shared), route, raw(packets)));
+                        if slot.route.is_none() {
+                            unrouted.push((peer, Vec::new()));
                         }
+                    } else if let Some(older) = older
+                        && let Some(route) = older.read().peers.get(&peer).and_then(Slot::way)
+                    {
+                        routed.push((Arc::clone(older), route, raw(packets)));
+                        unrouted.push((peer, Vec::new()));
+                    } else {
+                        unrouted.push((peer, packets));
                     }
                 }
             }
@@ -800,13 +1259,14 @@ impl PacketIo for ZudpIo {
                 }
             }
         }
-        let shared = Arc::clone(&self.shared);
         async move {
-            for (route, packets) in routed {
+            for (shared, route, packets) in routed {
                 let count = packets.len() as u64;
                 match shared.sender.send_unreliable_many(packets, route).await {
                     Ok(()) => {}
-                    Err(::zudp::Error::EngineStopped { .. } | ::zudp::Error::ChannelClosed) => {
+                    Err(::zudp::Error::EngineStopped { .. } | ::zudp::Error::ChannelClosed)
+                        if Arc::ptr_eq(&shared, &ends.current.shared) =>
+                    {
                         return Err(PacketIoError::Closed);
                     }
                     Err(_) => {
@@ -852,14 +1312,35 @@ impl DataPlane for ZudpDataPlane {
         &self,
         attach: Attach<'_>,
     ) -> impl Future<Output = Result<ZudpIo, PacketIoError>> + Send {
-        let settings = self.settings;
-        let keypair = Keypair {
-            public: *attach.keypair.public(),
-            private: *attach.keypair.secret(),
+        let binding = Binding {
+            settings: self.settings,
+            coordinator: attach.coordinator,
+            socket_hook: attach.socket_hook.cloned(),
+            stats: Arc::default(),
+            endpoints_changed: attach.endpoints_changed.cloned(),
         };
-        let coordinator = attach.coordinator;
-        let socket_hook = attach.socket_hook.cloned();
-        async move { bind(settings, keypair, coordinator, socket_hook).await }
+        let keypair = attach.keypair.clone();
+        async move {
+            let current = open(&binding, &keypair, binding.settings.port).await?;
+            Ok(ZudpIo {
+                ends: Arc::new(watch::Sender::new(Ends {
+                    current: Arc::new(current),
+                    previous: None,
+                })),
+                binding,
+                retiring: Mutex::new(None),
+            })
+        }
+    }
+
+    fn rotate(
+        &self,
+        io: &ZudpIo,
+        keypair: &StaticKeypair,
+        overlap: Duration,
+    ) -> impl Future<Output = Result<(), PacketIoError>> + Send {
+        let keypair = keypair.clone();
+        async move { io.rotate(&keypair, overlap).await }
     }
 
     /// Every usable address of the host's interfaces in the socket's
@@ -867,32 +1348,95 @@ impl DataPlane for ZudpDataPlane {
     /// process's tunnel, global before private), read anew on each call:
     /// the daemon asks after every network change. The source address the
     /// routing table picks towards the coordinator stands in when the
-    /// interfaces cannot be listed.
+    /// interfaces cannot be listed. While the node's key is being replaced
+    /// the addresses of the socket with the new one come first.
     fn local_endpoints(&self, io: &ZudpIo) -> Vec<SocketAddr> {
-        let shared = &io.shared;
-        if !shared.bind.is_unspecified() {
-            return vec![SocketAddr::new(shared.bind, shared.port)];
-        }
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        if let Some(endpoints) = interface_endpoints(shared.bind, shared.port) {
-            return endpoints;
-        }
-        route_source(shared.coordinator, shared.socket_hook.as_ref())
-            .map(|ip| vec![SocketAddr::new(ip, shared.port)])
-            .unwrap_or_default()
+        let mut endpoints: Vec<SocketAddr> =
+            io.ends().all().flat_map(|end| endpoints(end)).collect();
+        endpoints.truncate(MAX_LOCAL_ENDPOINTS);
+        endpoints
     }
 
     fn peer_endpoints(&self, io: &ZudpIo, update: &PeerEndpoints) {
-        let mut table = io.shared.write();
+        for shared in io.ends().all() {
+            shared.peer_endpoints(update);
+        }
+    }
+
+    fn allow_peer(&self, io: &ZudpIo, peer: DeviceId, key: DevicePublicKey) -> bool {
+        let ends = io.ends();
+        if let Some(previous) = &ends.previous {
+            previous.shared.allow_peer(peer, *key.as_bytes());
+        }
+        ends.current.shared.allow_peer(peer, *key.as_bytes())
+    }
+
+    fn revoke_peer(&self, io: &ZudpIo, peer: DeviceId) {
+        for shared in io.ends().all() {
+            shared.revoke_peer(peer);
+        }
+    }
+
+    fn set_relay(&self, io: &ZudpIo, relay: Option<RelayTarget>) {
+        for shared in io.ends().all() {
+            shared.offer_relay(relay);
+        }
+    }
+
+    fn network_changed(&self, io: &ZudpIo) {
+        for shared in io.ends().all() {
+            shared.relay_check.notify_one();
+            for slot in shared.write().peers.values_mut() {
+                slot.probe_soon();
+            }
+            shared.probe_check.notify_one();
+        }
+    }
+
+    /// Hands the request to the receive pump, which holds the socket, and
+    /// waits up to [`REAPPLY_WAIT`] for it.
+    async fn reapply_socket_hook(&self, io: &ZudpIo) {
+        if io.binding.socket_hook.is_none() {
+            return;
+        }
+        let ends = io.ends();
+        let mut asked = Vec::new();
+        for shared in ends.all() {
+            let (done, ran) = tokio::sync::oneshot::channel();
+            shared
+                .reapplied
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(done);
+            shared.reapply.notify_one();
+            asked.push(ran);
+        }
+        let all = async {
+            for ran in asked {
+                let _gone = ran.await;
+            }
+        };
+        if tokio::time::timeout(REAPPLY_WAIT, all).await.is_err() {
+            tracing::warn!("the data socket did not take the host's options in time");
+        }
+    }
+}
+
+impl Shared {
+    fn peer_endpoints(&self, update: &PeerEndpoints) {
+        let mut table = self.write();
         if let Some(slot) = table.peers.get_mut(&update.peer) {
             if slot.endpoints != update.endpoints {
                 slot.endpoints.clone_from(&update.endpoints);
                 if slot.probe_soon() {
-                    io.shared.probe_check.notify_one();
+                    self.probe_check.notify_one();
                 }
             }
             // New endpoints are worth a dial before the backoff ends.
             slot.retry_at = None;
+            if slot.retiring.is_some() && slot.route.is_none() {
+                self.want_dial(&mut table, update.peer);
+            }
         } else if update.endpoints.is_empty() {
             table.unallowed.remove(&update.peer);
         } else if table.unallowed.len() < MAX_UNALLOWED_ENDPOINTS
@@ -904,104 +1448,108 @@ impl DataPlane for ZudpDataPlane {
         }
     }
 
-    fn allow_peer(&self, io: &ZudpIo, peer: DeviceId, key: DevicePublicKey) -> bool {
-        let key = *key.as_bytes();
-        let shared = &io.shared;
-        let replaced = {
-            let mut table = shared.write();
+    fn allow_peer(&self, peer: DeviceId, key: [u8; 32]) -> bool {
+        let mut gone = Vec::new();
+        {
+            let mut table = self.write();
             // A key authenticates one device: packets on its sessions are
-            // attributed to that device alone.
-            if table.by_key.get(&key).is_some_and(|owner| *owner != peer) {
-                tracing::debug!(%peer, "key still allowed for another device; not allowed yet");
-                return false;
+            // attributed to that device alone. One that device replaced is
+            // free.
+            if let Some(owner) = table.by_key.get(&key).copied()
+                && owner != peer
+            {
+                let replaced = table
+                    .peers
+                    .get_mut(&owner)
+                    .and_then(|slot| slot.retiring.take_if(|old| old.key == key));
+                if replaced.is_none() {
+                    tracing::debug!(%peer, "key still allowed for another device; not allowed yet");
+                    return false;
+                }
+                table.by_key.remove(&key);
+                gone.push(key);
             }
             let endpoints = table.unallowed.remove(&peer).unwrap_or_default();
-            let replaced = match table.peers.get_mut(&peer) {
+            let mut released = Vec::new();
+            match table.peers.get_mut(&peer) {
                 Some(slot) if slot.key == key => return true,
                 Some(slot) => {
-                    let old = slot.key;
-                    *slot = Slot::new(key, std::mem::take(&mut slot.endpoints));
-                    Some(old)
+                    let mut moved = Slot::new(key, std::mem::take(&mut slot.endpoints));
+                    moved.pending = std::mem::take(&mut slot.pending);
+                    let mut old = std::mem::replace(slot, moved);
+                    let before = old.retiring.take();
+                    if let Some(route) = old.route {
+                        // Its packets go on through the session it has
+                        // until the new key has one.
+                        slot.retiring = Some(Retiring {
+                            key: old.key,
+                            route: Some(route),
+                            until: Instant::now() + RETIRING_MAX,
+                        });
+                    } else {
+                        released.push(old.key);
+                    }
+                    released.extend(
+                        before
+                            .map(|before| before.key)
+                            .filter(|before| *before != key),
+                    );
                 }
                 None => {
                     table.peers.insert(peer, Slot::new(key, endpoints));
-                    None
                 }
-            };
-            let replaced = replaced.filter(|old| table.release_key(*old, peer));
+            }
+            released.retain(|old| table.release_key(*old, peer));
+            gone.extend(released);
             table.by_key.insert(key, peer);
-            replaced
-        };
-        if let Some(old) = replaced {
-            let _was_allowed = shared.sender.revoke_key(old);
         }
-        if let Err(error) = shared.sender.allow_key(key) {
-            tracing::error!(%error, "cannot allow a peer's key on the data plane");
+        for old in gone {
+            self.revoke(old);
+        }
+        self.allow(key);
+        let mut table = self.write();
+        if table
+            .peers
+            .get(&peer)
+            .is_some_and(|slot| slot.retiring.is_some())
+        {
+            self.retire_check.notify_one();
+            self.want_dial(&mut table, peer);
         }
         true
     }
 
-    fn revoke_peer(&self, io: &ZudpIo, peer: DeviceId) {
-        let shared = &io.shared;
-        let key = {
-            let mut table = shared.write();
+    fn revoke_peer(&self, peer: DeviceId) {
+        let keys: Vec<[u8; 32]> = {
+            let mut table = self.write();
             table.unallowed.remove(&peer);
             let Some(slot) = table.peers.remove(&peer) else {
                 return;
             };
-            if !table.release_key(slot.key, peer) {
-                return;
-            }
-            slot.key
+            std::iter::once(slot.key)
+                .chain(slot.retiring.map(|old| old.key))
+                .filter(|key| table.release_key(*key, peer))
+                .collect()
         };
         // Its sessions end now, on both sides.
-        if let Err(error) = shared.sender.revoke_key(key) {
-            tracing::error!(%error, "cannot revoke a peer's key on the data plane");
+        for key in keys {
+            self.revoke(key);
         }
     }
+}
 
-    fn set_relay(&self, io: &ZudpIo, relay: Option<RelayTarget>) {
-        let shared = &io.shared;
-        if let Some(relay) = relay {
-            if let Err(error) = shared.sender.allow_key(*relay.key.as_bytes()) {
-                tracing::error!(%error, "cannot allow the relay's key on the data plane");
-            }
-            shared.sender.accept_relayed_from(relay.address);
-        }
-        shared.relay.send_if_modified(|current| {
-            let changed = *current != relay;
-            *current = relay;
-            changed
-        });
+/// The addresses peers may reach the socket of `shared` at.
+fn endpoints(shared: &Shared) -> Vec<SocketAddr> {
+    if !shared.bind.is_unspecified() {
+        return vec![SocketAddr::new(shared.bind, shared.port)];
     }
-
-    fn network_changed(&self, io: &ZudpIo) {
-        let shared = &io.shared;
-        shared.relay_check.notify_one();
-        for slot in shared.write().peers.values_mut() {
-            slot.probe_soon();
-        }
-        shared.probe_check.notify_one();
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    if let Some(endpoints) = interface_endpoints(shared.bind, shared.port) {
+        return endpoints;
     }
-
-    /// Hands the request to the receive pump, which holds the socket, and
-    /// waits up to [`REAPPLY_WAIT`] for it.
-    async fn reapply_socket_hook(&self, io: &ZudpIo) {
-        let shared = &io.shared;
-        if shared.socket_hook.is_none() {
-            return;
-        }
-        let (done, ran) = tokio::sync::oneshot::channel();
-        shared
-            .reapplied
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(done);
-        shared.reapply.notify_one();
-        if tokio::time::timeout(REAPPLY_WAIT, ran).await.is_err() {
-            tracing::warn!("the data socket did not take the host's options in time");
-        }
-    }
+    route_source(shared.coordinator, shared.socket_hook.as_ref())
+        .map(|ip| vec![SocketAddr::new(ip, shared.port)])
+        .unwrap_or_default()
 }
 
 /// The source address the routing table picks towards `target` (no packet
@@ -1025,12 +1573,15 @@ fn route_source(target: SocketAddr, hook: Option<&SocketHook>) -> Option<IpAddr>
     (!ip.is_unspecified()).then_some(ip)
 }
 
-async fn bind(
-    settings: ZudpSettings,
-    keypair: Keypair,
-    coordinator: SocketAddr,
-    socket_hook: Option<SocketHook>,
-) -> Result<ZudpIo, PacketIoError> {
+/// Opens a socket with `keypair` on `port` (0: any).
+async fn open(binding: &Binding, keypair: &StaticKeypair, port: u16) -> Result<End, PacketIoError> {
+    let Binding {
+        settings,
+        coordinator,
+        socket_hook,
+        stats,
+        endpoints_changed: _,
+    } = binding.clone();
     let bind: IpAddr = if coordinator.is_ipv4() {
         Ipv4Addr::UNSPECIFIED.into()
     } else {
@@ -1038,8 +1589,11 @@ async fn bind(
     };
     let mut builder = Zudp::default()
         .bind_ip(bind)
-        .port(settings.port)
-        .security(keypair)
+        .port(port)
+        .security(Keypair {
+            public: *keypair.public(),
+            private: *keypair.secret(),
+        })
         .handshake_mode(HandshakeMode::IkOnly)
         .key_policy(KeyPolicy::AllowList)
         .handshake_timeout(settings.handshake_timeout)
@@ -1076,8 +1630,10 @@ async fn bind(
         probe_check: Notify::new(),
         dials,
         handshake_timeout: settings.handshake_timeout,
-        stats: Arc::default(),
+        stats,
         socket_hook,
+        retire_check: Notify::new(),
+        successor: OnceLock::new(),
         reapply: Notify::new(),
         reapplied: Mutex::default(),
     });
@@ -1086,9 +1642,10 @@ async fn bind(
         tokio::spawn(watch_events(Arc::clone(&shared), socket.events())).abort_handle(),
         tokio::spawn(keep_relay(Arc::clone(&shared), relay_target)).abort_handle(),
         tokio::spawn(probe_relayed(Arc::clone(&shared))).abort_handle(),
+        tokio::spawn(retire_keys(Arc::clone(&shared))).abort_handle(),
     ];
     tracing::info!(port, "data plane listening");
-    Ok(ZudpIo {
+    Ok(End {
         receiver: tokio::sync::Mutex::new(Receiver {
             socket,
             packets: Vec::new(),
@@ -1141,6 +1698,19 @@ async fn watch_events(shared: Arc<Shared>, mut events: ::zudp::PeerEvents) {
             }
             // Sessions without a key do not exist on a secure socket.
             _ => {}
+        }
+    }
+}
+
+/// Revokes the keys peers replaced once their time came.
+async fn retire_keys(shared: Arc<Shared>) {
+    loop {
+        match shared.retire_due() {
+            Some(at) => tokio::select! {
+                () = tokio::time::sleep_until(at) => {}
+                () = shared.retire_check.notified() => {}
+            },
+            None => shared.retire_check.notified().await,
         }
     }
 }

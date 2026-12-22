@@ -205,6 +205,7 @@ fn per_part() {
                 keypair: &kp,
                 coordinator: "127.0.0.1:9".parse().unwrap(),
                 socket_hook: None,
+                endpoints_changed: None,
             })
             .await
             .unwrap();

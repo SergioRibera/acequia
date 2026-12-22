@@ -258,6 +258,9 @@ impl IpcHandler {
                 self.shared.dns_history().set_recording(record);
                 Ok(Reply::Done)
             }
+            Request::Reauthentication => {
+                Ok(Reply::Reauthentication(self.shared.reauthentication()))
+            }
             Request::AnalyticsPreview => Ok(Reply::AnalyticsPreview(Box::new(
                 self.shared.analytics().preview(),
             ))),

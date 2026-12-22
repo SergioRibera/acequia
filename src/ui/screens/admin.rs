@@ -163,6 +163,9 @@ impl Component for AdminHome {
                             }
                             .on_press(go(Route::OrgSettings))
                             .into_element(),
+                            NavRow::new(IconName::Login, t!("reauth-title"))
+                                .on_press(go(Route::ReauthSettings))
+                                .into_element(),
                         ])
                         .collect(),
                     )

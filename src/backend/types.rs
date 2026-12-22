@@ -5,6 +5,8 @@ use std::fmt;
 
 use acequia_i18n::t;
 
+pub use acequia_core::control::Reauthentication;
+
 mod analytics;
 mod integrations;
 mod networks;
@@ -190,6 +192,40 @@ pub struct Status {
     /// The organization keeps this connection on ("Conexión bloqueada"):
     /// disconnecting, logging out and leaving the network are refused.
     pub locked: bool,
+    /// Whether the organization asks this device's person to sign in
+    /// again, and by when.
+    pub reauthentication: Reauthentication,
+}
+
+/// How often devices prove their person again, as owners set it, and the
+/// devices close to losing access or past it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ReauthSettings {
+    /// Days between proofs; 0 is off.
+    pub period_days: u16,
+    /// Days people are told in advance.
+    pub warning_days: u16,
+    /// Devices of people without a sign-in provider expire too, and an
+    /// admin renews them; otherwise they never expire.
+    pub admin_renews: bool,
+    pub exempt_groups: Vec<GroupId>,
+    /// Devices exempt by name (set from the coordinator).
+    pub exempt_devices: u32,
+    /// Sign-in providers of the network.
+    pub providers: u32,
+    /// The devices due soonest.
+    pub devices: Vec<ReauthDevice>,
+}
+
+/// A device about to lose access, or without it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ReauthDevice {
+    pub id: DeviceId,
+    pub name: String,
+    pub owner: String,
+    /// When it loses access (Unix seconds).
+    pub due: i64,
+    pub expired: bool,
 }
 
 /// Roles the viewer holds (design/policy-editor.md 3.1).

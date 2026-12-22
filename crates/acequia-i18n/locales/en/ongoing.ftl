@@ -24,3 +24,6 @@ ongoing-no-other-device-online = No other device online
 ongoing-1-device-online = 1 device online
 ongoing-devices-online = { $n } devices online
 ongoing-connecting = Connecting
+ongoing-access-to-expired = Access to { $net } expired
+ongoing-sign-in-again-to-return = Sign in again to return to the network
+ongoing-an-administrator-has-to-renew-it = An administrator has to renew it

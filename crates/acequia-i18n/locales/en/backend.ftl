@@ -285,3 +285,5 @@ error-scan-not-an-invite = the code isn't an acequia invitation
 error-scan-failed = the scanner failed: { $reason }
 backend-from-to = { $from } to { $to }
 backend-organization-keeps-connection-on = Your organization keeps this connection on.
+backend-asks-devices-to-prove = Asks people to sign in again every { $days } days
+backend-stopped-asking-devices = Stopped asking people to sign in again

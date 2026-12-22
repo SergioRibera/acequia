@@ -1030,6 +1030,82 @@ pub(super) fn set_org_settings(
     })
 }
 
+/// The re-authentication setting and the devices due.
+pub(super) fn reauthentication(admin: &Admin) -> Pending<app::ReauthSettings> {
+    admin.run(async |a| {
+        let AdminReply::Reauthentication(view) = a.call(AdminCall::Reauthentication).await? else {
+            return Err(unexpected());
+        };
+        let mut ids = a.ctx.ids();
+        Ok(app::ReauthSettings {
+            period_days: view.spec.period_days,
+            warning_days: view.spec.warning_days,
+            admin_renews: view.spec.without_provider == core::WithoutProvider::AdminRenews,
+            exempt_groups: view
+                .spec
+                .exempt_groups
+                .iter()
+                .map(|group| ids.group(*group))
+                .collect(),
+            exempt_devices: u32::try_from(view.spec.exempt_devices.len()).unwrap_or(u32::MAX),
+            providers: view.providers,
+            devices: view
+                .devices
+                .iter()
+                .map(|device| app::ReauthDevice {
+                    id: ids.device(device.device),
+                    name: device.name.to_string(),
+                    owner: device.owner_name.clone(),
+                    due: device.due,
+                    expired: device.expired,
+                })
+                .collect(),
+        })
+    })
+}
+
+/// Changes the re-authentication setting (owners).
+pub(super) fn set_reauthentication(
+    admin: &Admin,
+    settings: app::ReauthSettings,
+) -> Pending<Submitted> {
+    admin.run(async move |a| {
+        let me = a.me().await?;
+        // The screens do not edit the devices exempt by name: keep them.
+        let AdminReply::Reauthentication(view) = a.call(AdminCall::Reauthentication).await? else {
+            return Err(unexpected());
+        };
+        let exempt_groups = settings
+            .exempt_groups
+            .iter()
+            .map(|group| a.remote_group(*group))
+            .collect::<Result<_, _>>()?;
+        let spec = core::ReauthenticationSpec {
+            period_days: settings.period_days,
+            warning_days: settings.warning_days,
+            without_provider: if settings.admin_renews {
+                core::WithoutProvider::AdminRenews
+            } else {
+                core::WithoutProvider::Exempt
+            },
+            exempt_groups,
+            exempt_devices: view.spec.exempt_devices,
+        };
+        let submitted = a
+            .submit_core(core::Change::Reauthentication(spec), String::new())
+            .await?;
+        Ok(a.submitted(&me, &submitted))
+    })
+}
+
+/// Starts a device's period over without its person signing in.
+pub(super) fn renew_device(admin: &Admin, id: app::DeviceId) -> Pending<()> {
+    admin.run(async move |a| {
+        let device = a.remote_device(id)?;
+        a.done(AdminCall::DeviceRenew { device }).await
+    })
+}
+
 const fn app_settings(settings: &core::OrgSettings) -> app::OrgSettings {
     app::OrgSettings {
         posture_stale_hours: settings.posture_stale_secs / 3_600,
@@ -1488,7 +1564,8 @@ async fn app_change(
         | core::Change::WebhookUpdate { .. }
         | core::Change::AnalyticsSettings(_)
         | core::Change::AnalyticsDomains(_)
-        | core::Change::AnalyticsMoreDomains(_) => {
+        | core::Change::AnalyticsMoreDomains(_)
+        | core::Change::Reauthentication(_) => {
             app::Change::RuleCreate(Box::new(placeholder(summary)))
         }
     })

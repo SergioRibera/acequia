@@ -9,10 +9,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
-use acequia_core::control::{Approval, Incoming, LookupKey, OnDemandPeer, PeerEndpoints};
+use acequia_core::control::{
+    Approval, Incoming, LookupKey, OnDemandPeer, PeerEndpoints, Reauthentication,
+};
 use acequia_core::{
-    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, OrgDomain, OrgId, OrgName,
-    OrgPrefix, Peer, StaticKeypair,
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, OrgDomain, OrgId,
+    OrgName, OrgPrefix, Peer, StaticKeypair,
 };
 use acequia_dns::{MeshDomains, MeshLookup, Resolver, Upstreams};
 use acequia_ipc::tunnel::StartOptions;
@@ -29,7 +31,7 @@ use tokio::task::JoinSet;
 
 use super::{InterfacePlan, NodeConfig, NodeError, TunnelHost};
 use crate::account::PendingJoin;
-use crate::dataplane::{Attach, DataPlane, RelayTarget};
+use crate::dataplane::{Attach, DataPlane, KEY_OVERLAP, RelayTarget};
 use crate::dns::{LOCAL_QUERY_QUEUE, LocalDns};
 use crate::engine::{Engine, PeerRequest, QueueReader as _};
 use crate::exit::ExitMode;
@@ -38,7 +40,7 @@ use crate::mesh::Mesh;
 use crate::posture::{PostureProbe, report_posture};
 use crate::requests::{Answer, Connected, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
 use crate::state::networks::{NetworkStore, SavedNetwork, Standing};
-use crate::state::{Identity, StateDir};
+use crate::state::{DeviceKeys, Identity, StateDir};
 use crate::status::{Core, DnsCore, EventSink, Shared, self_device};
 use crate::view::ViewChanges;
 
@@ -262,6 +264,13 @@ pub(super) struct Driver<D: DataPlane, H: TunnelHost> {
     dirty: bool,
     /// The coordinators last written to the active network's state.
     saved_coordinators: Vec<CoordinatorEndpoint>,
+    /// How long the data plane goes on with the key being replaced.
+    key_overlap: Duration,
+    /// The data plane's own endpoints changed.
+    endpoints_changed: Arc<Notify>,
+    /// Whether this session's coordinator said what it asks of the
+    /// person, or passed the point where it would have.
+    reauthentication_told: bool,
     failures_tx: mpsc::Sender<String>,
     failures: mpsc::Receiver<String>,
     peer_requests_tx: mpsc::Sender<PeerRequest>,
@@ -284,6 +293,7 @@ enum Wake {
     Checked(networks::Checked),
     Unreachable,
     CheckPending,
+    Endpoints,
     Save,
     Sweep,
 }
@@ -369,6 +379,9 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             system_upstreams: Vec::new(),
             dirty: false,
             saved_coordinators: Vec::new(),
+            key_overlap: KEY_OVERLAP,
+            endpoints_changed: Arc::new(Notify::new()),
+            reauthentication_told: true,
             failures_tx,
             failures,
             peer_requests_tx,
@@ -491,6 +504,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 Some(_) = self.leaving.join_next(), if !self.leaving.is_empty() => continue,
                 () = sleep_until(unreachable_at) => Wake::Unreachable,
                 _ = pending_checks.tick() => Wake::CheckPending,
+                () = self.endpoints_changed.notified() => Wake::Endpoints,
                 event = next_event(&mut self.events) => Wake::Session(event),
                 failure = self.failures.recv() => Wake::TunnelFailed(failure),
                 request = self.peer_requests.recv() => Wake::PeerRequest(request),
@@ -533,6 +547,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 Wake::Checked(checked) => self.checked(checked),
                 Wake::Unreachable => self.unreachable(),
                 Wake::CheckPending => self.check_pending(),
+                Wake::Endpoints => self.report_endpoints().await,
                 Wake::Command(Some(Command::Admin(call, reply))) => self.admin(call, reply),
                 Wake::Command(Some(Command::Login(command, reply))) => {
                     self.login_command(*command, reply);
@@ -553,6 +568,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 Wake::PeerRequest(None) | Wake::Name(None) => {}
                 Wake::Answer(answer) => self.on_answer(answer).await,
                 Wake::Save => {
+                    self.settle_reauthentication();
                     self.save();
                     self.touch().await;
                 }
@@ -639,7 +655,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::DnsHistory(_)
             | Request::ClearDnsHistory
             | Request::RecordDnsHistory { .. }
-            | Request::AnalyticsPreview => Err(IpcError::Malformed),
+            | Request::AnalyticsPreview
+            | Request::Reauthentication => Err(IpcError::Malformed),
         }
     }
 
@@ -765,7 +782,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         let keypair = self.keypair()?;
         self.start_session(
             coordinator,
-            keypair,
+            &keypair.into(),
             credentials,
             Held::default(),
             coordinators,
@@ -821,7 +838,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         let keypair = self.keypair()?;
         self.start_session(
             coordinator,
-            keypair,
+            &keypair.into(),
             credentials,
             Held::default(),
             coordinators,
@@ -874,6 +891,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             );
         }
         self.shared.clear_netmap();
+        self.shared
+            .set_reauthentication(Reauthentication::default());
         self.shared.update(|core| {
             core.login = LoginState::LoggedOut;
             core.last_error = None;
@@ -925,8 +944,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         let Some(identity) = &self.identity else {
             return;
         };
-        let keypair = match self.keypair() {
-            Ok(keypair) => keypair,
+        let keys = match self.state.device_keys() {
+            Ok(keys) => keys,
             Err(error) => {
                 tracing::error!(%error, "cannot load the device key");
                 self.shared
@@ -948,25 +967,25 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         };
         let coordinators = known_coordinators(&self.state);
         self.saved_coordinators.clone_from(&coordinators);
-        self.start_session(coordinator, keypair, credentials, held, coordinators);
+        self.start_session(coordinator, &keys, credentials, held, coordinators);
     }
 
     fn start_session(
         &mut self,
         coordinator: CoordinatorTarget,
-        keypair: StaticKeypair,
+        keys: &DeviceKeys,
         credentials: Credentials,
         held: Held,
         coordinators: Vec<CoordinatorEndpoint>,
     ) {
-        let config = SessionConfig {
+        let config = keys.configure(SessionConfig {
             coordinators,
             next_coordinator_key: next_coordinator_key(&self.state, coordinator.key),
             outbound_budget: self.config.outbound_budget,
             compact: true,
             socket_hook: self.host.socket_hook(),
-            ..SessionConfig::new(coordinator.address, coordinator.key, keypair)
-        };
+            ..SessionConfig::new(coordinator.address, coordinator.key, keys.current.clone())
+        });
         let (session, events) = Session::resume(config, credentials, held);
         let session = Arc::new(session);
         let shared = Arc::clone(&self.shared);
@@ -1070,6 +1089,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             Event::Connected { record, .. } => {
                 self.rename(record.unverified().name.clone());
                 self.identified = true;
+                self.reauthentication_told = false;
                 self.shared
                     .update(|core| core.session = SessionState::Connected);
                 // A device that comes back (from sleep or a lost network) is
@@ -1092,6 +1112,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 });
             }
             Event::Netmap { netmap, changes } => {
+                self.settle_reauthentication();
                 let Some(identity) = &self.identity else {
                     return;
                 };
@@ -1140,6 +1161,25 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 }
                 return;
             }
+            Event::KeyRotationDue { overlap } => {
+                self.key_overlap = overlap;
+                self.announce_next_key().await;
+                return;
+            }
+            Event::NextKeyRefused(_) => {
+                if let Err(error) = self.state.drop_next_device_key() {
+                    tracing::warn!(%error, "the refused device key is not removed");
+                }
+                return;
+            }
+            Event::DeviceKeyChanged(key) => {
+                self.device_key_changed(key).await;
+                return;
+            }
+            Event::Reauthentication(state) => {
+                self.reauthentication_told = true;
+                self.reauthentication(state);
+            }
             Event::Disconnected(reason) => {
                 let reason = crate::error_chain(&reason);
                 tracing::info!(%reason, "control session disconnected; reconnecting");
@@ -1153,6 +1193,73 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             Event::Stopped(stop) => self.on_stop(&stop).await,
         }
         self.shared.publish_state();
+    }
+
+    /// The device's key is due to be replaced: the next one is stored
+    /// before the coordinator hears of it.
+    async fn announce_next_key(&self) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        match self.state.prepare_next_device_key() {
+            Ok(next) => {
+                if session.rotate_key(next).await.is_err() {
+                    tracing::debug!("the next device key waits: the session ended");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "cannot store the next device key; keeping this one");
+            }
+        }
+    }
+
+    /// The coordinator accepted the device with another of its keys: the
+    /// data plane follows.
+    async fn device_key_changed(&mut self, key: DevicePublicKey) {
+        let keys = match self.state.adopt_device_key(key) {
+            Ok(keys) => keys,
+            Err(error) => {
+                // The keys on disk still lead back here.
+                tracing::error!(%error, "cannot save the device's new key");
+                return;
+            }
+        };
+        let Some(tunnel) = &self.tunnel else {
+            return;
+        };
+        let io = Arc::clone(&tunnel.io);
+        if let Err(error) = self
+            .data_plane
+            .rotate(&io, &keys.current, self.key_overlap)
+            .await
+        {
+            tracing::error!(error = %crate::error_chain(&error), "cannot open the data plane with the new key; restarting the tunnel");
+            self.close_tunnel();
+            self.open_tunnel().await;
+        }
+    }
+
+    /// A coordinator that asks for the person's proof says so before the
+    /// first netmap of a session: past it, silence ends an earlier
+    /// warning.
+    fn settle_reauthentication(&mut self) {
+        if self.identified && !self.reauthentication_told {
+            self.reauthentication_told = true;
+            self.reauthentication(Reauthentication::default());
+        }
+    }
+
+    /// What the active network asks of the device's person.
+    fn reauthentication(&mut self, state: Reauthentication) {
+        if state.expired {
+            tracing::warn!(
+                "this device's person has to sign in again; it is out of the network until then"
+            );
+            self.set_active_standing(Standing::NeedsLogin);
+        } else if self.active_standing() == Some(Standing::NeedsLogin) {
+            self.set_active_standing(Standing::Ready);
+        }
+        self.shared.set_reauthentication(state);
     }
 
     async fn on_stop(&mut self, stop: &Stop) {
@@ -1327,6 +1434,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 keypair: &keypair,
                 coordinator: identity.coordinator,
                 socket_hook: socket_hook.as_ref(),
+                endpoints_changed: Some(&self.endpoints_changed),
             })
             .await
         {

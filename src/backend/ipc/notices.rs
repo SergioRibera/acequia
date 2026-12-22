@@ -362,6 +362,41 @@ pub(super) fn analytics(change: &acequia_ipc::analytics::AnalyticsChange) -> Opt
     ))
 }
 
+/// The organization asks this device's person to sign in again.
+pub(super) fn reauthentication(state: crate::backend::types::Reauthentication) -> Notice {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or(0);
+    let days = state
+        .due
+        .map_or(0, |due| due.saturating_sub(now).max(0) / 86_400);
+    let title = if state.expired {
+        t!("reauth-access-expired").to_owned()
+    } else {
+        t!("reauth-access-expires-in", days = days)
+    };
+    let body = match (state.expired, state.sign_in) {
+        (true, true) => t!("reauth-sign-in-to-return"),
+        (true, false) => t!("reauth-admin-has-to-renew"),
+        (false, true) => t!("reauth-sign-in-to-keep"),
+        (false, false) => t!("reauth-ask-admin-before"),
+    };
+    notice(
+        "reauth".to_owned(),
+        &title,
+        body.to_owned(),
+        state.sign_in.then(|| t!("reauth-sign-in")),
+        if state.sign_in {
+            "acequia://sign-in-again".to_owned()
+        } else {
+            "acequia://network".to_owned()
+        },
+        NoticeChannel::Os,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use acequia_core::control::admin::AdminEvent;

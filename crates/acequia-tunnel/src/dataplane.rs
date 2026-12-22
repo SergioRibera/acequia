@@ -13,17 +13,23 @@ mod zudp;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::control::PeerEndpoints;
 use acequia_core::{CoordinatorKey, DeviceId, DevicePublicKey, StaticKeypair};
 use acequia_ipc::PeerPath;
 use acequia_session::SocketHook;
+use tokio::sync::Notify;
 
 use crate::packet::PeerBatch;
 
 pub use self::loopback::{LoopbackHub, LoopbackIo};
 pub use self::zudp::{ZudpDataPlane, ZudpIo, ZudpSettings, ZudpStats};
+
+/// How long the sessions of a replaced key go on when the coordinator did
+/// not say ([`DataPlane::rotate`]).
+pub const KEY_OVERLAP: Duration = Duration::from_secs(600);
 
 /// Why the data plane cannot move packets.
 #[derive(Debug, thiserror::Error)]
@@ -121,6 +127,10 @@ pub struct Attach<'a> {
     /// included): how the host keeps them out of a tunnel that holds the
     /// default route.
     pub socket_hook: Option<&'a SocketHook>,
+    /// Notified when [`DataPlane::local_endpoints`] answers something else
+    /// by the transport's own doing (a socket closed after
+    /// [`DataPlane::rotate`]): time to report them again.
+    pub endpoints_changed: Option<&'a Arc<Notify>>,
 }
 
 /// The coordinator's data-plane relay, the fallback path to peers that
@@ -151,6 +161,24 @@ pub trait DataPlane: Send + Sync + 'static {
         &self,
         attach: Attach<'_>,
     ) -> impl Future<Output = Result<Self::Io, PacketIoError>> + Send;
+
+    /// The device's key was replaced by `keypair`: new sessions
+    /// authenticate with it, and those of the old one go on for up to
+    /// `overlap`, so nothing is lost while peers hear of the new key.
+    /// Nothing to do for transports without keys.
+    ///
+    /// # Errors
+    ///
+    /// [`PacketIoError`] when the transport cannot start with the new key
+    /// (socket bind); the old one goes on.
+    fn rotate(
+        &self,
+        _io: &Self::Io,
+        _keypair: &StaticKeypair,
+        _overlap: Duration,
+    ) -> impl Future<Output = Result<(), PacketIoError>> + Send {
+        std::future::ready(Ok(()))
+    }
 
     /// Underlay addresses peers may reach `io` at, to report to the
     /// coordinator. Empty for transports without sockets.

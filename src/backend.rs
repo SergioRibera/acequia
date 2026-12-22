@@ -304,6 +304,16 @@ pub trait Backend {
                 i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
             })
     }
+    /// How often devices prove their person again, and those due.
+    fn reauthentication(&self) -> Pending<ReauthSettings>;
+    /// Changes it (owners): applied, or a request when another owner has
+    /// to approve it. Devices exempt by name stay as they are.
+    fn set_reauthentication(&self, settings: ReauthSettings) -> Pending<Submitted>;
+    /// Starts a device's period over without its person signing in.
+    fn renew_device(&self, id: DeviceId) -> Pending<()>;
+    /// The sign-in providers of the network in use, by name
+    /// ([`Backend::link_account`] signs in with one).
+    fn sign_in_providers(&self) -> Pending<Vec<String>>;
     fn integrations(&self) -> Pending<IntegrationsSummary>;
     /// Tokens the viewer may list and the ones waiting for approval.
     fn tokens(&self) -> Pending<Tokens>;

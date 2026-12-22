@@ -121,6 +121,35 @@ impl DeviceKeyFile {
         written.map_err(|source| StateError::io("write", &self.path, source))
     }
 
+    /// Writes `key` in the place of whatever the file held, at once: a
+    /// crash leaves the old key or the new one, never neither.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::NewerVersion`] when a newer acequia wrote the file (it
+    /// is left as it is), [`StateError::Io`] when it cannot be written.
+    pub fn replace(&self, key: &StaticKeypair) -> Result<(), StateError> {
+        super::refuse_newer(&self.path, HEADER.as_bytes())?;
+        let mut temporary = self.path.clone().into_os_string();
+        temporary.push(".tmp");
+        let temporary = Self::from(PathBuf::from(temporary));
+        // A temporary file left by a crash is ours to replace.
+        temporary.remove()?;
+        temporary.create(key)?;
+        temporary.rename_to(self)
+    }
+
+    /// Moves the key into the place of `to`, whose key is gone then.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`].
+    pub(super) fn rename_to(&self, to: &Self) -> Result<(), StateError> {
+        fs::rename(&self.path, &to.path)
+            .map_err(|source| StateError::io("replace", &to.path, source))?;
+        super::sync_parent(&to.path)
+    }
+
     /// Deletes the key (logout). A missing file is fine.
     ///
     /// # Errors

@@ -34,11 +34,12 @@ use crate::backend::types::{
     InviteId, InviteInfo, InviteMembership, InviteState, InviteUses, JoinProblem, ListTone,
     Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite, NewProvider, Notice, OrgSettings,
     Peer, PeerAccess, PeerDetail, PeerPath, PendingAction, PickScope, PolicyVersion, PortRange,
-    PostureCheck, PostureItem, Preview, Protocol, Provider, RequestDetail, RequestId,
-    RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind,
-    RuleList, Schedule, SearchHit, SearchResults, Selector, SelfExplanation, Share, ShareId,
-    StaleInfo, Status, Submitted, SwitchOutcome, SwitchProgress, Target, TargetKind, UserDetail,
-    UserId, UserState, UserSummary, Verdict, Warning,
+    PostureCheck, PostureItem, Preview, Protocol, Provider, ReauthDevice, ReauthSettings,
+    Reauthentication, RequestDetail, RequestId, RequestStatus, Role, RoleDetail, RoleMember,
+    RoleSummary, Rule, RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit, SearchResults,
+    Selector, SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted, SwitchOutcome,
+    SwitchProgress, Target, TargetKind, UserDetail, UserId, UserState, UserSummary, Verdict,
+    Warning,
 };
 use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
@@ -211,6 +212,7 @@ struct World {
     revoked_devices: Vec<DeviceId>,
     renamed_devices: Vec<(DeviceId, String)>,
     settings: OrgSettings,
+    reauth: ReauthSettings,
     /// API tokens and webhooks (page 10).
     integrations: integrations::Integrations,
     /// Organization analytics (page 12).
@@ -1212,6 +1214,7 @@ impl World {
             version: "0.1.0".into(),
             registration_problem: None,
             locked: false,
+            reauthentication: Reauthentication::default(),
         };
 
         Self {
@@ -1325,6 +1328,7 @@ impl World {
             join_pending: false,
             revoked_devices: Vec::new(),
             renamed_devices: Vec::new(),
+            reauth: demo_reauth(),
             settings: OrgSettings {
                 posture_stale_hours: 24,
                 request_expiry_days: 7,
@@ -2187,8 +2191,37 @@ impl Backend for MockBackend {
             w.account.email = Some("sergio@acme.example".into());
             w.account.provider = Some(provider);
             w.status.initials = "SR".into();
+            w.status.reauthentication = Reauthentication::default();
             Ok(())
         })
+    }
+
+    fn reauthentication(&self) -> Pending<ReauthSettings> {
+        self.read(|w| w.reauth.clone())
+    }
+
+    fn set_reauthentication(&self, settings: ReauthSettings) -> Pending<Submitted> {
+        self.change(move |w| {
+            if w.integrations.owners > 1 {
+                return Ok(Submitted::Requested {
+                    id: RequestId(w.fresh_id()),
+                    approver: "ana".to_owned(),
+                });
+            }
+            w.reauth = settings;
+            Ok(Submitted::Applied { version: 41 })
+        })
+    }
+
+    fn renew_device(&self, id: DeviceId) -> Pending<()> {
+        self.change(move |w| {
+            w.reauth.devices.retain(|device| device.id != id);
+            Ok(())
+        })
+    }
+
+    fn sign_in_providers(&self) -> Pending<Vec<String>> {
+        self.read(|_| vec!["Google".to_owned(), "GitHub".to_owned()])
     }
 
     fn admin_overview(&self) -> Pending<AdminOverview> {
@@ -3520,6 +3553,30 @@ impl Backend for MockBackend {
     }
 }
 
+/// Every 90 days, told a week before; one device past its date and one
+/// close to it.
+fn demo_reauth() -> ReauthSettings {
+    let device = |id, name: &str, owner: &str, days: i64| ReauthDevice {
+        id: DeviceId(id),
+        name: name.to_owned(),
+        owner: owner.to_owned(),
+        due: analytics::NOW + days * 86_400 + 3_600,
+        expired: days < 0,
+    };
+    ReauthSettings {
+        period_days: 90,
+        warning_days: 7,
+        admin_renews: false,
+        exempt_groups: Vec::new(),
+        exempt_devices: 2,
+        providers: 2,
+        devices: vec![
+            device(901, "pixel-marta", "marta", -3),
+            device(902, "laptop-ana", "ana", 4),
+        ],
+    }
+}
+
 /// Mutable access for scenario tweaks in tests and screenshots.
 impl MockBackend {
     pub fn with_world(&self, edit: impl FnOnce(&mut MockWorld<'_>)) {
@@ -3540,6 +3597,15 @@ impl MockWorld<'_> {
     pub const fn lock_connection(&mut self, on: bool) {
         self.0.status.locked = on;
         self.0.settings.lock_connection = on;
+    }
+    /// The organization asks this device's person to sign in again.
+    pub const fn reauthentication(&mut self, state: Reauthentication) {
+        self.0.status.reauthentication = state;
+    }
+    /// The setting in force, and the devices due.
+    #[must_use]
+    pub fn reauth_settings(&self) -> ReauthSettings {
+        self.0.reauth.clone()
     }
     /// Whether the organization's settings lock the connection.
     #[must_use]

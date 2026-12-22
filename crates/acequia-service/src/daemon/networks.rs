@@ -34,7 +34,7 @@ use acequia_ipc::{
 };
 use acequia_session::Credentials;
 use acequia_tunnel::account::PendingJoin;
-use acequia_tunnel::saved::{self, Aside, AsideError, Probe};
+use acequia_tunnel::saved::{self, Aside, AsideError, Probe, Probed};
 use tokio::time::Instant;
 
 use super::tunnel::Retarget;
@@ -66,7 +66,7 @@ pub(super) struct AsideDone {
 /// How a check of a dormant network ended.
 pub(super) struct CheckDone {
     id: OrgId,
-    result: Result<Probe, AsideError>,
+    result: Result<Probed, AsideError>,
 }
 
 /// The switch under way.
@@ -379,7 +379,7 @@ impl<D: DataPlane> Node<D> {
         let keypair = self.registration_keypair()?;
         let config = self.session_config(
             adding.coordinator,
-            keypair,
+            &keypair.into(),
             adding.coordinators.clone(),
             None,
         );
@@ -687,6 +687,8 @@ impl<D: DataPlane> Node<D> {
         self.dirty = false;
         self.offline.clear();
         self.shared.clear_netmap();
+        self.shared
+            .set_reauthentication(acequia_core::control::Reauthentication::default());
         self.shared.update(|core| {
             core.session = SessionState::Idle;
             core.dns.names = 0;
@@ -771,6 +773,7 @@ impl<D: DataPlane> Node<D> {
                 keypair: &keypair,
                 coordinator: identity.coordinator,
                 socket_hook: Some(&self.underlay.hook()),
+                endpoints_changed: Some(&self.endpoints_changed),
             })
             .await;
         let moved = match (attached, &mut self.tunnel) {
@@ -834,7 +837,7 @@ impl<D: DataPlane> Node<D> {
         }
         let state = self.store.network(id);
         let identity = state.identity().ok().flatten();
-        let keypair = state.device_key().load().ok();
+        let keys = state.device_keys().ok();
         self.saved.remove(position);
         self.checked.remove(&id);
         let removed = self.store.remove(id);
@@ -842,14 +845,13 @@ impl<D: DataPlane> Node<D> {
         removed.map_err(|error| failed(&error))?;
         tracing::info!(network = %id, leave, "network removed");
         self.refresh_domains().await;
-        if leave && let (Some(identity), Some(keypair)) = (identity, keypair) {
+        if leave && let (Some(identity), Some(keys)) = (identity, keys) {
             let coordinator = CoordinatorTarget {
                 address: identity.coordinator,
                 key: identity.coordinator_key,
             };
             let next = next_coordinator_key(&state, coordinator.key);
-            let config =
-                self.session_config(coordinator, keypair, known_coordinators(&state), next);
+            let config = self.session_config(coordinator, &keys, known_coordinators(&state), next);
             self.leaves.spawn(async move {
                 match acequia_session::dormant::leave(&config, identity.device, identity.org_key)
                     .await
@@ -888,6 +890,8 @@ impl<D: DataPlane> Node<D> {
             .map_err(|error| failed(&error))?;
         self.set_want_up(false)?;
         self.shared.clear_netmap();
+        self.shared
+            .set_reauthentication(acequia_core::control::Reauthentication::default());
         self.shared.update(|core| {
             core.login = LoginState::LoggedOut;
             core.last_error = None;
@@ -900,14 +904,15 @@ impl<D: DataPlane> Node<D> {
         Ok(())
     }
 
-    /// Checks a dormant network waiting for approval now.
+    /// Checks a dormant network waiting for approval, or for its person,
+    /// now.
     fn check(&mut self, id: OrgId) -> Result<(), IpcError> {
         let network = self
             .saved
             .iter()
             .find(|network| network.id == id)
             .ok_or(IpcError::Network(NetworkError::Unknown))?;
-        if self.active == Some(id) || network.standing != Standing::Pending {
+        if self.active == Some(id) || !saved::waits(network.standing) {
             return Ok(());
         }
         if self
@@ -923,8 +928,7 @@ impl<D: DataPlane> Node<D> {
 
     fn spawn_check(&mut self, id: OrgId) {
         let state = self.store.network(id);
-        let (Ok(Some(identity)), Ok(keypair)) = (state.identity(), state.device_key().load())
-        else {
+        let (Ok(Some(identity)), Ok(keys)) = (state.identity(), state.device_keys()) else {
             tracing::warn!(network = %id, "a saved network cannot be checked: its identity or key is missing");
             return;
         };
@@ -934,20 +938,21 @@ impl<D: DataPlane> Node<D> {
             key: identity.coordinator_key,
         };
         let next = next_coordinator_key(&state, coordinator.key);
-        let config = self.session_config(coordinator, keypair, known_coordinators(&state), next);
+        let config = self.session_config(coordinator, &keys, known_coordinators(&state), next);
         self.checks.spawn(async move {
             let result = saved::probe(config, &identity).await;
             CheckDone { id, result }
         });
     }
 
-    /// Checks every dormant network waiting for approval.
+    /// Checks every dormant network waiting for approval, or for its
+    /// person.
     pub(super) fn check_pending(&mut self) {
         let due: Vec<OrgId> = self
             .saved
             .iter()
             .filter(|network| {
-                network.standing == Standing::Pending
+                saved::waits(network.standing)
                     && Some(network.id) != self.active
                     && self
                         .checked
@@ -964,25 +969,27 @@ impl<D: DataPlane> Node<D> {
     /// Records what a check found.
     pub(super) fn check_done(&mut self, done: CheckDone) {
         let CheckDone { id, result } = done;
-        let standing = match result {
-            Ok(Probe::Pending) => Standing::Pending,
-            Ok(Probe::Admitted(netmap)) => {
-                if let Some(netmap) = netmap
-                    && let Err(error) = self.store.network(id).save_netmap(&netmap)
-                {
-                    tracing::warn!(error = %error_chain(&error), "the approved network's netmap is not kept");
+        let probe = match result {
+            Ok(probed) => {
+                if let Some(key) = probed.key {
+                    saved::keep_key(&self.store.network(id), key);
                 }
-                Standing::Approved
+                probed.probe
             }
-            Ok(Probe::Refused(reason)) => saved::refused(reason),
             Err(error) => {
                 tracing::info!(network = %id, error = %error_chain(&error), "a saved network could not be checked");
                 return;
             }
         };
-        tracing::info!(network = %id, ?standing, "saved network checked");
+        if let Probe::Admitted(Some(netmap)) = &probe
+            && let Err(error) = self.store.network(id).save_netmap(netmap)
+        {
+            tracing::warn!(error = %error_chain(&error), "the approved network's netmap is not kept");
+        }
         if let Ok(network) = self.saved_mut(id) {
             network.checked_at = Some(saved::now_secs());
+            let standing = saved::standing(&probe, network.standing);
+            tracing::info!(network = %id, ?standing, "saved network checked");
             network.set_standing(standing, saved::now_secs());
         }
         if let Err(error) = self.save_index() {

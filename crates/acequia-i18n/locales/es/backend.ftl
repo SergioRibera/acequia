@@ -276,3 +276,5 @@ error-scan-not-an-invite = el código no es una invitación de acequia
 error-scan-failed = el escáner falló: { $reason }
 backend-from-to = { $from } a { $to }
 backend-organization-keeps-connection-on = Tu organización mantiene esta conexión activa.
+backend-asks-devices-to-prove = Pide volver a iniciar sesión cada { $days } días
+backend-stopped-asking-devices = Dejó de pedir que se vuelva a iniciar sesión
