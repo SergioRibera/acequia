@@ -11,25 +11,32 @@ use crate::model::Timestamp;
 pub(crate) struct ReplicaRow {
     pub(crate) id: ReplicaId,
     pub(crate) address: String,
+    /// Its public control endpoint, when it advertises one.
+    pub(crate) public_address: Option<String>,
 }
 
 impl Tx {
-    /// Registers `id` at `address`, or refreshes its heartbeat.
+    /// Registers `id` at `address` (and its public endpoint), or refreshes
+    /// its heartbeat.
     pub(crate) async fn heartbeat_replica(
         &mut self,
         org: OrgId,
         id: ReplicaId,
         address: &str,
+        public_address: Option<&str>,
         now: Timestamp,
     ) -> Result<(), StoreError> {
         sqlx::query(
-            "INSERT INTO replicas (org, id, address, heartbeat_at) VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (org, id) DO UPDATE SET address = $3, heartbeat_at = $4",
+            "INSERT INTO replicas (org, id, address, heartbeat_at, public_address) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (org, id) DO UPDATE SET address = $3, heartbeat_at = $4, \
+             public_address = $5",
         )
         .bind(org_blob(org))
         .bind(id.0.as_slice())
         .bind(address)
         .bind(now.0)
+        .bind(public_address)
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("register a replica"))?;
@@ -68,16 +75,19 @@ impl Tx {
 
     /// Every registered replica.
     pub(crate) async fn replicas(&mut self, org: OrgId) -> Result<Vec<ReplicaRow>, StoreError> {
-        let rows = sqlx::query("SELECT id, address FROM replicas WHERE org = $1 ORDER BY id")
-            .bind(org_blob(org))
-            .fetch_all(&mut *self.inner)
-            .await
-            .map_err(StoreError::query("list replicas"))?;
+        let rows = sqlx::query(
+            "SELECT id, address, public_address FROM replicas WHERE org = $1 ORDER BY id",
+        )
+        .bind(org_blob(org))
+        .fetch_all(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("list replicas"))?;
         rows.iter()
             .map(|row| {
                 Ok(ReplicaRow {
                     id: ReplicaId(row.get_bytes::<16>("id")?),
                     address: row.get_text("address")?,
+                    public_address: row.get_opt_text("public_address")?,
                 })
             })
             .collect()

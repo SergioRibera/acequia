@@ -157,6 +157,26 @@ test-postgres:
     fi
     cargo test --locked -p acequia-coordinator {{postgres_tests}} -- --nocapture postgres::
 
+# Load and soak test (crates/acequia-coordinator/tests/soak.rs): two
+# replicas over Postgres and `nodes` real node sessions for `secs` seconds
+# of steady state after a registration storm, replica `a` stopped and
+# started again halfway. Postgres as in `test-postgres`; release build.
+# More knobs: ACEQUIA_SOAK_GROUP, ACEQUIA_SOAK_POLICY_SECS,
+# ACEQUIA_SOAK_SAMPLE_SECS, ACEQUIA_SOAK_POOL.
+soak nodes="2000" secs="600":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${ACEQUIA_TEST_POSTGRES:-}" ]; then
+        dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/aqpg.XXXXXX")
+        trap 'pg_ctl -D "$dir/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+        initdb -D "$dir/data" -U postgres --auth=trust >/dev/null
+        pg_ctl -D "$dir/data" -o "-k $dir -c listen_addresses='' -c max_connections=200" -l "$dir/log" -w start >/dev/null
+        export ACEQUIA_TEST_POSTGRES="postgres://postgres@localhost/postgres?host=$dir"
+    fi
+    ulimit -n "$(ulimit -Hn)"
+    ACEQUIA_SOAK_NODES={{nodes}} ACEQUIA_SOAK_SECS={{secs}} \
+        cargo test --locked --release -p acequia-coordinator --test soak -- soak --exact --ignored --nocapture
+
 # Clippy for macOS and Windows from Linux, as istmo checks its desktop
 # backends: checking does not link, so the targets' standard libraries are
 # enough. The toolchain is the stable one of the fenix revision istmo's

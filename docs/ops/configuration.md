@@ -60,6 +60,7 @@ CIDR prefixes such as `10.0.0.0/8` or `::1/128`.
 | `serve.session_timeout_secs` | `60` | `ACEQUIA_COORDINATOR_SERVE__SESSION_TIMEOUT_SECS` | Silence after which a session closes. |
 | `serve.revision_poll_ms` | `1000` | `ACEQUIA_COORDINATOR_SERVE__REVISION_POLL_MS` | Milliseconds between reads of the directory revision (how fast changes reach nodes across replicas). |
 | `serve.advertise` | `serve.listen` when it names one host | `ACEQUIA_COORDINATOR_SERVE__ADVERTISE` | Address other replicas reach this one at. With neither, the replica links to no other. |
+| `serve.advertise_public` | none | `ACEQUIA_COORDINATOR_SERVE__ADVERTISE_PUBLIC` | This replica's public control endpoint (`host[:port]`). Listed to nodes with the other live replicas' and `invite.endpoints`, so a node whose replica goes away reconnects to another. |
 | `serve.replica_heartbeat_secs` | `10` | `ACEQUIA_COORDINATOR_SERVE__REPLICA_HEARTBEAT_SECS` | Heartbeat in the replica registry. |
 | `serve.replica_expiry_secs` | `30` | `ACEQUIA_COORDINATOR_SERVE__REPLICA_EXPIRY_SECS` | A replica silent this long is removed from the registry. |
 | `serve.peer_timeout_secs` | `30` | `ACEQUIA_COORDINATOR_SERVE__PEER_TIMEOUT_SECS` | Transport silence that drops a node or replica link. |

@@ -51,9 +51,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use acequia_core::control::{
-    ClientMessage, DecodeError, Envelope, ProtocolVersion, ReplicaId, ReplicaMessage, ServerMessage,
+    ClientMessage, CoordinatorList, DecodeError, Envelope, ProtocolVersion, ReplicaId,
+    ReplicaMessage, ServerMessage,
 };
-use acequia_core::{DeviceId, DevicePublicKey, OrgId, StaticKeypair};
+use acequia_core::{CoordinatorEndpoint, DeviceId, DevicePublicKey, OrgId, StaticKeypair};
 
 use acequia_dns::Fetcher;
 use bytes::Bytes;
@@ -69,7 +70,8 @@ pub use router::{DeliverError, Router};
 
 use crate::model::Clock;
 use crate::{
-    Affected, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, Coordinator, Dispatch, RefreshScope,
+    Affected, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, Coordinator, Dispatch, LiveReplica,
+    RefreshScope,
 };
 use session::{Input, Session, SessionId};
 use sources::Source;
@@ -183,6 +185,13 @@ pub struct ServerConfig {
     /// address when it names one host. Without one, this replica links to
     /// no other.
     pub advertise: Option<SocketAddr>,
+    /// This replica's public control endpoint, registered with it and
+    /// listed to nodes so they can reconnect to it when another replica
+    /// goes away.
+    pub advertise_public: Option<CoordinatorEndpoint>,
+    /// Public control endpoints every replica lists to nodes after the
+    /// live replicas' own (`[invite] endpoints`).
+    pub public_coordinators: Vec<CoordinatorEndpoint>,
     /// Interval between heartbeats in the replica registry, which is also
     /// when missing links are dialed.
     pub replica_heartbeat: Duration,
@@ -235,6 +244,8 @@ impl Default for ServerConfig {
             session_queue: 64,
             linger: Duration::from_secs(2),
             advertise: None,
+            advertise_public: None,
+            public_coordinators: Vec::new(),
             replica_heartbeat: Duration::from_secs(10),
             replica_expiry: Duration::from_secs(30),
             peer_timeout: Duration::from_secs(30),
@@ -345,6 +356,76 @@ struct Shared<C> {
     enrollments: sources::RateLimit,
     /// Provider logins started per source.
     logins: sources::RateLimit,
+    /// The public control endpoints listed to nodes; replaced (never
+    /// changed in place) when the live replicas change.
+    coordinators: std::sync::RwLock<Arc<CoordinatorList>>,
+}
+
+impl<C> Shared<C> {
+    fn new(
+        coordinator: Arc<Coordinator<C>>,
+        router: Arc<Router>,
+        config: ServerConfig,
+        sender: zudp::ZudpSender,
+        stats: Arc<ServerStats>,
+        relay: Option<Arc<relay::RelayClients>>,
+    ) -> Arc<Self> {
+        let enrollments = sources::RateLimit::new(config.enrollments_per_source, ENROLL_WINDOW);
+        let logins = sources::RateLimit::new(config.logins_per_source, ENROLL_WINDOW);
+        let coordinators = std::sync::RwLock::new(Arc::new(coordinator_list(&config, &[])));
+        Arc::new(Self {
+            coordinator,
+            router,
+            config,
+            sender,
+            stats,
+            relay,
+            exits_down: std::sync::Mutex::default(),
+            redemptions: sources::FailureLimit::new(REDEEM_FAILURES, REDEEM_WINDOW),
+            enrollments,
+            logins,
+            coordinators,
+        })
+    }
+
+    /// The list nodes are told now.
+    fn coordinator_list(&self) -> Arc<CoordinatorList> {
+        match self.coordinators.read() {
+            Ok(list) => Arc::clone(&list),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
+        }
+    }
+
+    /// Lists this replica's public endpoint, the other live replicas' and
+    /// the configured ones, once each; keeps the current list when nothing
+    /// changed, so sessions do not send it again.
+    fn set_coordinators(&self, others: &[LiveReplica]) {
+        let list = coordinator_list(&self.config, others);
+        let mut current = match self.coordinators.write() {
+            Ok(current) => current,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if **current != list {
+            *current = Arc::new(list);
+        }
+    }
+}
+
+/// What a replica lists to nodes: its own public endpoint first, then the
+/// other live replicas' (in id order), then `public_coordinators`.
+fn coordinator_list(config: &ServerConfig, others: &[LiveReplica]) -> CoordinatorList {
+    let mut endpoints: Vec<CoordinatorEndpoint> = Vec::new();
+    let candidates = config
+        .advertise_public
+        .iter()
+        .chain(others.iter().filter_map(|replica| replica.public.as_ref()))
+        .chain(config.public_coordinators.iter());
+    for endpoint in candidates {
+        if endpoints.len() < CoordinatorList::MAX && !endpoints.contains(endpoint) {
+            endpoints.push(endpoint.clone());
+        }
+    }
+    CoordinatorList { endpoints }
 }
 
 /// A bound control server.
@@ -522,20 +603,14 @@ impl<C: Clock + 'static> Server<C> {
         background.spawn(prune_changes(Arc::clone(&coordinator)));
 
         let mut events = socket.events();
-        let enrollments = sources::RateLimit::new(config.enrollments_per_source, ENROLL_WINDOW);
-        let logins = sources::RateLimit::new(config.logins_per_source, ENROLL_WINDOW);
-        let shared = Arc::new(Shared {
+        let shared = Shared::new(
             coordinator,
             router,
             config,
-            sender: socket.sender(),
-            stats: Arc::clone(&stats),
-            relay: relay_clients,
-            exits_down: std::sync::Mutex::default(),
-            redemptions: sources::FailureLimit::new(REDEEM_FAILURES, REDEEM_WINDOW),
-            enrollments,
-            logins,
-        });
+            socket.sender(),
+            Arc::clone(&stats),
+            relay_clients,
+        );
         background.spawn(watch_revision(Arc::clone(&shared)));
         background.spawn(maintain(Arc::clone(&shared)));
         background.spawn(deliver_webhooks(Arc::clone(&shared)));
@@ -1133,7 +1208,12 @@ async fn heartbeat<C: Clock + 'static>(
         ticks.tick().await;
         let live = match shared
             .coordinator
-            .heartbeat_replica(me, address, shared.config.replica_expiry)
+            .heartbeat_replica(
+                me,
+                address,
+                shared.config.advertise_public.as_ref(),
+                shared.config.replica_expiry,
+            )
             .await
         {
             Ok(live) => live,
@@ -1142,13 +1222,19 @@ async fn heartbeat<C: Clock + 'static>(
                 continue;
             }
         };
+        shared.set_coordinators(&live);
         // `live` lists the others; this replica is live too.
         shared
             .coordinator
             .metrics()
             .replicas
             .set_count(live.len() + 1);
-        for (replica, at) in live {
+        for LiveReplica {
+            id: replica,
+            address: at,
+            ..
+        } in live
+        {
             if replica <= me || shared.router.is_linked(replica) {
                 continue;
             }

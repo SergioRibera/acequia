@@ -64,6 +64,8 @@ pub(crate) enum Action {
     PostureRequired(acequia_core::PostureRequired),
     /// The coordinator's relay serves on this port of its host.
     Relay(u16),
+    /// The organization's coordinators, as the connected one lists them.
+    Coordinators(acequia_core::control::CoordinatorList),
 }
 
 /// The answer to a request.
@@ -342,6 +344,7 @@ impl State {
             ServerMessage::Notice(notice) => Ok(vec![Action::Notice(*notice)]),
             ServerMessage::PostureRequired(required) => Ok(vec![Action::PostureRequired(required)]),
             ServerMessage::Relay(offer) => Ok(vec![Action::Relay(offer.port)]),
+            ServerMessage::Coordinators(list) => Ok(vec![Action::Coordinators(list)]),
             ServerMessage::Approval(approval) => Ok(vec![Action::Emit(Event::Approval(approval))]),
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
@@ -952,7 +955,8 @@ mod tests {
                 | Action::Reply(..)
                 | Action::Notice(_)
                 | Action::PostureRequired(_)
-                | Action::Relay(_) => None,
+                | Action::Relay(_)
+                | Action::Coordinators(_) => None,
             })
             .collect()
     }
@@ -967,7 +971,8 @@ mod tests {
                 | Action::Reply(..)
                 | Action::Notice(_)
                 | Action::PostureRequired(_)
-                | Action::Relay(_) => None,
+                | Action::Relay(_)
+                | Action::Coordinators(_) => None,
             })
             .collect()
     }
@@ -1162,7 +1167,8 @@ mod tests {
             | Action::Reply(..)
             | Action::Notice(_)
             | Action::PostureRequired(_)
-            | Action::Relay(_) => None,
+            | Action::Relay(_)
+            | Action::Coordinators(_) => None,
         })
     }
 

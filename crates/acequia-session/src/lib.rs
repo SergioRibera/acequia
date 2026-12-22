@@ -69,6 +69,7 @@ mod reassembly;
 mod resolve;
 mod socket;
 mod state;
+mod targets;
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -82,8 +83,8 @@ use acequia_core::control::{
     OnDemandPeer, PeerEndpoints, Registration,
 };
 use acequia_core::{
-    ApplyError, CoordinatorKey, DeviceId, DeviceName, InviteCode, Netmap, OrgPublicKey, Peer,
-    PeerChanges, SignedDeviceRecord, StaticKeypair, UserId,
+    ApplyError, CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, InviteCode, Netmap,
+    OrgPublicKey, Peer, PeerChanges, SignedDeviceRecord, StaticKeypair, UserId,
 };
 use acequia_core::{PostureReport, PostureRequired};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -122,8 +123,15 @@ pub const fn default_outbound_budget() -> u32 {
 /// Where and how to reach the coordinator.
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
-    /// The coordinator's UDP address.
+    /// The coordinator's UDP address, tried first.
     pub coordinator: SocketAddr,
+    /// The organization's other coordinators, tried in order when the
+    /// current one cannot be reached or its connection ends. The session
+    /// adds the endpoints the coordinator lists
+    /// ([`acequia_core::control::ServerMessage::Coordinators`]) and stays on
+    /// whichever one answers; [`Session::coordinators`] has the current
+    /// list for the host to keep.
+    pub coordinators: Vec<CoordinatorEndpoint>,
     /// The coordinator's transport key; handshakes with any other key fail.
     pub coordinator_key: CoordinatorKey,
     /// This device's static key pair.
@@ -180,6 +188,7 @@ impl SessionConfig {
     ) -> Self {
         Self {
             coordinator,
+            coordinators: Vec::new(),
             coordinator_key,
             keypair,
             keepalive: Duration::from_secs(15),
@@ -478,6 +487,8 @@ pub struct Session {
     task: JoinHandle<()>,
     notices: broadcast::Sender<Notice>,
     required: watch::Receiver<PostureRequired>,
+    coordinators: watch::Receiver<Vec<CoordinatorEndpoint>>,
+    connected: watch::Receiver<Option<SocketAddr>>,
 }
 
 impl Session {
@@ -520,9 +531,14 @@ impl Session {
         let (commands, inbox) = mpsc::channel(64);
         let (notices, _) = broadcast::channel(NOTICE_BUFFER);
         let (required_tx, required) = watch::channel(PostureRequired::default());
+        let targets = targets::Targets::new(config.coordinator, &config.coordinators);
+        let (coordinators_tx, coordinators) = watch::channel(targets.endpoints());
+        let (connected_tx, connected) = watch::channel(None);
         let outlets = driver::Outlets {
             notices: notices.clone(),
             required: required_tx,
+            coordinators: coordinators_tx,
+            connected: connected_tx,
         };
         let driver = driver::Driver::new(config, credentials, held, events, inbox, outlets);
         let task = tokio::spawn(driver.run());
@@ -532,9 +548,28 @@ impl Session {
                 task,
                 notices,
                 required,
+                coordinators,
+                connected,
             },
             receiver,
         )
+    }
+
+    /// The organization's coordinators as this session knows them, in the
+    /// order it tries them: the configured ones and those the coordinator
+    /// listed. Keep them with the identity and pass them back in
+    /// [`SessionConfig::coordinators`], so a restart can reach another
+    /// replica when the first one is gone.
+    #[must_use]
+    pub fn coordinators(&self) -> watch::Receiver<Vec<CoordinatorEndpoint>> {
+        self.coordinators.clone()
+    }
+
+    /// The address of the coordinator the session is connected to, `None`
+    /// between connections.
+    #[must_use]
+    pub fn connected_coordinator(&self) -> watch::Receiver<Option<SocketAddr>> {
+        self.connected.clone()
     }
 
     /// Reports the device's current underlay endpoints (sent now when

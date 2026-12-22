@@ -28,8 +28,8 @@ use acequia_core::control::{
 };
 use acequia_core::control::{ConnectOutcome, LookupKey};
 use acequia_core::{
-    CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap, NetmapVersion,
-    OrgId, OrgPublicKey, StaticKeypair,
+    CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap,
+    NetmapVersion, OrgId, OrgPublicKey, StaticKeypair,
 };
 use acequia_core::{OrgPrefix, OutboundMode};
 use acequia_session::{Credentials, Event, Held, Session, SessionConfig, Stop};
@@ -94,6 +94,7 @@ on_every_backend!(
     unidentified_sessions_make_room_for_nodes,
     migrated_unidentified_sessions_stay_on_the_budget,
     endpoint_floods_are_coalesced,
+    nodes_fail_over_between_replicas,
 );
 
 /// How long a test waits for something that should happen.
@@ -1314,7 +1315,7 @@ async fn a_dying_replica_is_forgotten(h: Harness) {
     let probe = acequia_core::control::ReplicaId([0; 16]);
     let live = h
         .admin
-        .heartbeat_replica(probe, a.addr, Duration::from_secs(30))
+        .heartbeat_replica(probe, a.addr, None, Duration::from_secs(30))
         .await
         .unwrap();
     assert_eq!(live.len(), 1, "{live:?}");
@@ -2184,4 +2185,167 @@ async fn endpoint_floods_are_coalesced(h: Harness) {
     laptop.session.shutdown().await;
     server.session.shutdown().await;
     control.stop().await;
+}
+
+/// A loopback address with a UDP port free right now, so a replica can be
+/// started (and started again) at an address known beforehand.
+fn free_address() -> SocketAddr {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+}
+
+fn public(address: SocketAddr) -> CoordinatorEndpoint {
+    CoordinatorEndpoint::try_from(address).unwrap()
+}
+
+/// A replica listening at `listen`, advertising it to nodes, with a relay.
+fn public_replica(listen: SocketAddr) -> ServerConfig {
+    ServerConfig {
+        listen,
+        advertise_public: Some(public(listen)),
+        relay: Some(0),
+        ..test_config()
+    }
+}
+
+/// Waits until `node` is connected to the coordinator at `address`.
+async fn connected_to(node: &Node, address: SocketAddr) {
+    let mut connected = node.session.connected_coordinator();
+    tokio::time::timeout(PATIENCE, connected.wait_for(|now| *now == Some(address)))
+        .await
+        .expect("the node never connected there")
+        .unwrap();
+}
+
+async fn nodes_fail_over_between_replicas(h: Harness) {
+    let (a_addr, b_addr) = (free_address(), free_address());
+    let a = Control::start_with(&h, public_replica(a_addr)).await;
+    let b = Control::start_with(&h, public_replica(b_addr)).await;
+    a.links_reach(1).await;
+    b.links_reach(1).await;
+
+    // The laptop joins through replica a; the server, on b, may connect to
+    // it, so the laptop holds the server only as an inbound pair.
+    let mut laptop = Node::register(&h, &a, "laptop").await;
+    let mut server = Node::register(&h, &b, "server").await;
+    h.admin
+        .set_policy(&device_permit(server.device, laptop.device))
+        .await
+        .unwrap();
+    let laptop_id = laptop.device;
+    server
+        .netmap_until(|netmap| netmap.peers.contains_key(&laptop_id))
+        .await;
+    // Replica a lists both replicas to the laptop.
+    let mut known = laptop.session.coordinators();
+    tokio::time::timeout(
+        PATIENCE,
+        known.wait_for(|list| list.contains(&public(a_addr)) && list.contains(&public(b_addr))),
+    )
+    .await
+    .expect("the laptop never learned both replicas")
+    .unwrap();
+    connected_to(&laptop, a_addr).await;
+    server
+        .session
+        .report_endpoints(addr("198.51.100.7:4100"))
+        .await
+        .unwrap();
+    let reply = server.session.connect(laptop.device).await.unwrap();
+    assert_eq!(reply.outcome, ConnectOutcome::Delivered);
+    let server_id = server.device;
+    until(&mut laptop.events, |event| match event {
+        Event::Incoming(incoming) if incoming.peer.record.id() == server_id => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // Replica a crashes: the laptop notices by silence and moves to b,
+    // whose relay it is offered, within its timeout and one backoff.
+    let crashed = std::time::Instant::now();
+    a.kill().await;
+    let relay = until(&mut laptop.events, |event| match event {
+        Event::Relay(relay) => Some(relay),
+        _ => None,
+    })
+    .await;
+    let took = crashed.elapsed();
+    assert_eq!(Some(relay), b.relay);
+    assert_eq!(
+        *laptop.session.connected_coordinator().borrow(),
+        Some(b_addr)
+    );
+    assert!(
+        took < b.node_timeout + Duration::from_secs(5),
+        "failing over took {took:?}"
+    );
+
+    // The pair came along: the server's endpoints still reach the laptop.
+    server
+        .session
+        .report_endpoints(addr("198.51.100.8:4100"))
+        .await
+        .unwrap();
+    endpoints_of(&mut laptop, server.device, &addr("198.51.100.8:4100")).await;
+    // So did the netmap: a change arrives as a delta on it.
+    let both = format!(
+        "{}{}",
+        device_permit(server.device, laptop.device),
+        device_permit(laptop.device, server.device)
+    );
+    h.admin.set_policy(&both).await.unwrap();
+    let changes = until(&mut laptop.events, |event| match event {
+        Event::Netmap { netmap, changes } if netmap.peers.contains_key(&server_id) => Some(changes),
+        _ => None,
+    })
+    .await;
+    assert!(
+        changes.is_some(),
+        "the laptop got a snapshot instead of a delta"
+    );
+
+    // Replica a comes back at its address: the laptop stays on b.
+    let a = Control::start_with(&h, public_replica(a_addr)).await;
+    a.links_reach(1).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    while let Ok(event) = laptop.events.try_recv() {
+        assert!(
+            !matches!(event, Event::Disconnected(_) | Event::Relay(_)),
+            "the laptop moved again: {event:?}"
+        );
+    }
+    assert_eq!(
+        *laptop.session.connected_coordinator().borrow(),
+        Some(b_addr)
+    );
+
+    starts_past_a_dead_coordinator(laptop, b, &a).await;
+    server.session.shutdown().await;
+    a.stop().await;
+}
+
+/// A node starting with a dead coordinator (`dead`, killed here) first and
+/// the list it kept reaches the live one, `live`.
+async fn starts_past_a_dead_coordinator(laptop: Node, dead: Control, live: &Control) {
+    let kept = laptop.session.coordinators().borrow().clone();
+    let credentials = laptop.credentials();
+    let config = SessionConfig {
+        coordinators: kept,
+        ..dead.config(laptop.keypair.clone())
+    };
+    laptop.session.shutdown().await;
+    dead.kill().await;
+    let (session, mut events) =
+        Session::start(config, credentials, Some(Netmap::clone(&laptop.netmap)));
+    let relay = until(&mut events, |event| match event {
+        Event::Relay(relay) => Some(relay),
+        _ => None,
+    })
+    .await;
+    assert_eq!(Some(relay), live.relay);
+    assert_eq!(*session.connected_coordinator().borrow(), Some(live.addr));
+
+    session.shutdown().await;
 }

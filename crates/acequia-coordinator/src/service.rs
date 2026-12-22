@@ -44,6 +44,7 @@ pub use login::{CallbackOutcome, CallbackQuery, Enrollment, LOGIN_TTL, MAX_LOGIN
 pub use netmap::{
     Affected, DEFAULT_INCREMENTAL_LIMIT, NetmapCacheStats, NetmapUpdate, PolicyReport,
 };
+pub use replicas::LiveReplica;
 pub use users::ClaimTarget;
 pub use webhooks::{
     DELIVERY_RETENTION_SECS, DeliveryRound, FAILING_NOTICE_AFTER_SECS, HELD_MAX, LEASE_SECS,
