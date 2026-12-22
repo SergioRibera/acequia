@@ -222,7 +222,10 @@ impl AnalyticsStore {
     /// [`StoreError::Query`].
     pub async fn texts(&self, table: &str, column: &str) -> Result<Vec<String>, StoreError> {
         use crate::store::RowExt as _;
-        let valid = |name: &str| name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        let valid = |name: &str| {
+            name.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        };
         if !valid(table) || !valid(column) {
             return Ok(Vec::new());
         }

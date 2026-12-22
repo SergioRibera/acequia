@@ -1358,3 +1358,119 @@ async fn wait_for<T>(what: &str, check: impl AsyncFn() -> Option<T>) -> T {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario read top to bottom"
+)]
+async fn admissions_count_for_the_rule_the_coordinator_tagged() {
+    use acequia_core::control::admin::{AnalyticsDomainsSpec, AnalyticsSettingsSpec};
+    use acequia_core::control::analytics::{DnsLevel, TrafficLevel};
+    use acequia_core::{LocalId, RuleId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start_with(dir.path(), true).await;
+    control
+        .admin
+        .apply_as_operator(Change::AnalyticsSettings(AnalyticsSettingsSpec {
+            dns: DnsLevel::Counts,
+            per_device: false,
+            retention_days: 90,
+            k: 3,
+            purpose: "Ver qué reglas se usan".to_owned(),
+        }))
+        .await
+        .unwrap();
+    control
+        .admin
+        .apply_as_operator(Change::AnalyticsDomains(AnalyticsDomainsSpec {
+            connectivity: true,
+            traffic: TrafficLevel::Counts,
+            policy: true,
+        }))
+        .await
+        .unwrap();
+    control.admin.analytics_settings_from(0).await.unwrap();
+    let hub = LoopbackHub::default();
+    let a = Phone::start(&control, &hub, "phone-a", false).await;
+    let b = Phone::start(&control, &hub, "phone-b", true).await;
+    let (a_id, b_id) = (a.device().await, b.device().await);
+    let rule = RuleId::new(control.admin.org_id(), LocalId::from([7; 16]));
+    // a may send UDP to b's port 9999, by a rule b only learns of as an
+    // on-demand pair when a connects.
+    control
+        .admin
+        .set_policy(&format!(
+            "@rule(\"{rule}\")\n@protocol(\"udp\")\n@ports(\"9999\")\n\
+             permit (principal == Acequia::Device::\"{a_id}\", \
+             action == Acequia::Action::\"connect\", resource == Acequia::Device::\"{b_id}\");\n"
+        ))
+        .await
+        .unwrap();
+    a.wait_peers(1).await;
+    let (a_v6, b_v6) = (
+        OrgPrefix::device_address(a_id),
+        OrgPrefix::device_address(b_id),
+    );
+    // Datagrams until b's open hour counts them for the rule: the engine
+    // counts once the collector's tick turned counting on, and the rule is
+    // named once its tag arrived with the pair.
+    let port = std::cell::Cell::new(40_000_u16);
+    wait_for("an admission counted for the rule", async || {
+        port.set(port.get() + 1);
+        deliver(
+            &a.flow,
+            &ipv6(
+                a_v6,
+                b_v6,
+                ip::proto::UDP,
+                &udp(port.get(), 9999, b"hello b"),
+            ),
+            &b.flow,
+            9999,
+        )
+        .await?;
+        match b.ask(Request::AnalyticsPreview).await {
+            Ok(Reply::AnalyticsPreview(preview)) => preview
+                .open
+                .as_ref()
+                .and_then(|open| open.policy().cloned())
+                .filter(|policy| policy.hits.iter().any(|hit| hit.rule == rule)),
+            _ => None,
+        }
+    })
+    .await;
+    // The served port and the volume are b's too; nothing names a.
+    let preview = match b.ask(Request::AnalyticsPreview).await {
+        Ok(Reply::AnalyticsPreview(preview)) => preview,
+        other => panic!("{other:?}"),
+    };
+    let open = preview.open.unwrap();
+    assert!(
+        open.served_ports()
+            .is_some_and(|ports| ports.ports.iter().any(|port| port.flows > 0)),
+        "{open:?}"
+    );
+    assert!(open.traffic().is_some_and(|t| t.admitted_rule > 0));
+    b.node.close_analytics_hour();
+    let store = control.admin.analytics_store().unwrap();
+    let rule_key: String = rule
+        .local()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    wait_for("the hit stored", async || {
+        store
+            .texts("analytics_metric_hourly", "k1")
+            .await
+            .unwrap()
+            .contains(&rule_key)
+            .then_some(())
+    })
+    .await;
+    a.node.stop().await;
+    b.node.stop().await;
+    control.stop().await;
+}
