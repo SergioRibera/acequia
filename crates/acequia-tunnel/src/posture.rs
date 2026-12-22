@@ -18,14 +18,14 @@ use crate::status::Shared;
 
 /// Updates count as current when installed within this long (desktop:
 /// the package database).
-pub const OS_CURRENT_WITHIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub const OS_CURRENT_WITHIN: Duration = Duration::from_hours(30 * 24);
 
 /// Shortest interval between scheduled posture reports, whatever the
 /// coordinator asks.
 const MIN_REPORT_INTERVAL: Duration = Duration::from_secs(60);
 /// How often the values are collected again to report a change before
 /// the interval ends.
-const RECHECK: Duration = Duration::from_secs(5 * 60);
+const RECHECK: Duration = Duration::from_mins(5);
 
 /// This build's version as a posture value.
 #[must_use]
@@ -62,7 +62,7 @@ impl PostureProbe for ClientOnly {
 /// How old a phone's security patch level may be and still count as
 /// current: Android's security bulletins are monthly, and vendors that
 /// support a phone ship them at least quarterly.
-pub const PATCH_CURRENT_WITHIN: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+pub const PATCH_CURRENT_WITHIN: Duration = Duration::from_hours(90 * 24);
 
 /// What a phone's OS tells an unprivileged app about its protection
 /// (istmo-vpn's `DeviceSecurity`); `None` where it does not say.
@@ -193,7 +193,7 @@ pub async fn report_posture<S>(
         }
         forced = false;
         let wait = if wanted.checks.is_empty() {
-            Duration::from_secs(24 * 60 * 60)
+            Duration::from_hours(24)
         } else {
             interval.min(RECHECK)
         };
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn a_phone_reports_what_its_os_tells_and_nothing_else() {
-        let today = UNIX_EPOCH + Duration::from_secs(20_808 * 86_400);
+        let today = UNIX_EPOCH + Duration::from_hours(20_808 * 24);
         let phone = PhoneSecurity {
             secure_lock: Some(true),
             storage_encrypted: Some(true),

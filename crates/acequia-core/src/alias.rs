@@ -23,7 +23,7 @@ const SIZE: u32 = 1 << (32 - PREFIX_LEN);
 const USABLE: u32 = SIZE - 2;
 
 /// How long a released alias stays reserved for its last device by default.
-pub const DEFAULT_ALIAS_HOLD: Duration = Duration::from_secs(30 * 60);
+pub const DEFAULT_ALIAS_HOLD: Duration = Duration::from_mins(30);
 
 /// Assigns stable IPv4 aliases from `100.64.0.0/10` to devices.
 ///

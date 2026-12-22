@@ -634,7 +634,7 @@ async fn organization(
         .create_invite(NewInvite {
             target: NewInviteTarget::NamedPlaceholder("ana".try_into().expect("a name")),
             max_uses: Some(1),
-            ttl: Duration::from_secs(7 * 86_400),
+            ttl: Duration::from_hours(7 * 24),
             groups: vec![group],
             approval: InviteApproval::None,
         })

@@ -472,11 +472,11 @@ mod tests {
     fn os_current_reads_the_package_database() {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::at(dir.path());
-        let window = Duration::from_secs(30 * 86_400);
+        let window = Duration::from_hours(30 * 24);
         assert_eq!(host.os_current(SystemTime::now(), window), None);
         write(dir.path(), "var/lib/dpkg/status", "Package: x\n");
         assert_eq!(host.os_current(SystemTime::now(), window), Some(true));
-        let later = SystemTime::now() + Duration::from_secs(31 * 86_400);
+        let later = SystemTime::now() + Duration::from_hours(31 * 24);
         assert_eq!(host.os_current(later, window), Some(false));
     }
 }

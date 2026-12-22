@@ -47,7 +47,7 @@ impl Default for ConntrackConfig {
         Self {
             max_flows: 65_536,
             tcp_opening: Duration::from_secs(30),
-            tcp_established: Duration::from_secs(60 * 60),
+            tcp_established: Duration::from_hours(1),
             tcp_closing: Duration::from_secs(10),
             udp_unreplied: Duration::from_secs(30),
             udp_replied: Duration::from_secs(180),
@@ -555,7 +555,7 @@ mod tests {
         assert_eq!(back(&mut ct, peer(1), &other_port, t0), Verdict::Untracked);
 
         // Established: long idle timeout; FIN shortens it.
-        let late = t0 + Duration::from_secs(1800);
+        let late = t0 + Duration::from_mins(30);
         assert_eq!(back(&mut ct, peer(1), &syn_ack, late), Verdict::Tracked);
         let fin = ipv4(
             THEM,
