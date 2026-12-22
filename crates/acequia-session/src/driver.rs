@@ -8,16 +8,20 @@ use std::time::Duration;
 use acequia_core::control::admin::Notice;
 use acequia_core::control::analytics::{AnalyticsPolicy, HourStamp, RuleTags};
 use acequia_core::control::{
-    ClientHello, ClientMessage, DecodeError, EndpointReport, Envelope, Keepalive, ProtocolVersion,
-    RequestId, ResyncReason, ServerMessage,
+    AuthRejection, ClientHello, ClientMessage, DecodeError, EndpointReport, Envelope, Keepalive,
+    NextDeviceKey, ProtocolVersion, RequestId, ResyncReason, ServerMessage,
 };
-use acequia_core::{CoordinatorEndpoint, CoordinatorKey, OrgId, PostureReport, PostureRequired};
+use acequia_core::{
+    CoordinatorEndpoint, CoordinatorKey, DevicePublicKey, OrgId, PostureReport, PostureRequired,
+    StaticKeypair,
+};
 use bytes::Bytes;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
 use zudp::{Keypair, Packet, PeerAddr, PeerEvent, PeerEvents, RawBytes, Zudp, ZudpSocket};
 
 use crate::backoff::Backoff;
+use crate::keys::Keyring;
 use crate::state::{Action, End, LookupStart, Reply, State};
 use crate::targets::Targets;
 use crate::{
@@ -28,8 +32,20 @@ use crate::{
 /// Longest interval between sweeps of idle on-demand pairs.
 const MAX_SWEEP: Duration = Duration::from_secs(60);
 
+/// Longest wait for a quiet moment (no request unanswered, no update half
+/// received) before the connection moves to the device's new key anyway.
+const MOVE_PATIENCE: Duration = Duration::from_secs(10);
+/// How often a due move looks for that moment.
+const MOVE_POLL: Duration = Duration::from_millis(50);
+
 pub(crate) struct Driver {
     config: SessionConfig,
+    /// The device's keys and which one to authenticate with.
+    keys: Keyring,
+    /// The key announced and not answered yet.
+    announced: Option<StaticKeypair>,
+    /// Since when the connection is due to move to the next key.
+    moving: Option<Instant>,
     state: State,
     endpoints: Option<Vec<SocketAddr>>,
     events: mpsc::Sender<Event>,
@@ -90,6 +106,8 @@ pub(crate) struct Connection {
     home: Option<OrgId>,
     last_heard: Instant,
     keepalive_seq: u64,
+    /// The device key it was opened with.
+    pub(crate) key: DevicePublicKey,
     /// The key the coordinator authenticated with.
     presented: Option<CoordinatorKey>,
 }
@@ -105,7 +123,15 @@ impl Driver {
     ) -> Self {
         let state = State::new(credentials, held, config.keypair.device_key(), &config);
         let targets = Targets::new(config.coordinator, &config.coordinators);
+        let keys = Keyring::new(
+            config.keypair.clone(),
+            config.next_keypair.clone(),
+            config.previous_keypair.clone(),
+        );
         Self {
+            keys,
+            announced: None,
+            moving: None,
             targets,
             connected: None,
             coordinators: outlets.coordinators,
@@ -133,6 +159,8 @@ impl Driver {
                 self.connected_out.send_replace(None);
             }
             self.state.connection_lost();
+            self.announced = None;
+            self.moving = None;
             self.fail_waiting(RequestError::Disconnected);
             let reason = match end {
                 End::Stop(reason) => {
@@ -195,6 +223,8 @@ impl Driver {
                 let _gone = reply.send(Err(RequestError::Disconnected));
                 true
             }
+            // The coordinator asks again once connected.
+            Some(Command::RotateKey(_)) => true,
             Some(Command::Posture(report)) => {
                 // Sent once connected.
                 self.posture = Some(report);
@@ -260,14 +290,25 @@ impl Driver {
     /// Runs one connection; also says whether the device got identified, so
     /// the backoff restarts.
     async fn connect(&mut self) -> (End, bool) {
-        let mut connection = match self.open().await {
-            Ok(connection) => connection,
-            Err(end) => return (end, false),
+        let mut connection = loop {
+            let mut connection = match self.open().await {
+                Ok(connection) => connection,
+                Err(end) => return (end, false),
+            };
+            match self.identify(&mut connection).await {
+                Ok(()) => break connection,
+                Err(End::Stop(Stop::Rejected(AuthRejection::KeyMismatch)))
+                    if self.keys.refuse(connection.key) =>
+                {
+                    tracing::debug!("the coordinator has another key of this device; trying it");
+                    connection.close().await;
+                }
+                Err(end) => {
+                    connection.close().await;
+                    return (end, false);
+                }
+            }
         };
-        if let Err(end) = self.identify(&mut connection).await {
-            connection.close().await;
-            return (end, false);
-        }
         let end = self.stream(&mut connection).await;
         connection.close().await;
         (end, true)
@@ -297,7 +338,14 @@ impl Driver {
             );
             return Err(Disconnect::Transport(Arc::new(zudp::Error::Io(error))).into());
         };
-        let connection = match Connection::open_at(&self.config, address, self.state.home()).await {
+        let connection = match Connection::open_at(
+            &self.config,
+            self.keys.candidate(),
+            address,
+            self.state.home(),
+        )
+        .await
+        {
             Err(End::Stop(Stop::CoordinatorKeyMismatch)) if self.targets.len() > 1 => {
                 tracing::warn!("a coordinator presented another key; trying the next one");
                 return Err(Disconnect::Transport(Arc::new(zudp::Error::KeyMismatch)).into());
@@ -333,7 +381,12 @@ impl Driver {
         connection.home = self.state.home();
         connection.send(request).await?;
         let answer = self.receive(connection).await?;
-        for event in self.state.identified(answer)? {
+        let events = self.state.identified(answer)?;
+        if self.keys.accept(connection.key) {
+            tracing::info!("the coordinator knows this device by another of its keys now");
+            self.emit(Event::DeviceKeyChanged(connection.key)).await?;
+        }
+        for event in events {
             self.emit(event).await?;
         }
         Ok(())
@@ -342,18 +395,7 @@ impl Driver {
     /// Netmap updates, endpoint pushes, commands and keepalives until the
     /// connection ends.
     async fn stream(&mut self, connection: &mut Connection) -> End {
-        if let Some(endpoints) = self.endpoints.clone()
-            && let Err(end) = connection
-                .send(ClientMessage::Endpoints(EndpointReport { endpoints }))
-                .await
-        {
-            return end;
-        }
-        // A device re-reports its posture before anything else, so rules
-        // requiring it apply as soon as possible after waking up.
-        if let Some(report) = self.posture.clone()
-            && let Err(end) = connection.send(ClientMessage::Posture(report)).await
-        {
+        if let Err(end) = self.report(connection).await {
             return end;
         }
         let mut keepalive = tokio::time::interval(self.config.keepalive);
@@ -389,11 +431,77 @@ impl Driver {
                     let actions = self.state.sweep(std::time::Instant::now());
                     self.perform(connection, actions).await
                 }
+                () = tokio::time::sleep(MOVE_POLL), if self.moving.is_some() => {
+                    self.move_when_quiet(connection).await
+                }
             };
             if let Err(end) = step {
                 return end;
             }
         }
+    }
+
+    /// What a new connection is told about the device first.
+    async fn report(&self, connection: &Connection) -> Result<(), End> {
+        if let Some(endpoints) = self.endpoints.clone() {
+            connection
+                .send(ClientMessage::Endpoints(EndpointReport { endpoints }))
+                .await?;
+        }
+        // A device re-reports its posture before anything else, so rules
+        // requiring it apply as soon as possible after waking up.
+        if let Some(report) = self.posture.clone() {
+            connection.send(ClientMessage::Posture(report)).await?;
+        }
+        Ok(())
+    }
+
+    /// Moves to the device's next key once nothing is in flight (or the
+    /// wait for that got long): the connection with the new key is opened
+    /// and authenticated before the one with the old key ends, so there is
+    /// no moment without one. If it cannot be, the old one goes on; if the
+    /// coordinator took the new key and the answer was lost, the old one
+    /// ends by itself and the next connection finds out.
+    async fn move_when_quiet(&mut self, connection: &mut Connection) -> Result<(), End> {
+        let quiet =
+            self.waiting.is_empty() && self.analytics_waiting.is_none() && !self.state.receiving();
+        let Some(since) = self.moving else {
+            return Ok(());
+        };
+        if !quiet && since.elapsed() < MOVE_PATIENCE {
+            return Ok(());
+        }
+        self.moving = None;
+        let Some(next) = self.keys.next().cloned() else {
+            return Ok(());
+        };
+        let address = self.connected.unwrap_or(self.config.coordinator);
+        let mut moved =
+            match Connection::open_at(&self.config, &next, address, self.state.home()).await {
+                Ok(moved) => moved,
+                Err(_) => {
+                    tracing::debug!("cannot open a connection with the new key; keeping this one");
+                    return Ok(());
+                }
+            };
+        // The answers of the old connection will not come any more.
+        self.state.connection_lost();
+        self.fail_waiting(RequestError::Disconnected);
+        match self.identify(&mut moved).await {
+            Ok(()) => {}
+            Err(End::Stop(Stop::Rejected(AuthRejection::KeyMismatch))) => {
+                tracing::debug!("the new key is not known to this coordinator");
+                self.keys.forget_next();
+                moved.close().await;
+                return Ok(());
+            }
+            Err(end) => {
+                moved.close().await;
+                return Err(end);
+            }
+        }
+        std::mem::replace(connection, moved).close().await;
+        self.report(connection).await
     }
 
     async fn command(
@@ -486,6 +594,13 @@ impl Driver {
                     .send(ClientMessage::AnalyticsReport(report))
                     .await
             }
+            Some(Command::RotateKey(next)) => {
+                let key = next.device_key();
+                self.announced = Some(next);
+                connection
+                    .send(ClientMessage::NextDeviceKey(NextDeviceKey { key }))
+                    .await
+            }
             Some(Command::ReapplySocketHook(done)) => {
                 if let Some(hook) = &self.config.socket_hook
                     && let Err(error) = connection
@@ -563,6 +678,9 @@ impl Driver {
                         self.emit(Event::NextCoordinatorKey(key)).await?;
                     }
                 }
+                Action::NextDeviceKey(key, accepted) => {
+                    self.next_key_answered(key, accepted).await?;
+                }
                 Action::Coordinators(list) => {
                     if let Some(connected) = self.connected {
                         self.targets.learn(connected, &list);
@@ -572,6 +690,18 @@ impl Driver {
             }
         }
         Ok(())
+    }
+
+    async fn next_key_answered(&mut self, key: DevicePublicKey, accepted: bool) -> Result<(), End> {
+        let Some(next) = self.announced.take_if(|next| next.device_key() == key) else {
+            return Ok(());
+        };
+        if accepted {
+            self.keys.announce(next);
+            self.moving = Some(Instant::now());
+            return Ok(());
+        }
+        self.emit(Event::NextKeyRefused(key)).await
     }
 
     fn reply(&mut self, id: RequestId, reply: Reply) {
@@ -613,19 +743,20 @@ impl Driver {
 impl Connection {
     /// Connects to the coordinator `config` names, pinning its key.
     pub(crate) async fn open(config: &SessionConfig, home: Option<OrgId>) -> Result<Self, End> {
-        Self::open_at(config, config.coordinator, home).await
+        Self::open_at(config, &config.keypair, config.coordinator, home).await
     }
 
-    /// Connects to the coordinator at `coordinator`, pinning the key
-    /// `config` names.
+    /// Connects to the coordinator at `coordinator` as the holder of
+    /// `device`, pinning the key `config` names.
     pub(crate) async fn open_at(
         config: &SessionConfig,
+        device: &StaticKeypair,
         coordinator: SocketAddr,
         home: Option<OrgId>,
     ) -> Result<Self, End> {
         let keypair = Keypair {
-            public: *config.keypair.public(),
-            private: *config.keypair.secret(),
+            public: *device.public(),
+            private: *device.secret(),
         };
         let bind = match (coordinator, config.local_address) {
             (SocketAddr::V4(_), Some(local @ IpAddr::V4(_)))
@@ -673,6 +804,7 @@ impl Connection {
             .peer_remote_static_key(peer)
             .map(CoordinatorKey::from);
         Ok(Self {
+            key: device.device_key(),
             presented,
             socket,
             peer,

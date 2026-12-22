@@ -68,7 +68,6 @@ impl Reassembly {
     }
 
     /// Whether a transfer is in progress.
-    #[cfg(test)]
     pub(crate) const fn in_progress(&self) -> bool {
         self.partial.is_some()
     }

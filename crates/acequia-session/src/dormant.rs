@@ -7,6 +7,9 @@
 //! - [`leave`] authenticates and asks the coordinator to revoke the device
 //!   ([`ClientMessage::Leave`]): "Dar de baja este equipo".
 //!
+//! Both find out which of the device's keys the coordinator has, like a
+//! session does; [`check`] says which one it was.
+//!
 //! Neither may run while a [`crate::Session`] with the same key is up:
 //! the coordinator keeps one session per key, so the second connection
 //! would replace the first.
@@ -14,10 +17,11 @@
 use acequia_core::control::{
     Approval, AuthRejection, AuthResult, Authenticate, ClientMessage, ServerMessage,
 };
-use acequia_core::{DeviceId, OrgPublicKey};
+use acequia_core::{DeviceId, DevicePublicKey, OrgPublicKey};
 
 use crate::driver::Connection;
 use crate::enroll::{AskError, greet};
+use crate::keys::Keyring;
 use crate::{Disconnect, SessionConfig};
 
 /// Where a device stands with its organization.
@@ -30,6 +34,17 @@ pub enum Standing {
     /// The coordinator refused it (revoked, rejected, unknown, another
     /// key).
     Refused(AuthRejection),
+    /// Its person has to prove it is theirs again.
+    Expired,
+}
+
+/// What [`check`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checked {
+    /// Where the device stands.
+    pub standing: Standing,
+    /// The key the coordinator has for it: the device's key from here on.
+    pub key: DevicePublicKey,
 }
 
 /// Authenticates as `device` and reports where it stands, on a connection
@@ -44,11 +59,27 @@ pub async fn check(
     config: &SessionConfig,
     device: DeviceId,
     org_key: OrgPublicKey,
-) -> Result<Standing, AskError> {
-    let mut connection = Connection::open(config, None).await?;
-    let standing = standing(&mut connection, config, device, org_key).await;
-    connection.close().await;
-    standing
+) -> Result<Checked, AskError> {
+    let mut keys = keyring(config);
+    loop {
+        let key = keys.candidate().device_key();
+        let mut connection =
+            Connection::open_at(config, keys.candidate(), config.coordinator, None).await?;
+        let standing = standing(&mut connection, config, device, org_key).await;
+        connection.close().await;
+        match standing? {
+            Standing::Refused(AuthRejection::KeyMismatch) if keys.refuse(key) => {}
+            standing => return Ok(Checked { standing, key }),
+        }
+    }
+}
+
+fn keyring(config: &SessionConfig) -> Keyring {
+    Keyring::new(
+        config.keypair.clone(),
+        config.next_keypair.clone(),
+        config.previous_keypair.clone(),
+    )
 }
 
 /// Authenticates as `device` and asks its coordinator to revoke it. A
@@ -64,10 +95,17 @@ pub async fn leave(
     device: DeviceId,
     org_key: OrgPublicKey,
 ) -> Result<(), AskError> {
-    let mut connection = Connection::open(config, None).await?;
-    let left = depart(&mut connection, config, device, org_key).await;
-    connection.close().await;
-    left
+    let mut keys = keyring(config);
+    loop {
+        let key = keys.candidate().device_key();
+        let mut connection =
+            Connection::open_at(config, keys.candidate(), config.coordinator, None).await?;
+        let left = depart(&mut connection, config, device, org_key).await;
+        connection.close().await;
+        if left? != Some(AuthRejection::KeyMismatch) || !keys.refuse(key) {
+            return Ok(());
+        }
+    }
 }
 
 async fn authenticate(
@@ -114,6 +152,9 @@ async fn standing(
     loop {
         match connection.receive_within(config.timeout).await? {
             ServerMessage::Approval(Approval::Pending) => return Ok(Standing::Pending),
+            ServerMessage::Reauthentication(state) if state.expired => {
+                return Ok(Standing::Expired);
+            }
             ServerMessage::Keepalive(_) | ServerMessage::Notice(_) => {}
             ServerMessage::Auth(AuthResult::Rejected(reason)) => {
                 return Ok(Standing::Refused(reason));
@@ -129,17 +170,14 @@ async fn depart(
     config: &SessionConfig,
     device: DeviceId,
     org_key: OrgPublicKey,
-) -> Result<(), AskError> {
-    if authenticate(connection, config, device, org_key)
-        .await?
-        .is_some()
-    {
-        return Ok(());
+) -> Result<Option<AuthRejection>, AskError> {
+    if let Some(reason) = authenticate(connection, config, device, org_key).await? {
+        return Ok(Some(reason));
     }
     connection.send(ClientMessage::Leave).await?;
     loop {
         match connection.receive_within(config.timeout).await? {
-            ServerMessage::Left | ServerMessage::Auth(AuthResult::Rejected(_)) => return Ok(()),
+            ServerMessage::Left | ServerMessage::Auth(AuthResult::Rejected(_)) => return Ok(None),
             ServerMessage::Error(error) => return Err(AskError::Control(error)),
             // The session's first messages (relay offer, netmap, notices).
             _ => {}

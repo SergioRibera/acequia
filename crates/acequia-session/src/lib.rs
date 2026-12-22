@@ -64,6 +64,7 @@ pub mod enroll;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
+mod keys;
 mod on_demand;
 mod reassembly;
 mod resolve;
@@ -81,11 +82,11 @@ use acequia_core::control::analytics::{AnalyticsPolicy, AnalyticsReport, HourSta
 use acequia_core::control::{
     Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, EnrollVia,
     Incoming, LoginCall, LoginLinked, LoginProof, LoginRejection, LoginReply, LookupKey, OnDemand,
-    OnDemandPeer, PeerEndpoints, Registration,
+    OnDemandPeer, PeerEndpoints, Reauthentication, Registration,
 };
 use acequia_core::{
-    ApplyError, CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, InviteCode, Netmap,
-    OrgPublicKey, Peer, PeerChanges, SignedDeviceRecord, StaticKeypair, UserId,
+    ApplyError, CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey,
+    InviteCode, Netmap, OrgPublicKey, Peer, PeerChanges, SignedDeviceRecord, StaticKeypair, UserId,
 };
 use acequia_core::{PostureReport, PostureRequired};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -143,6 +144,12 @@ pub struct SessionConfig {
     pub next_coordinator_key: Option<CoordinatorKey>,
     /// This device's static key pair.
     pub keypair: StaticKeypair,
+    /// The key pair the device was moving to when it last stopped
+    /// ([`Session::rotate_key`]): tried first.
+    pub next_keypair: Option<StaticKeypair>,
+    /// The key pair before [`Self::keypair`]: tried last, for a coordinator
+    /// restored to before the device replaced it.
+    pub previous_keypair: Option<StaticKeypair>,
     /// Interval between keepalive probes.
     pub keepalive: Duration,
     /// Silence from the coordinator after which the session reconnects.
@@ -203,6 +210,8 @@ impl SessionConfig {
             coordinator_key,
             next_coordinator_key: None,
             keypair,
+            next_keypair: None,
+            previous_keypair: None,
             keepalive: Duration::from_secs(15),
             timeout: Duration::from_secs(45),
             handshake_timeout: Duration::from_secs(5),
@@ -320,6 +329,28 @@ pub enum Event {
     /// one is no longer accepted. Comes before the identification events of
     /// that connection.
     CoordinatorKeyChanged(CoordinatorKey),
+    /// The device's key is due to be replaced: make a key pair, keep it
+    /// where a crash cannot lose it, then hand it to
+    /// [`Session::rotate_key`]. Until then nothing changes.
+    KeyRotationDue {
+        /// How long peers and relays go on accepting the old key after the
+        /// device moved.
+        overlap: Duration,
+    },
+    /// The coordinator does not take this next key (another device has
+    /// it): throw it away. The current one stays.
+    NextKeyRefused(DevicePublicKey),
+    /// The coordinator accepted the device with this key, one of those in
+    /// the configuration or handed to [`Session::rotate_key`]: it is the
+    /// device's key now, the one used so far becomes the previous one.
+    /// Comes before the [`Event::Connected`] of that connection.
+    DeviceKeyChanged(DevicePublicKey),
+    /// Where the proof that the device is its person's stands: when it
+    /// expires, or that it has (then it stays connected without a netmap
+    /// until its person signs in, [`Session::link_login`], or an admin
+    /// renews it). Assume nothing is due after every [`Event::Connected`]
+    /// until this says otherwise.
+    Reauthentication(Reauthentication),
     /// The connection ended; the session reconnects after a backoff.
     Disconnected(Disconnect),
     /// The session ended for good; no more events follow.
@@ -501,6 +532,7 @@ enum Command {
     Posture(PostureReport),
     Analytics(AnalyticsReport, AnalyticsWaiter),
     ReapplySocketHook(oneshot::Sender<()>),
+    RotateKey(StaticKeypair),
     Shutdown,
 }
 
@@ -635,6 +667,19 @@ impl Session {
         let (reply, done) = oneshot::channel();
         self.command(Command::ReapplySocketHook(reply)).await?;
         done.await.map_err(|_| SessionEnded)
+    }
+
+    /// Moves the device to `next` (after [`Event::KeyRotationDue`]):
+    /// announces it, opens a second connection with it and drops the first
+    /// once that one is authenticated ([`Event::DeviceKeyChanged`]). The
+    /// key must already be stored: the coordinator may accept it and the
+    /// answer be lost. Does nothing while disconnected.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionEnded`] when the session stopped.
+    pub async fn rotate_key(&self, next: StaticKeypair) -> Result<(), SessionEnded> {
+        self.command(Command::RotateKey(next)).await
     }
 
     /// Asks the coordinator to introduce this node to `peer`: the peer's

@@ -52,6 +52,8 @@ impl From<Stop> for End {
 /// What the driver does for the state.
 #[derive(Debug)]
 pub(crate) enum Action {
+    /// The coordinator answered about the key the device moves to.
+    NextDeviceKey(DevicePublicKey, bool),
     /// Send this to the coordinator.
     Send(ClientMessage),
     /// Report this to the consumer.
@@ -360,6 +362,15 @@ impl State {
             ServerMessage::AnalyticsPolicy(policy) => Ok(vec![Action::AnalyticsPolicy(policy)]),
             ServerMessage::AnalyticsAck(ack) => Ok(vec![Action::AnalyticsAck(ack.through)]),
             ServerMessage::RuleTags(tags) => Ok(vec![Action::RuleTags(tags)]),
+            ServerMessage::RotateDeviceKey(due) => Ok(vec![Action::Emit(Event::KeyRotationDue {
+                overlap: std::time::Duration::from_secs(due.overlap_secs.into()),
+            })]),
+            ServerMessage::NextDeviceKeyAnswer(answer) => {
+                Ok(vec![Action::NextDeviceKey(answer.key, answer.accepted)])
+            }
+            ServerMessage::Reauthentication(state) => {
+                Ok(vec![Action::Emit(Event::Reauthentication(state))])
+            }
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
             ServerMessage::Auth(AuthResult::Rejected(reason)) => Err(Stop::Rejected(reason).into()),
@@ -379,6 +390,11 @@ impl State {
             have: self.netmap.as_ref().map(|netmap| netmap.version),
             reason,
         })
+    }
+
+    /// Whether an update is half received.
+    pub(crate) fn receiving(&self) -> bool {
+        self.reassembly.in_progress()
     }
 
     /// Starts a [`Connect`] to `peer`, announcing `endpoints`.
@@ -974,7 +990,8 @@ mod tests {
                 | Action::NextCoordinatorKey(_)
                 | Action::AnalyticsPolicy(_)
                 | Action::AnalyticsAck(_)
-                | Action::RuleTags(_) => None,
+                | Action::RuleTags(_)
+                | Action::NextDeviceKey(..) => None,
             })
             .collect()
     }
@@ -994,7 +1011,8 @@ mod tests {
                 | Action::NextCoordinatorKey(_)
                 | Action::AnalyticsPolicy(_)
                 | Action::AnalyticsAck(_)
-                | Action::RuleTags(_) => None,
+                | Action::RuleTags(_)
+                | Action::NextDeviceKey(..) => None,
             })
             .collect()
     }
@@ -1194,7 +1212,8 @@ mod tests {
             | Action::NextCoordinatorKey(_)
             | Action::AnalyticsPolicy(_)
             | Action::AnalyticsAck(_)
-            | Action::RuleTags(_) => None,
+            | Action::RuleTags(_)
+            | Action::NextDeviceKey(..) => None,
         })
     }
 
