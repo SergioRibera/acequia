@@ -270,6 +270,59 @@ impl Platform for IstmoPlatform {
         }
     }
 
+    fn keep_running(
+        &self,
+        on: bool,
+        start_with_system: bool,
+    ) -> PlatformFuture<Result<(), String>> {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            use istmo_autostart::{AutostartOptions, KeepAlive};
+            let Some(client) = self.autostart.clone() else {
+                return Box::pin(async { Err(t!("app-not-available-on-this-system").to_owned()) });
+            };
+            let changed = offload("acequia-autostart", move || async move {
+                let result = if on {
+                    client
+                        .enable(AutostartOptions {
+                            keep_alive: KeepAlive::Always,
+                            ..AutostartOptions::default()
+                        })
+                        .await
+                        .map(drop)
+                } else {
+                    match client.keep_alive().await {
+                        // Nothing kept the app running: the person's own
+                        // choice stands as it is.
+                        Ok(KeepAlive::Off) => Ok(()),
+                        Ok(_) if start_with_system => {
+                            client.enable(AutostartOptions::default()).await.map(drop)
+                        }
+                        Ok(_) => client.disable().await.map(drop),
+                        Err(e) => Err(e),
+                    }
+                };
+                result.map_err(|e| {
+                    log::warn!("keep-alive not changed: {e}");
+                    e.to_string()
+                })
+            });
+            Box::pin(async move {
+                changed
+                    .await
+                    .unwrap_or_else(|_| Err(t!("app-system-didn-t-answer").to_owned()))
+            })
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            log::debug!(
+                "keeping the app running is a desktop setting; asked for {on} \
+                 (start with the system: {start_with_system})"
+            );
+            Box::pin(async { Ok(()) })
+        }
+    }
+
     fn export_text(&self, name: &str, text: String) -> PlatformFuture<Result<Exported, String>> {
         let share = self.share.clone();
         let clipboard = self.clipboard.clone();

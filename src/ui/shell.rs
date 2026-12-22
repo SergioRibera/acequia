@@ -56,6 +56,21 @@ pub trait Platform {
     }
     /// Turns start-at-login on or off; resolves once the OS answered.
     fn set_autostart(&self, on: bool) -> PlatformFuture<Result<(), String>>;
+    /// While the organization keeps the connection on (`on`), the app is
+    /// kept running: started with the system and again whenever it exits.
+    /// Off, a keep-alive this set up gives way to the person's own
+    /// choice, `start_with_system`; without one nothing changes.
+    fn keep_running(
+        &self,
+        on: bool,
+        _start_with_system: bool,
+    ) -> PlatformFuture<Result<(), String>> {
+        if on {
+            self.set_autostart(true)
+        } else {
+            Box::pin(async { Ok(()) })
+        }
+    }
     /// Hands a text file to the system share sheet, or the clipboard where
     /// there is no share sheet; resolves with what happened.
     fn export_text(&self, name: &str, text: String) -> PlatformFuture<Result<Exported, String>>;
@@ -412,9 +427,21 @@ impl Component for Root {
                 crate::ui::store::detach(async move { refresh_now(&backend, store, true).await });
             }
         });
+        // The organization's lock follows the status, however it arrived
+        // (first read, event, refresh): applied once per change.
+        let lock_platform = config.platform.clone();
+        let applied_lock = use_hook(|| Rc::new(std::cell::Cell::new(None::<bool>)));
+        use_side_effect(move || {
+            let Some(locked) = store.status.read().as_ref().map(|s| s.locked) else {
+                return;
+            };
+            if applied_lock.get() != Some(locked) {
+                applied_lock.set(Some(locked));
+                keep_running(&lock_platform, store, locked);
+            }
+        });
         let backend = config.backend.clone();
         let platform = config.platform;
-        let first_platform = platform.clone();
         use_hook(move || {
             let mut status = store.status;
             let mut peers = store.peers;
@@ -429,9 +456,6 @@ impl Component for Root {
                 loop {
                     match status_backend.status().await {
                         Ok(s) => {
-                            if s.locked {
-                                keep_starting(&first_platform, store);
-                            }
                             status.set(Some(s));
                             break;
                         }
@@ -463,11 +487,6 @@ impl Component for Root {
                             // arrive.
                             let missing =
                                 networks.peek().as_ref().is_none_or(|n| n.list.is_empty());
-                            let newly_locked =
-                                s.locked && !status.peek().as_ref().is_some_and(|old| old.locked);
-                            if newly_locked {
-                                keep_starting(&platform, store);
-                            }
                             status.set_if_modified(Some(s));
                             *live.write() += 1;
                             if missing {
@@ -590,29 +609,27 @@ async fn refresh_while_open(backend: BackendHandle, store: Store, focused: State
     }
 }
 
-/// Reads the status (and the peers when `with_peers`) again and bumps
-/// [`Store::live`] so live screens reload. Nothing happens before the
-/// first status or while a toggle follows the connection itself.
-/// While the organization keeps the connection on, the app starts with
-/// the system: turned on here and the setting shown locked.
-fn keep_starting(platform: &PlatformHandle, store: Store) {
+/// While the organization keeps the connection on (`locked`), the app is
+/// kept running: it starts with the system and again whenever it is
+/// closed or killed, and the setting shows locked. Once released, the
+/// person's own "start with the system" applies again; their saved
+/// choice is never overwritten.
+fn keep_running(platform: &PlatformHandle, store: Store, locked: bool) {
     if !platform.autostart_available() {
         return;
     }
-    let mut settings = store.settings;
-    let on = platform.set_autostart(true);
+    let start_with_system = store.settings.peek().autostart;
+    let changed = platform.keep_running(locked, start_with_system);
     crate::ui::store::detach(async move {
-        match on.await {
-            Ok(()) => {
-                if !settings.peek().autostart {
-                    settings.write().autostart = true;
-                }
-            }
-            Err(error) => log::warn!("cannot start with the system: {error}"),
+        if let Err(error) = changed.await {
+            log::warn!("cannot keep the app running ({locked}): {error}");
         }
     });
 }
 
+/// Reads the status (and the peers when `with_peers`) again and bumps
+/// [`Store::live`] so live screens reload. Nothing happens before the
+/// first status or while a toggle follows the connection itself.
 #[expect(
     clippy::future_not_send,
     reason = "a task of the UI executor, which polls it on the window's thread"

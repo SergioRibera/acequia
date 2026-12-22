@@ -42,14 +42,19 @@ fn mock_from_env() -> MockBackend {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(250);
-    MockBackend::new(
+    let mock = MockBackend::new(
         MockConfig::default()
             .scenario(scenario(
                 &std::env::var("ACEQUIA_SCENARIO").unwrap_or_default(),
             ))
             .scale(scale)
             .latency(std::time::Duration::from_millis(latency)),
-    )
+    );
+    // `ACEQUIA_LOCKED=1`: the organization keeps the connection on.
+    if std::env::var("ACEQUIA_LOCKED").is_ok_and(|v| v == "1") {
+        mock.with_world(|w| w.lock_connection(true));
+    }
+    mock
 }
 
 impl App {

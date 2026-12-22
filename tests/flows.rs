@@ -1282,3 +1282,27 @@ fn a_locked_connection_has_no_switch_and_no_logout() {
     ));
     assert!(h.has("Cerrar sesión"), "{:?}", h.texts());
 }
+
+/// A locked connection keeps the app running (started with the system
+/// and again after it is killed); released, the person's own "Iniciar con
+/// el sistema" applies again and was never overwritten.
+#[test]
+fn a_locked_connection_keeps_the_app_running_until_released() {
+    let mut h = Harness::with(opts(Scenario::Member, None), |b| {
+        b.with_world(|w| w.lock_connection(true));
+    });
+    assert_eq!(h.platform.kept.borrow().as_slice(), [(true, true)]);
+
+    h.backend.with_world(|w| w.lock_connection(false));
+    h.backend.set_connection(Connection::Connected);
+    h.wait(100);
+    assert_eq!(
+        h.platform.kept.borrow().as_slice(),
+        [(true, true), (false, true)]
+    );
+    // The same state again changes nothing.
+    h.backend.set_connection(Connection::Connected);
+    h.wait(100);
+    assert_eq!(h.platform.kept.borrow().len(), 2);
+    assert_eq!(h.platform.autostart.get(), None);
+}
