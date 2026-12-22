@@ -11,8 +11,8 @@ use acequia_core::control::admin::{
     UserView, VersionView, WhoAmI,
 };
 use acequia_core::{
-    ChangeRequestId, DeviceId, DeviceName, GroupId, InviteCode, InviteId, InviteLink, Protocol,
-    RuleId, UserId,
+    ChangeRequestId, DeviceId, DeviceName, GroupId, InviteCode, InviteId, InviteLink, PostureCheck,
+    Protocol, RuleId, UserId,
 };
 
 use crate::{AdminCallError, Session};
@@ -50,6 +50,10 @@ calls! {
     /// This device's posture as the coordinator holds it.
     fn my_posture() -> PostureView {
         AdminCall::MyPosture, AdminReply::Posture(view) => *view
+    }
+    /// The posture checks the organization's rules require of this device.
+    fn my_requirements() -> Vec<PostureCheck> {
+        AdminCall::MyRequirements, AdminReply::MyRequirements(checks) => checks
     }
     /// What this device lacks to reach `target` (member view).
     fn explain_self(target: SelfTarget) -> SelfAccess {

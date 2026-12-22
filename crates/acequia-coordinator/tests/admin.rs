@@ -1215,6 +1215,12 @@ async fn posture_reports_move_compliance_and_go_stale(h: Harness) {
         }
     );
 
+    assert_eq!(
+        laptop.session.my_requirements().await.unwrap(),
+        vec![PostureCheck::DiskEncrypted]
+    );
+    assert_eq!(server.session.my_requirements().await.unwrap(), vec![]);
+
     let report = |encrypted| PostureReport {
         values: vec![
             PostureValue::DiskEncrypted(encrypted),

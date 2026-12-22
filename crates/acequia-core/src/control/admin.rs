@@ -8,7 +8,8 @@
 //! a member without roles may only ask about themselves
 //! ([`AdminCall::WhoAmI`], [`AdminCall::ExplainSelf`],
 //! [`AdminCall::MyPosture`], [`AdminCall::ExitAdvertise`],
-//! [`AdminCall::ExitWithdraw`], [`AdminCall::MyAccount`]).
+//! [`AdminCall::ExitWithdraw`], [`AdminCall::MyAccount`],
+//! [`AdminCall::MyRequirements`]).
 //!
 //! Every change of access goes through [`AdminCall::Submit`]: it applies as
 //! one policy version when the acting role has one member, and becomes a
@@ -647,6 +648,10 @@ pub enum AdminCall {
         /// The UTC day, as days since the epoch.
         day: u32,
     },
+    /// The posture checks the enabled rules covering this device require,
+    /// with the versions they name ([`AdminReply::MyRequirements`]).
+    /// Everyone, about their own device.
+    MyRequirements,
 }
 
 /// Groups one invitation may name.
@@ -1826,6 +1831,8 @@ pub enum AdminReply {
     AnalyticsMoreDomains(AnalyticsMoreDomainsView),
     /// [`AdminCall::AnalyticsExportParquet`]: the file.
     AnalyticsParquet(Vec<u8>),
+    /// [`AdminCall::MyRequirements`]: the checks, sorted, each once.
+    MyRequirements(Vec<PostureCheck>),
 }
 
 /// The session's user's account ([`AdminCall::MyAccount`]).
