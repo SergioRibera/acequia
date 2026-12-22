@@ -79,7 +79,7 @@ fn policy(view: &AnalyticsSettingsView) -> AnalyticsPolicy {
     }
 }
 
-fn pin(n: u8) -> [u8; 32] {
+const fn pin(n: u8) -> [u8; 32] {
     [n; 32]
 }
 
@@ -209,8 +209,8 @@ impl Analytics {
         if self.empty || !self.view.spec.dns.counts() {
             return Vec::new();
         }
-        let today = u32::try_from(NOW / 86_400).unwrap_or(0);
-        (from_day..=to_day.min(today - 1))
+        let current = u32::try_from(NOW / 86_400).unwrap_or(0);
+        (from_day..=to_day.min(current - 1))
             .rev()
             .take(30)
             .map(|day| ExportDay {
@@ -288,10 +288,9 @@ impl Analytics {
             };
             let times: Vec<i64> = if by(Dimension::Time) {
                 let first = query.from.div_euclid(bucket) * bucket;
-                (0..)
-                    .map(|n| first + n * bucket)
-                    .take_while(|t| *t < query.to.min(NOW + 1))
-                    .collect()
+                let end = query.to.min(NOW + 1);
+                let count = ((end - first).max(0) + bucket - 1) / bucket;
+                (0..count).map(|n| first + n * bucket).collect()
             } else {
                 vec![query.from]
             };
@@ -454,7 +453,7 @@ impl Analytics {
 
 impl MockWorld<'_> {
     /// Nothing reported yet: the first hour after turning analytics on.
-    pub fn analytics_empty(&mut self) {
+    pub const fn analytics_empty(&mut self) {
         self.0.analytics.empty = true;
     }
 

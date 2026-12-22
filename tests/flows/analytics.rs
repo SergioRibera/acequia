@@ -89,7 +89,10 @@ fn readers_export_a_day_as_csv() {
     h.click("21 de dic.");
     assert!(h.has("Archivo listo"), "{:?}", h.texts());
     let exported = h.platform.exported.borrow().last().cloned().unwrap();
-    assert!(exported.0.ends_with(".csv"), "{exported:?}");
+    assert!(
+        std::path::Path::new(&exported.0).extension() == Some(std::ffi::OsStr::new("csv")),
+        "{exported:?}"
+    );
     assert!(
         exported.1.starts_with("time,group,list,blocked,devices"),
         "{exported:?}"

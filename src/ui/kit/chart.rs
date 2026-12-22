@@ -227,7 +227,7 @@ pub fn heatmap(p: Palette, rows: &[(String, [i64; 24])]) -> Element {
         };
         let target = (0x24_u8, 0x9B_u8, 0x80_u8);
         let mix = |from: u8, to: u8| {
-            let value = f32::from(from) + (f32::from(to) - f32::from(from)) * level;
+            let value = (f32::from(to) - f32::from(from)).mul_add(level, f32::from(from));
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,

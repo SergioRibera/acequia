@@ -1,8 +1,8 @@
-//! Admin, Analítica (docs/analytics.md §8): Q01 Resumen, Q02 DNS, Q03
-//! Dominios bloqueados, Q04 Filtros y listas, Q13 Ajustes and Q14
-//! Exportar; and what members see of it: Q21 (the DNS tab's card), Q22 Lo
-//! que se envía, Q23 (the notice, from the backend) and Q24 Privacidad de
-//! la red.
+//! Admin, Analítica (docs/analytics.md §8), and what members see of it.
+//!
+//! Q01 Resumen, Q02 DNS, Q03 Dominios bloqueados, Q04 Filtros y listas,
+//! Q13 Ajustes and Q14 Exportar; Q21 (the DNS tab's card), Q22 Lo que se
+//! envía, Q23 (the notice, from the backend) and Q24 Privacidad de la red.
 //!
 //! Every chart reads the coordinator's aggregates: cells with fewer than
 //! the organization's `k` people come folded into "Otros", and the
@@ -132,7 +132,7 @@ fn per_key(result: &AnalyticsResult, metric: &str, key: Option<usize>) -> Vec<(S
             None => keys.push((name, value)),
         }
     }
-    keys.sort_by(|a, b| b.1.cmp(&a.1));
+    keys.sort_by_key(|key| std::cmp::Reverse(key.1));
     keys.into_iter()
         .map(|(name, _)| {
             let values = times
@@ -155,7 +155,7 @@ fn per_key(result: &AnalyticsResult, metric: &str, key: Option<usize>) -> Vec<(S
 }
 
 /// The first `SHOWN` series and the rest summed as "Otros".
-fn fold(series: Vec<(String, Vec<i64>)>) -> Vec<(String, Vec<i64>)> {
+fn fold(series: &[(String, Vec<i64>)]) -> Vec<(String, Vec<i64>)> {
     let mut shown: Vec<(String, Vec<i64>)> = series.iter().take(SHOWN).cloned().collect();
     let rest: Vec<&(String, Vec<i64>)> = series.iter().skip(SHOWN).collect();
     if let Some(first) = rest.first() {
@@ -437,7 +437,7 @@ impl Component for DnsCharts {
                 } else {
                     stacked_columns(
                         p,
-                        &[blocked.clone(), allowed],
+                        &[blocked, allowed],
                         &first,
                         &last,
                         |max| t!("analytics-axis-max", max = number(max)),
@@ -477,7 +477,7 @@ impl Component for DnsCharts {
             },
         );
         if let Some(l) = lists.state.read().ready() {
-            let series = fold(per_key(l, "blocked", Some(1)));
+            let series = fold(&per_key(l, "blocked", Some(1)));
             if !series.is_empty() {
                 let (first, last) = span(l);
                 let names: Vec<(String, Color)> = series
@@ -553,7 +553,7 @@ impl Component for DnsCharts {
                     }
                 })
                 .collect();
-            ranked.sort_by(|a, b| b.value.cmp(&a.value));
+            ranked.sort_by_key(|item| std::cmp::Reverse(item.value));
             let mut body = Vec::new();
             if ranked.is_empty() {
                 body.push(hint(t!("analytics-groups-too-small", k = g.k), p).into_element());
@@ -673,7 +673,7 @@ impl Component for AnalyticsDomainsScreen {
                         )
                     })
                     .collect();
-                ranked.sort_by(|a, b| b.1.cmp(&a.1));
+                ranked.sort_by_key(|item| std::cmp::Reverse(item.1));
                 ranked.truncate(TOP_DOMAINS);
                 if ranked.is_empty() {
                     out.push(
@@ -1031,7 +1031,7 @@ impl Component for AnalyticsSettingsScreen {
                                     store.snack(Snack::success(
                                         "analytics",
                                         t!("analytics-requested", approver = approver),
-                                    ))
+                                    ));
                                 }
                                 Ok(Submitted::Updated { .. }) => settings.reload(),
                                 Err(e) => error.set(Some(e.to_string())),
@@ -1179,6 +1179,7 @@ impl Component for AnalyticsExportScreen {
 
 /// Q21: the DNS tab's card of what the organization receives, when it
 /// collects; nothing otherwise.
+#[must_use]
 pub fn dns_card(preview: &AnalyticsPreview, store: Store, p: Palette) -> Option<Element> {
     let policy = preview.policy.as_ref()?;
     let level = policy_level(policy);
@@ -1250,7 +1251,7 @@ fn hour_table(hour: &HourReport, p: Palette) -> Element {
         ];
         for (n, list) in dns.lists.iter().enumerate() {
             body.push(vec![
-                t!("analytics-list-n", n = n + 1).to_owned(),
+                t!("analytics-list-n", n = n + 1),
                 list.blocked.to_string(),
             ]);
         }

@@ -119,7 +119,12 @@ impl AnalyticsRange {
 
     /// A query of `dataset` over this range ending at `now`.
     #[must_use]
-    pub fn query(self, dataset: Dataset, group_by: Vec<Dimension>, now: i64) -> AnalyticsQuery {
+    pub const fn query(
+        self,
+        dataset: Dataset,
+        group_by: Vec<Dimension>,
+        now: i64,
+    ) -> AnalyticsQuery {
         let to = (now / 3_600 + 1) * 3_600;
         let granularity = match dataset {
             Dataset::DnsBlockedDomains | Dataset::DnsDevice => Granularity::Day,
