@@ -26,6 +26,17 @@ impl Tx {
         public_address: Option<&str>,
         now: Timestamp,
     ) -> Result<(), StoreError> {
+        // One process holds an address: whoever registered it before is a
+        // run of this replica that ended without unregistering. Left to
+        // expire, its id would be dialed and answered by this one, against
+        // the rule that only the smaller id dials.
+        sqlx::query("DELETE FROM replicas WHERE org = $1 AND address = $2 AND id <> $3")
+            .bind(org_blob(org))
+            .bind(address)
+            .bind(id.0.as_slice())
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("supersede a replica"))?;
         sqlx::query(
             "INSERT INTO replicas (org, id, address, heartbeat_at, public_address) \
              VALUES ($1, $2, $3, $4, $5) \

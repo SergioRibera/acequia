@@ -1313,9 +1313,10 @@ async fn a_dying_replica_is_forgotten(h: Harness) {
     h.clock.advance(60);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let probe = acequia_core::control::ReplicaId([0; 16]);
+    let addr_elsewhere = SocketAddr::from(([127, 0, 0, 1], 9));
     let live = h
         .admin
-        .heartbeat_replica(probe, a.addr, None, Duration::from_secs(30))
+        .heartbeat_replica(probe, addr_elsewhere, None, Duration::from_secs(30))
         .await
         .unwrap();
     assert_eq!(live.len(), 1, "{live:?}");
