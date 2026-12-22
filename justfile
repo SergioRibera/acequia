@@ -7,6 +7,15 @@ build:
 test:
     cargo test --workspace --all-targets
 
+# Golden vectors of the frozen formats (docs/compatibility.md): append the
+# fixtures of new variants (never rewrites one), and check against `base`
+# that no fixture line changed.
+golden-update:
+    ACEQUIA_UPDATE_GOLDEN=1 cargo test --workspace --all-targets
+
+golden-append-only base="origin/main":
+    scripts/golden-append-only.sh {{base}}
+
 # `just test` in the parts CI runs side by side; together they are every
 # package of the workspace.
 test-group group:
