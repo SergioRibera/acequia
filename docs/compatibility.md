@@ -21,6 +21,7 @@ place because nothing had shipped; from then on they are not.
 | Node state files: `identity`, `prefs`, `netmap`, `on-demand` | magic `acequia-<kind> v1` | `acequia_tunnel::state` | `crates/acequia-tunnel/tests/golden/*.hex`, `crates/acequia-service/tests/golden/*.hex` |
 | Node state file `coordinators` (added after the baseline, 2026-12-22) | `acequia-coordinators v1` | `acequia_tunnel::state::StateDir::coordinators` | `crates/acequia-tunnel/tests/golden/coordinators.hex` |
 | Node state file `next-coordinator-key` (added after the baseline, 2026-12-22) | `acequia-next-coordinator-key v1` | `acequia_tunnel::state::StateDir::next_coordinator_key` | `crates/acequia-tunnel/tests/golden/next_coordinator_key.hex` |
+| Node state file `dns-history` (added after the baseline, 2026-12-22) | `acequia-dns-history v1` | `acequia_tunnel::state::StateDir::dns_history` | `crates/acequia-tunnel/tests/golden/dns_history.hex` |
 | `networks/index`, `networks/active` | `acequia-networks v2`, `acequia-active-network v1` | `acequia_tunnel::state::networks` | `crates/acequia-tunnel/tests/golden/networks_*.hex` |
 | `device.key` | `acequia-device-key v1` | `acequia_tunnel::state::DeviceKeyFile` | `crates/acequia-tunnel/tests/golden/device_key.txt` |
 | `org.key`, `coordinator.key`, `integrations.key` | `acequia-<kind>-key v1` | `acequia_coordinator::keys` | `crates/acequia-coordinator/tests/golden/key_files.txt` |
