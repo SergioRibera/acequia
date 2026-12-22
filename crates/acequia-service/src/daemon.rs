@@ -672,6 +672,7 @@ struct Node<D: DataPlane> {
 
 impl<D: DataPlane> Node<D> {
     async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
+        self.follow_dns_history();
         let mut save = tokio::time::interval(SAVE_INTERVAL);
         save.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
@@ -1991,9 +1992,18 @@ impl<D: DataPlane> Node<D> {
         }
     }
 
+    /// Binds the DNS history to the active network's directory.
+    pub(crate) fn follow_dns_history(&self) {
+        self.shared
+            .dns_history()
+            .follow(self.active.map(|org| self.store.network(org)));
+    }
+
     /// Writes the held netmap and the pairs when they changed.
     fn save(&mut self) {
         self.save_coordinators();
+        self.follow_dns_history();
+        self.shared.dns_history().save_if_due();
         if !self.dirty {
             return;
         }
@@ -2013,6 +2023,7 @@ impl<D: DataPlane> Node<D> {
 
     async fn stop(&mut self) {
         self.save();
+        self.shared.dns_history().save();
         self.stop_session().await;
         self.close_tunnel().await;
         tracing::info!("daemon stopped");

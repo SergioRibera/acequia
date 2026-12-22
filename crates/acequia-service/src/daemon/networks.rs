@@ -261,6 +261,7 @@ impl<D: DataPlane> Node<D> {
             revoked_at: None,
         });
         self.active = Some(org);
+        self.follow_dns_history();
         self.store
             .set_active(self.active)
             .map_err(|error| failed(&error))?;
@@ -626,6 +627,7 @@ impl<D: DataPlane> Node<D> {
 
         self.progress(SwitchStep::Applying);
         self.active = Some(to);
+        self.follow_dns_history();
         let now = saved::now_secs();
         if let Ok(network) = self.saved_mut(to) {
             network.last_active_at = Some(now);
@@ -874,6 +876,7 @@ impl<D: DataPlane> Node<D> {
         self.offline.clear();
         self.blocklists.pin(&std::collections::BTreeSet::new());
         self.active = None;
+        self.follow_dns_history();
         self.identity = None;
         self.net = NetworkPrefs::default();
         self.state = self.store.joining();

@@ -32,6 +32,7 @@ pub mod account;
 pub mod blocklists;
 pub mod dataplane;
 pub mod dns;
+pub mod dns_history;
 pub mod engine;
 pub mod exit;
 pub mod filter;

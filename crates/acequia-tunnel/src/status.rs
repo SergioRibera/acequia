@@ -210,6 +210,7 @@ pub struct Shared {
     probe: RwLock<Option<Arc<dyn TunnelProbe>>>,
     posture: RwLock<PostureState>,
     resolver: Arc<Resolver>,
+    dns_history: crate::dns_history::DnsHistory,
     logs: Arc<LogRing>,
     sink: OnceLock<Arc<dyn EventSink>>,
     status_line: watch::Sender<String>,
@@ -225,10 +226,13 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 
 impl Shared {
     /// The read model starting at `core`, with DNS counters from
-    /// `resolver` and log lines from `logs`.
+    /// `resolver` and log lines from `logs`. The names `resolver` blocks
+    /// are recorded in [`Shared::dns_history`].
     #[must_use]
     pub fn new(core: Core, resolver: Arc<Resolver>, logs: Arc<LogRing>) -> Self {
         let line = status_line(&core, 0);
+        let dns_history = crate::dns_history::DnsHistory::default();
+        resolver.set_block_sink(Some(dns_history.sink()));
         Self {
             core: RwLock::new(core),
             peers: RwLock::default(),
@@ -237,10 +241,17 @@ impl Shared {
             probe: RwLock::new(None),
             posture: RwLock::default(),
             resolver,
+            dns_history,
             logs,
             sink: OnceLock::new(),
             status_line: watch::channel(line).0,
         }
+    }
+
+    /// The names the DNS filter blocked on this device.
+    #[must_use]
+    pub const fn dns_history(&self) -> &crate::dns_history::DnsHistory {
+        &self.dns_history
     }
 
     /// Changes the core state.

@@ -173,6 +173,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.store.save_index(&self.saved)?;
         self.store.set_active(Some(org))?;
         let from = self.active.replace(org);
+        self.follow_dns_history();
         self.publish_networks();
         self.shared.publish_switched(from, Some(org));
         Ok(())
@@ -430,6 +431,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             }
         }
         self.active = Some(to);
+        self.follow_dns_history();
         self.state = target;
         self.net = net;
         let device = self_device(&identity);
@@ -541,6 +543,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.disconnect().await;
         self.leave_network_state();
         self.active = None;
+        self.follow_dns_history();
         self.store
             .set_active(None)
             .map_err(|error| failed(&error))?;

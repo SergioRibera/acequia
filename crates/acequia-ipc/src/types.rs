@@ -16,6 +16,7 @@ use acequia_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{Diagnostics, DiagnosticsRequest};
+use crate::dns_history::{DnsHistoryPage, DnsHistoryQuery};
 
 mod networks;
 
@@ -164,6 +165,17 @@ pub enum Request {
     /// ([`Reply::Diagnostics`]), redacted as
     /// [`crate::diagnostics`] describes.
     Diagnostics(DiagnosticsRequest),
+    /// A page of the names the DNS filter blocked on this device
+    /// ([`Reply::DnsHistory`]); kept on the device only.
+    DnsHistory(DnsHistoryQuery),
+    /// Forget the names the DNS filter blocked, in memory and on disk.
+    ClearDnsHistory,
+    /// Start or stop recording the names the DNS filter blocks (on by
+    /// default); stopping also forgets what was recorded.
+    RecordDnsHistory {
+        /// Record them.
+        record: bool,
+    },
 }
 
 impl Request {
@@ -196,7 +208,12 @@ impl Request {
             | Self::RenameNetwork { .. }
             | Self::RemoveNetwork { .. } => Access::Change,
             Self::SetOperator { .. } => Access::Admin,
-            Self::Admin(_) | Self::Posture | Self::LinkLogin(_) => Access::Account,
+            Self::Admin(_)
+            | Self::Posture
+            | Self::LinkLogin(_)
+            | Self::DnsHistory(_)
+            | Self::ClearDnsHistory
+            | Self::RecordDnsHistory { .. } => Access::Account,
         }
     }
 
@@ -269,6 +286,9 @@ impl Request {
             Self::Ping { .. } => "ping",
             Self::Metrics => "metrics",
             Self::Diagnostics(_) => "diagnostics",
+            Self::DnsHistory(_) => "dns-history",
+            Self::ClearDnsHistory => "clear-dns-history",
+            Self::RecordDnsHistory { .. } => "record-dns-history",
         }
     }
 }
@@ -740,6 +760,8 @@ pub enum Reply {
     Metrics(Option<Box<TunnelMetrics>>),
     /// For [`Request::Diagnostics`].
     Diagnostics(Box<Diagnostics>),
+    /// For [`Request::DnsHistory`].
+    DnsHistory(Box<DnsHistoryPage>),
 }
 
 /// Counters of the tunnel since it came up, for `acequia status
@@ -1450,6 +1472,18 @@ mod tests {
         assert_eq!(Request::Logs { lines: 1 }.access(), Access::Read);
         assert_eq!(Request::Up.access(), Access::Change);
         assert_eq!(Request::Logout.access(), Access::Change);
+        // The blocked names reveal browsing: the operator's, not anyone's.
+        let page = crate::dns_history::DnsHistoryQuery {
+            offset: 0,
+            limit: 10,
+            search: None,
+        };
+        assert_eq!(Request::DnsHistory(page).access(), Access::Account);
+        assert_eq!(Request::ClearDnsHistory.access(), Access::Account);
+        assert_eq!(
+            Request::RecordDnsHistory { record: false }.access(),
+            Access::Account
+        );
         assert_eq!(
             Request::Enrollment(Box::default()).access(),
             Access::Register
