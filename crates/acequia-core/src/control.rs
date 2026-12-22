@@ -23,6 +23,7 @@
 //! silent past its timeout.
 
 pub mod admin;
+pub mod analytics;
 mod chunk;
 mod codec;
 pub mod login;
@@ -148,6 +149,10 @@ pub enum ClientMessage {
     /// [`ServerMessage::Left`] and ends the session. Sent only on an
     /// identified session.
     Leave,
+    /// Closed hours of analytics, oldest first; answered with
+    /// [`ServerMessage::AnalyticsAck`] once stored. Sent only to a
+    /// coordinator that pushed an [`ServerMessage::AnalyticsPolicy`].
+    AnalyticsReport(analytics::AnalyticsReport),
 }
 
 /// Messages the coordinator sends to a node.
@@ -216,6 +221,11 @@ pub enum ServerMessage {
     /// reaches the replicas once they serve with it. Sent after
     /// identification while a rotation is under way.
     NextCoordinatorKey(NextCoordinatorKey),
+    /// What the organization collects; sent after identification and
+    /// whenever it changes. Older nodes skip it and never report.
+    AnalyticsPolicy(analytics::AnalyticsPolicy),
+    /// Answers [`ClientMessage::AnalyticsReport`]: its hours are stored.
+    AnalyticsAck(analytics::AnalyticsAck),
 }
 
 /// The transport key the coordinators move to

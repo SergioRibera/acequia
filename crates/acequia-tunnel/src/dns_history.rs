@@ -245,6 +245,7 @@ mod tests {
         history.sink().blocked(&BlockEvent {
             name,
             source: &BlockSource::List("https://lists.example".into()),
+            pin: None,
             at: SystemTime::now(),
         });
     }

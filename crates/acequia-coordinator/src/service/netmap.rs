@@ -474,6 +474,11 @@ pub(super) struct Built {
 }
 
 impl Snapshot {
+    /// Names of the organization's groups.
+    pub(super) const fn group_names(&self) -> &HashMap<GroupId, String> {
+        &self.group_names
+    }
+
     /// The revision the snapshot is at.
     pub(super) const fn revision(&self) -> u64 {
         self.revision

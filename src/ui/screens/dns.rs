@@ -42,6 +42,7 @@ impl Component for DnsScreen {
         let p = use_look().palette;
         let store = use_store();
         let dns = use_live_load(|b| b.dns());
+        let preview = use_live_load(|b| b.analytics_preview());
         let backend = use_backend();
         let platform = crate::ui::shell::use_platform();
         let confirm = use_state(|| false);
@@ -64,6 +65,15 @@ impl Component for DnsScreen {
                 )
             },
         );
+        let mut body = body;
+        if let Some(card) = preview
+            .state
+            .read()
+            .ready()
+            .and_then(|preview| super::analytics::dns_card(preview, store, p))
+        {
+            body.push(card);
+        }
         page(root_header(store), body, None).maybe(*confirm.read(), |r| {
             r.child(clear_dialog(
                 confirm,

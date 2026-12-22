@@ -259,6 +259,35 @@ pub trait Backend {
 
     // ----- admin: integrations (design/integrations.md) -----
     /// What the Integraciones row and hub show for the viewer's roles.
+    /// The organization's analytics settings (owners, network admins,
+    /// auditors).
+    fn analytics_settings(&self) -> Pending<AnalyticsSettingsView>;
+    /// Runs an analytics query; an audited read.
+    fn analytics_query(&self, query: AnalyticsQuery) -> Pending<AnalyticsResult>;
+    /// Closed days of a dataset with data, between two UTC days.
+    fn analytics_exports(
+        &self,
+        dataset: Dataset,
+        from_day: u32,
+        to_day: u32,
+    ) -> Pending<Vec<ExportDay>>;
+    /// One closed day of a dataset as CSV; an audited export.
+    fn analytics_export(&self, dataset: Dataset, day: u32) -> Pending<String>;
+    /// Replaces the analytics settings (owners): applied at once when it
+    /// only collects less or the caller is the only owner, a request
+    /// otherwise.
+    fn set_analytics(&self, spec: AnalyticsSettingsSpec) -> Pending<Submitted>;
+    /// What this device collects and sends its organization.
+    fn analytics_preview(&self) -> Pending<AnalyticsPreview>;
+    /// Now, as Unix seconds, for the ranges of analytics queries (the
+    /// mock answers its boards' fixed moment).
+    fn analytics_now(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            })
+    }
     fn integrations(&self) -> Pending<IntegrationsSummary>;
     /// Tokens the viewer may list and the ones waiting for approval.
     fn tokens(&self) -> Pending<Tokens>;

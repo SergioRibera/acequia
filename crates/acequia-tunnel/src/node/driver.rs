@@ -323,6 +323,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         ));
         let core = initial_core(identity.as_ref(), &prefs, &net);
         let shared = Arc::new(Shared::new(core, Arc::clone(&resolver), logs));
+        shared.analytics().set_limits(config.analytics);
         shared.set_sink(sink);
         #[cfg(feature = "fetch")]
         let blocklists = config
@@ -637,7 +638,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::Diagnostics(_)
             | Request::DnsHistory(_)
             | Request::ClearDnsHistory
-            | Request::RecordDnsHistory { .. } => Err(IpcError::Malformed),
+            | Request::RecordDnsHistory { .. }
+            | Request::AnalyticsPreview => Err(IpcError::Malformed),
         }
     }
 
@@ -866,7 +868,10 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.dirty = false;
         #[cfg(feature = "fetch")]
         if let Some(lists) = &self.blocklists {
-            lists.pin(&std::collections::BTreeSet::new());
+            lists.pin(
+                &std::collections::BTreeSet::new(),
+                &std::collections::BTreeSet::new(),
+            );
         }
         self.shared.clear_netmap();
         self.shared.update(|core| {
@@ -974,6 +979,10 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             Arc::clone(&self.shared),
             Arc::clone(&self.posture),
             Arc::clone(&self.posture_wake),
+        ));
+        self.session_tasks.spawn(crate::analytics::report_analytics(
+            Arc::clone(&session),
+            Arc::clone(&self.shared),
         ));
         self.session = Some(session);
         self.identified = false;
@@ -1246,7 +1255,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         if (changes.rebuilt || changes.netmap)
             && let Some(lists) = &self.blocklists
         {
-            lists.pin(&view.dns.blocklists);
+            lists.pin(&view.dns.blocklists, &view.dns.allowed);
         }
         let peers = self.mesh.peers();
         self.shared
@@ -1812,15 +1821,16 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
 
     /// Binds the DNS history to the active network's directory.
     pub(super) fn follow_dns_history(&self) {
-        self.shared
-            .dns_history()
-            .follow(self.active.map(|org| self.store.network(org)));
+        let dir = self.active.map(|org| self.store.network(org));
+        self.shared.analytics().follow(dir.clone());
+        self.shared.dns_history().follow(dir);
     }
 
     fn save(&mut self) {
         self.save_coordinators();
         self.follow_dns_history();
         self.shared.dns_history().save_if_due();
+        self.shared.tick_analytics();
         if !self.dirty {
             return;
         }
@@ -1840,6 +1850,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
     async fn stop(&mut self) {
         self.save();
         self.shared.dns_history().save();
+        self.shared.analytics().save();
         self.stop_session().await;
         self.close_tunnel();
         self.set_tunnel(TunnelState::Down);

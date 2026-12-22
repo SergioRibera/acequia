@@ -56,19 +56,33 @@ struct Control {
 
 impl Control {
     async fn start(dir: &std::path::Path) -> Self {
+        Self::start_with(dir, false).await
+    }
+
+    /// A coordinator; with `analytics`, keeping an analytics store it
+    /// flushes every 100 ms.
+    async fn start_with(dir: &std::path::Path, analytics: bool) -> Self {
         let store = Store::connect("sqlite::memory:", 1).await.unwrap();
         store.migrate().await.unwrap();
         let key_file = OrgKeyFile::from(dir.join("coordinator").join("org.key"));
-        let admin = Arc::new(
-            Coordinator::init(
-                store,
-                OrgDomain::try_from("acme.example").unwrap(),
-                &key_file,
-                SystemClock,
-            )
-            .await
-            .unwrap(),
-        );
+        let mut admin = Coordinator::init(
+            store,
+            OrgDomain::try_from("acme.example").unwrap(),
+            &key_file,
+            SystemClock,
+        )
+        .await
+        .unwrap();
+        if analytics {
+            let store =
+                acequia_coordinator::analytics::AnalyticsStore::connect("sqlite::memory:", 1)
+                    .await
+                    .unwrap();
+            store.migrate().await.unwrap();
+            admin = admin.with_analytics(store);
+            admin.refresh_analytics_policy().await.unwrap();
+        }
+        let admin = Arc::new(admin);
         let key = StaticKeypair::generate().unwrap();
         let server = Server::bind(
             Arc::clone(&admin),
@@ -78,6 +92,7 @@ impl Control {
                 session_timeout: Duration::from_secs(60),
                 revision_poll: Duration::from_millis(50),
                 linger: Duration::from_millis(300),
+                analytics_flush: Duration::from_millis(100),
                 ..ServerConfig::default()
             },
         )
@@ -221,6 +236,8 @@ impl Phone {
         };
         let mut config = NodeConfig::mobile(dir.path().join("state"));
         config.blocklists = blocklists(dir.path());
+        // Reports are sent as soon as an hour closes.
+        config.analytics.send_delay_max = Duration::ZERO;
         let host = SecuredHost {
             memory: MemoryHost(Arc::clone(&flow)),
             security,
@@ -1171,4 +1188,173 @@ async fn a_locked_phone_refuses_to_turn_off() {
 
     phone.node.stop().await;
     control.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario read top to bottom"
+)]
+async fn phones_report_blocked_lookups_to_their_organization() {
+    use acequia_core::control::admin::AnalyticsSettingsSpec;
+    use acequia_core::control::analytics::DnsLevel;
+
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start_with(dir.path(), true).await;
+    control
+        .admin
+        .apply_as_operator(Change::AnalyticsSettings(AnalyticsSettingsSpec {
+            dns: DnsLevel::CountsAndDomains,
+            per_device: false,
+            retention_days: 90,
+            k: 3,
+            purpose: "Ver qué bloquea el filtro".to_owned(),
+        }))
+        .await
+        .unwrap();
+    // Already in force: the test cannot wait for the next hour (or a day
+    // for names).
+    control.admin.analytics_settings_from(0).await.unwrap();
+    let hub = LoopbackHub::default();
+    let list: &'static [u8] = b"ads.example\n";
+    let url = serve_list(list).await;
+    let lists = |dir: &std::path::Path| {
+        Some(BlocklistConfig {
+            cache_dir: dir.join("blocklists"),
+            max_list_bytes: 1 << 20,
+            max_rules: Some(16),
+            from_private: true,
+        })
+    };
+    let phone = Phone::start_with(
+        &control,
+        &hub,
+        "phone-a",
+        false,
+        lists,
+        PhoneSecurity::default(),
+    )
+    .await;
+    let group = control
+        .admin
+        .create_group(GroupName::try_from("phones").unwrap(), BTreeSet::new())
+        .await
+        .unwrap();
+    control
+        .admin
+        .add_device_to_group(phone.device().await, group.id)
+        .await
+        .unwrap();
+    control
+        .admin
+        .assign_blocklist(
+            group.id,
+            &url,
+            BlocklistFormat::Domains,
+            Some(*blake3::hash(list).as_bytes()),
+        )
+        .await
+        .unwrap();
+    phone
+        .dns_until("loaded the list", |dns| {
+            dns.blocklists.first().is_some_and(|list| list.loaded)
+        })
+        .await;
+    phone
+        .status_until("up", |status| {
+            matches!(status.tunnel, TunnelState::Up { .. })
+        })
+        .await;
+    // The phone heard what its organization collects.
+    let preview = wait_for("the analytics policy", async || {
+        match phone.ask(Request::AnalyticsPreview).await {
+            Ok(Reply::AnalyticsPreview(preview)) if preview.policy.is_some() => Some(preview),
+            _ => None,
+        }
+    })
+    .await;
+    assert_eq!(
+        preview.policy.as_ref().unwrap().purpose,
+        "Ver qué bloquea el filtro"
+    );
+
+    assert_eq!(
+        phone.resolve_a("ads.example.").await,
+        [Ipv4Addr::UNSPECIFIED]
+    );
+    // What will be sent: the blocked lookup by its list, and the name.
+    let preview = match phone.ask(Request::AnalyticsPreview).await {
+        Ok(Reply::AnalyticsPreview(preview)) => preview,
+        other => panic!("{other:?}"),
+    };
+    let open = preview.open.unwrap();
+    assert_eq!(open.dns().unwrap().lists[0].blocked, 1);
+    assert_eq!(open.dns_domains().unwrap().domains[0].name, "ads.example");
+
+    phone.node.close_analytics_hour();
+    let store = control.admin.analytics_store().unwrap();
+    wait_for("the hour stored", async || {
+        (store
+            .org_total("analytics_dns_hourly", "blocked")
+            .await
+            .unwrap()
+            >= 1)
+            .then_some(())
+    })
+    .await;
+    // Only the blocked name, never another name the phone asked.
+    let names = store
+        .texts("analytics_dns_domain_daily", "domain")
+        .await
+        .unwrap();
+    assert_ne!(names, Vec::<String>::new());
+    assert!(names.iter().all(|name| name == "ads.example"), "{names:?}");
+    // Acknowledged: the phone holds nothing more to send.
+    wait_for("the ack", async || {
+        match phone.ask(Request::AnalyticsPreview).await {
+            Ok(Reply::AnalyticsPreview(preview)) if preview.buffered.is_empty() => Some(()),
+            _ => None,
+        }
+    })
+    .await;
+    phone.node.stop().await;
+    control.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_coordinator_without_analytics_gets_no_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let hub = LoopbackHub::default();
+    let phone = Phone::start(&control, &hub, "phone-a", false).await;
+    phone
+        .status_until("up", |status| {
+            matches!(status.tunnel, TunnelState::Up { .. })
+        })
+        .await;
+    phone.node.close_analytics_hour();
+    match phone.ask(Request::AnalyticsPreview).await {
+        Ok(Reply::AnalyticsPreview(preview)) => {
+            assert!(preview.policy.is_none());
+            assert!(preview.open.is_none() && preview.buffered.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    phone.node.stop().await;
+    control.stop().await;
+}
+
+/// Polls `check` until it gives a value, at most [`PATIENCE`].
+async fn wait_for<T>(what: &str, check: impl AsyncFn() -> Option<T>) -> T {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        if let Some(value) = check().await {
+            return value;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

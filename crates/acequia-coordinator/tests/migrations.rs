@@ -280,7 +280,13 @@ fn shipped_migrations_never_change() {
     use acequia_core::golden::{self, Form};
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
     let mut entries = Vec::new();
-    for backend in ["sqlite", "postgres"] {
+    // The directory schema, then the analytics store's.
+    for backend in [
+        "sqlite",
+        "postgres",
+        "analytics/sqlite",
+        "analytics/postgres",
+    ] {
         let mut files: Vec<PathBuf> = std::fs::read_dir(root.join(backend))
             .unwrap()
             .map(|entry| entry.unwrap().path())

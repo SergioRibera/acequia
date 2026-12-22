@@ -5,6 +5,7 @@
 //! each device receives ([`Coordinator::sync`]). Replicas share nothing but
 //! the database and the organization key file ([`keys`]).
 
+pub mod analytics;
 pub mod api;
 pub mod backup;
 pub mod config;

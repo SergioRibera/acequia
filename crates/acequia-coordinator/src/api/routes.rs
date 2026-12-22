@@ -53,6 +53,13 @@ pub(crate) enum Route {
     Webhooks,
     Webhook(LocalOf),
     WebhookDeliveries(LocalOf),
+    AnalyticsDatasets,
+    AnalyticsQuery,
+    AnalyticsSettings,
+    AnalyticsCoverage,
+    AnalyticsExports,
+    /// A dataset's day (days since the epoch).
+    AnalyticsExport(acequia_core::control::admin::Dataset, u32),
 }
 
 impl Route {
@@ -96,6 +103,20 @@ impl Route {
             ["webhooks"] => pick(Self::Webhooks, get),
             ["webhooks", id] => pick(Self::Webhook(local(id)?), get),
             ["webhooks", id, "deliveries"] => pick(Self::WebhookDeliveries(local(id)?), get),
+            ["analytics", "datasets"] => pick(Self::AnalyticsDatasets, get),
+            ["analytics", "query"] => pick(Self::AnalyticsQuery, get),
+            ["analytics", "settings"] => pick(Self::AnalyticsSettings, get),
+            ["analytics", "coverage"] => pick(Self::AnalyticsCoverage, get),
+            ["analytics", "exports"] => pick(Self::AnalyticsExports, get),
+            ["analytics", "exports", dataset, file] => {
+                let dataset = dataset.parse().map_err(|_| Fail::not_found())?;
+                let day = file
+                    .strip_suffix(".csv")
+                    .and_then(super::analytics::parse_rfc3339)
+                    .and_then(|secs| u32::try_from(secs.div_euclid(86_400)).ok())
+                    .ok_or_else(Fail::not_found)?;
+                pick(Self::AnalyticsExport(dataset, day), get)
+            }
             _ => Err(Fail::not_found()),
         }
     }
@@ -127,6 +148,12 @@ impl Route {
             Self::Webhooks => "/api/v1/webhooks",
             Self::Webhook(_) => "/api/v1/webhooks/{id}",
             Self::WebhookDeliveries(_) => "/api/v1/webhooks/{id}/deliveries",
+            Self::AnalyticsDatasets => "/api/v1/analytics/datasets",
+            Self::AnalyticsQuery => "/api/v1/analytics/query",
+            Self::AnalyticsSettings => "/api/v1/analytics/settings",
+            Self::AnalyticsCoverage => "/api/v1/analytics/coverage",
+            Self::AnalyticsExports => "/api/v1/analytics/exports",
+            Self::AnalyticsExport(..) => "/api/v1/analytics/exports/{dataset}/{date}.csv",
         }
     }
 
@@ -152,6 +179,11 @@ impl Route {
             | Self::Webhooks
             | Self::Webhook(_)
             | Self::WebhookDeliveries(_) => Scope::AuditRead,
+            Self::AnalyticsDatasets
+            | Self::AnalyticsQuery
+            | Self::AnalyticsSettings
+            | Self::AnalyticsCoverage => Scope::AnalyticsRead,
+            Self::AnalyticsExports | Self::AnalyticsExport(..) => Scope::AnalyticsExport,
         })
     }
 }
@@ -189,20 +221,34 @@ pub(super) async fn dispatch<C: Clock>(
         Route::Webhooks => list_webhooks(ctx).await,
         Route::Webhook(local) => get_webhook(ctx, Id::new(org, local)).await,
         Route::WebhookDeliveries(local) => webhook_deliveries(ctx, Id::new(org, local)).await,
+        Route::AnalyticsDatasets => super::analytics::datasets(ctx).await,
+        Route::AnalyticsQuery => super::analytics::query(ctx).await,
+        Route::AnalyticsSettings => super::analytics::settings(ctx).await,
+        Route::AnalyticsCoverage => super::analytics::coverage(ctx).await,
+        Route::AnalyticsExports => super::analytics::exports(ctx).await,
+        Route::AnalyticsExport(dataset, day) => super::analytics::export(ctx, dataset, day).await,
     }
 }
 
 /// Runs an admin call as the token, exactly as a session would.
 async fn admin<C: Clock>(ctx: &mut Context<'_, C>, call: AdminCall) -> Result<AdminReply, Fail> {
+    Ok(admin_call(ctx, call).await?)
+}
+
+/// [`admin`], keeping the coordinator's refusal for the caller to map.
+pub(super) async fn admin_call<C: Clock>(
+    ctx: &mut Context<'_, C>,
+    call: AdminCall,
+) -> Result<AdminReply, acequia_core::control::admin::AdminError> {
     let outcome = ctx
         .coordinator
         .admin_as(&ctx.token.caller, call, &|_| false)
         .await;
     ctx.notices.extend(outcome.notices);
-    Ok(outcome.result?)
+    outcome.result
 }
 
-fn unexpected(reply: &AdminReply) -> Fail {
+pub(super) fn unexpected(reply: &AdminReply) -> Fail {
     tracing::error!(?reply, "an admin call answered something else");
     Fail::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable")
 }
@@ -1154,6 +1200,12 @@ impl Modify for BearerToken {
         list_webhooks,
         get_webhook,
         webhook_deliveries,
+        super::analytics::datasets,
+        super::analytics::query,
+        super::analytics::settings,
+        super::analytics::coverage,
+        super::analytics::exports,
+        super::analytics::export,
     ),
     components(schemas(Problem, schema::FieldError, schema::PlaceholderSpec, schema::EmptyObject)),
     modifiers(&BearerToken),
@@ -1166,6 +1218,7 @@ impl Modify for BearerToken {
         (name = "rules", description = "Rules, history, requests and changes (`rules:*`, `dns:write`)"),
         (name = "audit", description = "Integration activity and the audit log (`audit:read`)"),
         (name = "webhooks", description = "Webhooks and their deliveries, read only (`audit:read`); owners manage them in the app"),
+        (name = "analytics", description = "Organization analytics: hourly and daily aggregates under the `k` threshold, every read audited (`analytics:read`, `analytics:content`, `analytics:export`)"),
     )
 )]
 pub struct ApiDoc;

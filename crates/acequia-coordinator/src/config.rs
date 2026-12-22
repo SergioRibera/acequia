@@ -90,6 +90,15 @@
 //! burst = 60
 //! failed_auth_per_minute = 30
 //!
+//! # Organization analytics: what nodes report lands in a store of its own
+//! # (docs/analytics.md). Default: `analytics.db` beside a SQLite
+//! # database, the same database (tables prefixed `analytics_`) on
+//! # Postgres.
+//! [analytics]
+//! database_url = "postgres://acequia@db/acequia"
+//! max_connections = 4
+//! flush_secs = 60
+//!
 //! # Operations metrics (OpenMetrics) on a listener of their own, never
 //! # on the web endpoint. Off by default; loopback only unless `allow`
 //! # names other client networks.
@@ -176,6 +185,8 @@ pub const ENV_PREFIX: &str = "ACEQUIA_COORDINATOR";
 pub const CONFIG_FILE: &str = "config.toml";
 /// Name of the SQLite database in the state directory.
 pub const SQLITE_FILE: &str = "coordinator.db";
+/// Name of the SQLite analytics store in the state directory.
+pub const ANALYTICS_FILE: &str = "analytics.db";
 /// Name of the organization key file in the state directory.
 pub const KEY_FILE: &str = "org.key";
 /// Name of the coordinator's transport key file in the state directory.
@@ -231,6 +242,9 @@ pub struct Config {
     /// Operations metrics.
     #[config(merge = "deep")]
     pub metrics: MetricsConfig,
+    /// Organization analytics.
+    #[config(merge = "deep")]
+    pub analytics: AnalyticsConfig,
     /// Identity providers, in the order sign-in buttons show them.
     pub providers: Option<Vec<ProviderConfig>>,
 }
@@ -317,6 +331,21 @@ pub struct MetricsConfig {
     /// Client networks (CIDR) answered; others get 403. Default: loopback
     /// (`127.0.0.1/32`, `::1/128`).
     pub allow: Option<Vec<String>>,
+}
+
+/// `[analytics]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AnalyticsConfig {
+    /// `sqlite:…` or `postgres://…` of the analytics store. Default:
+    /// `analytics.db` in the state directory with a SQLite database, the
+    /// same database with Postgres.
+    pub database_url: Option<String>,
+    /// Pool size. Default: 4.
+    pub max_connections: Option<u32>,
+    /// Seconds between flushes of received reports (each is acknowledged
+    /// once flushed). Default: 60.
+    pub flush_secs: Option<u32>,
 }
 
 /// `providers.kind`.
@@ -625,6 +654,9 @@ pub enum ConfigError {
     /// `org.name` is not a display name.
     #[error("invalid org.name")]
     OrgName(#[source] OrgNameError),
+    /// `analytics.flush_secs` is zero.
+    #[error("analytics.flush_secs must be at least 1")]
+    AnalyticsFlush,
     /// A `serve` limit or timeout is zero.
     #[error("serve.{0} must be at least 1")]
     ServeZero(&'static str),
@@ -771,6 +803,10 @@ pub struct Settings {
     pub api: crate::api::ApiSettings,
     /// Where metrics are served; `None`: not at all.
     pub metrics: Option<crate::metrics::MetricsSettings>,
+    /// The analytics store.
+    pub analytics_url: String,
+    /// The analytics store's pool size.
+    pub analytics_max_connections: u32,
 }
 
 /// Enrollment and sign-in settings with defaults applied.
@@ -821,6 +857,10 @@ impl Config {
     /// # Errors
     ///
     /// [`ConfigError`] when a value is out of range.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one default per section, in the order of the file"
+    )]
     pub fn resolve(self, paths: &Paths) -> Result<Settings, ConfigError> {
         let state_dir = self.state_dir.unwrap_or_else(|| paths.state_dir.clone());
         let database_url = self.database.url.unwrap_or_else(|| {
@@ -877,6 +917,22 @@ impl Config {
         self.netmap.apply(&mut serve)?;
         let api = resolve_api(&self.api, &self.web)?;
         let metrics = resolve_metrics(&self.metrics)?;
+        let analytics_url = self.analytics.database_url.clone().unwrap_or_else(|| {
+            if database_url.starts_with("sqlite:") {
+                format!(
+                    "sqlite://{}?mode=rwc",
+                    state_dir.join(ANALYTICS_FILE).display()
+                )
+            } else {
+                database_url.clone()
+            }
+        });
+        if let Some(secs) = self.analytics.flush_secs {
+            if secs == 0 {
+                return Err(ConfigError::AnalyticsFlush);
+            }
+            serve.analytics_flush = Duration::from_secs(u64::from(secs));
+        }
         let enrollment = resolve_enrollment(
             &self.enrollment,
             &self.web,
@@ -915,6 +971,8 @@ impl Config {
             enrollment,
             api,
             metrics,
+            analytics_url,
+            analytics_max_connections: self.analytics.max_connections.unwrap_or(4).max(1),
         })
     }
 }

@@ -191,6 +191,12 @@ pub enum Error {
     /// An event could not be encoded.
     #[error("cannot encode an event")]
     Event(#[source] serde_json::Error),
+    /// This replica keeps no analytics store.
+    #[error("this coordinator keeps no analytics")]
+    AnalyticsOff,
+    /// An analytics report breaks the protocol's bounds.
+    #[error("invalid analytics report: {0}")]
+    InvalidAnalytics(String),
 }
 
 impl Error {
@@ -202,9 +208,10 @@ impl Error {
             Self::InviteRejected(reason) => ControlError::InviteRejected(*reason),
             Self::DeviceNameTaken(name) => ControlError::DeviceNameTaken { name: name.clone() },
             Self::DeviceKeyTaken => ControlError::DeviceKeyTaken,
-            Self::UnknownNetmapVersion { .. } | Self::InvalidPosture(_) => {
-                ControlError::UnexpectedMessage
-            }
+            Self::UnknownNetmapVersion { .. }
+            | Self::InvalidPosture(_)
+            | Self::AnalyticsOff
+            | Self::InvalidAnalytics(_) => ControlError::UnexpectedMessage,
             Self::DeviceRevoked(_) => ControlError::NotAuthenticated,
             Self::Login(reason) => ControlError::EnrollRejected(*reason),
             Self::Store(_)

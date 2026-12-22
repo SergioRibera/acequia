@@ -258,6 +258,8 @@ fn read_only_roles_see_no_actions() {
         let mut h = Harness::with(admin(Scenario::Admin, Route::Admin), |b| {
             b.with_world(|w| w.roles(roles));
         });
+        // The row sits below the Analítica one, under the tab bar at first.
+        h.scroll(180., 300., -300.);
         h.click("Integraciones");
         assert!(h.has("Solo lectura"), "{:?}", h.texts());
         assert!(!h.has("Admin de personas crea tokens"));

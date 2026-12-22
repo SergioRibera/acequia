@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod account;
+pub mod analytics;
 #[cfg(feature = "fetch")]
 pub mod blocklists;
 pub mod dataplane;

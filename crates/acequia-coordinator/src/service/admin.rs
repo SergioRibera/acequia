@@ -12,6 +12,7 @@
 //! push. The server resolves each [`Audience`] to devices and delivers the
 //! notices through its router, on whatever replica the sessions are.
 
+mod analytics;
 mod api;
 mod changes;
 mod posture;
@@ -317,7 +318,12 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         // Versioned: the version records it.
         | AdminCall::TokenCreate { .. }
         | AdminCall::WebhookCreate { .. }
-        | AdminCall::WebhookUpdate { .. } => return None,
+        | AdminCall::WebhookUpdate { .. }
+        // Reads and exports are audited where they run, collapsed.
+        | AdminCall::AnalyticsSettings
+        | AdminCall::AnalyticsQuery(_)
+        | AdminCall::AnalyticsExports { .. }
+        | AdminCall::AnalyticsExport { .. } => return None,
     })
 }
 
@@ -442,6 +448,10 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::PendingDevices => self.pending_device_views().await,
             AdminCall::WhoAmI
             | AdminCall::MyAccount
+            | AdminCall::AnalyticsSettings
+            | AdminCall::AnalyticsQuery(_)
+            | AdminCall::AnalyticsExports { .. }
+            | AdminCall::AnalyticsExport { .. }
             | AdminCall::MyPosture
             | AdminCall::ExplainSelf { .. }
             | AdminCall::ExitAdvertise { .. }
@@ -584,6 +594,19 @@ impl<C: Clock> Coordinator<C> {
         match call {
             AdminCall::WhoAmI => self.who_am_i(caller).await,
             AdminCall::MyAccount => self.my_account(caller, online).await,
+            AdminCall::AnalyticsSettings => self.analytics_settings_view(caller).await,
+            AdminCall::AnalyticsQuery(query) => self.analytics_query(caller, query).await,
+            AdminCall::AnalyticsExports {
+                dataset,
+                from_day,
+                to_day,
+            } => {
+                self.analytics_exports(caller, dataset, from_day, to_day)
+                    .await
+            }
+            AdminCall::AnalyticsExport { dataset, day } => {
+                self.analytics_export(caller, dataset, day).await
+            }
             AdminCall::MyPosture => self.posture_view(caller.device()?).await,
             AdminCall::ExplainSelf { target } => self.explain_self(caller, target).await,
             AdminCall::ExitAdvertise { region } => {

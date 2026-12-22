@@ -36,6 +36,16 @@ of each board next to it, to compare with the Penpot file.
 | `DH03-dns-borrar-historial.png` | not in the file | Borrar historial, confirmation |
 | `DH04-dns-sin-guardar.png` | not in the file | Guardar lo bloqueado off |
 | `DH05-*.png` to `DH09-*.png` | not in the file | phone and dark copies of DH01 and DH02 |
+| `Q01-analitica-resumen.png` | 12 (not drawn yet) | Q01 Analítica - resumen; `Q01b` desactivada, `Q01c` sin datos |
+| `Q02-analitica-dns.png` | 12 (not drawn yet) | Q02 DNS: consultas y bloqueadas, día por hora, por lista, por grupo |
+| `Q03-analitica-dominios.png` | 12 (not drawn yet) | Q03 Dominios bloqueados (al menos k_domain personas) |
+| `Q04-analitica-filtros.png` | 12 (not drawn yet) | Q04 Filtros y listas: versiones fijadas por grupo |
+| `Q13-analitica-ajustes.png` | 12 (not drawn yet) | Q13 Ajustes de analítica (owners) |
+| `Q14-analitica-exportar.png` | 12 (not drawn yet) | Q14 Exportar: CSV diario y receta de la API |
+| `Q21-dns-lo-que-se-recoge.png` | 12 (not drawn yet) | Q21 DNS tab card (scrolled out of view; see the flows) |
+| `Q22-lo-que-se-envia.png` | 12 (not drawn yet) | Q22 Lo que se envía |
+| `Q24-privacidad-de-la-red.png` | 12 (not drawn yet) | Q24 Privacidad de la red; `Q24b` nada se recoge |
+| `MQ*`, `DQ*` | 12 (not drawn yet) | phone and dark copies |
 | `M17-ajustes.png` | 03 | M17 Ajustes |
 | `M18-cuenta-invitado.png` | 03 | M18 Cuenta - invitado |
 | `M19-mis-dispositivos.png` | 03 | M19 Mis dispositivos |
@@ -153,3 +163,7 @@ Known differences with the boards, all from data rather than layout:
   integration activity: the admin API reads activity per token only.
   Penpot was not reachable when these were built; layouts follow
   design/integrations.md and page 01.
+- Page 12 (Analítica): Penpot was not reachable, so the Q boards are the
+  reference until the page is drawn. Charts are boxes only (columns,
+  stacked columns, ranked bars, heatmap, bands); time series are columns
+  rather than lines, so every chart renders the same in every window.

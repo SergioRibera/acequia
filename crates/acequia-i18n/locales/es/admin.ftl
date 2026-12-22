@@ -8,6 +8,7 @@ admin-exit-nodes = Exit nodes
 admin-infrastructure = Infraestructura
 admin-identity = Identidad
 admin-integrations = Integraciones
+admin-analytics = Analítica
 admin-federation = Federación
 admin-shares = Compartidos
 admin-roles = Roles

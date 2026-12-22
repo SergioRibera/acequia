@@ -1,6 +1,6 @@
 //! Golden files of the node's state directory (docs/compatibility.md):
 //! `identity`, `netmap`, `on-demand`, `coordinators`,
-//! `next-coordinator-key`, `dns-history`, `networks/index`,
+//! `next-coordinator-key`, `dns-history`, `analytics`, `networks/index`,
 //! `networks/active` and `device.key`, written by this version and read back by the real
 //! readers (what the next version must still read); and files a newer
 //! version wrote, refused and left untouched.
@@ -21,7 +21,7 @@ use acequia_core::control::{CoordinatorList, NextCoordinatorKey, OnDemandPeer};
 use acequia_core::golden::{self, Form};
 use acequia_core::{DeviceId, Netmap, OrgId, StaticKeypair};
 use acequia_tunnel::state::networks::{NetworkStore, SavedNetwork};
-use acequia_tunnel::state::{DnsHistoryFile, Identity, StateDir, StateError};
+use acequia_tunnel::state::{AnalyticsFile, DnsHistoryFile, Identity, StateDir, StateError};
 use serde::de::DeserializeOwned;
 
 fn fixture(name: &str) -> PathBuf {
@@ -187,6 +187,20 @@ fn dns_history_files() {
 }
 
 #[test]
+fn analytics_files() {
+    check_file::<AnalyticsFile>(
+        "analytics.hex",
+        "State file `analytics` (acequia-analytics v1).",
+        "analytics",
+        |state, analytics| state.save_analytics(analytics).unwrap(),
+        |state, _| {
+            let analytics = state.analytics()?.unwrap_or_default();
+            state.save_analytics(&analytics)
+        },
+    );
+}
+
+#[test]
 fn network_index_files() {
     check_file::<Vec<SavedNetwork>>(
         "networks_index.hex",
@@ -318,6 +332,12 @@ fn newer_files_are_refused_and_left_untouched() {
         "acequia-dns-history v9",
         &|state: &StateDir| state.save_dns_history(&DnsHistoryFile::default()),
     );
+    check("analytics", "acequia-analytics v9", &|state: &StateDir| {
+        state.analytics().map(drop)
+    });
+    check("analytics", "acequia-analytics v9", &|state: &StateDir| {
+        state.save_analytics(&AnalyticsFile::default())
+    });
     check(
         "networks/index",
         "acequia-networks v9",

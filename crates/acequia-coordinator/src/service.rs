@@ -5,6 +5,7 @@
 //! same organization.
 
 mod admin;
+pub(crate) mod analytics;
 mod blocklists;
 pub(crate) mod convert;
 mod devices;
@@ -83,6 +84,9 @@ pub struct Coordinator<C = SystemClock> {
     webhooks: webhooks::Settings,
     /// This replica's operations metrics.
     metrics: Arc<crate::metrics::Metrics>,
+    /// Organization analytics: the store reports land in; `None` when this
+    /// replica has none.
+    analytics: Option<Arc<analytics::State>>,
 }
 
 impl<C> std::fmt::Debug for Coordinator<C> {
@@ -161,6 +165,7 @@ impl<C: Clock> Coordinator<C> {
             exit_notices: std::sync::Mutex::default(),
             webhooks: webhooks::Settings::default(),
             metrics: Arc::default(),
+            analytics: None,
         }
     }
 

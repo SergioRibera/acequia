@@ -251,7 +251,7 @@ impl Resolver {
                 response.metadata.response_code = ResponseCode::NXDomain;
                 return response;
             }
-            Verdict::Block(source) => {
+            Verdict::Block(source, pin) => {
                 Counters::bump(&self.counters.blocked);
                 self.counters
                     .blocked_hourly
@@ -266,11 +266,22 @@ impl Resolver {
                     sink.blocked(&BlockEvent {
                         name: normalized,
                         source,
+                        pin,
                         at: SystemTime::now(),
                     });
                 }
                 blocked(&mut response, query, &filter);
                 return response;
+            }
+            Verdict::Overridden(entry) => {
+                let sink = self
+                    .block_sink
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if let (Some(sink), Some(entry)) = (sink, entry) {
+                    sink.overridden(entry);
+                }
             }
             Verdict::Pass => {}
         }

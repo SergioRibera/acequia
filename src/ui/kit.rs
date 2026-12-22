@@ -2,6 +2,7 @@
 //! plus the additions of page 07 (rule cards, pickers, review blocks).
 
 mod a11y;
+mod chart;
 mod choice;
 mod chrome;
 mod controls;
@@ -16,6 +17,7 @@ mod sheet;
 mod state;
 
 pub use a11y::*;
+pub use chart::*;
 pub use choice::*;
 pub use chrome::*;
 pub use controls::*;

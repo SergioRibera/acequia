@@ -176,6 +176,9 @@ pub enum Request {
         /// Record them.
         record: bool,
     },
+    /// What this device sends its organization's analytics
+    /// ([`Reply::AnalyticsPreview`]).
+    AnalyticsPreview,
 }
 
 impl Request {
@@ -213,7 +216,8 @@ impl Request {
             | Self::LinkLogin(_)
             | Self::DnsHistory(_)
             | Self::ClearDnsHistory
-            | Self::RecordDnsHistory { .. } => Access::Account,
+            | Self::RecordDnsHistory { .. }
+            | Self::AnalyticsPreview => Access::Account,
         }
     }
 
@@ -289,6 +293,7 @@ impl Request {
             Self::DnsHistory(_) => "dns-history",
             Self::ClearDnsHistory => "clear-dns-history",
             Self::RecordDnsHistory { .. } => "record-dns-history",
+            Self::AnalyticsPreview => "analytics-preview",
         }
     }
 }
@@ -762,6 +767,8 @@ pub enum Reply {
     Diagnostics(Box<Diagnostics>),
     /// For [`Request::DnsHistory`].
     DnsHistory(Box<DnsHistoryPage>),
+    /// For [`Request::AnalyticsPreview`].
+    AnalyticsPreview(Box<crate::analytics::AnalyticsPreview>),
 }
 
 /// Counters of the tunnel since it came up, for `acequia status
@@ -1392,7 +1399,8 @@ impl Topics {
             Event::State(_)
             | Event::NetworkSwitched { .. }
             | Event::SwitchProgress(_)
-            | Event::NetworksChanged(_) => self.state,
+            | Event::NetworksChanged(_)
+            | Event::AnalyticsChanged(_) => self.state,
             Event::Peers { .. } => self.peers,
             Event::Notice(_) => self.notices,
             Event::Posture(_) => self.posture,
@@ -1434,6 +1442,9 @@ pub enum Event {
     /// The saved networks changed (added, removed, renamed, a state such
     /// as an approval). Sent to state subscribers.
     NetworksChanged(Box<Networks>),
+    /// The active network's organization changed what it collects. Sent
+    /// to state subscribers.
+    AnalyticsChanged(Box<crate::analytics::AnalyticsChange>),
 }
 
 #[cfg(test)]

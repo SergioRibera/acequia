@@ -152,6 +152,22 @@ pub enum Route {
         webhook: WebhookId,
         id: String,
     },
+    /// Q01 Analítica.
+    Analytics,
+    /// Q02.
+    AnalyticsDns,
+    /// Q03.
+    AnalyticsDomains,
+    /// Q04.
+    AnalyticsFilters,
+    /// Q13.
+    AnalyticsSettings,
+    /// Q14.
+    AnalyticsExport,
+    /// Q22 Lo que se envía.
+    AnalyticsSent,
+    /// Q24 Privacidad de la red.
+    AnalyticsPrivacy,
 }
 
 impl Route {

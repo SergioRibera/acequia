@@ -37,7 +37,7 @@ impl NameHashes {
         self.0.first().copied()
     }
 
-    fn all(&self) -> &[u64] {
+    pub(crate) fn all(&self) -> &[u64] {
         &self.0
     }
 }

@@ -77,6 +77,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
+use acequia_core::control::analytics::{AnalyticsPolicy, AnalyticsReport, HourStamp};
 use acequia_core::control::{
     Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, EnrollVia,
     Incoming, LoginCall, LoginLinked, LoginProof, LoginRejection, LoginReply, LookupKey, OnDemand,
@@ -437,6 +438,7 @@ type ConnectWaiter = oneshot::Sender<Result<ConnectReply, RequestError>>;
 type LookupWaiter = oneshot::Sender<Result<Option<Box<Peer>>, RequestError>>;
 type AdminWaiter = oneshot::Sender<Result<Result<AdminReply, AdminError>, RequestError>>;
 type LoginWaiter = oneshot::Sender<Result<Result<LoginReply, LoginRejection>, RequestError>>;
+type AnalyticsWaiter = oneshot::Sender<Result<HourStamp, RequestError>>;
 
 /// Notices kept for a subscriber that falls behind; older ones are lost
 /// (the subscriber sees [`broadcast::error::RecvError::Lagged`]).
@@ -497,6 +499,7 @@ enum Command {
     Admin(Box<AdminCall>, AdminWaiter),
     Login(Box<LoginCall>, LoginWaiter),
     Posture(PostureReport),
+    Analytics(AnalyticsReport, AnalyticsWaiter),
     ReapplySocketHook(oneshot::Sender<()>),
     Shutdown,
 }
@@ -510,6 +513,7 @@ pub struct Session {
     required: watch::Receiver<PostureRequired>,
     coordinators: watch::Receiver<Vec<CoordinatorEndpoint>>,
     connected: watch::Receiver<Option<SocketAddr>>,
+    analytics: watch::Receiver<Option<AnalyticsPolicy>>,
 }
 
 impl Session {
@@ -555,11 +559,13 @@ impl Session {
         let targets = targets::Targets::new(config.coordinator, &config.coordinators);
         let (coordinators_tx, coordinators) = watch::channel(targets.endpoints());
         let (connected_tx, connected) = watch::channel(None);
+        let (analytics_tx, analytics) = watch::channel(None);
         let outlets = driver::Outlets {
             notices: notices.clone(),
             required: required_tx,
             coordinators: coordinators_tx,
             connected: connected_tx,
+            analytics: analytics_tx,
         };
         let driver = driver::Driver::new(config, credentials, held, events, inbox, outlets);
         let task = tokio::spawn(driver.run());
@@ -571,6 +577,7 @@ impl Session {
                 required,
                 coordinators,
                 connected,
+                analytics,
             },
             receiver,
         )
@@ -698,6 +705,35 @@ impl Session {
     #[must_use]
     pub fn posture_required(&self) -> watch::Receiver<PostureRequired> {
         self.required.clone()
+    }
+
+    /// What the organization collects, as the coordinator last pushed it;
+    /// `None` until it does (a coordinator without analytics never does,
+    /// and nothing is reported to it then).
+    #[must_use]
+    pub fn analytics_policy(&self) -> watch::Receiver<Option<AnalyticsPolicy>> {
+        self.analytics.clone()
+    }
+
+    /// Sends closed analytics hours and waits until the coordinator stored
+    /// them (it answers once they are durable); returns the last hour it
+    /// acknowledged. One report at a time: a new one gives up waiting for
+    /// the previous.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError::Disconnected`] when not connected or the connection
+    /// ended before the acknowledgement (the hours are sent again later),
+    /// [`RequestError::Ended`] when the session ended.
+    pub async fn report_analytics(
+        &self,
+        report: AnalyticsReport,
+    ) -> Result<HourStamp, RequestError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(Command::Analytics(report, reply))
+            .await
+            .map_err(|_stopped| RequestError::Ended)?;
+        answer.await.map_err(|_dropped| RequestError::Ended)?
     }
 
     /// Reports the device's posture: sent now when connected, and again

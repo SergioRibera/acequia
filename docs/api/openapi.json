@@ -50,6 +50,322 @@
         ]
       }
     },
+    "/api/v1/analytics/coverage": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Devices that reported in a range and hours nodes lost. Needs\n`analytics:read`; an audited read.",
+        "operationId": "coverage",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Start, inclusive",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "End, exclusive",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Devices that reported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoverageBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/analytics/datasets": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "The catalog of datasets: tier, whether collected, retention, metrics\nand dimensions. Needs `analytics:read`.",
+        "operationId": "datasets",
+        "responses": {
+          "200": {
+            "description": "The datasets of this coordinator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DatasetDescription"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`scope_missing` (`analytics:read`) or `forbidden`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/analytics/exports": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "The daily files of a dataset. Needs `analytics:export` (and\n`analytics:content` for blocked names).",
+        "operationId": "exports",
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "query",
+            "description": "A dataset id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First day (`2026-12-01`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last day, inclusive",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Closed days holding data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExportListing"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/analytics/exports/{dataset}/{date}.csv": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "One closed day of a dataset as CSV; an audited export. Needs\n`analytics:export` (and `analytics:content` for blocked names).",
+        "operationId": "export",
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "path",
+            "description": "A dataset id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "in": "path",
+            "description": "A closed UTC day (`2026-12-21`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The day as CSV: `time`, the dataset's dimensions (ids with a `_label` column), its metrics",
+            "content": {
+              "text/csv": {}
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/analytics/query": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Runs a query. Cells under the organization's `k` people fold into\n`other`. Needs `analytics:read` (and `analytics:content` for\n`dns.blocked_domains`).",
+        "operationId": "query",
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "query",
+            "description": "A dataset id from `/analytics/datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group_by",
+            "in": "query",
+            "description": "Up to three of the dataset's dimensions (repeat the parameter)",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "Only this group's cells",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Start, inclusive (RFC 3339 or Unix seconds)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "End, exclusive",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "granularity",
+            "in": "query",
+            "description": "`hour` (within the last 14 days) or `day` (default)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rows, with names in `labels`; every call is an audited read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsResultBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`scope_missing` (`analytics:read`, or `analytics:content` for blocked names) or `forbidden`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`range_out_of_retention`, `dimension_not_allowed`, `domain_off`, `tier_not_allowed`, `granularity_not_allowed` or `invalid`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/analytics/settings": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "What the organization collects, since when, and for how long. Needs\n`analytics:read`.",
+        "operationId": "settings",
+        "responses": {
+          "200": {
+            "description": "What the organization collects",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsSettingsBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/audit": {
       "get": {
         "tags": [
@@ -1257,6 +1573,120 @@
           }
         }
       },
+      "AnalyticsResultBody": {
+        "type": "object",
+        "description": "A query's answer.",
+        "required": [
+          "dataset",
+          "granularity",
+          "columns",
+          "rows",
+          "labels",
+          "suppressed",
+          "coverage"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ColumnBody"
+            },
+            "description": "Columns: the dimensions grouped by, then the metrics."
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/CoverageBody",
+            "description": "Devices that reported in the range."
+          },
+          "dataset": {
+            "type": "string",
+            "description": "The dataset."
+          },
+          "granularity": {
+            "type": "string",
+            "description": "`hour` or `day`."
+          },
+          "labels": {
+            "type": "object",
+            "description": "Names of the ids in rows.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "description": "Rows: dimension values (times RFC 3339, ids 32 or 16 hex digits,\n`other` for folded cells) then metric values."
+          },
+          "suppressed": {
+            "$ref": "#/components/schemas/Suppressed",
+            "description": "Cells folded for having fewer than `k` people."
+          }
+        }
+      },
+      "AnalyticsSettingsBody": {
+        "type": "object",
+        "description": "The analytics settings in force.",
+        "required": [
+          "version",
+          "dns",
+          "dns_from",
+          "per_device",
+          "retention_days",
+          "k",
+          "k_domain",
+          "purpose"
+        ],
+        "properties": {
+          "dns": {
+            "type": "string",
+            "description": "`off`, `counts` or `counts_and_domains`."
+          },
+          "dns_from": {
+            "type": "string",
+            "description": "When the DNS level applies (RFC 3339)."
+          },
+          "k": {
+            "type": "integer",
+            "format": "int32",
+            "description": "People a breakdown cell needs.",
+            "minimum": 0
+          },
+          "k_domain": {
+            "type": "integer",
+            "format": "int32",
+            "description": "People a blocked name needs.",
+            "minimum": 0
+          },
+          "per_device": {
+            "type": "boolean",
+            "description": "Per-device data kept."
+          },
+          "purpose": {
+            "type": "string",
+            "description": "Why the organization collects, as members read it."
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days data is kept.",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "History index; 0 before anything was set.",
+            "minimum": 0
+          }
+        }
+      },
       "AuditEntry": {
         "type": "object",
         "description": "One admin action that is not a policy version.",
@@ -1466,6 +1896,109 @@
         },
         "additionalProperties": false
       },
+      "ColumnBody": {
+        "type": "object",
+        "description": "A result column.",
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Name."
+          },
+          "type": {
+            "type": "string",
+            "description": "`timestamp`, `id`, `text` or `count`."
+          }
+        }
+      },
+      "CoverageBody": {
+        "type": "object",
+        "description": "Devices that reported.",
+        "required": [
+          "devices_expected",
+          "devices_reporting",
+          "hours_dropped"
+        ],
+        "properties": {
+          "devices_expected": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Devices that were not revoked.",
+            "minimum": 0
+          },
+          "devices_reporting": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Devices that reported in or after the range.",
+            "minimum": 0
+          },
+          "hours_dropped": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Hours nodes lost to their buffers' bounds.",
+            "minimum": 0
+          }
+        }
+      },
+      "DatasetDescription": {
+        "type": "object",
+        "description": "One dataset of the catalog.",
+        "required": [
+          "id",
+          "tier",
+          "domain",
+          "enabled",
+          "retention_days",
+          "metrics",
+          "group_by",
+          "scope"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "The collection domain (`dns`)."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the organization collects it now."
+          },
+          "group_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Dimensions a query may group it by."
+          },
+          "id": {
+            "type": "string",
+            "description": "`dns.queries`, `dns.blocks_by_list`, …."
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its metrics, in column order."
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days its data is kept.",
+            "minimum": 0
+          },
+          "scope": {
+            "type": "string",
+            "description": "The scope a token needs to read it."
+          },
+          "tier": {
+            "type": "string",
+            "description": "`A` (aggregates), `B` (per device) or `C` (content)."
+          }
+        }
+      },
       "Delivery": {
         "type": "object",
         "description": "One event's delivery to a webhook, as its last attempt left it. Never\nthe payload.",
@@ -1609,6 +2142,36 @@
         "type": "object",
         "description": "An empty JSON object.",
         "additionalProperties": false
+      },
+      "ExportListing": {
+        "type": "object",
+        "description": "One daily file.",
+        "required": [
+          "dataset",
+          "date",
+          "rows",
+          "href"
+        ],
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "description": "The dataset."
+          },
+          "date": {
+            "type": "string",
+            "description": "The UTC day (`2026-12-21`)."
+          },
+          "href": {
+            "type": "string",
+            "description": "Where to fetch it."
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rows it holds.",
+            "minimum": 0
+          }
+        }
       },
       "FieldError": {
         "type": "object",
@@ -3087,6 +3650,33 @@
           }
         }
       },
+      "Suppressed": {
+        "type": "object",
+        "description": "What the `k` threshold folded.",
+        "required": [
+          "cells",
+          "reason",
+          "k"
+        ],
+        "properties": {
+          "cells": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Cells folded.",
+            "minimum": 0
+          },
+          "k": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The threshold in force (people).",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Always `k`."
+          }
+        }
+      },
       "User": {
         "type": "object",
         "description": "A person.",
@@ -3427,6 +4017,10 @@
     {
       "name": "webhooks",
       "description": "Webhooks and their deliveries, read only (`audit:read`); owners manage them in the app"
+    },
+    {
+      "name": "analytics",
+      "description": "Organization analytics: hourly and daily aggregates under the `k` threshold, every read audited (`analytics:read`, `analytics:content`, `analytics:export`)"
     }
   ]
 }

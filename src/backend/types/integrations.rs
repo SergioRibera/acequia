@@ -56,6 +56,9 @@ pub fn scope_sentence(scope: Scope) -> &'static str {
         Scope::RulesWrite => t!("backend-propose-rule-changes"),
         Scope::DnsWrite => t!("backend-propose-dns-filter-changes"),
         Scope::AuditRead => t!("backend-view-integration-activity"),
+        Scope::AnalyticsRead => t!("backend-view-analytics"),
+        Scope::AnalyticsContent => t!("backend-view-analytics-content"),
+        Scope::AnalyticsExport => t!("backend-export-analytics"),
     }
 }
 

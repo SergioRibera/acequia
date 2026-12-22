@@ -126,6 +126,10 @@ pub(super) fn describe(
             || t!("backend-edited-webhook").to_owned(),
             |name| t!("backend-edited-webhook-2", name = name),
         ),
+        Change::AnalyticsSettings(spec) => t!(
+            "backend-changed-analytics",
+            level = crate::backend::types::level_text(spec.dns)
+        ),
     }
 }
 

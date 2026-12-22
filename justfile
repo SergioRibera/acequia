@@ -94,8 +94,8 @@ matrix:
 # of an unprivileged user + network namespace (no sudo). Built outside the
 # namespace, which has no network.
 test-netns:
-    cargo test -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns --no-run
-    unshare -rn cargo test --offline -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns -- --ignored --test-threads=1 --nocapture
+    cargo test -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns --test analytics_netns --no-run
+    unshare -rn cargo test --offline -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns --test analytics_netns -- --ignored --test-threads=1 --nocapture
 
 # Third-party notices (scripts/third-party-notices.sh): every package and
 # the APK ship them; this writes a copy to look at. `deny` checks the
@@ -143,7 +143,7 @@ fuzz-seeds:
 # or else a throwaway one (initdb in a temp dir, Unix socket only, removed
 # afterwards; needs `initdb`/`pg_ctl` from the dev shell). The socket
 # directory is kept short: Unix socket paths are limited to 107 bytes.
-postgres_tests := "--lib --test coordinator --test control --test admin --test admin_security --test login --test leave --test api --test webhooks --test migrations --test metrics --test backup --test key_rotation"
+postgres_tests := "--lib --test analytics --test coordinator --test control --test admin --test admin_security --test login --test leave --test api --test webhooks --test migrations --test metrics --test backup --test key_rotation"
 
 test-postgres:
     #!/usr/bin/env bash

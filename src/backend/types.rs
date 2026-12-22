@@ -5,9 +5,11 @@ use std::fmt;
 
 use acequia_i18n::t;
 
+mod analytics;
 mod integrations;
 mod networks;
 
+pub use analytics::*;
 pub use integrations::*;
 pub use networks::*;
 
@@ -549,6 +551,8 @@ pub enum Feature {
     Federation,
     /// API tokens and webhooks (design/integrations.md, page 10).
     Integrations,
+    /// Organization analytics (docs/analytics.md).
+    Analytics,
 }
 
 /// Organization settings (owners change them).

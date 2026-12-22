@@ -232,6 +232,8 @@ pub struct ServerConfig {
     pub enrollments_per_source: u32,
     /// Provider logins one source may start per hour.
     pub logins_per_source: u32,
+    /// Interval between flushes of received analytics reports.
+    pub analytics_flush: Duration,
 }
 
 impl Default for ServerConfig {
@@ -262,6 +264,7 @@ impl Default for ServerConfig {
             exit_down_after: Duration::from_secs(300),
             enrollments_per_source: 10,
             logins_per_source: 60,
+            analytics_flush: Duration::from_secs(60),
         }
     }
 }
@@ -621,6 +624,10 @@ impl<C: Clock + 'static> Server<C> {
     /// # Errors
     ///
     /// [`ServeError::Transport`] when the zudp engine stops on its own.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "every background task of a replica starts here, in order"
+    )]
     pub async fn run(self, shutdown: impl Future<Output = ()>) -> Result<(), ServeError> {
         let advertised = self.advertised();
         let Self {
@@ -662,6 +669,10 @@ impl<C: Clock + 'static> Server<C> {
         }
         background.spawn(watch_revision(Arc::clone(&shared)));
         background.spawn(maintain(Arc::clone(&shared)));
+        if shared.coordinator.analytics_store().is_some() {
+            background.spawn(flush_analytics(Arc::clone(&shared)));
+            background.spawn(maintain_analytics(Arc::clone(&shared)));
+        }
         background.spawn(deliver_webhooks(Arc::clone(&shared)));
         let (dialed, mut dials) = mpsc::channel(16);
         if let Some(address) = advertised {
@@ -1134,6 +1145,11 @@ async fn watch_revision<C: Clock + 'static>(shared: Arc<Shared<C>>) {
                 (revision, Affected::All)
             }
         };
+        // Analytics settings are not in the change log: read them again
+        // whenever the revision moves (their changes bump it).
+        if let Err(error) = coordinator.refresh_analytics_policy().await {
+            tracing::warn!(%error, "cannot read the analytics settings");
+        }
         let told = shared.router.netmap_changed(&affected);
         tracing::debug!(after, through, told, "directory revision moved");
         seen = Some(through.max(revision));
@@ -1143,6 +1159,36 @@ async fn watch_revision<C: Clock + 'static>(shared: Arc<Shared<C>>) {
             .set(i64::try_from(through.max(revision)).unwrap_or(i64::MAX));
     }
 }
+
+/// Flushes received analytics reports every `analytics_flush`: one
+/// transaction, then every report in it is acknowledged.
+async fn flush_analytics<C: Clock + 'static>(shared: Arc<Shared<C>>) {
+    let mut ticks = tokio::time::interval(shared.config.analytics_flush);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        if let Err(error) = shared.coordinator.flush_analytics().await {
+            tracing::warn!(%error, "cannot store analytics reports; their nodes send them again");
+        }
+    }
+}
+
+/// Rolls analytics days up, applies retention and keeps the pin history,
+/// hourly (each pass is idempotent).
+async fn maintain_analytics<C: Clock + 'static>(shared: Arc<Shared<C>>) {
+    let mut ticks = tokio::time::interval(ANALYTICS_MAINTENANCE);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        match shared.coordinator.maintain_analytics().await {
+            Ok(report) => tracing::debug!(?report, "analytics maintained"),
+            Err(error) => tracing::warn!(%error, "cannot maintain the analytics store"),
+        }
+    }
+}
+
+/// Interval between passes of analytics upkeep.
+const ANALYTICS_MAINTENANCE: Duration = Duration::from_secs(3_600);
 
 /// Moves the schedule epoch at each boundary (one replica wins it),
 /// expires change requests and turns stale posture reports into failing

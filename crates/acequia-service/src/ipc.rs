@@ -258,6 +258,9 @@ impl IpcHandler {
                 self.shared.dns_history().set_recording(record);
                 Ok(Reply::Done)
             }
+            Request::AnalyticsPreview => Ok(Reply::AnalyticsPreview(Box::new(
+                self.shared.analytics().preview(),
+            ))),
             Request::Diagnostics(request) => Ok(Reply::Diagnostics(Box::new(
                 self.shared.diagnostics(request, self.shared.host_report()),
             ))),

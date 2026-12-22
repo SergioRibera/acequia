@@ -35,6 +35,7 @@
 //! [`Request::Posture`]), and to the names the DNS filter blocked on the
 //! device ([`dns_history`]), which reveal what the person browses.
 
+pub mod analytics;
 mod client;
 pub mod codec;
 pub mod diagnostics;

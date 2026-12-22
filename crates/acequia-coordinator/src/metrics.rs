@@ -162,7 +162,46 @@ pub struct Metrics {
     pub blocklist_refreshes: CounterVec<1>,
     /// Notices pushed to sessions and those missed (offline, overloaded).
     pub notices: CounterVec<1>,
+    /// Analytics hours by what became of them.
+    pub analytics_hours: CounterVec<1>,
+    /// DNS queries nodes reported, organization total.
+    pub analytics_dns_queries: Counter,
+    /// Blocked lookups nodes reported, by list label (at most
+    /// [`MAX_LIST_LABELS`], the rest `other`).
+    analytics_dns_blocked: Mutex<ListCounters>,
+    /// Analytics flush durations.
+    pub analytics_flush_seconds: HistogramVec<0>,
+    /// Rows analytics flushes upserted.
+    pub analytics_flush_rows: Counter,
     sockets: Mutex<Sockets>,
+}
+
+/// Lists named by the per-list counters at most; more count as `other`.
+pub const MAX_LIST_LABELS: usize = 64;
+
+/// Blocked lookups per list label. Labels are the administrator's list
+/// sources (origin and format, never a path), interned once each: at most
+/// [`MAX_LIST_LABELS`] live for the process.
+#[derive(Debug, Default)]
+struct ListCounters {
+    labels: std::collections::HashMap<String, &'static str>,
+    values: std::collections::BTreeMap<[&'static str; 1], u64>,
+}
+
+impl ListCounters {
+    fn add(&mut self, label: &str, n: u64) {
+        let interned = if let Some(&known) = self.labels.get(label) {
+            known
+        } else if self.labels.len() < MAX_LIST_LABELS {
+            let leaked: &'static str = Box::leak(label.to_owned().into_boxed_str());
+            self.labels.insert(label.to_owned(), leaked);
+            leaked
+        } else {
+            "other"
+        };
+        let value = self.values.entry([interned]).or_default();
+        *value = value.saturating_add(n);
+    }
 }
 
 impl std::fmt::Debug for Sockets {
@@ -204,12 +243,63 @@ impl Default for Metrics {
             webhook_deliveries: CounterVec::default(),
             blocklist_refreshes: CounterVec::default(),
             notices: CounterVec::default(),
+            analytics_hours: CounterVec::default(),
+            analytics_dns_queries: Counter::default(),
+            analytics_dns_blocked: Mutex::default(),
+            analytics_flush_seconds: HistogramVec::new(SECONDS),
+            analytics_flush_rows: Counter::default(),
             sockets: Mutex::default(),
         }
     }
 }
 
 impl Metrics {
+    /// Counts what an analytics flush did; `labels` names list sources.
+    pub fn analytics_flushed(
+        &self,
+        flushed: &crate::analytics::Flushed,
+        labels: &std::collections::HashMap<String, String>,
+        elapsed: std::time::Duration,
+    ) {
+        let report = &flushed.report;
+        for (result, n) in [
+            ("accepted", report.accepted),
+            ("duplicate", report.duplicates),
+            ("out_of_range", report.out_of_range),
+            ("refused", report.refused),
+            ("implausible", report.implausible),
+        ] {
+            if n > 0 {
+                self.analytics_hours.add([result], u64::from(n));
+            }
+        }
+        self.analytics_dns_queries.add(flushed.queries);
+        let mut lists = self
+            .analytics_dns_blocked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (source, n) in &flushed.blocked {
+            let label = labels.get(source).map_or("other", String::as_str);
+            lists.add(label, *n);
+        }
+        drop(lists);
+        self.analytics_flush_seconds.observe_duration([], elapsed);
+        self.analytics_flush_rows.add(u64::from(report.rows));
+    }
+
+    /// Blocked lookups counted for `label` (tests).
+    #[must_use]
+    pub fn analytics_blocked(&self, label: &str) -> u64 {
+        self.analytics_dns_blocked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values
+            .iter()
+            .filter(|([name], _)| *name == label)
+            .map(|(_, value)| *value)
+            .sum()
+    }
+
     /// Sessions in `state` now.
     #[must_use]
     pub fn sessions(&self, state: SessionState) -> i64 {
@@ -538,6 +628,45 @@ impl Metrics {
             "Notices for sessions: delivered or missed.",
             ["result"],
             self.notices.snapshot(),
+        );
+        out.counter(
+            "acequia_coordinator_analytics_reports",
+            "Analytics hours nodes reported, by what became of them.",
+            ["result"],
+            self.analytics_hours.snapshot(),
+        );
+        out.counter(
+            "acequia_coordinator_analytics_dns_queries",
+            "DNS queries nodes reported (organization total).",
+            [],
+            [([], self.analytics_dns_queries.get())],
+        );
+        let blocked: Vec<([&'static str; 1], u64)> = self
+            .analytics_dns_blocked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values
+            .iter()
+            .map(|(labels, value)| (*labels, *value))
+            .collect();
+        out.counter(
+            "acequia_coordinator_analytics_dns_blocked",
+            "Blocked lookups nodes reported, by list (origin and format).",
+            ["list"],
+            blocked,
+        );
+        out.histogram(
+            "acequia_coordinator_analytics_flush_seconds",
+            "Analytics flush durations.",
+            [],
+            self.analytics_flush_seconds.bounds(),
+            self.analytics_flush_seconds.snapshot(),
+        );
+        out.counter(
+            "acequia_coordinator_analytics_flush_rows",
+            "Rows analytics flushes upserted.",
+            [],
+            [([], self.analytics_flush_rows.get())],
         );
     }
 }

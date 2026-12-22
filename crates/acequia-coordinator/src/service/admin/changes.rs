@@ -112,6 +112,8 @@ pub(super) enum Effect {
         id: acequia_core::WebhookId,
         changes: Box<wire::WebhookChanges>,
     },
+    /// New analytics settings.
+    AnalyticsSettings(Box<wire::AnalyticsSettingsSpec>),
 }
 
 /// A change ready to apply.
@@ -129,9 +131,16 @@ pub(super) struct Prepared {
     warnings: Vec<wire::ImpactWarning>,
     /// The candidate policy, for rule changes.
     candidate: Option<Policy>,
+    /// Applies without approval whoever makes it: it only collects less.
+    pub(super) immediate: bool,
 }
 
 impl Prepared {
+    /// Sets what undoes the change.
+    pub(super) fn set_inverse(&mut self, inverse: Change) {
+        self.inverse = Some(inverse);
+    }
+
     /// A change that touches neither rules nor access and has no inverse.
     pub(super) const fn new(
         change: Change,
@@ -150,6 +159,7 @@ impl Prepared {
             version,
             warnings: Vec::new(),
             candidate: None,
+            immediate: false,
         }
     }
 }
@@ -180,6 +190,11 @@ fn acting_role(caller: &Caller, change: &Change) -> Option<Role> {
         // the app.
         Change::WebhookCreate(_) | Change::WebhookUpdate { .. } => {
             return (caller.token().is_none() && caller.holds(Role::Owner)).then_some(Role::Owner);
+        }
+        // What members' devices report is the organization's to decide:
+        // owners, as owners (tokens are never owners).
+        Change::AnalyticsSettings(_) => {
+            return caller.holds(Role::Owner).then_some(Role::Owner);
         }
         Change::TokenCreate(_) => {
             if caller.token().is_some() {
@@ -260,6 +275,7 @@ impl<C: Clock> Coordinator<C> {
                     version,
                     warnings: Vec::new(),
                     candidate: Some(candidate),
+                    immediate: false,
                 }
             }
             Change::RuleCreate(_)
@@ -304,6 +320,7 @@ impl<C: Clock> Coordinator<C> {
                     version,
                     warnings: Vec::new(),
                     candidate: None,
+                    immediate: false,
                 }
             }
             Change::DnsProfileAssign { group, profile } => {
@@ -342,6 +359,7 @@ impl<C: Clock> Coordinator<C> {
                     version,
                     warnings: Vec::new(),
                     candidate: None,
+                    immediate: false,
                 }
             }
             Change::DnsAllowedDomains { group, domains } => {
@@ -380,6 +398,7 @@ impl<C: Clock> Coordinator<C> {
                     version,
                     warnings: Vec::new(),
                     candidate: None,
+                    immediate: false,
                 }
             }
             Change::ShareCreate(_)
@@ -426,9 +445,13 @@ impl<C: Clock> Coordinator<C> {
                     version,
                     warnings: Vec::new(),
                     candidate: None,
+                    immediate: false,
                 }
             }
             Change::TokenCreate(spec) => self.prepare_token(&mut tx, spec, version).await?,
+            Change::AnalyticsSettings(spec) => {
+                self.prepare_analytics(&mut tx, spec, version).await?
+            }
             Change::WebhookCreate(spec) => {
                 self.prepare_webhook_create(&mut tx, spec, version).await?
             }
@@ -512,6 +535,7 @@ impl<C: Clock> Coordinator<C> {
                     version,
                     warnings: Vec::new(),
                     candidate: None,
+                    immediate: false,
                 }
             }
         };
@@ -644,6 +668,7 @@ impl<C: Clock> Coordinator<C> {
                 version,
                 warnings: warnings.iter().map(convert::warning).collect(),
                 candidate: Some(candidate),
+                immediate: false,
             })
         })
         .await?
@@ -771,6 +796,7 @@ impl<C: Clock> Coordinator<C> {
             version,
             warnings: Vec::new(),
             candidate: None,
+            immediate: false,
         })
     }
 
@@ -963,6 +989,10 @@ impl<C: Clock> Coordinator<C> {
                 self.change_webhook(&mut tx, *id, changes).await?;
                 (current_source, false)
             }
+            Effect::AnalyticsSettings(spec) => {
+                self.write_analytics(&mut tx, spec).await?;
+                (current_source, false)
+            }
         };
         let saved = tx
             .insert_policy_version(self.org, &source, now, changed)
@@ -1012,6 +1042,11 @@ impl<C: Clock> Coordinator<C> {
                 .await?;
         }
         tx.commit().await?;
+        if matches!(prepared.effect, Effect::AnalyticsSettings(_))
+            && let Err(error) = self.refresh_analytics_policy().await
+        {
+            tracing::warn!(%error, "analytics policy not refreshed; the revision poll will");
+        }
         Ok(Some(saved.version))
     }
 
@@ -1147,7 +1182,7 @@ impl<C: Clock> Coordinator<C> {
         self.check_change_reach(caller, &change).await?;
         let prepared = self.prepare(change.clone()).await?;
         self.check_base(&prepared, base_version).await?;
-        if self.role_size(role).await? <= 1 {
+        if prepared.immediate || self.role_size(role).await? <= 1 {
             let meta = VersionMeta {
                 author: Some(caller.user),
                 author_token: caller.token(),
@@ -1526,7 +1561,8 @@ impl Measurement {
             | Effect::Role { .. }
             | Effect::Token(_)
             | Effect::WebhookCreate(_)
-            | Effect::WebhookUpdate { .. } => Ok(Self::Done(Box::default())),
+            | Effect::WebhookUpdate { .. }
+            | Effect::AnalyticsSettings(_) => Ok(Self::Done(Box::default())),
         }
     }
 }
