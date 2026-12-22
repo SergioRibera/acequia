@@ -49,6 +49,20 @@ impl Shared {
         crash_dir: PathBuf,
     ) -> Self {
         let model = acequia_tunnel::status::Shared::new(core, resolver, logs);
+        {
+            use acequia_core::control::analytics::{COMPONENT_SERVICE, FORM_DESKTOP, PRODUCT_CLIENT};
+            model
+                .analytics()
+                .set_inventory(acequia_tunnel::analytics::inventory_facts(
+                    &platform(),
+                    PRODUCT_CLIENT,
+                    FORM_DESKTOP,
+                ));
+            model.analytics().record_start(
+                COMPONENT_SERVICE,
+                &acequia_tunnel::analytics::crash_times(&crash_dir),
+            );
+        }
         let sink = Arc::new(IpcSink {
             publisher: OnceLock::new(),
             gate: RwLock::new(gate),

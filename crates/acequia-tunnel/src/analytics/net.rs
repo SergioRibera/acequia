@@ -11,10 +11,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use acequia_core::control::analytics::{
-    ConnectivityHour, DROPPED_SENDERS_MAX, DnsLevel, DroppedSender, GROUP_PAIRS_MAX,
-    GroupPairsHour, GroupTraffic, HourReport, OFFLINE_BUCKETS, PolicyHour, RTT_BUCKETS,
-    RULE_HITS_MAX, RuleHit, RuleTags, SERVED_PORTS_MAX, Section, ServedPort, ServedPortsHour,
-    TrafficHour, TrafficLevel, VOLUMES_MAX, Volume, offline_bucket, rtt_bucket,
+    COMPONENTS_MAX, ConnectivityHour, DROPPED_SENDERS_MAX, DnsLevel,
+    DroppedSender, EXITS_USED_MAX, ExitServingHour, ExitUseHour, ExitUsed, GROUP_PAIRS_MAX,
+    GroupPairsHour, GroupTraffic, HourReport, InventoryFacts, OFFLINE_BUCKETS, PolicyHour,
+    RTT_BUCKETS, RULE_HITS_MAX, RuleHit, RuleTags, SCOPE_EXIT_SERVE, SCOPE_EXIT_USE,
+    SERVED_PORTS_MAX, Section, ServedPort, ServedPortsHour, StabilityHour, TrafficHour,
+    TrafficLevel, VOLUMES_MAX, Volume, offline_bucket, rtt_bucket,
 };
 use acequia_core::{DeviceId, GroupId, InboundRule, RuleId};
 use acequia_ipc::{Dials, Drops, PeerPath};
@@ -28,12 +30,19 @@ pub(crate) struct Levels {
     pub(crate) connectivity: bool,
     pub(crate) traffic: TrafficLevel,
     pub(crate) policy: bool,
+    pub(crate) exit: bool,
+    pub(crate) inventory: bool,
 }
 
 impl Levels {
     /// Whether anything is collected.
     pub(crate) fn any(self) -> bool {
-        self.dns.counts() || self.connectivity || self.traffic.counts() || self.policy
+        self.dns.counts()
+            || self.connectivity
+            || self.traffic.counts()
+            || self.policy
+            || self.exit
+            || self.inventory
     }
 
     /// Whether `self` collects less than `before` in some domain.
@@ -42,7 +51,36 @@ impl Levels {
             || (before.connectivity && !self.connectivity)
             || self.traffic < before.traffic
             || (before.policy && !self.policy)
+            || (before.exit && !self.exit)
+            || (before.inventory && !self.inventory)
     }
+
+    /// What both `self` and `other` collect.
+    pub(crate) fn min(self, other: Self) -> Self {
+        Self {
+            dns: self.dns.min(other.dns),
+            connectivity: self.connectivity && other.connectivity,
+            traffic: self.traffic.min(other.traffic),
+            policy: self.policy && other.policy,
+            exit: self.exit && other.exit,
+            inventory: self.inventory && other.inventory,
+        }
+    }
+}
+
+/// The exit-node state the host saw on one tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExitSample {
+    /// This device forwards for exit users.
+    pub serving: bool,
+    /// Exit users holding flows through it now.
+    pub users: u32,
+    /// The exit node carrying this device's internet traffic now.
+    pub using: Option<DeviceId>,
+    /// The chosen exit node is away and the kill switch holds traffic.
+    pub held: bool,
+    /// The chosen exit node is away and traffic goes direct.
+    pub fallback: bool,
 }
 
 /// What the host saw on one tick.
@@ -66,6 +104,8 @@ pub struct NetSample {
     pub paths: Vec<(PeerPath, Option<Duration>)>,
     /// What the engine counted since the last tick.
     pub drained: Option<Drained>,
+    /// Exit nodes served and used.
+    pub exit: ExitSample,
 }
 
 /// Counters carried from tick to tick.
@@ -79,6 +119,9 @@ pub(crate) struct NetState {
     dials: Option<Dials>,
     drops: Option<Drops>,
     last_rtt: Option<i64>,
+    /// Traffic went direct on the previous tick because the chosen exit
+    /// node was away.
+    fallback: bool,
     /// Which access rule each inbound rule came from, the first tag
     /// winning.
     tags: HashMap<InboundRule, RuleId>,
@@ -129,6 +172,13 @@ pub(crate) struct NetHour {
     hits: HashMap<RuleId, u32>,
     untagged: u32,
     dropped: HashMap<DeviceId, (u8, u16, u32)>,
+    serving: ExitServingHour,
+    /// Per exit node used: seconds, bytes out, bytes in.
+    uses: HashMap<DeviceId, (u64, u64, u64)>,
+    held_secs: u64,
+    fallbacks: u32,
+    facts: Option<InventoryFacts>,
+    stability: StabilityHour,
 }
 
 fn add32(total: &mut u32, value: u64) {
@@ -157,6 +207,11 @@ impl NetHour {
         }
         let drops = sample.drops;
         let previous = state.drops.replace(drops.unwrap_or_default());
+        if levels.exit {
+            self.exit(state, sample, drops, previous, elapsed);
+        } else {
+            state.fallback = sample.exit.fallback;
+        }
         if let Some(drained) = &sample.drained {
             if levels.traffic.counts() {
                 self.traffic(state, drained, drops, previous, sample.gate_bytes);
@@ -182,6 +237,77 @@ impl NetHour {
                 for (sender, protocol, port, packets) in &drained.dropped {
                     self.dropped_sender(*sender, *protocol, *port, *packets);
                 }
+            }
+        }
+    }
+
+    fn exit(
+        &mut self,
+        state: &mut NetState,
+        sample: &NetSample,
+        drops: Option<Drops>,
+        previous: Option<Drops>,
+        elapsed: u64,
+    ) {
+        let exit = sample.exit;
+        let s = &mut self.serving;
+        if exit.serving {
+            add32(&mut s.serving_secs, elapsed);
+            s.users_peak = s.users_peak.max(exit.users);
+            if let (Some(now), Some(before)) = (drops, previous) {
+                s.refused += now.exit_refused.saturating_sub(before.exit_refused);
+            }
+        }
+        let mut used = (0u64, 0u64);
+        if let Some(drained) = &sample.drained {
+            for (scope, _, inbound, bytes, packets) in &drained.volumes {
+                match *scope {
+                    SCOPE_EXIT_SERVE if exit.serving => {
+                        if *inbound {
+                            s.bytes_in = s.bytes_in.saturating_add(*bytes);
+                        } else {
+                            s.bytes_out = s.bytes_out.saturating_add(*bytes);
+                        }
+                        s.packets = s.packets.saturating_add(*packets);
+                    }
+                    SCOPE_EXIT_USE if *inbound => used.1 = used.1.saturating_add(*bytes),
+                    SCOPE_EXIT_USE => used.0 = used.0.saturating_add(*bytes),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(through) = exit.using {
+            let entry = self.uses.entry(through).or_default();
+            entry.0 = entry.0.saturating_add(elapsed);
+            entry.1 = entry.1.saturating_add(used.0);
+            entry.2 = entry.2.saturating_add(used.1);
+        }
+        if exit.held {
+            self.held_secs = self.held_secs.saturating_add(elapsed);
+        }
+        if exit.fallback && !state.fallback {
+            self.fallbacks = self.fallbacks.saturating_add(1);
+        }
+        state.fallback = exit.fallback;
+    }
+
+    /// The device's facts and the starts and crashes seen since the last
+    /// tick, for the inventory domain.
+    pub(crate) fn inventory(&mut self, facts: Option<&InventoryFacts>, stability: &StabilityHour) {
+        if let Some(facts) = facts {
+            self.facts = Some(facts.clone());
+            self.stability.client_version.clone_from(&facts.client_version);
+        }
+        self.stability.starts = self.stability.starts.saturating_add(stability.starts);
+        for crashes in &stability.crashes {
+            let held = &mut self.stability.crashes;
+            if let Some(known) = held
+                .iter_mut()
+                .find(|known| known.component == crashes.component)
+            {
+                known.crashes = known.crashes.saturating_add(crashes.crashes);
+            } else if held.len() < COMPONENTS_MAX {
+                held.push(*crashes);
             }
         }
     }
@@ -419,6 +545,39 @@ impl NetHour {
                 dropped,
             }));
         }
+        if levels.exit {
+            if self.serving != ExitServingHour::default() {
+                sections.push(Section::ExitServing(self.serving));
+            }
+            let secs = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+            let mut exits: Vec<ExitUsed> = self
+                .uses
+                .iter()
+                .map(|(&exit, &(used, bytes_out, bytes_in))| ExitUsed {
+                    exit,
+                    secs: secs(used),
+                    bytes_out,
+                    bytes_in,
+                })
+                .collect();
+            exits.sort_by(|a, b| b.secs.cmp(&a.secs).then(a.exit.cmp(&b.exit)));
+            exits.truncate(EXITS_USED_MAX);
+            if !exits.is_empty() || self.held_secs > 0 || self.fallbacks > 0 {
+                sections.push(Section::ExitUse(ExitUseHour {
+                    exits,
+                    held_secs: secs(self.held_secs),
+                    fallbacks: self.fallbacks,
+                }));
+            }
+        }
+        if levels.inventory {
+            if let Some(facts) = &self.facts {
+                sections.push(Section::Inventory(facts.clone()));
+            }
+            if self.stability.starts > 0 || !self.stability.crashes.is_empty() {
+                sections.push(Section::Stability(self.stability.clone()));
+            }
+        }
         sections
     }
 
@@ -453,6 +612,23 @@ impl NetHour {
             for group in &pairs.groups {
                 hour.groups.insert(group.group, (group.bytes, group.flows));
             }
+        }
+        if let Some(serving) = report.exit_serving() {
+            hour.serving = *serving;
+        }
+        if let Some(used) = report.exit_use() {
+            for exit in &used.exits {
+                hour.uses.insert(
+                    exit.exit,
+                    (u64::from(exit.secs), exit.bytes_out, exit.bytes_in),
+                );
+            }
+            hour.held_secs = u64::from(used.held_secs);
+            hour.fallbacks = used.fallbacks;
+        }
+        hour.facts = report.inventory().cloned();
+        if let Some(stability) = report.stability() {
+            hour.stability = stability.clone();
         }
         if let Some(policy) = report.policy() {
             for hit in &policy.hits {
@@ -498,6 +674,16 @@ impl NetHour {
             self.untagged = 0;
             self.dropped.clear();
         }
+        if !levels.exit {
+            self.serving = ExitServingHour::default();
+            self.uses.clear();
+            self.held_secs = 0;
+            self.fallbacks = 0;
+        }
+        if !levels.inventory {
+            self.facts = None;
+            self.stability = StabilityHour::default();
+        }
     }
 }
 
@@ -510,5 +696,7 @@ pub(crate) const fn allowed(section: &Section, levels: Levels) -> bool {
         Section::Traffic(_) | Section::ServedPorts(_) => levels.traffic.counts(),
         Section::GroupPairs(_) => levels.traffic.group_pairs(),
         Section::Policy(_) => levels.policy,
+        Section::ExitServing(_) | Section::ExitUse(_) => levels.exit,
+        Section::Inventory(_) | Section::Stability(_) => levels.inventory,
     }
 }

@@ -29,13 +29,17 @@ use std::time::{Duration, Instant, SystemTime};
 mod net;
 
 use acequia_core::control::analytics::{
-    AnalyticsPolicy, AnalyticsReport, DOMAIN_CONNECTIVITY, DOMAIN_DNS, DOMAIN_POLICY,
-    DOMAIN_TRAFFIC, DOMAINS_MAX, DnsDomainsHour, DnsHour, DnsLevel, DomainCount, HourReport,
-    HourStamp, LISTS_MAX, ListCount, OVERRIDES_MAX, OverrideCount, REPORT_HOURS_MAX, RuleTags,
-    Section, TrafficLevel,
+    AnalyticsPolicy, AnalyticsReport, ComponentCrashes, DOMAIN_CONNECTIVITY, DOMAIN_DNS,
+    DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY, DOMAIN_TRAFFIC, DOMAINS_MAX, DnsDomainsHour,
+    DnsHour, DnsLevel, DomainCount, HourReport, HourStamp, InventoryFacts, LISTS_MAX, ListCount,
+    OVERRIDES_MAX, OverrideCount, REPORT_HOURS_MAX, RuleTags, Section, StabilityHour,
+    TrafficLevel,
 };
 
-pub use self::net::NetSample;
+mod inventory;
+
+pub use self::inventory::inventory_facts;
+pub use self::net::{ExitSample, NetSample};
 use self::net::{Levels, NetHour, NetState};
 use crate::engine::Collecting;
 use acequia_dns::{BlockEvent, BlockSink, Stats};
@@ -123,6 +127,15 @@ struct Inner {
     net: NetState,
     /// Reports wait at most this after their hour closed (tests: zero).
     delay_seed: u64,
+    /// What the device is, for the inventory domain (kept across
+    /// networks).
+    facts: Option<InventoryFacts>,
+    /// Starts and crashes not folded into an hour yet (kept across
+    /// networks).
+    stability: StabilityHour,
+    /// Crash times (Unix seconds) of the previous run, counted when the
+    /// first network's buffer shows when that run last saved.
+    crashes: Vec<(u8, u64)>,
 }
 
 #[derive(Debug)]
@@ -157,6 +170,8 @@ const ALL_LEVELS: Levels = Levels {
     connectivity: true,
     traffic: TrafficLevel::CountsAndGroupPairs,
     policy: true,
+    exit: true,
+    inventory: true,
 };
 
 /// Space-saving top-k of blocked names: a name not held replaces the
@@ -344,6 +359,8 @@ fn target_levels(policy: Option<&AnalyticsPolicy>) -> Levels {
         connectivity: level(DOMAIN_CONNECTIVITY) > 0,
         traffic: TrafficLevel::from_code(level(DOMAIN_TRAFFIC)),
         policy: level(DOMAIN_POLICY) > 0,
+        exit: level(DOMAIN_EXIT) > 0,
+        inventory: level(DOMAIN_INVENTORY) > 0,
     }
 }
 
@@ -385,15 +402,26 @@ impl Inner {
         let (connectivity, v2) = self.domain_for(DOMAIN_CONNECTIVITY, hour);
         let (traffic, v3) = self.domain_for(DOMAIN_TRAFFIC, hour);
         let (policy, v4) = self.domain_for(DOMAIN_POLICY, hour);
+        let (exit, v5) = self.domain_for(DOMAIN_EXIT, hour);
+        let (inventory, v6) = self.domain_for(DOMAIN_INVENTORY, hour);
         (
             Levels {
                 dns: DnsLevel::from_code(dns),
                 connectivity: connectivity > 0,
                 traffic: TrafficLevel::from_code(traffic),
                 policy: policy > 0,
+                exit: exit > 0,
+                inventory: inventory > 0,
             },
-            [(dns, v1), (connectivity, v2), (traffic, v3), (policy, v4)]
-                .into_iter()
+            [
+                (dns, v1),
+                (connectivity, v2),
+                (traffic, v3),
+                (policy, v4),
+                (exit, v5),
+                (inventory, v6),
+            ]
+            .into_iter()
                 .filter(|(level, _)| *level > 0)
                 .map(|(_, version)| version)
                 .max()
@@ -620,13 +648,20 @@ impl Analytics {
                 inner.write();
             }
         }
+        let facts = inner.facts.take();
+        let stability = std::mem::take(&mut inner.stability);
+        let mut crashes = std::mem::take(&mut inner.crashes);
         *inner = Inner {
             limits,
+            facts,
+            stability,
             ..Inner::default()
         };
         let Some(dir) = dir else {
+            inner.crashes = crashes;
             return;
         };
+        count_crashes(&mut inner.stability, &mut crashes, &dir);
         let (file, read_only) = match dir.analytics() {
             Ok(file) => (file.unwrap_or_default(), false),
             Err(error) => {
@@ -749,13 +784,7 @@ impl Analytics {
         inner.policy = Some(policy.clone());
         inner.dirty = true;
         if new_target.below(in_force) {
-            let kept = Levels {
-                dns: new_target.dns.min(in_force.dns),
-                connectivity: new_target.connectivity && in_force.connectivity,
-                traffic: new_target.traffic.min(in_force.traffic),
-                policy: new_target.policy && in_force.policy,
-            };
-            inner.purge_above(kept);
+            inner.purge_above(new_target.min(in_force));
         }
         Some(AnalyticsChange { policy, rose })
     }
@@ -798,7 +827,16 @@ impl Analytics {
         let inner = &mut *inner;
         let open = inner.open.get_or_insert_with(|| Open::new(hour));
         open.net.add(&mut inner.net, sample, levels, secs, elapsed);
-        if levels.connectivity || levels.traffic.counts() || levels.policy {
+        if levels.inventory {
+            open.net.inventory(inner.facts.as_ref(), &inner.stability);
+        }
+        inner.stability = StabilityHour::default();
+        if levels.connectivity
+            || levels.traffic.counts()
+            || levels.policy
+            || levels.exit
+            || levels.inventory
+        {
             inner.dirty = true;
         }
         let before = inner.closed.len();
@@ -807,9 +845,40 @@ impl Analytics {
             self.closed.notify_one();
         }
         Collecting {
-            traffic: levels.traffic.counts(),
+            // Exit-node volumes come from the engine's traffic counters.
+            traffic: levels.traffic.counts() || levels.exit,
             pairs: levels.traffic.group_pairs(),
             policy: levels.policy,
+        }
+    }
+
+    /// What the device is, for the inventory domain.
+    pub fn set_inventory(&self, facts: InventoryFacts) {
+        self.inner().facts = Some(facts);
+    }
+
+    /// The reporting process started (`component`); `crashes` are the
+    /// times (Unix seconds) of the crash files of each component found at
+    /// start. Crashes of the previous run are counted once, into the
+    /// first network bound.
+    pub fn record_start(&self, component: u8, crashes: &[(u8, u64)]) {
+        let mut inner = self.inner();
+        inner.stability.starts = inner.stability.starts.saturating_add(1);
+        if !inner
+            .stability
+            .crashes
+            .iter()
+            .any(|known| known.component == component)
+        {
+            inner.stability.crashes.push(ComponentCrashes {
+                component,
+                crashes: 0,
+            });
+        }
+        inner.crashes.extend_from_slice(crashes);
+        let inner = &mut *inner;
+        if let Some(bound) = &inner.bound {
+            count_crashes(&mut inner.stability, &mut inner.crashes, &bound.dir);
         }
     }
 
@@ -901,6 +970,58 @@ impl Analytics {
         } else if open.overrides.len() < OVERRIDES_MAX {
             open.overrides.insert(entry.to_owned(), 1);
         }
+    }
+}
+
+/// Counts the previous run's crashes into `stability`: those after its
+/// last save of `dir`'s buffer (a minute at most before them); older ones
+/// were counted by the run before. Without a buffer nothing was collected
+/// then, and nothing is counted.
+fn count_crashes(stability: &mut StabilityHour, crashes: &mut Vec<(u8, u64)>, dir: &StateDir) {
+    if crashes.is_empty() {
+        return;
+    }
+    let saved = std::fs::metadata(dir.path().join("analytics"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .map(|at| unix_secs(at).saturating_sub(60));
+    for (component, at) in crashes.drain(..) {
+        if saved.is_some_and(|saved| i64::try_from(at).unwrap_or(i64::MAX) >= saved) {
+            add_crash(stability, component);
+        }
+    }
+}
+
+/// The crash files in `dir`, as `(component, Unix seconds)`.
+#[must_use]
+pub fn crash_times(dir: &std::path::Path) -> Vec<(u8, u64)> {
+    use acequia_core::control::analytics::{COMPONENT_APP, COMPONENT_SERVICE, COMPONENT_TUNNEL};
+    acequia_ipc::diagnostics::crash::read(dir)
+        .into_iter()
+        .map(|report| {
+            let component = if report.component.ends_with("tunnel") {
+                COMPONENT_TUNNEL
+            } else if report.component.ends_with("app") {
+                COMPONENT_APP
+            } else {
+                COMPONENT_SERVICE
+            };
+            (component, report.time)
+        })
+        .collect()
+}
+
+fn add_crash(stability: &mut StabilityHour, component: u8) {
+    match stability
+        .crashes
+        .iter_mut()
+        .find(|known| known.component == component)
+    {
+        Some(known) => known.crashes = known.crashes.saturating_add(1),
+        None => stability.crashes.push(ComponentCrashes {
+            component,
+            crashes: 1,
+        }),
     }
 }
 

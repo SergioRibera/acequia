@@ -336,6 +336,12 @@ impl Engine {
         *self.exit.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(mode);
     }
 
+    /// Exit users holding flows through this exit node now.
+    #[must_use]
+    pub fn exit_users_active(&self) -> usize {
+        self.exit_flows().users()
+    }
+
     /// Where traffic outside the mesh goes now.
     #[must_use]
     pub fn exit(&self) -> Arc<ExitMode> {

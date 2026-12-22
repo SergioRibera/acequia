@@ -402,7 +402,9 @@ impl TunnelNode {
         let state = StateDir::from(config.state_dir.clone());
         state.create()?;
         let host = Arc::new(host);
-        let reporter = reporter(&host, config.state_dir.join(CRASH_DIR));
+        let crash_dir = config.state_dir.join(CRASH_DIR);
+        let reporter = reporter(&host, crash_dir.clone());
+        let platform_host = Arc::clone(&host);
         let sender = Arc::clone(&host);
         let app = Arc::new(AppSink {
             topics: RwLock::new(Topics::default()),
@@ -421,6 +423,24 @@ impl TunnelNode {
             tunnel_tx,
         )?;
         let shared = driver.shared();
+        {
+            use acequia_core::control::analytics::{COMPONENT_TUNNEL, FORM_PHONE, PRODUCT_MOBILE};
+            shared.analytics().record_start(
+                COMPONENT_TUNNEL,
+                &crate::analytics::crash_times(&crash_dir),
+            );
+            let analytics = Arc::clone(&shared);
+            tokio::spawn(async move {
+                let platform = platform_host.platform().await;
+                analytics
+                    .analytics()
+                    .set_inventory(crate::analytics::inventory_facts(
+                        &platform,
+                        PRODUCT_MOBILE,
+                        FORM_PHONE,
+                    ));
+            });
+        }
         // A start that registers is registering from the moment it answers:
         // the app reads the status as soon as the start returns, before the
         // driver resolved the link's coordinators and opened the session.
