@@ -3,9 +3,19 @@
 //! The version is read before the body, so a peer speaking another version
 //! gets [`CodecError::UnsupportedVersion`] instead of a garbled decode. Bodies
 //! must be consumed exactly: trailing bytes are an error.
+//!
+//! Protocol 1 is frozen (docs/compatibility.md): enums only grow by
+//! appending variants. A message whose top-level variant (or, for a
+//! [`Response`] and an [`AppMessage`], the variant inside it) is newer than
+//! this build decodes to [`CodecError::Unsupported`], so an older peer
+//! answers or skips it instead of treating it as garbage.
 
+use acequia_core::shape;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+use crate::tunnel::AppMessage;
+use crate::types::{IpcError, Reply, Request, Response};
 
 /// Version of the messages in this crate.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -33,6 +43,13 @@ pub enum CodecError {
     /// The value could not be serialized (a bug).
     #[error("cannot encode the message")]
     Encode,
+    /// The message is a variant a newer peer appended (index `index`);
+    /// this build does not know it.
+    #[error("message variant {index} is newer than this version")]
+    Unsupported {
+        /// Index of the unknown variant.
+        index: u32,
+    },
 }
 
 /// Encodes `value` behind the protocol version.
@@ -63,11 +80,63 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8], max: usize) -> Result<T, CodecE
     if version != PROTOCOL_VERSION {
         return Err(CodecError::UnsupportedVersion { found: version });
     }
-    let (value, rest) = postcard::take_from_bytes::<T>(body).map_err(|_| CodecError::Malformed)?;
+    let (value, rest) = postcard::take_from_bytes::<T>(body).map_err(|_| {
+        shape::unknown_variant::<T>(body).map_or(CodecError::Malformed, |index| {
+            CodecError::Unsupported { index }
+        })
+    })?;
     if !rest.is_empty() {
         return Err(CodecError::Malformed);
     }
     Ok(value)
+}
+
+/// [`decode`] for a [`Response`]: a reply or an error of a variant this
+/// build does not know is [`CodecError::Unsupported`].
+///
+/// # Errors
+///
+/// As [`decode`].
+pub fn decode_response(bytes: &[u8], max: usize) -> Result<Response, CodecError> {
+    decode::<Response>(bytes, max).map_err(|error| match error {
+        CodecError::Malformed => inner_variant(bytes, |tag, inner| match tag {
+            0 => shape::unknown_variant::<Reply>(inner),
+            1 => shape::unknown_variant::<IpcError>(inner),
+            _ => None,
+        })
+        .map_or(CodecError::Malformed, |index| CodecError::Unsupported {
+            index,
+        }),
+        other => other,
+    })
+}
+
+/// [`decode`] for an [`AppMessage`]: a request of a variant this build does
+/// not know is [`CodecError::Unsupported`].
+///
+/// # Errors
+///
+/// As [`decode`].
+pub fn decode_app_message(bytes: &[u8], max: usize) -> Result<AppMessage, CodecError> {
+    decode::<AppMessage>(bytes, max).map_err(|error| match error {
+        CodecError::Malformed => inner_variant(bytes, |tag, inner| {
+            (tag == 0)
+                .then(|| shape::unknown_variant::<Request>(inner))
+                .flatten()
+        })
+        .map_or(CodecError::Malformed, |index| CodecError::Unsupported {
+            index,
+        }),
+        other => other,
+    })
+}
+
+/// Reads the version and the outer variant tag of `bytes` and asks `inner`
+/// about what follows the tag.
+fn inner_variant(bytes: &[u8], inner: impl FnOnce(u32, &[u8]) -> Option<u32>) -> Option<u32> {
+    let (_, body) = postcard::take_from_bytes::<u32>(bytes).ok()?;
+    let (tag, rest) = postcard::take_from_bytes::<u32>(body).ok()?;
+    inner(tag, rest)
 }
 
 #[cfg(test)]
@@ -126,10 +195,48 @@ mod tests {
             decode::<Request>(&bytes, MAX_REQUEST_BYTES),
             Err(CodecError::Malformed)
         );
-        // An unknown variant index.
+    }
+
+    /// A request, reply, error or app message a newer peer appended is
+    /// recognised as such, not as garbage.
+    #[test]
+    fn newer_variants_are_unsupported() {
+        let count = |variants: Option<&[&str]>| u8::try_from(variants.unwrap().len()).unwrap();
+        let request = count(shape::enum_variants::<Request>());
         assert_eq!(
-            decode::<Request>(&[1, 0x7f], MAX_REQUEST_BYTES),
+            decode::<Request>(&[1, request, 0], MAX_REQUEST_BYTES),
+            Err(CodecError::Unsupported {
+                index: u32::from(request)
+            })
+        );
+        // A known variant with a bad body stays malformed.
+        assert_eq!(
+            decode::<Request>(&[1, 0, 0], MAX_REQUEST_BYTES),
             Err(CodecError::Malformed)
+        );
+        let reply = count(shape::enum_variants::<Reply>());
+        assert_eq!(
+            decode_response(&[1, 0, reply], MAX_REQUEST_BYTES),
+            Err(CodecError::Unsupported {
+                index: u32::from(reply)
+            })
+        );
+        let error = count(shape::enum_variants::<IpcError>());
+        assert_eq!(
+            decode_response(&[1, 1, error], MAX_REQUEST_BYTES),
+            Err(CodecError::Unsupported {
+                index: u32::from(error)
+            })
+        );
+        assert_eq!(
+            decode_app_message(&[1, 0, request], MAX_REQUEST_BYTES),
+            Err(CodecError::Unsupported {
+                index: u32::from(request)
+            })
+        );
+        assert_eq!(
+            decode_app_message(&[1, 2], MAX_REQUEST_BYTES),
+            Err(CodecError::Unsupported { index: 2 })
         );
     }
 

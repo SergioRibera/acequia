@@ -964,6 +964,10 @@ pub enum IpcError {
     /// only the machine's administrators may do this.
     #[error("your organization keeps this connection on: {0} is not allowed")]
     Locked(LockedAction),
+    /// The request is a variant this service does not know: the app or
+    /// the command line is newer than the service (docs/compatibility.md).
+    #[error("this request needs a newer acequia service")]
+    Unsupported,
 }
 
 /// What a connection lock refuses ([`IpcError::Locked`]).

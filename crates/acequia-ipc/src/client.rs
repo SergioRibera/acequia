@@ -1,14 +1,14 @@
 //! The requester side: what the app and the CLI use.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminReply};
 
 use crate::MAX_MESSAGE_BYTES;
 use crate::codec::{self, CodecError};
 use crate::transport::{Subscription, Transport, TransportError};
-use crate::types::{Event, IpcError, Reply, Request, Response, Topics};
+use crate::types::{Event, IpcError, Reply, Request, Topics};
 
 /// Why a request did not get a reply.
 #[derive(Debug, thiserror::Error)]
@@ -131,8 +131,10 @@ fn admin_reply(reply: Reply) -> Result<AdminReply, ClientError> {
     }
 }
 
+/// A reply or error of a variant a newer service appended is
+/// `ClientError::Codec(CodecError::Unsupported { .. })`.
 fn decode_response(bytes: &[u8]) -> Result<Reply, ClientError> {
-    codec::decode::<Response>(bytes, MAX_MESSAGE_BYTES as usize)
+    codec::decode_response(bytes, MAX_MESSAGE_BYTES as usize)
         .map_err(ClientError::Codec)?
         .map_err(ClientError::Service)
 }
@@ -161,35 +163,141 @@ impl EventStream {
         &self.snapshot
     }
 
-    /// The next event (blocking); `None` after `timeout`.
+    /// The next event (blocking); `None` after `timeout`. Events of a
+    /// variant a newer service appended are skipped.
     ///
     /// # Errors
     ///
     /// [`ClientError::Transport`] once the subscription ended (the service
     /// stopped or dropped a subscriber that fell behind: subscribe again).
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Option<Event>, ClientError> {
-        self.subscription
-            .recv_timeout(timeout)
-            .map_err(ClientError::Transport)?
-            .map(|bytes| decode_event(&bytes))
-            .transpose()
+        let deadline = Instant::now().checked_add(timeout);
+        loop {
+            let left = deadline.map_or(timeout, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            });
+            let Some(bytes) = self
+                .subscription
+                .recv_timeout(left)
+                .map_err(ClientError::Transport)?
+            else {
+                return Ok(None);
+            };
+            if let Some(event) = decode_event(&bytes)? {
+                return Ok(Some(event));
+            }
+        }
     }
 
-    /// The next event, for async code on any executor.
+    /// The next event, for async code on any executor. Events of a variant
+    /// a newer service appended are skipped.
     ///
     /// # Errors
     ///
     /// As [`Self::recv_timeout`].
     pub async fn recv_async(&self) -> Result<Event, ClientError> {
-        let bytes = self
-            .subscription
-            .recv_async()
-            .await
-            .map_err(ClientError::Transport)?;
-        decode_event(&bytes)
+        loop {
+            let bytes = self
+                .subscription
+                .recv_async()
+                .await
+                .map_err(ClientError::Transport)?;
+            if let Some(event) = decode_event(&bytes)? {
+                return Ok(event);
+            }
+        }
     }
 }
 
-fn decode_event(bytes: &[u8]) -> Result<Event, ClientError> {
-    codec::decode::<Event>(bytes, MAX_MESSAGE_BYTES as usize).map_err(ClientError::Codec)
+/// `None` for an event of a variant this build does not know.
+fn decode_event(bytes: &[u8]) -> Result<Option<Event>, ClientError> {
+    match codec::decode::<Event>(bytes, MAX_MESSAGE_BYTES as usize) {
+        Ok(event) => Ok(Some(event)),
+        Err(CodecError::Unsupported { .. }) => Ok(None),
+        Err(error) => Err(ClientError::Codec(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use acequia_core::shape;
+
+    use super::*;
+    use crate::transport::BoxFuture;
+
+    /// A service of a newer protocol 1: answers every request with a reply
+    /// variant this build does not know, and sends an unknown event before
+    /// a known one.
+    #[derive(Debug)]
+    struct Newer;
+
+    fn appended<T: serde::de::DeserializeOwned>() -> u8 {
+        u8::try_from(shape::enum_variants::<T>().unwrap().len()).unwrap()
+    }
+
+    impl Transport for Newer {
+        fn request(&self, _body: &[u8]) -> Result<Vec<u8>, TransportError> {
+            Ok(vec![1, 0, appended::<Reply>(), 0])
+        }
+
+        fn request_async(&self, body: Vec<u8>) -> BoxFuture<'_, Result<Vec<u8>, TransportError>> {
+            Box::pin(async move { self.request(&body) })
+        }
+
+        fn subscribe(&self, _topics: &[u8]) -> Result<Box<dyn Subscription>, TransportError> {
+            let peers = codec::encode(&Event::Peers {
+                netmap_version: 3,
+                total: 2,
+                online: 1,
+            })
+            .unwrap();
+            Ok(Box::new(Events(Mutex::new(vec![
+                peers,
+                vec![1, appended::<Event>(), 7, 7],
+            ]))))
+        }
+    }
+
+    #[derive(Debug)]
+    struct Events(Mutex<Vec<Vec<u8>>>);
+
+    impl Subscription for Events {
+        fn snapshot(&self) -> &[u8] {
+            &[1, 0]
+        }
+
+        fn recv_timeout(&self, _timeout: Duration) -> Result<Option<Vec<u8>>, TransportError> {
+            Ok(self.0.lock().unwrap().pop())
+        }
+
+        fn recv_async(&self) -> BoxFuture<'_, Result<Vec<u8>, TransportError>> {
+            Box::pin(async move {
+                self.recv_timeout(Duration::ZERO)?
+                    .ok_or_else(|| TransportError::timed_out(Duration::ZERO))
+            })
+        }
+    }
+
+    #[test]
+    fn newer_replies_are_unsupported_and_newer_events_skipped() {
+        let client = Client::from(Arc::new(Newer) as Arc<dyn Transport>);
+        let error = client.request(&Request::Status).unwrap_err();
+        assert!(
+            matches!(error, ClientError::Codec(CodecError::Unsupported { .. })),
+            "{error:?}"
+        );
+        let events = client.subscribe(Topics::default()).unwrap();
+        assert!(events.snapshot().is_empty());
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Some(Event::Peers {
+                netmap_version: 3,
+                total: 2,
+                online: 1
+            })
+        );
+        assert_eq!(events.recv_timeout(Duration::from_secs(1)).unwrap(), None);
+    }
 }

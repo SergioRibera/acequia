@@ -464,8 +464,13 @@ impl TunnelNode {
     /// Answers a message from the app ([`AppMessage`], encoded): a
     /// [`Response`] to a request, the snapshot to a subscription.
     pub async fn app_message(&self, bytes: &[u8]) -> Vec<u8> {
-        let Ok(message) = codec::decode::<AppMessage>(bytes, MAX_ADMIN_REQUEST_BYTES) else {
-            return encode_response(&Err(IpcError::Malformed));
+        let message = match codec::decode_app_message(bytes, MAX_ADMIN_REQUEST_BYTES) {
+            Ok(message) => message,
+            // A newer app: say so, keep serving.
+            Err(codec::CodecError::Unsupported { .. }) => {
+                return encode_response(&Err(IpcError::Unsupported));
+            }
+            Err(_) => return encode_response(&Err(IpcError::Malformed)),
         };
         match message {
             AppMessage::Request(request) => encode_response(&self.request(request).await),

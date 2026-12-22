@@ -185,6 +185,8 @@ impl IpcHandler {
                     codec::CodecError::UnsupportedVersion { .. } => IpcError::UnsupportedVersion {
                         supported: PROTOCOL_VERSION,
                     },
+                    // A newer app or command line: say so, keep serving.
+                    codec::CodecError::Unsupported { .. } => IpcError::Unsupported,
                     codec::CodecError::Malformed | codec::CodecError::Encode => IpcError::Malformed,
                 }
             })?;
