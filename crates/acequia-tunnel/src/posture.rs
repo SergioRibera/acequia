@@ -10,7 +10,7 @@ use std::borrow::Borrow;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use acequia_core::{CheckKind, ClientVersion, PostureReport, PostureValue};
+use acequia_core::{CheckKind, ClientVersion, PostureCheck, PostureReport, PostureValue};
 use acequia_session::Session;
 use tokio::sync::Notify;
 
@@ -142,6 +142,32 @@ pub fn collect(source: &dyn PostureProbe, checks: &[CheckKind]) -> PostureReport
     }
 }
 
+/// The newest client version the organization's rules require of this
+/// device, when this build is older. `None` too when the coordinator does
+/// not say (an older one, or no answer).
+async fn required_version(session: &Session) -> Option<ClientVersion> {
+    let checks = session
+        .my_requirements()
+        .await
+        .inspect_err(|error| tracing::debug!(%error, "the required version is not known"))
+        .ok()?;
+    newest_required(&checks).filter(|required| *required > client_version())
+}
+
+/// The newest client version among `checks`.
+fn newest_required(checks: &[PostureCheck]) -> Option<ClientVersion> {
+    checks
+        .iter()
+        .filter_map(|check| match check {
+            PostureCheck::ClientVersion(version) => Some(*version),
+            PostureCheck::OsCurrent
+            | PostureCheck::DiskEncrypted
+            | PostureCheck::ScreenLock
+            | PostureCheck::Firewall => None,
+        })
+        .max()
+}
+
 /// Reports the posture the coordinator asks for: when it asks, every
 /// interval, when a value changes (checked every few minutes) and at once
 /// when `wake` fires (the session reconnected or the host's network
@@ -161,6 +187,9 @@ pub async fn report_posture<S>(
     loop {
         let wanted = required.borrow_and_update().clone();
         shared.update_posture(|state| state.required = wanted.clone());
+        if !wanted.checks.contains(&CheckKind::ClientVersion) {
+            shared.update_updates(|updates| updates.required = None);
+        }
         let interval =
             Duration::from_secs(u64::from(wanted.interval_secs)).max(MIN_REPORT_INTERVAL);
         if !wanted.checks.is_empty() {
@@ -188,6 +217,10 @@ pub async fn report_posture<S>(
                     tracing::debug!(values = report.values.len(), "posture reported");
                     shared.update_posture(|state| state.reported = Some(report.clone()));
                     last = Some((report, Instant::now()));
+                    if wanted.checks.contains(&CheckKind::ClientVersion) {
+                        let required = required_version(&session).await;
+                        shared.update_updates(|updates| updates.required = required);
+                    }
                 }
             }
         }
@@ -244,6 +277,20 @@ mod tests {
             ]
         );
         assert!(report.collected_at > 0);
+    }
+
+    #[test]
+    fn the_newest_required_version_counts() {
+        let version = |text: &str| text.parse::<ClientVersion>().unwrap();
+        assert_eq!(newest_required(&[PostureCheck::Firewall]), None);
+        assert_eq!(
+            newest_required(&[
+                PostureCheck::ClientVersion(version("0.9.0")),
+                PostureCheck::Firewall,
+                PostureCheck::ClientVersion(version("0.10.0")),
+            ]),
+            Some(version("0.10.0"))
+        );
     }
 
     #[test]

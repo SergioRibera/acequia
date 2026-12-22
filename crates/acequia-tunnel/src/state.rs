@@ -86,6 +86,28 @@ pub struct AnalyticsFile {
     pub dropped: u16,
 }
 
+/// The `update` file: what the device remembers about updates, in the state
+/// directory every network shares.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UpdateFile {
+    /// When the manifest was last read (Unix seconds).
+    pub checked_at: Option<i64>,
+    /// The newest version a verified manifest named: an older manifest is
+    /// a replay.
+    pub newest: Option<SeenVersion>,
+    /// The last install started, until the service runs that version.
+    pub attempt: Option<SeenVersion>,
+}
+
+/// A version and when it was first seen or tried.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenVersion {
+    /// The version.
+    pub version: String,
+    /// Unix seconds.
+    pub at: i64,
+}
+
 /// The `dns-history` file.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DnsHistoryFile {
@@ -431,6 +453,26 @@ impl StateDir {
         write_file(&self.file(ANALYTICS), analytics)
     }
 
+    /// What the device remembers about updates, if anything.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the file exists but cannot be used
+    /// ([`StateError::NewerVersion`] when a newer acequia wrote it).
+    pub fn update(&self) -> Result<Option<UpdateFile>, StateError> {
+        optional(read_file(&self.file(UPDATE), MAX_SMALL_FILE))
+    }
+
+    /// Saves what the device remembers about updates.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`], or [`StateError::NewerVersion`] when a newer
+    /// acequia wrote the file (it is left as it is).
+    pub fn save_update(&self, update: &UpdateFile) -> Result<(), StateError> {
+        write_file(&self.file(UPDATE), update)
+    }
+
     /// Forgets the identity, the device key, the netmap, the on-demand
     /// pairs, the coordinators, the next coordinator key and the DNS
     /// history (logout).
@@ -496,6 +538,10 @@ const DNS_HISTORY: Kind = Kind {
 const ANALYTICS: Kind = Kind {
     name: "analytics",
     magic: b"acequia-analytics v1\n",
+};
+const UPDATE: Kind = Kind {
+    name: "update",
+    magic: b"acequia-update v1\n",
 };
 
 /// The `on-demand` file: the pairs and the node that held them.
