@@ -666,6 +666,10 @@ impl<C: Clock + 'static> Session<C> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per message and phase keeps the protocol in one place"
+    )]
     async fn frame(&mut self, frame: &[u8]) -> Flow {
         let envelope = match self.decode_frame(frame).await {
             Ok(envelope) => envelope,

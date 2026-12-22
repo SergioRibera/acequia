@@ -857,6 +857,10 @@ impl Config {
     /// # Errors
     ///
     /// [`ConfigError`] when a value is out of range.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one default per section, in the order of the file"
+    )]
     pub fn resolve(self, paths: &Paths) -> Result<Settings, ConfigError> {
         let state_dir = self.state_dir.unwrap_or_else(|| paths.state_dir.clone());
         let database_url = self.database.url.unwrap_or_else(|| {

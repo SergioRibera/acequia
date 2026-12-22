@@ -636,6 +636,10 @@ async fn fetch_owners(
 
 /// Sums `base` into the requested buckets and dimensions and applies the
 /// threshold.
+#[expect(
+    clippy::too_many_lines,
+    reason = "bucketing, dimensions and the threshold read best in one pass"
+)]
 fn shape(plan: &Plan, source: &Source, base: Vec<Base>, owners: &HashMap<Cell, u64>) -> Computed {
     let by_group = plan.group_by.contains(&Dimension::Group);
     let by_device = plan.group_by.contains(&Dimension::Device);

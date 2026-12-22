@@ -368,6 +368,10 @@ async fn advance_cursor(
     Ok(inserted > 0)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one upsert per table, written once for both engines"
+)]
 async fn write_aggregate(
     tx: &mut Transaction<'static, Any>,
     org: acequia_core::OrgId,

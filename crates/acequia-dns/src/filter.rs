@@ -228,9 +228,10 @@ impl FilterBuilder {
     #[must_use]
     pub fn allow_domains<'a>(mut self, domains: impl IntoIterator<Item = &'a str>) -> Self {
         for domain in domains {
-            match normalize(domain) {
-                Some(name) => self.allow.push((hash_name(&name), name.into())),
-                None => tracing::debug!("allowed domain skipped: not a rule name"),
+            if let Some(name) = normalize(domain) {
+                self.allow.push((hash_name(&name), name.into()));
+            } else {
+                tracing::debug!("allowed domain skipped: not a rule name");
             }
         }
         self

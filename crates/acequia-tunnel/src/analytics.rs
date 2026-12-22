@@ -818,7 +818,9 @@ where
                 }
                 Ok(Err(RequestError::Ended)) => return,
                 Ok(Err(error)) => tracing::debug!(%error, "analytics report not acknowledged"),
-                Err(_elapsed) => tracing::debug!("analytics report unanswered; sending again later"),
+                Err(_elapsed) => {
+                    tracing::debug!("analytics report unanswered; sending again later")
+                }
             }
         }
         let wait = analytics

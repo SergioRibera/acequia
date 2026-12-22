@@ -314,7 +314,7 @@ async fn owners_set_analytics_and_rises_need_a_second_owner(h: Harness) {
         policy.dns().unwrap().from,
         HourStamp::of_secs(applied_at).next().start_secs()
     );
-    assert!(!policy.purpose.is_empty());
+    assert_eq!(policy.purpose, "Saber qué bloquea el filtro");
     match nico
         .call(&admin, AdminCall::AnalyticsSettings)
         .await
@@ -552,12 +552,12 @@ async fn levels_and_ranges_decide_what_is_stored(h: Harness) {
         vec![hour_report(hour, 9, 2, &["ads.example"])],
     )
     .await;
-    assert!(
+    assert_eq!(
         store
             .texts("analytics_dns_domain_daily", "domain")
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        Vec::<String>::new()
     );
     // Too old, ahead of the clock, implausible: answered, not stored.
     let ancient = HourStamp(hour.0 - 8 * 24);

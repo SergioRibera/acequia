@@ -66,7 +66,7 @@ fn four_devices_of_one_owner_are_one_person() {
         values: vec![5],
     }];
     let (kept, suppressed) = suppress(rows, &owners, 5, &[0, 1], &[Combine::Sum]);
-    assert!(kept.is_empty());
+    assert_eq!(kept, Vec::new());
     assert_eq!(suppressed, 1);
 }
 

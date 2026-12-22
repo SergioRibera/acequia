@@ -1191,6 +1191,10 @@ async fn a_locked_phone_refuses_to_turn_off() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario read top to bottom"
+)]
 async fn phones_report_blocked_lookups_to_their_organization() {
     use acequia_core::control::admin::AnalyticsSettingsSpec;
     use acequia_core::control::analytics::DnsLevel;
@@ -1262,14 +1266,11 @@ async fn phones_report_blocked_lookups_to_their_organization() {
         })
         .await;
     // The phone heard what its organization collects.
-    let preview = wait_for("the analytics policy", async || match phone
-        .ask(Request::AnalyticsPreview)
-        .await
-    {
-        Ok(Reply::AnalyticsPreview(preview)) if preview.policy.is_some() => {
-            Some(preview)
+    let preview = wait_for("the analytics policy", async || {
+        match phone.ask(Request::AnalyticsPreview).await {
+            Ok(Reply::AnalyticsPreview(preview)) if preview.policy.is_some() => Some(preview),
+            _ => None,
         }
-        _ => None,
     })
     .await;
     assert_eq!(
@@ -1306,15 +1307,14 @@ async fn phones_report_blocked_lookups_to_their_organization() {
         .texts("analytics_dns_domain_daily", "domain")
         .await
         .unwrap();
-    assert!(!names.is_empty());
+    assert_ne!(names, Vec::<String>::new());
     assert!(names.iter().all(|name| name == "ads.example"), "{names:?}");
     // Acknowledged: the phone holds nothing more to send.
-    wait_for("the ack", async || match phone
-        .ask(Request::AnalyticsPreview)
-        .await
-    {
-        Ok(Reply::AnalyticsPreview(preview)) if preview.buffered.is_empty() => Some(()),
-        _ => None,
+    wait_for("the ack", async || {
+        match phone.ask(Request::AnalyticsPreview).await {
+            Ok(Reply::AnalyticsPreview(preview)) if preview.buffered.is_empty() => Some(()),
+            _ => None,
+        }
     })
     .await;
     phone.node.stop().await;

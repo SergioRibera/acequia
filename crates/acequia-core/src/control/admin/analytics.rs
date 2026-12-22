@@ -154,7 +154,9 @@ impl Dataset {
     pub const fn dimensions(self) -> &'static [Dimension] {
         match self {
             Self::DnsQueries => &[Dimension::Time, Dimension::Group],
-            Self::DnsBlocksByList => &[Dimension::Time, Dimension::Group, Dimension::List],
+            Self::DnsBlocksByList | Self::DnsFilterTimeline => {
+                &[Dimension::Time, Dimension::Group, Dimension::List]
+            }
             Self::DnsAllowOverrides => &[Dimension::Time, Dimension::Group, Dimension::Entry],
             Self::DnsBlockedDomains => &[
                 Dimension::Time,
@@ -163,7 +165,6 @@ impl Dataset {
                 Dimension::List,
             ],
             Self::DnsDevice => &[Dimension::Time, Dimension::Device],
-            Self::DnsFilterTimeline => &[Dimension::Time, Dimension::Group, Dimension::List],
         }
     }
 
@@ -183,7 +184,7 @@ impl Dataset {
             ],
             Self::DnsBlocksByList => &["blocked", "devices"],
             Self::DnsAllowOverrides => &["hits", "devices"],
-            Self::DnsBlockedDomains => &["hits", "devices", "people"],
+            Self::DnsBlockedDomains => &["hits", "people"],
             Self::DnsDevice => &["queries", "blocked", "forwarded", "cache_hits"],
             Self::DnsFilterTimeline => &["pinned_at", "unpinned_at"],
         }

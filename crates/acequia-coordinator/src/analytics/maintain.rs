@@ -369,7 +369,7 @@ impl AnalyticsStore {
     }
 
     /// Brings the pin history up to the pins the directory holds now:
-    /// `current` maps (group, source) to (label, hash, pinned_at). A pin no
+    /// `current` maps (group, source) to (label, hash, `pinned_at`). A pin no
     /// longer current gets its `unpinned_at`.
     ///
     /// # Errors
@@ -378,7 +378,7 @@ impl AnalyticsStore {
     pub(crate) async fn sync_pins(
         &self,
         org: OrgId,
-        current: &HashMap<([u8; 16], String), (String, [u8; 32], i64)>,
+        current: &CurrentPins,
         now: i64,
     ) -> Result<(), StoreError> {
         let org = org.as_bytes().to_vec();
@@ -479,6 +479,10 @@ impl AnalyticsStore {
         Ok(rows)
     }
 }
+
+/// The pins the directory holds now, by (group, source): label, hash and
+/// when it was pinned.
+pub(crate) type CurrentPins = HashMap<([u8; 16], String), (String, [u8; 32], i64)>;
 
 /// One pin of the history (DNS-5).
 #[derive(Clone, Debug, PartialEq, Eq)]

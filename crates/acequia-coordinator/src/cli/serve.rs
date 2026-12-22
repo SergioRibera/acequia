@@ -118,6 +118,10 @@ pub(super) fn run(settings: Settings) -> Result<(), CliError> {
     hosted.map_err(CliError::ServiceHost)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "every listener and store of a replica starts here, in order"
+)]
 async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError> {
     refuse_preview_platform(settings)?;
     // First start of a packaged coordinator: no `init` was run.

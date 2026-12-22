@@ -446,14 +446,14 @@ impl<C: Clock> Coordinator<C> {
                 "from before to, at most 400 days apart",
             ));
         }
-        let today = HourStamp::of_secs(self.now().0).day();
+        let current_day = HourStamp::of_secs(self.now().0).day();
         let days = state
             .store
             .export_days(
                 self.org,
                 dataset,
                 from_day,
-                to_day.min(today.saturating_sub(1)),
+                to_day.min(current_day.saturating_sub(1)),
             )
             .await?;
         Ok(AdminReply::AnalyticsExports(

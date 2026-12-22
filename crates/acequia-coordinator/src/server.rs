@@ -624,6 +624,10 @@ impl<C: Clock + 'static> Server<C> {
     /// # Errors
     ///
     /// [`ServeError::Transport`] when the zudp engine stops on its own.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "every background task of a replica starts here, in order"
+    )]
     pub async fn run(self, shutdown: impl Future<Output = ()>) -> Result<(), ServeError> {
         let advertised = self.advertised();
         let Self {
