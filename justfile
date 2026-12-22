@@ -128,7 +128,7 @@ fuzz-seeds:
 # or else a throwaway one (initdb in a temp dir, Unix socket only, removed
 # afterwards; needs `initdb`/`pg_ctl` from the dev shell). The socket
 # directory is kept short: Unix socket paths are limited to 107 bytes.
-postgres_tests := "--lib --test coordinator --test control --test admin --test admin_security --test login --test leave --test api --test webhooks --test migrations"
+postgres_tests := "--lib --test coordinator --test control --test admin --test admin_security --test login --test leave --test api --test webhooks --test migrations --test metrics --test backup"
 
 test-postgres:
     #!/usr/bin/env bash
