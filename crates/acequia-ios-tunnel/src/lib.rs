@@ -23,19 +23,11 @@ mod extension {
     use std::sync::LazyLock;
 
     use acequia_tunnel::mobile::MobileTunnel;
-    use tracing_subscriber::layer::SubscriberExt as _;
 
     /// The handler istmo calls; the same one for the extension's lifetime.
-    static TUNNEL: LazyLock<MobileTunnel> = LazyLock::new(|| {
-        let tunnel = MobileTunnel::default();
-        // Recent lines for the app's log view; nothing else is installed
-        // (the extension has no console).
-        let subscriber = tracing_subscriber::registry().with(tunnel.logs().layer());
-        if tracing::subscriber::set_global_default(subscriber).is_err() {
-            // Another subscriber was installed first; keep it.
-        }
-        tunnel
-    });
+    /// Its first start installs the log ring the app reads (the extension
+    /// has no console) and the crash recorder.
+    static TUNNEL: LazyLock<MobileTunnel> = LazyLock::new(MobileTunnel::default);
 
     /// istmo's host for the tunnel handler: forwards to [`TUNNEL`].
     #[derive(Debug, Default)]

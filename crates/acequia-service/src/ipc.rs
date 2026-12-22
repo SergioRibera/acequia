@@ -239,6 +239,9 @@ impl IpcHandler {
                 .block_on(self.shared.ping(peer))
                 .map(Reply::Pong),
             Request::Metrics => Ok(Reply::Metrics(self.shared.metrics().map(Box::new))),
+            Request::Diagnostics(request) => Ok(Reply::Diagnostics(Box::new(
+                self.shared.diagnostics(request, self.shared.host_report()),
+            ))),
             Request::InspectInvite(link) => Ok(Reply::Invite(Box::new(InvitePreview::new(
                 &link,
                 &self.shared.status().login,

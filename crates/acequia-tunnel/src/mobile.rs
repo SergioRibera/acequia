@@ -37,6 +37,8 @@ use std::time::{Duration, Instant, SystemTime};
 use acequia_core::{CheckKind, PostureValue};
 
 use acequia_i18n::t;
+use acequia_ipc::diagnostics::crash::CrashDir;
+use acequia_ipc::diagnostics::{Detail, PlatformInfo, ProcessExit};
 use acequia_ipc::tunnel::StartOptions;
 use acequia_ipc::{MAX_REQUEST_BYTES, TunnelState, codec};
 use acequia_session::SocketHook;
@@ -45,11 +47,12 @@ use istmo_vpn::{
     TokioTunDevice, TunnelClient, TunnelConfig, TunnelError, TunnelHandler,
 };
 use tokio::task::JoinHandle;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::dataplane::{ZudpDataPlane, ZudpSettings};
 use crate::engine::{FrameFormat, QueueReader, QueueWriter};
-use crate::logs::LogRing;
-use crate::node::{BlocklistConfig, InterfacePlan, NodeConfig, TunnelHost, TunnelNode};
+use crate::logs::{Forward, LogRing};
+use crate::node::{BlocklistConfig, CRASH_DIR, InterfacePlan, NodeConfig, TunnelHost, TunnelNode};
 use crate::ongoing::{self, OngoingNotice, OngoingTracker};
 use crate::packet::CoalesceConfig;
 use crate::posture::{PhoneSecurity, PostureProbe, client_version};
@@ -170,6 +173,10 @@ pub struct MobileTunnel {
     /// the app can follow a registration before the start returns.
     serving: Arc<Mutex<Option<Arc<TunnelNode>>>>,
     logs: Arc<LogRing>,
+    /// Where log lines also go (logcat).
+    forward: Option<Forward>,
+    /// The process was set up ([`MobileTunnel::set_up_process`]).
+    process: OnceLock<()>,
 }
 
 impl std::fmt::Debug for MobileTunnel {
@@ -184,6 +191,41 @@ impl MobileTunnel {
     #[must_use]
     pub fn logs(&self) -> Arc<LogRing> {
         Arc::clone(&self.logs)
+    }
+
+    /// The handler, whose process keeps its `INFO` and above lines for the
+    /// app and also hands them to `forward` (logcat on Android, where
+    /// nothing else would show them once a subscriber is installed).
+    #[must_use]
+    pub fn forwarding_logs(forward: Forward) -> Self {
+        Self {
+            forward: Some(forward),
+            ..Self::default()
+        }
+    }
+
+    /// Sets up the tunnel's process on its first start (never in another
+    /// process of the app that only registers the handler): the `tracing`
+    /// subscriber filling [`MobileTunnel::logs`], and a panic hook
+    /// recording crashes in the tunnel's state directory for the next
+    /// diagnostics report.
+    fn set_up_process(&self) {
+        self.process.get_or_init(|| {
+            let mut layer = self.logs.layer();
+            if let Some(forward) = &self.forward {
+                layer = layer.forwarding(Arc::clone(forward));
+            }
+            let subscriber = tracing_subscriber::registry().with(layer);
+            if tracing::subscriber::set_global_default(subscriber).is_err() {
+                // The host installed one first (the iOS extension); keep it.
+            }
+            CrashDir::new(
+                state_dir().join(CRASH_DIR),
+                "acequia-tunnel",
+                env!("CARGO_PKG_VERSION"),
+            )
+            .install();
+        });
     }
 
     fn runtime(&self) -> Result<&tokio::runtime::Runtime, TunnelError> {
@@ -213,6 +255,7 @@ impl MobileTunnel {
 
 impl TunnelHandler for MobileTunnel {
     async fn start(&self, trigger: StartTrigger, options: Vec<u8>) -> Result<(), TunnelError> {
+        self.set_up_process();
         let client = Arc::new(TunnelClient::acquire().map_err(TunnelError::from)?);
         // Always-on and on-demand starts carry no options.
         let options = match trigger {
@@ -558,6 +601,48 @@ impl TunnelHost for IstmoHost {
 
     fn posture(&self) -> Arc<dyn PostureProbe> {
         Arc::clone(&self.posture)
+    }
+
+    fn platform(&self) -> impl Future<Output = PlatformInfo> + Send {
+        let client = Arc::clone(&self.client);
+        async move {
+            let mut platform = PlatformInfo::default();
+            match tokio::time::timeout(SECURITY_WAIT, client.device_security()).await {
+                Ok(Ok(security)) => {
+                    platform.os_version = security.os_version;
+                    platform.details.extend(
+                        security
+                            .security_patch
+                            .map(|patch| Detail::new("security patch", patch)),
+                    );
+                }
+                Ok(Err(error)) => tracing::debug!(%error, "no platform details"),
+                Err(_) => tracing::debug!("the OS did not describe the platform in time"),
+            }
+            platform
+        }
+    }
+
+    fn process_exits(&self) -> impl Future<Output = Vec<ProcessExit>> + Send {
+        let client = Arc::clone(&self.client);
+        async move {
+            match tokio::time::timeout(SECURITY_WAIT, client.process_exits()).await {
+                Ok(Ok(exits)) => exits
+                    .into_iter()
+                    .map(|exit| ProcessExit {
+                        time: exit.timestamp_ms / 1000,
+                        process: exit.process,
+                        reason: exit.reason,
+                        description: exit.description,
+                    })
+                    .collect(),
+                Ok(Err(error)) => {
+                    tracing::debug!(%error, "no process exits");
+                    Vec::new()
+                }
+                Err(_) => Vec::new(),
+            }
+        }
     }
 }
 
