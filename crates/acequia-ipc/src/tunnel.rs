@@ -47,6 +47,7 @@ pub fn answer_wait(request: &Request) -> Duration {
         | Request::InspectInvite(_)
         | Request::Networks
         | Request::Metrics
+        | Request::Diagnostics(_)
         | Request::SetOperator { .. } => Duration::ZERO,
         Request::Up
         | Request::Down

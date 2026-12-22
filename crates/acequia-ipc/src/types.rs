@@ -15,6 +15,8 @@ use acequia_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::diagnostics::{Diagnostics, DiagnosticsRequest};
+
 mod networks;
 
 pub use self::networks::{
@@ -158,6 +160,10 @@ pub enum Request {
     /// The tunnel's counters ([`Reply::Metrics`]): local diagnostics,
     /// never sent anywhere.
     Metrics,
+    /// A diagnostics report to send to an administrator or to support
+    /// ([`Reply::Diagnostics`]), redacted as
+    /// [`crate::diagnostics`] describes.
+    Diagnostics(DiagnosticsRequest),
 }
 
 impl Request {
@@ -174,7 +180,8 @@ impl Request {
             | Self::Networks
             | Self::CheckNetwork { .. }
             | Self::Ping { .. }
-            | Self::Metrics => Access::Read,
+            | Self::Metrics
+            | Self::Diagnostics(_) => Access::Read,
             Self::Login(_)
             | Self::Join(_)
             | Self::Enrollment(_)
@@ -261,6 +268,7 @@ impl Request {
             Self::CheckNetwork { .. } => "check-network",
             Self::Ping { .. } => "ping",
             Self::Metrics => "metrics",
+            Self::Diagnostics(_) => "diagnostics",
         }
     }
 }
@@ -730,6 +738,8 @@ pub enum Reply {
     Pong(Pong),
     /// For [`Request::Metrics`]; `None` while the tunnel is down.
     Metrics(Option<Box<TunnelMetrics>>),
+    /// For [`Request::Diagnostics`].
+    Diagnostics(Box<Diagnostics>),
 }
 
 /// Counters of the tunnel since it came up, for `acequia status

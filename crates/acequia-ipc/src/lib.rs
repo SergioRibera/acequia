@@ -36,6 +36,7 @@
 
 mod client;
 pub mod codec;
+pub mod diagnostics;
 pub mod transport;
 pub mod tunnel;
 mod types;
