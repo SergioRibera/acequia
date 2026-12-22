@@ -325,6 +325,13 @@ fn join_from_a_deep_link() {
         "{:?}",
         h.texts()
     );
+    assert!(
+        h.has_part(
+            "Esta red recoge estadísticas de este dispositivo: filtro DNS (recuentos), conectividad"
+        ),
+        "{:?}",
+        h.texts()
+    );
     h.click("Ver la red");
     assert!(h.has("Conectado"), "{:?}", h.texts());
     assert!(h.has("laptop-sergio-2"), "{:?}", h.texts());

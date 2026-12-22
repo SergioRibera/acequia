@@ -767,7 +767,7 @@ impl Backend for IpcBackend {
                                 }
                             }
                             Ok(Event::AnalyticsChanged(change)) => {
-                                match notices::analytics(&change) {
+                                match notices::analytics(&change, convert::now()) {
                                     Some(notice) => BackendEvent::Notice(notice),
                                     None => continue,
                                 }

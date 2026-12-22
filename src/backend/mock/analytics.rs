@@ -2,15 +2,17 @@
 //! of DNS counters per list and group with a diurnal shape, blocked names,
 //! list versions, and what this device sends.
 
-use super::MockWorld;
+use super::{MockWorld, reported};
 use crate::backend::BackendError;
 use crate::backend::types::{
-    AnalyticsPolicy, AnalyticsPreview, AnalyticsQuery, AnalyticsResult, AnalyticsRow,
-    AnalyticsSettingsSpec, AnalyticsSettingsView, Column, Coverage, Dataset, Dimension, DnsLevel,
-    ExportDay, Granularity, HourReport, Submitted,
+    AnalyticsDomainsView, AnalyticsMoreDomainsView, AnalyticsPolicy, AnalyticsPreview,
+    AnalyticsQuery, AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView,
+    Column, Coverage, Dataset, Dimension, DnsLevel, ExportDay, Granularity, HourReport, Submitted,
+    TrafficLevel,
 };
 use acequia_core::control::analytics::{
-    DOMAIN_DNS, DnsDomainsHour, DnsHour, DomainCount, DomainLevel, HourStamp, ListCount, Section,
+    DOMAIN_CONNECTIVITY, DOMAIN_DNS, DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY, DOMAIN_TRAFFIC,
+    DnsDomainsHour, DnsHour, DomainCount, DomainLevel, HourStamp, ListCount, Section,
 };
 
 /// The boards' "now": 22 de dic. de 2026, 10:00 UTC.
@@ -70,14 +72,31 @@ fn spec(dns: DnsLevel) -> AnalyticsSettingsSpec {
     }
 }
 
-fn policy(view: &AnalyticsSettingsView) -> AnalyticsPolicy {
+fn policy(
+    view: &AnalyticsSettingsView,
+    domains: &AnalyticsDomainsView,
+    more: &AnalyticsMoreDomainsView,
+) -> AnalyticsPolicy {
+    let entry = |code, level, from| DomainLevel { code, level, from };
+    let (net, fleet) = (domains.spec, more.spec);
     AnalyticsPolicy {
         version: view.version,
-        domains: vec![DomainLevel {
-            code: DOMAIN_DNS,
-            level: view.spec.dns.code(),
-            from: view.dns_from,
-        }],
+        domains: vec![
+            entry(DOMAIN_DNS, view.spec.dns.code(), view.dns_from),
+            entry(
+                DOMAIN_CONNECTIVITY,
+                u8::from(net.connectivity),
+                domains.connectivity_from,
+            ),
+            entry(DOMAIN_TRAFFIC, net.traffic.code(), domains.traffic_from),
+            entry(DOMAIN_POLICY, u8::from(net.policy), domains.policy_from),
+            entry(DOMAIN_EXIT, u8::from(fleet.exit), more.exit_from),
+            entry(
+                DOMAIN_INVENTORY,
+                u8::from(fleet.inventory),
+                more.inventory_from,
+            ),
+        ],
         per_device: view.spec.per_device,
         retention_days: view.spec.retention_days,
         purpose: view.spec.purpose.clone(),
@@ -89,27 +108,33 @@ const fn pin(n: u8) -> [u8; 32] {
     [n; 32]
 }
 
-fn hour_report(hour: u32, domains: bool) -> HourReport {
-    let mut sections = vec![Section::Dns(DnsHour {
-        queries: 412,
-        mesh: 38,
-        forwarded: 301,
-        cache_hits: 73,
-        blocked: 41,
-        doh_blocked: 2,
-        lists: vec![
-            ListCount {
-                pin: pin(1),
-                blocked: 27,
-            },
-            ListCount {
-                pin: pin(2),
-                blocked: 12,
-            },
-        ],
-        ..DnsHour::default()
-    })];
-    if domains {
+/// The hour this device would report under `policy`.
+fn hour_report(hour: u32, policy: &AnalyticsPolicy) -> HourReport {
+    let level = |code| policy.domain(code).map_or(0, |domain| domain.level);
+    let mut sections = Vec::new();
+    let dns = DnsLevel::from_code(level(DOMAIN_DNS));
+    if dns.counts() {
+        sections.push(Section::Dns(DnsHour {
+            queries: 412,
+            mesh: 38,
+            forwarded: 301,
+            cache_hits: 73,
+            blocked: 41,
+            doh_blocked: 2,
+            lists: vec![
+                ListCount {
+                    pin: pin(1),
+                    blocked: 27,
+                },
+                ListCount {
+                    pin: pin(2),
+                    blocked: 12,
+                },
+            ],
+            ..DnsHour::default()
+        }));
+    }
+    if dns.domains() {
         sections.push(Section::DnsDomains(DnsDomainsHour {
             domains: vec![
                 DomainCount {
@@ -125,9 +150,24 @@ fn hour_report(hour: u32, domains: bool) -> HourReport {
             ],
         }));
     }
+    if level(DOMAIN_CONNECTIVITY) > 0 {
+        sections.push(reported::connectivity());
+    }
+    sections.extend(reported::traffic(TrafficLevel::from_code(level(
+        DOMAIN_TRAFFIC,
+    ))));
+    if level(DOMAIN_POLICY) > 0 {
+        sections.push(reported::policy());
+    }
+    if level(DOMAIN_EXIT) > 0 {
+        sections.push(reported::exit());
+    }
+    if level(DOMAIN_INVENTORY) > 0 {
+        sections.extend(reported::inventory());
+    }
     HourReport {
         hour: HourStamp(hour),
-        policy_version: 2,
+        policy_version: policy.version,
         dropped_hours: 0,
         sections,
     }
@@ -156,18 +196,18 @@ impl Analytics {
 
     /// The preview follows the settings, as the node's would.
     pub(super) fn refresh_preview(&mut self) {
-        let level = self.view.spec.dns;
+        let policy = policy(&self.view, &self.domains, &self.more);
         let hour = u32::try_from(NOW / 3_600).unwrap_or(0);
-        self.preview = if level.counts() {
+        self.preview = if policy.collects() {
             AnalyticsPreview {
-                policy: Some(policy(&self.view)),
-                open: Some(hour_report(hour, level.domains())),
-                buffered: vec![hour_report(hour - 1, level.domains())],
+                open: Some(hour_report(hour, &policy)),
+                buffered: vec![hour_report(hour - 1, &policy)],
+                policy: Some(policy),
                 dropped_hours: 0,
             }
         } else {
             AnalyticsPreview {
-                policy: Some(policy(&self.view)),
+                policy: Some(policy),
                 ..AnalyticsPreview::default()
             }
         };
@@ -466,17 +506,25 @@ impl MockWorld<'_> {
 
     /// The organization collects connectivity, traffic and policy as
     /// `spec` says (their delays already past).
-    pub const fn analytics_domains(&mut self, spec: crate::backend::types::AnalyticsDomainsSpec) {
+    pub fn analytics_domains(&mut self, spec: crate::backend::types::AnalyticsDomainsSpec) {
         self.0.analytics.domains.spec = spec;
+        self.0.analytics.refresh_preview();
     }
 
     /// The organization collects exit-node and inventory data as `spec`
     /// says (their delays already past).
-    pub const fn analytics_more_domains(
+    pub fn analytics_more_domains(
         &mut self,
         spec: crate::backend::types::AnalyticsMoreDomainsSpec,
     ) {
         self.0.analytics.more.spec = spec;
+        self.0.analytics.refresh_preview();
+    }
+
+    /// The traffic level starts `ahead` seconds from now.
+    pub fn analytics_traffic_from(&mut self, ahead: i64) {
+        self.0.analytics.domains.traffic_from = NOW + ahead;
+        self.0.analytics.refresh_preview();
     }
 
     /// The organization has no alerts.

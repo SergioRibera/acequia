@@ -35,9 +35,6 @@ privacy policy, and an affirmative consent, when data is collected.
    is encrypted. It does **not** say that the device's name, key and
    network addresses go to the organization's coordinator, nor link to the
    privacy policy.
-2. Network privacy, the join screen and the notification name only the DNS
-   statistics. Connectivity, traffic, access-rule, exit-node and inventory
-   statistics can be on without the app saying so.
 
 ## Data safety
 

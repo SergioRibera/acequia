@@ -20,6 +20,7 @@ mod analytics;
 mod analytics_net;
 mod integrations;
 mod networks;
+mod reported;
 
 pub use networks::{DemoNetwork, LIMIT as NETWORK_LIMIT};
 

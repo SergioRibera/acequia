@@ -154,7 +154,9 @@ fn members() {
         |_| {},
         &[
             "Privacidad de la red",
-            "Recuentos",
+            "Filtro DNS",
+            "Reglas de acceso",
+            "Datos del equipo",
             "Administración y auditoría",
         ],
     );

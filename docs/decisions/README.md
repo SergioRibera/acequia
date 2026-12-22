@@ -23,7 +23,7 @@ topic you are about to change.
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 13 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 9 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 15 |
-| [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 4 |
+| [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 5 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 7 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 8 |
 
@@ -269,6 +269,7 @@ In each table, oldest first.
 | 2026-12-22 | [Organization analytics, phase 1 (DNS), per docs/analytics.md](analytics.md#12-22-organization-analytics-phase-1) |
 | 2026-12-22 | [Organization analytics, connectivity, traffic and policy (docs/analytics.md phase 2)](analytics.md#12-22-organization-analytics-connectivity-traffic-and-policy) |
 | 2026-12-22 | [Organization analytics, everything else (docs/analytics.md phase 3): exit nodes, posture, enrollment and identity, inventory and stability, administration and integrations, lock coverage, the relay per replica and per device, Parquet exports, and Q08 to Q12](analytics.md#12-22-organization-analytics-everything-else) |
+| 2026-12-22 | [Members are told every domain collected, each with its own start](analytics.md#12-22-members-are-told-every-domain) |
 
 ### Releases, packaging and CI
 

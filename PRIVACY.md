@@ -109,12 +109,13 @@ The owners of your organization can turn on statistics per area: DNS
 filtering, connectivity, traffic, access rules, exit nodes and device
 inventory. Your device sends none of these until they do.
 
-The app tells you with a notification when collection grows. In Settings,
-Network privacy, it shows the purpose your organization wrote, how long
-the data is kept, which roles can read it, whether it is kept per device,
-and what your device is about to send. **In the current version those
-screens detail only the DNS statistics.** They do not yet list the other
-areas, so ask your organization which ones it turned on.
+The app names every area that is on: on the screen that confirms you
+joined, in a notification when collection grows (with what is added and
+the time each part starts), and in Settings, Network privacy, with the
+time each one started. That screen also shows the purpose your
+organization wrote, how long the data is kept, which roles can read it
+and whether it is kept per device, and opens the exact values your device
+is about to send.
 
 - **DNS filtering:** how many lookups there were and how many each
   blocklist blocked. Only if your organization chooses it, also **which

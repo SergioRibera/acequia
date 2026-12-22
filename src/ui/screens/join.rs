@@ -1051,7 +1051,7 @@ impl Component for Done {
         let store = use_store();
         let platform = use_platform();
         let org = self.invite.org();
-        let preview = crate::ui::store::use_load(|b| b.analytics_preview());
+        let preview = crate::ui::store::use_live_load(|b| b.analytics_preview());
         // Q20: what the network collects, right after registering.
         let disclosure = preview.state.read().ready().and_then(|preview| {
             let policy = preview.policy.as_ref().filter(|policy| policy.collects())?;
@@ -1059,19 +1059,26 @@ impl Component for Done {
                 rows(
                     p,
                     vec![
-                        crate::ui::kit::NavRow::new(
-                            IconName::Eye,
-                            t!(
-                                "analytics-join-line",
-                                what = crate::backend::collected_text(policy)
-                            ),
-                        )
-                        .on_press(move || {
-                            let mut join = store.join;
-                            join.set(Vec::new());
-                            store.go(crate::ui::nav::Route::AnalyticsPrivacy);
-                        })
-                        .into_element(),
+                        rect()
+                            .width(Size::fill())
+                            .padding((12., 14.))
+                            .child(crate::ui::kit::text(
+                                t!(
+                                    "analytics-join-line",
+                                    what = crate::backend::collected_text(policy)
+                                ),
+                                13.,
+                                400,
+                                p.ink_muted,
+                            ))
+                            .into_element(),
+                        crate::ui::kit::NavRow::new(IconName::Eye, t!("analytics-see-collected"))
+                            .on_press(move || {
+                                let mut join = store.join;
+                                join.set(Vec::new());
+                                store.go(crate::ui::nav::Route::AnalyticsPrivacy);
+                            })
+                            .into_element(),
                     ],
                 )
                 .into_element(),

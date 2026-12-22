@@ -6,11 +6,13 @@ use std::fmt;
 use acequia_i18n::t;
 
 mod analytics;
+mod collected;
 mod integrations;
 mod networks;
 
 pub use acequia_ipc::SessionEnd;
 pub use analytics::*;
+pub use collected::{Collected, CollectedDomain, collected, collected_text, rise_text};
 pub use integrations::*;
 pub use networks::*;
 

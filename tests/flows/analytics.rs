@@ -2,8 +2,8 @@
 //! another owner), readers move through the charts, other roles read
 //! only, and members see what their device sends.
 
-use acequia::backend::AdminRoles;
 use acequia::backend::mock::{MockConfig, Scenario};
+use acequia::backend::{AdminRoles, AnalyticsDomainsSpec, TrafficLevel};
 use acequia::soft_keyboard::Edit;
 use acequia::ui::nav::{Route, Tab};
 use acequia::ui::theme::FormFactor;
@@ -84,6 +84,53 @@ fn members_see_what_their_device_sends() {
     h.click("Ver lo que se envía");
     assert!(h.has("Esta hora, todavía abierta"), "{:?}", h.texts());
     assert!(h.has("Horas listas para enviar"), "{:?}", h.texts());
+}
+
+/// Every domain the organization collects is named with its own start, and
+/// what is sent shows each of them.
+#[test]
+fn members_are_told_every_domain() {
+    let mut h = Harness::with(
+        start(Scenario::Member, Tab::Settings, Route::AnalyticsPrivacy),
+        |b| {
+            b.with_world(|w| {
+                w.analytics_domains(AnalyticsDomainsSpec {
+                    connectivity: true,
+                    traffic: TrafficLevel::CountsAndGroupPairs,
+                    policy: true,
+                });
+                w.analytics_traffic_from(3 * 3_600);
+            });
+        },
+    );
+    for title in [
+        "Filtro DNS",
+        "Conectividad",
+        "Tráfico",
+        "Reglas de acceso",
+        "Exit nodes",
+        "Datos del equipo",
+    ] {
+        assert!(h.has(title), "{title}: {:?}", h.texts());
+    }
+    assert!(
+        h.has("Empieza el 22 de dic. a las 13:00 UTC."),
+        "{:?}",
+        h.texts()
+    );
+    h.scroll(180., 300., -500.);
+    h.click("Ver lo que se envía");
+    for part in [
+        "Tiempo con la VPN activa",
+        "TCP 22",
+        "Tráfico entre grupos",
+        "Rechazado c3c3c3c3, TCP 5432",
+        "Exit node e1e1e1e1, tiempo",
+        "Linux 6",
+        "Cierres inesperados, Aplicación",
+    ] {
+        assert!(h.has(part), "{part}: {:?}", h.texts());
+    }
 }
 
 #[test]
