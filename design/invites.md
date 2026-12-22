@@ -204,8 +204,9 @@ the app:
    it would need an `InvitePreview` control message answered without
    spending a use, which also tells an attacker probing selectors whether
    one exists.
-3. How a node learns replicas beyond the two in the link (part of the
-   netmap, or a coordinator list in `ServerHello`).
+3. ~~How a node learns replicas beyond the two in the link~~: settled
+   2026-12-21, the coordinator sends a list after the session starts
+   ([Nodes fail over between replicas](../docs/decisions/coordinator.md#12-21-nodes-fail-over-between-replicas)).
 4. ~~Desktop joins by non-administrators~~: settled 2026-12-16, the first
    local user to join becomes the operator (see section 6, point 7).
 5. Should the organisation sign the link (64 more bytes, about 103 base32

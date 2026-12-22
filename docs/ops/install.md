@@ -260,9 +260,11 @@ zudp on their control port to route endpoints and messages.
 5. Configure the others the same way with their own `serve.advertise` and
    start them. They find each other through the `replicas` table.
 
-Limits today (docs/production-readiness.md, C-5): a node keeps only the
-first coordinator address of its invite, so it does not fail over to
-another replica; two nodes whose sessions sit on different replicas cannot
+Nodes learn every replica from the coordinator they connect to
+(`serve.advertise_public`, then `[invite] endpoints`) and move to another
+one when theirs stops answering, after its silence timeout.
+
+Limits today (docs/production-readiness.md, C-5): two nodes whose sessions sit on different replicas cannot
 relay to each other (they still connect directly); rate limits are per
 replica. Put the replicas behind one DNS name only if every node can reach
 every replica.

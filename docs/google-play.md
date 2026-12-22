@@ -16,7 +16,7 @@ Policies: [VpnService](https://support.google.com/googleplay/android-developer/a
 | Is the VPN the app's core function? | Yes. The app joins the device to its organization's private network; without the VPN it does nothing |
 | Encryption from the device to the tunnel's end | Yes. Noise over zudp, X25519 keys, to the other device or to the exit node. The relay sees only ciphertext |
 | Collects personal or sensitive data through the VPN | Not the traffic's content or destinations. Statistics an organization turns on include counters and, if it chooses, blocked domain names, sent to that organization's own server |
-| Redirects or manipulates other apps' traffic to make money | No. DNS answers for domains the organization blocks are refused; nothing is inserted or resold |
+| Redirects or manipulates other apps' traffic to make money | No. Lookups of domains the organization blocks get an empty address; nothing is inserted or resold |
 | Store listing says it uses `VpnService` | To write: the listing must say so and why |
 
 **Video.** The form asks for one of at most 90 seconds. It should show the

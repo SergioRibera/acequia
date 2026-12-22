@@ -62,16 +62,15 @@ this document describes the architecture and lists what is still open.
 
 ### Peers on demand
 
-Status: implemented in the control plane (coordinator, `acequia-session`,
-protocol v1 changed in place); the client service does not consume incoming
-connections and on-demand pairs yet. See [the control plane](decisions/control-protocol.md#12-15-peers-on-demand-implemented-in-the) and
+Status: implemented end to end: coordinator, `acequia-session`, client
+service and phone tunnel. See [the control plane](decisions/control-protocol.md#12-15-peers-on-demand-implemented-in-the) and
 [the client service](decisions/client-service.md#12-15-the-client-service-consumes-peers-on) in the decision log.
 
-**Problem.** Today a node's netmap holds every device it may reach *or that
+**Problem.** Without this, a node's netmap would hold every device it may reach *or that
 may reach it*. A service every device may reach (a git server, the
 coordinators themselves) and an admin laptop that may reach everything each
 carry the whole organization. One peer entry is roughly 350 bytes on the wire
-by a field count (to be replaced by measurements), so 100k devices is tens of
+by a field count at design time (measured since: 243 bytes), so 100k devices is tens of
 megabytes per such node, every
 registration anywhere is a delta to all of them, and the coordinator caches
 those views (64.6 M peer entries for one department move at 100k, see
@@ -181,8 +180,10 @@ checks its own grant before forwarding.
   view (netmap peers, on-demand pairs, devices that connected in) plus the
   coordinator key for the relay. Received packets are attributed to the key
   that authenticated their session, never to their source address.
-- Paths: the first packet to a peer dials every endpoint the coordinator
-  reported for it at once; when none answers, the session goes through the
+- Paths: the first packet to a peer dials the endpoints the coordinator
+  reported for it, the next one 250 ms after the last if none answered
+  ([why staggered](decisions/data-plane.md#12-15-one-data-plane-key-one-device));
+  when none answers, the session goes through the
   relay of the replica holding the node's control session, and both ends
   approve hole punching so zudp moves it to a direct path when the NATs
   allow. Sessions follow address changes after a path check.
@@ -288,11 +289,11 @@ checks its own grant before forwarding.
 
 ## Gaps in the platform layer
 
-- **System-scope istmo IPC.** istmo's `LocalEndpoint` serves processes of the
-  same user. The desktop service runs as root/SYSTEM and the app as the user,
-  so istmo needs a system-scope endpoint with peer credential checks
-  (`SO_PEERCRED` / `getpeereid`, named-pipe ACLs and client token on Windows).
-  To be added to istmo.
+- **System-scope istmo IPC.** Closed: istmo's `SystemEndpoint` serves every
+  local user with the caller's OS credentials on each request;
+  `acequia-ipc` and the client service use it. Left: it has never run on
+  macOS or Windows here, and an account id cannot be turned back into a
+  name, so an operator who joined the device is shown by id.
 - **Mobile VPN entry points.** Done: `istmo-vpn` (`tunnel` feature) with
   packet I/O on the OS tunnel device and the underlay's resolvers, and a
   synchronous `ProtectHandle` (`TunnelClient::protect_handle`): on Android
@@ -300,11 +301,14 @@ checks its own grant before forwarding.
   `VpnService.protect` through its `SocketHook` (rebinds included), so it
   can route more than mesh prefixes (an exit node on a phone). iOS needs
   nothing: a packet tunnel provider's own sockets never enter its tunnel.
-- **Service install/supervision** on each desktop OS (systemd unit, Windows
-  service, launchd daemon), likely next to `istmo-autostart`.
-- **Device posture.** No istmo plugin reads disk encryption (FileVault,
-  BitLocker, LUKS), the firewall, screen lock or update history on any
-  desktop OS; `acequia-service` probes Linux itself and reports only the
+- **Service install/supervision.** Closed: the installers register and
+  start the services (systemd unit, launchd daemon, Windows service)
+  through nix-bundle-app, and istmo's `ServiceHost` speaks to whichever
+  started the process. Left: only the systemd path has run.
+- **Device posture.** Phones are covered: istmo-vpn's `device_security`
+  reads screen lock, storage encryption and Android's security patch
+  level. On desktop no istmo plugin reads disk encryption (FileVault,
+  BitLocker, LUKS), the firewall, screen lock or update history; `acequia-service` probes Linux itself and reports only the
   client version on macOS and Windows. To be added to istmo.
 - **Owner-only files on Windows.** Closed: istmo's `private_files` creates
   key and state files `0600` in `0700` directories on Unix and gives them a
@@ -405,4 +409,5 @@ so it lands without migrations.
 - Invite codes: rights of a device under a placeholder user by default (exit
   nodes, expiry). Multi-use codes and revocation are settled
   ([decision log](decisions/enrollment.md#12-14-invite-codes)).
-- Device posture checks and key expiry/re-authentication policy.
+- Device key expiry and re-authentication policy. (Posture checks are
+  built.)

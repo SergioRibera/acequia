@@ -24,7 +24,7 @@ topic you are about to change.
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 9 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 14 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 4 |
-| [releases.md](releases.md) | Bundles, installers, the glibc floor, CI and operator documentation. | 6 |
+| [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 7 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 8 |
 
 ## How to append
@@ -276,6 +276,7 @@ In each table, oldest first.
 | 2026-12-21 | [CI runs what the release claims; fuzzing, licence notices and policy documents exist](releases.md#12-21-ci-runs-what-the-release-claims) |
 | 2026-12-21 | [Operator documentation (P-6, C-7) and package install tests (S-5)](releases.md#12-21-operator-documentation) |
 | 2026-12-22 | [The Linux packages are linked against glibc 2.35 and declare it](releases.md#12-22-the-linux-packages-are-linked-against) |
+| 2026-12-22 | [The decision log lives in files by topic; SBOM, build provenance, release policy and community files](releases.md#12-22-the-decision-log-lives-in-files-by-topic) |
 
 ### Rejected paths
 
