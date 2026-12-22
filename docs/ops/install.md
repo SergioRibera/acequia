@@ -36,25 +36,32 @@ the `/var/lib/acequia-coordinator` link systemd makes for `DynamicUser`).
 
 ### Supported distributions
 
+The Linux packages need **glibc 2.35 or newer** and declare it
+(`libc6 (>= 2.35)`, `glibc >= 2.35`, `glibc>=2.35`): any distribution
+from Debian 12, Ubuntu 22.04, Fedora 36 and RHEL 10 on, x86_64 and
+aarch64. They are linked against glibc 2.35 and gcc 12; SQLite and AWS-LC
+are compiled into the binaries, the app carries its own libstdc++, and
+the app takes the graphics and font libraries (GL, EGL, Vulkan, Wayland,
+X11, xkbcommon, fontconfig, freetype) from the system, which the package
+manager installs. Every release build fails if a shipped file needs a
+newer glibc (`nix build .#checks.<system>.glibc-floor` checks the
+finished packages on their own).
+
 `scripts/package-test.sh` installs, upgrades and removes every Linux
 package in systemd containers (`just package-test`; nightly in
-`.github/workflows/packages.yml`). Results at 0.1.0:
+`.github/workflows/packages.yml`). Results at 0.1.0, x86_64:
 
 | | `acequia-coordinator` | `acequia` | `acequia-node` |
 |---|---|---|---|
 | Arch Linux (rolling) | passes | passes | passes |
-| Fedora 42 | does not start | does not start | passes |
-| Ubuntu 24.04 | does not start | does not start | passes |
-| Debian 12 | does not start | does not start | does not start |
+| Fedora 42 | passes | passes | passes |
+| Fedora 41 | passes | passes | passes |
+| Ubuntu 24.04 | passes | passes | passes |
+| Ubuntu 22.04 | passes | passes | passes |
+| Debian 12 | passes | passes | passes |
 
-**Known issue: glibc floor.** The binaries and the libraries bundled with
-them are linked against the glibc of the nixpkgs revision that builds
-them. Today the service needs glibc 2.39 and the coordinator and the
-client need 2.44 (the bundled SQLite and libm symbols), so they install on
-older systems and then fail to start (`version 'GLIBC_2.44' not found`).
-Until the builds target an older glibc (docs/production-readiness.md,
-S-5), run the coordinator on a distribution with glibc 2.44 or newer
-(Arch, or a container of one).
+aarch64 packages are built against the same floor and checked by it, but
+not installed in a container yet.
 
 ### One command
 
