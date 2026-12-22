@@ -42,8 +42,8 @@ registration, socket bypass, pf anchors and Wintun loading have never run
 ("Runtime on macOS and Windows is untested", "Not installed on Windows");
 posture reports only the client version, so rules requiring posture deny
 these devices; Windows refuses `exit.enabled` (its NAT lacks the guards,
-"Node hardening") and macOS exit serving only builds; key files on Windows
-inherit the state directory's ACL, so the Windows coordinator needs the
+"Node hardening") and macOS exit serving only builds; the Windows coordinator
+(owner-only key file ACLs included) has never run, so it needs the
 opt-in in [Windows coordinator (preview)](#windows-coordinator-preview).
 Installers for a platform whose signing certificates were missing ship
 unsigned; the release notes say so ([release-signing.md](release-signing.md)).
@@ -210,12 +210,13 @@ while it is down; new connections, joins and policy changes wait).
 `acequia-coordinator serve` on Windows refuses to start unless `--preview`
 is passed, `preview = true` is in `config.toml` or
 `ACEQUIA_COORDINATOR_PREVIEW=true` is set in its environment.
-Its key files (`org.key`, `coordinator.key`, `integrations.key`) inherit
-the state directory's ACL, because istmo has no owner-only ACL helper on
-Windows yet. The installer must create the state directory for
-`LocalSystem` and `Administrators` only before the first start; check it
-(`icacls`) before giving the opt-in. Everything else about Windows is a
-preview too ([Platform status](#platform-status)).
+Its key files (`org.key`, `coordinator.key`, `integrations.key`, the
+setup link) and the directories created for them get a protected DACL
+granting only `SYSTEM`, `Administrators` and the service's account
+(istmo's `private_files`), and it refuses to load a key file anyone else
+can open; that code compiles for Windows but has never run there, so check
+the state directory with `icacls` before giving the opt-in. Everything
+else about Windows is a preview too ([Platform status](#platform-status)).
 
 ### Replicated (Postgres)
 

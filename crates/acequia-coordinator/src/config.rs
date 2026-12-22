@@ -194,7 +194,7 @@ pub struct Config {
     /// Directory for the SQLite database and the organization key.
     pub state_dir: Option<PathBuf>,
     /// Run on a platform that is only a preview for the coordinator
-    /// (Windows: key files there inherit the state directory's ACL).
+    /// (Windows: never run there, owner-only key file ACLs included).
     pub preview: Option<bool>,
     // Sections merge key by key across layers: overriding one key (say
     // `--database-url`) keeps the section's other keys from the file.
@@ -1284,22 +1284,14 @@ fn read_secret(id: &str, path: &Path) -> Result<String, ConfigError> {
         path: path.to_owned(),
         source,
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(path)
-            .map_err(failed)?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
-            return Err(ConfigError::Provider {
-                id: id.to_owned(),
-                what: format!(
-                    "{} is readable by group or others; chmod 600 it",
-                    path.display()
-                ),
-            });
-        }
+    if let Some(exposure) = istmo_plugins::private_files::exposure(path).map_err(failed)? {
+        return Err(ConfigError::Provider {
+            id: id.to_owned(),
+            what: format!(
+                "{} is readable by other users ({exposure}); restrict it to its owner",
+                path.display()
+            ),
+        });
     }
     let text = zeroize::Zeroizing::new(std::fs::read_to_string(path).map_err(failed)?);
     Ok(text.trim().to_owned())

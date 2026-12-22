@@ -42,7 +42,7 @@ CIDR prefixes such as `10.0.0.0/8` or `::1/128`.
 |---|---|---|---|
 | `log` | `info` | `ACEQUIA_COORDINATOR_LOG` | `tracing` filter directives (`info,sqlx=warn`, `acequia_coordinator=debug`). |
 | `state_dir` | platform state directory | `ACEQUIA_COORDINATOR_STATE_DIR` | SQLite database and key files. |
-| `preview` | `false` | `ACEQUIA_COORDINATOR_PREVIEW` | Run `serve` where the coordinator is only a preview (Windows, whose key files inherit the state directory's ACL); `serve --preview` does the same. Ignored elsewhere. |
+| `preview` | `false` | `ACEQUIA_COORDINATOR_PREVIEW` | Run `serve` where the coordinator is only a preview (Windows, where it has never run, owner-only key file ACLs included); `serve --preview` does the same. Ignored elsewhere. |
 | `database.url` | SQLite `coordinator.db` in `state_dir` | `ACEQUIA_COORDINATOR_DATABASE__URL` | `sqlite://…` or `postgres://…`. Never logged. |
 | `database.max_connections` | `8` | `ACEQUIA_COORDINATOR_DATABASE__MAX_CONNECTIONS` | Pool size. |
 | `org.domain` | `acequia.internal` | `ACEQUIA_COORDINATOR_ORG__DOMAIN` | DNS suffix of every device, used when the organization is created; afterwards it must match the stored one. |

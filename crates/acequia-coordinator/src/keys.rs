@@ -17,16 +17,17 @@
 //! Every copy of a secret this module makes (the file's text, the decoded
 //! bytes) is wiped with `zeroize` before it is freed, errors included; the
 //! keys themselves wipe on drop (`ed25519-dalek`, `StaticKeypair`, zudp's
-//! `Keypair`). On Windows the file inherits the state directory's ACL:
-//! istmo has no helper to set an owner-only ACL yet, so the service
-//! installer must create the state directory for `LocalSystem` and
-//! administrators only.
+//! `Keypair`). Key files and the directories created for them are
+//! private through istmo's `private_files`: `0600`/`0700` on Unix, a
+//! protected DACL for `SYSTEM`, `Administrators` and the service's user on
+//! Windows; loading refuses a file anyone else can open.
 
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use acequia_core::{OrgSigningKey, StaticKeypair};
+use istmo_plugins::private_files::{self, Exposure};
 use zeroize::Zeroizing;
 
 /// Why a key file could not be written or read.
@@ -56,12 +57,15 @@ pub enum KeyError {
         source: io::Error,
     },
     /// The file is readable by other users.
-    #[error("key file {path} is accessible by other users (mode {mode:o}); chmod 600 it")]
+    #[error(
+        "key file {path} is accessible by other users ({exposure}); restrict it to its owner \
+         (chmod 600 on Unix)"
+    )]
     Permissions {
         /// The key file.
         path: PathBuf,
-        /// Its permission bits.
-        mode: u32,
+        /// Who else can open it.
+        exposure: Exposure,
     },
     /// The file does not hold a key in the expected format.
     #[error("key file {path} is malformed")]
@@ -500,49 +504,25 @@ impl SecretFile {
         }
     }
 
-    #[cfg(unix)]
     fn check_permissions(&self) -> Result<(), KeyError> {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = fs::metadata(&self.path)
-            .map_err(|source| self.io("inspect", source))?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
-            return Err(KeyError::Permissions {
+        match private_files::exposure(&self.path).map_err(|source| self.io("inspect", source))? {
+            Some(exposure) => Err(KeyError::Permissions {
                 path: self.path.clone(),
-                mode: mode & 0o777,
-            });
+                exposure,
+            }),
+            None => Ok(()),
         }
-        Ok(())
-    }
-
-    // istmo gap: no owner-only ACL helper for Windows yet (see the module
-    // documentation); the state directory's ACL protects the file.
-    #[cfg(not(unix))]
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "same signature as the Unix check; Windows relies on the state directory ACL"
-    )]
-    fn check_permissions(&self) -> Result<(), KeyError> {
-        Ok(())
     }
 }
 
-/// Creates `dir` and its parents; on Unix the directories it creates are
-/// `0700`.
+/// Creates `dir` and its parents; the directories it creates are private
+/// (`0700` on Unix, an owner-only DACL on Windows).
 ///
 /// # Errors
 ///
 /// [`KeyError::Io`] when a directory cannot be created.
 pub fn create_private_dir(dir: &Path) -> Result<(), KeyError> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
-    builder.create(dir).map_err(|source| KeyError::Io {
+    private_files::create_dir_all(dir).map_err(|source| KeyError::Io {
         op: "create directory",
         path: dir.to_owned(),
         source,
@@ -558,7 +538,7 @@ fn hex_pair(byte: u8) -> [u8; 2] {
 }
 
 /// Copies the file at `from` to a new file `to` readable by its owner only
-/// (`0600` on Unix): key files and database copies in backups. Creates the
+/// (`0600` on Unix, an owner-only DACL on Windows): key files and database copies in backups. Creates the
 /// parent directories (`0700`); refuses to overwrite `to`.
 ///
 /// # Errors
@@ -588,14 +568,7 @@ pub fn copy_private(from: &Path, to: &Path) -> Result<(), KeyError> {
 }
 
 fn open_new_private(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    options.open(path)
+    private_files::create_new(path)
 }
 
 #[cfg(test)]

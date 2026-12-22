@@ -201,7 +201,7 @@ says.
 | The web endpoint relies on the operator's TLS proxy and HSTS | no built-in TLS | C-7 ([ops/tls-proxy.md](ops/tls-proxy.md)) |
 | Rate limits are per replica, so N replicas allow N times as much | limits live in memory | C-15 |
 | Open enrollment can be flooded by a distributed attacker | limits are per source; approval mode is the control | 2026-12-16 "Security review of open enrollment" |
-| Windows: key files inherit the state directory's ACL | istmo lacks an owner-only ACL helper | S-9, C-11 |
+| Windows: owner-only key file DACLs have never run | istmo's `private_files` is only compile-checked for Windows | S-9, C-11 |
 | macOS and Windows services never ran; their guards are compile-checked only | no run-time testing | S-8 |
 | A direct sender's packet may be attributed to a session that replaced another at the same address within one batch | zudp session table timing; both keys are allowed peers | 2026-12-15 "Security review of the data plane" |
 | Packages run only on glibc 2.39 / 2.44 and newer | builds link nixpkgs' glibc | S-5 ([ops/install.md](ops/install.md)) |
