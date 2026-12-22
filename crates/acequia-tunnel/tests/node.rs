@@ -813,6 +813,47 @@ async fn phones_load_pinned_blocklists_within_their_budget() {
         roomy.resolve_a("cdn.tracker.example.").await,
         [Ipv4Addr::UNSPECIFIED]
     );
+    // The app reads what was blocked, by the list's origin, kept on the
+    // phone only.
+    let Reply::DnsHistory(history) = roomy
+        .request(Request::DnsHistory(
+            acequia_ipc::dns_history::DnsHistoryQuery {
+                offset: 0,
+                limit: 10,
+                search: Some("tracker".to_owned()),
+            },
+        ))
+        .await
+    else {
+        panic!("the history is answered");
+    };
+    assert!(history.recording);
+    assert_eq!(history.total, 1);
+    let blocked = &history.names[0];
+    assert_eq!(
+        (blocked.name.as_str(), blocked.count),
+        ("cdn.tracker.example", 1)
+    );
+    assert_eq!(
+        blocked.blocked_by,
+        acequia_ipc::dns_history::DnsBlockSource::List {
+            origin: status.origin.clone()
+        }
+    );
+    assert_eq!(roomy.request(Request::ClearDnsHistory).await, Reply::Done);
+    let Reply::DnsHistory(history) = roomy
+        .request(Request::DnsHistory(
+            acequia_ipc::dns_history::DnsHistoryQuery {
+                offset: 0,
+                limit: 10,
+                search: None,
+            },
+        ))
+        .await
+    else {
+        panic!("the history is answered");
+    };
+    assert_eq!(history.total, 0);
 
     // The tight phone leaves out a list over its budget, and says so.
     let dns = tight
