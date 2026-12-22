@@ -61,6 +61,8 @@ acequia                      = { workspace = true, features = ["cli"] }
 acequia-coordinator           = { workspace = true, features = ["testing"] }
 acequia-tunnel                = { workspace = true, features = ["test-support"] }
 hickory-proto.workspace       = true
+# Pins of the lists the analytics test serves.
+blake3.workspace              = true
 serde_json.workspace          = true
 tempfile.workspace            = true
 tokio              = { workspace = true, features = ["rt-multi-thread", "test-util"] }

@@ -94,8 +94,8 @@ matrix:
 # of an unprivileged user + network namespace (no sudo). Built outside the
 # namespace, which has no network.
 test-netns:
-    cargo test -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns --no-run
-    unshare -rn cargo test --offline -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns -- --ignored --test-threads=1 --nocapture
+    cargo test -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns --test analytics_netns --no-run
+    unshare -rn cargo test --offline -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns --test analytics_netns -- --ignored --test-threads=1 --nocapture
 
 # Third-party notices (scripts/third-party-notices.sh): every package and
 # the APK ship them; this writes a copy to look at. `deny` checks the
