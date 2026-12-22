@@ -11,14 +11,16 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use acequia_coordinator::keys::OrgKeyFile;
-use acequia_coordinator::model::{InviteApproval, SystemClock};
+use acequia_coordinator::model::{Clock, InviteApproval, SystemClock, Timestamp};
 use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::store::Store;
 use acequia_coordinator::{Coordinator, Enrollment, NewInvite, NewInviteTarget};
-use acequia_core::control::{EnrollVia, EnrollmentMode};
+use acequia_core::control::admin::{ReauthenticationSpec, WithoutProvider};
+use acequia_core::control::{EnrollVia, EnrollmentMode, Reauthentication};
 use acequia_core::{
     CoordinatorEndpoint, DeviceId, DeviceName, InviteLink, OpenLink, OrgDomain, OrgId, OrgName,
     OrgPrefix, StaticKeypair,
@@ -42,8 +44,25 @@ use tokio::sync::oneshot;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// The system's clock, moved ahead by a test.
+#[derive(Clone, Debug, Default)]
+struct TestClock(Arc<AtomicI64>);
+
+impl TestClock {
+    fn advance_days(&self, days: i64) {
+        self.0.fetch_add(days * 86_400 + 60, Ordering::Relaxed);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp(SystemClock.now().0 + self.0.load(Ordering::Relaxed))
+    }
+}
+
 struct Control {
-    admin: Arc<Coordinator<SystemClock>>,
+    clock: TestClock,
+    admin: Arc<Coordinator<TestClock>>,
     target: CoordinatorTarget,
     /// The transport key every replica of the organization holds.
     key: StaticKeypair,
@@ -58,6 +77,7 @@ impl Control {
 
     /// An organization letting devices join as `enrollment` says.
     async fn start_with(dir: &std::path::Path, domain: &str, enrollment: Enrollment) -> Self {
+        let clock = TestClock::default();
         let store = Store::connect("sqlite::memory:", 1).await.unwrap();
         store.migrate().await.unwrap();
         let key_file = OrgKeyFile::from(dir.join(domain).join("org.key"));
@@ -66,7 +86,7 @@ impl Control {
                 store,
                 OrgDomain::try_from(domain).unwrap(),
                 &key_file,
-                SystemClock,
+                clock.clone(),
             )
             .await
             .unwrap()
@@ -77,16 +97,25 @@ impl Control {
             .set_policy("permit (principal, action, resource);\n")
             .await
             .unwrap();
-        Self::serve(admin, StaticKeypair::generate().unwrap()).await
+        Self::serve(admin, StaticKeypair::generate().unwrap(), clock).await
     }
 
     /// Another replica of the same organization: another control server
     /// over the same coordinator, holding the same key.
     async fn replica(&self) -> Self {
-        Self::serve(Arc::clone(&self.admin), self.key.clone()).await
+        Self::serve(
+            Arc::clone(&self.admin),
+            self.key.clone(),
+            self.clock.clone(),
+        )
+        .await
     }
 
-    async fn serve(admin: Arc<Coordinator<SystemClock>>, key: StaticKeypair) -> Self {
+    async fn serve(
+        admin: Arc<Coordinator<TestClock>>,
+        key: StaticKeypair,
+        clock: TestClock,
+    ) -> Self {
         let server = Server::bind(
             Arc::clone(&admin),
             &key,
@@ -94,6 +123,7 @@ impl Control {
                 listen: "127.0.0.1:0".parse().unwrap(),
                 session_timeout: Duration::from_secs(60),
                 revision_poll: Duration::from_millis(50),
+                sweep_interval: Duration::from_millis(100),
                 linger: Duration::from_millis(300),
                 ..ServerConfig::default()
             },
@@ -114,6 +144,7 @@ impl Control {
                 .unwrap();
         });
         Self {
+            clock,
             admin,
             target,
             key,
@@ -837,4 +868,199 @@ async fn a_phone_enrolled_from_an_open_link_reaches_another_replica() {
         .await;
     phone.halt().await;
     b.stop().await;
+}
+
+/// Waits until the coordinator warns or expired as many devices as `done`
+/// asks for.
+async fn swept(control: &Control, what: &str, done: impl Fn(u32, u32) -> bool) {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let view = control.admin.reauthentication().await.unwrap();
+        if done(view.warned, view.expired) {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn asked(phone: &Phone) -> Reauthentication {
+    match phone.request(Request::Reauthentication).await {
+        Reply::Reauthentication(state) => state,
+        other => panic!("not a reauthentication: {other:?}"),
+    }
+}
+
+/// A dormant network expires the device: switching to it says so, leaving
+/// it keeps saying so, and a check finds the device renewed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dormant_network_that_expired_the_device_says_so_until_it_is_renewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = Control::start(dir.path(), "work.example").await;
+    let home = Control::start(dir.path(), "home.example").await;
+    let hub = LoopbackHub::default();
+    let family = Phone::start(
+        &hub,
+        join(
+            home.link("Casa", InviteApproval::None).await,
+            "family",
+            true,
+        ),
+    );
+    let family_id = family.up_with(home.org(), 0).await;
+    let phone = Phone::start(
+        &hub,
+        join(
+            work.link("Trabajo", InviteApproval::None).await,
+            "phone",
+            true,
+        ),
+    );
+    phone.up_with(work.org(), 0).await;
+    phone
+        .request(Request::Join(Box::new(join(
+            home.link("Casa", InviteApproval::None).await,
+            "phone",
+            false,
+        ))))
+        .await;
+    phone
+        .until_networks("saved home", |networks| networks.networks.len() == 2)
+        .await;
+
+    home.admin
+        .set_reauthentication(&ReauthenticationSpec {
+            period_days: 30,
+            warning_days: 1,
+            without_provider: WithoutProvider::AdminRenews,
+            exempt_devices: vec![family_id],
+            ..ReauthenticationSpec::default()
+        })
+        .await
+        .unwrap();
+    home.clock.advance_days(29);
+    swept(&home, "warned", |warned, _| warned == 1).await;
+    home.clock.advance_days(2);
+    swept(&home, "expired", |_, expired| expired == 1).await;
+
+    let switch = async |id| {
+        let request = Request::SwitchNetwork {
+            id,
+            confirmed: false,
+        };
+        assert_eq!(phone.request(request).await, Reply::Switching);
+    };
+    switch(home.org()).await;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let state = loop {
+        let state = asked(&phone).await;
+        if state.expired {
+            break state;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never expired");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(!state.sign_in, "an invited person has no provider");
+
+    let device = home
+        .admin
+        .reauthentication()
+        .await
+        .unwrap()
+        .devices
+        .first()
+        .unwrap()
+        .device;
+
+    // Left like this, it asks for the person until a check finds the
+    // device renewed.
+    let home_org = home.org();
+    let home_is = |wanted: NetworkState| {
+        move |networks: &Networks| {
+            networks
+                .get(home_org)
+                .is_some_and(|network| network.state == wanted)
+        }
+    };
+    switch(work.org()).await;
+    phone.up_with(work.org(), 0).await;
+    phone
+        .until_networks("asked for the person", home_is(NetworkState::NeedsLogin))
+        .await;
+    assert_eq!(asked(&phone).await, Reauthentication::default(), "at work");
+    home.admin.renew_device(device).await.unwrap();
+    phone
+        .request(Request::CheckNetwork { id: home.org() })
+        .await;
+    phone
+        .until_networks("ready again", home_is(NetworkState::Dormant))
+        .await;
+    switch(home.org()).await;
+    assert_eq!(phone.up_with(home.org(), 1).await, device);
+    assert_eq!(asked(&phone).await, Reauthentication::default());
+
+    phone.node.stop().await;
+    family.node.stop().await;
+    work.stop().await;
+    home.stop().await;
+}
+
+/// The phone replaces its key when asked, keeps talking to its peer, and
+/// starts with the new key the next time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_replaces_its_key_and_restarts_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = Control::start(dir.path(), "work.example").await;
+    let hub = LoopbackHub::default();
+    let colleague = Phone::start(
+        &hub,
+        join(
+            work.link("Trabajo", InviteApproval::None).await,
+            "colleague",
+            true,
+        ),
+    );
+    let phone = Phone::start(
+        &hub,
+        join(
+            work.link("Trabajo", InviteApproval::None).await,
+            "phone",
+            true,
+        ),
+    );
+    let colleague_id = colleague.up_with(work.org(), 1).await;
+    let me = phone.up_with(work.org(), 1).await;
+    let key = async || work.admin.device(&me.to_string()).await.unwrap().public_key;
+    let old = key().await;
+    let packet = |port, body: &[u8]| {
+        ipv6(
+            OrgPrefix::device_address(me),
+            OrgPrefix::device_address(colleague_id),
+            ip::proto::UDP,
+            &udp(40000, port, body),
+        )
+    };
+    assert!(deliver(&phone.flow, &packet(9001, b"before"), &colleague.flow, 9001).await);
+
+    work.admin.rotate_device_key(me).await.unwrap();
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while key().await == old {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the key never changed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let new = key().await;
+    assert!(deliver(&phone.flow, &packet(9002, b"after"), &colleague.flow, 9002).await);
+    assert_eq!(phone.up_with(work.org(), 1).await, me);
+
+    let kept = phone.halt().await;
+    let phone = Phone::start_in(&hub, kept, None);
+    assert_eq!(phone.up_with(work.org(), 1).await, me);
+    assert_eq!(key().await, new, "it did not go back to the old key");
+
+    phone.node.stop().await;
+    colleague.node.stop().await;
+    work.stop().await;
 }
