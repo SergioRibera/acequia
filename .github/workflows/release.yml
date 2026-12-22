@@ -20,7 +20,8 @@ concurrency:
 
 # Every product and format comes from Nix and nix-bundle-app
 # (nix/targets.nix). Optional secrets; without them the step that needs
-# each is skipped and the artifacts ship unsigned:
+# each is skipped, the artifacts ship unsigned and the release notes say
+# so (docs/ops/release-signing.md):
 #
 #   ANDROID_KEYSTORE_B64, ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
 #       Release keystore (base64 .jks) for the APKs and the .aab. Without
@@ -383,37 +384,59 @@ jobs:
           gpg --batch --verify SHA256SUMS.asc SHA256SUMS
           rm -rf "$GNUPGHOME"
 
+      # .github/release-notes.md after the changes: platform status,
+      # signing status (from which secrets exist; a signing step that
+      # fails stops the release) and the install commands.
       - name: release notes
         env:
           TAG: ${{ needs.plan.outputs.tag }}
           REPO: ${{ github.repository }}
+          HAS_APPLE: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 != '' && secrets.APPLE_INSTALLER_CERTIFICATE_P12_BASE64 != '' }}
+          HAS_NOTARY: ${{ secrets.APPLE_API_ISSUER_ID != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_KEY_P8_BASE64 != '' }}
+          HAS_WINDOWS: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 != '' }}
+          HAS_ANDROID: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+          HAS_GPG: ${{ secrets.GPG_PRIVATE_KEY != '' }}
         run: |
+          set -euo pipefail
+          {
+            echo "## Signing"
+            echo
+            if [ "$HAS_APPLE" = true ] && [ "$HAS_NOTARY" = true ]; then
+              echo "- **macOS**: signed with a Developer ID and notarized."
+            elif [ "$HAS_APPLE" = true ]; then
+              echo "- **macOS**: signed with a Developer ID, **not notarized**: Gatekeeper asks before opening it."
+            else
+              echo "- **macOS**: **unsigned**. Gatekeeper blocks the \`.pkg\`; open it with Control-click > Open, or wait for a signed release."
+            fi
+            if [ "$HAS_WINDOWS" = true ]; then
+              echo "- **Windows**: Authenticode-signed installers (the executables inside are not signed)."
+            else
+              echo "- **Windows**: **unsigned**. SmartScreen warns before running the installers."
+            fi
+            if [ "$HAS_ANDROID" = true ]; then
+              echo "- **Android**: signed with the release key."
+            else
+              echo "- **Android**: **signed with a throwaway debug key**. A later release signed with the release key will not install over it; uninstall first."
+            fi
+            echo "- **Linux**: packages are not signed; check them against \`SHA256SUMS\` (the install script does)."
+            if [ "$HAS_GPG" = true ]; then
+              echo "- **SHA256SUMS**: GPG-signed (\`SHA256SUMS.asc\`)."
+            else
+              echo "- **SHA256SUMS**: **not signed** (no \`SHA256SUMS.asc\`)."
+            fi
+          } > "$RUNNER_TEMP/signing.md"
           {
             cat CHANGES.md
-            cat <<EOF
-
-          ## Install
-
-          One command picks the package for your system, checks it against \`SHA256SUMS\` and installs it; the services start on their own:
-
-          \`\`\`sh
-          curl -fsSL https://github.com/$REPO/releases/download/$TAG/install.sh | sh                    # desktop client (app + service)
-          curl -fsSL https://github.com/$REPO/releases/download/$TAG/install.sh | sh -s -- node        # headless node for servers
-          curl -fsSL https://github.com/$REPO/releases/download/$TAG/install.sh | sh -s -- coordinator # coordinator
-          \`\`\`
-
-          Windows (PowerShell): \`iwr https://github.com/$REPO/releases/download/$TAG/install.ps1 -OutFile install.ps1; .\install.ps1 client\` (or \`node\`, \`coordinator\`).
-
-          - **Linux** (x86_64, aarch64): \`.deb\`, \`.rpm\` and Arch \`.pkg.tar.zst\` for \`acequia\` (client), \`acequia-node\` and \`acequia-coordinator\`.
-          - **macOS** (Apple silicon): \`.pkg\` for each product.
-          - **Windows** (x86_64): \`.msi\` and \`-setup.exe\` for each product.
-          - **Android**: \`acequia-*-android-universal.apk\` works everywhere; the per-ABI APKs are smaller; the \`.aab\` is for the Play Store.
-
-          A new coordinator creates its organization on first start; \`sudo cat /var/lib/acequia-coordinator/setup-link\` (or \`acequia-coordinator setup-link\` with the service's environment) shows the first owner's invite. A node then joins with \`acequia login '<link>'\`.
-
-          \`SHA256SUMS\` lists every file's checksum (\`sha256sum -c SHA256SUMS --ignore-missing\`).
-          EOF
+            echo
+            awk -v tag="$TAG" -v repo="$REPO" -v signing="$RUNNER_TEMP/signing.md" '
+              $0 == "{{SIGNING}}" { while ((getline line < signing) > 0) print line; next }
+              { gsub(/[{][{]TAG[}][}]/, tag); gsub(/[{][{]REPO[}][}]/, repo); print }
+            ' .github/release-notes.md
           } > NOTES.md
+          if grep -q '{{' NOTES.md; then
+            echo "::error::unfilled placeholder in the release notes"
+            exit 1
+          fi
           cat NOTES.md
 
       - uses: softprops/action-gh-release@v2
