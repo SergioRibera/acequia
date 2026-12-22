@@ -16,11 +16,12 @@ workspace = true
 default = ["fetch"]
 # HTTP download and on-disk cache of pinned blocklists. Builds that receive
 # list contents another way (e.g. the iOS packet tunnel extension) omit it.
-fetch = ["dep:reqwest", "tokio/fs", "dep:webpki-root-certs"]
+fetch = ["dep:bytes", "dep:reqwest", "tokio/fs", "dep:webpki-root-certs"]
 
 [dependencies]
 acequia-core.workspace  = true
 blake3.workspace        = true
+bytes                   = { workspace = true, optional = true }
 getrandom.workspace     = true
 hickory-proto.workspace = true
 reqwest                 = { workspace = true, optional = true }
