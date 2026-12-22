@@ -337,12 +337,12 @@ Effort: S < ½ day, M 1–3 days, L > 3 days. Dep: where the change lives.
 | # | What | Where | Effort | Dep | Penpot |
 |---|---|---|---|---|---|
 | P2-1 | Tray: exit node submenu; "needs attention" for approvals and posture | `desktop.rs:271,294-314` | S | app | Yes (T1) |
-| P2-2 | Map `SessionState::Stopped` reasons to distinct screens (revoked, not approved, key mismatch) instead of M06 | `ipc.rs:285-292` | S | app | Partly |
+| P2-2 | Map `SessionState::Stopped` reasons to distinct screens (revoked, not approved, key mismatch) instead of M06 | `ipc.rs:285-292` | S | app | Yes |
 | P2-3 | Avatar initials from the account, not the device | `ipc.rs:301` | S | app | Yes |
 | P2-4 | DNS: label the counters "desde que arrancó" or add daily counters; the policy group name in `NodeDns` | `ipc.rs:685-704`, IPC | S/M | IPC | Yes (M14) |
 | P2-5 | Probar acceso: device pickers from the directory (all devices, including this one), no mock defaults, neutral empty state | `rules/governance.rs:134-158` | S | app | Yes (P17) |
 | P2-6 | Events: refresh peers incrementally (or page lazily) instead of reading every page per `Peers` event; back off `refresh_account` when the coordinator is unreachable | `ipc.rs:510-518,1124-1141` | S | app | n/a |
-| P2-7 | `dns_profiles` N+1: one call returning assignments (coordinator) or cache per group | `ipc/admin.rs:1657-1665` | S | coordinator/app | n/a |
+| P2-7 | Done (`AdminCall::DnsGroups`). `dns_profiles` N+1: one call returning assignments (coordinator) or cache per group | `ipc/admin.rs:1657-1665` | S | coordinator/app | n/a |
 | P2-8 | Re-render the missing screenshots (M08, MP03, MP10, MP19) and fix the 30-minute log hint | `design/screens/app`, `settings.rs:449` | S | app | Yes |
 | P2-9 | SCIM (S01–S12), suspension (A09) and federation (A21/A22): coordinator work first | coordinator | L | coordinator | Yes |
 | P2-10 | iOS build: Freya without rfd on iOS (upstream), then device bring-up | Freya upstream | L | Freya | Yes (Mo) |

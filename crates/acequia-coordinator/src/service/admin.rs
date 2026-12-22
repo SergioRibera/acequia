@@ -15,6 +15,7 @@
 mod analytics;
 mod api;
 mod changes;
+mod directory;
 mod facts;
 mod posture;
 mod previews;
@@ -287,10 +288,16 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::WhoAmI
         | AdminCall::MyAccount
         | AdminCall::MyPosture
+        | AdminCall::MyRequirements
         | AdminCall::ExplainSelf { .. }
         | AdminCall::Users { .. }
         | AdminCall::Groups { .. }
         | AdminCall::Devices { .. }
+        | AdminCall::Resolve(_)
+        | AdminCall::DirectoryCounts
+        | AdminCall::GroupMembers { .. }
+        | AdminCall::UserDevices { .. }
+        | AdminCall::DnsGroups { .. }
         | AdminCall::Posture { .. }
         | AdminCall::Search { .. }
         | AdminCall::Invites
@@ -430,6 +437,10 @@ impl<C: Clock> Coordinator<C> {
     /// # Errors
     ///
     /// [`AdminError::Forbidden`] for calls that need a caller.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per call it answers or refuses"
+    )]
     pub async fn operator_view(&self, call: AdminCall) -> Result<AdminReply, AdminError> {
         match call {
             AdminCall::Roles => self.role_views().await,
@@ -476,6 +487,7 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::AnalyticsAlertUpdate { .. }
             | AdminCall::AnalyticsAlertDelete { .. }
             | AdminCall::MyPosture
+            | AdminCall::MyRequirements
             | AdminCall::ExplainSelf { .. }
             | AdminCall::ExitAdvertise { .. }
             | AdminCall::ExitWithdraw
@@ -489,6 +501,11 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::Devices { .. }
             | AdminCall::DeviceRename { .. }
             | AdminCall::DeviceRevoke { .. }
+            | AdminCall::Resolve(_)
+            | AdminCall::DirectoryCounts
+            | AdminCall::GroupMembers { .. }
+            | AdminCall::UserDevices { .. }
+            | AdminCall::DnsGroups { .. }
             | AdminCall::DeviceRenew { .. }
             | AdminCall::Search { .. }
             | AdminCall::Invites
@@ -653,6 +670,7 @@ impl<C: Clock> Coordinator<C> {
             }
             AdminCall::AnalyticsAlertDelete { id } => self.delete_analytics_alert(caller, id).await,
             AdminCall::MyPosture => self.posture_view(caller.device()?).await,
+            AdminCall::MyRequirements => Ok(self.own_requirements(caller.device()?).await?),
             AdminCall::ExplainSelf { target } => self.explain_self(caller, target).await,
             AdminCall::ExitAdvertise { region } => {
                 self.advertise_exit(caller, &region, notices).await
@@ -697,6 +715,26 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::Devices { query, cursor } => {
                 caller.require(Permission::Read)?;
                 self.device_views(&query, cursor).await
+            }
+            AdminCall::Resolve(refs) => {
+                caller.require(Permission::Read)?;
+                self.resolve(refs).await
+            }
+            AdminCall::DirectoryCounts => {
+                caller.require(Permission::Read)?;
+                self.directory_counts().await
+            }
+            AdminCall::GroupMembers { group, skip } => {
+                caller.require(Permission::Read)?;
+                self.group_member_views(group, skip).await
+            }
+            AdminCall::UserDevices { user, skip } => {
+                caller.require(Permission::Read)?;
+                self.user_device_views(user, skip).await
+            }
+            AdminCall::DnsGroups { skip } => {
+                caller.require(Permission::Read)?;
+                self.dns_group_views(skip).await
             }
             AdminCall::DeviceRename { device, name } => {
                 caller.require(Permission::People)?;

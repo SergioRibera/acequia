@@ -2,8 +2,8 @@
 //! cannot load, in the tray and on the phone, light and dark. The DNS tab
 //! stands for every screen: they all go through `screens::loaded`.
 
-use acequia::backend::Connection;
 use acequia::backend::mock::{DemoNetwork, Fault, MockBackend, Scenario};
+use acequia::backend::{Connection, SessionEnd};
 use acequia::ui::nav::{Route, Tab};
 
 use super::common::Opts;
@@ -38,6 +38,11 @@ fn unavailable(b: &MockBackend) {
 
 fn no_network(b: &MockBackend) {
     b.with_world(|w| w.networks(&[DemoNetwork::Trabajo, DemoNetwork::Hogar], None));
+    b.inject(Some(Fault::CoordinatorUnreachable));
+}
+
+fn removed(b: &MockBackend) {
+    b.with_world(|w| w.connection(Connection::SessionEnded(SessionEnd::Removed)));
     b.inject(Some(Fault::CoordinatorUnreachable));
 }
 
@@ -158,4 +163,9 @@ fn could_not_load() {
     h.click("Detalles");
     assert!(h.has("la respuesta no se pudo leer"), "{:?}", h.texts());
     h.shot("S07b-estado-detalles");
+}
+
+#[test]
+fn removed_from_the_network() {
+    four("S08-estado-dado-de-baja", removed, &["Ver la red"]);
 }

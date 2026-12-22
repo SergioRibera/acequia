@@ -71,6 +71,9 @@ CIDR prefixes such as `10.0.0.0/8` or `::1/128`.
 | `serve.send_timeout_secs` | `10` | `ACEQUIA_COORDINATOR_SERVE__SEND_TIMEOUT_SECS` | A node or replica that makes no room in its stream this long is closed. |
 | `serve.relay_port` | `7448` | `ACEQUIA_COORDINATOR_SERVE__RELAY_PORT` | UDP port of the data-plane relay on the listening address; `0` runs no relay. |
 | `serve.exit_down_after_secs` | `300` | `ACEQUIA_COORDINATOR_SERVE__EXIT_DOWN_AFTER_SECS` | An approved exit node without a session this long is reported down. |
+| `relay.device_mbps` | `50` | `ACEQUIA_COORDINATOR_RELAY__DEVICE_MBPS` | Most one device sends through the relay, in Mbit/s ([sizing](#relay-budgets)). |
+| `relay.address_mbps` | `200`, or `relay.device_mbps` when more | `ACEQUIA_COORDINATOR_RELAY__ADDRESS_MBPS` | The same for every device behind one IPv4 address or IPv6 `/64`; an IPv6 `/48` gets twice as much. |
+| `relay.total_mbps` | `500`, or `relay.address_mbps` when more | `ACEQUIA_COORDINATOR_RELAY__TOTAL_MBPS` | The same for the whole replica. |
 | `netmap.max_outbound` | `20000` | `ACEQUIA_COORDINATOR_NETMAP__MAX_OUTBOUND` | Most peers a netmap carries ahead of time; nodes that may reach more look peers up on demand. |
 | `netmap.max_on_demand` | `4096` | `ACEQUIA_COORDINATOR_NETMAP__MAX_ON_DEMAND` | On-demand pairs per session. |
 | `netmap.requests_per_sec` | `20` | `ACEQUIA_COORDINATOR_NETMAP__REQUESTS_PER_SEC` | Lookups, connects and admin calls per session, sustained. |
@@ -127,6 +130,36 @@ CIDR prefixes such as `10.0.0.0/8` or `::1/128`.
 A complete example lives in the module documentation of
 `crates/acequia-coordinator/src/config.rs`.
 
+### Relay budgets
+
+Devices that cannot reach each other directly send through the relay of
+the replica both are connected to. Each packet counts once, for the device
+that sends it, against three budgets; one that does not fit is dropped,
+and TCP slows down to what fits.
+
+- `relay.total_mbps` protects the server. Relayed traffic comes in and goes
+  out again, so this many Mbit/s use as many of the link **in each
+  direction**. Leave room for the control protocol: on a 1 Gbit/s link,
+  700 at most. If the provider charges for traffic, 100 Mbit/s for a whole
+  month is about 32 TB out.
+- `relay.address_mbps` keeps one place from using it all. An office, or a
+  mobile operator's shared address, is one address for all its devices:
+  raise it when many of them depend on the relay.
+- `relay.device_mbps` is what one person gets. Every connection of a device
+  shares it.
+
+The budgets are per replica, not for the organization. A quarter of a
+second of each may be used at once. Frames are limited too, at one per 400
+bytes of the budget, so a stream of very small packets (voice, games)
+reaches the frame limit first: 50 Mbit/s allow 15 625 packets a second.
+
+`relay_dropped_total{reason="rate_limited"}` growing means someone hits a
+budget. If `rate(relay_forwarded_bytes_total)` is near
+`relay_budget_bytes_per_second{scope="total"}` raise the total or add a
+replica; if it is far below, a device or an address is at its own limit.
+Before raising anything, see why those devices do not connect directly:
+an open UDP port at one of the two ends is usually enough.
+
 ### Analytics store
 
 ```toml
@@ -177,6 +210,11 @@ the app.
 | `exit.dns_upstreams` | this host's resolvers | `ACEQUIA_SERVICE_EXIT__DNS_UPSTREAMS` | Resolvers (`ip:port`) for exit users' DNS. |
 | `exit.kill_switch` | `false` | `ACEQUIA_SERVICE_EXIT__KILL_SWITCH` | Block internet traffic while the exit node in use is gone (instead of sending it directly). |
 | `exit.loosen_rp_filter` | `false` | `ACEQUIA_SERVICE_EXIT__LOOSEN_RP_FILTER` | Linux: switch strict reverse path filtering to loose while an exit node is in use, and restore it afterwards. |
+| `update.check` | `true` | `ACEQUIA_SERVICE_UPDATE__CHECK` | Read the release manifest about once a day and tell about newer versions ([upgrade.md](upgrade.md#devices-finding-and-installing-new-versions)). |
+| `update.manifest_url` | the project's `latest.json` on GitHub | `ACEQUIA_SERVICE_UPDATE__MANIFEST_URL` | Address of the manifest; its signature is at the same address plus `.sig`. The keys it is checked against are part of the build. |
+| `update.automatic` | `false` | `ACEQUIA_SERVICE_UPDATE__AUTOMATIC` | Install new versions with the system's package tool and restart. |
+| `update.delay_hours` | `24` | `ACEQUIA_SERVICE_UPDATE__DELAY_HOURS` | Hours between seeing a version and installing it by itself, 0 to 720; at once when a rule requires it. |
+| `update.from_private` | `false` | `ACEQUIA_SERVICE_UPDATE__FROM_PRIVATE` | Download the manifest and packages from non-public addresses and over plain `http://` too. |
 <!-- /service-keys -->
 
 A complete example lives in the module documentation of

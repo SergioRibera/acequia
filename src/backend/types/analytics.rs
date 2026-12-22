@@ -210,12 +210,6 @@ pub fn policy_level(policy: &AnalyticsPolicy) -> DnsLevel {
         .map_or(DnsLevel::Off, |domain| DnsLevel::from_code(domain.level))
 }
 
-/// What a policy collects, in words.
-#[must_use]
-pub fn collected_text(policy: &AnalyticsPolicy) -> String {
-    level_text(policy_level(policy)).to_owned()
-}
-
 /// A DNS level in words.
 #[must_use]
 pub fn level_text(level: DnsLevel) -> &'static str {

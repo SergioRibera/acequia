@@ -5,17 +5,17 @@
 use acequia_i18n::t;
 use freya::prelude::*;
 
-use super::{loaded, page};
+use super::{loaded, page, show_more};
 use crate::backend::{
-    BackendHandle, GroupId, ReauthDevice, ReauthSettings, Reauthentication, Submitted,
+    BackendHandle, GroupId, GroupSummary, ReauthDevice, ReauthSettings, Reauthentication, Submitted,
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
-    Banner, Btn, NavRow, Snack, StackHeader, TextField, Tone, Trailing, action_bar, hint, rows,
-    section,
+    Banner, Btn, NavRow, SearchField, Snack, StackHeader, TextField, Tone, Trailing, action_bar,
+    hint, rows, section,
 };
 use crate::ui::nav::{Route, Tab};
-use crate::ui::store::{Store, detach, run, use_backend, use_load, use_store};
+use crate::ui::store::{Store, detach, run, use_backend, use_load, use_pages, use_store};
 use crate::ui::theme::use_look;
 
 const DAY: i64 = 86_400;
@@ -161,7 +161,10 @@ impl Component for ReauthSettingsScreen {
         let store = use_store();
         let backend = use_backend();
         let settings = use_load(|b| b.reauthentication());
-        let groups = use_load(|b| b.groups());
+        let query = use_state(String::new);
+        let groups = use_pages(move |b, shown: &[GroupSummary]| {
+            b.groups(query.read().clone(), shown.last().map(|g| g.id))
+        });
         let mut period = use_state(String::new);
         let mut warning = use_state(String::new);
         let mut admin_renews = use_state(|| None::<bool>);
@@ -173,7 +176,12 @@ impl Component for ReauthSettingsScreen {
         let renews = roles.is_some_and(|roles| roles.owner || roles.people);
         let now = backend.analytics_now();
         let current = settings.state.read().ready().cloned();
-        let known = groups.state.read().ready().cloned().unwrap_or_default();
+        let known = groups
+            .state
+            .read()
+            .ready()
+            .map(|page| page.items.clone())
+            .unwrap_or_default();
         let body = loaded(
             &settings.state.read(),
             p,
@@ -232,6 +240,13 @@ impl Component for ReauthSettingsScreen {
                 out.push(hint(t!("reauth-admin-renews-hint"), p).into_element());
                 out.push(section(t!("reauth-never-expire"), p).into_element());
                 let chosen = exempt.read().clone().unwrap_or_default();
+                if !known.is_empty() || !query.read().is_empty() {
+                    out.push(SearchField::new(query, t!("invites-search-groups")).into_element());
+                }
+                if known.is_empty() && !query.read().is_empty() {
+                    let nothing = t!("admin-nothing-matches", read = query.read().clone());
+                    out.push(hint(nothing, p).into_element());
+                }
                 if !known.is_empty() {
                     let items = known
                         .iter()
@@ -254,6 +269,15 @@ impl Component for ReauthSettingsScreen {
                         })
                         .collect();
                     out.push(rows(p, items).into_element());
+                    out.extend(show_more(groups));
+                }
+                // An exemption is never out of sight without saying so.
+                let hidden = chosen
+                    .iter()
+                    .filter(|id| !known.iter().any(|group| group.id == **id))
+                    .count();
+                if hidden > 0 && groups.state.read().ready().is_some() {
+                    out.push(hint(t!("reauth-more-exempt", count = hidden), p).into_element());
                 }
                 out.push(
                     hint(

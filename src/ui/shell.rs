@@ -325,6 +325,7 @@ impl Component for Root {
                 held_invite: State::create(None),
                 background: State::create(None),
                 background_flow: State::create(screens::background::Flow::default()),
+                updates: State::create(None),
                 integrations: screens::integrations::Drafts::create(),
             }
         });
@@ -465,8 +466,10 @@ impl Component for Root {
             let status_backend = backend.clone();
             let initial_peers = backend.peers();
             let initial_networks = backend.networks();
+            let initial_updates = backend.updates();
             let mut networks = store.networks;
             let mut switch = store.switch;
+            let mut known_updates = store.updates;
             spawn(async move {
                 // The root waits on the first status: keep asking until one
                 // arrives instead of showing the loader for good.
@@ -487,6 +490,11 @@ impl Component for Root {
                 }
                 if let Ok(n) = initial_networks.await {
                     networks.set(Some(n));
+                }
+                // An older service, or a phone whose tunnel is off, says
+                // nothing about updates.
+                if let Ok(updates) = initial_updates.await {
+                    known_updates.set(Some(updates));
                 }
             });
             spawn(refresh_while_open(backend.clone(), store, focused));
@@ -531,6 +539,12 @@ impl Component for Root {
                             }
                         }
                         BackendEvent::Notice(notice) => deliver(&platform, store, notice),
+                        BackendEvent::Updates(updates) => {
+                            if let Some(notice) = screens::updates::news(store, &updates) {
+                                deliver(&platform, store, notice);
+                            }
+                            known_updates.set(Some(updates));
+                        }
                         BackendEvent::Networks(n) => networks.set(Some(n)),
                         BackendEvent::Switch(progress) => switch.set(progress),
                         BackendEvent::Switched { from, to } => {

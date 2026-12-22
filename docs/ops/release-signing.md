@@ -77,6 +77,7 @@ Nothing is built or signed: the app does not compile for iOS
 |---|---|---|
 | `GPG_PRIVATE_KEY` | `assemble` job, "sign SHA256SUMS (GPG)" | Armored private key: writes `SHA256SUMS.asc`, a detached signature of `SHA256SUMS`. |
 | `GPG_PASSPHRASE` | same | Its passphrase (empty for a key without one). |
+| `UPDATE_SIGNING_KEY` | `assemble` job, "sign latest.json" (`.github/scripts/sign-manifest.sh`) | Ed25519 private key in PEM: writes `latest.json.sig` ([below](#release-manifest)). |
 | `ATTIC_TOKEN` | `setup-nix` and `attic-push` actions in the `desktop`, `windows` and `android` jobs | Token for the binary cache `cache.sergioribera.rs` (`main:main`): pushes what the release builds (reads need no token). |
 
 Without `GPG_PRIVATE_KEY` there is no `SHA256SUMS.asc`; the install
@@ -87,6 +88,53 @@ packages themselves are never signed. Without `ATTIC_TOKEN` nothing is
 pushed to the cache; builds still read from it and from the public
 caches (later builds are slower, the result is the same).
 
+## Release manifest
+
+Installed clients read `latest.json` to learn about new versions, and on
+desktops and servers an administrator can have the service install them.
+Whoever holds this key can therefore run code as root on every machine
+with automatic installs. It is separate from the GPG key and from every
+platform certificate.
+
+No key exists yet: `crates/acequia-tunnel/keys/release-manifest.pub` holds
+none, so today's builds tell about new versions and install nothing.
+
+**Create it** on a machine you trust, outside the repository:
+
+```sh
+umask 077
+openssl genpkey -algorithm ed25519 -out acequia-update-key
+openssl pkey -in acequia-update-key -pubout -outform DER | tail -c 32 | base64
+```
+
+1. Add the printed line (44 characters) to
+   `crates/acequia-tunnel/keys/release-manifest.pub` and commit it.
+2. Store the whole text of `acequia-update-key` in the secret
+   `UPDATE_SIGNING_KEY`.
+3. Keep an offline copy of the file and delete the one on disk. If the key
+   is lost, installed clients trust no later release and have to be
+   updated by hand once.
+
+From then on the release fails if the secret is missing, or if its public
+half is not in that file. Builds made before the key was committed keep
+telling and never installing.
+
+**What is signed:** `acequia-release-manifest-v1` and a line feed,
+followed by the exact bytes of `latest.json`. `latest.json.sig` has one
+base64 signature per line; one that verifies with a pinned key is enough.
+
+**Replacing it:** add the new public key next to the old one and put both
+private keys, one after the other, in `UPDATE_SIGNING_KEY`: that release is
+signed by both. Clients on it trust either. A release later, or when few
+older clients are left, remove the old key from both places. A client that
+skipped every release signed by both has to be updated by hand.
+
+**If it leaks:** remove its public half, publish a release signed only by a
+new key, and tell administrators to turn `[update] automatic` off and
+install that release by hand. Clients that still pin the leaked key trust
+whoever has it, as long as that person can also change what
+`latest.json`'s address serves.
+
 ## Checking a release
 
 Checksums, build provenance and the SBOMs are in
@@ -95,6 +143,7 @@ Checksums, build provenance and the SBOMs are in
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
 gpg --verify SHA256SUMS.asc SHA256SUMS          # when the release has it
+acequia update check                            # latest.json.sig, by an installed client
 pkgutil --check-signature acequia-*.pkg         # macOS
 spctl --assess --type install -v acequia-*.pkg  # macOS, notarization
 Get-AuthenticodeSignature .\acequia-*.msi       # Windows (PowerShell)

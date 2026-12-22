@@ -38,6 +38,8 @@ mod reauth;
 mod stable;
 #[path = "flows/states.rs"]
 mod states;
+#[path = "flows/updates.rs"]
+mod updates;
 use freya::prelude::{Key, NamedKey};
 
 /// Waits real time, without any input, until `text` is on screen.
@@ -327,6 +329,13 @@ fn join_from_a_deep_link() {
         "{:?}",
         h.texts()
     );
+    assert!(
+        h.has_part(
+            "Esta red recoge estadísticas de este dispositivo: filtro DNS (recuentos), conectividad"
+        ),
+        "{:?}",
+        h.texts()
+    );
     h.click("Ver la red");
     assert!(h.has("Conectado"), "{:?}", h.texts());
     assert!(h.has("laptop-sergio-2"), "{:?}", h.texts());
@@ -471,8 +480,43 @@ fn scan_an_invite_on_a_phone() {
     h.click("Unirme a Acme");
     h.click("Continuar");
     assert!(h.has("Falta un permiso del sistema"), "{:?}", h.texts());
+    // Said before the system asks: what the server receives, the policy,
+    // and nothing sent until it is accepted.
+    assert!(h.has("Qué recibe el servidor de Acme"), "{:?}", h.texts());
+    assert!(h.has("Sus direcciones de red"), "{:?}", h.texts());
+    h.click("Política de privacidad");
+    assert!(
+        h.platform
+            .opened
+            .borrow()
+            .iter()
+            .any(|u| u.ends_with("PRIVACY.md"))
+    );
+    h.click("Ahora no");
+    assert!(!h.has("Falta un permiso del sistema"), "{:?}", h.texts());
     h.click("Continuar");
+    h.click("Aceptar y continuar");
     assert!(h.has("Ya estás en Acme"), "{:?}", h.texts());
+}
+
+/// Signing in on a phone starts the VPN too: the same explanation first.
+#[test]
+fn a_phone_accepts_before_signing_in() {
+    let mut o = opts(Scenario::Onboarding, None);
+    o.form = acequia::ui::theme::FormFactor::Phone;
+    let mut h = Harness::new(o);
+    h.click("Unirme a una red");
+    h.click("acequia.tu-dominio.com");
+    h.type_text("acequia.acme.example");
+    h.key(Key::Named(NamedKey::Enter));
+    h.click("Continuar con GitHub");
+    assert!(
+        h.has("Qué recibe el servidor de tu organización"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("Aceptar y continuar");
+    assert!(h.has("Esperando aprobación"), "{:?}", h.texts());
 }
 
 #[test]
@@ -937,6 +981,31 @@ fn keyboard_navigation() {
     h.key(Key::Named(NamedKey::Escape));
 }
 
+/// "De una regla" asks which one and shows that rule's changes only.
+#[test]
+fn history_of_one_rule_asks_which() {
+    let mut h = Harness::new(opts(Scenario::Admin, Some((Tab::Admin, Route::History))));
+    assert!(
+        h.has("v16") && h.has("v15") && h.has("v14"),
+        "{:?}",
+        h.texts()
+    );
+    h.click("De una regla");
+    assert!(
+        !h.has("v16"),
+        "nothing before a rule is picked: {:?}",
+        h.texts()
+    );
+    h.shot("P20-historial-elegir-regla");
+    h.click("contratistas bloquea prod-db");
+    h.wait(300);
+    assert!(h.has("v14"), "{:?}", h.texts());
+    assert!(!h.has("v16") && !h.has("v15"), "{:?}", h.texts());
+    h.shot("P20-historial-de-una-regla");
+    h.click("Elegir otra regla");
+    assert!(!h.has("v14"));
+}
+
 #[test]
 fn auditor_cannot_change_rules() {
     let mut h = Harness::new(opts(Scenario::Auditor, Some((Tab::Admin, Route::Rules))));
@@ -1091,6 +1160,61 @@ fn approve_a_device_through_the_service() {
         service.world.lock().unwrap().decided,
         vec![(tablet(), true)]
     );
+}
+
+/// An organization past two thousand people on the real backend: a rule
+/// names the last of them, the list reads page after page and the search
+/// asks the coordinator, and only what the screens show is read by id.
+#[cfg(unix)]
+#[test]
+fn a_large_organization_through_the_service() {
+    use acequia::backend::BackendHandle;
+    use acequia::backend::ipc::IpcBackend;
+    use acequia_core::control::admin::{Selector, Target};
+    use common::service::{FakeService, person};
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = FakeService::start(dir.path());
+    {
+        let mut world = service.world.lock().unwrap();
+        world.crowd = 2_500;
+        world.rule.who = Selector {
+            any_of: vec![Target::User(person(2_450))],
+            except: Vec::new(),
+        };
+    }
+    let client = acequia_ipc::Client::from(acequia_ipc::endpoint().with_directory(dir.path()));
+    let backend = BackendHandle(std::rc::Rc::new(IpcBackend::new(client)));
+
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::Rules))),
+        backend.clone(),
+    );
+    for _ in 0..500 {
+        if h.has_part("Persona 2450") {
+            break;
+        }
+        h.wait(20);
+    }
+    assert!(h.has_part("Persona 2450"), "{:?}", h.texts());
+    let resolved = service.world.lock().unwrap().resolved;
+    assert!(resolved < 10, "{resolved} entries read for one rule");
+
+    let mut h = Harness::with_backend(
+        opts(Scenario::Member, Some((Tab::Admin, Route::Users))),
+        backend,
+    );
+    h.wait_for("Persona 0049");
+    assert!(!h.has("Persona 0050"), "one page at first");
+    h.scroll(180., 300., -20_000.);
+    h.click("Mostrar más");
+    h.wait_for("Persona 0099");
+    assert!(h.has("Persona 0001"), "the first page stays");
+    h.scroll(180., 300., 40_000.);
+    h.click("Buscar usuarios");
+    h.type_text("persona 2450");
+    h.wait_for("Persona 2450");
+    assert!(!h.has("Persona 0001"), "{:?}", h.texts());
 }
 
 /// A11 and the organization settings on the real backend: the group and

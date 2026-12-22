@@ -311,7 +311,7 @@ impl Tx {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT token, at, method, route, status, error_code, object, client, request_id \
              FROM api_token_activity WHERE org = $1 AND at < $2 {filter} \
-             ORDER BY at DESC LIMIT $3"
+             ORDER BY at DESC, request_id DESC LIMIT $3"
         )))
         .bind(org_blob(org))
         .bind(before.map_or(i64::MAX, |at| at.0))

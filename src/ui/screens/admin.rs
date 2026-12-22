@@ -4,9 +4,10 @@ use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::network::root_header;
-use super::{loaded, page, pair};
+use super::{loaded, page, pair, show_more};
 use crate::backend::{
-    DeviceId, Feature, GroupId, MyDevice, NewProvider, OrgSettings, UserId, UserState,
+    DeviceId, Feature, GroupId, GroupSummary, MyDevice, NewProvider, OrgSettings, UserId,
+    UserState, UserSummary,
 };
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
@@ -16,7 +17,7 @@ use crate::ui::kit::{
     sentence, status_mark, text, tile,
 };
 use crate::ui::nav::Route;
-use crate::ui::store::{Store, run, use_backend, use_load, use_store};
+use crate::ui::store::{Load, Store, run, use_backend, use_load, use_pages, use_store};
 use crate::ui::theme::use_look;
 
 /// A02 Admin inicio.
@@ -349,38 +350,32 @@ impl Component for UsersScreen {
         let p = use_look().palette;
         let store = use_store();
         let query = use_state(String::new);
-        let users = use_load(|b| b.users(String::new()));
-        let q = query.read().to_lowercase();
-        let body = loaded(
+        let users = use_pages(move |b, shown: &[UserSummary]| {
+            b.users(query.read().clone(), shown.last().map(|u| u.id))
+        });
+        let failed = matches!(&*users.state.read(), Load::Failed(_));
+        let mut body = Vec::new();
+        if !failed {
+            body.push(SearchField::new(query, t!("admin-search-users")).into_element());
+        }
+        body.extend(loaded(
             &users.state.read(),
             p,
             move || users.reload(),
             |list| {
-                let matches: Vec<_> = list
-                    .iter()
-                    .filter(|u| {
-                        q.is_empty()
-                            || u.name.to_lowercase().contains(&q)
-                            || u.email.as_deref().is_some_and(|e| e.contains(&q))
-                    })
-                    .collect();
-                let mut out =
-                    vec![SearchField::new(query, t!("admin-search-users")).into_element()];
-                if matches.is_empty() {
-                    out.push(
+                if list.items.is_empty() {
+                    return vec![
                         EmptyState::new(
                             IconName::Search,
                             t!("admin-nothing-matches", read = query.read()),
                             t!("admin-try-another-name-or-email"),
                         )
                         .into_element(),
-                    );
-                    return out;
+                    ];
                 }
-                let total = matches.len();
-                let items = matches
-                    .into_iter()
-                    .take(60)
+                let items = list
+                    .items
+                    .iter()
                     .map(|u| {
                         let id = u.id;
                         let detail = match u.state {
@@ -431,16 +426,11 @@ impl Component for UsersScreen {
                         )
                     })
                     .collect();
-                out.push(rows(p, items).into_element());
-                if total > 60 {
-                    out.push(
-                        hint(t!("admin-showing-60-of-search-to-narrow", total = total), p)
-                            .into_element(),
-                    );
-                }
+                let mut out = vec![rows(p, items).into_element()];
+                out.extend(show_more(users));
                 out
             },
-        );
+        ));
         page(
             StackHeader::new(t!("admin-users"), store.back_action()).action(
                 IconName::Plus,
@@ -741,13 +731,32 @@ impl Component for GroupsScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
-        let groups = use_load(|b| b.groups());
-        let body = loaded(
+        let query = use_state(String::new);
+        let groups = use_pages(move |b, shown: &[GroupSummary]| {
+            b.groups(query.read().clone(), shown.last().map(|g| g.id))
+        });
+        let failed = matches!(&*groups.state.read(), Load::Failed(_));
+        let mut body = Vec::new();
+        if !failed {
+            body.push(SearchField::new(query, t!("invites-search-groups")).into_element());
+        }
+        body.extend(loaded(
             &groups.state.read(),
             p,
             move || groups.reload(),
             |list| {
+                if list.items.is_empty() && !query.read().is_empty() {
+                    return vec![
+                        EmptyState::new(
+                            IconName::Search,
+                            t!("admin-nothing-matches", read = query.read()),
+                            t!("admin-try-another-name"),
+                        )
+                        .into_element(),
+                    ];
+                }
                 let items = list
+                    .items
                     .iter()
                     .map(|g| {
                         let id = g.id;
@@ -771,12 +780,14 @@ impl Component for GroupsScreen {
                         )
                     })
                     .collect();
-                vec![
-                    rows(p, items).into_element(),
+                let mut out = vec![rows(p, items).into_element()];
+                out.extend(show_more(groups));
+                out.push(
                     hint(t!("admin-group-brings-people-or-devices-together"), p).into_element(),
-                ]
+                );
+                out
             },
-        );
+        ));
         let backend = use_backend();
         let look = use_look();
         let mut creating = use_state(|| false);
@@ -865,6 +876,9 @@ impl Component for GroupScreen {
         let name = use_state(String::new);
         let mut confirm = use_state(|| false);
         let busy = use_state(|| false);
+        // Members past the first page, as they are asked for.
+        let more_members = use_state(Vec::<String>::new);
+        let reading = use_state(|| false);
         let title = group
             .state
             .read()
@@ -884,16 +898,30 @@ impl Component for GroupScreen {
                     .content(Content::wrap_spacing(6.))
                     .spacing(6.)
                     .width(Size::fill());
-                for m in &g.members {
+                let extra_members = more_members.read();
+                for m in g.members.iter().chain(extra_members.iter()) {
                     members = members.child(ChipItem::new(m.clone()).tone(ChipTone::Filled));
                 }
+                let shown = g.members.len() + extra_members.len();
                 let extra = g
-                    .summary
-                    .people
-                    .saturating_sub(u32::try_from(g.members.len()).unwrap_or(0));
+                    .members_total
+                    .saturating_sub(u32::try_from(shown).unwrap_or(u32::MAX));
                 if extra > 0 {
+                    let backend = backend.clone();
                     members = members.child(
-                        ChipItem::new(t!("admin-more", extra = extra)).tone(ChipTone::Filled),
+                        ChipItem::new(t!("admin-more", extra = extra))
+                            .tone(ChipTone::Filled)
+                            .on_press(move || {
+                                if *reading.peek() {
+                                    return;
+                                }
+                                let mut more_members = more_members;
+                                let next = backend.group_members(id, shown);
+                                run(reading, next, move |answer| match answer {
+                                    Ok(page) => more_members.write().extend(page.items),
+                                    Err(e) => store.snack(Snack::error("group", e.to_string())),
+                                });
+                            }),
                     );
                 }
                 members = members.child(AddLink {
@@ -934,17 +962,7 @@ impl Component for GroupScreen {
                 };
                 let mut out = vec![
                     field.into_element(),
-                    section(
-                        t!(
-                            "admin-members",
-                            value = g
-                                .summary
-                                .people
-                                .max(u32::try_from(g.members.len()).unwrap_or(0))
-                        ),
-                        p,
-                    )
-                    .into_element(),
+                    section(t!("admin-members", value = g.members_total), p).into_element(),
                     members.into_element(),
                     section(t!("admin-rules-that-use-it"), p).into_element(),
                 ];
@@ -1877,9 +1895,10 @@ impl Component for DnsAdminScreen {
                 }
                 out.push(section(t!("admin-by-group"), p).into_element());
                 if groups.is_empty() {
-                    out.push(hint(t!("admin-no-groups-yet-dns-filter-is"), p).into_element());
+                    out.push(hint(t!("admin-no-group-filters-yet"), p).into_element());
                 } else {
                     out.push(rows(p, groups).into_element());
+                    out.push(hint(t!("admin-other-groups-filter-nothing"), p).into_element());
                 }
                 if !settings.is_empty() {
                     out.push(rows(p, settings).into_element());

@@ -180,6 +180,19 @@ pub enum Request {
     /// What this device sends its organization's analytics
     /// ([`Reply::AnalyticsPreview`]).
     AnalyticsPreview,
+    /// Updates of acequia as the service knows them ([`Reply::Updates`]).
+    Updates,
+    /// Read the release manifest now, at most once a minute; answered
+    /// [`Reply::Updates`] at once, the outcome arrives as
+    /// [`Event::UpdatesChanged`].
+    CheckUpdates,
+    /// Download, verify and install the available version `version`;
+    /// answered once accepted. The service restarts when it is installed.
+    InstallUpdate {
+        /// The version the person saw: a newer one found meanwhile is not
+        /// installed instead.
+        version: String,
+    },
     /// Whether the person has to prove the device is theirs again, and by
     /// when ([`Reply::Reauthentication`]).
     Reauthentication,
@@ -201,6 +214,7 @@ impl Request {
             | Self::Ping { .. }
             | Self::Metrics
             | Self::Diagnostics(_)
+            | Self::Updates
             | Self::Reauthentication => Access::Read,
             Self::Login(_)
             | Self::Join(_)
@@ -214,8 +228,9 @@ impl Request {
             | Self::SwitchNetwork { .. }
             | Self::CancelSwitch
             | Self::RenameNetwork { .. }
-            | Self::RemoveNetwork { .. } => Access::Change,
-            Self::SetOperator { .. } => Access::Admin,
+            | Self::RemoveNetwork { .. }
+            | Self::CheckUpdates => Access::Change,
+            Self::SetOperator { .. } | Self::InstallUpdate { .. } => Access::Admin,
             Self::Admin(_)
             | Self::Posture
             | Self::LinkLogin(_)
@@ -299,6 +314,9 @@ impl Request {
             Self::ClearDnsHistory => "clear-dns-history",
             Self::RecordDnsHistory { .. } => "record-dns-history",
             Self::AnalyticsPreview => "analytics-preview",
+            Self::Updates => "updates",
+            Self::CheckUpdates => "check-updates",
+            Self::InstallUpdate { .. } => "install-update",
             Self::Reauthentication => "reauthentication",
         }
     }
@@ -775,6 +793,8 @@ pub enum Reply {
     DnsHistory(Box<DnsHistoryPage>),
     /// For [`Request::AnalyticsPreview`].
     AnalyticsPreview(Box<crate::analytics::AnalyticsPreview>),
+    /// For [`Request::Updates`] and [`Request::CheckUpdates`].
+    Updates(Box<crate::updates::UpdateStatus>),
     /// For [`Request::Reauthentication`].
     Reauthentication(Reauthentication),
 }
@@ -1409,6 +1429,7 @@ impl Topics {
             | Event::SwitchProgress(_)
             | Event::NetworksChanged(_)
             | Event::AnalyticsChanged(_)
+            | Event::UpdatesChanged(_)
             | Event::Reauthentication(_) => self.state,
             Event::Peers { .. } => self.peers,
             Event::Notice(_) => self.notices,
@@ -1454,6 +1475,8 @@ pub enum Event {
     /// The active network's organization changed what it collects. Sent
     /// to state subscribers.
     AnalyticsChanged(Box<crate::analytics::AnalyticsChange>),
+    /// What is known about updates changed. Sent to state subscribers.
+    UpdatesChanged(Box<crate::updates::UpdateStatus>),
     /// The active network asks for the person's proof by another time, or
     /// no longer, or stopped waiting for it. Sent to state subscribers.
     Reauthentication(Reauthentication),

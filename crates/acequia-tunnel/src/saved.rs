@@ -15,7 +15,7 @@ use crate::state::networks::{NetworkStore, SavedNetwork, Standing};
 use crate::state::{Identity, StateDir};
 
 /// How often a dormant network waiting for approval is checked.
-pub const PENDING_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
+pub const PENDING_CHECK_INTERVAL: Duration = Duration::from_mins(15);
 
 /// Shortest time between two checks of one network.
 pub const CHECK_MIN_INTERVAL: Duration = Duration::from_secs(60);

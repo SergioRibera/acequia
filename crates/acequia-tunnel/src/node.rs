@@ -112,6 +112,9 @@ pub struct NodeConfig {
     pub stub_upstreams_in_tunnel: bool,
     /// How much of the organization's analytics the node buffers.
     pub analytics: crate::analytics::AnalyticsLimits,
+    /// Tells about newer versions of the app; `None` never looks.
+    #[cfg(feature = "fetch")]
+    pub updates: Option<crate::update::UpdateConfig>,
 }
 
 /// Where and how much of the pinned blocklists a node downloads.
@@ -181,6 +184,8 @@ impl NodeConfig {
             kill_switch: false,
             stub_upstreams_in_tunnel: !cfg!(target_os = "ios"),
             analytics: crate::analytics::AnalyticsLimits::phone(),
+            #[cfg(feature = "fetch")]
+            updates: None,
         }
     }
 
@@ -188,6 +193,14 @@ impl NodeConfig {
     #[must_use]
     pub fn with_blocklists(mut self, blocklists: BlocklistConfig) -> Self {
         self.blocklists = Some(blocklists);
+        self
+    }
+
+    /// Looks for newer versions of the app as `updates` says.
+    #[cfg(feature = "fetch")]
+    #[must_use]
+    pub fn with_updates(mut self, updates: crate::update::UpdateConfig) -> Self {
+        self.updates = Some(updates);
         self
     }
 }
@@ -376,6 +389,8 @@ pub struct TunnelNode {
     tunnel: watch::Receiver<TunnelState>,
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     reporter: HostReporter,
+    #[cfg(feature = "fetch")]
+    updates: Option<crate::update::Updates>,
 }
 
 impl fmt::Debug for TunnelNode {
@@ -414,6 +429,8 @@ impl TunnelNode {
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let (tunnel_tx, tunnel) = watch::channel(TunnelState::Down);
         let kill_switch = config.kill_switch;
+        #[cfg(feature = "fetch")]
+        let updates = config.updates.clone();
         let driver = Driver::load(
             config,
             state,
@@ -424,6 +441,14 @@ impl TunnelNode {
             tunnel_tx,
         )?;
         let shared = driver.shared();
+        #[cfg(feature = "fetch")]
+        let updates = updates.map(|updates| {
+            crate::update::Updates::start(
+                updates,
+                Arc::new(crate::update::TellOnly),
+                Arc::clone(&shared) as Arc<_>,
+            )
+        });
         {
             use acequia_core::control::analytics::{COMPONENT_TUNNEL, FORM_PHONE, PRODUCT_MOBILE};
             shared
@@ -463,6 +488,8 @@ impl TunnelNode {
             tunnel,
             task: tokio::sync::Mutex::new(Some(task)),
             reporter,
+            #[cfg(feature = "fetch")]
+            updates,
         })
     }
 
@@ -642,6 +669,17 @@ impl TunnelNode {
             Request::AnalyticsPreview => Ok(Reply::AnalyticsPreview(Box::new(
                 self.shared.analytics().preview(),
             ))),
+            Request::Updates => Ok(Reply::Updates(Box::new(self.shared.updates()))),
+            Request::CheckUpdates => {
+                #[cfg(feature = "fetch")]
+                if let Some(updates) = &self.updates {
+                    return Ok(Reply::Updates(Box::new(updates.check())));
+                }
+                Ok(Reply::Updates(Box::new(self.shared.updates())))
+            }
+            Request::InstallUpdate { .. } => Err(IpcError::Invalid(
+                "a phone's system installs updates of its apps".to_owned(),
+            )),
             Request::Diagnostics(request) => {
                 let host = (self.reporter)().await;
                 Ok(Reply::Diagnostics(Box::new(

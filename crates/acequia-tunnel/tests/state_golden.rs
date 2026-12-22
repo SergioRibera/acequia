@@ -1,7 +1,7 @@
 //! Golden files of the node's state directory (docs/compatibility.md):
 //! `identity`, `netmap`, `on-demand`, `coordinators`,
-//! `next-coordinator-key`, `dns-history`, `analytics`, `networks/index`,
-//! `networks/active` and `device.key`, written by this version and read back by the real
+//! `next-coordinator-key`, `dns-history`, `analytics`, `update`,
+//! `networks/index`, `networks/active` and `device.key`, written by this version and read back by the real
 //! readers (what the next version must still read); and files a newer
 //! version wrote, refused and left untouched.
 //!
@@ -21,7 +21,9 @@ use acequia_core::control::{CoordinatorList, NextCoordinatorKey, OnDemandPeer};
 use acequia_core::golden::{self, Form};
 use acequia_core::{DeviceId, Netmap, OrgId, StaticKeypair};
 use acequia_tunnel::state::networks::{NetworkStore, SavedNetwork};
-use acequia_tunnel::state::{AnalyticsFile, DnsHistoryFile, Identity, StateDir, StateError};
+use acequia_tunnel::state::{
+    AnalyticsFile, DnsHistoryFile, Identity, StateDir, StateError, UpdateFile,
+};
 use serde::de::DeserializeOwned;
 
 fn fixture(name: &str) -> PathBuf {
@@ -201,6 +203,20 @@ fn analytics_files() {
 }
 
 #[test]
+fn update_files() {
+    check_file::<UpdateFile>(
+        "update.hex",
+        "State file `update` (acequia-update v1).",
+        "update",
+        |state, update| state.save_update(update).unwrap(),
+        |state, _| {
+            let update = state.update()?.unwrap_or_default();
+            state.save_update(&update)
+        },
+    );
+}
+
+#[test]
 fn network_index_files() {
     check_file::<Vec<SavedNetwork>>(
         "networks_index.hex",
@@ -337,6 +353,12 @@ fn newer_files_are_refused_and_left_untouched() {
     });
     check("analytics", "acequia-analytics v9", &|state: &StateDir| {
         state.save_analytics(&AnalyticsFile::default())
+    });
+    check("update", "acequia-update v9", &|state: &StateDir| {
+        state.update().map(drop)
+    });
+    check("update", "acequia-update v9", &|state: &StateDir| {
+        state.save_update(&UpdateFile::default())
     });
     check(
         "networks/index",

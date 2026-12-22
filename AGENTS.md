@@ -57,6 +57,10 @@ what is missing for 1.0, with the state of each item.
   plane with hole punching and the relay, exit nodes with a kill switch, DNS
   with blocklists, several saved networks, replicas with node failover,
   organization analytics.
+- **Updates:** the client service and the phone tunnel read the signed
+  `latest.json` and tell; the service installs with the system's package
+  tool when an administrator asks. No release key is pinned yet, so builds
+  only tell.
 - **Coordinator:** SQLite and Postgres, admin API over the control session,
   HTTP API with tokens and webhooks, metrics, backup and restore, key
   rotation (not the organization key), device keys replaced by themselves
@@ -67,7 +71,7 @@ what is missing for 1.0, with the state of each item.
   never ran (preview); the iOS app does not compile until Freya drops rfd
   there ([docs/upstream.md](docs/upstream.md)).
 - **Not built:** SCIM and suspending people, federation,
-  relaying across replicas, in-app update checks.
+  relaying across replicas.
 - **Formats are frozen** as of the 1.0 baseline: wire, IPC, state files, links
   and migrations only grow ([docs/compatibility.md](docs/compatibility.md)).
 

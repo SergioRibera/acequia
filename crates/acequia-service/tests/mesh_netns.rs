@@ -420,6 +420,47 @@ async fn a_device_waits_for_approval_before_it_joins() {
     control.stop().await;
 }
 
+/// A source NAT rule towards the coordinator, removed on drop: the other
+/// tests of the recipe run in the same network namespace.
+struct SourceNat([String; 10]);
+
+impl SourceNat {
+    fn add(lan: &str, coordinator: &str, public: &str) -> Self {
+        let rule = Self(
+            [
+                "-s",
+                lan,
+                "-d",
+                coordinator,
+                "-p",
+                "udp",
+                "-j",
+                "SNAT",
+                "--to-source",
+                public,
+            ]
+            .map(str::to_owned),
+        );
+        run("iptables", &rule.args("-A"));
+        rule
+    }
+
+    fn args<'a>(&'a self, action: &'a str) -> Vec<&'a str> {
+        let mut args = vec!["-t", "nat", action, "INPUT"];
+        args.extend(self.0.iter().map(String::as_str));
+        args
+    }
+}
+
+impl Drop for SourceNat {
+    fn drop(&mut self) {
+        // Not `run`: a panic while a failed test unwinds would abort.
+        let _ = std::process::Command::new("iptables")
+            .args(self.args("-D"))
+            .status();
+    }
+}
+
 /// Two devices of one LAN behind a NAT without hairpin, the coordinator
 /// outside: the relay sees both at one public address that leads nowhere
 /// from inside. Beta's firewall drops what it did not ask for, so alpha's
@@ -434,27 +475,7 @@ async fn a_relayed_session_moves_to_the_lan() {
     let coordinator = format!("{COORDINATOR}/32");
     run("ip", &["addr", "replace", &coordinator, "dev", "lo"]);
     std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
-    for lan in ["10.5.0.0/16", "10.6.0.0/16"] {
-        run(
-            "iptables",
-            &[
-                "-t",
-                "nat",
-                "-A",
-                "INPUT",
-                "-s",
-                lan,
-                "-d",
-                &coordinator,
-                "-p",
-                "udp",
-                "-j",
-                "SNAT",
-                "--to-source",
-                PUBLIC,
-            ],
-        );
-    }
+    let _nat = ["10.5.0.0/16", "10.6.0.0/16"].map(|lan| SourceNat::add(lan, &coordinator, PUBLIC));
     let control = Control::start(dir.path()).await;
     let alpha = Node::start("alpha", 5, &control);
     let beta = Node::start("beta", 6, &control);
@@ -524,6 +545,4 @@ async fn a_relayed_session_moves_to_the_lan() {
     alpha.kill();
     beta.kill();
     control.stop().await;
-    // The tests that follow in this namespace use the same subnets.
-    run("iptables", &["-t", "nat", "-F", "INPUT"]);
 }

@@ -44,3 +44,7 @@ reauth-renew-hint = Tocá un dispositivo para renovarlo sin que su persona inici
 reauth-renewed = { $device } renovado
 reauth-only-owners = Solo un propietario cambia cada cuánto vencen los dispositivos.
 reauth-requested = Pedido enviado: lo aprueba { $approver }
+reauth-more-exempt = { $count ->
+    [one] Hay un grupo más que nunca vence y no aparece en esta lista.
+   *[other] Hay { $count } grupos más que nunca vencen y no aparecen en esta lista.
+}

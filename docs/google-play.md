@@ -25,19 +25,22 @@ consent, the connection starting and two devices reaching each other.
 **Foreground service.** `systemExempted`, because the service is the
 active VPN.
 
-### Missing before submitting
+### Prominent disclosure
 
-The policy asks for a prominent disclosure inside the app, apart from the
-privacy policy, and an affirmative consent, when data is collected.
+The policy asks for a disclosure inside the app, apart from the privacy
+policy, and an affirmative consent, when data is collected. On phones every
+way into a network (link, QR code, invitation code, provider sign-in,
+guest) passes a screen before Android's VPN dialog. It says:
 
-1. The screen before Android's VPN dialog says why there is a VPN, that
-   internet traffic does not change without an exit node, and that traffic
-   is encrypted. It does **not** say that the device's name, key and
-   network addresses go to the organization's coordinator, nor link to the
-   privacy policy.
-2. Network privacy, the join screen and the notification name only the DNS
-   statistics. Connectivity, traffic, access-rule, exit-node and inventory
-   statistics can be on without the app saying so.
+- why there is a VPN, and that internet traffic does not change without an
+  exit node;
+- what the organization's server receives: the phone's name and key, the
+  invitation or account, its network addresses, and device checks and
+  statistics if the organization asks for them;
+- that the server is the organization's, with a link to the privacy policy.
+
+Nothing is registered until the person taps "Accept and continue"; "Not
+now" goes back. Show this screen in the video.
 
 ## Data safety
 

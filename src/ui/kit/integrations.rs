@@ -352,7 +352,10 @@ impl Component for ListRow {
                 .font_weight(500)
                 .into_element()
         } else {
-            line(self.title.clone(), look.form.body(), 600, p.ink).into_element()
+            // Wraps: a long name may differ from the next only at its end.
+            text(self.title.clone(), look.form.body(), 600, p.ink)
+                .width(Size::fill())
+                .into_element()
         };
         let mut middle = rect().width(Size::flex(1.)).spacing(2.).child(title);
         for l in &self.lines {

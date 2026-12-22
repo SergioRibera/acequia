@@ -52,6 +52,8 @@ pub mod status;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod translate;
+#[cfg(feature = "fetch")]
+pub mod update;
 pub mod view;
 
 /// An error and its causes on one line.

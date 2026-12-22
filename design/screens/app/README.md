@@ -20,7 +20,8 @@ of each board next to it, to compare with the Penpot file.
 | `M03-red-desconectado.png` | 03 | M03 Red - desconectado |
 | `M04-red-coordinador-inaccesible.png` | 03 | M04 Red - coordinador inaccesible |
 | `M05-red-servicio-caido.png` | 03 | M05 Red - servicio caído |
-| `M06-red-sesion-expirada.png` | 03 | M06 Red - sesión expirada |
+| `M06-red-dado-de-baja.png` | 03 (as "sesión expirada") | M06 Red - the device was removed from the network |
+| `M06b-*.png` to `M06g-*.png` | not drawn | M06 for a device not approved, unknown or re-keyed, another server's key, an incompatible version, any other end |
 | `M07-red-sin-dispositivos.png` | 03 | M07 Red - sin dispositivos |
 | `M08-red-busqueda-sin-resultados.png` | 03 | M08 Red - búsqueda sin resultados |
 | `M09-red-con-exit-node.png` | 03 | M09 Red - con exit node |
@@ -133,6 +134,9 @@ of each board next to it, to compare with the Penpot file.
 | `S05-estado-no-disponible*.png` | 12 | S05 not offered by this version: neutral, no action |
 | `S06-estado-sin-red-activa*.png` | 12 | S06 networks saved, none active: "Elegir una red" opens the switcher |
 | `S07-estado-no-se-pudo-cargar*.png`, `S07b-estado-detalles.png` | 12 | S07 any other failure: "Reintentar" and "Detalles" (S07b open) |
+| `S08-estado-dado-de-baja*.png` | not drawn | S08: the network ended this device's session; "Ver la red" (tray, `-oscuro`, `-mobile`, `-mobile-oscuro`) |
+| `AC01-*.png` to `AC05-*.png` | not in the Penpot file | Actualizaciones: AC01 up to date, AC02 a newer version an administrator installs, AC03 one the organization requires (desktop, installs itself; phone, by hand), AC04 installing, AC05 a failed install |
+| `AC06-red-version-requerida.png`, `AC07-ajustes-version-nueva.png` | not in the Penpot file | the Red tab's banner for a required version, and the row in Ajustes |
 | `text-200/state-*.png` | 12 | S01 and S07b at 200 % text, phone and tray |
 
 Phone screenshots leave the status bar and home indicator areas empty: the

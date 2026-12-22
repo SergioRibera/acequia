@@ -14,7 +14,7 @@ use crate::backend::types::{Notice, NoticeChannel};
 const POSTURE_QUIET_SECS: i64 = 24 * 60 * 60;
 
 /// Posture notices already shown, by check, with when.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct PostureShown(HashMap<String, i64>);
 
 impl PostureShown {
@@ -341,21 +341,19 @@ fn access(
 }
 
 /// Q23: the organization starts collecting more on this device; told with
-/// the time it starts. Lowerings say nothing.
-pub(super) fn analytics(change: &acequia_ipc::analytics::AnalyticsChange) -> Option<Notice> {
+/// what it adds and the time each part starts. Lowerings say nothing.
+pub(super) fn analytics(
+    change: &acequia_ipc::analytics::AnalyticsChange,
+    now: i64,
+) -> Option<Notice> {
     if !change.rose {
         return None;
     }
     let policy = &change.policy;
-    let from = policy.dns().map_or(0, |domain| domain.from);
     Some(notice(
         format!("analytics-{}", policy.version),
         t!("analytics-notice-title"),
-        t!(
-            "analytics-notice-body",
-            when = crate::backend::types::date_hour(from),
-            what = crate::backend::types::collected_text(policy)
-        ),
+        crate::backend::types::rise_text(policy, now),
         Some(t!("analytics-notice-action")),
         "acequia://analytics/privacy".to_owned(),
         NoticeChannel::Os,
@@ -403,6 +401,32 @@ mod tests {
     use acequia_core::{ChangeRequestId, LocalId, OrgId, PostureCheck, UserId};
 
     use super::*;
+
+    #[test]
+    fn a_rise_names_every_domain_that_starts() {
+        use acequia_core::control::analytics::{
+            AnalyticsPolicy, DOMAIN_CONNECTIVITY, DOMAIN_DNS, DomainLevel,
+        };
+        acequia_i18n::set_thread_language(Some(acequia_i18n::Lang::Es));
+        let entry = |code, from| DomainLevel {
+            code,
+            level: 1,
+            from,
+        };
+        let change = |rose| acequia_ipc::analytics::AnalyticsChange {
+            policy: AnalyticsPolicy {
+                domains: vec![entry(DOMAIN_DNS, 0), entry(DOMAIN_CONNECTIVITY, 7_200)],
+                ..AnalyticsPolicy::default()
+            },
+            rose,
+        };
+        let told = analytics(&change(true), 3_600).expect("a rise is told");
+        assert_eq!(
+            told.body,
+            "Desde el 1 de ene. a las 02:00 UTC: conectividad."
+        );
+        assert!(analytics(&change(false), 3_600).is_none());
+    }
 
     #[test]
     fn notices_follow_the_design_table() {

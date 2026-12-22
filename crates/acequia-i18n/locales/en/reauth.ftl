@@ -44,3 +44,7 @@ reauth-renew-hint = Tap a device to renew it without its person signing in.
 reauth-renewed = { $device } renewed
 reauth-only-owners = Only an owner changes how often devices expire.
 reauth-requested = Request sent: { $approver } approves it
+reauth-more-exempt = { $count ->
+    [one] One more group never expires and is not in this list.
+   *[other] { $count } more groups never expire and are not in this list.
+}

@@ -29,6 +29,53 @@ state, and the service is active afterwards. There are no apt or dnf
 repositories yet, so `apt upgrade` does not find new versions
 (docs/production-readiness.md, S-7).
 
+## Devices: finding and installing new versions
+
+The client service (`acequia` and `acequia-node`) reads the release
+manifest `latest.json` a few minutes after it starts and about once a day.
+The app shows a newer version in Settings, Updates, and with a
+notification; `acequia update` prints the same. A manifest that is not
+published or not reachable is only a debug line in the log. Coordinators
+are not covered: upgrade them by hand, first.
+
+```sh
+acequia update                 # what the service knows
+acequia update check           # look now (operator or administrator)
+sudo acequia update install    # download, verify, install, restart
+```
+
+**Automatic installs are off by default.** An administrator turns them on
+in the service's configuration
+([configuration.md](configuration.md#client-service)):
+
+```toml
+[update]
+automatic = true
+delay_hours = 24
+```
+
+- The version is installed `delay_hours` after the service first saw it.
+  If an access rule of the organization requires a newer client version
+  that this release meets, it is installed at once.
+- The package is checked against the signed manifest, then installed with
+  the system's tool: `apt-get`, `dnf`, `zypper`, `rpm` or `pacman` in the
+  systemd unit `acequia-update` (`journalctl -u acequia-update`),
+  `msiexec` for the MSI, `installer` on macOS. macOS and Windows are
+  previews: this has never run there.
+- The service restarts and restores the connection, which drops for a
+  moment. It never installs during a registration or a network switch.
+- A version whose install failed is not tried again by itself.
+- Going back to an older version is never automatic: install its package
+  by hand and turn `automatic` off.
+
+Who only gets told: builds without a release key (today's), Nix
+installations, installs from the Windows `-setup.exe`, binaries that no
+package owns, and phones, which open the release page. To serve releases
+from inside the network, copy `latest.json` and `latest.json.sig`
+unchanged and set `update.manifest_url`. The packages still come from the
+addresses in the signed manifest. `update.check = false` turns all of it
+off.
+
 ## Coordinator
 
 ### Database migrations

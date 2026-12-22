@@ -11,6 +11,7 @@
 
 mod fleet;
 mod net;
+mod sent;
 
 use acequia_i18n::t;
 use freya::prelude::*;
@@ -23,11 +24,12 @@ pub use self::net::{
     AnalyticsAlertScreen, AnalyticsAlertsScreen, AnalyticsCollectScreen,
     AnalyticsConnectivityScreen, AnalyticsRulesScreen, AnalyticsTrafficScreen,
 };
+use self::sent::hour_table;
 use super::{loaded, page};
 use crate::backend::{
-    AnalyticsPreview, AnalyticsRange, AnalyticsResult, AnalyticsSettingsSpec, Dataset, Dimension,
-    DnsLevel, Feature, HourReport, Submitted, date_hour, day_text, level_text, metric_index,
-    parse_time, policy_level, result_label,
+    AnalyticsPreview, AnalyticsRange, AnalyticsResult, AnalyticsSettingsSpec, Collected,
+    CollectedDomain, Dataset, Dimension, DnsLevel, Feature, Submitted, collected, date_hour,
+    day_text, level_text, metric_index, parse_time, policy_level, result_label,
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
@@ -1131,7 +1133,11 @@ impl Component for AnalyticsSettingsScreen {
                         .child(text(
                             t!(
                                 "analytics-notice-preview",
-                                what = level_text(chosen),
+                                what = if chosen.counts() {
+                                    CollectedDomain::Dns(chosen).name()
+                                } else {
+                                    level_text(chosen)
+                                },
                                 purpose = purpose.read().clone()
                             ),
                             12.,
@@ -1379,75 +1385,6 @@ pub fn dns_card(preview: &AnalyticsPreview, store: Store, p: Palette) -> Option<
     )
 }
 
-/// One hour of a report as a table.
-fn hour_table(hour: &HourReport, p: Palette) -> Element {
-    let mut out = vec![
-        line(
-            t!(
-                "analytics-hour",
-                when = date_hour(i64::from(hour.hour.0) * 3_600)
-            ),
-            13.,
-            600,
-            p.ink,
-        )
-        .into_element(),
-    ];
-    if let Some(dns) = hour.dns() {
-        let mut body = vec![
-            vec![
-                t!("analytics-col-queries").to_owned(),
-                dns.queries.to_string(),
-            ],
-            vec![
-                t!("analytics-col-blocked").to_owned(),
-                dns.blocked.to_string(),
-            ],
-            vec![
-                t!("analytics-col-forwarded").to_owned(),
-                dns.forwarded.to_string(),
-            ],
-        ];
-        for (n, list) in dns.lists.iter().enumerate() {
-            body.push(vec![
-                t!("analytics-list-n", n = n + 1),
-                list.blocked.to_string(),
-            ]);
-        }
-        for entry in &dns.overrides {
-            body.push(vec![entry.domain.clone(), entry.hits.to_string()]);
-        }
-        out.push(data_table(
-            p,
-            &[
-                t!("analytics-col-what").to_owned(),
-                t!("analytics-col-count").to_owned(),
-            ],
-            &body,
-        ));
-    }
-    if let Some(domains) = hour.dns_domains() {
-        let body: Vec<Vec<String>> = domains
-            .domains
-            .iter()
-            .map(|d| vec![d.name.clone(), d.hits.to_string()])
-            .collect();
-        out.push(data_table(
-            p,
-            &[
-                t!("analytics-col-domain").to_owned(),
-                t!("analytics-col-blocked").to_owned(),
-            ],
-            &body,
-        ));
-    }
-    rect()
-        .width(Size::fill())
-        .spacing(6.)
-        .children(out)
-        .into_element()
-}
-
 /// Q22 Lo que se envía: the open hour and the buffered ones, as sent.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AnalyticsSentScreen;
@@ -1499,6 +1436,18 @@ impl Component for AnalyticsSentScreen {
     }
 }
 
+/// One collected domain of Q24: its name, what it holds and since when.
+fn collected_row(entry: &Collected, now: i64, p: Palette) -> Element {
+    rect()
+        .width(Size::fill())
+        .padding((12., 14.))
+        .spacing(4.)
+        .child(line(entry.domain.title(), 14., 600, p.ink))
+        .child(text(entry.domain.detail(), 12., 400, p.ink_muted))
+        .child(text(entry.since(now), 12., 400, p.ink_subtle))
+        .into_element()
+}
+
 /// Q24 Privacidad de la red: what the active network collects.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AnalyticsPrivacyScreen;
@@ -1507,6 +1456,7 @@ impl Component for AnalyticsPrivacyScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
+        let now = use_backend().analytics_now();
         let preview = use_load(|b| b.analytics_preview());
         let body = loaded(
             &preview.state.read(),
@@ -1523,16 +1473,37 @@ impl Component for AnalyticsPrivacyScreen {
                         .into_element(),
                     ];
                 };
-                let level = policy_level(policy);
-                let from = policy.dns().map_or(0, |domain| domain.from);
-                vec![
+                let mut out = vec![
+                    section(t!("analytics-what-is-collected"), p).into_element(),
+                    rows(
+                        p,
+                        collected(policy)
+                            .iter()
+                            .map(|entry| collected_row(entry, now, p))
+                            .collect(),
+                    )
+                    .into_element(),
+                ];
+                out.push(
                     rows(
                         p,
                         vec![
-                            NavRow::new(IconName::Filter, t!("analytics-dns"))
-                                .value(level_text(level))
-                                .trailing(Trailing::Value(level_text(level).to_owned()))
+                            NavRow::new(IconName::Eye, t!("analytics-see-sent"))
+                                .on_press(move || store.go(Route::AnalyticsSent))
                                 .into_element(),
+                        ],
+                    )
+                    .into_element(),
+                );
+                out.extend([
+                    section(t!("analytics-purpose"), p).into_element(),
+                    card(p)
+                        .padding((12., 14.))
+                        .child(text(policy.purpose.clone(), 13., 400, p.ink))
+                        .into_element(),
+                    rows(
+                        p,
+                        vec![
                             NavRow::new(IconName::Laptop, t!("analytics-per-device"))
                                 .value(if policy.per_device {
                                     t!("analytics-yes")
@@ -1549,23 +1520,9 @@ impl Component for AnalyticsPrivacyScreen {
                         ],
                     )
                     .into_element(),
-                    section(t!("analytics-purpose"), p).into_element(),
-                    card(p)
-                        .padding((12., 14.))
-                        .child(text(policy.purpose.clone(), 13., 400, p.ink))
-                        .into_element(),
-                    hint(t!("analytics-since", when = date_hour(from)), p).into_element(),
-                    rows(
-                        p,
-                        vec![
-                            NavRow::new(IconName::Eye, t!("analytics-see-sent"))
-                                .on_press(move || store.go(Route::AnalyticsSent))
-                                .into_element(),
-                        ],
-                    )
-                    .into_element(),
                     hint(t!("analytics-never"), p).into_element(),
-                ]
+                ]);
+                out
             },
         );
         page(

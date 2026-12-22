@@ -56,6 +56,7 @@ use crate::node::{BlocklistConfig, CRASH_DIR, InterfacePlan, NodeConfig, TunnelH
 use crate::ongoing::{self, OngoingNotice, OngoingTracker};
 use crate::packet::CoalesceConfig;
 use crate::posture::{PhoneSecurity, PostureProbe, client_version};
+use crate::update::UpdateConfig;
 
 /// How long [`TunnelHandler::start`] waits for the tunnel to come up
 /// before it reports the tunnel started anyway (it comes up when the
@@ -305,7 +306,9 @@ impl TunnelHandler for MobileTunnel {
                 ..ZudpSettings::default()
             });
             let node = Arc::new(TunnelNode::start(
-                NodeConfig::mobile(state_dir).with_blocklists(BlocklistConfig::phone(cache_dir())),
+                NodeConfig::mobile(state_dir.clone())
+                    .with_blocklists(BlocklistConfig::phone(cache_dir()))
+                    .with_updates(UpdateConfig::new(state_dir)),
                 data_plane,
                 host,
                 options,

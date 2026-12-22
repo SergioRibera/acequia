@@ -46,6 +46,11 @@
 //! relay_port = 7448
 //! exit_down_after_secs = 300
 //!
+//! [relay]
+//! device_mbps = 50
+//! address_mbps = 200
+//! total_mbps = 500
+//!
 //! [netmap]
 //! max_outbound = 20000
 //! max_on_demand = 4096
@@ -178,7 +183,7 @@ use crate::keys::{IntegrationsKeyFile, OrgKeyFile, TransportKeyFile};
 use crate::model::GroupName;
 use crate::oidc::oauth2::{Check, FieldPath, OAuth2Settings, Preset, PresetDefaults};
 use crate::oidc::{ClientSecret, OidcIssuer, Protocol, ProviderSettings, TokenAuth};
-use crate::server::ServerConfig;
+use crate::server::{RelayBudget, ServerConfig};
 
 /// App id for istmo's paths: the directory name under each base directory.
 pub const APP_ID: &str = env!("CARGO_PKG_NAME");
@@ -224,6 +229,9 @@ pub struct Config {
     /// The control server (`serve`).
     #[config(merge = "deep")]
     pub serve: ServeConfig,
+    /// How much the data-plane relay carries.
+    #[config(merge = "deep")]
+    pub relay: RelayConfig,
     /// What nodes receive ahead of time and on demand.
     #[config(merge = "deep")]
     pub netmap: NetmapConfig,
@@ -591,6 +599,47 @@ pub struct ServeConfig {
     pub exit_down_after_secs: Option<u32>,
 }
 
+/// `[relay]` section: how much the data-plane relay (`serve.relay_port`)
+/// carries, in Mbit/s. A packet counts once, for the device that sends it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RelayConfig {
+    /// Per device. Default: 50.
+    pub device_mbps: Option<u32>,
+    /// Per IPv4 address or IPv6 `/64`, for every device behind it
+    /// together. Default: 200, or `device_mbps` when that is more.
+    pub address_mbps: Option<u32>,
+    /// For the replica. Default: 500, or `address_mbps` when that is more.
+    pub total_mbps: Option<u32>,
+}
+
+impl RelayConfig {
+    fn resolve(self) -> Result<RelayBudget, ConfigError> {
+        let defaults = RelayBudget::default();
+        let device_mbps = self.device_mbps.unwrap_or(defaults.device_mbps);
+        let address_mbps = self
+            .address_mbps
+            .unwrap_or_else(|| defaults.address_mbps.max(device_mbps));
+        let total_mbps = self
+            .total_mbps
+            .unwrap_or_else(|| defaults.total_mbps.max(address_mbps));
+        if device_mbps == 0 {
+            return Err(ConfigError::RelayZero);
+        }
+        if address_mbps < device_mbps {
+            return Err(ConfigError::RelayOrder("address_mbps", "device_mbps"));
+        }
+        if total_mbps < address_mbps {
+            return Err(ConfigError::RelayOrder("total_mbps", "address_mbps"));
+        }
+        Ok(RelayBudget {
+            device_mbps,
+            address_mbps,
+            total_mbps,
+        })
+    }
+}
+
 /// Overrides from the command line; `None` leaves the lower layers alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overrides {
@@ -675,6 +724,13 @@ pub enum ConfigError {
     /// A `serve` limit or timeout is zero.
     #[error("serve.{0} must be at least 1")]
     ServeZero(&'static str),
+    /// `relay.device_mbps` is zero.
+    #[error("relay.device_mbps must be at least 1 (serve.relay_port = 0 runs no relay)")]
+    RelayZero,
+    /// A wider relay budget is smaller than a narrower one, which could
+    /// then never be reached.
+    #[error("relay.{0} must be at least relay.{1}")]
+    RelayOrder(&'static str, &'static str),
     /// A `netmap` limit is zero.
     #[error("netmap.{0} must be at least 1")]
     NetmapZero(&'static str),
@@ -931,6 +987,7 @@ impl Config {
         serve
             .public_coordinators
             .clone_from(&invite_links.endpoints);
+        serve.relay_budget = self.relay.resolve()?;
         self.netmap.apply(&mut serve)?;
         let api = resolve_api(&self.api, &self.web)?;
         let metrics = resolve_metrics(&self.metrics)?;
@@ -1518,6 +1575,38 @@ mod tests {
             }
         );
         assert_eq!(settings.serve.listen.port(), crate::server::DEFAULT_PORT);
+    }
+
+    #[test]
+    fn relay_budgets_default_to_no_less_than_the_narrower_one() {
+        let budget = |device_mbps, address_mbps, total_mbps| {
+            let config = RelayConfig {
+                device_mbps,
+                address_mbps,
+                total_mbps,
+            };
+            config
+                .resolve()
+                .map(|b| (b.device_mbps, b.address_mbps, b.total_mbps))
+        };
+        assert_eq!(budget(None, None, None).unwrap(), (50, 200, 500));
+        assert_eq!(budget(Some(800), None, None).unwrap(), (800, 800, 800));
+        assert_eq!(budget(Some(5), Some(5), Some(20)).unwrap(), (5, 5, 20));
+        assert!(matches!(
+            budget(Some(0), None, None),
+            Err(ConfigError::RelayZero)
+        ));
+        assert!(matches!(
+            budget(None, Some(20), None),
+            Err(ConfigError::RelayOrder("address_mbps", "device_mbps"))
+        ));
+        assert!(matches!(
+            budget(None, None, Some(100)),
+            Err(ConfigError::RelayOrder("total_mbps", "address_mbps"))
+        ));
+        let config: Config = serde_json::from_str(r#"{"relay":{"device_mbps":80}}"#).unwrap();
+        let settings = config.resolve(&paths(Path::new("/srv"))).unwrap();
+        assert_eq!(settings.serve.relay_budget.device_mbps, 80);
     }
 
     #[test]

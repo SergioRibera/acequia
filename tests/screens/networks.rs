@@ -100,7 +100,7 @@ fn added(name: &str, o: Opts, choice: &str, expect: &str) {
     } else {
         // Phones name the device, then explain the VPN permission (MJ03).
         h.click("Continuar");
-        h.click("Continuar");
+        h.click("Aceptar y continuar");
     }
     assert!(h.has(expect), "{name}: {:?}", h.texts());
     h.shot(name);

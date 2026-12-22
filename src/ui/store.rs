@@ -3,10 +3,11 @@
 use std::collections::VecDeque;
 use std::future::Future;
 
+use acequia_ipc::updates::UpdateStatus;
 use freya::prelude::*;
 
 use crate::backend::{
-    BackendError, BackendHandle, NetworkId, Networks, Peer, Pending, Status, SwitchConfirm,
+    BackendError, BackendHandle, NetworkId, Networks, Page, Peer, Pending, Status, SwitchConfirm,
     SwitchProgress,
 };
 use crate::ui::kit::{Action, Snack};
@@ -110,6 +111,8 @@ pub struct Store {
     /// The background permission flow (AP01 to AP06) over the tabs;
     /// empty when closed.
     pub background_flow: State<crate::ui::screens::background::Flow>,
+    /// Newer versions of acequia, as the service told last.
+    pub updates: State<Option<UpdateStatus>>,
     /// The token or webhook being written (K03, W03) and their pickers.
     pub integrations: crate::ui::screens::integrations::Drafts,
 }
@@ -324,6 +327,131 @@ pub fn use_load<T: Clone + PartialEq + 'static>(
         });
     });
     Loader { state, trigger }
+}
+
+/// How long a changed search waits for the next keystroke before it asks.
+const SEARCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// A list read a page at a time: `state` holds every page read so far.
+pub struct Pager<T: 'static> {
+    pub state: State<Load<Page<T>>>,
+    /// The next page is on its way.
+    pub busy: State<bool>,
+    trigger: State<u64>,
+    wanted: State<u64>,
+}
+
+impl<T: 'static> Clone for Pager<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: 'static> Copy for Pager<T> {}
+
+impl<T: 'static> Pager<T> {
+    /// Reads the list again from its first page.
+    pub fn reload(&self) {
+        let mut trigger = self.trigger;
+        *trigger.write() += 1;
+    }
+
+    /// Reads the page after what is shown.
+    pub fn more(&self) {
+        if !*self.busy.peek() {
+            let mut wanted = self.wanted;
+            *wanted.write() += 1;
+        }
+    }
+}
+
+/// Loads a list a page at a time.
+///
+/// `fetch` gets what is shown already
+/// (nothing for the first page) and answers what comes next; whatever it
+/// reads while called (a search, a filter) starts the list over when it
+/// changes.
+pub fn use_pages<T: Clone + PartialEq + 'static>(
+    fetch: impl Fn(&BackendHandle, &[T]) -> Pending<Page<T>> + Clone + 'static,
+) -> Pager<T> {
+    let backend = use_backend();
+    let store = use_store();
+    let mut state = use_state(|| Load::<Page<T>>::Loading);
+    let mut busy = use_state(|| false);
+    let trigger = use_state(|| 0_u64);
+    let wanted = use_state(|| 0_u64);
+    // Counts first pages: an answer of an earlier one is dropped.
+    let mut round = use_state(|| 0_u64);
+    let gate = use_try_consume::<PageGate>();
+    use_side_effect({
+        let (backend, fetch) = (backend.clone(), fetch.clone());
+        move || {
+            let _ = (*trigger.read(), *store.revision.read());
+            let future = fetch(&backend, &[]);
+            let this = *round.peek() + 1;
+            round.set(this);
+            busy.set_if_modified(false);
+            let counted = gate.filter(|gate| gate.begin());
+            spawn(async move {
+                if this > 1 {
+                    crate::backend::sleep(SEARCH_PAUSE).await;
+                }
+                if *round.peek() == this {
+                    let result = future.await;
+                    if *round.peek() == this {
+                        state.set(match result {
+                            Ok(page) => Load::Ready(page),
+                            Err(e) => Load::Failed(e),
+                        });
+                    }
+                }
+                if let Some(gate) = counted {
+                    gate.end();
+                }
+            });
+        }
+    });
+    let mut answered = use_state(|| 0_u64);
+    use_side_effect(move || {
+        // `fetch` subscribes this effect to the search too: only a press
+        // asks for the next page.
+        let asked = *wanted.read();
+        if *answered.peek() == asked {
+            return;
+        }
+        answered.set(asked);
+        let future = {
+            let shown = state.peek();
+            let Some(page) = shown.ready().filter(|page| page.more) else {
+                return;
+            };
+            fetch(&backend, &page.items)
+        };
+        let this = *round.peek();
+        busy.set(true);
+        spawn(async move {
+            let result = future.await;
+            if *round.peek() != this {
+                return;
+            }
+            busy.set(false);
+            match result {
+                Ok(next) => {
+                    if let Load::Ready(page) = &mut *state.write() {
+                        page.items.extend(next.items);
+                        page.more = next.more;
+                    }
+                }
+                Err(e) => store.snack(Snack::error("more", e.to_string())),
+            }
+        });
+    });
+    Pager {
+        state,
+        busy,
+        trigger,
+        wanted,
+    }
 }
 
 /// Least time between two refreshes of a [`use_live_load`].

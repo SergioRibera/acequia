@@ -23,6 +23,7 @@ place because nothing had shipped; from then on they are not.
 | Node state file `next-coordinator-key` (added after the baseline, 2026-12-22) | `acequia-next-coordinator-key v1` | `acequia_tunnel::state::StateDir::next_coordinator_key` | `crates/acequia-tunnel/tests/golden/next_coordinator_key.hex` |
 | Node state file `dns-history` (added after the baseline, 2026-12-22) | `acequia-dns-history v1` | `acequia_tunnel::state::StateDir::dns_history` | `crates/acequia-tunnel/tests/golden/dns_history.hex` |
 | Node state file `analytics` (added after the baseline, 2026-12-22) | `acequia-analytics v1` | `acequia_tunnel::state::StateDir::analytics` (hours collected and not yet acknowledged) | `crates/acequia-tunnel/tests/golden/analytics.hex` |
+| Node state file `update` (added after the baseline, 2026-12-22) | `acequia-update v1` | `acequia_tunnel::state::StateDir::update` (newest version seen, last install tried) | `crates/acequia-tunnel/tests/golden/update.hex` |
 | `networks/index`, `networks/active` | `acequia-networks v2`, `acequia-active-network v1` | `acequia_tunnel::state::networks` | `crates/acequia-tunnel/tests/golden/networks_*.hex` |
 | `device.key` | `acequia-device-key v1` | `acequia_tunnel::state::DeviceKeyFile` | `crates/acequia-tunnel/tests/golden/device_key.txt` |
 | `next-device-key`, `previous-device-key` (added after the baseline, 2026-12-22) | `acequia-device-key v1`, the format of `device.key` | `acequia_tunnel::state::DeviceKeys` | the fixture of `device.key` |

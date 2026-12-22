@@ -374,6 +374,7 @@ impl Analytics {
             exit_from: from(spec.exit && !before.exit),
             inventory_from: from(spec.inventory && !before.inventory),
         };
+        self.refresh_preview();
         Ok(Submitted::Applied {
             version: u64::from(self.more.version) + 50,
         })
@@ -460,6 +461,7 @@ impl Analytics {
             traffic_from: from(spec.traffic > before.traffic, spec.traffic.group_pairs()),
             policy_from: from(spec.policy && !before.policy, false),
         };
+        self.refresh_preview();
         Ok(Submitted::Applied {
             version: u64::from(self.domains.version) + 40,
         })

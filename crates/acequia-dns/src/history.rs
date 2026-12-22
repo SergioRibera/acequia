@@ -79,7 +79,7 @@ impl Default for HistoryLimits {
     fn default() -> Self {
         Self {
             max_entries: 500,
-            max_age: Duration::from_secs(7 * 24 * 3_600),
+            max_age: Duration::from_hours(7 * 24),
         }
     }
 }

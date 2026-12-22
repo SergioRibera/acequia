@@ -8,10 +8,13 @@ use acequia_i18n::t;
 pub use acequia_core::control::Reauthentication;
 
 mod analytics;
+mod collected;
 mod integrations;
 mod networks;
 
+pub use acequia_ipc::SessionEnd;
 pub use analytics::*;
+pub use collected::{Collected, CollectedDomain, collected, collected_text, rise_text};
 pub use integrations::*;
 pub use networks::*;
 
@@ -141,7 +144,8 @@ pub enum Connection {
     ServiceDown {
         retry_in: u32,
     },
-    SessionExpired,
+    /// The coordinator ended this device's session for good.
+    SessionEnded(SessionEnd),
 }
 
 impl Connection {
@@ -711,11 +715,20 @@ pub struct GroupSummary {
     pub owner_only: bool,
 }
 
+/// Part of a list, with whether there may be more after it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub more: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GroupDetail {
     pub summary: GroupSummary,
     pub zone: String,
+    /// The first people and devices in it, by name.
     pub members: Vec<String>,
+    pub members_total: u32,
     pub rules: Vec<Rule>,
 }
 

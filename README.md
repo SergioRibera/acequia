@@ -150,9 +150,8 @@ the same links.
 - Desktop packaging: nix-bundle-app (`nix build .#bundles`, every product and format of `nix/targets.nix` for the host)
 - Publish targets: github-release 
 
-Rust: the toolchain `rust-toolchain.toml` and the flake pin. The 1.89 that
-`Cargo.toml` declares is out of date ([release
-policy](docs/release-policy.md#rust-version)).
+Rust: 1.95 or newer ([release policy](docs/release-policy.md#rust-version));
+development uses the toolchain `rust-toolchain.toml` and the flake pin.
 
 ## Quickstart
 
@@ -259,8 +258,9 @@ workflow by hand with a tag:
   hand-written `release-notes/<tag>.md` wins), the platform status and
   install section of `.github/release-notes.md`, which also says which
   platforms shipped unsigned, and `latest.json`: every
-  file with product, platform, arch, kind, size and sha256, ready for an
-  in-app update check, which does not exist yet. Tags with a `-` are
+  file with product, platform, arch, kind, size and sha256, which installed
+  clients read to tell about (and, if an administrator wants, install) new
+  versions; signed as `latest.json.sig` with `UPDATE_SIGNING_KEY`. Tags with a `-` are
   pre-releases.
 
 The workflow has never run on GitHub.

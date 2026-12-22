@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use acequia_core::BlocklistRef;
 use reqwest::{Client, Url, redirect};
+use tokio::io::AsyncWriteExt as _;
 
 use crate::blocklist::{self, Blocklist, BlocklistError};
 use destinations::GuardedResolver;
@@ -54,27 +55,27 @@ impl FetchConfig {
     }
 }
 
-/// Why a list could not be loaded.
+/// Why a list could not be loaded or a file downloaded.
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
     /// The HTTP client could not be created (TLS setup).
     #[error("cannot create the HTTP client")]
     Client(#[source] reqwest::Error),
     /// The URL is not an `http` or `https` URL.
-    #[error("blocklist URL {url} is not http(s)")]
+    #[error("URL {url} is not http(s)")]
     UnsupportedUrl {
         /// Origin of the rejected URL ([`UrlOrigin`]).
         url: String,
     },
     /// The URL names an address [`FetchConfig::destinations`] refuses.
-    #[error("blocklist URL {url} names an address downloads may not use")]
+    #[error("URL {url} names an address downloads may not use")]
     RefusedDestination {
         /// Origin of the URL ([`UrlOrigin`]).
         url: String,
     },
     /// The request failed (connection, TLS, timeout, body, a name that
     /// resolves to no admitted address or a redirect to a refused one).
-    #[error("downloading blocklist {url} failed")]
+    #[error("downloading from {url} failed")]
     Request {
         /// Origin of the list URL ([`UrlOrigin`]).
         url: String,
@@ -83,7 +84,7 @@ pub enum FetchError {
         source: reqwest::Error,
     },
     /// The server answered with a non-success status.
-    #[error("blocklist {url} answered HTTP {status}")]
+    #[error("{url} answered HTTP {status}")]
     Status {
         /// Origin of the list URL ([`UrlOrigin`]).
         url: String,
@@ -91,7 +92,7 @@ pub enum FetchError {
         status: u16,
     },
     /// The list is larger than [`FetchConfig::max_bytes`].
-    #[error("blocklist {url} exceeds {limit} bytes")]
+    #[error("the answer of {url} exceeds {limit} bytes")]
     TooLarge {
         /// Origin of the list URL ([`UrlOrigin`]).
         url: String,
@@ -101,8 +102,8 @@ pub enum FetchError {
     /// The downloaded content is not the pinned one.
     #[error(transparent)]
     Verify(#[from] BlocklistError),
-    /// Reading or writing the cache failed.
-    #[error("blocklist cache {path} failed")]
+    /// Reading or writing the cache or the download's file failed.
+    #[error("cannot use {path}")]
     Cache {
         /// File or directory involved.
         path: PathBuf,
@@ -121,6 +122,17 @@ pub enum FetchError {
     },
 }
 
+impl FetchError {
+    /// A failed request to the origin `url`. reqwest errors carry the whole
+    /// URL; only its origin is kept.
+    fn request(url: &str, source: reqwest::Error) -> Self {
+        Self::Request {
+            url: url.to_owned(),
+            source: source.without_url(),
+        }
+    }
+}
+
 /// Result of loading several lists: the ones that loaded and why the others
 /// did not. Callers apply what loaded and retry the failures later.
 #[derive(Debug, Default)]
@@ -136,6 +148,39 @@ pub struct Loaded {
 pub struct Fetcher {
     client: Client,
     config: FetchConfig,
+}
+
+/// The body of an answer, read within the size limit.
+struct Body {
+    response: reqwest::Response,
+    /// Origin of the URL ([`UrlOrigin`]).
+    url: String,
+    received: u64,
+    limit: u64,
+}
+
+impl Body {
+    /// The next piece; `None` at the end.
+    async fn next(&mut self) -> Result<Option<bytes::Bytes>, FetchError> {
+        let Some(chunk) = self
+            .response
+            .chunk()
+            .await
+            .map_err(|source| FetchError::request(&self.url, source))?
+        else {
+            return Ok(None);
+        };
+        self.received = self
+            .received
+            .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        if self.received > self.limit {
+            return Err(FetchError::TooLarge {
+                url: self.url.clone(),
+                limit: self.limit,
+            });
+        }
+        Ok(Some(chunk))
+    }
 }
 
 /// Redirects followed per download.
@@ -188,6 +233,7 @@ impl Fetcher {
         let content = if let Some(content) = self.read_cached(reference).await? {
             content
         } else {
+            tracing::info!(url = %UrlOrigin(&reference.url), "downloading blocklist");
             let content = self.download(&reference.url).await?;
             blocklist::verify(reference, &content)?;
             self.write_cached(reference, &content).await?;
@@ -294,7 +340,8 @@ impl Fetcher {
 
     /// Downloads `url` within the size and time limits, without checking
     /// the content against a pin: for the coordinator, which fetches list
-    /// sources to pin their hash.
+    /// sources to pin their hash, and for release manifests, checked by
+    /// their signature.
     ///
     /// # Errors
     ///
@@ -302,6 +349,45 @@ impl Fetcher {
     /// [`FetchError::Request`], [`FetchError::Status`] or
     /// [`FetchError::TooLarge`].
     pub async fn download(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+        let mut body = self.open(url).await?;
+        let mut content = Vec::new();
+        while let Some(chunk) = body.next().await? {
+            content.extend_from_slice(&chunk);
+        }
+        Ok(content)
+    }
+
+    /// Downloads `url` into `file` (named `path` in errors) within the same
+    /// limits, without holding it in memory; the bytes written. The caller
+    /// checks the content: nothing here says what it should be.
+    ///
+    /// # Errors
+    ///
+    /// As [`Fetcher::download`], and [`FetchError::Cache`] when the file
+    /// cannot be written.
+    pub async fn download_to(
+        &self,
+        url: &str,
+        file: std::fs::File,
+        path: &Path,
+    ) -> Result<u64, FetchError> {
+        let failed = |source| FetchError::Cache {
+            path: path.to_owned(),
+            source,
+        };
+        let mut body = self.open(url).await?;
+        let mut file = tokio::fs::File::from_std(file);
+        while let Some(chunk) = body.next().await? {
+            file.write_all(&chunk).await.map_err(failed)?;
+        }
+        file.flush().await.map_err(failed)?;
+        file.sync_all().await.map_err(failed)?;
+        Ok(body.received)
+    }
+
+    /// Requests `url` and checks its destination, status and announced
+    /// size.
+    async fn open(&self, url: &str) -> Result<Body, FetchError> {
         let shown = UrlOrigin(url).to_string();
         let parsed = Url::parse(url)
             .ok()
@@ -310,44 +396,30 @@ impl Fetcher {
         if !self.config.destinations.admits_url(&parsed) {
             return Err(FetchError::RefusedDestination { url: shown });
         }
-        // reqwest errors carry the whole URL; only its origin is kept.
-        let request_error = |source: reqwest::Error| FetchError::Request {
-            url: shown.clone(),
-            source: source.without_url(),
-        };
-        let too_large = || FetchError::TooLarge {
-            url: shown.clone(),
-            limit: self.config.max_bytes,
-        };
-        tracing::info!(url = %shown, "downloading blocklist");
-        let mut response = self
+        tracing::debug!(url = %shown, "downloading");
+        let response = self
             .client
             .get(parsed)
             .send()
             .await
-            .map_err(request_error)?;
+            .map_err(|source| FetchError::request(&shown, source))?;
         let status = response.status();
         if !status.is_success() {
             return Err(FetchError::Status {
-                url: shown.clone(),
+                url: shown,
                 status: status.as_u16(),
             });
         }
-        if response
-            .content_length()
-            .is_some_and(|len| len > self.config.max_bytes)
-        {
-            return Err(too_large());
+        let limit = self.config.max_bytes;
+        if response.content_length().is_some_and(|len| len > limit) {
+            return Err(FetchError::TooLarge { url: shown, limit });
         }
-        let mut content = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(request_error)? {
-            let total = u64::try_from(content.len() + chunk.len()).unwrap_or(u64::MAX);
-            if total > self.config.max_bytes {
-                return Err(too_large());
-            }
-            content.extend_from_slice(&chunk);
-        }
-        Ok(content)
+        Ok(Body {
+            response,
+            url: shown,
+            received: 0,
+            limit,
+        })
     }
 
     /// Writes through a temporary file and a rename, so a crash never

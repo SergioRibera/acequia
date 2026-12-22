@@ -3,7 +3,9 @@
 pub mod admin;
 pub mod analytics;
 pub mod background;
+pub mod disclosure;
 pub mod dns;
+pub mod ended;
 pub mod integrations;
 pub mod invites;
 pub mod join;
@@ -13,14 +15,17 @@ pub mod onboarding;
 pub mod reauth;
 pub mod rules;
 pub mod settings;
+pub mod updates;
 
 use acequia_i18n::t;
 use freya::prelude::*;
 
-use crate::backend::{BackendError, Connection, DeviceId, Enrollment, Networks, RequestId, Status};
+use crate::backend::{
+    BackendError, Connection, DeviceId, Enrollment, Networks, RequestId, SessionEnd, Status,
+};
 use crate::ui::kit::{Action, Art, Btn, StateScreen, loading};
 use crate::ui::nav::{Route, Tab};
-use crate::ui::store::{Load, PageGate, Store, use_backend, use_store};
+use crate::ui::store::{Load, PageGate, Pager, Store, use_backend, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// A route's screen with its [`PageGate`]: [`page`] keeps the body
@@ -61,13 +66,14 @@ pub fn screen(route: &Route) -> Element {
         Route::NetworkRevoked(id) => networks::RevokedScreen { id }.into_element(),
         Route::NetworkLimit => networks::LimitScreen.into_element(),
         Route::Diagnostics => settings::DiagnosticsScreen.into_element(),
+        Route::Updates => updates::UpdatesScreen.into_element(),
         Route::ShareDiagnostics => settings::ShareDiagnosticsScreen.into_element(),
         Route::BackgroundRun => background::BackgroundRunScreen.into_element(),
         Route::Welcome
         | Route::JoinAddress
         | Route::ChooseAccess(_)
         | Route::InviteCode
-        | Route::VpnPermission => onboarding::step(route).into_element(),
+        | Route::VpnPermission(_) => onboarding::step(route).into_element(),
         Route::Admin => admin::AdminHome.into_element(),
         Route::Approvals => admin::ApprovalsScreen.into_element(),
         Route::Invites => invites::InvitesScreen.into_element(),
@@ -202,6 +208,7 @@ pub fn open_link(store: Store, link: &str) {
             Tab::Settings,
             Route::NetworkDetail(crate::backend::NetworkId(id.to_owned())),
         ),
+        (Some("updates"), _) => store.open(Tab::Settings, Route::Updates),
         (Some("sign-in-again"), _) => store.open(Tab::Settings, Route::SignInAgain),
         (Some("networks"), _) => store.open(Tab::Settings, Route::Networks),
         (Some("dns"), _) => store.open(Tab::Dns, Route::Dns),
@@ -255,6 +262,20 @@ pub fn loaded<T: Clone>(
     }
 }
 
+/// "Mostrar más" under a list with pages left to read.
+#[must_use]
+pub fn show_more<T: 'static>(pager: Pager<T>) -> Option<Element> {
+    let more = pager.state.read().ready().is_some_and(|page| page.more);
+    more.then(|| {
+        Btn::new(t!("kit-show-more"))
+            .secondary()
+            .fill()
+            .loading(*pager.busy.read())
+            .on_press(move || pager.more())
+            .into_element()
+    })
+}
+
 /// The full-screen state of a fetch that failed.
 pub fn failure(err: &BackendError, retry: impl Fn() + 'static) -> Element {
     LoadFailure {
@@ -283,6 +304,8 @@ pub enum Trouble {
     Unavailable,
     /// No network is active on this device.
     NotJoined,
+    /// The coordinator ended this device's session for good.
+    Ended(SessionEnd),
     /// Anything else, with the error's own words.
     Failed(String),
 }
@@ -332,7 +355,8 @@ impl Trouble {
                 {
                     return Self::Reconnecting;
                 }
-                Connection::Connected | Connection::Degraded | Connection::SessionExpired => {}
+                Connection::SessionEnded(end) => return Self::Ended(end),
+                Connection::Connected | Connection::Degraded => {}
             }
         }
         match err {
@@ -352,7 +376,7 @@ fn reach(status: Option<&Status>) -> u8 {
         return 0;
     }
     match status.connection {
-        Connection::ServiceDown { .. } | Connection::SessionExpired => 0,
+        Connection::ServiceDown { .. } | Connection::SessionEnded(_) => 0,
         Connection::Disconnected => 1,
         Connection::Connecting { .. } => 2,
         Connection::Degraded => 3,
@@ -493,6 +517,15 @@ impl Component for LoadFailure {
                         store.open(Tab::Settings, Route::AddNetwork);
                     })
                 }
+            }
+            Trouble::Ended(end) => {
+                let name = status
+                    .as_ref()
+                    .map(|status| ended::network(store, status))
+                    .unwrap_or_default();
+                let (label, act) = ended::action(store, end);
+                StateScreen::new(Art::Failed, ended::title(end, &name), ended::body(end))
+                    .primary(label, false, act)
             }
             Trouble::Failed(detail) => StateScreen::new(
                 Art::Failed,

@@ -3,14 +3,14 @@
 use acequia_i18n::t;
 use freya::prelude::*;
 
-use super::{hero, page};
+use super::{disclosure, hero, page};
 use crate::backend::{BackendError, CoordinatorInfo, Feature};
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
     Action, Btn, FieldRow, IconButton, Logo, Snack, Spinner, StackHeader, TextField, line, rows,
-    text,
+    stack_bar, text,
 };
-use crate::ui::nav::Route;
+use crate::ui::nav::{Entry, Route};
 use crate::ui::shell::use_platform;
 use crate::ui::store::{Store, run, use_backend, use_store};
 use crate::ui::theme::{Palette, use_look};
@@ -34,7 +34,7 @@ pub fn step(route: &Route) -> Element {
         Route::JoinAddress => JoinAddress { on_back: None }.into_element(),
         Route::ChooseAccess(info) => ChooseAccess { info }.into_element(),
         Route::InviteCode => InviteCode.into_element(),
-        Route::VpnPermission => VpnPermission.into_element(),
+        Route::VpnPermission(entry) => VpnPermission { entry }.into_element(),
         _ => Welcome.into_element(),
     }
 }
@@ -242,7 +242,10 @@ pub struct ChooseAccess {
 
 impl Component for ChooseAccess {
     fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
+        let look = use_look();
+        let p = look.palette;
+        // Phones explain the VPN and what the server receives first.
+        let phone = look.form.is_phone();
         let store = use_store();
         let backend = use_backend();
         let busy = use_state(|| None::<String>);
@@ -273,6 +276,11 @@ impl Component for ChooseAccess {
                             .fill()
                             .loading(loading)
                             .on_press(move || {
+                                if phone {
+                                    let entry = Entry::Provider(name.clone());
+                                    push(store, Route::VpnPermission(entry));
+                                    return;
+                                }
                                 busy.set(Some(name.clone()));
                                 let future = backend.sign_in(name.clone());
                                 crate::ui::store::detach(async move {
@@ -303,6 +311,10 @@ impl Component for ChooseAccess {
                             .fill()
                             .loading(busy.read().as_deref() == Some("guest"))
                             .on_press(move || {
+                                if phone {
+                                    push(store, Route::VpnPermission(Entry::Guest));
+                                    return;
+                                }
                                 busy.set(Some("guest".into()));
                                 let future = backend.join_open(String::new());
                                 crate::ui::store::detach(async move {
@@ -339,6 +351,9 @@ impl Component for ChooseAccess {
                             .fill()
                             .loading(busy.read().as_deref() == Some("invite"))
                             .on_press(move || match pending.clone() {
+                                Some(code) if phone => {
+                                    push(store, Route::VpnPermission(Entry::Code(code)));
+                                }
                                 Some(code) => {
                                     busy.set(Some("invite".into()));
                                     let future = redeem.redeem_invite(code);
@@ -389,10 +404,8 @@ impl Component for InviteCode {
                     super::join::open(store, entered);
                     return;
                 }
-                if phone && !matches!(store.nav.peek().onboarding(), Route::VpnPermission) {
-                    let mut draft = store.draft;
-                    draft.write().pending_invite = Some(code.read().clone());
-                    push(store, Route::VpnPermission);
+                if phone {
+                    push(store, Route::VpnPermission(Entry::Code(entered)));
                     return;
                 }
                 let future = backend.redeem_invite(code.read().clone());
@@ -449,69 +462,78 @@ impl Component for InviteCode {
     }
 }
 
-/// Mo03: the OS VPN permission, explained before the system dialog.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct VpnPermission;
+/// Mo03: the OS VPN permission and what the server receives, explained and
+/// accepted before the system dialog.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VpnPermission {
+    pub entry: Entry,
+}
 
 impl Component for VpnPermission {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
         let backend = use_backend();
-        let busy = use_state(|| false);
-        let os = if cfg!(target_os = "ios") {
-            "iOS"
-        } else {
-            "Android"
-        };
-        let go = move || {
-            let code = store
-                .draft
-                .peek()
-                .pending_invite
-                .clone()
-                .unwrap_or_default();
-            let future = backend.redeem_invite(code);
-            run(busy, future, move |r| {
+        let platform = use_platform();
+        let mut busy = use_state(|| false);
+        let entry = self.entry.clone();
+        let accept = move || {
+            let future = match &entry {
+                Entry::Code(code) => backend.redeem_invite(code.clone()),
+                Entry::Provider(name) => backend.sign_in(name.clone()),
+                Entry::Guest => backend.join_open(String::new()),
+            };
+            busy.set(true);
+            crate::ui::store::detach(async move {
+                let r = future.await;
+                busy.set(false);
                 if let Err(e) = r {
                     store.snack(Snack::error("vpn", t!("onboarding-couldn-t-join", e = e)));
                 }
             });
         };
-        rect()
-            .expanded()
-            .background(p.ground)
-            .content(Content::flex())
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.))
-                    .padding((48., 24., 0., 24.))
-                    .child(hero(
-                        Some(circle(IconName::Lock, p.accent_subtle, p.accent_ink)),
-                        t!("onboarding-allow-vpn-connection"),
-                        &t!("onboarding-will-ask-you-to-let-acequia", os = os),
-                        p,
-                    )),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .padding((0., 24., 24., 24.))
-                    .spacing(8.)
-                    .child(
-                        Btn::new(t!("onboarding-continue"))
+        let mut body = vec![
+            rect()
+                .width(Size::fill())
+                .padding((16., 8., 0., 8.))
+                .child(hero(
+                    Some(circle(IconName::Lock, p.accent_subtle, p.accent_ink)),
+                    t!("onboarding-allow-vpn-connection"),
+                    &t!(
+                        "onboarding-will-ask-you-to-let-acequia",
+                        os = disclosure::os()
+                    ),
+                    p,
+                ))
+                .into_element(),
+        ];
+        body.extend(disclosure::received(
+            t!("disclosure-your-organization"),
+            platform,
+            p,
+        ));
+        page(
+            StackHeader::new(t!("onboarding-join-network"), back(store)),
+            body,
+            Some(
+                stack_bar(
+                    vec![
+                        Btn::new(t!("disclosure-accept"))
                             .fill()
                             .loading(*busy.read())
-                            .on_press(go),
-                    )
-                    .child(
+                            .on_press(accept)
+                            .into_element(),
                         Btn::new(t!("onboarding-not-now"))
                             .ghost()
                             .fill()
-                            .on_press(move || back(store).call()),
-                    ),
-            )
+                            .on_press(move || back(store).call())
+                            .into_element(),
+                    ],
+                    p,
+                )
+                .into_element(),
+            ),
+        )
     }
 }
 

@@ -3,8 +3,9 @@
 //!
 //! Every call acts as the device's owner; the coordinator decides by their
 //! roles. Screens hold small ids ([`super::state::Ids`]) and names
-//! ([`super::state::Directory`], read page by page and reused for a few
-//! seconds); this module turns them into the coordinator's ids and back.
+//! ([`super::state::Directory`], read by id as they are needed and reused
+//! for a few seconds); this module turns them into the coordinator's ids
+//! and back. Lists are read a page at a time.
 
 use acequia_i18n::t;
 use std::collections::HashMap;
@@ -23,22 +24,23 @@ use acequia_core::control::admin::{
 use acequia_ipc::{Client, ClientError, IpcError};
 
 use super::convert::{self, Names, ago, app_check, app_kind, initials, now};
-use super::state::{Context, Directory, RuleSlot};
+use super::state::{Context, Directory, Refs, RuleSlot};
 use super::summary;
 use crate::backend::mock::describe_ports;
 use crate::backend::types::{
     self as app, AdminOverview, BlockList, ChangeRequest, DevicePosture, DnsAdmin, DnsGroup,
     DnsProfile, ExitApproval, ExitNodeAdmin, Explanation, GroupDetail, GroupSummary, HistoryFilter,
-    Invite, InviteFor, InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, PickScope,
-    PolicyVersion, PostureCheck, PostureItem, Preview, RequestDetail, RequestStatus, Role,
-    RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleList, SearchHit, SearchResults,
-    SelfExplanation, Share, StaleInfo, Submitted, Target, TargetKind, UserDetail, UserState,
-    UserSummary,
+    Invite, InviteFor, InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, Page,
+    PickScope, PolicyVersion, PostureCheck, PostureItem, Preview, RequestDetail, RequestStatus,
+    Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleList, SearchHit,
+    SearchResults, SelfExplanation, Share, StaleInfo, Submitted, Target, TargetKind, UserDetail,
+    UserState, UserSummary,
 };
 use crate::backend::{BackendError, Pending};
 
-/// Pages of a directory listing read at most (50 entries each).
-const MAX_PAGES: usize = 40;
+/// Times a conversion is repeated for the entries it still lacks: what a
+/// round reads may name others (a device its owner, a person their groups).
+const RESOLVE_ROUNDS: usize = 5;
 
 /// The interface's words for a failed relay.
 pub(super) fn client_error(error: ClientError) -> BackendError {
@@ -55,6 +57,14 @@ pub(super) fn client_error(error: ClientError) -> BackendError {
 
 fn unexpected() -> BackendError {
     BackendError::Refused(t!("backend-unexpected-answer-from-coordinator").into())
+}
+
+/// A page as the coordinator cut it: a full one may have more after it.
+const fn page<T>(items: Vec<T>) -> Page<T> {
+    Page {
+        more: items.len() >= PAGE_MAX,
+        items,
+    }
 }
 
 fn unknown() -> BackendError {
@@ -190,107 +200,24 @@ impl Admin {
         Ok(me)
     }
 
-    /// Reads the directory unless it is fresh. Members may read none of
-    /// it: names then fall back to short ids.
+    /// Reads what every conversion needs (exit nodes, role holders, sizes)
+    /// unless it is fresh, and forgets the entries read before. Members may
+    /// read none of it.
     pub(super) async fn directory(&self) -> Result<(), BackendError> {
         if self.ctx.directory().fresh() {
             return Ok(());
         }
-        let mut dir = Directory {
-            complete: true,
-            ..Directory::default()
-        };
-        let mut cursor = None;
-        for page in 0.. {
-            match self
-                .call(AdminCall::Users {
-                    query: String::new(),
-                    cursor,
-                })
-                .await
-            {
-                Ok(AdminReply::Users(users)) => {
-                    let full = users.len() >= PAGE_MAX;
-                    cursor = users.last().map(|u| u.id);
-                    dir.users.extend(users.into_iter().map(|u| (u.id, u)));
-                    if !full {
-                        break;
-                    }
-                    if page + 1 >= MAX_PAGES {
-                        dir.complete = false;
-                        break;
-                    }
-                }
-                Ok(_) => return Err(unexpected()),
-                Err(BackendError::Denied) => {
-                    dir.complete = false;
-                    break;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        let mut cursor = None;
-        for page in 0.. {
-            match self
-                .call(AdminCall::Groups {
-                    query: String::new(),
-                    cursor,
-                })
-                .await
-            {
-                Ok(AdminReply::Groups(groups)) => {
-                    let full = groups.len() >= PAGE_MAX;
-                    cursor = groups.last().map(|g| g.id);
-                    dir.groups.extend(groups.into_iter().map(|g| (g.id, g)));
-                    if !full {
-                        break;
-                    }
-                    if page + 1 >= MAX_PAGES {
-                        dir.complete = false;
-                        break;
-                    }
-                }
-                Ok(_) => return Err(unexpected()),
-                Err(BackendError::Denied) => {
-                    dir.complete = false;
-                    break;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        let mut cursor = None;
-        for page in 0.. {
-            match self
-                .call(AdminCall::Devices {
-                    query: String::new(),
-                    cursor,
-                })
-                .await
-            {
-                Ok(AdminReply::Devices(devices)) => {
-                    let full = devices.len() >= PAGE_MAX;
-                    cursor = devices.last().map(|d| d.id);
-                    dir.devices.extend(devices.into_iter().map(|d| (d.id, d)));
-                    if !full {
-                        break;
-                    }
-                    if page + 1 >= MAX_PAGES {
-                        dir.complete = false;
-                        break;
-                    }
-                }
-                Ok(_) => return Err(unexpected()),
-                Err(BackendError::Denied) => {
-                    dir.complete = false;
-                    break;
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        let mut dir = Directory::default();
         match self.call(AdminCall::ExitNodes).await {
             Ok(AdminReply::ExitNodes(exits)) => {
                 dir.exits = exits.into_iter().map(|e| (e.device, e)).collect();
             }
+            Ok(_) => return Err(unexpected()),
+            Err(BackendError::Denied) => {}
+            Err(error) => return Err(error),
+        }
+        match self.call(AdminCall::DirectoryCounts).await {
+            Ok(AdminReply::DirectoryCounts(counts)) => dir.counts = counts,
             Ok(_) => return Err(unexpected()),
             Err(BackendError::Denied) => {}
             Err(error) => return Err(error),
@@ -303,17 +230,65 @@ impl Admin {
         Ok(())
     }
 
-    /// Converts with the directory and the small ids.
-    fn names<R>(&self, org: Option<acequia_core::OrgId>, f: impl FnOnce(&mut Names<'_>) -> R) -> R {
-        let domain = self.ctx.domain();
-        let dir = self.ctx.directory();
-        let mut ids = self.ctx.ids();
-        f(&mut Names {
-            dir: &dir,
-            ids: &mut ids,
-            domain: &domain,
-            org,
-        })
+    /// Converts with the directory and the small ids. `convert` runs again
+    /// after reading the entries it looked up and the directory did not
+    /// hold, so what it returns names everything the coordinator could
+    /// name; the rest shows as short ids.
+    pub(super) async fn names<R>(
+        &self,
+        org: Option<acequia_core::OrgId>,
+        mut convert: impl FnMut(&mut Names<'_>) -> R,
+    ) -> R {
+        let mut round = 0;
+        loop {
+            round += 1;
+            let (converted, wanted) = {
+                let domain = self.ctx.domain();
+                let dir = self.ctx.directory();
+                let mut ids = self.ctx.ids();
+                let converted = convert(&mut Names {
+                    dir: &dir,
+                    ids: &mut ids,
+                    domain: &domain,
+                    org,
+                });
+                (converted, dir.take_wanted())
+            };
+            if wanted.is_empty() || round == RESOLVE_ROUNDS || !self.resolve(wanted).await {
+                return converted;
+            }
+        }
+    }
+
+    /// Reads the entries behind `wanted`; false when the coordinator did
+    /// not answer or the caller may not read them.
+    async fn resolve(&self, mut wanted: Refs) -> bool {
+        while let Some(refs) = wanted.next() {
+            match self.call(AdminCall::Resolve(refs.clone())).await {
+                Ok(AdminReply::Resolved(found)) => self.ctx.directory().learn(refs, *found),
+                Ok(_) => return false,
+                Err(error) => {
+                    log::debug!("names could not be read: {error}");
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// The names in a group after the first `skip`, and how many there are.
+    async fn member_names(
+        &self,
+        group: acequia_core::GroupId,
+        skip: usize,
+    ) -> Result<(Vec<String>, u32), BackendError> {
+        let skip = u32::try_from(skip).unwrap_or(u32::MAX);
+        match self.call(AdminCall::GroupMembers { group, skip }).await? {
+            AdminReply::GroupMembers { members, total } => {
+                Ok((members.into_iter().map(|m| m.name).collect(), total))
+            }
+            _ => Err(unexpected()),
+        }
     }
 
     /// Every rule, page by page, with the policy version.
@@ -323,11 +298,10 @@ impl Admin {
         query: &str,
     ) -> Result<(Vec<core::RuleSummary>, u64), BackendError> {
         let mut rules = Vec::new();
-        let mut version = 0;
-        for _ in 0..MAX_PAGES {
+        loop {
             let AdminReply::Rules {
                 rules: page,
-                version: at,
+                version,
             } = self
                 .call(AdminCall::Rules {
                     filter,
@@ -338,14 +312,12 @@ impl Admin {
             else {
                 return Err(unexpected());
             };
-            version = at;
             let full = page.len() >= PAGE_MAX;
             rules.extend(page);
             if !full {
-                break;
+                return Ok((rules, version));
             }
         }
-        Ok((rules, version))
     }
 
     /// Names of the current rules, for changes that carry only an id; none
@@ -422,17 +394,10 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
     admin.run(async |a| {
         a.directory().await?;
         let me = a.me().await?;
-        let rules = match a
-            .call(AdminCall::Rules {
-                filter: core::RuleFilter::All,
-                query: String::new(),
-                cursor: 0,
-            })
+        let rules = a
+            .all_rules(core::RuleFilter::All, "")
             .await
-        {
-            Ok(AdminReply::Rules { rules, .. }) => rules.len(),
-            _ => 0,
-        };
+            .map_or(0, |(rules, _)| rules.len());
         let invites = match a.call(AdminCall::Invites).await {
             Ok(AdminReply::Invites(invites)) => invites
                 .iter()
@@ -448,28 +413,17 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
             Ok(AdminReply::PendingDevices(pending)) => pending.len(),
             _ => 0,
         };
-        // Lists the groups apply, through a profile or their own.
-        let groups: Vec<acequia_core::GroupId> = a.ctx.directory().groups.keys().copied().collect();
-        let mut urls = Vec::new();
-        for group in groups.into_iter().take(PAGE_MAX) {
-            if let Ok(AdminReply::DnsGroup(view)) = a.call(AdminCall::DnsGroup { group }).await {
-                urls.extend(view.lists.into_iter().map(|state| state.list.url));
-            }
-        }
-        urls.sort_unstable();
-        urls.dedup();
-        let dns_lists = urls.len();
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let dir = a.ctx.directory();
         let approvals = a.ctx.account().approvals;
         Ok(AdminOverview {
             approvals: count(waiting),
             active_invites: count(invites),
-            users: count(dir.users.len()),
-            groups: count(dir.groups.len()),
+            users: dir.counts.users,
+            groups: dir.counts.groups,
             rules: count(rules),
             requests: if me.roles.is_empty() { 0 } else { approvals },
-            dns_lists: count(dns_lists),
+            dns_lists: dir.counts.blocklists,
             // The coordinator reports no relay health, lists no identity
             // providers and has no federation yet.
             infra_warnings: None,
@@ -497,7 +451,8 @@ pub(super) fn invites(admin: &Admin) -> Pending<Vec<Invite>> {
                 .iter()
                 .map(|invite| invite_view(n, invite, String::new()))
                 .collect()
-        }))
+        })
+        .await)
     })
 }
 
@@ -603,7 +558,9 @@ pub(super) fn create_invite(admin: &Admin, invite: NewInvite) -> Pending<Invite>
         };
         a.ctx.invalidate();
         a.directory().await?;
-        let mut created = a.names(None, |n| invite_view(n, &view, code.to_string()));
+        let mut created = a
+            .names(None, |n| invite_view(n, &view, code.to_string()))
+            .await;
         created.link = link.map(|link| link.to_string());
         Ok(created)
     })
@@ -640,7 +597,8 @@ pub(super) fn approvals(admin: &Admin) -> Pending<Vec<app::DeviceApproval>> {
                     )),
                 })
                 .collect()
-        }))
+        })
+        .await)
     })
 }
 
@@ -683,19 +641,22 @@ fn user_summary(n: &mut Names<'_>, user: &core::UserView) -> UserSummary {
     }
 }
 
-pub(super) fn users(admin: &Admin, query: String) -> Pending<Vec<UserSummary>> {
+/// A page of people, by name, after `after`.
+pub(super) fn users(
+    admin: &Admin,
+    query: String,
+    after: Option<app::UserId>,
+) -> Pending<Page<UserSummary>> {
     admin.run(async move |a| {
         a.directory().await?;
-        let AdminReply::Users(users) = a
-            .call(AdminCall::Users {
-                query,
-                cursor: None,
-            })
-            .await?
-        else {
+        let cursor = after.map(|id| a.remote_user(id)).transpose()?;
+        let AdminReply::Users(users) = a.call(AdminCall::Users { query, cursor }).await? else {
             return Err(unexpected());
         };
-        Ok(a.names(None, |n| users.iter().map(|u| user_summary(n, u)).collect()))
+        let items = a
+            .names(None, |n| users.iter().map(|u| user_summary(n, u)).collect())
+            .await;
+        Ok(page(items))
     })
 }
 
@@ -722,20 +683,28 @@ pub(super) fn user(admin: &Admin, id: app::UserId) -> Pending<UserDetail> {
         a.directory().await?;
         let remote = a.remote_user(id)?;
         let this = a.me().await.ok().map(|me| me.device);
+        let mut devices: Vec<core::DeviceView> = Vec::new();
+        loop {
+            let skip = u32::try_from(devices.len()).unwrap_or(u32::MAX);
+            let AdminReply::Devices(found) = a
+                .call(AdminCall::UserDevices { user: remote, skip })
+                .await?
+            else {
+                return Err(unexpected());
+            };
+            let full = found.len() >= PAGE_MAX;
+            devices.extend(found);
+            if !full {
+                break;
+            }
+        }
+        let joined = devices
+            .iter()
+            .map(|d| d.created_at)
+            .min()
+            .unwrap_or_else(now);
         a.names(None, |n| {
-            let view = n.dir.users.get(&remote).cloned().ok_or_else(unknown)?;
-            let devices: Vec<core::DeviceView> = n
-                .dir
-                .devices
-                .values()
-                .filter(|d| d.owner == remote && d.revoked_at.is_none())
-                .cloned()
-                .collect();
-            let joined = devices
-                .iter()
-                .map(|d| d.created_at)
-                .min()
-                .unwrap_or_else(now);
+            let view = n.dir.user(remote).cloned().ok_or_else(unknown)?;
             Ok(UserDetail {
                 summary: user_summary(n, &view),
                 provider: None,
@@ -745,6 +714,7 @@ pub(super) fn user(admin: &Admin, id: app::UserId) -> Pending<UserDetail> {
                 devices: devices.iter().map(|d| my_device(n, d, this)).collect(),
             })
         })
+        .await
     })
 }
 
@@ -815,7 +785,9 @@ pub(super) fn rename_device(admin: &Admin, id: app::DeviceId, name: String) -> P
                 t!("backend-use-lowercase-letters-numbers-and-hyphens").into(),
             ));
         };
-        let owner = a.ctx.directory().devices.get(&device).map(|d| d.owner);
+        let owner = a
+            .names(None, |n| n.dir.device(device).map(|d| d.owner))
+            .await;
         let reply = a
             .call(AdminCall::DeviceRename { device, name })
             .await
@@ -836,7 +808,9 @@ pub(super) fn revoke_device(admin: &Admin, id: app::DeviceId) -> Pending<()> {
     admin.run(async move |a| {
         a.directory().await?;
         let device = a.remote_device(id)?;
-        let owner = a.ctx.directory().devices.get(&device).map(|d| d.owner);
+        let owner = a
+            .names(None, |n| n.dir.device(device).map(|d| d.owner))
+            .await;
         let reply =
             a.call(AdminCall::DeviceRevoke { device })
                 .await
@@ -890,19 +864,38 @@ fn rules_per_group(rules: &[core::RuleSummary]) -> HashMap<acequia_core::GroupId
     counts
 }
 
-pub(super) fn groups(admin: &Admin) -> Pending<Vec<GroupSummary>> {
-    admin.run(async |a| {
+/// A page of groups, by name, after `after`.
+pub(super) fn groups(
+    admin: &Admin,
+    query: String,
+    after: Option<app::GroupId>,
+) -> Pending<Page<GroupSummary>> {
+    admin.run(async move |a| {
         a.directory().await?;
         let (rules, _) = a.all_rules(core::RuleFilter::All, "").await?;
         let counts = rules_per_group(&rules);
-        let mut groups: Vec<core::GroupView> = a.ctx.directory().groups.values().cloned().collect();
-        groups.sort_by(|x, y| x.name.cmp(&y.name));
-        Ok(a.names(None, |n| {
-            groups
-                .iter()
-                .map(|g| group_summary(n, g, counts.get(&g.id).copied().unwrap_or(0)))
-                .collect()
-        }))
+        let cursor = after.map(|id| a.remote_group(id)).transpose()?;
+        let AdminReply::Groups(groups) = a.call(AdminCall::Groups { query, cursor }).await? else {
+            return Err(unexpected());
+        };
+        let items = a
+            .names(None, |n| {
+                groups
+                    .iter()
+                    .map(|g| group_summary(n, g, counts.get(&g.id).copied().unwrap_or(0)))
+                    .collect()
+            })
+            .await;
+        Ok(page(items))
+    })
+}
+
+/// A page of the names in a group, after the first `skip`.
+pub(super) fn group_members(admin: &Admin, id: app::GroupId, skip: usize) -> Pending<Page<String>> {
+    admin.run(async move |a| {
+        let group = a.remote_group(id)?;
+        let (names, _) = a.member_names(group, skip).await?;
+        Ok(page(names))
     })
 }
 
@@ -911,10 +904,11 @@ pub(super) fn group(admin: &Admin, id: app::GroupId) -> Pending<GroupDetail> {
         a.directory().await?;
         let remote = a.remote_group(id)?;
         let (rules, _) = a.all_rules(core::RuleFilter::All, "").await?;
+        let (members, total) = a.member_names(remote, 0).await?;
         let me = a.me().await.ok();
         let org = me.as_ref().map(|m| m.device.org());
         a.names(org, |n| {
-            let view = n.dir.groups.get(&remote).cloned().ok_or_else(unknown)?;
+            let view = n.dir.group(remote).cloned().ok_or_else(unknown)?;
             let naming: Vec<&core::RuleSummary> = rules
                 .iter()
                 .filter(|summary| match &summary.rule {
@@ -927,29 +921,16 @@ pub(super) fn group(admin: &Admin, id: app::GroupId) -> Pending<GroupDetail> {
                     core::RuleView::Advanced { .. } => false,
                 })
                 .collect();
-            let mut members: Vec<String> = n
-                .dir
-                .users
-                .values()
-                .filter(|u| u.groups.contains(&remote))
-                .map(|u| u.name.clone())
-                .collect();
-            members.extend(
-                n.dir
-                    .devices
-                    .values()
-                    .filter(|d| d.groups.contains(&remote) && d.revoked_at.is_none())
-                    .map(|d| d.name.to_string()),
-            );
-            members.sort();
             let summary = group_summary(n, &view, u32::try_from(naming.len()).unwrap_or(0));
             Ok(GroupDetail {
                 summary,
                 zone: String::new(),
-                members,
+                members: members.clone(),
+                members_total: total,
                 rules: naming.into_iter().map(|r| n.rule(r)).collect(),
             })
         })
+        .await
     })
 }
 
@@ -1094,7 +1075,7 @@ pub(super) fn set_reauthentication(
         let submitted = a
             .submit_core(core::Change::Reauthentication(spec), String::new())
             .await?;
-        Ok(a.submitted(&me, &submitted))
+        Ok(a.submitted(&me, &submitted).await)
     })
 }
 
@@ -1140,9 +1121,11 @@ pub(super) fn rules_list(admin: &Admin, filter: RuleFilter, query: String) -> Pe
         let role = Admin::acting_role(&me);
         let role_members = a.ctx.directory().members_of(role).count();
         Ok(RuleList {
-            rules: a.names(Some(me.device.org()), |n| {
-                rules.iter().map(|r| n.rule(r)).collect()
-            }),
+            rules: a
+                .names(Some(me.device.org()), |n| {
+                    rules.iter().map(|r| n.rule(r)).collect()
+                })
+                .await,
             requests_to_approve: approvals,
             read_only: !(me.roles.contains(&CoreRole::Owner)
                 || me.roles.contains(&CoreRole::NetworkAdmin)),
@@ -1159,7 +1142,7 @@ pub(super) fn rule(admin: &Admin, id: app::RuleId) -> Pending<Rule> {
         let AdminReply::Rule(summary) = a.call(AdminCall::Rule { id: remote }).await? else {
             return Err(unexpected());
         };
-        Ok(a.names(Some(me.device.org()), |n| n.rule(&summary)))
+        Ok(a.names(Some(me.device.org()), |n| n.rule(&summary)).await)
     })
 }
 
@@ -1252,7 +1235,8 @@ pub(super) fn directory_search(
                 );
             }
             results
-        }))
+        })
+        .await)
     })
 }
 
@@ -1284,19 +1268,23 @@ pub(super) fn changes_preview(admin: &Admin, change: app::Change) -> Pending<Pre
                 .chain(dir.members_of(CoreRole::Owner))
                 .filter(|u| *u != me.user)
                 .collect();
+            drop(dir);
             approvers.sort();
             approvers.dedup();
-            let approvers: Vec<(String, String)> = approvers
-                .into_iter()
-                .map(|u| {
-                    let name = dir.user_name(u);
-                    let initials = initials(&name);
-                    (name, initials)
-                })
-                .collect();
-            drop(dir);
             (approvers, u32::try_from(members.len()).unwrap_or(u32::MAX))
         };
+        let approvers: Vec<(String, String)> = a
+            .names(None, |n| {
+                approvers
+                    .iter()
+                    .map(|u| {
+                        let name = n.dir.user_name(*u);
+                        let initials = initials(&name);
+                        (name, initials)
+                    })
+                    .collect()
+            })
+            .await;
         let diff = convert::diff(&change, base_version);
         let mut preview = Preview {
             impact: app::Impact::default(),
@@ -1311,7 +1299,10 @@ pub(super) fn changes_preview(admin: &Admin, change: app::Change) -> Pending<Pre
         if !preview.errors.is_empty() {
             return Ok(preview);
         }
-        let Some(core_change) = a.names(Some(me.device.org()), |n| n.change_back(&change)) else {
+        let Some(core_change) = a
+            .names(Some(me.device.org()), |n| n.change_back(&change))
+            .await
+        else {
             return Err(unknown());
         };
         match a
@@ -1322,7 +1313,7 @@ pub(super) fn changes_preview(admin: &Admin, change: app::Change) -> Pending<Pre
             .await
         {
             Ok(AdminReply::Preview(found)) => {
-                preview.impact = a.names(None, |n| n.impact(&found.impact));
+                preview.impact = a.names(None, |n| n.impact(&found.impact)).await;
                 preview.needs_approval = found.needs_approval;
                 Ok(preview)
             }
@@ -1348,37 +1339,42 @@ pub(super) fn changes_submit(
             return Err(BackendError::Invalid(errors));
         }
         let me = a.me().await?;
-        let Some(core_change) = a.names(Some(me.device.org()), |n| n.change_back(&change)) else {
+        let Some(core_change) = a
+            .names(Some(me.device.org()), |n| n.change_back(&change))
+            .await
+        else {
             return Err(unknown());
         };
         let submitted = a.submit_core(core_change, note).await?;
-        Ok(a.submitted(&me, &submitted))
+        Ok(a.submitted(&me, &submitted).await)
     })
 }
 
 impl Admin {
     /// A submission as the screens show it: applied, or the request with
     /// who may approve it.
-    fn submitted(&self, me: &core::WhoAmI, submitted: &core::Submitted) -> Submitted {
+    async fn submitted(&self, me: &core::WhoAmI, submitted: &core::Submitted) -> Submitted {
         match *submitted {
             core::Submitted::Applied { version } => Submitted::Applied { version },
             core::Submitted::Requested { id, .. } => {
                 let role = Self::acting_role(me);
-                let approver = {
-                    let dir = self.ctx.directory();
-                    dir.members_of(role)
-                        .chain(dir.members_of(CoreRole::Owner))
+                self.names(None, |n| {
+                    let approver = n
+                        .dir
+                        .members_of(role)
+                        .chain(n.dir.members_of(CoreRole::Owner))
                         .find(|u| *u != me.user)
                         .map(|u| {
-                            let name = dir.user_name(u);
+                            let name = n.dir.user_name(u);
                             name.split_whitespace().next().unwrap_or("").to_owned()
                         })
-                        .unwrap_or_default()
-                };
-                Submitted::Requested {
-                    id: self.ctx.ids().request(id),
-                    approver,
-                }
+                        .unwrap_or_default();
+                    Submitted::Requested {
+                        id: n.ids.request(id),
+                        approver,
+                    }
+                })
+                .await
             }
         }
     }
@@ -1399,43 +1395,89 @@ pub(super) fn decide_exit_node(
                 String::new(),
             )
             .await?;
-        Ok(a.submitted(&me, &submitted))
+        Ok(a.submitted(&me, &submitted).await)
     })
 }
 
-pub(super) fn access_devices(admin: &Admin) -> Pending<Vec<app::Peer>> {
-    admin.run(async |a| {
+/// Devices to test access between: this one, those `include` names and the
+/// first page matching `query`.
+pub(super) fn access_devices(
+    admin: &Admin,
+    query: String,
+    include: Vec<app::DeviceId>,
+) -> Pending<Vec<app::Peer>> {
+    admin.run(async move |a| {
         a.directory().await?;
         let this = a.me().await.ok().map(|me| me.device);
-        Ok(a.names(None, |n| {
-            let mut devices: Vec<app::Peer> = n
-                .dir
-                .devices
-                .values()
-                .filter(|d| d.revoked_at.is_none() && !d.pending)
-                .map(|d| app::Peer {
-                    id: n.ids.device(d.id),
-                    name: d.name.to_string(),
-                    kind: app::DeviceKind::Laptop,
-                    owner: n.dir.user_name(d.owner),
-                    // Its own groups and its owner's: both admit it.
-                    groups: {
-                        let mut groups: Vec<acequia_core::GroupId> = d.groups.clone();
-                        if let Some(owner) = n.dir.users.get(&d.owner) {
-                            groups.extend(owner.groups.iter().copied());
-                        }
-                        groups.sort_unstable();
-                        groups.dedup();
-                        groups.iter().map(|g| n.dir.group_name(*g)).collect()
-                    },
-                    this_device: this == Some(d.id),
-                    path: app::PeerPath::Unknown,
+        let mut found: Vec<core::DeviceView> = Vec::new();
+        let mut cursor = None;
+        // Revoked and waiting devices are listed too: read on until a page's
+        // worth can be chosen.
+        while found.len() < PAGE_MAX {
+            let AdminReply::Devices(devices) = a
+                .call(AdminCall::Devices {
+                    query: query.clone(),
+                    cursor,
                 })
-                .collect();
-            devices.sort_by(|a, b| (!a.this_device, &a.name).cmp(&(!b.this_device, &b.name)));
-            devices
-        }))
+                .await?
+            else {
+                return Err(unexpected());
+            };
+            let full = devices.len() >= PAGE_MAX;
+            cursor = devices.last().map(|d| d.id);
+            found.extend(devices.into_iter().filter(selectable));
+            if !full {
+                break;
+            }
+        }
+        let mut kept: Vec<acequia_core::DeviceId> = this.into_iter().collect();
+        for id in include {
+            kept.push(a.remote_device(id)?);
+        }
+        kept.sort_unstable();
+        kept.dedup();
+        kept.retain(|id| found.iter().all(|d| d.id != *id));
+        let mut devices: Vec<app::Peer> = a
+            .names(None, |n| {
+                let dir = n.dir;
+                let kept = kept.iter().filter_map(|id| dir.device(*id));
+                kept.filter(|d| selectable(d))
+                    .chain(&found)
+                    .map(|d| access_device(n, d, this))
+                    .collect()
+            })
+            .await;
+        devices.sort_by(|a, b| (!a.this_device, &a.name).cmp(&(!b.this_device, &b.name)));
+        Ok(devices)
     })
+}
+
+/// In the network: neither revoked nor waiting for approval.
+const fn selectable(device: &core::DeviceView) -> bool {
+    device.revoked_at.is_none() && !device.pending
+}
+
+fn access_device(
+    n: &mut Names<'_>,
+    device: &core::DeviceView,
+    this: Option<acequia_core::DeviceId>,
+) -> app::Peer {
+    // Its own groups and its owner's: both admit it.
+    let mut groups: Vec<acequia_core::GroupId> = device.groups.clone();
+    if let Some(owner) = n.dir.user(device.owner) {
+        groups.extend(owner.groups.iter().copied());
+    }
+    groups.sort_unstable();
+    groups.dedup();
+    app::Peer {
+        id: n.ids.device(device.id),
+        name: device.name.to_string(),
+        kind: app::DeviceKind::Laptop,
+        owner: n.dir.user_name(device.owner),
+        groups: groups.iter().map(|g| n.dir.group_name(*g)).collect(),
+        this_device: this == Some(device.id),
+        path: app::PeerPath::Unknown,
+    }
 }
 
 // ------------------------------------------------------------- requests
@@ -1493,7 +1535,8 @@ pub(super) fn requests_list(admin: &Admin, mailbox: Mailbox) -> Pending<Vec<Chan
                 .iter()
                 .map(|r| change_request(n, r, me.user, &rules))
                 .collect()
-        }))
+        })
+        .await)
     })
 }
 
@@ -1506,7 +1549,7 @@ async fn app_change(
 ) -> Result<app::Change, BackendError> {
     let current = async |id: acequia_core::RuleId| -> Result<Rule, BackendError> {
         match a.call(AdminCall::Rule { id }).await {
-            Ok(AdminReply::Rule(summary)) => Ok(a.names(Some(org), |n| n.rule(&summary))),
+            Ok(AdminReply::Rule(summary)) => Ok(a.names(Some(org), |n| n.rule(&summary)).await),
             Ok(_) => Err(unexpected()),
             Err(error) => Err(error),
         }
@@ -1528,10 +1571,10 @@ async fn app_change(
     };
     Ok(match change {
         core::Change::RuleCreate(spec) => {
-            app::Change::RuleCreate(Box::new(a.names(Some(org), |n| n.spec(None, spec))))
+            app::Change::RuleCreate(Box::new(a.names(Some(org), |n| n.spec(None, spec)).await))
         }
         core::Change::RuleUpdate { id, rule } => {
-            let after = a.names(Some(org), |n| n.spec(Some(*id), rule));
+            let after = a.names(Some(org), |n| n.spec(Some(*id), rule)).await;
             let before = current(*id)
                 .await
                 .unwrap_or_else(|_| placeholder(&rule.name));
@@ -1581,12 +1624,16 @@ pub(super) fn request(admin: &Admin, id: app::RequestId) -> Pending<RequestDetai
             return Err(unexpected());
         };
         let org = me.device.org();
-        let spoken = summary::describe(
-            Some(&detail.request.change),
-            &a.ctx.directory(),
-            &rules,
-            &detail.request.summary,
-        );
+        let spoken = a
+            .names(Some(org), |n| {
+                summary::describe(
+                    Some(&detail.request.change),
+                    n.dir,
+                    &rules,
+                    &detail.request.summary,
+                )
+            })
+            .await;
         let change = app_change(&a, &detail.request.change, &spoken, org).await?;
         let current_version = me.policy_version;
         let diff = convert::diff(&change, current_version);
@@ -1612,8 +1659,8 @@ pub(super) fn request(admin: &Admin, id: app::RequestId) -> Pending<RequestDetai
             RequestDetail {
                 request: change_request(n, &detail.request, me.user, &rules),
                 note: detail.request.note.clone(),
-                change,
-                diff,
+                change: change.clone(),
+                diff: diff.clone(),
                 impact,
                 current_version,
                 revision: detail.request.revision,
@@ -1621,7 +1668,8 @@ pub(super) fn request(admin: &Admin, id: app::RequestId) -> Pending<RequestDetai
                 decided_by: detail.request.decided_by.map(|u| n.dir.user_name(u)),
                 reason: (!detail.request.reason.is_empty()).then(|| detail.request.reason.clone()),
             }
-        }))
+        })
+        .await)
     })
 }
 
@@ -1683,7 +1731,10 @@ pub(super) fn update_request(
         }
         let remote = a.remote_request(id)?;
         let me = a.me().await?;
-        let Some(core_change) = a.names(Some(me.device.org()), |n| n.change_back(&change)) else {
+        let Some(core_change) = a
+            .names(Some(me.device.org()), |n| n.change_back(&change))
+            .await
+        else {
             return Err(unknown());
         };
         let reply = a
@@ -1748,9 +1799,10 @@ pub(super) fn explain(
                         .map_or_else(|| convert::finding_rule(finding), |summary| n.rule(summary)),
                     core::RuleKey::Policy(_) => convert::finding_rule(finding),
                 },
-                label,
+                label.clone(),
             )
-        }))
+        })
+        .await)
     })
 }
 
@@ -1786,7 +1838,12 @@ fn version_view(
     }
 }
 
-pub(super) fn history(admin: &Admin, filter: HistoryFilter) -> Pending<Vec<PolicyVersion>> {
+/// A page of versions, newest first, before `before`.
+pub(super) fn history(
+    admin: &Admin,
+    filter: HistoryFilter,
+    before: Option<u64>,
+) -> Pending<Page<PolicyVersion>> {
     admin.run(async move |a| {
         a.directory().await?;
         let me = a.me().await?;
@@ -1798,7 +1855,7 @@ pub(super) fn history(admin: &Admin, filter: HistoryFilter) -> Pending<Vec<Polic
         };
         let AdminReply::History(versions) = a
             .call(AdminCall::History {
-                before: None,
+                before,
                 rule,
                 author,
             })
@@ -1806,12 +1863,15 @@ pub(super) fn history(admin: &Admin, filter: HistoryFilter) -> Pending<Vec<Polic
         else {
             return Err(unexpected());
         };
-        Ok(a.names(Some(me.device.org()), |n| {
-            versions
-                .iter()
-                .map(|v| version_view(n, v, me.policy_version, &rules))
-                .collect()
-        }))
+        let items = a
+            .names(Some(me.device.org()), |n| {
+                versions
+                    .iter()
+                    .map(|v| version_view(n, v, me.policy_version, &rules))
+                    .collect()
+            })
+            .await;
+        Ok(page(items))
     })
 }
 
@@ -1826,7 +1886,8 @@ pub(super) fn version(admin: &Admin, version: u64) -> Pending<PolicyVersion> {
         };
         Ok(a.names(Some(me.device.org()), |n| {
             version_view(n, &version, me.policy_version, &rules)
-        }))
+        })
+        .await)
     })
 }
 
@@ -1907,7 +1968,8 @@ pub(super) fn role(admin: &Admin, role: Role) -> Pending<RoleDetail> {
                 permissions: permissions(role),
                 can_assign: me.roles.contains(&CoreRole::Owner),
             }
-        }))
+        })
+        .await)
     })
 }
 
@@ -1970,7 +2032,8 @@ pub(super) fn exit_node_admin(admin: &Admin) -> Pending<Vec<ExitNodeAdmin>> {
                     }
                 })
                 .collect()
-        }))
+        })
+        .await)
     })
 }
 
@@ -2016,16 +2079,13 @@ pub(super) fn shares(admin: &Admin) -> Pending<Vec<Share>> {
                         enabled: share.share.enabled,
                         pending: false,
                         offered: share.direction == core::ShareDirection::Offered,
-                        devices: n
-                            .dir
-                            .groups
-                            .get(&share.share.group)
-                            .map_or(0, |g| g.devices),
+                        devices: n.dir.group(share.share.group).map_or(0, |g| g.devices),
                         used_by: String::new(),
                     }
                 })
                 .collect()
-        }))
+        })
+        .await)
     })
 }
 
@@ -2046,26 +2106,36 @@ pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
         let AdminReply::DnsProfiles(profiles) = a.call(AdminCall::DnsProfiles).await? else {
             return Err(unexpected());
         };
-        let groups: Vec<acequia_core::GroupId> = a.ctx.directory().groups.keys().copied().collect();
+        // Groups that filter something: as many as someone configured.
+        let mut views: Vec<core::DnsGroupView> = Vec::new();
+        loop {
+            let skip = u32::try_from(views.len()).unwrap_or(u32::MAX);
+            let AdminReply::DnsGroups(found) = a.call(AdminCall::DnsGroups { skip }).await? else {
+                return Err(unexpected());
+            };
+            let full = found.len() >= PAGE_MAX;
+            views.extend(found);
+            if !full {
+                break;
+            }
+        }
         let mut assigned: HashMap<acequia_core::DnsProfileId, Vec<acequia_core::GroupId>> =
             HashMap::new();
         let mut allowed = 0u32;
         let mut filters = Vec::new();
-        for group in groups.into_iter().take(PAGE_MAX) {
-            if let Ok(AdminReply::DnsGroup(view)) = a.call(AdminCall::DnsGroup { group }).await {
-                let domains = u32::try_from(view.allowed_domains.len()).unwrap_or(u32::MAX);
-                allowed = allowed.saturating_add(domains);
-                let profile = view.profile.and_then(|id| {
-                    profiles
-                        .iter()
-                        .find(|p| p.id == id)
-                        .map(|p| p.profile.name.clone())
-                });
-                if let Some(profile) = view.profile {
-                    assigned.entry(profile).or_default().push(group);
-                }
-                filters.push((group, group_filter(profile, view.lists.len()), domains));
+        for view in views {
+            let domains = u32::try_from(view.allowed_domains.len()).unwrap_or(u32::MAX);
+            allowed = allowed.saturating_add(domains);
+            let profile = view.profile.and_then(|id| {
+                profiles
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.profile.name.clone())
+            });
+            if let Some(profile) = view.profile {
+                assigned.entry(profile).or_default().push(view.group);
             }
+            filters.push((view.group, group_filter(profile, view.lists.len()), domains));
         }
         Ok(a.names(None, |n| DnsAdmin {
             profiles: profiles
@@ -2102,7 +2172,8 @@ pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
             allowed_domains: allowed,
             unblock_requests: None,
             enforced: None,
-        }))
+        })
+        .await)
     })
 }
 
@@ -2132,7 +2203,14 @@ pub(super) fn dns_group(admin: &Admin, group: app::GroupId) -> Pending<DnsGroup>
             },
             None => None,
         };
-        let dir = a.ctx.directory();
+        let (group, devices) = a
+            .names(None, |n| {
+                (
+                    n.dir.group_name(remote),
+                    n.dir.group(remote).map_or(0, |g| g.devices),
+                )
+            })
+            .await;
         let lists: Vec<BlockList> = view
             .lists
             .iter()
@@ -2152,8 +2230,8 @@ pub(super) fn dns_group(admin: &Admin, group: app::GroupId) -> Pending<DnsGroup>
             })
             .collect();
         Ok(DnsGroup {
-            group: dir.group_name(remote),
-            devices: dir.groups.get(&remote).map_or(0, |g| g.devices),
+            group,
+            devices,
             enabled: view.profile.is_some() || !view.lists.is_empty(),
             from_profile: profile.is_some(),
             profile: group_filter(profile, view.lists.len()),
@@ -2206,7 +2284,7 @@ pub(super) fn posture(admin: &Admin, device: app::DeviceId) -> Pending<DevicePos
             return Err(unexpected());
         };
         Ok(DevicePosture {
-            device: a.ctx.directory().device_name(remote),
+            device: a.names(None, |n| n.dir.device_name(remote)).await,
             items: posture_items(&view),
             reported: app::Ago(u64::try_from(view.age.unwrap_or(0)).unwrap_or(0)),
             rules_affected: 0,

@@ -61,8 +61,14 @@ fn token(id: u32, name: &str, role: Role, scopes: &[Scope], by: &str) -> Token {
     }
 }
 
+const fn past(token: &Token) -> bool {
+    matches!(token.state, TokenState::Expired | TokenState::Revoked)
+}
+
 fn call(at: u64, method: &str, route: &str, status: u16, error: Option<&str>) -> TokenCall {
     TokenCall {
+        request: format!("{at}-{route}"),
+        time: 1_900_000_000 - i64::try_from(at).unwrap_or(0),
         at: Ago(at),
         method: method.into(),
         route: route.into(),
@@ -97,6 +103,7 @@ fn delivery(n: u32, event: EventType, state: DeliveryState, status: Option<u16>)
             Some(200) => "{\"ok\":true}".into(),
             _ => String::new(),
         },
+        time: 1_900_000_000 - i64::from(n) * 600,
         at: Ago(u64::from(n) * 600),
     }
 }
@@ -412,7 +419,7 @@ impl World {
                 .integrations
                 .tokens
                 .iter()
-                .filter(|t| reach.sees(t))
+                .filter(|t| reach.sees(t) && !past(t))
                 .cloned()
                 .collect(),
             pending: self
@@ -433,6 +440,21 @@ impl World {
             .find(|t| t.id == id && reach.sees(t))
             .cloned()
             .ok_or_else(gone)
+    }
+
+    /// Expired and revoked tokens the viewer may see.
+    pub(super) fn past_tokens_list(&self) -> Result<Vec<Token>, BackendError> {
+        let reach = self.reach();
+        if !reach.reads_tokens() {
+            return Err(BackendError::Denied);
+        }
+        Ok(self
+            .integrations
+            .tokens
+            .iter()
+            .filter(|t| reach.sees(t) && past(t))
+            .cloned()
+            .collect())
     }
 
     pub(super) fn token_calls(&self, id: TokenId) -> Result<Vec<TokenCall>, BackendError> {

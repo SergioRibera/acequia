@@ -6,8 +6,8 @@ name: ci
 # the preview platforms (macOS, Windows) pass clippy from Linux and the
 # platform-neutral tests on macOS; iOS is checked for the tunnel core only
 # (the app does not compile there until Freya's rfd fix, docs/upstream.md).
-# Every job runs the same `just` recipe a developer runs, in the flake's dev
-# shell, so local and CI toolchains are one.
+# Every job but `msrv` runs the same `just` recipe a developer runs, in the
+# flake's dev shell, so local and CI toolchains are one.
 
 on:
   push:
@@ -95,6 +95,34 @@ jobs:
       - run: nix develop -c just test-postgres
         env:
           ACEQUIA_TEST_POSTGRES: postgres://postgres@localhost:5432/postgres
+
+  # The `rust-version` Cargo.toml declares is the oldest Rust that builds
+  # this: the packages without a graphics stack, with exactly that version
+  # (rustup's, since the flake pins the current one). `+version` wins over
+  # rust-toolchain.toml.
+  msrv:
+    name: minimum Rust version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: read rust-version
+        id: msrv
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install "$MSRV" --profile minimal
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      - run: |
+          cargo "+$MSRV" check --locked -p acequia-coordinator -p acequia-service
+          cargo "+$MSRV" check --locked -p acequia --no-default-features --features cli
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
 
   # The client service end to end: real daemons, TUN devices, routes,
   # nftables and the zudp data plane in user and network namespaces.

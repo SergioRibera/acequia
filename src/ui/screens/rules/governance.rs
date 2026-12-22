@@ -5,30 +5,33 @@
 use acequia_i18n::t;
 use freya::prelude::*;
 
-use super::super::{loaded, page, pair};
+use super::super::{loaded, page, pair, show_more};
 use super::Draft;
 use crate::backend::{
-    Change, Condition, DeviceId, ExitApproval, GroupId, HistoryFilter, ListTone, Moment, Peer,
-    Role, RuleId, Verdict,
+    Change, Condition, DeviceId, ExitApproval, GroupId, HistoryFilter, ListTone, Moment, Page,
+    Peer, PolicyVersion, Role, RuleFilter, RuleId, Verdict,
 };
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
-    Action, Banner, Btn, CardMode, ChipItem, ChipTone, EmptyState, OnSelect, PeerRow, PillTone,
-    ResultEnd, ResultRow, RuleCard, Segmented, Snack, StackHeader, Tag, TextLink, TileTone, Toggle,
-    Tone, ValueField, action_bar, caps, card, condition, device_icon, effect_tag, hint,
-    interactive, lead, line, note, pill, rows, stat_row, text, tile, use_interaction, verdict,
+    Action, Banner, Btn, CardMode, ChipItem, ChipTone, EmptyState, ListLead, ListRow, PeerRow,
+    PillTone, ResultEnd, ResultRow, RuleCard, SearchField, Segmented, Snack, StackHeader, Tag,
+    TextLink, TileTone, Toggle, Tone, ValueField, action_bar, caps, card, condition, device_icon,
+    effect_tag, hint, interactive, keyed, lead, line, note, pill, rows, stat_row, text, tile,
+    use_interaction, verdict,
 };
 use crate::ui::nav::Route;
-use crate::ui::store::{use_backend, use_load, use_store};
+use crate::ui::store::{Load, use_backend, use_load, use_pages, use_store};
 use crate::ui::theme::use_look;
 
-/// Device chooser of Probar acceso: shows the pick, expands into a list.
+/// Devices listed at most before a search narrows them.
+const DEVICES_SHOWN: usize = 50;
+
+/// Device chooser of Probar acceso: shows the pick, expands into a list
+/// with a search.
 #[derive(Clone, PartialEq)]
 struct DevicePicker {
     label: String,
-    selected: Option<Peer>,
-    options: Vec<Peer>,
-    on_pick: OnSelect,
+    chosen: State<Option<DeviceId>>,
 }
 
 impl Component for DevicePicker {
@@ -36,8 +39,29 @@ impl Component for DevicePicker {
         let p = use_look().palette;
         let state = use_interaction();
         let mut open = use_state(|| false);
+        let query = use_state(String::new);
+        let mut chosen = self.chosen;
+        let devices = use_pages(move |b, _: &[Peer]| {
+            let found = b.access_devices(
+                query.read().trim().to_lowercase(),
+                chosen.peek().iter().copied().collect(),
+            );
+            Box::pin(async move {
+                Ok(Page {
+                    items: found.await?,
+                    more: false,
+                })
+            })
+        });
+        let peers = devices
+            .state
+            .read()
+            .ready()
+            .map(|page| page.items.clone())
+            .unwrap_or_default();
+        let selected = peers.iter().find(|p| Some(p.id) == *chosen.read()).cloned();
         let hovered = *state.hovered.read();
-        let (title, detail) = self.selected.as_ref().map_or_else(
+        let (title, detail) = selected.as_ref().map_or_else(
             || (t!("governance-choose-device").to_owned(), String::new()),
             |peer| {
                 (
@@ -54,8 +78,7 @@ impl Component for DevicePicker {
                 )
             },
         );
-        let kind = self
-            .selected
+        let kind = selected
             .as_ref()
             .map_or(crate::backend::DeviceKind::Laptop, |p| p.kind);
         let field = rect()
@@ -86,24 +109,50 @@ impl Component for DevicePicker {
                     }),
             )
             .child(Icon::new(IconName::ChevronDown, 16., p.ink_subtle));
-        let pick = self.on_pick.clone();
         let list = (*open.read()).then(|| {
-            rows(
-                p,
-                self.options
-                    .iter()
-                    .enumerate()
-                    .map(|(i, peer)| {
-                        let pick = pick.clone();
-                        PeerRow::new(peer.clone())
-                            .on_press(move || {
-                                pick.call(i);
-                                open.set(false);
+            let wanted = query.read().trim().to_lowercase();
+            // This device and the pick come with every answer.
+            let options: Vec<&Peer> = peers
+                .iter()
+                .filter(|peer| {
+                    !(peer.this_device || Some(peer.id) == *chosen.read())
+                        || peer.name.to_lowercase().contains(&wanted)
+                })
+                .collect();
+            let narrow = options.len() >= DEVICES_SHOWN;
+            let failed = match &*devices.state.read() {
+                Load::Failed(error) => Some(error.to_string()),
+                _ if options.is_empty() && !wanted.is_empty() => {
+                    Some(t!("admin-nothing-matches", read = wanted))
+                }
+                _ => None,
+            };
+            rect()
+                .width(Size::fill())
+                .spacing(6.)
+                .child(SearchField::new(query, t!("governance-search-devices")))
+                .maybe(!options.is_empty(), |r| {
+                    r.child(rows(
+                        p,
+                        options
+                            .into_iter()
+                            .map(|peer| {
+                                let id = peer.id;
+                                keyed(
+                                    id.0,
+                                    PeerRow::new(peer.clone()).on_press(move || {
+                                        chosen.set(Some(id));
+                                        open.set(false);
+                                    }),
+                                )
                             })
-                            .into_element()
-                    })
-                    .collect(),
-            )
+                            .collect(),
+                    ))
+                })
+                .maybe(narrow, |r| {
+                    r.child(hint(t!("governance-search-to-find-others"), p))
+                })
+                .map(failed, |r, why| r.child(hint(why, p)))
         });
         rect()
             .width(Size::fill())
@@ -134,9 +183,6 @@ impl Component for CheckAccessScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
-        let devices = use_load(|b| b.access_devices());
-        let peers = devices.state.read().ready().cloned().unwrap_or_default();
-        let candidates: Vec<Peer> = peers.clone();
         let (from, to) = (self.from, self.to);
         let from = use_state(|| from);
         let to = use_state(|| to);
@@ -145,29 +191,16 @@ impl Component for CheckAccessScreen {
             (Some(f), Some(t)) => b.explain(f, t, None, moment.read().clone()),
             _ => Box::pin(async { Err(crate::backend::BackendError::Unavailable) }),
         });
-        let pick = |state: State<Option<DeviceId>>, options: Vec<Peer>| {
-            let mut state = state;
-            OnSelect::new(move |i| {
-                if let Some(peer) = options.get(i) {
-                    state.set(Some(peer.id));
-                }
-            })
-        };
-        let selected = |id: Option<DeviceId>| peers.iter().find(|p| Some(p.id) == id).cloned();
         let now = matches!(*moment.read(), Moment::Now);
         let mut body = vec![
             DevicePicker {
                 label: t!("governance-from").into(),
-                selected: selected(*from.read()),
-                options: candidates.clone(),
-                on_pick: pick(from, candidates.clone()),
+                chosen: from,
             }
             .into_element(),
             DevicePicker {
                 label: t!("governance-to").into(),
-                selected: selected(*to.read()),
-                options: candidates.clone(),
-                on_pick: pick(to, candidates),
+                chosen: to,
             }
             .into_element(),
             ValueField {
@@ -312,6 +345,67 @@ impl Component for CheckAccessScreen {
     }
 }
 
+/// Rule chooser of the history: a searchable list until one is picked,
+/// then the pick, which opens the list again.
+#[derive(Clone, PartialEq)]
+struct RulePicker {
+    chosen: State<Option<(RuleId, String)>>,
+}
+
+impl Component for RulePicker {
+    fn render(&self) -> impl IntoElement {
+        let p = use_look().palette;
+        let mut chosen = self.chosen;
+        let query = use_state(String::new);
+        let rules =
+            use_load(move |b| b.rules_list(RuleFilter::All, query.read().trim().to_lowercase()));
+        let icon = |accent| ListLead::Icon {
+            icon: IconName::ShieldCheck,
+            accent,
+        };
+        let el = rect().width(Size::fill()).spacing(6.);
+        if let Some((_, name)) = &*chosen.read() {
+            let pick = ListRow::new(icon(true), name.clone())
+                .line(t!("governance-choose-another-rule"))
+                .on_press(move || chosen.set(None));
+            return el.child(rows(p, vec![pick.into_element()]));
+        }
+        el.child(SearchField::new(
+            query,
+            t!("rules-search-rules-groups-or-people"),
+        ))
+        .children(loaded(
+            &rules.state.read(),
+            p,
+            move || rules.reload(),
+            |list| {
+                if list.rules.is_empty() {
+                    let wanted = query.read().trim().to_owned();
+                    let why = if wanted.is_empty() {
+                        t!("governance-no-rules-yet").to_owned()
+                    } else {
+                        t!("admin-nothing-matches", read = wanted)
+                    };
+                    return vec![hint(why, p).into_element()];
+                }
+                let items = list
+                    .rules
+                    .iter()
+                    .map(|rule| {
+                        let (id, name) = (rule.id, rule.name.clone());
+                        keyed(
+                            id.0,
+                            ListRow::new(icon(false), name.clone())
+                                .on_press(move || chosen.set(Some((id, name.clone())))),
+                        )
+                    })
+                    .collect();
+                vec![rows(p, items).into_element()]
+            },
+        ))
+    }
+}
+
 /// P20 Historial de reglas.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct HistoryScreen;
@@ -321,12 +415,14 @@ impl Component for HistoryScreen {
         let p = use_look().palette;
         let store = use_store();
         let mut filter = use_state(|| 0_usize);
-        let history = use_load(move |b| {
-            b.history(match *filter.read() {
-                1 => HistoryFilter::Mine,
-                2 => HistoryFilter::Rule(RuleId(2)),
+        let chosen = use_state(|| None::<(RuleId, String)>);
+        let history = use_pages(move |b, shown: &[PolicyVersion]| {
+            let filter = match (*filter.read(), &*chosen.read()) {
+                (1, _) => HistoryFilter::Mine,
+                (2, Some((rule, _))) => HistoryFilter::Rule(*rule),
                 _ => HistoryFilter::All,
-            })
+            };
+            b.history(filter, shown.last().map(|v| v.version))
         });
         let current = *filter.read();
         let mut chips = rect()
@@ -353,12 +449,22 @@ impl Component for HistoryScreen {
             );
         }
         let mut body = vec![chips.into_element()];
+        if current == 2 {
+            body.push(RulePicker { chosen }.into_element());
+            if chosen.read().is_none() {
+                return page(
+                    StackHeader::new(t!("governance-rule-history"), store.back_action()),
+                    body,
+                    None,
+                );
+            }
+        }
         body.extend(loaded(
             &history.state.read(),
             p,
             move || history.reload(),
-            |list| {
-                if list.is_empty() {
+            |page| {
+                if page.items.is_empty() {
                     return vec![
                         EmptyState::new(
                             IconName::Clock,
@@ -368,7 +474,8 @@ impl Component for HistoryScreen {
                         .into_element(),
                     ];
                 }
-                let items = list
+                let items = page
+                    .items
                     .iter()
                     .map(|v| {
                         let version = v.version;
@@ -398,10 +505,10 @@ impl Component for HistoryScreen {
                         .into_element()
                     })
                     .collect();
-                vec![
-                    rows(p, items).into_element(),
-                    hint(t!("governance-one-version-per-change-they-re"), p).into_element(),
-                ]
+                let mut out = vec![rows(p, items).into_element()];
+                out.extend(show_more(history));
+                out.push(hint(t!("governance-one-version-per-change-they-re"), p).into_element());
+                out
             },
         ));
         page(

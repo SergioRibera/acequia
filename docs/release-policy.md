@@ -70,12 +70,12 @@ machines.
 
 ## Rust version
 
-The project builds with the toolchain `rust-toolchain.toml` and the flake
-pin; that is the only one CI tests. `Cargo.toml` declares `rust-version`
-1.89 (1.94 for the coordinator), and **1.89 is known to be wrong**: cargo
-1.89 cannot parse `crates/acequia-tunnel/Cargo.toml`. Until it is
-corrected and a CI job checks it, treat the pinned toolchain as the
-requirement. Raising the minimum is a minor change.
+The minimum is 1.95, declared once in the workspace's `Cargo.toml` and
+inherited by every package; the code's `if let` guards set it, and sqlx,
+the coordinator's database layer, needs 1.94. CI builds the coordinator, the client service and the command line
+with exactly that version. Everything else, tests, lints and releases
+included, uses the toolchain `rust-toolchain.toml` and the flake pin.
+Raising the minimum is a minor change.
 
 ## Cadence
 

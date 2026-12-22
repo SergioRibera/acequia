@@ -31,7 +31,6 @@ invites-in-days = In { $n } days
 invites-someone-already-on-network = Someone already on the network
 invites-adds-device-to-existing-person = Adds a device to an existing person.
 invites-search-people = Search people
-invites-of-people = { $count } of { $total } people
 invites-new-person-with-name = New person with a name
 invites-creates-provisional-user-if-they-sign = Creates a provisional user; if they sign in later, they keep their devices.
 invites-name = Name

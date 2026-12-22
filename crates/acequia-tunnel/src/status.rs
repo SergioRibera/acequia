@@ -14,12 +14,14 @@ use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use acequia_core::control::Reauthentication;
 use acequia_core::control::admin::Notice;
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgId, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
+use acequia_ipc::updates::UpdateStatus;
 use acequia_ipc::{
     BlocklistStatus, DnsStats, DnsStatus, Event, ExitNodeInfo, ExitStatus, IpcError, JoinError,
     LoginState, NetmapInfo, Networks, PeerInfo, PeerPage, Pong, PostureState, Preferences,
@@ -211,6 +213,9 @@ pub struct Shared {
     probe: RwLock<Option<Arc<dyn TunnelProbe>>>,
     coordinator: RwLock<Option<SocketAddr>>,
     posture: RwLock<PostureState>,
+    updates: RwLock<UpdateStatus>,
+    /// The driver is in the middle of something a restart would undo.
+    unsettled: AtomicBool,
     reauthentication: RwLock<Reauthentication>,
     resolver: Arc<Resolver>,
     dns_history: crate::dns_history::DnsHistory,
@@ -249,6 +254,8 @@ impl Shared {
             probe: RwLock::new(None),
             coordinator: RwLock::new(None),
             posture: RwLock::default(),
+            updates: RwLock::default(),
+            unsettled: AtomicBool::new(false),
             reauthentication: RwLock::default(),
             resolver,
             dns_history,
@@ -455,6 +462,39 @@ impl Shared {
         self.publish_account(&Event::Posture(Box::new(state)), |topics| topics.posture);
     }
 
+    /// What is known about updates.
+    pub fn updates(&self) -> UpdateStatus {
+        read(&self.updates).clone()
+    }
+
+    /// Changes what is known about updates and tells state subscribers
+    /// when it changed.
+    pub fn update_updates(&self, change: impl FnOnce(&mut UpdateStatus)) {
+        let status = {
+            let mut updates = write(&self.updates);
+            let before = updates.clone();
+            change(&mut updates);
+            if *updates == before {
+                return;
+            }
+            updates.clone()
+        };
+        self.publish(&Event::UpdatesChanged(Box::new(status)), |topics| {
+            topics.state
+        });
+    }
+
+    /// Records whether the driver is in the middle of something a restart
+    /// of the service would undo (a registration, a network switch).
+    pub fn set_unsettled(&self, unsettled: bool) {
+        self.unsettled.store(unsettled, Ordering::Relaxed);
+    }
+
+    /// Whether a restart now would undo something under way.
+    pub fn unsettled(&self) -> bool {
+        self.unsettled.load(Ordering::Relaxed)
+    }
+
     /// Hands a coordinator notice to the subscribers allowed to read it.
     pub fn publish_notice(&self, notice: Notice) {
         self.publish_account(&Event::Notice(Box::new(notice)), |topics| topics.notices);
@@ -552,6 +592,8 @@ impl Shared {
         *write(&self.peers) = Arc::default();
         write(&self.online).clear();
         self.update(|core| core.locked = false);
+        // The rules asking for a version were that network's.
+        self.update_updates(|updates| updates.required = None);
     }
 
     /// Whether the organization keeps the active network's connection on.

@@ -17,15 +17,15 @@ topic you are about to change.
 | [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 19 |
 | [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 12 |
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 11 |
-| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 22 |
+| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 23 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 7 |
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 8 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 13 |
-| [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 9 |
-| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 14 |
-| [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 4 |
-| [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 7 |
-| [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 8 |
+| [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 10 |
+| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 17 |
+| [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 5 |
+| [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 9 |
+| [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
 
 ## How to append
 
@@ -185,6 +185,7 @@ In each table, oldest first.
 | 2026-12-15 | [Engine hot path](data-plane.md#12-15-engine-hot-path) |
 | 2026-12-15 | [zudp 65ed39b and istmo 6a71e41; the staggered dial stays](data-plane.md#12-15-zudp-65ed39b-and-istmo-6a71e41) |
 | 2026-12-22 | [Relayed sessions look for a direct path at the peer's own addresses](data-plane.md#12-22-relayed-sessions-look-for-a-direct-path) |
+| 2026-12-22 | [The relay's budgets are the coordinator's configuration](data-plane.md#12-22-the-relays-budgets-are-configuration) |
 
 ### Exit nodes
 
@@ -242,6 +243,7 @@ In each table, oldest first.
 | 2026-12-21 | [Phones download blocklists, report posture and use exit nodes (docs/app-audit.md P1-3, P1-4, P1-5)](mobile.md#12-21-phones-download-blocklists-report-posture-and) |
 | 2026-12-21 | [The Android tunnel runs in a `:tunnel` process of its own; the app reaches it only through istmo-vpn's binder link](mobile.md#12-21-the-android-tunnel-runs-in-a) |
 | 2026-12-21 | [Phone round trips: the debug APK's Rust is optimized, the phone tunnel runs on one runtime worker; the rest is the phone's kernel](mobile.md#12-21-phone-round-trips) |
+| 2026-12-22 | [Android backs nothing of the app up, and a new phone starts clean](mobile.md#12-22-android-backs-nothing-up) |
 
 ### App interface
 
@@ -261,6 +263,9 @@ In each table, oldest first.
 | 2026-12-21 | [Accessibility of the app: names, states and live regions on every control, the keyboard alone, AA contrast, the system's text size and 48 dp targets; TalkBack through AccessKit's Android adapter. Closes G-5 of docs/production-readiness.md except what needs a device or a screen reader to verify](app.md#12-21-accessibility-of-the-app) |
 | 2026-12-22 | [A screen that cannot load shows a full-screen state, decided from the status before the error](app.md#12-22-a-screen-that-cannot-load-shows) |
 | 2026-12-22 | [Text from Android's on-screen keyboard reaches fields; screens appear whole on their first paint](app.md#12-22-text-from-androids-on-screen-keyboard) |
+| 2026-12-22 | [The end of a session says why and what to do next; supersedes M06 "Sesión expirada"](app.md#12-22-the-end-of-a-session-says-why) |
+| 2026-12-22 | [What the coordinator receives is accepted before the VPN dialog](app.md#12-22-what-the-coordinator-receives-is-accepted-before-the-vpn-dialog) |
+| 2026-12-22 | [Names are read by id and lists by page](app.md#12-22-names-are-read-by-id-and-lists-by-page) |
 
 ### Organization analytics
 
@@ -270,6 +275,7 @@ In each table, oldest first.
 | 2026-12-22 | [Organization analytics, phase 1 (DNS), per docs/analytics.md](analytics.md#12-22-organization-analytics-phase-1) |
 | 2026-12-22 | [Organization analytics, connectivity, traffic and policy (docs/analytics.md phase 2)](analytics.md#12-22-organization-analytics-connectivity-traffic-and-policy) |
 | 2026-12-22 | [Organization analytics, everything else (docs/analytics.md phase 3): exit nodes, posture, enrollment and identity, inventory and stability, administration and integrations, lock coverage, the relay per replica and per device, Parquet exports, and Q08 to Q12](analytics.md#12-22-organization-analytics-everything-else) |
+| 2026-12-22 | [Members are told every domain collected, each with its own start](analytics.md#12-22-members-are-told-every-domain) |
 
 ### Releases, packaging and CI
 
@@ -282,6 +288,8 @@ In each table, oldest first.
 | 2026-12-21 | [Operator documentation (P-6, C-7) and package install tests (S-5)](releases.md#12-21-operator-documentation) |
 | 2026-12-22 | [The Linux packages are linked against glibc 2.35 and declare it](releases.md#12-22-the-linux-packages-are-linked-against) |
 | 2026-12-22 | [The decision log lives in files by topic; SBOM, build provenance, release policy and community files](releases.md#12-22-the-decision-log-lives-in-files-by-topic) |
+| 2026-12-22 | [The minimum Rust is 1.95, declared once and checked](releases.md#12-22-the-minimum-rust-is-1-95-declared-once) |
+| 2026-12-22 | [Update notices and automatic installs](releases.md#12-22-updates) |
 
 ### Rejected paths
 

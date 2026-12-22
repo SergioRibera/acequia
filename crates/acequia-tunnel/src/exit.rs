@@ -125,7 +125,7 @@ pub struct FlowTimeouts {
 impl Default for FlowTimeouts {
     fn default() -> Self {
         Self {
-            tcp: Duration::from_secs(60 * 60),
+            tcp: Duration::from_hours(1),
             tcp_closing: Duration::from_secs(10),
             udp: Duration::from_secs(180),
             other: Duration::from_secs(30),

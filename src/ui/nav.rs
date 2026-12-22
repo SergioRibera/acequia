@@ -27,6 +27,17 @@ impl Tab {
     }
 }
 
+/// How a phone enters a network once the VPN was explained and accepted.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Entry {
+    /// An `aq-` invitation code.
+    Code(String),
+    /// Signing in with this identity provider.
+    Provider(String),
+    /// As a guest of an open network.
+    Guest,
+}
+
 /// Every screen that can sit on a stack.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Route {
@@ -62,6 +73,8 @@ pub enum Route {
     Diagnostics,
     /// M21b Compartir diagnóstico.
     ShareDiagnostics,
+    /// AC01 Actualizaciones.
+    Updates,
     /// Lo bloqueado: every name the DNS filter blocked on this device.
     DnsHistory,
     /// AS04 Ejecución en segundo plano (Android).
@@ -71,7 +84,7 @@ pub enum Route {
     JoinAddress,
     ChooseAccess(CoordinatorInfo),
     InviteCode,
-    VpnPermission,
+    VpnPermission(Entry),
     // Admin.
     Approvals,
     Invites,
@@ -217,7 +230,7 @@ impl Route {
                 | Self::JoinAddress
                 | Self::ChooseAccess(_)
                 | Self::InviteCode
-                | Self::VpnPermission
+                | Self::VpnPermission(_)
                 | Self::PickInviteTarget
                 | Self::PickInviteGroups
                 | Self::PickInviteExpiry

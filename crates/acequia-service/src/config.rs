@@ -83,6 +83,24 @@
 //! # the replies to the tunnel's own sockets need, and put the previous
 //! # values back afterwards. Off: the service only warns.
 //! loosen_rp_filter = false
+//!
+//! [update]
+//! # Read the release manifest about once a day and tell about newer
+//! # versions.
+//! check = true
+//! # Where it is; its signature is at the same address plus ".sig". The
+//! # keys it is checked against are part of the build.
+//! manifest_url = "https://github.com/SergioRibera/acequia/releases/latest/download/latest.json"
+//! # Install new versions with the system's package manager, restarting the
+//! # service. Needs a build with a release key and an installation from the
+//! # release's packages.
+//! automatic = false
+//! # Hours between seeing a version and installing it by itself; a version
+//! # the organization's rules require is installed at once.
+//! delay_hours = 24
+//! # Download from private addresses and over plain http too, for a mirror
+//! # inside the network.
+//! from_private = false
 //! ```
 //!
 //! Environment variables use `__` for nesting:
@@ -97,6 +115,7 @@ use std::time::Duration;
 use acequia_core::{CoordinatorKey, DeviceName, DnsNameError};
 use acequia_dns::Destinations;
 use acequia_ipc::CoordinatorTarget;
+use acequia_tunnel::update::UpdateConfig;
 use confex::{
     CliSource, ConfigLoader, ConfigSchema, ConfigValue, EnvSource, FileSource, LoadError,
     TomlFormat,
@@ -160,6 +179,27 @@ pub struct Config {
     /// Exit nodes: serving as one, and using one.
     #[config(merge = "deep")]
     pub exit: ExitConfig,
+    /// Updates of acequia itself.
+    #[config(merge = "deep")]
+    pub update: UpdateSection,
+}
+
+/// `[update]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdateSection {
+    /// Look for newer versions about once a day. Default: true.
+    pub check: Option<bool>,
+    /// The release manifest. Default: the build's.
+    pub manifest_url: Option<String>,
+    /// Install them without being asked. Default: false.
+    pub automatic: Option<bool>,
+    /// Hours between seeing a version and installing it by itself, 0 to
+    /// 720. Default: 24.
+    pub delay_hours: Option<u32>,
+    /// Download from private addresses and over plain http too. Default:
+    /// false.
+    pub from_private: Option<bool>,
 }
 
 /// `[exit]` section.
@@ -508,6 +548,8 @@ pub struct Settings {
     pub dataplane: ZudpSettings,
     /// Exit nodes.
     pub exit: ExitSettings,
+    /// Updates of acequia itself.
+    pub update: UpdateConfig,
 }
 
 impl Config {
@@ -585,9 +627,11 @@ impl Config {
         }
         let dataplane = self.dataplane.resolve()?;
         let exit = self.exit.resolve()?;
+        let state_dir = self.state_dir.unwrap_or_else(|| paths.state_dir.clone());
+        let update = self.update.resolve(state_dir.clone())?;
         Ok(Settings {
             log: self.log.unwrap_or_else(|| "info".to_owned()),
-            state_dir: self.state_dir.unwrap_or_else(|| paths.state_dir.clone()),
+            state_dir,
             cache_dir: self.cache_dir.unwrap_or_else(|| paths.cache_dir.clone()),
             device_name,
             coordinator,
@@ -616,6 +660,39 @@ impl Config {
                 .unwrap_or_else(acequia_session::default_outbound_budget),
             dataplane,
             exit,
+            update,
+        })
+    }
+}
+
+impl UpdateSection {
+    fn resolve(self, state_dir: PathBuf) -> Result<UpdateConfig, ConfigError> {
+        let defaults = UpdateConfig::new(state_dir);
+        let from_private = self.from_private.unwrap_or(false);
+        let manifest_url = self.manifest_url.unwrap_or(defaults.manifest_url);
+        if !(manifest_url.starts_with("https://")
+            || from_private && manifest_url.starts_with("http://"))
+        {
+            return Err(ConfigError::OutOfRange {
+                key: "update.manifest_url",
+                expected: "an https:// address (http:// only with update.from_private)",
+            });
+        }
+        let delay_hours = self.delay_hours.unwrap_or(24);
+        if delay_hours > 720 {
+            return Err(ConfigError::OutOfRange {
+                key: "update.delay_hours",
+                expected: "between 0 and 720",
+            });
+        }
+        Ok(UpdateConfig {
+            // A build updated by a store never looks, whatever is asked.
+            check: defaults.check && self.check.unwrap_or(true),
+            manifest_url,
+            automatic: self.automatic.unwrap_or(false),
+            delay: Duration::from_secs(u64::from(delay_hours) * 60 * 60),
+            from_private,
+            ..defaults
         })
     }
 }
@@ -755,6 +832,47 @@ mod tests {
             settings.exit.socket_bypass(),
             SocketBypassConfig::default().loosen_rp_filter(true)
         );
+    }
+
+    #[test]
+    fn updates_are_told_and_not_installed_by_default() {
+        let root = Path::new("/srv");
+        let update = Config::default().resolve(&paths(root)).unwrap().update;
+        assert!(update.check);
+        assert!(!update.automatic);
+        assert!(!update.from_private);
+        assert_eq!(update.delay, Duration::from_hours(24));
+        assert_eq!(update.state_dir, root.join("lib"));
+
+        let with = |section: UpdateSection| section.resolve(root.to_owned());
+        let plain = UpdateSection {
+            manifest_url: Some("http://192.0.2.1/latest.json".to_owned()),
+            ..UpdateSection::default()
+        };
+        assert!(matches!(
+            with(plain.clone()),
+            Err(ConfigError::OutOfRange {
+                key: "update.manifest_url",
+                ..
+            })
+        ));
+        assert!(
+            with(UpdateSection {
+                from_private: Some(true),
+                ..plain
+            })
+            .is_ok()
+        );
+        assert!(matches!(
+            with(UpdateSection {
+                delay_hours: Some(721),
+                ..UpdateSection::default()
+            }),
+            Err(ConfigError::OutOfRange {
+                key: "update.delay_hours",
+                ..
+            })
+        ));
     }
 
     #[test]

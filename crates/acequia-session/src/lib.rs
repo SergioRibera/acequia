@@ -221,7 +221,7 @@ impl SessionConfig {
             max_netmap_bytes: DEFAULT_MAX_NETMAP_BYTES,
             outbound_budget: default_outbound_budget(),
             max_on_demand: 4_096,
-            on_demand_idle: Duration::from_secs(30 * 60),
+            on_demand_idle: Duration::from_mins(30),
             negative_lookup_ttl: Duration::from_secs(30),
             compact: cfg!(any(target_os = "android", target_os = "ios")),
             socket_hook: None,

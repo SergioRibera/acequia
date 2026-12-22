@@ -23,6 +23,7 @@ mod format;
 pub mod network;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod sign_in;
+pub mod update;
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -273,6 +274,13 @@ pub enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Updates of acequia: the version running, a newer one, and what this
+    /// installation can do about it.
+    Update {
+        /// Without one, what the service knows already.
+        #[command(subcommand)]
+        command: Option<UpdateCommand>,
+    },
     /// Administer the organization: access rules, change requests, access
     /// checks and roles, as this device's owner.
     Admin {
@@ -280,6 +288,16 @@ pub enum Command {
         #[command(subcommand)]
         command: admin::AdminCommand,
     },
+}
+
+/// Update commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum UpdateCommand {
+    /// Look for a newer version now (administrators and the operator).
+    Check,
+    /// Have the service install the newer version it found
+    /// (administrators). It restarts and restores the connection.
+    Install,
 }
 
 /// Exit-node commands.
@@ -393,6 +411,9 @@ pub enum CliError {
     /// The coordinator refused an admin command.
     #[error("{0}")]
     Refused(String),
+    /// An update was not found or not installed.
+    #[error("{0}")]
+    Update(String),
     /// Writing a file failed.
     #[error("cannot write {}", path.display())]
     WriteFile {
@@ -551,6 +572,7 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
                 None => write(out, &text),
             }
         }
+        Command::Update { command } => update::run(&client, command, out),
         Command::Admin { command } => write(out, &admin::run(&client, command)?),
         Command::Network { command } => write(out, &network::run(&client, command)?),
         Command::Exit { command } => write(out, &exit(&client, command)?),

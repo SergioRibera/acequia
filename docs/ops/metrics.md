@@ -77,6 +77,7 @@ All names start with `acequia_coordinator_`. Counters end in `_total`.
 | `replicas` | gauge | | Live replicas registered (0 without `serve.advertise`) |
 | `replica_links` | gauge | | Links up to other replicas; should be `replicas - 1` |
 | `relay_clients` | gauge | | Devices whose key may use this replica's relay |
+| `relay_budget_bytes_per_second` | gauge | `scope` = `device`, `address`, `total` | The relay's configured budgets (`[relay]`); compare `rate(relay_forwarded_bytes_total)` with `total` |
 | `relay_forwarded_packets_total`, `relay_forwarded_bytes_total` | counter | | What the relay carried |
 | `relay_dropped_total` | counter | `reason` = `rate_limited`, `oversize`, `unreachable`, `denied` | Relay frames not carried |
 | `relay_sessions_evicted_total`, `relay_introductions_total` | counter | | Relay table pressure, hole-punching introductions |

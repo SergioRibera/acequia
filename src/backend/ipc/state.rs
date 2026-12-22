@@ -2,14 +2,16 @@
 //! use for the coordinator's ids, the directory names rules and requests
 //! are shown with, and who the device's owner is.
 
-use acequia_core::control::Reauthentication;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use acequia_core::control::Reauthentication;
 use acequia_core::control::admin::{
-    DeviceView, ExitNodeView, GroupView, Role, RoleMember, UserView, WhoAmI,
+    DeviceView, DirectoryCounts, DirectoryEntries, DirectoryRefs, ExitNodeView, GroupEntry,
+    GroupView, RESOLVE_MAX, Role, RoleMember, UserView, WhoAmI,
 };
 use acequia_core::{ChangeRequestId, ClientVersion, InviteId, RuleId, ShareId};
 
@@ -114,17 +116,58 @@ impl Ids {
     }
 }
 
-/// Directory names and counts, read page by page.
+/// Ids of directory entries.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Refs {
+    pub(super) users: BTreeSet<acequia_core::UserId>,
+    pub(super) groups: BTreeSet<acequia_core::GroupId>,
+    pub(super) devices: BTreeSet<acequia_core::DeviceId>,
+}
+
+impl Refs {
+    #[must_use]
+    pub(super) fn is_empty(&self) -> bool {
+        self.users.is_empty() && self.groups.is_empty() && self.devices.is_empty()
+    }
+
+    /// Takes the next ids to ask for, as many as one request names;
+    /// `None` once there are none left.
+    pub(super) fn next(&mut self) -> Option<DirectoryRefs> {
+        fn take<T: Ord>(from: &mut BTreeSet<T>, room: &mut usize) -> Vec<T> {
+            let taken: Vec<T> = std::iter::from_fn(|| from.pop_first())
+                .take(*room)
+                .collect();
+            *room = room.saturating_sub(taken.len());
+            taken
+        }
+        let mut room = RESOLVE_MAX;
+        let refs = DirectoryRefs {
+            users: take(&mut self.users, &mut room),
+            groups: take(&mut self.groups, &mut room),
+            devices: take(&mut self.devices, &mut room),
+        };
+        (!refs.is_empty()).then_some(refs)
+    }
+}
+
+/// The part of the organization's directory the screens showed lately.
+///
+/// Entries are read by id when something names them: a lookup of an entry
+/// not here notes the id as wanted, the backend reads what is wanted and
+/// converts again ([`super::admin::Admin::names`]). An organization of any
+/// size costs what its screens show.
 #[derive(Debug, Default)]
 pub(super) struct Directory {
-    pub(super) users: HashMap<acequia_core::UserId, UserView>,
-    pub(super) groups: HashMap<acequia_core::GroupId, GroupView>,
-    pub(super) devices: HashMap<acequia_core::DeviceId, DeviceView>,
+    users: HashMap<acequia_core::UserId, UserView>,
+    groups: HashMap<acequia_core::GroupId, GroupEntry>,
+    devices: HashMap<acequia_core::DeviceId, DeviceView>,
+    /// Ids the coordinator answered nothing for: what they named no longer
+    /// exists.
+    missing: Refs,
+    wanted: RefCell<Refs>,
     pub(super) exits: HashMap<acequia_core::DeviceId, ExitNodeView>,
     pub(super) roles: Vec<RoleMember>,
-    /// Every page was read (no listing hit the page cap): an id not found
-    /// names something that no longer exists.
-    pub(super) complete: bool,
+    pub(super) counts: DirectoryCounts,
     pub(super) loaded: Option<Instant>,
 }
 
@@ -134,41 +177,108 @@ impl Directory {
         self.loaded.is_some_and(|at| at.elapsed() < DIRECTORY_TTL)
     }
 
+    /// The person `id`; wanted when not read yet.
+    #[must_use]
+    pub(super) fn user(&self, id: acequia_core::UserId) -> Option<&UserView> {
+        let found = self.users.get(&id);
+        if found.is_none() && !self.missing.users.contains(&id) {
+            self.wanted.borrow_mut().users.insert(id);
+        }
+        found
+    }
+
+    /// The group `id`; wanted when not read yet.
+    #[must_use]
+    pub(super) fn group(&self, id: acequia_core::GroupId) -> Option<&GroupView> {
+        self.group_entry(id).map(|entry| &entry.group)
+    }
+
+    fn group_entry(&self, id: acequia_core::GroupId) -> Option<&GroupEntry> {
+        let found = self.groups.get(&id);
+        if found.is_none() && !self.missing.groups.contains(&id) {
+            self.wanted.borrow_mut().groups.insert(id);
+        }
+        found
+    }
+
+    /// The device `id`; wanted when not read yet.
+    #[must_use]
+    pub(super) fn device(&self, id: acequia_core::DeviceId) -> Option<&DeviceView> {
+        let found = self.devices.get(&id);
+        if found.is_none() && !self.missing.devices.contains(&id) {
+            self.wanted.borrow_mut().devices.insert(id);
+        }
+        found
+    }
+
+    /// Whether the coordinator said there is no such person.
+    #[must_use]
+    pub(super) fn lacks_user(&self, id: acequia_core::UserId) -> bool {
+        self.missing.users.contains(&id)
+    }
+
+    /// Whether the coordinator said there is no such group.
+    #[must_use]
+    pub(super) fn lacks_group(&self, id: acequia_core::GroupId) -> bool {
+        self.missing.groups.contains(&id)
+    }
+
+    /// Whether the coordinator said there is no such device.
+    #[must_use]
+    pub(super) fn lacks_device(&self, id: acequia_core::DeviceId) -> bool {
+        self.missing.devices.contains(&id)
+    }
+
+    /// The ids looked up and not found since the last call.
+    #[must_use]
+    pub(super) fn take_wanted(&self) -> Refs {
+        self.wanted.take()
+    }
+
+    /// Records the coordinator's answer to `asked`.
+    pub(super) fn learn(&mut self, asked: DirectoryRefs, found: DirectoryEntries) {
+        self.missing.users.extend(asked.users);
+        self.missing.groups.extend(asked.groups);
+        self.missing.devices.extend(asked.devices);
+        for user in found.users {
+            self.missing.users.remove(&user.id);
+            self.users.insert(user.id, user);
+        }
+        for entry in found.groups {
+            self.missing.groups.remove(&entry.group.id);
+            self.groups.insert(entry.group.id, entry);
+        }
+        for device in found.devices {
+            self.missing.devices.remove(&device.id);
+            self.devices.insert(device.id, device);
+        }
+    }
+
     #[must_use]
     pub(super) fn user_name(&self, id: acequia_core::UserId) -> String {
-        self.users
-            .get(&id)
+        self.user(id)
             .map_or_else(|| short(&id.to_string()), |user| user.name.clone())
     }
 
     #[must_use]
     pub(super) fn device_name(&self, id: acequia_core::DeviceId) -> String {
-        self.devices.get(&id).map_or_else(
-            || {
-                self.exits
-                    .get(&id)
-                    .map_or_else(|| short(&id.to_string()), |exit| exit.name.to_string())
-            },
-            |device| device.name.to_string(),
-        )
+        if let Some(exit) = self.exits.get(&id) {
+            return exit.name.to_string();
+        }
+        self.device(id)
+            .map_or_else(|| short(&id.to_string()), |device| device.name.to_string())
     }
 
     #[must_use]
     pub(super) fn group_name(&self, id: acequia_core::GroupId) -> String {
-        self.groups
-            .get(&id)
+        self.group(id)
             .map_or_else(|| short(&id.to_string()), |group| group.name.clone())
     }
 
     /// People in a group directly.
     #[must_use]
     pub(super) fn people_in(&self, group: acequia_core::GroupId) -> u32 {
-        let count = self
-            .users
-            .values()
-            .filter(|user| user.groups.contains(&group))
-            .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+        self.group_entry(group).map_or(0, |entry| entry.people)
     }
 
     /// Members of `role`.
@@ -304,6 +414,56 @@ impl Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn org() -> acequia_core::OrgId {
+        acequia_core::OrgId::from([7; 32])
+    }
+
+    fn user(n: u16) -> acequia_core::UserId {
+        let mut id = [0; 16];
+        id[..2].copy_from_slice(&n.to_be_bytes());
+        acequia_core::UserId::new(org(), acequia_core::LocalId::from(id))
+    }
+
+    #[test]
+    fn a_lookup_wants_an_entry_until_it_is_answered() {
+        let mut dir = Directory::default();
+        assert_eq!(dir.user_name(user(1)).len(), 8, "its short id meanwhile");
+        let _ = dir.user_name(user(2));
+        let asked = dir.take_wanted().next().unwrap();
+        assert_eq!(asked.users, [user(1), user(2)]);
+        assert!(!dir.lacks_user(user(2)), "not asked yet");
+        dir.learn(
+            asked,
+            DirectoryEntries {
+                users: vec![UserView {
+                    id: user(1),
+                    name: "Ana".to_owned(),
+                    placeholder: false,
+                    roles: Vec::new(),
+                    groups: Vec::new(),
+                    devices: 0,
+                }],
+                ..DirectoryEntries::default()
+            },
+        );
+        assert_eq!(dir.user_name(user(1)), "Ana");
+        assert!(dir.lacks_user(user(2)), "deleted");
+        let _ = dir.user_name(user(2));
+        assert!(dir.take_wanted().is_empty(), "nothing is asked twice");
+    }
+
+    #[test]
+    fn wanted_ids_are_asked_in_bounded_requests() {
+        let mut wanted = Refs {
+            users: (0..450).map(user).collect(),
+            ..Refs::default()
+        };
+        let sizes: Vec<usize> = std::iter::from_fn(|| wanted.next())
+            .map(|refs| refs.len())
+            .collect();
+        assert_eq!(sizes, [RESOLVE_MAX, RESOLVE_MAX, 50]);
+    }
 
     #[test]
     fn interned_ids_round_trip_and_start_at_one() {

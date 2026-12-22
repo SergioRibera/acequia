@@ -38,6 +38,7 @@ use acequia_ipc::{
 };
 use acequia_session::CoordinatorResolver;
 use acequia_tunnel::account::LoginCommand;
+use acequia_tunnel::update::Updates;
 use istmo_plugins::{AccessPolicy, PeerCredentials, Service, UserId};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
@@ -130,6 +131,7 @@ pub(crate) fn topics(bytes: &[u8]) -> Option<Topics> {
 #[derive(Debug, Clone)]
 pub struct IpcHandler {
     shared: Arc<Shared>,
+    updates: Arc<Updates>,
     commands: mpsc::Sender<Command>,
     runtime: Handle,
     denials: Arc<DenialLog>,
@@ -138,11 +140,13 @@ pub struct IpcHandler {
 impl IpcHandler {
     pub(crate) fn new(
         shared: Arc<Shared>,
+        updates: Arc<Updates>,
         commands: mpsc::Sender<Command>,
         runtime: Handle,
     ) -> Self {
         Self {
             shared,
+            updates,
             commands,
             runtime,
             denials: Arc::default(),
@@ -264,6 +268,12 @@ impl IpcHandler {
             Request::AnalyticsPreview => Ok(Reply::AnalyticsPreview(Box::new(
                 self.shared.analytics().preview(),
             ))),
+            Request::Updates => Ok(Reply::Updates(Box::new(self.updates.status()))),
+            Request::CheckUpdates => Ok(Reply::Updates(Box::new(self.updates.check()))),
+            Request::InstallUpdate { version } => {
+                tracing::info!(account = %caller.account(), %version, "update asked for");
+                self.updates.install(&version).map(|()| Reply::Done)
+            }
             Request::Diagnostics(request) => Ok(Reply::Diagnostics(Box::new(
                 self.shared.diagnostics(request, self.shared.host_report()),
             ))),

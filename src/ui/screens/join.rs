@@ -9,6 +9,7 @@
 use acequia_i18n::t;
 use freya::prelude::*;
 
+use super::disclosure::{self, fact};
 use super::page;
 use crate::backend::{
     BackendError, Enrollment, InviteInfo, InviteMembership, JoinProblem, PinnedKey,
@@ -671,85 +672,76 @@ impl Component for Permission {
         let store = use_store();
         let backend = use_backend();
         let org = self.invite.org();
-        let os = if cfg!(target_os = "ios") {
-            "iOS"
-        } else {
-            "Android"
-        };
-        let fact = |icon: IconName, title: String, body: &str| -> Element {
-            rect()
-                .horizontal()
-                .content(Content::flex())
-                .spacing(12.)
-                .width(Size::fill())
-                .padding(14.)
-                .child(Icon::new(icon, 20., p.accent))
-                .child(
-                    rect()
-                        .width(Size::flex(1.))
-                        .spacing(2.)
-                        .child(text(title, 15., 600, p.ink).width(Size::fill()))
-                        .child(text(body.to_owned(), 13., 400, p.ink_muted).width(Size::fill())),
-                )
-                .into_element()
-        };
+        let platform = use_platform();
         let invite = self.invite.clone();
         let name = self.name.clone();
+        let mut body = vec![
+            rect().height(Size::px(16.)).into_element(),
+            rect()
+                .width(Size::px(64.))
+                .height(Size::px(64.))
+                .corner_radius(16.)
+                .background(p.accent_subtle)
+                .center()
+                .child(Icon::new(IconName::Lock, 30., p.accent_ink))
+                .into_element(),
+            text(t!("join-system-permission-is-missing"), 22., 600, p.ink).into_element(),
+            text(
+                t!(
+                    "join-to-reach-devices-of-acequia-creates",
+                    org = org,
+                    os = disclosure::os()
+                ),
+                16.,
+                400,
+                p.ink_muted,
+            )
+            .width(Size::fill())
+            .into_element(),
+        ];
+        body.extend(disclosure::received(&org, platform, p));
+        body.push(
+            rows(
+                p,
+                vec![
+                    fact(
+                        IconName::ShieldCheck,
+                        t!("join-only-traffic-to-goes-through-acequia", org = org),
+                        t!("join-rest-of-internet-goes-out-as"),
+                        p,
+                    ),
+                    fact(
+                        IconName::Eye,
+                        t!("join-acequia-doesn-t-read-what-you").into(),
+                        t!("join-traffic-is-encrypted-end-to-end"),
+                        p,
+                    ),
+                    fact(
+                        IconName::X,
+                        t!("join-you-can-disconnect-whenever-you-want").into(),
+                        t!("join-from-app-or-from-system-s"),
+                        p,
+                    ),
+                ],
+            )
+            .into_element(),
+        );
         page(
             StackHeader::new(t!("join-join-2", org = org), back(store)),
-            vec![
-                rect().height(Size::px(16.)).into_element(),
-                rect()
-                    .width(Size::px(64.))
-                    .height(Size::px(64.))
-                    .corner_radius(16.)
-                    .background(p.accent_subtle)
-                    .center()
-                    .child(Icon::new(IconName::Lock, 30., p.accent_ink))
-                    .into_element(),
-                text(t!("join-system-permission-is-missing"), 22., 600, p.ink).into_element(),
-                text(
-                    t!(
-                        "join-to-reach-devices-of-acequia-creates",
-                        org = org,
-                        os = os
-                    ),
-                    16.,
-                    400,
-                    p.ink_muted,
-                )
-                .width(Size::fill())
-                .into_element(),
-                rows(
-                    p,
-                    vec![
-                        fact(
-                            IconName::ShieldCheck,
-                            t!("join-only-traffic-to-goes-through-acequia", org = org),
-                            t!("join-rest-of-internet-goes-out-as"),
-                        ),
-                        fact(
-                            IconName::Eye,
-                            t!("join-acequia-doesn-t-read-what-you").into(),
-                            t!("join-traffic-is-encrypted-end-to-end"),
-                        ),
-                        fact(
-                            IconName::X,
-                            t!("join-you-can-disconnect-whenever-you-want").into(),
-                            t!("join-from-app-or-from-system-s"),
-                        ),
-                    ],
-                )
-                .into_element(),
-            ],
+            body,
             Some(
                 stack_bar(
                     vec![
-                        Btn::new(t!("join-continue"))
+                        Btn::new(t!("disclosure-accept"))
                             .fill()
                             .on_press(move || {
                                 start_join(store, &backend, invite.clone(), name.clone());
                             })
+                            .into_element(),
+                        Btn::new(t!("onboarding-not-now"))
+                            .ghost()
+                            .fill()
+                            .on_press(move || back(store).call())
                             .into_element(),
                     ],
                     p,
@@ -1051,7 +1043,7 @@ impl Component for Done {
         let store = use_store();
         let platform = use_platform();
         let org = self.invite.org();
-        let preview = crate::ui::store::use_load(|b| b.analytics_preview());
+        let preview = crate::ui::store::use_live_load(|b| b.analytics_preview());
         // Q20: what the network collects, right after registering.
         let disclosure = preview.state.read().ready().and_then(|preview| {
             let policy = preview.policy.as_ref().filter(|policy| policy.collects())?;
@@ -1059,19 +1051,26 @@ impl Component for Done {
                 rows(
                     p,
                     vec![
-                        crate::ui::kit::NavRow::new(
-                            IconName::Eye,
-                            t!(
-                                "analytics-join-line",
-                                what = crate::backend::collected_text(policy)
-                            ),
-                        )
-                        .on_press(move || {
-                            let mut join = store.join;
-                            join.set(Vec::new());
-                            store.go(crate::ui::nav::Route::AnalyticsPrivacy);
-                        })
-                        .into_element(),
+                        rect()
+                            .width(Size::fill())
+                            .padding((12., 14.))
+                            .child(crate::ui::kit::text(
+                                t!(
+                                    "analytics-join-line",
+                                    what = crate::backend::collected_text(policy)
+                                ),
+                                13.,
+                                400,
+                                p.ink_muted,
+                            ))
+                            .into_element(),
+                        crate::ui::kit::NavRow::new(IconName::Eye, t!("analytics-see-collected"))
+                            .on_press(move || {
+                                let mut join = store.join;
+                                join.set(Vec::new());
+                                store.go(crate::ui::nav::Route::AnalyticsPrivacy);
+                            })
+                            .into_element(),
                     ],
                 )
                 .into_element(),

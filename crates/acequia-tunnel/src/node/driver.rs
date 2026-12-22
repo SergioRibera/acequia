@@ -656,6 +656,9 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::ClearDnsHistory
             | Request::RecordDnsHistory { .. }
             | Request::AnalyticsPreview
+            | Request::Updates
+            | Request::CheckUpdates
+            | Request::InstallUpdate { .. }
             | Request::Reauthentication => Err(IpcError::Malformed),
         }
     }

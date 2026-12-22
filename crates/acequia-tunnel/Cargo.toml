@@ -16,8 +16,9 @@ workspace = true
 # Netmap fixtures and packet builders for the tests of crates built on this
 # one (the desktop service's).
 test-support = []
-# Download the blocklists the netmap pins (`blocklists`).
-fetch = ["acequia-dns/fetch"]
+# What the node downloads: the blocklists the netmap pins (`blocklists`)
+# and the release manifest (`update`).
+fetch = ["acequia-dns/fetch", "dep:base64", "dep:ed25519-dalek", "dep:semver", "dep:serde_json", "dep:sha2"]
 # The tunnel the OS runs on Android and iOS (`mobile::MobileTunnel`):
 # istmo-vpn's packet tunnel and its tokio device, istmo's state and cache
 # directories, blocklist downloads.
@@ -27,7 +28,7 @@ mobile = ["dep:istmo-core", "istmo-vpn/tunnel", "istmo-vpn/tokio", "fetch"]
 acequia-core.workspace = true
 # The stub's resolver: mesh records, split DNS, cache. Blocklist downloads
 # (`fetch`) only where the host enables them.
-acequia-dns            = { workspace = true, default-features = false }
+acequia-dns.workspace  = true
 # The node's control session with the coordinator.
 acequia-session.workspace = true
 # The read model answers the service API's messages (`Status`, `Peers`, …).
@@ -56,6 +57,12 @@ tracing-subscriber.workspace = true
 zudp.workspace         = true
 # The node key file text and secret are wiped once read.
 zeroize.workspace      = true
+# The signed release manifest and the packages it names (`fetch`).
+base64                 = { workspace = true, optional = true }
+ed25519-dalek          = { workspace = true, optional = true }
+semver                 = { workspace = true, optional = true }
+serde_json             = { workspace = true, optional = true }
+sha2                   = { workspace = true, optional = true }
 # The ongoing notification of phones, in the language the app shows.
 acequia-i18n.workspace = true
 

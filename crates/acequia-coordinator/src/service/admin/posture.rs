@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 
-use acequia_core::control::admin::{AccessEvent, Notice};
+use acequia_core::control::admin::{AccessEvent, AdminReply, Notice};
 use acequia_core::{
     CheckKind, DeviceId, MAX_POSTURE_VALUES, PostureCheck, PostureReport, PostureRequired, RuleId,
 };
@@ -192,6 +192,18 @@ impl<C: Clock> Coordinator<C> {
         }
         tracing::debug!(%device, "posture class changed");
         self.posture_notices(device, &before, &checks).await
+    }
+
+    /// The checks the enabled rules covering `device` require of it.
+    pub(super) async fn own_requirements(&self, device: DeviceId) -> Result<AdminReply, Error> {
+        let required = self
+            .on_snapshot(|snapshot| requirements(snapshot, device))
+            .await?;
+        let checks: BTreeSet<PostureCheck> = required
+            .into_iter()
+            .flat_map(|(_, checks)| checks)
+            .collect();
+        Ok(AdminReply::MyRequirements(checks.into_iter().collect()))
     }
 
     /// What the user of `device` hears when its class moves from `before`

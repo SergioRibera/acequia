@@ -110,3 +110,7 @@ governance-rules-not-applying = { $rules_affected } regla no aplica a este dispo
 governance-owner-in-groups = De { $owner }, en { $groups }
 governance-groups-joiner = {" "}y{" "}
 governance-on-suffix = {""} activo
+governance-search-devices = Buscar dispositivos
+governance-search-to-find-others = Estos son los primeros 50. Buscá para encontrar otros.
+governance-choose-another-rule = Elegir otra regla
+governance-no-rules-yet = Todavía no hay reglas.

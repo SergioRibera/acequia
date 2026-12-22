@@ -21,14 +21,17 @@
 //! session with it, so it cannot reflect traffic; zudp's per-key, per-
 //! network and node-wide budgets bound what each client costs.
 
+mod budget;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use acequia_core::{DeviceId, DevicePublicKey};
-use zudp::{HandshakeMode, KeyPolicy, Keypair, RawBytes, RelayLimits, Zudp, ZudpSocket};
+use zudp::{HandshakeMode, KeyPolicy, Keypair, RawBytes, Zudp, ZudpSocket};
 
+pub use self::budget::RelayBudget;
 use super::Router;
 use crate::metrics::Metrics;
 
@@ -149,6 +152,7 @@ pub(super) struct RelaySettings {
     /// Relay clients at once (one per node with a control session).
     pub(super) max_clients: usize,
     pub(super) peer_timeout: std::time::Duration,
+    pub(super) budget: RelayBudget,
 }
 
 impl Relay {
@@ -167,7 +171,7 @@ impl Relay {
             .security(keypair)
             .handshake_mode(HandshakeMode::IkOnly)
             .key_policy(KeyPolicy::AllowList)
-            .relay_node(RelayLimits::default(), |_: &[u8; 32], _: &[u8; 32]| false)
+            .relay_node(settings.budget.limits(), |_: &[u8; 32], _: &[u8; 32]| false)
             .max_peers(settings.max_clients)
             .peer_timeout(settings.peer_timeout)
             .keepalive_interval(settings.peer_timeout / 3)

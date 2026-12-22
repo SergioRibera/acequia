@@ -1194,7 +1194,7 @@ mod tests {
         );
 
         // Idle pairs are forgotten on both ends.
-        let actions = state.sweep(start + Duration::from_secs(31 * 60));
+        let actions = state.sweep(start + Duration::from_mins(31));
         assert_eq!(sent(&actions).len(), 1);
         assert_eq!(on_demand_events(&actions)[0].removed.len(), 3);
     }

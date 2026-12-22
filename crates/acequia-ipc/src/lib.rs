@@ -40,14 +40,17 @@ mod client;
 pub mod codec;
 pub mod diagnostics;
 pub mod dns_history;
+mod session_end;
 pub mod transport;
 pub mod tunnel;
 mod types;
+pub mod updates;
 
 use std::time::Duration;
 
 pub use client::{Client, ClientError, EventStream};
 pub use codec::{CodecError, PROTOCOL_VERSION};
+pub use session_end::SessionEnd;
 pub use types::{
     Access, BlocklistStatus, CoordinatorTarget, Dials, DnsStats, DnsStatus, Drops, EnrollRequest,
     EnrollTarget, EnrollmentView, Event, ExitNode, ExitNodeInfo, ExitServing, ExitStatus, ExitUse,

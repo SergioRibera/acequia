@@ -14,13 +14,10 @@ use super::super::convert::{Names, ago, now};
 use super::{Admin, unexpected, unknown};
 use crate::backend::types::{
     self as app, Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken,
-    NewWebhook, Paused, PendingToken, Role, Secret, Submitted, Token, TokenCall, TokenState,
+    NewWebhook, Page, Paused, PendingToken, Role, Secret, Submitted, Token, TokenCall, TokenState,
     TokenUse, Tokens, Webhook,
 };
 use crate::backend::{BackendError, Pending};
-
-/// Pages of tokens read at most (50 each; an organization holds 50 live).
-const TOKEN_PAGES: usize = 4;
 
 impl Admin {
     fn remote_token(&self, id: app::TokenId) -> Result<acequia_core::TokenId, BackendError> {
@@ -31,28 +28,35 @@ impl Admin {
         self.ctx.ids().webhooks.remote(id.0).ok_or_else(unknown)
     }
 
-    /// Every token the caller may list, newest first.
-    async fn all_tokens(&self) -> Result<Vec<core::TokenView>, BackendError> {
+    /// The tokens the caller may list that work or wait to be claimed,
+    /// newest first: an organization holds at most 50.
+    async fn live_tokens(&self) -> Result<Vec<core::TokenView>, BackendError> {
         let mut out: Vec<core::TokenView> = Vec::new();
-        let mut cursor = None;
-        for _ in 0..TOKEN_PAGES {
-            let AdminReply::Tokens(page) = self
-                .call(AdminCall::Tokens {
-                    state: None,
-                    cursor,
-                })
-                .await?
-            else {
-                return Err(unexpected());
-            };
-            let full = page.len() >= PAGE_MAX;
-            cursor = page.last().map(|t| t.id);
-            out.extend(page);
-            if !full {
-                break;
+        for state in [TokenState::Active, TokenState::Unclaimed] {
+            let mut cursor = None;
+            loop {
+                let page = self.token_page(Some(state), cursor).await?;
+                let full = page.len() >= PAGE_MAX;
+                cursor = page.last().map(|t| t.id);
+                out.extend(page);
+                if !full {
+                    break;
+                }
             }
         }
+        out.sort_by_key(|t| std::cmp::Reverse(t.created_at));
         Ok(out)
+    }
+
+    async fn token_page(
+        &self,
+        state: Option<TokenState>,
+        cursor: Option<acequia_core::TokenId>,
+    ) -> Result<Vec<core::TokenView>, BackendError> {
+        match self.call(AdminCall::Tokens { state, cursor }).await? {
+            AdminReply::Tokens(page) => Ok(page),
+            _ => Err(unexpected()),
+        }
     }
 
     /// Requests creating a token, the caller's and the ones they decide.
@@ -164,6 +168,7 @@ fn app_delivery(view: &core::DeliveryView) -> Delivery {
         duration_ms: view.duration_ms,
         error: view.error,
         excerpt: view.response_excerpt.clone(),
+        time: view.created_at,
         at: ago(view.created_at),
     }
 }
@@ -210,7 +215,7 @@ pub(in super::super) fn integrations(admin: &Admin) -> Pending<IntegrationsSumma
             Ok(AdminReply::Settings(settings)) => settings.people_admins_create_tokens,
             _ => false,
         };
-        let tokens = match a.all_tokens().await {
+        let tokens = match a.live_tokens().await {
             Ok(tokens) => tokens,
             Err(BackendError::Denied) => Vec::new(),
             Err(error) => return Err(error),
@@ -258,7 +263,7 @@ pub(in super::super) fn tokens(admin: &Admin) -> Pending<Tokens> {
         // its tokens, named by short ids.
         let _ = a.directory().await;
         let me = a.me().await?;
-        let tokens = a.all_tokens().await?;
+        let tokens = a.live_tokens().await?;
         let requests = a.token_requests().await?;
         Ok(a.names(None, |n| Tokens {
             tokens: tokens.iter().map(|t| app_token(n, t, me.user)).collect(),
@@ -273,7 +278,39 @@ pub(in super::super) fn tokens(admin: &Admin) -> Pending<Tokens> {
                     mine: request.author == me.user,
                 })
                 .collect(),
-        }))
+        })
+        .await)
+    })
+}
+
+/// A page of expired and revoked tokens, newest first, after `after`.
+pub(in super::super) fn past_tokens(
+    admin: &Admin,
+    after: Option<app::TokenId>,
+) -> Pending<Page<Token>> {
+    admin.run(async move |a| {
+        let _ = a.directory().await;
+        let me = a.me().await?;
+        let mut cursor = after.map(|id| a.remote_token(id)).transpose()?;
+        // The coordinator lists them among the live ones: read on until
+        // there is something to show.
+        loop {
+            let found = a.token_page(None, cursor).await?;
+            let more = found.len() >= PAGE_MAX;
+            cursor = found.last().map(|t| t.id);
+            let past: Vec<core::TokenView> = found
+                .into_iter()
+                .filter(|t| matches!(t.state, TokenState::Expired | TokenState::Revoked))
+                .collect();
+            if !past.is_empty() || !more {
+                let items = a
+                    .names(None, |n| {
+                        past.iter().map(|t| app_token(n, t, me.user)).collect()
+                    })
+                    .await;
+                return Ok(Page { items, more });
+            }
+        }
     })
 }
 
@@ -285,22 +322,54 @@ pub(in super::super) fn token(admin: &Admin, id: app::TokenId) -> Pending<Token>
         let AdminReply::Token(view) = a.call(AdminCall::Token { id }).await? else {
             return Err(unexpected());
         };
-        Ok(a.names(None, |n| app_token(n, &view, me.user)))
+        Ok(a.names(None, |n| app_token(n, &view, me.user)).await)
     })
 }
 
-pub(in super::super) fn token_activity(admin: &Admin, id: app::TokenId) -> Pending<Vec<TokenCall>> {
+/// What comes after `last` in a page of entries ordered by time: pages are
+/// cut by whole seconds, so the page asked for starts with the second of
+/// `last` and repeats what was already shown of it.
+fn after_last<T>(mut page: Vec<T>, is_last: impl Fn(&T) -> bool) -> Vec<T> {
+    match page.iter().position(is_last) {
+        Some(at) => page.split_off(at + 1),
+        None => page,
+    }
+}
+
+/// A page of a token's calls, newest first, after `after`.
+pub(in super::super) fn token_activity(
+    admin: &Admin,
+    id: app::TokenId,
+    after: Option<TokenCall>,
+) -> Pending<Page<TokenCall>> {
     admin.run(async move |a| {
         let id = a.remote_token(id)?;
-        let AdminReply::TokenActivity(calls) = a
-            .call(AdminCall::TokenActivity { id, before: None })
-            .await?
-        else {
-            return Err(unexpected());
+        let mut before = after.as_ref().map(|last| last.time.saturating_add(1));
+        let (calls, more) = loop {
+            let AdminReply::TokenActivity(calls) =
+                a.call(AdminCall::TokenActivity { id, before }).await?
+            else {
+                return Err(unexpected());
+            };
+            let more = calls.len() >= PAGE_MAX;
+            let calls = after_last(calls, |c| {
+                after
+                    .as_ref()
+                    .is_some_and(|last| last.request == c.request_id)
+            });
+            match &after {
+                // A page of one second, all of it shown: go before it.
+                Some(last) if calls.is_empty() && more && before > Some(last.time) => {
+                    before = Some(last.time);
+                }
+                _ => break (calls, more),
+            }
         };
-        Ok(calls
+        let items = calls
             .iter()
             .map(|c| TokenCall {
+                request: c.request_id.clone(),
+                time: c.at,
                 at: ago(c.at),
                 method: c.method.clone(),
                 route: c.route.clone(),
@@ -308,7 +377,8 @@ pub(in super::super) fn token_activity(admin: &Admin, id: app::TokenId) -> Pendi
                 error: c.error_code.clone(),
                 from: c.from.to_string(),
             })
-            .collect())
+            .collect();
+        Ok(Page { items, more })
     })
 }
 
@@ -340,7 +410,7 @@ pub(in super::super) fn create_token(
         match reply? {
             AdminReply::TokenCreated(core::TokenCreated::Active { token, secret }) => {
                 Ok(Created::Shown {
-                    item: Box::new(a.names(None, |n| app_token(n, &token, me.user))),
+                    item: Box::new(a.names(None, |n| app_token(n, &token, me.user)).await),
                     secret: Secret::new(secret.to_string()),
                 })
             }
@@ -387,7 +457,8 @@ pub(in super::super) fn webhooks(admin: &Admin) -> Pending<Vec<Webhook>> {
         };
         Ok(a.names(None, |n| {
             list.iter().map(|w| app_webhook(n, w, me.user)).collect()
-        }))
+        })
+        .await)
     })
 }
 
@@ -399,28 +470,40 @@ pub(in super::super) fn webhook(admin: &Admin, id: app::WebhookId) -> Pending<We
         let AdminReply::Webhook(view) = a.call(AdminCall::Webhook { id }).await? else {
             return Err(unexpected());
         };
-        Ok(a.names(None, |n| app_webhook(n, &view, me.user)))
+        Ok(a.names(None, |n| app_webhook(n, &view, me.user)).await)
     })
 }
 
+/// A page of a webhook's deliveries, newest first, after `after`.
 pub(in super::super) fn webhook_deliveries(
     admin: &Admin,
     id: app::WebhookId,
     state: Option<DeliveryState>,
-) -> Pending<Vec<Delivery>> {
+    after: Option<Delivery>,
+) -> Pending<Page<Delivery>> {
     admin.run(async move |a| {
         let id = a.remote_webhook(id)?;
-        let AdminReply::WebhookDeliveries(list) = a
-            .call(AdminCall::WebhookDeliveries {
-                id,
-                state,
-                before: None,
-            })
-            .await?
-        else {
-            return Err(unexpected());
+        let mut before = after.as_ref().map(|last| last.time.saturating_add(1));
+        let (found, more) = loop {
+            let AdminReply::WebhookDeliveries(found) = a
+                .call(AdminCall::WebhookDeliveries { id, state, before })
+                .await?
+            else {
+                return Err(unexpected());
+            };
+            let more = found.len() >= PAGE_MAX;
+            let found = after_last(found, |d| {
+                after.as_ref().is_some_and(|last| last.id == d.id)
+            });
+            match &after {
+                Some(last) if found.is_empty() && more && before > Some(last.time) => {
+                    before = Some(last.time);
+                }
+                _ => break (found, more),
+            }
         };
-        Ok(list.iter().map(app_delivery).collect())
+        let items = found.iter().map(app_delivery).collect();
+        Ok(Page { items, more })
     })
 }
 
@@ -457,7 +540,7 @@ pub(in super::super) fn create_webhook(
         match reply? {
             AdminReply::WebhookCreated(core::WebhookCreated::Active { webhook, secret }) => {
                 Ok(Created::Shown {
-                    item: Box::new(a.names(None, |n| app_webhook(n, &webhook, me.user))),
+                    item: Box::new(a.names(None, |n| app_webhook(n, &webhook, me.user)).await),
                     secret: Secret::new(secret.expose()),
                 })
             }
@@ -589,4 +672,17 @@ pub(in super::super) fn resume_webhook(admin: &Admin, id: app::WebhookId) -> Pen
             _ => Err(unexpected()),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::after_last;
+
+    #[test]
+    fn a_page_goes_on_after_the_last_entry_shown() {
+        // Entries of one second repeat when a page starts with it.
+        assert_eq!(after_last(vec!["d", "c", "b"], |e| *e == "c"), ["b"]);
+        assert_eq!(after_last(vec!["d", "c"], |e| *e == "c"), [""; 0]);
+        assert_eq!(after_last(vec!["b", "a"], |_| false), ["b", "a"]);
+    }
 }

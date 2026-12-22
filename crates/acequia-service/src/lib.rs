@@ -22,7 +22,8 @@
 //! persistent state ([`state`]), the control session (`acequia-session`),
 //! the IPC endpoint the app and the CLI use ([`ipc`], `acequia-ipc`) and
 //! the recent log lines it serves ([`logs`]), and the device posture it
-//! reports to the coordinator ([`posture`]).
+//! reports to the coordinator ([`posture`]). Updates are found by the tunnel
+//! core and installed with the host's package tool (`update`).
 
 #![forbid(unsafe_code)]
 
@@ -33,6 +34,7 @@ pub mod ipc;
 pub mod netconf;
 pub mod posture;
 pub mod state;
+mod update;
 
 // The tunnel core, under the paths this crate has always exposed.
 pub use acequia_tunnel::{dataplane, engine, exit, filter, logs, packet, translate};

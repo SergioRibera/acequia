@@ -18,8 +18,8 @@ mod support;
 use acequia_coordinator::Error;
 use acequia_coordinator::model::{Device, GroupName, UserName};
 use acequia_core::control::admin::{
-    AdminCall, AdminError, AdminEvent, AdminReply, Change, Effect, ExitState, InviteTargetSpec,
-    Member, Notice, RequestStatus, Role, RuleSpec, Selector, Submitted, Target,
+    AdminCall, AdminError, AdminEvent, AdminReply, Change, DirectoryRefs, Effect, ExitState,
+    InviteTargetSpec, Member, Notice, RequestStatus, Role, RuleSpec, Selector, Submitted, Target,
 };
 use acequia_core::control::{InviteRejection, RedeemInvite};
 use acequia_core::{ChangeRequestId, DeviceName, GroupId, InviteCode, UserId};
@@ -64,7 +64,140 @@ on_every_backend!(
     previews_are_kept_and_budgeted,
     submissions_are_budgeted,
     members_read_their_own_account_and_devices,
+    parts_of_a_large_directory_are_read_alone,
 );
+
+/// Screens over a large organization read the entries, members and
+/// devices they show and nothing else, page by page; nobody without a role
+/// reads any of it.
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
+async fn parts_of_a_large_directory_are_read_alone(h: Harness) {
+    let (olga, groups) = departments(&h, 1, 60).await;
+    let group = groups[0];
+    let printer = h.device("printer", "olga").await;
+    h.admin
+        .add_device_to_group(printer.id, group)
+        .await
+        .unwrap();
+    let gone = h.device("gone", "u0-0").await;
+    h.admin.revoke_device(gone.id).await.unwrap();
+    let person = h.admin.device("d0-0").await.unwrap();
+
+    let resolve = |users: &[UserId], groups: &[GroupId], devices: &[acequia_core::DeviceId]| {
+        AdminCall::Resolve(DirectoryRefs {
+            users: users.to_vec(),
+            groups: groups.to_vec(),
+            devices: devices.to_vec(),
+        })
+    };
+    let foreign = UserId::new(acequia_core::OrgId::from([7; 32]), person.owner.local());
+    let reply = call(
+        &h,
+        &olga,
+        resolve(&[person.owner, foreign], &[group], &[person.id, gone.id]),
+    )
+    .await
+    .unwrap();
+    let AdminReply::Resolved(found) = reply else {
+        panic!("not entries: {reply:?}");
+    };
+    assert_eq!(found.users.len(), 1, "another organization's id is unknown");
+    assert_eq!(found.users[0].name, "u0-0");
+    assert_eq!(found.users[0].devices, 1);
+    assert_eq!(found.users[0].groups, [group]);
+    assert_eq!(found.groups[0].group.name, "dept-0");
+    assert_eq!(
+        (found.groups[0].people, found.groups[0].group.devices),
+        (60, 61)
+    );
+    assert_eq!(
+        found.devices.len(),
+        2,
+        "a revoked device still has its name"
+    );
+
+    let AdminReply::DirectoryCounts(counts) =
+        call(&h, &olga, AdminCall::DirectoryCounts).await.unwrap()
+    else {
+        panic!("not counts");
+    };
+    assert_eq!((counts.users, counts.groups, counts.devices), (61, 1, 62));
+
+    let mut names = Vec::new();
+    loop {
+        let skip = u32::try_from(names.len()).unwrap();
+        let AdminReply::GroupMembers { members, total } =
+            call(&h, &olga, AdminCall::GroupMembers { group, skip })
+                .await
+                .unwrap()
+        else {
+            panic!("not members");
+        };
+        assert_eq!(total, 61);
+        if members.is_empty() {
+            break;
+        }
+        names.extend(members.into_iter().map(|member| member.name));
+    }
+    assert_eq!(names.len(), 61);
+    assert!(names.is_sorted() && names.contains(&"printer".to_owned()));
+
+    let AdminReply::Devices(devices) = call(
+        &h,
+        &olga,
+        AdminCall::UserDevices {
+            user: person.owner,
+            skip: 0,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("not devices");
+    };
+    let devices: Vec<&str> = devices.iter().map(|device| device.name.as_str()).collect();
+    assert_eq!(devices, ["d0-0"], "the revoked one is not held");
+
+    let AdminReply::DnsGroups(filtered) = call(&h, &olga, AdminCall::DnsGroups { skip: 0 })
+        .await
+        .unwrap()
+    else {
+        panic!("not groups");
+    };
+    assert_eq!(filtered, [], "no group filters anything");
+    h.admin
+        .apply_as_operator(Change::DnsAllowedDomains {
+            group,
+            domains: vec!["example.com".to_owned()],
+        })
+        .await
+        .unwrap();
+    let AdminReply::DnsGroups(filtered) = call(&h, &olga, AdminCall::DnsGroups { skip: 0 })
+        .await
+        .unwrap()
+    else {
+        panic!("not groups");
+    };
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].allowed_domains, ["example.com"]);
+
+    let many = vec![person.owner; acequia_core::control::admin::RESOLVE_MAX + 1];
+    assert!(matches!(
+        call(&h, &olga, resolve(&many, &[], &[])).await,
+        Err(AdminError::Invalid(_))
+    ));
+    for read in [
+        resolve(&[person.owner], &[], &[]),
+        AdminCall::DirectoryCounts,
+        AdminCall::GroupMembers { group, skip: 0 },
+        AdminCall::UserDevices {
+            user: person.owner,
+            skip: 0,
+        },
+        AdminCall::DnsGroups { skip: 0 },
+    ] {
+        assert_eq!(call(&h, &person, read).await, Err(AdminError::Forbidden));
+    }
+}
 
 /// Every member reads their own account and devices, and nobody else's;
 /// API tokens have no account to read.

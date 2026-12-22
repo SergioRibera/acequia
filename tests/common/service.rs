@@ -8,10 +8,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use acequia_core::control::admin::{
-    AdminCall, AdminError, AdminReply, Change, DeviceView, Effect, Explanation, Finding, GroupView,
-    Impact, InviteStatus, InviteView, Notice, OrgSettings, PendingDeviceView, PortRule, Preview,
-    Role, RoleMember, RuleKey, RuleSpec, RuleSummary, RuleView, ScheduleSpec, SearchHit, Selector,
-    Submitted, Target, UserView, Verdict, VersionView, WhoAmI,
+    AdminCall, AdminError, AdminReply, Change, DeviceView, DirectoryCounts, DirectoryEntries,
+    Effect, Explanation, Finding, GroupEntry, GroupMember, GroupView, Impact, InviteStatus,
+    InviteView, MemberView, Notice, OrgSettings, PAGE_MAX, PendingDeviceView, PortRule, Preview,
+    RESOLVE_MAX, Role, RoleMember, RuleKey, RuleSpec, RuleSummary, RuleView, ScheduleSpec,
+    SearchHit, Selector, Submitted, Target, UserView, Verdict, VersionView, WhoAmI,
 };
 use acequia_core::{
     DeviceId, DeviceName, GroupId, InviteCode, InviteId, LocalId, OrgDomain, OrgId, PortRange,
@@ -77,6 +78,10 @@ pub struct World {
     pub dns_delay: Option<std::time::Duration>,
     /// `Up` and `Down` are refused with this reason.
     pub up_refused: Option<String>,
+    /// People in the organization besides Alice.
+    pub crowd: u16,
+    /// Directory entries read by id.
+    pub resolved: usize,
 }
 
 /// The organization of the second saved network.
@@ -143,6 +148,59 @@ pub fn tablet() -> DeviceId {
     id(8)
 }
 
+/// The `n`th person of the crowd ([`World::crowd`]).
+pub fn person(n: u16) -> UserId {
+    let mut id = [0xc0; 16];
+    id[..2].copy_from_slice(&n.to_be_bytes());
+    UserId::new(alice().org(), LocalId::from(id))
+}
+
+fn groups() -> Vec<GroupView> {
+    [(devs(), "devs", false), (admins(), "admins", true)]
+        .into_iter()
+        .map(|(id, name, owner_only)| GroupView {
+            id,
+            name: name.to_owned(),
+            parents: Vec::new(),
+            devices: 1,
+            owner_only,
+        })
+        .collect()
+}
+
+fn devices() -> Vec<DeviceView> {
+    [(laptop(), "laptop"), (db(), "db")]
+        .into_iter()
+        .map(|(id, name)| DeviceView {
+            id,
+            name: DeviceName::try_from(name).unwrap(),
+            owner: alice(),
+            groups: if id == laptop() { vec![devs()] } else { vec![] },
+            created_at: 0,
+            revoked_at: None,
+            exit: None,
+            pending: false,
+        })
+        .collect()
+}
+
+/// The entries matching `query` after `cursor`, as many as a page holds.
+fn page<T, I: PartialEq>(
+    entries: Vec<T>,
+    query: &str,
+    cursor: Option<I>,
+    key: impl Fn(&T) -> (I, String),
+) -> Vec<T> {
+    let query = query.to_lowercase();
+    let mut entries = entries
+        .into_iter()
+        .filter(|e| key(e).1.to_lowercase().contains(&query));
+    if let Some(cursor) = cursor {
+        entries.by_ref().find(|e| key(e).0 == cursor).unwrap();
+    }
+    entries.take(PAGE_MAX).collect()
+}
+
 impl Default for World {
     fn default() -> Self {
         Self {
@@ -207,6 +265,8 @@ impl Default for World {
             up_delay: None,
             dns_delay: None,
             up_refused: None,
+            crowd: 0,
+            resolved: 0,
         }
     }
 }
@@ -247,6 +307,27 @@ impl World {
         }
     }
 
+    /// Alice and the crowd, by name.
+    fn users(&self) -> Vec<UserView> {
+        let alice = UserView {
+            id: alice(),
+            name: "Alice".to_owned(),
+            placeholder: false,
+            roles: vec![Role::Owner, Role::NetworkAdmin],
+            groups: vec![devs()],
+            devices: 1,
+        };
+        let crowd = (1..=self.crowd).map(|n| UserView {
+            id: person(n),
+            name: format!("Persona {n:04}"),
+            placeholder: false,
+            roles: Vec::new(),
+            groups: Vec::new(),
+            devices: 0,
+        });
+        std::iter::once(alice).chain(crowd).collect()
+    }
+
     fn admin(&mut self, call: AdminCall) -> Result<AdminReply, AdminError> {
         Ok(match call {
             AdminCall::WhoAmI => AdminReply::WhoAmI(WhoAmI {
@@ -284,48 +365,62 @@ impl World {
                     ],
                 })
             }
-            AdminCall::Users { cursor: None, .. } => AdminReply::Users(vec![UserView {
-                id: alice(),
-                name: "Alice".to_owned(),
-                placeholder: false,
-                roles: vec![Role::Owner, Role::NetworkAdmin],
-                groups: vec![devs()],
-                devices: 1,
-            }]),
-            AdminCall::Groups { cursor: None, .. } => AdminReply::Groups(vec![
-                GroupView {
-                    id: devs(),
-                    name: "devs".to_owned(),
-                    parents: Vec::new(),
-                    devices: 1,
-                    owner_only: false,
-                },
-                GroupView {
-                    id: admins(),
-                    name: "admins".to_owned(),
-                    parents: Vec::new(),
-                    devices: 1,
-                    owner_only: true,
-                },
-            ]),
-            AdminCall::Devices { cursor: None, .. } => AdminReply::Devices(
-                [(laptop(), "laptop"), (db(), "db")]
+            AdminCall::Users { query, cursor } => {
+                AdminReply::Users(page(self.users(), &query, cursor, |u| {
+                    (u.id, u.name.clone())
+                }))
+            }
+            AdminCall::Groups { query, cursor } => {
+                AdminReply::Groups(page(groups(), &query, cursor, |g| (g.id, g.name.clone())))
+            }
+            AdminCall::Devices { query, cursor } => {
+                AdminReply::Devices(page(devices(), &query, cursor, |d| {
+                    (d.id, d.name.to_string())
+                }))
+            }
+            AdminCall::Resolve(refs) => {
+                assert!(refs.len() <= RESOLVE_MAX, "{} ids at once", refs.len());
+                self.resolved += refs.len();
+                let mut users = self.users();
+                users.retain(|u| refs.users.contains(&u.id));
+                let mut found = groups();
+                found.retain(|g| refs.groups.contains(&g.id));
+                let mut devices = devices();
+                devices.retain(|d| refs.devices.contains(&d.id));
+                AdminReply::Resolved(Box::new(DirectoryEntries {
+                    users,
+                    groups: found
+                        .into_iter()
+                        .map(|group| GroupEntry { group, people: 1 })
+                        .collect(),
+                    devices,
+                }))
+            }
+            AdminCall::DirectoryCounts => AdminReply::DirectoryCounts(DirectoryCounts {
+                users: u32::from(self.crowd) + 1,
+                groups: 2,
+                devices: 2,
+                blocklists: 0,
+            }),
+            AdminCall::GroupMembers { skip, .. } => AdminReply::GroupMembers {
+                members: self
+                    .users()
                     .into_iter()
-                    .map(|(id, name)| DeviceView {
-                        id,
-                        name: DeviceName::try_from(name).unwrap(),
-                        owner: alice(),
-                        groups: if id == laptop() { vec![devs()] } else { vec![] },
-                        created_at: 0,
-                        revoked_at: None,
-                        exit: None,
-                        pending: false,
+                    .skip(usize::try_from(skip).unwrap())
+                    .take(PAGE_MAX)
+                    .map(|u| MemberView {
+                        member: GroupMember::User(u.id),
+                        name: u.name,
                     })
                     .collect(),
-            ),
-            AdminCall::Users { .. } => AdminReply::Users(Vec::new()),
-            AdminCall::Groups { .. } => AdminReply::Groups(Vec::new()),
-            AdminCall::Devices { .. } => AdminReply::Devices(Vec::new()),
+                total: u32::from(self.crowd) + 1,
+            },
+            AdminCall::UserDevices { user, .. } => {
+                let mut devices = devices();
+                devices.retain(|d| d.owner == user);
+                AdminReply::Devices(devices)
+            }
+            AdminCall::DnsGroups { .. } => AdminReply::DnsGroups(Vec::new()),
             AdminCall::ExitNodes => AdminReply::ExitNodes(Vec::new()),
             AdminCall::Roles => AdminReply::Roles(
                 [Role::Owner, Role::NetworkAdmin]

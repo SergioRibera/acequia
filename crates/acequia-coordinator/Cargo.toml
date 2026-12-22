@@ -3,9 +3,7 @@ name = "acequia-coordinator"
 description = "acequia control plane: identities, invites, policy and per-node netmaps"
 version.workspace = true
 edition.workspace = true
-# sqlx 0.9 needs 1.94; the coordinator is a server binary, so clients keep
-# the lower workspace minimum.
-rust-version = "1.94"
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -23,7 +21,7 @@ fuzzing = []
 
 [dependencies]
 acequia-core.workspace       = true
-acequia-dns.workspace        = true
+acequia-dns                  = { workspace = true, features = ["fetch"] }
 acequia-policy.workspace     = true
 base64.workspace             = true
 blake3.workspace             = true
