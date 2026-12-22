@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Writes the update manifest the app polls to offer a new version:
+# Writes the update manifest the client service and the phone app read to
+# offer a new version (signed by sign-manifest.sh):
 #
 #   latest-manifest.sh <dist-dir> <tag> <notes.md> > latest.json
 #
@@ -64,7 +65,7 @@ assets='[]'
 for file in "$dist"/*; do
   name=$(basename "$file")
   # Written by the caller around this script.
-  case "$name" in latest.json | SHA256SUMS | SHA256SUMS.asc) continue ;; esac
+  case "$name" in latest.json | latest.json.sig | SHA256SUMS | SHA256SUMS.asc) continue ;; esac
   read -r platform kind <<<"$(classify "$name")" || true
   if [ -z "${platform:-}" ]; then
     # A new format must be taught to classify() here, or it would
