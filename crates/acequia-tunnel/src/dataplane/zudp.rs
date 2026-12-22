@@ -26,13 +26,16 @@
 //!
 //! Peers are reached by static key. The first packet to a peer without a
 //! session starts a dial (packets wait in a small bounded queue meanwhile):
-//! the endpoints the coordinator reported for it are tried directly
-//! (`connect_with_key`), the next one when the earlier ones failed or did
-//! not answer within `DIAL_STAGGER`; zudp keeps one session per remote key,
-//! so every dial returns that session's handle, which carries the packets.
+//! the endpoints the coordinator reported for it are tried directly at once
+//! (`connect_with_key`); zudp keeps one session per remote key, so every
+//! dial returns that session's handle, which carries the packets.
 //! When none answers, the coordinator's relay carries the session
-//! (`connect_via`), and both ends approve hole punching so zudp
-//! moves it to a direct path when the NATs allow. Sessions a peer opens
+//! (`connect_via`). While a session goes through the relay both ends look
+//! for a direct path under it: they approve hole punching (the public
+//! addresses the relay sees) and probe the endpoints the peer reported
+//! (`probe_paths`: addresses of a shared LAN, which the relay never names),
+//! at once, whenever the peer's endpoints or the network change, and with
+//! growing waits otherwise. Sessions a peer opens
 //! towards the node are used for replies as they are. Failed dials back
 //! off per peer.
 //!
@@ -57,8 +60,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use std::time::Duration;
 
 use ::zudp::{
-    DisconnectReason, HandshakeMode, KeyPolicy, Keypair, Packet, PeerAddr, PeerEvent, RawBytes,
-    RecvBufferSizes, Zudp, ZudpSender, ZudpSocket,
+    DisconnectReason, HandshakeMode, KeyPolicy, Keypair, Packet, Path, PeerAddr, PeerEvent,
+    RawBytes, RecvBufferSizes, Zudp, ZudpSender, ZudpSocket,
 };
 use acequia_core::control::PeerEndpoints;
 use acequia_core::{DeviceId, DevicePublicKey};
@@ -78,15 +81,10 @@ const PENDING_PER_PEER: usize = 32;
 const DIAL_QUEUE: usize = 256;
 /// Endpoints of one peer tried directly.
 const MAX_DIRECT: usize = 8;
-/// Wait before trying a peer's next endpoint while earlier attempts are
-/// still unanswered. A peer whose socket is bound to the wildcard address
-/// answers an initiation from the source address its routing picks, not
-/// necessarily the one dialed, and zudp matches an IK reply to the dial of
-/// the address it came from: when the peer answers a dial of another
-/// address first, the reply fails to decrypt against that dial and the
-/// peer ignores the other dials as stale, so no dial completes. The next
-/// endpoint is tried only when the earlier ones are slow or failed.
-const DIAL_STAGGER: Duration = Duration::from_millis(250);
+/// First wait before probing a relayed peer's endpoints again.
+const PROBE_MIN: Duration = Duration::from_secs(30);
+/// Longest wait between probes of a peer that stays relayed.
+const PROBE_MAX: Duration = Duration::from_secs(300);
 /// Local endpoints reported, the most the coordinator keeps per device
 /// (interfaces are listed only on desktop).
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -184,6 +182,9 @@ struct Slot {
     /// No dial before this instant (after failed dials).
     retry_at: Option<Instant>,
     retry_wait: Duration,
+    /// When to look for a direct path next, while the route is relayed.
+    probe_at: Option<Instant>,
+    probe_wait: Duration,
 }
 
 impl Slot {
@@ -196,7 +197,18 @@ impl Slot {
             dialing: false,
             retry_at: None,
             retry_wait: RETRY_MIN,
+            probe_at: None,
+            probe_wait: PROBE_MIN,
         }
+    }
+
+    /// Looks for a direct path at once, if the route is relayed; whether
+    /// there is anything to do.
+    fn probe_soon(&mut self) -> bool {
+        let relayed = self.route.is_some_and(|route| route.is_relayed());
+        self.probe_at = relayed.then(Instant::now);
+        self.probe_wait = PROBE_MIN;
+        relayed
     }
 }
 
@@ -234,6 +246,8 @@ struct Shared {
     relay_at: Mutex<Option<SocketAddr>>,
     /// Wakes the relay task (network change, relay session lost).
     relay_check: Notify,
+    /// Wakes the task probing relayed peers ([`Slot::probe_at`] moved).
+    probe_check: Notify,
     dials: mpsc::Sender<DeviceId>,
     handshake_timeout: Duration,
     stats: Arc<ZudpStats>,
@@ -308,6 +322,9 @@ impl Shared {
             slot.dialing = false;
             slot.retry_at = None;
             slot.retry_wait = RETRY_MIN;
+            if slot.probe_soon() {
+                self.probe_check.notify_one();
+            }
             slot.pending.drain(..).map(RawBytes).collect()
         };
         if !pending.is_empty()
@@ -349,15 +366,56 @@ impl Shared {
         }
     }
 
-    /// Opens a session with `peer`: directly at its endpoints, staggered
-    /// (`DIAL_STAGGER`), then through the relay.
+    /// Whether packets on `route` go straight to the peer: a session opened
+    /// through the relay keeps its relayed handle once it moved to a direct
+    /// path.
+    fn is_direct(&self, route: PeerAddr) -> bool {
+        !route.is_relayed() || matches!(self.sender.peer_path(route), Some(Path::Direct(_)))
+    }
+
+    /// Probes the endpoints of the relayed peers whose time has come;
+    /// when the next one is due.
+    fn probe_due(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut table = self.write();
+        let mut next: Option<Instant> = None;
+        for slot in table.peers.values_mut() {
+            let (Some(route), Some(at)) = (slot.route, slot.probe_at) else {
+                continue;
+            };
+            if !route.is_relayed() {
+                slot.probe_at = None;
+                continue;
+            }
+            let at = if at > now {
+                at
+            } else {
+                if self.is_direct(route) {
+                    // Should the path fall back to the relay, look again
+                    // soon.
+                    slot.probe_wait = PROBE_MIN;
+                } else {
+                    let candidates: Vec<SocketAddr> =
+                        dialable_endpoints(&slot.endpoints, self.bind).collect();
+                    if let Err(error) = self.sender.probe_paths(route, &candidates) {
+                        tracing::debug!(%error, "direct path not probed");
+                    }
+                }
+                let at = now + slot.probe_wait;
+                slot.probe_wait = (slot.probe_wait * 2).min(PROBE_MAX);
+                slot.probe_at = Some(at);
+                at
+            };
+            next = Some(next.map_or(at, |next| next.min(at)));
+        }
+        next
+    }
+
+    /// Opens a session with `peer`: directly at its endpoints, all at once,
+    /// then through the relay.
     async fn dial(self: Arc<Self>, peer: DeviceId) {
         let Some((key, endpoints)) = self.read().peers.get(&peer).map(|slot| {
-            let endpoints: Vec<SocketAddr> = slot
-                .endpoints
-                .iter()
-                .copied()
-                .filter(|endpoint| dialable(*endpoint, self.bind))
+            let endpoints: Vec<SocketAddr> = dialable_endpoints(&slot.endpoints, self.bind)
                 .take(MAX_DIRECT)
                 .collect();
             (slot.key, endpoints)
@@ -367,44 +425,27 @@ impl Shared {
         // Every dial returns the handle of the one session zudp keeps with
         // `key`, which may name another address than the one dialed.
         let mut direct = JoinSet::new();
-        let mut queue = endpoints.into_iter();
-        let launch = |direct: &mut JoinSet<_>, endpoint: SocketAddr| {
+        for endpoint in endpoints {
             let sender = self.sender.clone();
             let wait = self.handshake_timeout;
             direct.spawn(async move {
                 tokio::time::timeout(wait, sender.connect_with_key(endpoint, key)).await
             });
-        };
-        if let Some(endpoint) = queue.next() {
-            launch(&mut direct, endpoint);
         }
-        while !direct.is_empty() {
-            let more = queue.len() > 0;
-            tokio::select! {
-                Some(attempt) = direct.join_next() => {
-                    if let Ok(Ok(Ok(route))) = attempt {
-                        direct.abort_all();
-                        // A session the peer opened through the relay
-                        // meanwhile is the one every dial of its key returns.
-                        let counter = if route.is_relayed() {
-                            &self.stats.relayed_dials
-                        } else {
-                            &self.stats.direct_dials
-                        };
-                        counter.fetch_add(1, Ordering::Relaxed);
-                        tracing::debug!(%peer, relayed = route.is_relayed(), "data-plane session");
-                        self.routed(peer, route).await;
-                        return;
-                    }
-                    if let Some(endpoint) = queue.next() {
-                        launch(&mut direct, endpoint);
-                    }
-                }
-                () = tokio::time::sleep(DIAL_STAGGER), if more => {
-                    if let Some(endpoint) = queue.next() {
-                        launch(&mut direct, endpoint);
-                    }
-                }
+        while let Some(attempt) = direct.join_next().await {
+            if let Ok(Ok(Ok(route))) = attempt {
+                direct.abort_all();
+                // A session the peer opened through the relay meanwhile is
+                // the one every dial of its key returns.
+                let counter = if route.is_relayed() {
+                    &self.stats.relayed_dials
+                } else {
+                    &self.stats.direct_dials
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+                tracing::debug!(%peer, relayed = route.is_relayed(), "data-plane session");
+                self.routed(peer, route).await;
+                return;
             }
         }
         if let Some(relay) = self.relay_at() {
@@ -507,6 +548,17 @@ impl Shared {
     }
 }
 
+/// The reported `endpoints` worth dialing from a socket bound to `bind`.
+fn dialable_endpoints(
+    endpoints: &[SocketAddr],
+    bind: IpAddr,
+) -> impl Iterator<Item = SocketAddr> + '_ {
+    endpoints
+        .iter()
+        .copied()
+        .filter(move |endpoint| dialable(*endpoint, bind))
+}
+
 /// Whether a reported endpoint is worth dialing from a socket bound to
 /// `bind`.
 fn dialable(endpoint: SocketAddr, bind: IpAddr) -> bool {
@@ -577,7 +629,7 @@ impl ZudpIo {
             .peers
             .get(&peer)
             .and_then(|slot| slot.route)
-            .map(|route| route.is_relayed())
+            .map(|route| !self.shared.is_direct(route))
     }
 
     /// Ends every session (authenticated `Close`), so peers drop them at
@@ -599,10 +651,10 @@ impl super::PeerPaths for ZudpIo {
             return super::PathInfo::default();
         };
         super::PathInfo {
-            path: if route.is_relayed() {
-                acequia_ipc::PeerPath::Relayed
-            } else {
+            path: if self.shared.is_direct(route) {
                 acequia_ipc::PeerPath::Direct
+            } else {
+                acequia_ipc::PeerPath::Relayed
             },
             rtt: self.shared.sender.peer_srtt(route),
         }
@@ -833,7 +885,12 @@ impl DataPlane for ZudpDataPlane {
     fn peer_endpoints(&self, io: &ZudpIo, update: &PeerEndpoints) {
         let mut table = io.shared.write();
         if let Some(slot) = table.peers.get_mut(&update.peer) {
-            slot.endpoints.clone_from(&update.endpoints);
+            if slot.endpoints != update.endpoints {
+                slot.endpoints.clone_from(&update.endpoints);
+                if slot.probe_soon() {
+                    io.shared.probe_check.notify_one();
+                }
+            }
             // New endpoints are worth a dial before the backoff ends.
             slot.retry_at = None;
         } else if update.endpoints.is_empty() {
@@ -919,7 +976,12 @@ impl DataPlane for ZudpDataPlane {
     }
 
     fn network_changed(&self, io: &ZudpIo) {
-        io.shared.relay_check.notify_one();
+        let shared = &io.shared;
+        shared.relay_check.notify_one();
+        for slot in shared.write().peers.values_mut() {
+            slot.probe_soon();
+        }
+        shared.probe_check.notify_one();
     }
 
     /// Hands the request to the receive pump, which holds the socket, and
@@ -1011,6 +1073,7 @@ async fn bind(
         relay,
         relay_at: Mutex::new(None),
         relay_check: Notify::new(),
+        probe_check: Notify::new(),
         dials,
         handshake_timeout: settings.handshake_timeout,
         stats: Arc::default(),
@@ -1022,6 +1085,7 @@ async fn bind(
         tokio::spawn(dialer(Arc::clone(&shared), requests)).abort_handle(),
         tokio::spawn(watch_events(Arc::clone(&shared), socket.events())).abort_handle(),
         tokio::spawn(keep_relay(Arc::clone(&shared), relay_target)).abort_handle(),
+        tokio::spawn(probe_relayed(Arc::clone(&shared))).abort_handle(),
     ];
     tracing::info!(port, "data plane listening");
     Ok(ZudpIo {
@@ -1068,9 +1132,28 @@ async fn watch_events(shared: Arc<Shared>, mut events: ::zudp::PeerEvents) {
             } => shared.connected(addr, key).await,
             PeerEvent::Migrated { from, to } => shared.migrated(from, to),
             PeerEvent::Disconnected { addr, reason } => shared.disconnected(addr, reason),
-            // Paths of a relayed session change under a stable handle;
-            // sessions without a key do not exist on a secure socket.
+            // A relayed session changes paths under a stable handle.
+            PeerEvent::PathChanged { path, .. } => {
+                tracing::debug!(
+                    direct = matches!(path, Path::Direct(_)),
+                    "relayed session changed path"
+                );
+            }
+            // Sessions without a key do not exist on a secure socket.
             _ => {}
+        }
+    }
+}
+
+/// Looks for direct paths to the peers reached through the relay.
+async fn probe_relayed(shared: Arc<Shared>) {
+    loop {
+        match shared.probe_due() {
+            Some(at) => tokio::select! {
+                () = tokio::time::sleep_until(at) => {}
+                () = shared.probe_check.notified() => {}
+            },
+            None => shared.probe_check.notified().await,
         }
     }
 }

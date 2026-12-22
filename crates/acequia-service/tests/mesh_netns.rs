@@ -419,3 +419,109 @@ async fn a_device_waits_for_approval_before_it_joins() {
     delta.kill();
     control.stop().await;
 }
+
+/// Two devices of one LAN behind a NAT without hairpin, the coordinator
+/// outside: the relay sees both at one public address that leads nowhere
+/// from inside. Beta's firewall drops what it did not ask for, so alpha's
+/// dials fail and the session starts through the relay; both daemons then
+/// probe the addresses the other reported and the session moves to the LAN.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn a_relayed_session_moves_to_the_lan() {
+    const PUBLIC: &str = "203.0.113.9";
+    let dir = tempfile::tempdir().unwrap();
+    run("ip", &["link", "set", "lo", "up"]);
+    let coordinator = format!("{COORDINATOR}/32");
+    run("ip", &["addr", "replace", &coordinator, "dev", "lo"]);
+    std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
+    for lan in ["10.5.0.0/16", "10.6.0.0/16"] {
+        run(
+            "iptables",
+            &[
+                "-t",
+                "nat",
+                "-A",
+                "INPUT",
+                "-s",
+                lan,
+                "-d",
+                &coordinator,
+                "-p",
+                "udp",
+                "-j",
+                "SNAT",
+                "--to-source",
+                PUBLIC,
+            ],
+        );
+    }
+    let control = Control::start(dir.path()).await;
+    let alpha = Node::start("alpha", 5, &control);
+    let beta = Node::start("beta", 6, &control);
+    // Somewhere for answers to the public address to be routed before the
+    // NAT rewrites them, and where nothing answers for it.
+    run("ip", &["route", "replace", PUBLIC, "dev", "v5o"]);
+    for rule in [
+        &[
+            "-m",
+            "conntrack",
+            "--ctstate",
+            "ESTABLISHED,RELATED",
+            "-j",
+            "ACCEPT",
+        ][..],
+        &["-j", "DROP"][..],
+    ] {
+        let mut args = vec!["iptables", "-A", "INPUT", "-i", "v6n", "-p", "udp"];
+        args.extend_from_slice(rule);
+        in_ns(beta.pid, &args);
+    }
+    let me_alpha = alpha.login(&control).await;
+    let me_beta = beta.login(&control).await;
+    control
+        .admin
+        .set_policy(&permit(me_alpha.id, me_beta.id, ""))
+        .await
+        .unwrap();
+    let peers = alpha
+        .peers_until("beta in the netmap", |peers| {
+            peers
+                .iter()
+                .any(|peer| peer.id == me_beta.id && peer.online)
+        })
+        .await;
+    let beta_v6 = peers[0].ipv6;
+    let stop = Arc::new(AtomicBool::new(false));
+    let servers = serve(beta.pid, Arc::clone(&stop));
+
+    let echo = SocketAddr::new(beta_v6.into(), UDP_PORT);
+    alpha.echo_until(echo, "through the relay").await;
+    let counters = alpha.cli(&["status", "--metrics"]).await;
+    eprintln!("{counters}");
+    let up = Instant::now();
+    let on_the_lan = |id| {
+        move |peers: &[PeerInfo]| {
+            peers
+                .iter()
+                .any(|peer| peer.id == id && peer.path == PeerPath::Direct)
+        }
+    };
+    alpha
+        .peers_until("beta on the LAN", on_the_lan(me_beta.id))
+        .await;
+    beta.peers_until("alpha on the LAN", on_the_lan(me_alpha.id))
+        .await;
+    let moved = up.elapsed();
+    eprintln!("relayed session on the LAN after {moved:?}");
+    assert!(moved < Duration::from_secs(10), "{moved:?}");
+    let (rtt, p99) = round_trips(&alpha, echo, 200).await;
+    eprintln!("on the LAN: UDP round trip median {rtt:.0} µs, p99 {p99:.0} µs");
+
+    stop.store(true, Ordering::Relaxed);
+    for server in servers {
+        server.join().unwrap();
+    }
+    alpha.kill();
+    beta.kill();
+    control.stop().await;
+}

@@ -26,8 +26,8 @@ hickory-proto = { version = "0.26", default-features = false, features = ["std"]
 serde_json    = "1.0"
 tokio         = { version = "1.54", default-features = false, features = ["rt", "time", "net"] }
 
-# The main workspace's patches: the istmo crates come from git until their
-# next release (see the root Cargo.toml).
+# The main workspace's patches: the istmo crates and zudp come from git until
+# their next release (see the root Cargo.toml).
 [patch.crates-io]
 istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "9d31339d4944dfd28c2345d5aa39203d57d4bb8f" }
 istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "9d31339d4944dfd28c2345d5aa39203d57d4bb8f" }
@@ -35,6 +35,7 @@ istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "
 istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "9d31339d4944dfd28c2345d5aa39203d57d4bb8f" }
 istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "9d31339d4944dfd28c2345d5aa39203d57d4bb8f" }
 istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "9d31339d4944dfd28c2345d5aa39203d57d4bb8f" }
+zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "318bf79fd89e66f2162ac3c97277fed1a7959059" }
 
 [profile.release]
 debug = 1

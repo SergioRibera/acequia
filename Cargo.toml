@@ -440,4 +440,6 @@ istmo-web-auth        = { git = "https://github.com/SergioRibera/istmo", rev = "
 istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "9d31339d4944dfd28c2345d5aa39203d57d4bb8f" }
 # zudp main until its next release: an engine whose socket receiver is dropped while
 # peers keep sending drops their frames instead of spinning (stopping a server in process).
-zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "e99d96e187a725ae5d647ff5898ab5d74d7c3698" }
+# Relayed peers are probed at the addresses they reported, and IK replies complete a dial
+# whichever address of the peer they come from.
+zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "318bf79fd89e66f2162ac3c97277fed1a7959059" }
