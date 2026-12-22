@@ -20,10 +20,17 @@
 //! [`SEARCH_MAX`], [`QUERY_MAX`], [`DOMAINS_MAX`]) and by the frame size;
 //! requests over a bound answer [`AdminError::Invalid`].
 
+mod analytics;
 mod webhook;
 
 use serde::{Deserialize, Serialize};
 
+pub use analytics::{
+    AnalyticsQuery, AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView,
+    Column, Coverage, DOMAINS_DELAY_HOURS, Dataset, Dimension, ExportDay, Granularity, HOURLY_DAYS,
+    K_DEFAULT, K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX, RETENTION_DAYS, RETENTION_DEFAULT,
+    SENSITIVE_RETENTION_MAX, Tier,
+};
 pub use webhook::{
     DeliveryError, DeliveryState, DeliveryView, EventSelection, EventType, WEBHOOK_EVENTS_MAX,
     WEBHOOK_NAME_MAX, WEBHOOK_SECRET_PREFIX, WEBHOOK_URL_MAX, WEBHOOKS_MAX, WebhookChanges,
@@ -581,6 +588,32 @@ pub enum AdminCall {
     /// The session's user's account and their devices. Everyone (not API
     /// tokens).
     MyAccount,
+
+    // --- Analytics ---
+    /// The analytics settings in force. Owner, network admin, auditor.
+    AnalyticsSettings,
+    /// Runs an analytics query; an audited read. Owner, network admin,
+    /// auditor (content datasets: owners, network admins, auditors; per
+    /// device: while the organization keeps it).
+    AnalyticsQuery(AnalyticsQuery),
+    /// The day files of a dataset between two UTC days (days since the
+    /// epoch, inclusive). Owner, network admin, auditor.
+    AnalyticsExports {
+        /// The dataset.
+        dataset: Dataset,
+        /// First day.
+        from_day: u32,
+        /// Last day.
+        to_day: u32,
+    },
+    /// One day file as CSV; an audited export. Owner, network admin,
+    /// auditor.
+    AnalyticsExport {
+        /// The dataset.
+        dataset: Dataset,
+        /// The UTC day, as days since the epoch.
+        day: u32,
+    },
 }
 
 /// Groups one invitation may name.
@@ -883,6 +916,9 @@ pub enum Change {
         /// What changes.
         changes: WebhookChanges,
     },
+    /// The analytics settings replaced. Owners; a rise needs another
+    /// owner's approval when there are several.
+    AnalyticsSettings(AnalyticsSettingsSpec),
 }
 
 /// A member of a group.
@@ -1732,6 +1768,14 @@ pub enum AdminReply {
     },
     /// [`AdminCall::MyAccount`].
     MyAccount(MyAccount),
+    /// [`AdminCall::AnalyticsSettings`].
+    AnalyticsSettings(Box<AnalyticsSettingsView>),
+    /// [`AdminCall::AnalyticsQuery`].
+    AnalyticsResult(Box<AnalyticsResult>),
+    /// [`AdminCall::AnalyticsExports`].
+    AnalyticsExports(Vec<ExportDay>),
+    /// [`AdminCall::AnalyticsExport`]: the CSV text.
+    AnalyticsCsv(String),
 }
 
 /// The session's user's account ([`AdminCall::MyAccount`]).
@@ -2005,11 +2049,18 @@ pub enum Scope {
     DnsWrite,
     /// `audit:read`: integration activity and the admin audit log.
     AuditRead,
+    /// `analytics:read`: aggregate and per-device analytics the role may
+    /// read.
+    AnalyticsRead,
+    /// `analytics:content`: content analytics (blocked names).
+    AnalyticsContent,
+    /// `analytics:export`: daily export files.
+    AnalyticsExport,
 }
 
 impl Scope {
     /// Every scope.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::InvitesRead,
         Self::InvitesCreate,
         Self::InvitesRevoke,
@@ -2024,6 +2075,9 @@ impl Scope {
         Self::RulesWrite,
         Self::DnsWrite,
         Self::AuditRead,
+        Self::AnalyticsRead,
+        Self::AnalyticsContent,
+        Self::AnalyticsExport,
     ];
 
     /// The `resource:action` text.
@@ -2044,6 +2098,9 @@ impl Scope {
             Self::RulesWrite => "rules:write",
             Self::DnsWrite => "dns:write",
             Self::AuditRead => "audit:read",
+            Self::AnalyticsRead => "analytics:read",
+            Self::AnalyticsContent => "analytics:content",
+            Self::AnalyticsExport => "analytics:export",
         }
     }
 
@@ -2053,9 +2110,15 @@ impl Scope {
     pub const fn within(self, role: Role) -> bool {
         match role {
             Role::Owner => false,
-            Role::PeopleAdmin => {
-                !matches!(self, Self::RulesWrite | Self::DnsWrite | Self::AuditRead)
-            }
+            Role::PeopleAdmin => !matches!(
+                self,
+                Self::RulesWrite
+                    | Self::DnsWrite
+                    | Self::AuditRead
+                    | Self::AnalyticsRead
+                    | Self::AnalyticsContent
+                    | Self::AnalyticsExport
+            ),
             Role::NetworkAdmin => matches!(
                 self,
                 Self::UsersRead
@@ -2064,6 +2127,9 @@ impl Scope {
                     | Self::RulesRead
                     | Self::RulesWrite
                     | Self::DnsWrite
+                    | Self::AnalyticsRead
+                    | Self::AnalyticsContent
+                    | Self::AnalyticsExport
             ),
             Role::Auditor => matches!(
                 self,
@@ -2073,6 +2139,9 @@ impl Scope {
                     | Self::DevicesRead
                     | Self::RulesRead
                     | Self::AuditRead
+                    | Self::AnalyticsRead
+                    | Self::AnalyticsContent
+                    | Self::AnalyticsExport
             ),
         }
     }
