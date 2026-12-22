@@ -897,6 +897,13 @@ pub(crate) fn login_and_wait(
         }
         _ => None,
     };
+    // What the state said before this login: events the service published
+    // before it took the request repeat it and say nothing about the outcome.
+    let before_login = match events.snapshot().first() {
+        Some(Event::State(status)) => login_failure(status),
+        _ => None,
+    };
+    let mut registering = false;
     let deadline = Instant::now() + wait;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -927,13 +934,7 @@ pub(crate) fn login_and_wait(
                     }
                 }
                 Some(Event::State(status)) => {
-                    let failure = status
-                        .join_error
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .or_else(|| status.enroll_error.as_ref().map(ToString::to_string))
-                        .or_else(|| status.last_error.clone());
-                    if let Some(failure) = failure {
+                    if let Some(failure) = login_failure(&status) {
                         return Err(CliError::Login(failure));
                     }
                 }
@@ -953,19 +954,26 @@ pub(crate) fn login_and_wait(
                 return out.write_all(text.as_bytes()).map_err(CliError::Output);
             }
             LoginState::LoggedOut => {
-                return Err(CliError::Login(
-                    status
-                        .join_error
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .or_else(|| status.enroll_error.as_ref().map(ToString::to_string))
-                        .or_else(|| status.last_error.clone())
-                        .unwrap_or_else(|| "registration ended".to_owned()),
-                ));
+                let failure = login_failure(&status);
+                if registering || failure != before_login {
+                    return Err(CliError::Login(
+                        failure.unwrap_or_else(|| "registration ended".to_owned()),
+                    ));
+                }
             }
-            LoginState::Registering => {}
+            LoginState::Registering => registering = true,
         }
     }
+}
+
+/// Why the last registration failed, as the state tells it.
+fn login_failure(status: &Status) -> Option<String> {
+    status
+        .join_error
+        .as_ref()
+        .map(ToString::to_string)
+        .or_else(|| status.enroll_error.as_ref().map(ToString::to_string))
+        .or_else(|| status.last_error.clone())
 }
 
 /// The organizations of the saved networks.
