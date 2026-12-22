@@ -894,6 +894,7 @@ async fn asked(phone: &Phone) -> Reauthentication {
 /// A dormant network expires the device: switching to it says so, leaving
 /// it keeps saying so, and a check finds the device renewed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(clippy::too_many_lines, reason = "one scenario, step by step")]
 async fn a_dormant_network_that_expired_the_device_says_so_until_it_is_renewed() {
     let dir = tempfile::tempdir().unwrap();
     let work = Control::start(dir.path(), "work.example").await;

@@ -722,6 +722,10 @@ fn remove_if_present(path: &Path) -> Result<(), StateError> {
 
 /// Makes a rename or a new file in the directory of `path` survive a power
 /// loss (Unix; Windows has no such call and orders them itself).
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "it can fail on Unix")
+)]
 fn sync_parent(path: &Path) -> Result<(), StateError> {
     #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
