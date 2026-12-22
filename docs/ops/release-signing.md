@@ -8,9 +8,11 @@ secrets exist; a signing step that fails stops the release instead).
 
 No workflow reads repository **variables** (`vars.*`); only the secrets
 below. `ci.yml`, `fuzz.yml` and `packages.yml` read no secrets. The
-GitHub token the release uses to publish is the job's own
-`GITHUB_TOKEN` (`contents: write` on the publish job), not a secret to
-configure.
+release's jobs use their own `GITHUB_TOKEN`, which is not a secret to
+configure: read only everywhere but in `publish` (`contents: write`, to
+create the release) and `attest` (`id-token: write` and
+`attestations: write`, to sign the build provenance). Provenance needs no
+key either: GitHub signs it with the workflow's identity.
 
 Set them under Settings > Secrets and variables > Actions > Repository
 secrets. Encode base64 values on one line (`base64 -w0 file`; only the
@@ -73,18 +75,22 @@ Nothing is built or signed: the app does not compile for iOS
 
 | Secret | Used by | What it is |
 |---|---|---|
-| `GPG_PRIVATE_KEY` | `publish` job, "sign SHA256SUMS (GPG)" | Armored private key: writes `SHA256SUMS.asc`, a detached signature of `SHA256SUMS`. |
+| `GPG_PRIVATE_KEY` | `assemble` job, "sign SHA256SUMS (GPG)" | Armored private key: writes `SHA256SUMS.asc`, a detached signature of `SHA256SUMS`. |
 | `GPG_PASSPHRASE` | same | Its passphrase (empty for a key without one). |
 | `ATTIC_TOKEN` | `setup-nix` and `attic-push` actions in the `desktop`, `windows` and `android` jobs | Token for the binary cache `cache.sergioribera.rs` (`main:main`): pushes what the release builds (reads need no token). |
 
 Without `GPG_PRIVATE_KEY` there is no `SHA256SUMS.asc`; the install
 scripts still check every file against `SHA256SUMS`, which protects
-against a corrupted download but not against a tampered release. Linux
+against a corrupted download but not against a tampered release (the
+build provenance does, [verify-release.md](verify-release.md)). Linux
 packages themselves are never signed. Without `ATTIC_TOKEN` nothing is
 pushed to the cache; builds still read from it and from the public
 caches (later builds are slower, the result is the same).
 
 ## Checking a release
+
+Checksums, build provenance and the SBOMs are in
+[verify-release.md](verify-release.md); these are the signatures:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing

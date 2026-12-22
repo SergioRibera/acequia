@@ -297,13 +297,39 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
-    name: publish GitHub release
-    needs: [plan, desktop, windows, android]
+  # One CycloneDX SBOM per product (.github/scripts/sbom.sh), with the
+  # cargo-cyclonedx of the nixpkgs revision flake.lock pins.
+  sbom:
+    name: sbom
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - uses: ./.github/actions/setup-nix
+
+      - run: nix develop -c cargo fetch --locked
+
+      - name: generate
+        run: nix shell --inputs-from . nixpkgs#cargo-cyclonedx nixpkgs#jq -c nix develop -c bash .github/scripts/sbom.sh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Everything the release ships, in one directory with its checksums and
+  # notes. Holds the GPG key but cannot write to the repository.
+  assemble:
+    name: assemble release
+    needs: [plan, desktop, windows, android, sbom]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       # Full history: git-cliff needs the previous tag to cut the range.
       - uses: actions/checkout@v4
@@ -313,7 +339,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: "{desktop-*,android}"
+          pattern: "{desktop-*,android,sbom}"
           path: dist
           merge-multiple: true
 
@@ -396,6 +422,7 @@ jobs:
           HAS_WINDOWS: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 != '' }}
           HAS_ANDROID: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
           HAS_GPG: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+          HAS_PROVENANCE: ${{ !github.event.repository.private }}
         run: |
           set -euo pipefail
           {
@@ -424,6 +451,11 @@ jobs:
             else
               echo "- **SHA256SUMS**: **not signed** (no \`SHA256SUMS.asc\`)."
             fi
+            if [ "$HAS_PROVENANCE" = true ]; then
+              echo "- **Build provenance**: every file in \`SHA256SUMS\` has a GitHub attestation: \`gh attestation verify <file> --repo $REPO\`."
+            else
+              echo "- **Build provenance**: **none** (built in a private repository)."
+            fi
           } > "$RUNNER_TEMP/signing.md"
           {
             cat CHANGES.md
@@ -438,6 +470,50 @@ jobs:
             exit 1
           fi
           cat NOTES.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            dist/
+            NOTES.md
+          if-no-files-found: error
+          retention-days: 7
+
+  # Build provenance (SLSA, signed through Sigstore with this workflow's
+  # identity) for every file SHA256SUMS lists. A job of its own: the only
+  # one that can sign as the workflow, and it runs nothing else.
+  # Attestations need a public repository (or GitHub Enterprise Cloud).
+  attest:
+    name: attest provenance
+    needs: assemble
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+      - if: github.event.repository.private
+        run: echo "::warning::private repository, the release carries no provenance attestation"
+      - uses: actions/attest@v4
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+  # The only job that can write to the repository.
+  publish:
+    name: publish GitHub release
+    needs: [plan, assemble, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
 
       - uses: softprops/action-gh-release@v2
         with:

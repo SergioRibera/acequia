@@ -186,6 +186,8 @@ jobs:
       - run: nix develop -c cargo fetch --locked
       - run: nix develop -c just deny
       - run: nix develop -c just notices
+      # The release's SBOMs (release.yml) match what cargo builds.
+      - run: nix shell --inputs-from . nixpkgs#cargo-cyclonedx nixpkgs#jq -c nix develop -c bash .github/scripts/sbom.sh target/sbom
 
   # The fuzz targets still build against the crates (they run nightly in
   # fuzz.yml).
