@@ -94,12 +94,12 @@ says.
   the relay stop taking it after a bounded overlap. A copy of a device key
   is therefore good until the next change, and a thief who uses it to
   replace the key locks the real device out (key mismatch), which shows.
-  (2026-12-22 "Devices replace their keys, and prove their person again
-  when asked".)
+  (2026-12-22 "Devices replace their keys by themselves".)
 - An organization may require people to sign in again every so often. A
   device past its date is out of every netmap and gets none, but stays
   registered; only the identity its owner is already bound to brings it
-  back, or an admin. (same entry.)
+  back, or an admin. (2026-12-22 "Organizations may ask people to prove
+  their devices again".)
 - Key files are `0600` in `0700` directories, created exclusively, and
   refused when readable by others; secrets are zeroized. (2026-12-14
   "Organization key in its own file"; 2026-12-15 "Coordinator hardening".)

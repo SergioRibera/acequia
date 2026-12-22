@@ -14,9 +14,9 @@ topic you are about to change.
 | [foundations.md](foundations.md) | Product shape, components, addressing, identities and what comes from istmo. | 17 |
 | [policy.md](policy.md) | Cedar, the rules model, the compiler, explain and impact. | 8 |
 | [control-protocol.md](control-protocol.md) | Codec, transport, node sessions, netmap delivery, peers on demand and the frozen 1.0 formats. | 10 |
-| [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 18 |
+| [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 19 |
 | [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 12 |
-| [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment and identity providers. | 10 |
+| [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 11 |
 | [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 22 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 7 |
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 8 |
@@ -123,6 +123,7 @@ In each table, oldest first.
 | 2026-12-22 | [Key rotation (C-10), the Windows coordinator behind a preview opt-in (C-11), Postgres operations (C-8) and honest platform labels (P-3)](coordinator.md#12-22-key-rotation) |
 | 2026-12-22 | [A replica registering an address removes whoever was registered there](coordinator.md#12-22-a-replica-supersedes-its-previous-run) |
 | 2026-12-13 | [The coordinator service runs with the least identity each OS allows](rejected.md#12-13-the-coordinator-service-runs-with-the) (logged under rejected paths, settled) |
+| 2026-12-22 | [Devices replace their keys by themselves; both keys are proved and no traffic is lost](coordinator.md#12-22-devices-replace-their-keys) |
 
 ### Administration and integrations
 
@@ -156,6 +157,7 @@ In each table, oldest first.
 | 2026-12-16 | [Joins without an invite follow the registration rule; links only at `/invite`](enrollment.md#12-16-joins-without-an-invite-follow-the) |
 | 2026-12-16 | [Plain OAuth 2.0 providers (no ID token) next to OIDC issuers; identities key on the provider's stable account id](enrollment.md#12-16-plain-oauth-2-0-providers) |
 | 2026-12-22 | [Invite links are to be signed by the organization](enrollment.md#12-22-invite-links-are-signed) |
+| 2026-12-22 | [Organizations may ask people to prove their devices again; expired devices keep their place](enrollment.md#12-22-people-prove-their-devices-again) |
 
 ### Data plane
 
