@@ -1062,3 +1062,101 @@ async fn the_api_answers_within_scopes(h: Harness) {
     let _ = stop.send(());
     task.await.unwrap();
 }
+
+/// Wire size of a report and what ingestion and a dashboard read cost, for
+/// the decision log: `cargo test -p acequia-coordinator --test analytics
+/// -- --ignored --nocapture costs`.
+async fn costs(h: Harness, devices: usize) {
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    olga.submit(&admin, spec(DnsLevel::CountsAndDomains, 5))
+        .await
+        .unwrap();
+    let group = listed_group(&h, "todos").await;
+    let mut ids = Vec::with_capacity(devices);
+    for n in 0..devices {
+        let device = h.device(&format!("pc-{n}"), &format!("p{n}")).await.id;
+        h.admin.add_device_to_group(device, group).await.unwrap();
+        ids.push(device);
+    }
+    h.clock.advance(26 * 3_600);
+    let hour = HourStamp(now_hour(&h).0 - 1);
+
+    let counts = hour_report(hour, 400, 40, &[]);
+    let names: Vec<String> = (0..64).map(|n| format!("tracker-{n}.example")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let full = hour_report(hour, 400, 40, &refs);
+    let size = |hours: Vec<HourReport>| {
+        acequia_core::control::encode_value(&AnalyticsReport { hours }, None)
+            .unwrap()
+            .len()
+    };
+    println!(
+        "report bytes: counts {}, with 64 domains {}, 24 hours of counts {}",
+        size(vec![counts.clone()]),
+        size(vec![full.clone()]),
+        size(vec![counts.clone(); 24]),
+    );
+
+    let start = std::time::Instant::now();
+    for &device in &ids {
+        drop(
+            admin
+                .submit_analytics(
+                    device,
+                    AnalyticsReport {
+                        hours: vec![full.clone()],
+                    },
+                )
+                .await
+                .unwrap(),
+        );
+    }
+    let submitted = start.elapsed();
+    let start = std::time::Instant::now();
+    admin.flush_analytics().await.unwrap();
+    println!(
+        "{devices} devices, one hour each with 64 domains: submit {submitted:?}, flush {:?}",
+        start.elapsed()
+    );
+
+    let start = std::time::Instant::now();
+    let by_list = olga
+        .query(
+            &admin,
+            day_query(
+                &h,
+                Dataset::DnsBlocksByList,
+                &[Dimension::Group, Dimension::List],
+            ),
+        )
+        .await
+        .unwrap();
+    let domains = olga
+        .query(
+            &admin,
+            day_query(&h, Dataset::DnsBlockedDomains, &[Dimension::Domain]),
+        )
+        .await
+        .unwrap();
+    println!(
+        "queries: blocks by group and list ({} rows) and top domains ({} rows) {:?}",
+        by_list.rows.len(),
+        domains.rows.len(),
+        start.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement"]
+async fn costs_sqlite() {
+    costs(Harness::new(Db::Sqlite).await.unwrap(), 1_000).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement"]
+async fn costs_postgres() {
+    if let Some(harness) = Harness::new(Db::Postgres).await {
+        costs(harness, 1_000).await;
+    }
+}
