@@ -151,7 +151,8 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
     let admin = admin
         .with_enrollment(enrollment(settings)?)
         .with_analytics(analytics)
-        .with_key_rotation(settings.key_rotation);
+        .with_key_rotation(settings.key_rotation)
+        .with_retention(settings.retention);
     admin.refresh_analytics_policy().await?;
     let admin = Arc::new(admin);
     let web = match settings.enrollment.web_listen {

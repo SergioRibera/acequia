@@ -21,6 +21,7 @@ mod netmaps;
 mod orgs;
 mod policies;
 mod replicas;
+mod retention;
 mod tokens;
 mod upkeep;
 mod users;

@@ -48,6 +48,32 @@ impl fmt::Display for Timestamp {
     }
 }
 
+/// Text is neither a date nor an RFC 3339 instant in UTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("expected 2026-12-01 or 2026-12-01T09:30:00Z (UTC)")]
+pub struct TimestampError;
+
+impl std::str::FromStr for Timestamp {
+    type Err = TimestampError;
+
+    /// `2026-12-01T09:30:00Z`, or `2026-12-01` for its first second. Dates
+    /// and times that do not exist are refused, not carried over.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let full = if text.contains('T') {
+            text.to_owned()
+        } else {
+            format!("{text}T00:00:00Z")
+        };
+        // The length bounds the year before any arithmetic with it.
+        (full.len() == "2026-12-01T09:30:00Z".len())
+            .then(|| crate::api::analytics::parse_rfc3339(&full))
+            .flatten()
+            .map(Self)
+            .filter(|at| at.to_string() == full)
+            .ok_or(TimestampError)
+    }
+}
+
 /// Gregorian date of a day count since 1970-01-01 (Howard Hinnant's
 /// `civil_from_days`).
 const fn civil_from_days(days: i64) -> (i64, i64, i64) {

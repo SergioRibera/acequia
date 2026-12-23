@@ -7,6 +7,7 @@
 mod admin;
 pub(crate) mod analytics;
 mod blocklists;
+mod bulk;
 pub(crate) mod convert;
 mod devices;
 mod groups;
@@ -15,6 +16,7 @@ mod login;
 mod netmap;
 mod policy;
 mod replicas;
+mod retention;
 mod upkeep;
 mod users;
 pub(crate) mod webhooks;
@@ -40,6 +42,7 @@ pub use admin::{
 pub use blocklists::{
     BLOCKLIST_REFRESH_INTERVAL, RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh,
 };
+pub use bulk::{DeviceSelection, RevocationPlan, Revoked, SelectedDevice};
 pub use groups::GroupMembers;
 pub use invites::{Admission, InviteLinks, NewInvite, NewInviteTarget};
 pub use login::{CallbackOutcome, CallbackQuery, Enrollment, LOGIN_TTL, MAX_LOGINS_PER_KEY};
@@ -47,6 +50,7 @@ pub use netmap::{
     Affected, DEFAULT_INCREMENTAL_LIMIT, NetmapCacheStats, NetmapUpdate, PolicyReport,
 };
 pub use replicas::LiveReplica;
+pub use retention::{Pruned, RETENTION_DAYS_MIN, Retention};
 pub use upkeep::{KeyRotation, Upkeep};
 pub use users::ClaimTarget;
 pub use webhooks::{
@@ -91,6 +95,8 @@ pub struct Coordinator<C = SystemClock> {
     analytics: Option<Arc<analytics::State>>,
     /// When devices replace their keys.
     rotation: upkeep::KeyRotation,
+    /// How long audit entries and history are kept.
+    retention: retention::Retention,
 }
 
 impl<C> std::fmt::Debug for Coordinator<C> {
@@ -171,6 +177,7 @@ impl<C: Clock> Coordinator<C> {
             metrics: Arc::default(),
             analytics: None,
             rotation: upkeep::KeyRotation::default(),
+            retention: retention::Retention::default(),
         }
     }
 

@@ -32,8 +32,8 @@ pub use service::{
     Enrollment, GroupMembers, InviteLinks, InviteMade, KEY_RETENTION_SECS, KeyRotation, LOGIN_TTL,
     LiveReplica, MAX_LIVE_TOKENS, MAX_LOGINS_PER_KEY, MAX_PENDING_PER_AUTHOR, MemberChange,
     NetmapCacheStats, NetmapUpdate, NewInvite, NewInviteTarget, PEER_CAP, POSTURE_INTERVAL_SECS,
-    PolicyReport, RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh, TOKEN_RETENTION_SECS,
-    TokenRefusal, Upkeep, UserFilter, Via,
+    PolicyReport, Pruned, RETENTION_DAYS_MIN, RefreshOutcome, RefreshReport, RefreshScope,
+    Retention, SourceRefresh, TOKEN_RETENTION_SECS, TokenRefusal, Upkeep, UserFilter, Via,
 };
 pub use service::{
     DELIVERY_RETENTION_SECS, DeliveryRound, FAILING_NOTICE_AFTER_SECS, HELD_MAX, LEASE_SECS,
@@ -41,3 +41,4 @@ pub use service::{
     RETRY_DELAYS, ROTATION_GRACE_SECS, RUNTIME_WINDOW_SECS, Reseal, SECRET_CLAIM_SECS,
     WEBHOOK_IN_FLIGHT, WebhookDestinations, next_delay, webhook_secret,
 };
+pub use service::{DeviceSelection, RevocationPlan, Revoked, SelectedDevice};

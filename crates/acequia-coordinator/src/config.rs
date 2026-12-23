@@ -244,6 +244,9 @@ pub struct Config {
     /// Replacing devices' keys.
     #[config(merge = "deep")]
     pub keys: KeysConfig,
+    /// How long audit entries and history are kept.
+    #[config(merge = "deep")]
+    pub retention: RetentionConfig,
     /// Devices joining without an invite.
     #[config(merge = "deep")]
     pub enrollment: EnrollmentConfig,
@@ -476,6 +479,18 @@ pub struct KeysConfig {
     /// Age in days at which a connected device replaces its key by itself;
     /// 0: only when asked with `device rotate-key`. Default: 30.
     pub rotation_days: Option<u16>,
+}
+
+/// `[retention]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetentionConfig {
+    /// Days the admin audit log keeps its entries; 0 (the default): forever.
+    /// Otherwise at least 30.
+    pub audit_days: Option<u32>,
+    /// Days replaced policy versions and decided change requests are kept;
+    /// 0 (the default): forever. Otherwise at least 30.
+    pub history_days: Option<u32>,
 }
 
 /// `[netmap]` section.
@@ -721,6 +736,9 @@ pub enum ConfigError {
     /// `analytics.flush_secs` is zero.
     #[error("analytics.flush_secs must be at least 1")]
     AnalyticsFlush,
+    /// A retention is shorter than what undoing and analytics read.
+    #[error("retention.{0} must be 0 (forever) or at least {min}", min = crate::RETENTION_DAYS_MIN)]
+    RetentionShort(&'static str),
     /// A `serve` limit or timeout is zero.
     #[error("serve.{0} must be at least 1")]
     ServeZero(&'static str),
@@ -870,6 +888,8 @@ pub struct Settings {
     pub webhook_destinations: crate::WebhookDestinations,
     /// When devices replace their keys.
     pub key_rotation: crate::KeyRotation,
+    /// How long audit entries and history are kept.
+    pub retention: crate::Retention,
     /// Enrollment without invites and identity providers.
     pub enrollment: EnrollmentSettings,
     /// The HTTP admin API.
@@ -1043,11 +1063,26 @@ impl Config {
                 crate::WebhookDestinations::Public
             },
             key_rotation: self.keys.resolve(),
+            retention: self.retention.resolve()?,
             enrollment,
             api,
             metrics,
             analytics_url,
             analytics_max_connections: self.analytics.max_connections.unwrap_or(4).max(1),
+        })
+    }
+}
+
+impl RetentionConfig {
+    fn resolve(&self) -> Result<crate::Retention, ConfigError> {
+        let kept = |name, days: Option<u32>| match days.unwrap_or(0) {
+            0 => Ok(None),
+            days if days < crate::RETENTION_DAYS_MIN => Err(ConfigError::RetentionShort(name)),
+            days => Ok(Some(Duration::from_hours(u64::from(days) * 24))),
+        };
+        Ok(crate::Retention {
+            audit: kept("audit_days", self.audit_days)?,
+            history: kept("history_days", self.history_days)?,
         })
     }
 }
@@ -1914,6 +1949,33 @@ mod tests {
             );
         }
         resolve_provider(&generic).unwrap();
+    }
+
+    #[test]
+    fn retention_is_forever_unless_long_enough() {
+        let resolve = |audit_days, history_days| {
+            RetentionConfig {
+                audit_days,
+                history_days,
+            }
+            .resolve()
+        };
+        assert_eq!(resolve(None, Some(0)).unwrap(), crate::Retention::default());
+        assert_eq!(
+            resolve(Some(30), Some(365)).unwrap(),
+            crate::Retention {
+                audit: Some(Duration::from_hours(30 * 24)),
+                history: Some(Duration::from_hours(365 * 24)),
+            }
+        );
+        assert!(matches!(
+            resolve(Some(29), None),
+            Err(ConfigError::RetentionShort("audit_days"))
+        ));
+        assert!(matches!(
+            resolve(None, Some(1)),
+            Err(ConfigError::RetentionShort("history_days"))
+        ));
     }
 
     #[test]

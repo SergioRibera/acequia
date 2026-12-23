@@ -80,6 +80,8 @@ CIDR prefixes such as `10.0.0.0/8` or `::1/128`.
 | `netmap.request_burst` | `100` | `ACEQUIA_COORDINATOR_NETMAP__REQUEST_BURST` | The same, in a burst. |
 | `blocklists.allow_private_destinations` | `false` | `ACEQUIA_COORDINATOR_BLOCKLISTS__ALLOW_PRIVATE_DESTINATIONS` | Let blocklist sources resolve to loopback, private, link-local, shared or ULA addresses. |
 | `keys.rotation_days` | `30` | `ACEQUIA_COORDINATOR_KEYS__ROTATION_DAYS` | Age in days at which a connected device replaces its key by itself, without anyone noticing ([key-rotation.md](key-rotation.md)). `0`: only when asked with `device rotate-key`. |
+| `retention.audit_days` | `0` | `ACEQUIA_COORDINATOR_RETENTION__AUDIT_DAYS` | Days the admin audit log keeps its entries; older ones are deleted. `0`: forever; otherwise at least 30. Give every replica the same value ([operations.md](operations.md#how-long-records-are-kept)). |
+| `retention.history_days` | `0` | `ACEQUIA_COORDINATOR_RETENTION__HISTORY_DAYS` | Days replaced policy versions and decided change requests are kept; the version in force always stays. `0`: forever; otherwise at least 30. |
 | `webhooks.key_file` | `integrations.key` in `state_dir` | `ACEQUIA_COORDINATOR_WEBHOOKS__KEY_FILE` | Key webhook secrets are sealed under; created on the first start. Every replica needs the same file. |
 | `webhooks.allow_private_destinations` | `false` | `ACEQUIA_COORDINATOR_WEBHOOKS__ALLOW_PRIVATE_DESTINATIONS` | Let webhooks deliver to non-public addresses and over plain `http://`. |
 | `enrollment.mode` | `invite` | `ACEQUIA_COORDINATOR_ENROLLMENT__MODE` | `invite`, `providers` (provider sign-in creates accounts) or `open` (anyone joins as a guest). |

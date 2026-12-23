@@ -5,7 +5,7 @@ use acequia_core::{DeviceId, DeviceName, DevicePublicKey, SignedDeviceRecord};
 
 use super::{Coordinator, Reach, is_id};
 use crate::error::Error;
-use crate::model::{Clock, Device};
+use crate::model::{Clock, Device, Timestamp};
 use crate::store::Tx;
 
 impl<C: Clock> Coordinator<C> {
@@ -95,28 +95,38 @@ impl<C: Clock> Coordinator<C> {
         reach: Reach,
     ) -> Result<Device, Error> {
         let mut tx = self.directory_write().await?;
-        let mut current = self.load_live_device(&mut tx, device).await?;
+        let current = self.load_live_device(&mut tx, device).await?;
         self.check_reach(&mut tx, current.owner, reach).await?;
-        let now = self.now();
-        tx.revoke_device(device, now).await?;
-        current.revoked_at = Some(now);
-        let mut data = self.device_event(&mut tx, &current).await?;
-        data.reason = Some(
-            match super::webhooks::actor() {
-                Some(super::webhooks::Actor::Token(_)) => "token",
-                Some(super::webhooks::Actor::User(_)) | None => "admin",
-            }
-            .to_owned(),
-        );
+        let reason = match super::webhooks::actor() {
+            Some(super::webhooks::Actor::Token(_)) => "token",
+            Some(super::webhooks::Actor::User(_)) | None => "admin",
+        };
+        let current = self.revoke_in(&mut tx, current, reason, self.now()).await?;
+        tx.commit().await?;
+        tracing::info!(%device, "device revoked");
+        Ok(current)
+    }
+
+    /// Revokes the live `device` inside `tx` and emits the event, saying
+    /// `reason`.
+    pub(super) async fn revoke_in(
+        &self,
+        tx: &mut Tx,
+        mut device: Device,
+        reason: &str,
+        now: Timestamp,
+    ) -> Result<Device, Error> {
+        tx.revoke_device(device.id, now).await?;
+        device.revoked_at = Some(now);
+        let mut data = self.device_event(tx, &device).await?;
+        data.reason = Some(reason.to_owned());
         self.emit(
-            &mut tx,
+            tx,
             acequia_core::control::admin::EventType::DeviceRevoked,
             data,
         )
         .await?;
-        tx.commit().await?;
-        tracing::info!(%device, "device revoked");
-        Ok(current)
+        Ok(device)
     }
 
     /// The device leaves the organization by itself ("Dar de baja este

@@ -110,6 +110,9 @@ pub enum Error {
         /// Names of the rules (ids for rules without one).
         rules: Vec<String>,
     },
+    /// A bulk revocation without a criterion would be every device.
+    #[error("choose which devices: no criterion was given")]
+    EmptySelection,
     /// The change would leave the organization without an owner.
     #[error("the organization needs at least one owner")]
     LastOwner,
@@ -257,6 +260,7 @@ impl Error {
             | Self::ReauthenticationRequired(_)
             | Self::InvalidReauthentication(_)
             | Self::InviteAuthorApproval(_)
+            | Self::EmptySelection
             | Self::TooManyInviteGroups { .. } => ControlError::Internal,
         }
     }

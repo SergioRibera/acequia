@@ -2,6 +2,8 @@
 
 mod access;
 mod backup;
+mod bulk;
+mod confirm;
 mod output;
 mod reauth;
 mod rotation;
@@ -387,6 +389,9 @@ enum DeviceCommand {
         /// Device name or id.
         device: String,
     },
+    /// Revoke every device matching the options, after showing them: for
+    /// incidents.
+    RevokeBulk(bulk::BulkRevoke),
     /// Have a device replace its key as soon as it is connected.
     RotateKey {
         /// Device name or id.
@@ -569,6 +574,9 @@ pub(crate) enum CliError {
     /// The async runtime could not start.
     #[error("cannot start the async runtime")]
     Runtime(#[source] std::io::Error),
+    /// A destructive command was not confirmed.
+    #[error("nothing was changed: pass --yes, or type `yes` on a terminal")]
+    Unconfirmed,
     /// A required argument is missing.
     #[error("missing {0}")]
     Missing(&'static str),
@@ -1081,6 +1089,7 @@ impl DeviceCommand {
                 admin.revoke_device(device.id).await?;
                 println!("revoked device {} ({})", device.name, device.id);
             }
+            Self::RevokeBulk(args) => args.run(admin).await?,
             Self::RotateKey { device } => {
                 let device = admin.device(&device).await?;
                 admin.rotate_device_key(device.id).await?;

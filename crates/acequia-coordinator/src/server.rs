@@ -1260,6 +1260,9 @@ async fn maintain<C: Clock + 'static>(shared: Arc<Shared<C>>) {
         if let Err(error) = coordinator.sweep_tokens().await {
             tracing::warn!(%error, "cannot sweep API tokens");
         }
+        if let Err(error) = coordinator.sweep_records().await {
+            tracing::warn!(%error, "cannot delete records past their retention");
+        }
         match coordinator.sweep_webhooks().await {
             Ok(notices) => deliver_notices(&shared, notices).await,
             Err(error) => tracing::warn!(%error, "cannot sweep webhooks"),

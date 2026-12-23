@@ -380,10 +380,14 @@ pub(super) async fn explain(
 pub(super) async fn audit(admin_: &Admin) -> Result<(), CliError> {
     let users = admin_.users().await?;
     for (at, actor, action, subject) in admin_.audit_log(100).await? {
-        let name = users
-            .iter()
-            .find(|user| user.id == actor)
-            .map_or_else(|| actor.to_string(), |user| user.name.to_string());
+        let name = if actor == admin_.operator() {
+            "(operator)".to_owned()
+        } else {
+            users
+                .iter()
+                .find(|user| user.id == actor)
+                .map_or_else(|| actor.to_string(), |user| user.name.to_string())
+        };
         println!("{at} {name:<20} {action:<18} {subject}");
     }
     Ok(())
