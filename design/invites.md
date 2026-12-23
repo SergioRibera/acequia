@@ -19,6 +19,7 @@ side also lives on page 04 (A05 to A07) and page 05 (Mo05).
 | Coordinator | `c` | `host[:port]`, port 7447 omitted; IPv6 literals in brackets; repeat the key for replicas | RFC 3986 host | at most 255 each, 1 or 2 entries | yes |
 | Coordinator key | `ck` | X25519 static public key of the coordinators (32 bytes, the `CoordinatorKey` every replica shares) | base32 as `ok` | 52 chars | yes |
 | Invite code | `i` | The `aq-` code without prefix and dashes: 128-bit selector, 160-bit secret, 32-bit checksum | base32 as `ok` | 64 chars | yes |
+| Signature | `s` | Ed25519 signature by `ok` over all of the above in canonical order | base32 as `ok` | 103 chars | no |
 
 Rules:
 
@@ -26,8 +27,10 @@ Rules:
   unknown keys (so v1 can gain optional fields) and refuse a `v` they do not
   know with "Actualizá acequia" (board E08). A change in the meaning of an
   existing field bumps `v`.
-- Writers emit the canonical order `v, n, d, ok, c, ck, i` so the same
+- Writers emit the canonical order `v, n, d, ok, c, ck, i, s` so the same
   invite always gives the same link and the same QR.
+- A signature that does not match lands on E07 without contacting anyone. A
+  link without one is read: coordinators before it wrote none.
 - The code checksum is verified before anything is shown; a damaged link
   lands on E07 without contacting anyone.
 - At most two coordinators go in the link. The node learns the others from
@@ -72,13 +75,14 @@ The app accepts both spellings, and also a bare `aq-` code (section 5).
 ## 3. QR
 
 - Content: the HTTPS spelling, byte mode, error correction level M.
-- The example above is 287 bytes with the 16-character host
-  `join.acequia.dev`: QR version 12, 65 by 65 modules. Keep the
-  link at or under **360 bytes** (version 14 at level M, 73 modules); with
-  two coordinators of 30 characters it stays near 300.
+- The example above, signed, is 393 bytes with the 16-character host
+  `join.acequia.dev`: QR version 15, 77 by 77 modules (287 bytes and
+  version 12 without the signature). Keep the link at or under
+  **450 bytes** (version 16 at level M, 81 modules).
 - Drawn dark on white in both themes, with a quiet zone of 4 modules; at
   least 3 px per module on desktop (the QRCode component is 232 px with the
-  195 px code inside) and the full card width on phones.
+  195 px code inside, and grows up to 267 px when the link needs it) and
+  the full card width on phones.
 - Level M rather than L because the code is read off a screen with glare;
   H would push it past version 16.
 - States in the library: default, loading, expired, used, revoked. Once an
@@ -200,16 +204,16 @@ the app:
 
 1. Who hosts the fallback page at each `web_host`, and which project domain
    the app lists for universal links and App Links.
-2. Should J01 show expiry and remaining uses? The link does not carry them;
-   it would need an `InvitePreview` control message answered without
-   spending a use, which also tells an attacker probing selectors whether
-   one exists.
+2. ~~Should J01 show expiry and remaining uses?~~ Settled 2026-12-22: no;
+   whoever shares the invitation sees them (A05, A07), and opening a link
+   still tells the coordinator nothing.
 3. ~~How a node learns replicas beyond the two in the link~~: settled
    2026-12-21, the coordinator sends a list after the session starts
    ([Nodes fail over between replicas](../docs/decisions/coordinator.md#12-21-nodes-fail-over-between-replicas)).
 4. ~~Desktop joins by non-administrators~~: settled 2026-12-16, the first
    local user to join becomes the operator (see section 6, point 7).
-5. Should the organisation sign the link (64 more bytes, about 103 base32
-   characters, version 15 to 16)? It adds nothing against a malicious link
-   (the attacker signs with their own key) and the pinned keys already
-   catch a tampered address, so this proposal leaves it out.
+5. ~~Should the organisation sign the link?~~ Settled 2026-12-22: yes, as
+   the optional `s`. It refuses an altered link before anything is sent. It
+   adds nothing against a link someone made for their own organisation
+   (they sign with their own key), nor against removing `s`: J01 and the
+   pinned keys remain what protects there.

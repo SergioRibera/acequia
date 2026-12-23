@@ -250,6 +250,10 @@ pub enum GoneTone {
 /// Side of the QR card and of the code inside it (design/invites.md 3).
 const QR_CARD: f32 = 232.;
 const QR_CODE: f32 = 195.;
+/// Smallest side of a module a phone's camera reads well off a screen.
+const QR_MODULE: f32 = 3.;
+/// White modules around the code.
+const QR_QUIET: f32 = 4.;
 
 /// `QRCode`: dark modules on white in both themes, quiet zone included in
 /// the card (default, loading, expired, used, revoked).
@@ -280,10 +284,16 @@ impl Component for QrCard {
         let look = use_look();
         // The card is always light: a code is read off a white surface.
         let light = Palette::LIGHT;
-        let code = self.size * QR_CODE / QR_CARD;
+        // A long link has more modules: the card grows to keep them legible.
+        let needed = match &self.state {
+            QrState::Live(link) => QR_MODULE * qr_modules(link),
+            QrState::Loading | QrState::Gone { .. } => 0.,
+        };
+        let code = (self.size * QR_CODE / QR_CARD).max(needed);
+        let side = self.size.max((2. * QR_QUIET).mul_add(QR_MODULE, needed));
         let card = rect()
-            .width(Size::px(self.size))
-            .height(Size::px(self.size))
+            .width(Size::px(side))
+            .height(Size::px(side))
             .corner_radius(12.)
             .background(light.surface)
             .border(
@@ -342,6 +352,14 @@ impl Component for QrCard {
             }
         }
     }
+}
+
+/// Modules at each side of the QR code of `data`.
+fn qr_modules(data: &str) -> f32 {
+    qrcode::QrCode::with_error_correction_level(data.as_bytes(), qrcode::EcLevel::M)
+        .ok()
+        .and_then(|code| u16::try_from(code.width()).ok())
+        .map_or(0., f32::from)
 }
 
 /// QR code of `data` at error correction level M, drawn with one rectangle

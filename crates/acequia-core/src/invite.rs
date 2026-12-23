@@ -17,7 +17,7 @@ mod link;
 pub use link::{
     CoordinatorCountError, CoordinatorEndpoint, DEFAULT_COORDINATOR_PORT, EndpointHost, HostName,
     InviteLink, JoinLink, LINK_SCHEME, LinkKey, MAX_COORDINATORS, MAX_LINK_LEN, MAX_QR_LEN,
-    OpenLink, OrgName, OrgNameError, ParseEndpointError, ParseLinkError,
+    OpenLink, OrgName, OrgNameError, ParseEndpointError, ParseLinkError, WrongLinkKeyError,
 };
 
 /// Context string of [`InviteVerifier`] derivation.

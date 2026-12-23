@@ -190,6 +190,16 @@ impl fmt::Debug for OrgSigningKey {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OrgSignature(#[serde(with = "bytes")] [u8; 64]);
 
+impl OrgSignature {
+    pub(crate) const fn as_bytes(&self) -> &[u8; 64] {
+        &self.0
+    }
+
+    pub(crate) const fn from_bytes(bytes: [u8; 64]) -> Self {
+        Self(bytes)
+    }
+}
+
 impl fmt::Debug for OrgSignature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("OrgSignature(")?;

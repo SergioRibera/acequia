@@ -125,6 +125,8 @@ impl<C> Coordinator<C> {
             links.endpoints.clone(),
             links.coordinator_key,
         )
+        .ok()?
+        .signed(&self.key)
         .ok()?;
         if let Some(host) = &links.web_host
             && !link.fits_qr(host)
@@ -156,6 +158,8 @@ impl<C> Coordinator<C> {
             links.endpoints.clone(),
             links.coordinator_key,
         )
+        .ok()?
+        .signed(&self.key)
         .ok()
     }
 

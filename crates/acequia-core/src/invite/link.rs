@@ -12,6 +12,7 @@
 //! | `c` | coordinator `host[:port]` (port 7447 omitted), 1 or 2 of them |
 //! | `ck` | coordinator transport key, base32 as `ok` |
 //! | `i` | invite code without `aq-` and dashes (64 base32 characters) |
+//! | `s` | the organization's signature of all of the above (optional, 103 base32 characters) |
 //!
 //! Two spellings carry the same parameters: `acequia://join?…` (the scheme
 //! the app registers) and `https://<host>/invite#…`, with the parameters in
@@ -24,6 +25,14 @@
 //! the link. The checksum catches damage, not forgery: a link is only as
 //! trustworthy as where it came from, and what it pins (`ok`, `ck`) is what
 //! joining verifies.
+//!
+//! The signature (`s`) is by the key in `ok`, over the parameters above in
+//! canonical order: a link whose coordinator, domain, name or code was
+//! changed is refused before anyone is contacted. It says nothing about who
+//! `ok` belongs to (whoever makes a link of their own signs it with their
+//! own key), and links without one are read, since coordinators before it
+//! made them. It covers exactly the parameters in this table: later
+//! optional ones are outside it, so this reader keeps accepting them.
 
 use std::fmt::{self, Write as _};
 use std::net::{IpAddr, SocketAddr};
@@ -34,7 +43,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{InviteCode, PREFIX, ParseInviteError};
 use crate::org::check_dns_label;
-use crate::{CoordinatorKey, DnsNameError, OrgDomain, OrgPublicKey, bytes};
+use crate::{
+    CoordinatorKey, DnsNameError, OrgDomain, OrgPublicKey, OrgSignature, OrgSigningKey, bytes,
+};
 
 /// Scheme of the custom spelling.
 pub const LINK_SCHEME: &str = "acequia";
@@ -43,8 +54,8 @@ pub const LINK_SCHEME: &str = "acequia";
 pub const MAX_COORDINATORS: usize = 2;
 /// Longest text accepted as a link.
 pub const MAX_LINK_LEN: usize = 4096;
-/// Longest link written into a QR code (version 14 at error correction M).
-pub const MAX_QR_LEN: usize = 360;
+/// Longest link written into a QR code (version 16 at error correction M).
+pub const MAX_QR_LEN: usize = 450;
 /// Path of the https spelling's page on the web host.
 const WEB_PATH: &str = "invite";
 /// The coordinators' default UDP port, left out of links.
@@ -54,6 +65,11 @@ pub const DEFAULT_COORDINATOR_PORT: u16 = 7447;
 const VERSION: &str = "1";
 /// Base32 characters of a 32-byte key.
 const KEY_DIGITS: usize = 52;
+/// Base32 characters of a signature.
+const SIGNATURE_DIGITS: usize = 103;
+/// What a link's signature covers starts with this, so no signature made
+/// for something else passes for a link's.
+const SIGNATURE_CONTEXT: &str = "acequia 2026-12-22 join link\0";
 
 /// A host name: a lowercase DNS name whose last label is not all digits,
 /// so it never reads as an IPv4 address.
@@ -329,6 +345,7 @@ pub struct InviteLink {
     coordinators: Vec<CoordinatorEndpoint>,
     coordinator_key: CoordinatorKey,
     code: InviteCode,
+    signature: Option<OrgSignature>,
 }
 
 /// A link carries 1 to [`MAX_COORDINATORS`] coordinators.
@@ -338,6 +355,11 @@ pub struct CoordinatorCountError {
     /// Coordinators given.
     pub count: usize,
 }
+
+/// The key given to sign a link is not the one the link pins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a link is signed with the organization key it pins, not another")]
+pub struct WrongLinkKeyError;
 
 /// Which pinned key a field holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,6 +410,10 @@ pub enum ParseLinkError {
     /// truncated or altered.
     #[error("the link is damaged or incomplete; copy it again")]
     Code(#[source] ParseInviteError),
+    /// The organization's signature is malformed or does not match: some
+    /// parameter was changed after the link was made.
+    #[error("the link was altered after it was made; ask for it again")]
+    Signature,
 }
 
 impl ParseLinkError {
@@ -427,7 +453,25 @@ impl InviteLink {
             coordinators,
             coordinator_key,
             code,
+            signature: None,
         })
+    }
+
+    /// The link signed by its organization.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongLinkKeyError`] when `key` is not the key the link pins.
+    pub fn signed(mut self, key: &OrgSigningKey) -> Result<Self, WrongLinkKeyError> {
+        self.signature = Some(sign(key, self.org_key, &self.unsigned_parameters())?);
+        Ok(self)
+    }
+
+    /// Whether the link carries its organization's signature, which
+    /// reading it verified.
+    #[must_use]
+    pub const fn is_signed(&self) -> bool {
+        self.signature.is_some()
     }
 
     /// The invite code (a secret).
@@ -482,6 +526,11 @@ impl InviteLink {
 
     /// The parameters in canonical order.
     fn parameters(&self) -> String {
+        with_signature(self.unsigned_parameters(), self.signature.as_ref())
+    }
+
+    /// What the signature covers.
+    fn unsigned_parameters(&self) -> String {
         let mut out = String::with_capacity(256);
         let _ = write!(out, "v={VERSION}");
         if let Some(name) = &self.name {
@@ -523,15 +572,19 @@ impl InviteLink {
         )
         .parse::<InviteCode>()
         .map_err(ParseLinkError::Code)?;
+        let signature = raw.signature()?;
         let common = raw.common()?;
-        Ok(Self::new(
+        let mut link = Self::new(
             code,
             common.name,
             common.domain,
             common.org_key,
             common.coordinators,
             common.coordinator_key,
-        )?)
+        )?;
+        check_signature(link.org_key, &link.unsigned_parameters(), signature)?;
+        link.signature = signature;
+        Ok(link)
     }
 }
 
@@ -544,6 +597,7 @@ struct Raw {
     coordinators: Vec<String>,
     coordinator_key: Option<String>,
     code: Option<String>,
+    signature: Option<String>,
 }
 
 /// What every join link carries besides an invite code.
@@ -565,6 +619,7 @@ impl Raw {
             coordinators: Vec::new(),
             coordinator_key: None,
             code: None,
+            signature: None,
         };
         for pair in text.split('&').filter(|pair| !pair.is_empty()) {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -576,6 +631,7 @@ impl Raw {
                 "ok" => &mut raw.org_key,
                 "ck" => &mut raw.coordinator_key,
                 "i" => &mut raw.code,
+                "s" => &mut raw.signature,
                 "c" => {
                     if raw.coordinators.len() > MAX_COORDINATORS {
                         return Err(CoordinatorCountError {
@@ -597,6 +653,19 @@ impl Raw {
             return Err(ParseLinkError::UnsupportedVersion);
         }
         Ok(raw)
+    }
+
+    fn signature(&self) -> Result<Option<OrgSignature>, ParseLinkError> {
+        let Some(text) = &self.signature else {
+            return Ok(None);
+        };
+        if text.len() != SIGNATURE_DIGITS {
+            return Err(ParseLinkError::Signature);
+        }
+        bytes::base32_decode(text)
+            .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
+            .map(|bytes| Some(OrgSignature::from_bytes(bytes)))
+            .ok_or(ParseLinkError::Signature)
     }
 
     fn common(self) -> Result<Common, ParseLinkError> {
@@ -644,6 +713,7 @@ pub struct OpenLink {
     org_key: OrgPublicKey,
     coordinators: Vec<CoordinatorEndpoint>,
     coordinator_key: CoordinatorKey,
+    signature: Option<OrgSignature>,
 }
 
 impl OpenLink {
@@ -672,7 +742,25 @@ impl OpenLink {
             org_key,
             coordinators,
             coordinator_key,
+            signature: None,
         })
+    }
+
+    /// The link signed by its organization.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongLinkKeyError`] when `key` is not the key the link pins.
+    pub fn signed(mut self, key: &OrgSigningKey) -> Result<Self, WrongLinkKeyError> {
+        self.signature = Some(sign(key, self.org_key, &self.unsigned_parameters())?);
+        Ok(self)
+    }
+
+    /// Whether the link carries its organization's signature, which
+    /// reading it verified.
+    #[must_use]
+    pub const fn is_signed(&self) -> bool {
+        self.signature.is_some()
     }
 
     /// The organization's display name, as the link claims it.
@@ -712,6 +800,11 @@ impl OpenLink {
     }
 
     fn parameters(&self) -> String {
+        with_signature(self.unsigned_parameters(), self.signature.as_ref())
+    }
+
+    /// What the signature covers.
+    fn unsigned_parameters(&self) -> String {
         let mut out = String::with_capacity(256);
         let _ = write!(out, "v={VERSION}");
         if let Some(name) = &self.name {
@@ -751,6 +844,7 @@ impl fmt::Debug for OpenLink {
             .field("org_key", &self.org_key)
             .field("coordinators", &self.coordinators)
             .field("coordinator_key", &self.coordinator_key)
+            .field("signature", &self.signature)
             .finish()
     }
 }
@@ -765,14 +859,18 @@ impl FromStr for OpenLink {
         if raw.code.is_some() {
             return Err(ParseLinkError::Shape);
         }
+        let signature = raw.signature()?;
         let common = raw.common()?;
-        Ok(Self::new(
+        let mut link = Self::new(
             common.name,
             common.domain,
             common.org_key,
             common.coordinators,
             common.coordinator_key,
-        )?)
+        )?;
+        check_signature(link.org_key, &link.unsigned_parameters(), signature)?;
+        link.signature = signature;
+        Ok(link)
     }
 }
 
@@ -902,6 +1000,44 @@ mod open_tests {
     }
 }
 
+/// The signature of a link's `parameters`, by the key it pins.
+fn sign(
+    key: &OrgSigningKey,
+    pinned: OrgPublicKey,
+    parameters: &str,
+) -> Result<OrgSignature, WrongLinkKeyError> {
+    if key.public_key() != pinned {
+        return Err(WrongLinkKeyError);
+    }
+    Ok(key.sign(format!("{SIGNATURE_CONTEXT}{parameters}").as_bytes()))
+}
+
+/// Refuses a signature that is not `key`'s over `parameters`; a link
+/// without one passes.
+fn check_signature(
+    key: OrgPublicKey,
+    parameters: &str,
+    signature: Option<OrgSignature>,
+) -> Result<(), ParseLinkError> {
+    let Some(signature) = signature else {
+        return Ok(());
+    };
+    let message = format!("{SIGNATURE_CONTEXT}{parameters}");
+    if key.verify(message.as_bytes(), &signature) {
+        Ok(())
+    } else {
+        Err(ParseLinkError::Signature)
+    }
+}
+
+fn with_signature(mut parameters: String, signature: Option<&OrgSignature>) -> String {
+    if let Some(signature) = signature {
+        parameters.push_str("&s=");
+        parameters.push_str(&bytes::base32_encode(signature.as_bytes()));
+    }
+    parameters
+}
+
 /// A 32-byte key from 52 base32 digits.
 fn key(text: Option<&str>, which: LinkKey) -> Result<[u8; 32], ParseLinkError> {
     let text = text.ok_or(ParseLinkError::Parameters)?;
@@ -957,6 +1093,7 @@ impl fmt::Debug for InviteLink {
             .field("org_key", &self.org_key)
             .field("coordinators", &self.coordinators)
             .field("coordinator_key", &self.coordinator_key)
+            .field("signature", &self.signature)
             .field("code", &self.code)
             .finish()
     }
@@ -1074,6 +1211,99 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_link_is_refused_once_anything_in_it_changes() {
+        let key = OrgSigningKey::from_secret(&[7; 32]);
+        let plain = link(Some("Acme"), &["coord-1.acme.example"]);
+        assert!(!plain.is_signed());
+        assert!(!plain.to_string().parse::<InviteLink>().unwrap().is_signed());
+        let signed = plain.clone().signed(&key).unwrap();
+        let text = signed.to_string();
+        assert_eq!(
+            text,
+            format!("{plain}&s={}", text.rsplit_once("&s=").unwrap().1)
+        );
+        assert_eq!(text.parse::<InviteLink>().unwrap(), signed);
+        assert!(text.parse::<InviteLink>().unwrap().is_signed());
+        assert_eq!(
+            signed.web_uri(&host()).parse::<InviteLink>().unwrap(),
+            signed
+        );
+
+        // Order and parameters of later versions do not matter.
+        let mut pairs: Vec<&str> = text
+            .trim_start_matches("acequia://join?")
+            .split('&')
+            .collect();
+        pairs.reverse();
+        let reordered = format!("acequia://join?{}&later=1", pairs.join("&"));
+        assert_eq!(reordered.parse::<InviteLink>().unwrap(), signed);
+
+        let other_code = link(Some("Acme"), &["coord-1.acme.example"]);
+        let other_code = InviteLink {
+            code: code(5),
+            ..other_code
+        }
+        .to_string();
+        let i = |text: &str| text.split("&i=").nth(1).unwrap()[..64].to_owned();
+        let ck = |text: &str| text.split("&ck=").nth(1).unwrap()[..52].to_owned();
+        for (from, to) in [
+            (
+                "c=coord-1.acme.example".to_owned(),
+                "c=evil.example".to_owned(),
+            ),
+            ("&d=acme.example".to_owned(), "&d=acme2.example".to_owned()),
+            ("n=Acme".to_owned(), "n=Acne".to_owned()),
+            ("&n=Acme".to_owned(), String::new()),
+            (i(&text), i(&other_code)),
+            (ck(&text), bytes::base32_encode(&[8; 32])),
+            ("&s=".to_owned(), "&s=a".to_owned()),
+        ] {
+            let altered = text.replacen(&from, &to, 1);
+            assert_ne!(altered, text, "{from}");
+            assert_eq!(
+                altered.parse::<InviteLink>(),
+                Err(ParseLinkError::Signature),
+                "{from}"
+            );
+            assert_eq!(
+                altered.parse::<JoinLink>(),
+                Err(ParseLinkError::Signature),
+                "{from}"
+            );
+        }
+        // The signature of one kind of link is not the other's.
+        let open = OpenLink::new(
+            signed.name.clone(),
+            signed.domain.clone(),
+            signed.org_key,
+            signed.coordinators.clone(),
+            signed.coordinator_key,
+        )
+        .unwrap()
+        .signed(&key)
+        .unwrap();
+        let open_text = open.to_string();
+        assert_eq!(open_text.parse::<OpenLink>().unwrap(), open);
+        assert!(
+            matches!(open_text.parse::<JoinLink>(), Ok(JoinLink::Open(link)) if link.is_signed())
+        );
+        let without_code = text.replacen(&format!("&i={}", i(&text)), "", 1);
+        assert_eq!(
+            without_code.parse::<OpenLink>(),
+            Err(ParseLinkError::Signature)
+        );
+        assert_eq!(
+            open_text
+                .replacen("coord-1", "coord-3", 1)
+                .parse::<OpenLink>(),
+            Err(ParseLinkError::Signature)
+        );
+        // Only the organization signs its links.
+        let stranger = OrgSigningKey::from_secret(&[8; 32]);
+        assert_eq!(plain.signed(&stranger), Err(WrongLinkKeyError));
+    }
+
+    #[test]
     fn links_fit_the_qr_budget() {
         let one = link(Some("Acme"), &["coord-1.acme.example"]);
         let two = link(
@@ -1087,6 +1317,9 @@ mod tests {
         assert_eq!(one.web_uri(&host()).len(), 259);
         assert_eq!(one.to_string().len(), 242);
         assert!(two.fits_qr(&host()));
+        let signed = two.signed(&OrgSigningKey::from_secret(&[7; 32])).unwrap();
+        assert_eq!(signed.web_uri(&host()).len(), 393);
+        assert!(signed.fits_qr(&host()));
         let long = link(
             Some(&"x".repeat(OrgName::MAX_LEN)),
             &[

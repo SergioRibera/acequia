@@ -3887,14 +3887,17 @@ pub fn network_invite_link(seed: u8, name: &str, domain: &str) -> String {
     ) else {
         return String::new();
     };
+    let key = OrgSigningKey::from_secret(&[org_secret; 32]);
     InviteLink::new(
         code,
         Some(name),
         domain,
-        OrgSigningKey::from_secret(&[org_secret; 32]).public_key(),
+        key.public_key(),
         coordinators,
         CoordinatorKey::from([2; 32]),
     )
+    .ok()
+    .and_then(|link| link.signed(&key).ok())
     .map(|link| link.web_uri(&host))
     .unwrap_or_default()
 }

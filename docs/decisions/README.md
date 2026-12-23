@@ -157,6 +157,7 @@ In each table, oldest first.
 | 2026-12-16 | [Joins without an invite follow the registration rule; links only at `/invite`](enrollment.md#12-16-joins-without-an-invite-follow-the) |
 | 2026-12-16 | [Plain OAuth 2.0 providers (no ID token) next to OIDC issuers; identities key on the provider's stable account id](enrollment.md#12-16-plain-oauth-2-0-providers) |
 | 2026-12-22 | [Invite links are to be signed by the organization](enrollment.md#12-22-invite-links-are-signed) |
+| 2026-12-22 | [Invite and open links carry the organization's signature](enrollment.md#12-22-links-carry-a-signature) |
 | 2026-12-22 | [Organizations may ask people to prove their devices again; expired devices keep their place](enrollment.md#12-22-people-prove-their-devices-again) |
 
 ### Data plane

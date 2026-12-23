@@ -23,7 +23,7 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 - **Coordinator** on SQLite, or on Postgres with several replicas that
   devices fail over between. Online backup with verification and restore,
   rotation of the coordinator and integrations keys, OpenMetrics metrics.
-- **Joining** with invite links and QR codes, open links, and sign-in
+- **Joining** with signed invite links and QR codes, open links, and sign-in
   through OpenID Connect or OAuth 2.0 (GitHub, GitLab, Discord),
   optionally held for an administrator's approval.
 - **Access rules** over users, groups and devices, with ports, schedules
