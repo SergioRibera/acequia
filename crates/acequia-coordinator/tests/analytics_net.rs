@@ -326,17 +326,25 @@ async fn sections_follow_levels_and_people(h: Harness) {
     let devs = group(&h, "devs").await;
     let rule = RuleId::new(h.admin.org_id(), LocalId::from([4; 16]));
     let mut senders = Vec::new();
-    for name in ["ana", "bea", "carla", "dora"] {
+    // People are counted by bucket, and two may share one: whatever is
+    // shown has well over `k` behind it.
+    for name in [
+        "ana", "bea", "carla", "dora", "elsa", "fabi", "gina", "hilda",
+    ] {
         let device = h.device(&format!("{name}-pc"), name).await.id;
         h.admin.add_device_to_group(device, ventas).await.unwrap();
         senders.push(device);
     }
+    let sending = i64::try_from(senders.len()).unwrap();
     // devs holds two people: under k = 3.
     for name in ["eva", "flor"] {
         let device = h.device(&format!("{name}-pc"), name).await.id;
         h.admin.add_device_to_group(device, devs).await.unwrap();
     }
-    let gala = h.device("gala-pc", "gala").await.id;
+    let mut joining = Vec::new();
+    for name in ["gala", "ines", "juana", "karen", "lola", "mora"] {
+        joining.push(h.device(&format!("{name}-pc"), name).await.id);
+    }
     h.clock.advance(30 * 3_600);
     let hour = last_hour(&h);
     for &device in &senders {
@@ -348,41 +356,44 @@ async fn sections_follow_levels_and_people(h: Harness) {
     let sessions = olga
         .query(&admin, day_query(&h, Dataset::ConnectivitySessions, &[]))
         .await;
-    assert_eq!(total(&sessions, "up_seconds"), 4 * 3_000);
-    assert_eq!(total(&sessions, "devices"), 4);
+    assert_eq!(total(&sessions, "up_seconds"), sending * 3_000);
+    assert_eq!(total(&sessions, "devices"), sending);
     let latency = olga
         .query(
             &admin,
             day_query(&h, Dataset::ConnectivityLatency, &[Dimension::Kind]),
         )
         .await;
-    assert_eq!(at_key(&latency, "rtt/04", "samples"), Some(20));
+    assert_eq!(at_key(&latency, "rtt/04", "samples"), Some(sending * 5));
     let ports = olga
         .query(
             &admin,
             day_query(&h, Dataset::TrafficServedPorts, &[Dimension::Port]),
         )
         .await;
-    assert_eq!(at_key(&ports, "tcp/443", "flows"), Some(8));
-    // People are a lower bound from owner buckets: four, or three when
-    // two hash alike.
+    assert_eq!(at_key(&ports, "tcp/443", "flows"), Some(sending * 2));
+    // People are a lower bound from owner buckets: fewer when two hash
+    // alike.
     let people = at_key(&ports, "tcp/443", "people").unwrap();
-    assert!((3..=4).contains(&people), "{people}");
+    assert!((3..=sending).contains(&people), "{people}");
     let verdicts = olga
         .query(
             &admin,
             day_query(&h, Dataset::FilterVerdicts, &[Dimension::Kind]),
         )
         .await;
-    assert_eq!(at_key(&verdicts, "dropped_no_rule", "packets"), Some(8));
+    assert_eq!(
+        at_key(&verdicts, "dropped_no_rule", "packets"),
+        Some(sending * 2)
+    );
     let hits = olga
         .query(&admin, day_query(&h, Dataset::RuleHits, &[Dimension::Rule]))
         .await;
     assert_eq!(
         at_key(&hits, &hex(rule.local().as_bytes()), "flows"),
-        Some(16)
+        Some(sending * 4)
     );
-    // ventas to devs: four people send, two receive: folded.
+    // ventas to devs: many people send, two receive: folded.
     let pairs_query = day_query(
         &h,
         Dataset::TrafficGroupPairs,
@@ -394,8 +405,10 @@ async fn sections_follow_levels_and_people(h: Harness) {
         "{pairs:?}"
     );
     assert!(pairs.suppressed > 0);
-    // A third person in devs, then another hour: the pair shows.
-    h.admin.add_device_to_group(gala, devs).await.unwrap();
+    // Enough people in devs, then another hour: the pair shows.
+    for device in joining {
+        h.admin.add_device_to_group(device, devs).await.unwrap();
+    }
     h.clock.advance(3_600);
     let next = last_hour(&h);
     for &device in &senders {
@@ -404,7 +417,7 @@ async fn sections_follow_levels_and_people(h: Harness) {
     let pairs = olga.query(&admin, pairs_query).await;
     assert_eq!(
         at_key(&pairs, &hex(devs.local().as_bytes()), "bytes"),
-        Some(8 * 500),
+        Some(sending * 2 * 500),
         "{pairs:?}"
     );
     // Lowered to counts: the group pairs of a later hour are refused, the
@@ -457,8 +470,11 @@ async fn denials_are_attributed_like_explain_and_forgotten(h: Harness) {
     let servers = group(&h, "servers").await;
     let blocked = group(&h, "blocked").await;
     let mut receivers = Vec::new();
-    for name in ["srv1", "srv2", "srv3"] {
-        let server = h.device(&format!("{name}-db"), name).await.id;
+    // The organization's threshold counts the owners of the reporting
+    // devices by bucket: well over `k`, so that some sharing one is fine.
+    for n in 0..8 {
+        let name = format!("srv{n}");
+        let server = h.device(&format!("{name}-db"), &name).await.id;
         h.admin.add_device_to_group(server, servers).await.unwrap();
         receivers.push(server);
     }
