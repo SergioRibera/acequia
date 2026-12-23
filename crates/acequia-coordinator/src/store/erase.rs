@@ -268,6 +268,38 @@ impl Tx {
         Ok(deleted)
     }
 
+    /// The sign-ins under way of `user`'s devices and identity: provider,
+    /// subject, name and start.
+    pub(crate) async fn logins_of(
+        &mut self,
+        user: UserId,
+        identity: Option<&ExternalIdentity>,
+    ) -> Result<Vec<(String, Option<String>, Option<String>, Timestamp)>, StoreError> {
+        sqlx::query(
+            "SELECT provider, subject, display, created_at FROM logins \
+             WHERE org = $1 AND (device_key IN \
+             (SELECT public_key FROM devices WHERE org = $1 AND owner = $2) \
+             OR (provider = $3 AND subject = $4)) ORDER BY created_at",
+        )
+        .bind(org_blob(user.org()))
+        .bind(local_blob(user))
+        .bind(identity.map(|identity| identity.provider.clone()))
+        .bind(identity.map(|identity| identity.subject.clone()))
+        .fetch_all(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("read a person's sign-ins"))?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.get_text("provider")?,
+                row.get_opt_text("subject")?,
+                row.get_opt_text("display")?,
+                row.get_time("created_at")?,
+            ))
+        })
+        .collect()
+    }
+
     /// Deletes the sign-ins under way of `user`'s devices and identity.
     pub(crate) async fn delete_logins_of(
         &mut self,

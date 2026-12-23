@@ -5,6 +5,7 @@ mod backup;
 mod bulk;
 mod confirm;
 mod erase;
+mod export;
 mod output;
 mod reauth;
 mod rotation;
@@ -17,6 +18,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use acequia_coordinator::analytics::AnalyticsStore;
 use acequia_coordinator::config::{Config, ConfigError, Overrides, Paths, Settings};
 use acequia_coordinator::keys::{KeyError, create_private_dir};
 use acequia_coordinator::model::{
@@ -164,6 +166,14 @@ enum AdminCommand {
     },
     /// Show the latest admin actions that are not policy versions.
     Audit,
+    /// Write the organization's directory (people, groups, devices, rules,
+    /// settings) as JSON, without secrets. It cannot be imported: `backup`
+    /// and `restore` move an organization.
+    Export {
+        /// A new file, instead of standard output.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     /// Manage API tokens of the HTTP admin API.
     #[command(subcommand)]
     Token(tokens::TokenCommand),
@@ -273,6 +283,19 @@ enum UserCommand {
     /// Erase a person: their account, devices and everything held about
     /// them go, and records name a pseudonym instead.
     Erase(erase::Erase),
+    /// Write everything held about a person as JSON. Texts people wrote may
+    /// name others: read it before handing it over.
+    Export {
+        /// User name or id.
+        user: String,
+        /// Another name they are known by, looked for in notes and
+        /// descriptions too (may be repeated).
+        #[arg(long, value_name = "NAME")]
+        also: Vec<String>,
+        /// A new file, instead of standard output.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     /// Replace a placeholder with a member or a provider account; its
     /// devices stay.
     Claim(UserClaim),
@@ -582,6 +605,18 @@ pub(crate) enum CliError {
     /// A destructive command was not confirmed.
     #[error("nothing was changed: pass --yes, or type `yes` on a terminal")]
     Unconfirmed,
+    /// An export could not be written as JSON.
+    #[error("cannot write the export as JSON")]
+    ExportJson(#[source] serde_json::Error),
+    /// The file of an export could not be written.
+    #[error("cannot write {path}")]
+    ExportFile {
+        /// The file.
+        path: PathBuf,
+        /// OS error.
+        #[source]
+        source: std::io::Error,
+    },
     /// Configuration in use names the person to erase.
     #[error("nothing was changed: configuration in use names them")]
     StillNamed,
@@ -795,6 +830,15 @@ async fn init(settings: &Settings, domain: Option<&str>) -> Result<(), CliError>
     Ok(())
 }
 
+/// [`open`], with the analytics store too.
+async fn open_with_analytics(settings: &Settings) -> Result<Admin, CliError> {
+    let analytics =
+        AnalyticsStore::connect(&settings.analytics_url, settings.analytics_max_connections)
+            .await?;
+    analytics.migrate().await?;
+    Ok(open(settings).await?.with_analytics(analytics))
+}
+
 impl AdminCommand {
     async fn run(self, admin: &Admin, settings: &Settings) -> Result<(), CliError> {
         match self {
@@ -842,6 +886,9 @@ impl AdminCommand {
             }
             Self::Posture { device } => access::posture(admin, &device).await?,
             Self::Audit => access::audit(admin).await?,
+            Self::Export { out } => {
+                export::write(&admin.export_directory().await?, out.as_deref())?;
+            }
             Self::Token(command) => command.run(admin).await?,
             Self::Webhook(command) => {
                 Box::pin(command.run(open(settings).await?, settings)).await?;
@@ -968,6 +1015,13 @@ impl UserCommand {
                 println!("deleted user {}", user.name);
             }
             Self::Erase(erase) => erase.run(settings).await?,
+            Self::Export { user, also, out } => {
+                let admin = open_with_analytics(settings).await?;
+                let user = admin.user(&user).await?;
+                let export = admin.export_person(user.id, also).await;
+                admin.close().await;
+                export::write(&export?, out.as_deref())?;
+            }
             Self::Claim(claim) => {
                 let placeholder = admin.user(&claim.placeholder).await?;
                 let target = match (claim.into, claim.provider, claim.subject) {

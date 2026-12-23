@@ -42,6 +42,6 @@ pub use service::{
     WEBHOOK_IN_FLIGHT, WebhookDestinations, next_delay, webhook_secret,
 };
 pub use service::{
-    DeviceSelection, Erased, ErasureOptions, ErasurePlan, Mention, RevocationPlan, Revoked,
-    SelectedDevice,
+    DIRECTORY_FORMAT, DeviceSelection, DirectoryExport, EXPORT_VERSION, Erased, ErasureOptions,
+    ErasurePlan, Mention, PERSON_FORMAT, PersonExport, RevocationPlan, Revoked, SelectedDevice,
 };

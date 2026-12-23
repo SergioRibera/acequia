@@ -30,11 +30,11 @@ const CALLED: [&str; 7] = [
     "tlacuache",
 ];
 
-struct Scene {
-    admin: Coordinator<ManualClock>,
+pub(crate) struct Scene {
+    pub(crate) admin: Coordinator<ManualClock>,
     root: DeviceId,
-    person: UserId,
-    devices: Vec<DeviceId>,
+    pub(crate) person: UserId,
+    pub(crate) devices: Vec<DeviceId>,
 }
 
 impl Scene {
@@ -65,7 +65,7 @@ impl Scene {
         .await
     }
 
-    async fn new(h: &Harness) -> Self {
+    pub(crate) async fn new(h: &Harness) -> Self {
         let analytics = AnalyticsStore::connect(&analytics_url(h), 2).await.unwrap();
         analytics.migrate().await.unwrap();
         let admin = h

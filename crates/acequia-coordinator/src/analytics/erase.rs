@@ -5,9 +5,11 @@
 //! retention: totals say nothing about whose activity they add up, and a
 //! bucket of the sketch is shared by one in 64 people.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use acequia_core::{DeviceId, OrgId, TokenId, UserId};
+use sqlx::any::AnyRow;
+use sqlx::{Any, Column as _, Row as _, Transaction};
 
 use super::AnalyticsStore;
 use super::query::hex;
@@ -30,6 +32,74 @@ const BY_KEY: [&str; 3] = [
     "analytics_metric_sensitive_daily",
 ];
 
+/// A row as column names and values: ids in hexadecimal.
+pub(crate) type Row = serde_json::Map<String, serde_json::Value>;
+
+/// How `analytics_reads` names a person and their tokens.
+fn actors(user: UserId, tokens: &[TokenId]) -> impl Iterator<Item = String> {
+    std::iter::once(format!("user:{}", user.local())).chain(
+        tokens
+            .iter()
+            .map(|token| format!("token:{}", token.local())),
+    )
+}
+
+/// What a column is compared with.
+enum Match {
+    Id(Vec<u8>),
+    /// `%` matches anything.
+    Text(String),
+}
+
+/// The rows of `table` whose `column` is `value`. Both names come from the
+/// constants above, never from input.
+async fn matching(
+    tx: &mut Transaction<'static, Any>,
+    org: OrgId,
+    table: &str,
+    column: &str,
+    value: Match,
+) -> Result<Vec<Row>, StoreError> {
+    let operator = match value {
+        Match::Id(_) => "=",
+        Match::Text(_) => "LIKE",
+    };
+    let sql = sqlx::AssertSqlSafe(format!(
+        "SELECT * FROM {table} WHERE org = $1 AND {column} {operator} $2"
+    ));
+    let query = sqlx::query(sql).bind(org_blob(org));
+    let rows = match value {
+        Match::Id(id) => query.bind(id),
+        Match::Text(text) => query.bind(text),
+    }
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(StoreError::query("read a person's analytics"))?;
+    rows.iter().map(as_json).collect()
+}
+
+fn as_json(row: &AnyRow) -> Result<Row, StoreError> {
+    let failed = || StoreError::query("read a person's analytics");
+    row.columns()
+        .iter()
+        .filter(|column| column.name() != "org")
+        .map(|column| {
+            let at = column.ordinal();
+            let value = if let Ok(number) = row.try_get::<Option<i64>, _>(at) {
+                number.into()
+            } else if let Ok(text) = row.try_get::<Option<String>, _>(at) {
+                text.into()
+            } else {
+                row.try_get::<Option<Vec<u8>>, _>(at)
+                    .map_err(failed())?
+                    .map(|bytes| hex(&bytes))
+                    .into()
+            };
+            Ok((column.name().to_owned(), value))
+        })
+        .collect()
+}
+
 impl AnalyticsStore {
     /// Deletes every row about `devices`, and who read analytics when it
     /// was `user` or one of `tokens`; how many rows.
@@ -40,13 +110,8 @@ impl AnalyticsStore {
         tokens: &[TokenId],
     ) -> Result<u64, StoreError> {
         let mut deleted = self.erase_devices(user.org(), devices).await?;
-        let actors = std::iter::once(format!("user:{}", user.local())).chain(
-            tokens
-                .iter()
-                .map(|token| format!("token:{}", token.local())),
-        );
         let mut tx = self.write().await?;
-        for actor in actors {
+        for actor in actors(user, tokens) {
             deleted += sqlx::query("DELETE FROM analytics_reads WHERE org = $1 AND actor = $2")
                 .bind(org_blob(user.org()))
                 .bind(actor)
@@ -121,6 +186,50 @@ impl AnalyticsStore {
                 .map_err(StoreError::query("commit analytics"))?;
         }
         Ok(deleted)
+    }
+
+    /// Every row [`Self::erase_person`] would delete, by table.
+    pub(crate) async fn person_rows(
+        &self,
+        user: UserId,
+        devices: &BTreeSet<DeviceId>,
+        tokens: &[TokenId],
+    ) -> Result<BTreeMap<&'static str, Vec<Row>>, StoreError> {
+        let mut found: BTreeMap<&'static str, Vec<Row>> = BTreeMap::new();
+        let mut tx = self.read().await?;
+        for device in devices {
+            let id = device.local().as_bytes().to_vec();
+            let key = hex(device.local().as_bytes());
+            for (table, column) in BY_DEVICE {
+                let rows = matching(&mut tx, user.org(), table, column, Match::Id(id.clone()));
+                found.entry(table).or_default().extend(rows.await?);
+            }
+            for table in BY_KEY {
+                for column in ["k1", "k2"] {
+                    let rows =
+                        matching(&mut tx, user.org(), table, column, Match::Text(key.clone()));
+                    found.entry(table).or_default().extend(rows.await?);
+                }
+            }
+            for (table, column, text) in [
+                ("analytics_owners_daily", "key", format!("%{key}%")),
+                (
+                    "analytics_schedule_windows",
+                    "rule",
+                    format!("{EXIT_WINDOW}{key}"),
+                ),
+            ] {
+                let rows = matching(&mut tx, user.org(), table, column, Match::Text(text));
+                found.entry(table).or_default().extend(rows.await?);
+            }
+        }
+        for actor in actors(user, tokens) {
+            let table = "analytics_reads";
+            let rows = matching(&mut tx, user.org(), table, "actor", Match::Text(actor));
+            found.entry(table).or_default().extend(rows.await?);
+        }
+        found.retain(|_, rows| !rows.is_empty());
+        Ok(found)
     }
 
     /// The devices that ever reported.

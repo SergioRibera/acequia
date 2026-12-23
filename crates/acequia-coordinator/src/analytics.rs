@@ -40,6 +40,8 @@ use sqlx::migrate::Migrator;
 use sqlx::{Any, AnyPool, Transaction};
 use zeroize::Zeroizing;
 
+pub(crate) use erase::Row as AnalyticsRow;
+
 pub use crate::service::analytics::{Presence, RelayUsage, SessionEnd};
 pub use ingest::{AnalyticsAckOutcome, FlushReport, Flushed};
 pub(crate) use ingest::{FlushContext, Ingest, Pending};

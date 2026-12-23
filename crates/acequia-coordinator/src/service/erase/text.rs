@@ -12,7 +12,7 @@ struct Needle {
 
 /// Replaces whole words, in any letter case, longest match first.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Redactor {
+pub(in crate::service) struct Redactor {
     needles: Vec<Needle>,
     /// Names of others holding one of the needles (`Ana Ruiz` when `Ana`
     /// is replaced): left as they are.
@@ -63,7 +63,7 @@ impl Redactor {
     }
 
     /// `text` with every needle replaced; `None` when it holds none.
-    pub(super) fn redact(&self, text: &str) -> Option<String> {
+    pub(in crate::service) fn redact(&self, text: &str) -> Option<String> {
         let mut out = String::new();
         // Up to where `text` was copied, and where the search goes on.
         let (mut copied, mut next) = (0, 0);

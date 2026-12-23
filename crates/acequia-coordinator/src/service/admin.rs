@@ -22,6 +22,8 @@ mod previews;
 mod requests;
 mod tokens;
 mod views;
+
+pub(super) use views::Names;
 mod webhooks;
 
 pub(super) use previews::Previews;

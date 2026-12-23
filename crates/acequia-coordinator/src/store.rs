@@ -42,8 +42,8 @@ use crate::metrics::{CounterVec, Exposition, HistogramVec, SECONDS};
 use crate::model::Timestamp;
 
 pub(crate) use admin::{
-    LockPolicy, PostureRow, ProfileRow, RequestRow, Settings, ShareRow, StoredLock, VersionMeta,
-    VersionRow,
+    ExitRow, LockPolicy, PostureRow, ProfileRow, RequestRow, Settings, ShareRow, StoredLock,
+    VersionMeta, VersionRow,
 };
 pub(crate) use analytics::{AnalyticsSettingsRow, DomainsFrom, MoreFrom};
 pub use backup::MigrationRecord;
@@ -53,7 +53,7 @@ pub(crate) use erase::TextColumn;
 pub(crate) use facts::{DeviceFact, PersonFact};
 pub(crate) use logins::{LoginOutcome, LoginRow};
 pub(crate) use netmaps::Slot;
-pub(crate) use tokens::{ActivityRow, TokenRow};
+pub(crate) use tokens::{ActivityRow, Origin, TokenRow};
 pub use tokens::{AuditRow, KeyUse};
 pub(crate) use upkeep::ProofRow;
 pub(crate) use webhooks::{

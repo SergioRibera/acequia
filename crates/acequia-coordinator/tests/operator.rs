@@ -24,6 +24,9 @@ mod retention;
 #[path = "operator/erase.rs"]
 mod erase;
 
+#[path = "operator/export.rs"]
+mod export;
+
 #[path = "operator/scan.rs"]
 mod scan;
 
@@ -39,6 +42,10 @@ use erase::{
     an_erased_person_is_named_nowhere, erasing_from_the_command_line_asks_first,
     late_analytics_of_removed_devices_go, others_with_the_name_inside_theirs_keep_it,
     the_only_owner_is_not_erased,
+};
+use export::{
+    a_person_gets_everything_about_them, exports_go_to_new_files_only,
+    the_directory_holds_no_secret,
 };
 use retention::{records_are_kept_unless_told_otherwise, records_past_their_retention_go};
 use revoke::{
@@ -83,6 +90,9 @@ on_every_backend!(
     the_only_owner_is_not_erased,
     erasing_from_the_command_line_asks_first,
     late_analytics_of_removed_devices_go,
+    the_directory_holds_no_secret,
+    a_person_gets_everything_about_them,
+    exports_go_to_new_files_only,
 );
 
 /// Registers a device of `person`, who holds `role`.

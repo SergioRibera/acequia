@@ -60,15 +60,15 @@ impl Catalog for SnapshotCatalog<'_> {
 
 /// Names of everything a rule may name, for sentences and pickers.
 #[derive(Default)]
-pub(super) struct Names {
-    pub(super) users: HashMap<UserId, String>,
-    pub(super) groups: HashMap<GroupId, String>,
-    pub(super) devices: HashMap<DeviceId, String>,
-    pub(super) domain: String,
+pub(in crate::service) struct Names {
+    pub(in crate::service) users: HashMap<UserId, String>,
+    pub(in crate::service) groups: HashMap<GroupId, String>,
+    pub(in crate::service) devices: HashMap<DeviceId, String>,
+    pub(in crate::service) domain: String,
 }
 
 impl Names {
-    pub(super) fn of(&self, target: &Target) -> String {
+    pub(in crate::service) fn of(&self, target: &Target) -> String {
         let unknown = || "(deleted)".to_owned();
         match target {
             Target::Org(_) => format!("everyone in {}", self.domain),

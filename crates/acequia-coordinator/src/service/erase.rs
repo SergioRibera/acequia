@@ -95,12 +95,12 @@ fn short(id: &str) -> &str {
 }
 
 /// Everything known about the person before anything changes.
-struct Person {
-    plan: ErasurePlan,
-    identity: Option<ExternalIdentity>,
+pub(super) struct Person {
+    pub(super) plan: ErasurePlan,
+    pub(super) identity: Option<ExternalIdentity>,
     /// The API tokens they created.
-    tokens: Vec<TokenId>,
-    redactor: Redactor,
+    pub(super) tokens: Vec<TokenId>,
+    pub(super) redactor: Redactor,
 }
 
 impl<C: Clock> Coordinator<C> {
@@ -117,6 +117,7 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<ErasurePlan, Error> {
         let mut tx = self.store.read().await?;
         let person = self.person(&mut tx, user, options).await?;
+        self.keep_an_owner(&mut tx, &person.plan).await?;
         tx.commit().await?;
         Ok(person.plan)
     }
@@ -142,12 +143,17 @@ impl<C: Clock> Coordinator<C> {
             plan,
             identity,
             tokens,
-            redactor,
+            mut redactor,
         } = self.person(&mut tx, user, options).await?;
+        self.keep_an_owner(&mut tx, &plan).await?;
         if !plan.in_use.is_empty() && !options.keep_mentions {
             return Err(Error::InUse {
                 mentions: plan.in_use,
             });
+        }
+        // What stays in use is called the same in the records.
+        for mention in &plan.in_use {
+            redactor.keep(&mention.name);
         }
         let now = self.now();
         let devices: BTreeSet<DeviceId> = plan.devices.iter().map(|device| device.id).collect();
@@ -209,8 +215,25 @@ impl<C: Clock> Coordinator<C> {
         }
     }
 
+    /// Refuses the only owner.
+    async fn keep_an_owner(&self, tx: &mut Tx, plan: &ErasurePlan) -> Result<(), Error> {
+        if !plan.roles.contains(&Role::Owner) {
+            return Ok(());
+        }
+        let owners = tx
+            .role_members(self.org)
+            .await?
+            .iter()
+            .filter(|(role, ..)| *role == Role::Owner)
+            .count();
+        if owners <= 1 {
+            return Err(Error::LastOwner);
+        }
+        Ok(())
+    }
+
     /// Reads everything about `user` and what names them.
-    async fn person(
+    pub(super) async fn person(
         &self,
         tx: &mut Tx,
         user: UserId,
@@ -218,17 +241,6 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<Person, Error> {
         let user = self.load_user(tx, user).await?;
         let roles = tx.roles_of(user.id).await?;
-        if roles.contains(&Role::Owner) {
-            let owners = tx
-                .role_members(self.org)
-                .await?
-                .iter()
-                .filter(|(role, ..)| *role == Role::Owner)
-                .count();
-            if owners <= 1 {
-                return Err(Error::LastOwner);
-            }
-        }
         let (devices, others): (Vec<Device>, Vec<Device>) = tx
             .devices(self.org)
             .await?
@@ -284,10 +296,6 @@ impl<C: Clock> Coordinator<C> {
                     name.clone()
                 },
             });
-        }
-        // What stays in use is called the same in the records.
-        for mention in &in_use {
-            redactor.keep(&mention.name);
         }
         let mine = tokens.iter().filter(|token| token.created_by == user.id);
         Ok(Person {
@@ -519,7 +527,7 @@ fn stored_names(plan: &ErasurePlan) -> Vec<String> {
 }
 
 /// Scheme and host of `url`.
-fn origin_of(url: &str) -> String {
+pub(super) fn origin_of(url: &str) -> String {
     url::Url::parse(url).map_or_else(|_| String::new(), |url| url.origin().ascii_serialization())
 }
 

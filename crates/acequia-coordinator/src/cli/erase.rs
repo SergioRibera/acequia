@@ -1,12 +1,11 @@
 //! `user erase`: erasing everything held about one person.
 
 use acequia_coordinator::ErasureOptions;
-use acequia_coordinator::analytics::AnalyticsStore;
 use acequia_coordinator::config::Settings;
 use clap::Args;
 
 use super::confirm::confirm;
-use super::{CliError, open};
+use super::{CliError, open_with_analytics};
 
 /// Whom to erase and how.
 #[derive(Debug, Args)]
@@ -29,11 +28,7 @@ pub(super) struct Erase {
 
 impl Erase {
     pub(super) async fn run(self, settings: &Settings) -> Result<(), CliError> {
-        let analytics =
-            AnalyticsStore::connect(&settings.analytics_url, settings.analytics_max_connections)
-                .await?;
-        analytics.migrate().await?;
-        let admin = open(settings).await?.with_analytics(analytics);
+        let admin = open_with_analytics(settings).await?;
         let result = self.erase(&admin).await;
         admin.close().await;
         result

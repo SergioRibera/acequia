@@ -30,7 +30,7 @@ pub(crate) enum PauseKind {
 }
 
 impl PauseKind {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Manual => "manual",
             Self::Failing => "failing",
@@ -575,6 +575,31 @@ impl Tx {
             })
         })
         .transpose()
+    }
+
+    /// Every event kept, oldest first: id, type, time and data.
+    pub(crate) async fn events(
+        &mut self,
+        org: OrgId,
+    ) -> Result<Vec<(String, String, Timestamp, String)>, StoreError> {
+        sqlx::query(
+            "SELECT id, type, occurred_at, data FROM webhook_events WHERE org = $1 \
+             ORDER BY occurred_at, id",
+        )
+        .bind(org_blob(org))
+        .fetch_all(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("read events"))?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.get_text("id")?,
+                row.get_text("type")?,
+                row.get_time("occurred_at")?,
+                row.get_text("data")?,
+            ))
+        })
+        .collect()
     }
 
     /// Emits a runtime event at most once per `window` seconds per subject
