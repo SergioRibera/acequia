@@ -50,7 +50,8 @@ impl<C: Clock> Coordinator<C> {
 
     /// Lifts the suspension of `user`, whoever suspended them, as the
     /// operator (also when it is the directory's, which says nothing more
-    /// until it changes its mind about them); `false` when they were not suspended.
+    /// until it changes its mind about them); `false` when they were not
+    /// suspended.
     ///
     /// # Errors
     ///
@@ -143,11 +144,11 @@ impl<C: Clock> Coordinator<C> {
     /// Lifts the suspension of `user` inside `tx`; `false` when there is
     /// none.
     pub(super) async fn reactivate_in(&self, tx: &mut Tx, user: &User) -> Result<bool, Error> {
-        let Some(held) = user.suspended else {
+        if user.suspended.is_none() {
             return Ok(false);
-        };
+        }
         tx.set_suspended(user.id, None).await?;
-        let data = suspension_event(user, held.by_directory);
+        let data = suspension_event(user, false);
         self.emit(tx, EventType::UserReactivated, data).await?;
         Ok(true)
     }
