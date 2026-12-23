@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Bloqueos como reglas (propuesta)</title>
+<style>
+:root{--ground:#F4F7F6;--surface:#fff;--sunken:#EAEEEC;--ink:#0F1F1B;--muted:#4E5854;--subtle:#646F6B;--line:#D5DBD8;--accent:#0B5D4B;--on:#fff;--soft:#DDEFE9;--warn:#FFF5EA;--warnink:#774A02;--bad:#FFF4F2;--badink:#A3341F}
+@media(prefers-color-scheme:dark){:root{--ground:#0F1F1B;--surface:#18211E;--sunken:#0B1412;--ink:#F4F7F6;--muted:#B7C0BD;--subtle:#9AA4A1;--line:#2E3935;--accent:#2DD4BF;--on:#0F1F1B;--soft:#12352D;--warn:#3B2302;--warnink:#FAD1A3;--bad:#3A1710;--badink:#FCA394}}
+*{box-sizing:border-box;margin:0}
+body{background:var(--sunken);color:var(--ink);font:14px/1.4 Inter,system-ui,sans-serif;padding:32px}
+h1{font-size:24px}body>p{color:var(--muted);max-width:70ch;margin:8px 0 28px}
+main{display:flex;flex-wrap:wrap;gap:32px}
+figure{width:360px}figcaption{color:var(--muted);margin-bottom:10px;min-height:40px}figcaption b{color:var(--ink);display:block}
+.s{height:640px;background:var(--ground);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;overflow:hidden}
+.h{display:flex;align-items:center;gap:14px;padding:16px;font-size:16px;font-weight:600}.h span:nth-child(3){margin-left:auto}
+.b{flex:1;overflow:auto;padding:0 16px 16px;display:flex;flex-direction:column;gap:12px}
+.t{font-size:12px;font-weight:600;color:var(--muted);margin-bottom:-4px}
+.c{background:var(--surface);border:1px solid var(--line);border-radius:10px}
+.r{display:flex;align-items:center;gap:10px;padding:12px;border-top:1px solid var(--line)}.r:first-child{border:0}
+.r>div{flex:1}.r small,.k small{display:block;color:var(--subtle);font-size:12px}
+.r.off{opacity:.55}.v{color:var(--muted);font-size:13px;text-align:right}
+.k{padding:12px;display:flex;flex-direction:column;gap:6px}.k .top{display:flex;align-items:center;gap:8px;font-weight:600}
+.k .top i{margin-left:auto}
+.p{display:inline-block;background:var(--sunken);border-radius:99px;padding:2px 9px;font-size:12px;font-weight:500;margin:0 4px 4px 0}
+.tag{font-size:11px;font-weight:600;border-radius:5px;padding:2px 7px;background:var(--soft);color:var(--accent)}.tag.x{background:var(--bad);color:var(--badink)}
+i{font-style:normal;width:38px;height:22px;border-radius:99px;background:var(--line);position:relative;flex:none}i:after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;top:3px;left:3px;background:var(--surface)}i.on{background:var(--accent)}i.on:after{left:19px}
+.g{display:flex;background:var(--sunken);border-radius:9px;padding:3px}.g span{flex:1;text-align:center;padding:7px;border-radius:7px;color:var(--muted)}.g .on{background:var(--surface);color:var(--ink);font-weight:600}
+.d{display:flex;gap:6px}.d span{flex:1;text-align:center;padding:8px 0;border:1px solid var(--line);border-radius:8px;background:var(--surface)}.d .on{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:600}
+.n{background:var(--soft);border-radius:10px;padding:12px;font-size:13px}.n.w{background:var(--warn);color:var(--warnink)}
+.f{border-top:1px solid var(--line);padding:12px 16px;display:flex;flex-direction:column;gap:8px}
+.btn{background:var(--accent);color:var(--on);border-radius:8px;padding:11px;text-align:center;font-weight:600}.btn.o{background:none;color:var(--accent)}
+.o1{width:18px;height:18px;border-radius:50%;border:2px solid var(--line);flex:none}.o1.on{border:6px solid var(--accent)}
+.hint{font-size:12px;color:var(--subtle)}
+</style>
+<h1>Bloqueos como reglas</h1>
+<p>Propuesta sin aprobar ni construir. El porqué, los límites y lo que hay que decidir están en dns-rules.md. Nombres y datos son de ejemplo.</p>
+<main>
+<figure><figcaption><b>1. Filtro DNS</b>Las reglas primero; las listas quedan como material para armarlas.</figcaption>
+<div class="s"><div class="h"><span>&lt;</span><span>Filtro DNS</span><span>+</span></div><div class="b">
+<div class="t">Reglas</div>
+<div class="c k"><div class="top"><span class="tag x">Bloquea</span>Redes en horario<i class="on"></i></div><div><span class="p">oficina</span><span class="p">menos marketing</span></div><small>Redes sociales, TikTok</small><small>Lunes a viernes, 9:00 a 18:00. Activa ahora, hasta las 18:00</small></div>
+<div class="c k"><div class="top"><span class="tag">Permite</span>Lucía, YouTube<i class="on"></i></div><div><span class="p">lucia</span></div><small>youtube.com</small><small>Vence el viernes a las 18:00</small></div>
+<div class="c k"><div class="top"><span class="tag x">Bloquea</span>Amenazas<i class="on"></i></div><div><span class="p">Todos</span></div><small>Amenazas, Estafas</small><small>Siempre</small></div>
+<div class="c k" style="opacity:.55"><div class="top"><span class="tag">Permite</span>Prueba de anuncios<i></i></div><small>Venció ayer</small></div>
+<div class="c"><div class="r"><div>Listas de bloqueo</div><span class="v">6 &gt;</span></div><div class="r"><div>¿Por qué se bloquea?</div><span class="v">&gt;</span></div></div>
+</div></div></figure>
+
+<figure><figcaption><b>2. Regla</b>Mismas partes que una regla de acceso, con "Hasta" al final.</figcaption>
+<div class="s"><div class="h"><span>&lt;</span><span>Regla de DNS</span></div><div class="b">
+<div class="g"><span class="on">Bloquear</span><span>Permitir</span></div>
+<div class="c"><div class="r"><div>Nombre</div><span class="v">Redes en horario</span></div>
+<div class="r"><div>A quién</div><span class="v">oficina &gt;</span></div>
+<div class="r"><div>Excepto</div><span class="v">marketing &gt;</span></div></div>
+<div class="c"><div class="r"><div>Listas</div><span class="v">Redes sociales, TikTok &gt;</span></div>
+<div class="r"><div>Dominios</div><span class="v">Ninguno &gt;</span></div></div>
+<div class="c"><div class="r"><div>Cuándo</div><span class="v">Lun a vie, 9 a 18 &gt;</span></div>
+<div class="r"><div>Hasta</div><span class="v">Sin vencimiento &gt;</span></div></div>
+<div class="n">Alcanza a 23 personas y 31 dispositivos. Una regla para una persona le gana a esta.</div>
+<div class="n w">2 dispositivos tienen una versión anterior: para ellos bloquea todo el día.</div>
+</div><div class="f"><div class="btn">Revisar y guardar</div></div></div></figure>
+
+<figure><figcaption><b>3. Cuándo</b>El editor de horarios que ya usan las reglas de acceso.</figcaption>
+<div class="s"><div class="h"><span>&lt;</span><span>Cuándo</span></div><div class="b">
+<div class="g"><span>Siempre</span><span class="on">En horario</span></div>
+<div class="t">Días</div><div class="d"><span class="on">L</span><span class="on">M</span><span class="on">M</span><span class="on">J</span><span class="on">V</span><span>S</span><span>D</span></div>
+<div class="c"><div class="r"><div>Desde</div><span class="v">9:00</span></div><div class="r"><div>Hasta</div><span class="v">18:00</span></div><div class="r"><div>Zona horaria</div><span class="v">La Paz &gt;</span></div></div>
+<div class="n">Activa ahora. Termina hoy a las 18:00.</div>
+<div class="hint">Lo que ya esté abierto cuando empieza el horario puede seguir un rato. Lo nuevo se bloquea en menos de un minuto.</div>
+<div class="t">Vencimiento</div>
+<div class="c"><div class="r"><div>Vence<small>Después la regla queda apagada</small></div><i></i></div></div>
+</div><div class="f"><div class="btn">Listo</div></div></div></figure>
+
+<figure><figcaption><b>4. Responder un pedido</b>Lo temporal y para una sola persona es lo sugerido.</figcaption>
+<div class="s"><div class="h"><span>&lt;</span><span>Pedido de lucia</span></div><div class="b">
+<div class="c k"><div class="top">youtube.com</div><small>"Necesito ver el curso del proveedor"</small><small>Lo bloquea Redes en horario, por la lista Redes sociales</small></div>
+<div class="t">Permitir</div>
+<div class="c"><div class="r"><span class="o1 on"></span><div>Solo a lucia, por un tiempo<small>Se apaga sola</small></div></div>
+<div class="r"><span class="o1"></span><div>Solo a lucia, siempre</div></div>
+<div class="r"><span class="o1"></span><div>A todo el grupo oficina<small>23 personas</small></div></div></div>
+<div class="g"><span>1 hora</span><span>Hoy</span><span class="on">7 días</span></div>
+<div class="hint">Se crea una regla que se puede ver, cambiar o apagar en Filtro DNS.</div>
+</div><div class="f"><div class="btn">Permitir hasta el 30 de diciembre</div><div class="btn o">Rechazar</div></div></div></figure>
+
+<figure><figcaption><b>5. ¿Por qué se bloquea?</b>Persona y dominio; responde la regla que ganó y las que perdieron.</figcaption>
+<div class="s"><div class="h"><span>&lt;</span><span>¿Por qué se bloquea?</span></div><div class="b">
+<div class="c"><div class="r"><div>Persona o dispositivo</div><span class="v">diego &gt;</span></div><div class="r"><div>Dominio</div><span class="v">www.instagram.com</span></div></div>
+<div class="n w"><b>Bloqueado hasta las 18:00</b><br>Redes en horario, por la lista Redes sociales</div>
+<div class="t">Reglas que lo alcanzan</div>
+<div class="c"><div class="r"><div>Redes en horario<small>Bloquea al grupo oficina</small></div><span class="tag x">Gana</span></div>
+<div class="r off"><div>Instagram para ventas<small>Permite a ventas; diego no está</small></div><span class="v">No aplica</span></div></div>
+</div><div class="f"><div class="btn o">Permitir a diego por un tiempo</div></div></div></figure>
+
+<figure><figcaption><b>6. Lo que ve la persona</b>El aviso y la pestaña DNS dicen hasta cuándo.</figcaption>
+<div class="s"><div class="h"><span>Filtro DNS</span></div><div class="b">
+<div class="c k"><div class="top">www.instagram.com está bloqueado por tu organización</div><small>En horario de trabajo no. Vuelve a las 18:00.</small><small style="color:var(--accent);font-weight:600">Solicitar desbloqueo</small></div>
+<div class="t">Bloqueados recientemente</div>
+<div class="c"><div class="r"><div>www.instagram.com<small>4 veces, Redes sociales</small><small>Hasta las 18:00</small></div><span class="v">hace 1 min</span></div>
+<div class="r"><div>malware-cdn.example<small>1 vez, Amenazas</small></div><span class="v">hace 1 h</span></div></div>
+<div class="t">Permitido para vos</div>
+<div class="c"><div class="r"><div>youtube.com<small>Hasta el viernes a las 18:00</small></div></div></div>
+</div></div></figure>
+</main>
+</html>
