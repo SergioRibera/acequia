@@ -683,6 +683,13 @@ async fn groups_one_person_apart_are_not_both_shown(h: Harness) {
         assert_eq!(result.rows.first().map(|row| row.values[0]), queries);
         assert_eq!(result.suppressed, u32::from(queries.is_none()));
     }
+    // Suspending the one between them brings neither figure out.
+    let boss = h.admin.user("boss").await.unwrap().id;
+    assert!(h.admin.suspend_user(boss).await.unwrap());
+    let shown = olga.query(&admin, by_group).await.unwrap();
+    assert_eq!(shown.rows.len(), 1, "{:?}", shown.rows);
+    assert_eq!(shown.rows[0].values[0], 8 * 50);
+    assert_eq!(shown.suppressed, 1);
 }
 
 async fn tables_of_an_earlier_version_move_to_their_schema(h: Harness) {

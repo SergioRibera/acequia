@@ -6,14 +6,14 @@ mod alerts;
 mod collect;
 mod control;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use acequia_core::DeviceId;
 use acequia_core::control::analytics::{
     AnalyticsPolicy, AnalyticsReport, DOMAIN_TRAFFIC, DroppedSender, HourStamp, PROTOCOL_ICMP,
     PROTOCOL_TCP, PROTOCOL_UDP, Section, TrafficLevel,
 };
+use acequia_core::{DeviceId, GroupId};
 use acequia_policy::Compiler;
 use acequia_policy::rules::RuleKey;
 use tokio::sync::{oneshot, watch};
@@ -504,18 +504,31 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// The people in each group now, for telling groups a few people
-    /// apart.
+    /// apart. Suspended ones count: what their devices reported before is
+    /// still in the figures, and they may be back tomorrow.
     pub(crate) async fn group_people(&self) -> Result<People, Error> {
+        let mut tx = self.store.read().await?;
+        let suspended = tx.suspended_devices(self.org).await?;
+        tx.commit().await?;
         self.on_snapshot(|snapshot| {
             let directory = &snapshot.directory;
             let mut people = People::default();
-            for device in directory.devices() {
+            let mut add = |device, owner, groups: BTreeSet<GroupId>| {
                 people.add(
-                    owner_bytes(directory.owner(device), device),
-                    directory
-                        .groups_of(device)
-                        .into_iter()
-                        .map(|group| *group.local().as_bytes()),
+                    owner_bytes(owner, device),
+                    groups.into_iter().map(|group| *group.local().as_bytes()),
+                );
+            };
+            for device in directory.devices() {
+                add(device, directory.owner(device), directory.groups_of(device));
+            }
+            for device in suspended {
+                let own = device.groups.into_iter();
+                let groups = own.chain(directory.user_groups(device.owner));
+                add(
+                    device.id,
+                    Some(device.owner),
+                    directory.with_ancestors(groups),
                 );
             }
             people

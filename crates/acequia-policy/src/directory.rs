@@ -315,12 +315,19 @@ impl Directory {
             return BTreeSet::new();
         };
         let owner_groups = entry.owner.and_then(|owner| self.users.get(&owner));
-        let mut pending: Vec<GroupId> = entry
-            .groups
-            .iter()
-            .chain(owner_groups.into_iter().flatten())
-            .copied()
-            .collect();
+        self.with_ancestors(
+            entry
+                .groups
+                .iter()
+                .chain(owner_groups.into_iter().flatten())
+                .copied(),
+        )
+    }
+
+    /// `groups` and all their ancestors.
+    #[must_use]
+    pub fn with_ancestors(&self, groups: impl IntoIterator<Item = GroupId>) -> BTreeSet<GroupId> {
+        let mut pending: Vec<GroupId> = groups.into_iter().collect();
         let mut seen = BTreeSet::new();
         while let Some(group) = pending.pop() {
             if seen.insert(group)

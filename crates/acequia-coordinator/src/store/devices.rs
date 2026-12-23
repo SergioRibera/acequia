@@ -161,6 +161,32 @@ impl Tx {
             .collect()
     }
 
+    /// The devices that only the suspension of their owner keeps out.
+    pub(crate) async fn suspended_devices(
+        &mut self,
+        org: OrgId,
+    ) -> Result<Vec<Device>, StoreError> {
+        let rows = sqlx::query(select_devices!(
+            "WHERE org = $1 AND revoked_at IS NULL AND pending = 0 AND expired = 0 \
+             AND owner IN (SELECT id FROM users WHERE org = $1 AND suspended_at IS NOT NULL)"
+        ))
+        .bind(org_blob(org))
+        .fetch_all(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("list devices of suspended people"))?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut memberships = self.all_device_groups(org).await?;
+        rows.iter()
+            .map(|row| {
+                let mut device = device_from_row(org, row)?;
+                device.groups = memberships.remove(&device.id).unwrap_or_default();
+                Ok(device)
+            })
+            .collect()
+    }
+
     pub(crate) async fn rename_device(
         &mut self,
         id: DeviceId,
