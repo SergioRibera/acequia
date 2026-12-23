@@ -166,7 +166,7 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
         .with_next_key_file(settings.transport_key_file.next());
     let web = web.map(|web| {
         web.with_api(Api::from(settings.api.clone()).with_router(server.router()))
-            .with_scim(Scim::from(settings.scim.clone()))
+            .with_scim(Scim::from(settings.scim.clone()).with_router(&server.router()))
     });
     tracing::info!(
         org = %admin.org_id(),

@@ -216,16 +216,22 @@ pub enum SpendingLimit {
     Enrollments,
     /// Provider logins started by a source.
     Logins,
+    /// Requests of the organization's directory.
+    Directory,
+    /// Failed authentications of a directory client.
+    DirectoryFailures,
 }
 
 impl SpendingLimit {
     /// Every limit.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::ApiToken,
         Self::ApiFailures,
         Self::Redemptions,
         Self::Enrollments,
         Self::Logins,
+        Self::Directory,
+        Self::DirectoryFailures,
     ];
 
     /// The limit on the wire.
@@ -237,6 +243,8 @@ impl SpendingLimit {
             Self::Redemptions => 2,
             Self::Enrollments => 3,
             Self::Logins => 4,
+            Self::Directory => 5,
+            Self::DirectoryFailures => 6,
         }
     }
 

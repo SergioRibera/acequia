@@ -133,13 +133,8 @@ impl Api {
     #[must_use]
     pub fn with_router(mut self, router: Arc<Router>) -> Self {
         let limits = router.limits();
-        let join = |limit, counter: Limiter| {
-            let counter = Arc::new(counter.reporting(limits.reporter(limit)));
-            limits.join(limit, &counter);
-            counter
-        };
-        self.per_token = join(SpendingLimit::ApiToken, per_token(&self.settings));
-        self.failures = join(SpendingLimit::ApiFailures, failures(&self.settings));
+        self.per_token = per_token(&self.settings).shared(limits, SpendingLimit::ApiToken);
+        self.failures = failures(&self.settings).shared(limits, SpendingLimit::ApiFailures);
         self.router = Some(router);
         self
     }

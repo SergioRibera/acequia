@@ -9,7 +9,8 @@
 //! aqs_...`), which is good nowhere else, as no API token is good here.
 //!
 //! Off unless `[scim] enabled`; then every replica serves it, stateless
-//! over the shared database (budgets live in each replica's memory).
+//! over the shared database (budgets live in each replica's memory, which
+//! counts what the others granted).
 
 mod discovery;
 mod filter;
@@ -17,8 +18,10 @@ mod resource;
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
+use acequia_core::control::SpendingLimit;
 use acequia_core::{IpNetwork, LocalId, ScimToken};
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -34,8 +37,9 @@ use crate::api::caller_at;
 use crate::api::client::{self, ForwardedHeader};
 use crate::api::limits::Limiter;
 use crate::error::Error;
-use crate::limits::Caller;
+use crate::limits::{Caller, SharedLimits};
 use crate::model::Clock;
+use crate::server::Router;
 use crate::service::{Coordinator, SCIM_PAGE_MAX, ScimError, ScimPerson};
 use crate::store::ScimKey;
 
@@ -91,21 +95,27 @@ impl Default for ScimSettings {
 #[derive(Debug)]
 pub struct Scim {
     settings: ScimSettings,
-    per_connection: Limiter,
-    failures: Limiter,
+    per_connection: Arc<Limiter>,
+    failures: Arc<Limiter>,
 }
 
 impl From<ScimSettings> for Scim {
     fn from(settings: ScimSettings) -> Self {
         Self {
-            per_connection: Limiter::new(settings.requests_per_minute, settings.burst),
-            failures: Limiter::new(
-                settings.failed_auth_per_minute,
-                settings.failed_auth_per_minute,
-            ),
+            per_connection: Arc::new(per_connection(&settings)),
+            failures: Arc::new(failures(&settings)),
             settings,
         }
     }
+}
+
+fn per_connection(settings: &ScimSettings) -> Limiter {
+    Limiter::new(settings.requests_per_minute, settings.burst)
+}
+
+fn failures(settings: &ScimSettings) -> Limiter {
+    let per_minute = settings.failed_auth_per_minute;
+    Limiter::new(per_minute, per_minute)
 }
 
 /// A refused call.
@@ -326,6 +336,19 @@ fn answer(status: StatusCode, body: &Value, request_id: &str) -> Response<Full<B
 }
 
 impl Scim {
+    /// Counts its budgets together with the replicas `router` links to.
+    #[must_use]
+    pub fn with_router(self, router: &Router) -> Self {
+        self.sharing(router.limits())
+    }
+
+    fn sharing(mut self, limits: &SharedLimits) -> Self {
+        self.per_connection =
+            per_connection(&self.settings).shared(limits, SpendingLimit::Directory);
+        self.failures = failures(&self.settings).shared(limits, SpendingLimit::DirectoryFailures);
+        self
+    }
+
     /// Whether `/scim/v2` is served.
     #[must_use]
     pub const fn enabled(&self) -> bool {
@@ -691,5 +714,26 @@ mod tests {
         assert!(Query::parse("excludedAttributes=members").without_members);
         assert!(Query::parse("attributes=id,displayName").without_members);
         assert!(!Query::parse("attributes=members").without_members);
+    }
+
+    #[test]
+    fn replicas_count_the_budgets_together() {
+        let settings = ScimSettings {
+            burst: 2,
+            failed_auth_per_minute: 2,
+            ..ScimSettings::default()
+        };
+        let (here, there) = (SharedLimits::default(), SharedLimits::default());
+        let one = Scim::from(settings.clone()).sharing(&here);
+        let other = Scim::from(settings).sharing(&there);
+        let caller = Caller::new("directory", b"okta");
+        for _ in 0..2 {
+            one.per_connection.take(caller).unwrap();
+            one.failures.take(caller).unwrap();
+        }
+        assert!(other.per_connection.check(caller).is_ok());
+        there.spent_elsewhere(&here.take());
+        assert!(other.per_connection.check(caller).is_err());
+        assert!(other.failures.check(caller).is_err());
     }
 }

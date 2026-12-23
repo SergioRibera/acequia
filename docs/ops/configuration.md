@@ -99,7 +99,7 @@ CIDR prefixes such as `10.0.0.0/8` or `::1/128`.
 | `api.burst` | `60` | `ACEQUIA_COORDINATOR_API__BURST` | Per token, in a burst. |
 | `api.failed_auth_per_minute` | `30` | `ACEQUIA_COORDINATOR_API__FAILED_AUTH_PER_MINUTE` | Failed authentications per client address before 429. |
 | `scim.enabled` | `false` | `ACEQUIA_COORDINATOR_SCIM__ENABLED` | Serve the SCIM 2.0 server at `/scim/v2` (needs `web.listen`; [scim.md](scim.md)). |
-| `scim.requests_per_minute` | `1200` | `ACEQUIA_COORDINATOR_SCIM__REQUESTS_PER_MINUTE` | The identity provider's, sustained (per replica). |
+| `scim.requests_per_minute` | `1200` | `ACEQUIA_COORDINATOR_SCIM__REQUESTS_PER_MINUTE` | The identity provider's, sustained; replicas count them together. |
 | `scim.burst` | `120` | `ACEQUIA_COORDINATOR_SCIM__BURST` | The identity provider's, in a burst. |
 | `scim.failed_auth_per_minute` | `30` | `ACEQUIA_COORDINATOR_SCIM__FAILED_AUTH_PER_MINUTE` | Failed authentications per client address before 429. |
 | `scim.identity_provider` | none | `ACEQUIA_COORDINATOR_SCIM__IDENTITY_PROVIDER` | Id of the `[[providers]]` entry whose account ids are the directory's external ids (Okta; not Entra ID). |

@@ -3,10 +3,12 @@
 //! per client address.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::limits::{Caller, Reporter, Shared};
+use acequia_core::control::SpendingLimit;
+
+use crate::limits::{Caller, Reporter, Shared, SharedLimits};
 
 /// Keys a limiter tracks before it forgets full buckets.
 const MAX_KEYS: usize = 16_384;
@@ -38,10 +40,12 @@ impl Limiter {
         }
     }
 
-    /// Tells the other replicas what it grants through `reporter`.
-    pub(crate) fn reporting(mut self, reporter: Reporter) -> Self {
-        self.reporter = Some(reporter);
-        self
+    /// Counts `limit` together with the other replicas, through `limits`.
+    pub(crate) fn shared(mut self, limits: &SharedLimits, limit: SpendingLimit) -> Arc<Self> {
+        self.reporter = Some(limits.reporter(limit));
+        let limiter = Arc::new(self);
+        limits.join(limit, &limiter);
+        limiter
     }
 
     fn refilled(&self, bucket: Bucket, now: Instant) -> Bucket {
