@@ -415,7 +415,7 @@ allow_private_destinations = false
 |---|---|
 | `device.pending_approval` | `device`, `user`, `invite?` |
 | `device.approved`, `device.rejected` | `device`, `user`, `by` |
-| `device.revoked` | `device`, `user`, `by`, `reason` (`admin`, `token`, `left`) |
+| `device.revoked` | `device`, `user`, `by`, `reason` (`admin`, `token`, `left`, `scim`) |
 | `invite.created`, `invite.revoked` | `invite { id, selector, target, groups, external_ref? }`, `by` |
 | `invite.used` | `invite`, `device`, `user` |
 | `user.created`, `user.linked` | `user`, `by` |
