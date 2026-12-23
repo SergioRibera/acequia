@@ -39,9 +39,14 @@ concurrency:
 #       Pushes what the release built to cache.sergioribera.rs (main:main).
 #   GPG_PRIVATE_KEY, GPG_PASSPHRASE
 #       Armored private key: signs SHA256SUMS (SHA256SUMS.asc).
-#   UPDATE_SIGNING_KEY
-#       Ed25519 private key (PEM): signs latest.json (latest.json.sig), which
-#       installed clients check before believing it.
+#   UPDATE_SIGNING_KEY, UPDATE_PUBLIC_KEY
+#       Ed25519 private key (PEM): signs latest.json (latest.json.sig). Its
+#       public half (base64) is compiled into the clients, which check the
+#       signature with it before installing anything. Both or neither.
+
+# Compiled into every client. `nix build` needs --impure to read it.
+env:
+  ACEQUIA_UPDATE_PUBLIC_KEY: ${{ secrets.UPDATE_PUBLIC_KEY }}
 
 jobs:
   # Resolves what is being built and fans the matrix out of nix/targets.nix
@@ -94,6 +99,23 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # Before anything is built: clients released with a wrong public key
+      # could never be updated again.
+      - name: update keys (must belong together)
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ] && [ -z "$ACEQUIA_UPDATE_PUBLIC_KEY" ]; then
+            echo "::warning::No update keys: clients of this release only tell about new versions."
+            exit 0
+          fi
+          if [ -z "$UPDATE_SIGNING_KEY" ] || [ -z "$ACEQUIA_UPDATE_PUBLIC_KEY" ]; then
+            echo "::error::set both UPDATE_SIGNING_KEY and UPDATE_PUBLIC_KEY, or neither"
+            exit 1
+          fi
+          echo '{}' > "$RUNNER_TEMP/trial.json"
+          bash .github/scripts/sign-manifest.sh "$RUNNER_TEMP/trial.json" > /dev/null
+
       - uses: ./.github/actions/setup-nix
 
       - id: m
@@ -125,7 +147,7 @@ jobs:
           watch-store: "true"
 
       - name: bundles
-        run: nix build -L .#bundles -o result-bundles
+        run: nix build --impure -L .#bundles -o result-bundles
 
       - name: stage
         run: bash .github/scripts/stage-bundles.sh result-bundles dist
@@ -192,7 +214,7 @@ jobs:
           watch-store: "true"
 
       - name: bundles
-        run: nix build -L .#windows-bundles -o result-bundles
+        run: nix build --impure -L .#windows-bundles -o result-bundles
 
       - name: stage
         run: bash .github/scripts/stage-bundles.sh result-bundles dist
@@ -328,7 +350,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           for product in coordinator node; do
-            nix build -L ".#acequia-$product-image" -o "image-$product"
+            nix build --impure -L ".#acequia-$product-image" -o "image-$product"
             cp -L "image-$product" "dist/acequia-$product-$ARCH.tar.gz"
           done
           ls -la dist
@@ -433,17 +455,13 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
         run: bash .github/scripts/latest-manifest.sh dist "$TAG" CHANGES.md > "$RUNNER_TEMP/latest.json" && mv "$RUNNER_TEMP/latest.json" dist/latest.json && jq '.assets |= length' dist/latest.json
 
-      # Installed clients with a pinned key ignore an unsigned manifest, so a
-      # missing secret is an error once the build pins one.
+      # Installed clients with a pinned key ignore an unsigned manifest; `plan`
+      # refused a release with only one of the two keys.
       - name: sign latest.json
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           if [ -z "$UPDATE_SIGNING_KEY" ]; then
-            if grep -qv -e '^#' -e '^[[:space:]]*$' crates/acequia-tunnel/keys/release-manifest.pub; then
-              echo "::error::the build pins a release key but UPDATE_SIGNING_KEY is not set"
-              exit 1
-            fi
             echo "::warning::No UPDATE_SIGNING_KEY: latest.json ships unsigned and clients only tell about this version."
             exit 0
           fi

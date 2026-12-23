@@ -506,7 +506,7 @@
               inherit pkgs lib version;
               inherit (def) pname;
               steps = def.windowsSteps;
-              inherit (products) src lockFile;
+              inherit (products) src lockFile updateEnv;
             }
           ) productDefs;
           windowsBundles = lib.optionalAttrs (system == "x86_64-linux" && windowsTarget != null) (

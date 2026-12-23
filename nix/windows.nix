@@ -13,6 +13,8 @@
   version,
   src,
   lockFile,
+  # The update keys compiled in (nix/package.nix).
+  updateEnv ? { },
 }:
 let
   target = "x86_64-pc-windows-msvc";
@@ -143,6 +145,7 @@ pkgs.stdenv.mkDerivation {
     # ships instead.
     AWS_LC_SYS_PREBUILT_NASM = "1";
   }
+  // updateEnv
   // lib.optionalAttrs gui { SKIA_BINARIES_URL = "file://${skiaBinaries}"; };
 
   buildPhase = ''

@@ -266,7 +266,8 @@ workflow by hand with a tag:
   platforms shipped unsigned, and `latest.json`: every
   file with product, platform, arch, kind, size and sha256, which installed
   clients read to tell about (and, if an administrator wants, install) new
-  versions; signed as `latest.json.sig` with `UPDATE_SIGNING_KEY`. Tags with a `-` are
+  versions; signed as `latest.json.sig` with `UPDATE_SIGNING_KEY`, whose
+  public half (`UPDATE_PUBLIC_KEY`) is compiled into them. Tags with a `-` are
   pre-releases.
 
 The workflow has never run on GitHub.

@@ -24,7 +24,7 @@ topic you are about to change.
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 10 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 17 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 6 |
-| [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 9 |
+| [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 11 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
 
 ## How to append
@@ -312,6 +312,7 @@ In each table, oldest first.
 | 2026-12-22 | [The minimum Rust is 1.95, declared once and checked](releases.md#12-22-the-minimum-rust-is-1-95-declared-once) |
 | 2026-12-22 | [Update notices and automatic installs](releases.md#12-22-updates) |
 | 2026-12-22 | [Container images of the coordinator and the node, from Nix](releases.md#12-22-container-images) |
+| 2026-12-23 | [The public update key comes from the build's environment](releases.md#12-23-update-key-from-the-environment) |
 
 ### Rejected paths
 

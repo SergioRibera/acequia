@@ -78,6 +78,7 @@ Nothing is built or signed: the app does not compile for iOS
 | `GPG_PRIVATE_KEY` | `assemble` job, "sign SHA256SUMS (GPG)" | Armored private key: writes `SHA256SUMS.asc`, a detached signature of `SHA256SUMS`. |
 | `GPG_PASSPHRASE` | same | Its passphrase (empty for a key without one). |
 | `UPDATE_SIGNING_KEY` | `assemble` job, "sign latest.json" (`.github/scripts/sign-manifest.sh`) | Ed25519 private key in PEM: writes `latest.json.sig` ([below](#release-manifest)). |
+| `UPDATE_PUBLIC_KEY` | every job that builds clients, as `ACEQUIA_UPDATE_PUBLIC_KEY`; `plan` checks it against the private one | Its public half, base64 (44 characters): compiled into the clients. Not confidential. |
 | `ATTIC_TOKEN` | `setup-nix` and `attic-push` actions in the `desktop`, `windows` and `android` jobs | Token for the binary cache `cache.sergioribera.rs` (`main:main`): pushes what the release builds (reads need no token). |
 
 Without `GPG_PRIVATE_KEY` there is no `SHA256SUMS.asc`; the install
@@ -96,10 +97,13 @@ Whoever holds this key can therefore run code as root on every machine
 with automatic installs. It is separate from the GPG key and from every
 platform certificate.
 
-No key exists yet: `crates/acequia-tunnel/keys/release-manifest.pub` holds
-none, so today's builds tell about new versions and install nothing.
+The public half is compiled into the clients from the environment variable
+`ACEQUIA_UPDATE_PUBLIC_KEY`, which the release workflow fills from the secret
+`UPDATE_PUBLIC_KEY`. A build without it (any made outside the workflow, unless
+you set it) tells about new versions and installs nothing. It is read when
+compiling, never from an installed service's configuration or environment.
 
-**Create it** on a machine you trust, outside the repository:
+**Create the pair** on a machine you trust, outside the repository:
 
 ```sh
 umask 077
@@ -107,26 +111,30 @@ openssl genpkey -algorithm ed25519 -out acequia-update-key
 openssl pkey -in acequia-update-key -pubout -outform DER | tail -c 32 | base64
 ```
 
-1. Add the printed line (44 characters) to
-   `crates/acequia-tunnel/keys/release-manifest.pub` and commit it.
+1. Store the printed line (44 characters) in the secret `UPDATE_PUBLIC_KEY`.
 2. Store the whole text of `acequia-update-key` in the secret
    `UPDATE_SIGNING_KEY`.
-3. Keep an offline copy of the file and delete the one on disk. If the key
-   is lost, installed clients trust no later release and have to be
-   updated by hand once.
+3. Keep two offline copies of the file, note the public line with them (GitHub
+   never shows a secret again), and delete the one on disk. If the key is
+   lost, installed clients trust no later release and have to be updated by
+   hand once.
 
-From then on the release fails if the secret is missing, or if its public
-half is not in that file. Builds made before the key was committed keep
-telling and never installing.
+Set both before the first release: clients installed from one without them
+never install an update by themselves. A release with only one of the two, or
+with two that do not belong together, stops before building anything.
+
+To pin a key in a build of your own: `ACEQUIA_UPDATE_PUBLIC_KEY=... nix build
+--impure .#bundles`, or the variable alone with `cargo build` and Gradle.
+Without `--impure`, Nix hides the environment and pins none.
 
 **What is signed:** `acequia-release-manifest-v1` and a line feed,
 followed by the exact bytes of `latest.json`. `latest.json.sig` has one
 base64 signature per line; one that verifies with a pinned key is enough.
 
-**Replacing it:** add the new public key next to the old one and put both
-private keys, one after the other, in `UPDATE_SIGNING_KEY`: that release is
+**Replacing it:** put the new public key on a second line of
+`UPDATE_PUBLIC_KEY` and both private keys, one after the other, in `UPDATE_SIGNING_KEY`: that release is
 signed by both. Clients on it trust either. A release later, or when few
-older clients are left, remove the old key from both places. A client that
+older clients are left, remove the old key from both secrets. A client that
 skipped every release signed by both has to be updated by hand.
 
 **If it leaks:** remove its public half, publish a release signed only by a

@@ -259,7 +259,7 @@ async fn until_restart(install: impl Future<Output = ()>) {
 }
 
 #[test]
-fn the_pinned_key_file_parses() {
+fn the_pinned_keys_parse() {
     ReleaseKeys::pinned().unwrap();
     assert_eq!(
         ReleaseKeys::parse("# a\n\nnot a key\n"),

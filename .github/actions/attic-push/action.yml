@@ -47,8 +47,10 @@ runs:
             fi
           done
         done
+        # Impure like the release's builds: they read the update key from the
+        # environment, and it is part of the derivation.
         for installable in $CLOSURE_OF; do
-          if drv=$(nix path-info --derivation "$installable" 2>/dev/null); then
+          if drv=$(nix path-info --impure --derivation "$installable" 2>/dev/null); then
             while read -r path; do
               resolved+=("$path")
             done < <(nix-store -qR --include-outputs "$drv" | grep -v '\.drv$')

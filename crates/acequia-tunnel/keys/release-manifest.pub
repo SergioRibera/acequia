@@ -1,5 +1,0 @@
-# Public keys the release manifest (latest.json.sig) is checked against:
-# one raw Ed25519 public key per line, base64. The private halves never enter
-# the repository (docs/ops/release-signing.md, "Release manifest").
-#
-# Without a key here a build tells about new versions and installs none.

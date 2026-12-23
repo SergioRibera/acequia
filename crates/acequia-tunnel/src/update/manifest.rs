@@ -16,6 +16,13 @@ use serde::Deserialize;
 pub const SIGNED_PREFIX: &[u8] = b"acequia-release-manifest-v1\n";
 /// Signature lines read; the rest are ignored.
 const MAX_SIGNATURES: usize = 8;
+/// The public keys this build trusts, one per line: set when compiling, so
+/// neither a configuration nor the environment of an installed service can
+/// change them. Empty in builds made without them.
+const PINNED: &str = match option_env!("ACEQUIA_UPDATE_PUBLIC_KEY") {
+    Some(keys) => keys,
+    None => "",
+};
 /// Longest page address taken from a manifest.
 const MAX_PAGE_LEN: usize = 512;
 
@@ -44,10 +51,10 @@ pub enum ManifestError {
     Hash,
 }
 
-/// A line of the pinned key file that is not a key.
+/// A line of the pinned keys that is not a key.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("line {line} is not a base64 Ed25519 public key")]
-pub struct KeyFileError {
+pub struct ReleaseKeyError {
     /// The line, from 1.
     line: usize,
 }
@@ -57,22 +64,23 @@ pub struct KeyFileError {
 pub struct ReleaseKeys(Vec<VerifyingKey>);
 
 impl ReleaseKeys {
-    /// The keys pinned in this build (`keys/release-manifest.pub`).
+    /// The keys pinned in this build (`ACEQUIA_UPDATE_PUBLIC_KEY` when it
+    /// was compiled).
     ///
     /// # Errors
     ///
-    /// [`KeyFileError`] when the file holds something else (a test keeps
-    /// that from being released).
-    pub fn pinned() -> Result<Self, KeyFileError> {
-        Self::parse(include_str!("../../keys/release-manifest.pub"))
+    /// [`ReleaseKeyError`] when it was compiled with something else (the
+    /// release workflow refuses to).
+    pub fn pinned() -> Result<Self, ReleaseKeyError> {
+        Self::parse(PINNED)
     }
 
     /// Reads one base64 key per line; blank lines and `#` comments aside.
     ///
     /// # Errors
     ///
-    /// [`KeyFileError`] naming the first line that is not a key.
-    pub fn parse(text: &str) -> Result<Self, KeyFileError> {
+    /// [`ReleaseKeyError`] naming the first line that is not a key.
+    pub fn parse(text: &str) -> Result<Self, ReleaseKeyError> {
         text.lines()
             .enumerate()
             .map(|(index, line)| (index + 1, line.trim()))
@@ -84,7 +92,7 @@ impl ReleaseKeys {
                     .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
                     .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
                     .filter(|key| !key.is_weak())
-                    .ok_or(KeyFileError { line })
+                    .ok_or(ReleaseKeyError { line })
             })
             .collect::<Result<_, _>>()
             .map(Self)

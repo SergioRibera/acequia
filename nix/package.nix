@@ -134,6 +134,13 @@ let
   };
   coordinator = step { package = "acequia-coordinator"; };
 
+  # The public keys the update manifest is checked against, compiled into
+  # the clients (docs/ops/release-signing.md, "Release manifest"). Read from
+  # the environment, which Nix only allows with `--impure`; without it the
+  # builds pin none and only tell about new versions.
+  updateKey = builtins.getEnv "ACEQUIA_UPDATE_PUBLIC_KEY";
+  updateEnv = lib.optionalAttrs (updateKey != "") { ACEQUIA_UPDATE_PUBLIC_KEY = updateKey; };
+
   # Flags selecting one step's features.
   featureFlags =
     s:
@@ -241,7 +248,8 @@ let
         runHook postInstall
       '';
       env =
-        lib.optionalAttrs (gui && skiaKey != null) {
+        updateEnv
+        // lib.optionalAttrs (gui && skiaKey != null) {
           SKIA_BINARIES_URL = "file://${skiaBinaries}";
         }
         # cargoSetupHook names nixpkgs' own cc as the linker in the cargo
@@ -318,6 +326,7 @@ in
     lockFile
     glibcFloor
     commands
+    updateEnv
     ;
 
   client = {

@@ -19,19 +19,24 @@ one cannot be undone: keep two offline copies of each.
   base64 -w0 acequia-release.jks    # the secret ANDROID_KEYSTORE_B64
   ```
 
+  It asks for one password: store it as both `ANDROID_STORE_PASSWORD` and
+  `ANDROID_KEY_PASSWORD`. `ANDROID_KEY_ALIAS` is `acequia`.
+
 - [ ] **Update key**, as [release-signing.md](ops/release-signing.md#release-manifest)
-  describes. Its public half is committed **before** the first release:
-  devices installed from a build without it are told of new versions but
+  describes. Both halves are secrets of the repository **before** the first
+  release: devices installed from a build without it are told of new versions but
   never install them.
 
 ## 2. Repository
 
+- [x] Create it, empty: <https://github.com/SergioRibera/acequia>.
 - [ ] Push `main` only (`git push origin main`), never with `--mirror` or
   `--all`: a working copy can hold private references of editors.
 - [ ] Turn on private vulnerability reports (Settings > Security):
   [SECURITY.md](../SECURITY.md) sends people there.
 - [ ] Store the secrets of [release-signing.md](ops/release-signing.md):
-  the four of Android and `UPDATE_SIGNING_KEY`; the rest are optional.
+  the four of Android, `UPDATE_SIGNING_KEY` and `UPDATE_PUBLIC_KEY`; the
+  rest are optional.
 - [ ] Protect `main` and the tags `v*`.
 - [ ] CI passes on GitHub. It has only run locally, job by job.
 
