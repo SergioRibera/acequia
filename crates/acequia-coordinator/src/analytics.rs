@@ -16,6 +16,7 @@
 //! buckets of a keyed hash of its owners (a lower bound of the people
 //! behind it, for the `k` threshold).
 
+mod erase;
 mod ingest;
 mod maintain;
 pub(crate) mod metric;

@@ -116,6 +116,15 @@ pub enum Error {
     /// The change would leave the organization without an owner.
     #[error("the organization needs at least one owner")]
     LastOwner,
+    /// Configuration in use names the person being erased.
+    #[error(
+        "still named by {}",
+        mentions.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+    )]
+    InUse {
+        /// What names them.
+        mentions: Vec<crate::Mention>,
+    },
     /// The user still owns live devices.
     #[error("user {user} owns {count} live device(s); revoke or move them first")]
     UserOwnsDevices {
@@ -261,6 +270,7 @@ impl Error {
             | Self::InvalidReauthentication(_)
             | Self::InviteAuthorApproval(_)
             | Self::EmptySelection
+            | Self::InUse { .. }
             | Self::TooManyInviteGroups { .. } => ControlError::Internal,
         }
     }

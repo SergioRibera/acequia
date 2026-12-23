@@ -148,11 +148,15 @@ pub(crate) struct ShareRow {
     pub(crate) created_at: Timestamp,
 }
 
-fn encode<T: Serialize>(value: &T, org: OrgId, what: &'static str) -> Result<Vec<u8>, StoreError> {
+pub(super) fn encode<T: Serialize>(
+    value: &T,
+    org: OrgId,
+    what: &'static str,
+) -> Result<Vec<u8>, StoreError> {
     encode_value(value, Some(org)).map_err(|error| StoreError::corrupt(what, error))
 }
 
-fn decode<T: DeserializeOwned>(
+pub(super) fn decode<T: DeserializeOwned>(
     bytes: &[u8],
     org: OrgId,
     what: &'static str,

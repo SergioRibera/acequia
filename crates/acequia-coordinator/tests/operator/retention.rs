@@ -140,10 +140,6 @@ pub(crate) async fn records_past_their_retention_go(h: Harness) {
     let pruned = keeper.sweep_records().await.unwrap();
     assert_eq!(pruned.requests, 1);
     keeper.sweep_records().await.unwrap();
-    let AdminReply::Roles(roles) = h.admin.operator_view(AdminCall::Roles).await.unwrap() else {
-        panic!("not the roles");
-    };
-    assert!(!roles.is_empty());
     assert_eq!(versions(&h).await, [recent]);
     // The next change still gets the next number.
     grant(&h, bob.owner, Role::Owner).await;

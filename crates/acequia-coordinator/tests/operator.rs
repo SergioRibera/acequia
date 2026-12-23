@@ -21,11 +21,25 @@ mod revoke;
 #[path = "operator/retention.rs"]
 mod retention;
 
+#[path = "operator/erase.rs"]
+mod erase;
+
+#[path = "operator/scan.rs"]
+mod scan;
+
+#[path = "operator/classes.rs"]
+mod classes;
+
 use std::process::{Command, Output, Stdio};
 
 use acequia_coordinator::model::{Device, UserName};
 use acequia_core::control::admin::{Change, Effect, Role, RuleSpec, Selector, Target};
 use acequia_core::{DeviceId, UserId};
+use erase::{
+    an_erased_person_is_named_nowhere, erasing_from_the_command_line_asks_first,
+    late_analytics_of_removed_devices_go, others_with_the_name_inside_theirs_keep_it,
+    the_only_owner_is_not_erased,
+};
 use retention::{records_are_kept_unless_told_otherwise, records_past_their_retention_go};
 use revoke::{
     a_plan_changes_nothing, every_criterion_narrows_the_selection, owners_keep_a_way_in,
@@ -64,6 +78,11 @@ on_every_backend!(
     the_command_line_asks_first,
     records_are_kept_unless_told_otherwise,
     records_past_their_retention_go,
+    an_erased_person_is_named_nowhere,
+    others_with_the_name_inside_theirs_keep_it,
+    the_only_owner_is_not_erased,
+    erasing_from_the_command_line_asks_first,
+    late_analytics_of_removed_devices_go,
 );
 
 /// Registers a device of `person`, who holds `role`.
@@ -120,6 +139,16 @@ fn url(h: &Harness) -> String {
         format!(
             "sqlite://{}?mode=rwc",
             h.dir.path().join("coordinator.db").display()
+        )
+    })
+}
+
+/// The analytics store's URL: the database itself on Postgres.
+fn analytics_url(h: &Harness) -> String {
+    h.postgres.clone().unwrap_or_else(|| {
+        format!(
+            "sqlite://{}?mode=rwc",
+            h.dir.path().join("state").join("analytics.db").display()
         )
     })
 }

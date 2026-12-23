@@ -163,6 +163,72 @@ pub(crate) struct Alert {
 }
 
 impl EventData {
+    /// Every id with the name beside it, whether or not it carries one.
+    fn each_named(&mut self, mut visit: impl FnMut(&str, &mut Option<String>)) {
+        let invite = self.invite.as_mut();
+        let named = [&mut self.device, &mut self.user, &mut self.token]
+            .into_iter()
+            .flatten()
+            .chain(invite.into_iter().flat_map(|invite| {
+                invite
+                    .target
+                    .as_mut()
+                    .and_then(|target| target.user.as_mut())
+                    .into_iter()
+                    .chain(&mut invite.groups)
+            }))
+            .chain(self.alert.as_mut().and_then(|alert| alert.group.as_mut()));
+        for named in named {
+            visit(&named.id, &mut named.name);
+        }
+        if let Some(by) = &mut self.by {
+            visit(&by.id, &mut by.name);
+        }
+        if let Some(exit) = &mut self.exit {
+            visit(&exit.device, &mut exit.name);
+        }
+    }
+
+    /// The names the event gives `id`.
+    pub(crate) fn names_of(&mut self, id: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        self.each_named(|named, name| {
+            if named == id {
+                names.extend(name.clone());
+            }
+        });
+        names
+    }
+
+    /// Replaces the names of the ids `new_name` knows.
+    pub(crate) fn rename(&mut self, new_name: impl Fn(&str) -> Option<String>) {
+        self.each_named(|id, name| {
+            if let (Some(name), Some(new)) = (name, new_name(id)) {
+                *name = new;
+            }
+        });
+    }
+
+    /// Every text that is not an id, a time or one of a fixed set.
+    pub(crate) fn each_text(&mut self, mut visit: impl FnMut(&mut String)) {
+        self.each_named(|_, name| {
+            if let Some(name) = name {
+                visit(name);
+            }
+        });
+        let texts = [
+            self.invite
+                .as_mut()
+                .and_then(|invite| invite.external_ref.as_mut()),
+            self.request
+                .as_mut()
+                .and_then(|request| request.summary.as_mut()),
+            self.exit.as_mut().and_then(|exit| exit.region.as_mut()),
+            self.alert.as_mut().and_then(|alert| alert.name.as_mut()),
+        ];
+        texts.into_iter().flatten().for_each(visit);
+    }
+
     /// Ids, enumerated values, counts and times only: no names, emails,
     /// summaries, regions, selectors or external references.
     #[must_use]

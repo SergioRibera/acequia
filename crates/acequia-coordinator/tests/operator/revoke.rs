@@ -178,7 +178,7 @@ pub(crate) async fn owners_keep_a_way_in(h: Harness) {
     };
     let plan = h.admin.plan_revocation(&of_ana).await.unwrap();
     assert_eq!(plan.ids(), BTreeSet::from([ana.id, spare.id]));
-    assert!(plan.held.is_empty());
+    assert_eq!(plan.held, []);
 
     // Not both.
     let plan = h.admin.plan_revocation(&everything).await.unwrap();

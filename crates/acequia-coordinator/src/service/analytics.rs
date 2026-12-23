@@ -705,6 +705,22 @@ impl<C: Clock> Coordinator<C> {
             )
             .await?;
         report.rolled_up = rolled_up;
+        report.orphaned = self.forget_removed_devices(state).await?;
         Ok(report)
+    }
+
+    /// Deletes the per-device rows of devices no longer in the directory:
+    /// those of a person deleted or erased, also when their last report was
+    /// still in a replica's memory at the time.
+    async fn forget_removed_devices(&self, state: &State) -> Result<u64, Error> {
+        // The store first: a device registered in between is in the
+        // directory by the time it is looked for.
+        let reported = state.store.devices(self.org).await?;
+        let mut tx = self.store.read().await?;
+        let registered = tx.device_ids(self.org).await?;
+        tx.commit().await?;
+        let gone: std::collections::BTreeSet<DeviceId> =
+            reported.difference(&registered).copied().collect();
+        Ok(state.store.erase_devices(self.org, &gone).await?)
     }
 }

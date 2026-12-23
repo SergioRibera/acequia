@@ -4,6 +4,7 @@ mod access;
 mod backup;
 mod bulk;
 mod confirm;
+mod erase;
 mod output;
 mod reauth;
 mod rotation;
@@ -263,11 +264,15 @@ enum UserCommand {
         #[arg(action = clap::ArgAction::Set)]
         admin: bool,
     },
-    /// Delete a user without live devices.
+    /// Delete a user without live devices. Records keep their name: see
+    /// `erase`.
     Delete {
         /// User name or id.
         user: String,
     },
+    /// Erase a person: their account, devices and everything held about
+    /// them go, and records name a pseudonym instead.
+    Erase(erase::Erase),
     /// Replace a placeholder with a member or a provider account; its
     /// devices stay.
     Claim(UserClaim),
@@ -577,6 +582,9 @@ pub(crate) enum CliError {
     /// A destructive command was not confirmed.
     #[error("nothing was changed: pass --yes, or type `yes` on a terminal")]
     Unconfirmed,
+    /// Configuration in use names the person to erase.
+    #[error("nothing was changed: configuration in use names them")]
+    StillNamed,
     /// A required argument is missing.
     #[error("missing {0}")]
     Missing(&'static str),
@@ -811,7 +819,7 @@ impl AdminCommand {
             }
 
             Self::Invite(command) => command.run(admin, settings).await?,
-            Self::User(command) => command.run(admin).await?,
+            Self::User(command) => command.run(admin, settings).await?,
             Self::Group(command) => command.run(admin).await?,
             Self::Device(command) => command.run(admin).await?,
             Self::Policy(command) => command.run(admin).await?,
@@ -911,7 +919,7 @@ impl InviteCommand {
 }
 
 impl UserCommand {
-    async fn run(self, admin: &Admin) -> Result<(), CliError> {
+    async fn run(self, admin: &Admin, settings: &Settings) -> Result<(), CliError> {
         match self {
             Self::Add {
                 name,
@@ -959,6 +967,7 @@ impl UserCommand {
                 admin.delete_user(user.id).await?;
                 println!("deleted user {}", user.name);
             }
+            Self::Erase(erase) => erase.run(settings).await?,
             Self::Claim(claim) => {
                 let placeholder = admin.user(&claim.placeholder).await?;
                 let target = match (claim.into, claim.provider, claim.subject) {

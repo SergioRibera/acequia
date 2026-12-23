@@ -41,4 +41,7 @@ pub use service::{
     RETRY_DELAYS, ROTATION_GRACE_SECS, RUNTIME_WINDOW_SECS, Reseal, SECRET_CLAIM_SECS,
     WEBHOOK_IN_FLIGHT, WebhookDestinations, next_delay, webhook_secret,
 };
-pub use service::{DeviceSelection, RevocationPlan, Revoked, SelectedDevice};
+pub use service::{
+    DeviceSelection, Erased, ErasureOptions, ErasurePlan, Mention, RevocationPlan, Revoked,
+    SelectedDevice,
+};

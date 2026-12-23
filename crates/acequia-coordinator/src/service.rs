@@ -10,6 +10,7 @@ mod blocklists;
 mod bulk;
 pub(crate) mod convert;
 mod devices;
+mod erase;
 mod groups;
 mod invites;
 mod login;
@@ -43,6 +44,7 @@ pub use blocklists::{
     BLOCKLIST_REFRESH_INTERVAL, RefreshOutcome, RefreshReport, RefreshScope, SourceRefresh,
 };
 pub use bulk::{DeviceSelection, RevocationPlan, Revoked, SelectedDevice};
+pub use erase::{Erased, ErasureOptions, ErasurePlan, Mention};
 pub use groups::GroupMembers;
 pub use invites::{Admission, InviteLinks, NewInvite, NewInviteTarget};
 pub use login::{CallbackOutcome, CallbackQuery, Enrollment, LOGIN_TTL, MAX_LOGINS_PER_KEY};

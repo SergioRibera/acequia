@@ -145,6 +145,8 @@ pub struct MaintenanceReport {
     pub deleted: u64,
     /// Partitions dropped (Postgres) for retention.
     pub dropped_partitions: u32,
+    /// Rows deleted because their device left the directory.
+    pub orphaned: u64,
 }
 
 impl AnalyticsStore {
