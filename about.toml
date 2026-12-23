@@ -21,3 +21,8 @@ private = { ignore = true }
 # Only what ships: build scripts and proc macros are not linked.
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
+
+# As the exception in deny.toml: a proc macro's dependency, used only on
+# wasm32 and never linked into anything acequia ships.
+[tiny-keccak]
+accepted = ["CC0-1.0"]
