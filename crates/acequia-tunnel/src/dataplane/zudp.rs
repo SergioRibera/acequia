@@ -61,7 +61,7 @@
 //! ([`DataPlane::reapply_socket_hook`]): that is how a tunnel holding the
 //! default route keeps the data plane's datagrams out of itself.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroUsize;
@@ -93,6 +93,9 @@ const PENDING_PER_PEER: usize = 32;
 const DIAL_QUEUE: usize = 256;
 /// Endpoints of one peer tried directly.
 const MAX_DIRECT: usize = 8;
+/// Endpoints one dial tries in all, those that arrive while it runs
+/// included.
+const MAX_DIALED: usize = 16;
 /// First wait before probing a relayed peer's endpoints again.
 const PROBE_MIN: Duration = Duration::from_secs(30);
 /// Longest wait between probes of a peer that stays relayed.
@@ -300,6 +303,8 @@ struct Shared {
     relay_check: Notify,
     /// Wakes the task probing relayed peers ([`Slot::probe_at`] moved).
     probe_check: Notify,
+    /// Endpoints of a peer being dialed changed.
+    endpoint_news: Notify,
     dials: mpsc::Sender<DeviceId>,
     handshake_timeout: Duration,
     stats: Arc<ZudpStats>,
@@ -610,28 +615,60 @@ impl Shared {
         next
     }
 
+    /// The endpoints of `peer` a dial of its `key` has not `tried`, up to
+    /// [`MAX_DIRECT`] at a time and [`MAX_DIALED`] in all; they count as
+    /// tried now.
+    fn untried(
+        &self,
+        peer: DeviceId,
+        key: [u8; 32],
+        tried: &mut HashSet<SocketAddr>,
+    ) -> Vec<SocketAddr> {
+        let table = self.read();
+        let Some(slot) = table.peers.get(&peer).filter(|slot| slot.key == key) else {
+            return Vec::new();
+        };
+        let room = MAX_DIALED.saturating_sub(tried.len()).min(MAX_DIRECT);
+        let fresh: Vec<SocketAddr> = dialable_endpoints(&slot.endpoints, self.bind)
+            .filter(|endpoint| !tried.contains(endpoint))
+            .take(room)
+            .collect();
+        tried.extend(&fresh);
+        fresh
+    }
+
     /// Opens a session with `peer`: directly at its endpoints, all at once,
     /// then through the relay.
     async fn dial(self: Arc<Self>, peer: DeviceId) {
-        let Some((key, endpoints)) = self.read().peers.get(&peer).map(|slot| {
-            let endpoints: Vec<SocketAddr> = dialable_endpoints(&slot.endpoints, self.bind)
-                .take(MAX_DIRECT)
-                .collect();
-            (slot.key, endpoints)
-        }) else {
+        let Some(key) = self.read().peers.get(&peer).map(|slot| slot.key) else {
             return;
         };
         // Every dial returns the handle of the one session zudp keeps with
         // `key`, which may name another address than the one dialed.
         let mut direct = JoinSet::new();
-        for endpoint in endpoints {
-            let sender = self.sender.clone();
-            let wait = self.handshake_timeout;
-            direct.spawn(async move {
-                tokio::time::timeout(wait, sender.connect_with_key(endpoint, key)).await
-            });
-        }
-        while let Some(attempt) = direct.join_next().await {
+        let mut tried = HashSet::new();
+        loop {
+            // Listening before the endpoints are read: news in between is
+            // not missed.
+            let mut news = std::pin::pin!(self.endpoint_news.notified());
+            news.as_mut().enable();
+            for endpoint in self.untried(peer, key, &mut tried) {
+                let sender = self.sender.clone();
+                let wait = self.handshake_timeout;
+                direct.spawn(async move {
+                    tokio::time::timeout(wait, sender.connect_with_key(endpoint, key)).await
+                });
+            }
+            let attempt = tokio::select! {
+                attempt = direct.join_next() => match attempt {
+                    Some(attempt) => attempt,
+                    None => break,
+                },
+                // A peer that replaced its key moves to another port, and
+                // where to arrives after the key: the dial under way goes
+                // there too instead of waiting for the old one to fail.
+                () = news => continue,
+            };
             if let Ok(Ok(Ok(route))) = attempt {
                 direct.abort_all();
                 // A session the peer opened through the relay meanwhile is
@@ -1428,6 +1465,9 @@ impl Shared {
         if let Some(slot) = table.peers.get_mut(&update.peer) {
             if slot.endpoints != update.endpoints {
                 slot.endpoints.clone_from(&update.endpoints);
+                if slot.dialing {
+                    self.endpoint_news.notify_waiters();
+                }
                 if slot.probe_soon() {
                     self.probe_check.notify_one();
                 }
@@ -1628,6 +1668,7 @@ async fn open(binding: &Binding, keypair: &StaticKeypair, port: u16) -> Result<E
         relay_at: Mutex::new(None),
         relay_check: Notify::new(),
         probe_check: Notify::new(),
+        endpoint_news: Notify::new(),
         dials,
         handshake_timeout: settings.handshake_timeout,
         stats,
