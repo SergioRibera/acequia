@@ -1895,7 +1895,18 @@ async fn pairs_reach_neither_database_nor_logs(h: Harness) {
     }
     assert!(found.is_some());
     on_demand(&mut laptop).await;
-    let rows = h.store.table_rows().await.unwrap();
+    // The replica registers itself in the background, once.
+    let rows = tokio::time::timeout(PATIENCE, async {
+        loop {
+            let rows = h.store.table_rows().await.unwrap();
+            if rows.get("replicas").is_some_and(|count| *count > 0) {
+                return rows;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the replica never registered");
     let mark = logs.lock().unwrap().len();
 
     let endpoint = "192.0.2.77:4777";

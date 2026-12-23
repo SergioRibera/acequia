@@ -52,13 +52,15 @@ pub(crate) struct Harness {
     )]
     pub(crate) postgres: Option<String>,
     next_key: AtomicU32,
+    /// Keeps an in-memory database while `store` replaces its connection.
+    keeper: Option<Store>,
 }
 
 impl Harness {
     /// A harness on `db`, or `None` when Postgres is not configured.
     pub(crate) async fn new(db: Db) -> Option<Self> {
         let (store, postgres) = match db {
-            Db::Sqlite => (Store::connect("sqlite::memory:", 1).await.unwrap(), None),
+            Db::Sqlite => return Some(Self::sqlite_in_memory().await),
             Db::Postgres => {
                 let Ok(server) = std::env::var(POSTGRES_ENV) else {
                     eprintln!("{POSTGRES_ENV} is not set; Postgres variant skipped");
@@ -69,6 +71,19 @@ impl Harness {
             }
         };
         Some(Self::with_store(store, postgres, tempfile::tempdir().unwrap()).await)
+    }
+
+    /// A harness on SQLite in memory. A replica stopped in the middle of a
+    /// query closes its connection, and the database lives while one is
+    /// open: a second one, never used, keeps it.
+    async fn sqlite_in_memory() -> Self {
+        let name = acequia_core::LocalId::random().unwrap();
+        let url = format!("sqlite:file:acequia-{name}?mode=memory");
+        let keeper = Store::connect(&url, 1).await.unwrap();
+        let store = Store::connect(&url, 1).await.unwrap();
+        let mut harness = Self::with_store(store, None, tempfile::tempdir().unwrap()).await;
+        harness.keeper = Some(keeper);
+        harness
     }
 
     /// A harness on SQLite in a file (`sqlite_file`'s path), for what an
@@ -108,6 +123,7 @@ impl Harness {
             dir,
             postgres,
             next_key: AtomicU32::new(1),
+            keeper: None,
         }
     }
 
