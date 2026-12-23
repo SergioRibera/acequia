@@ -190,8 +190,12 @@ checks its own grant before forwarding.
 - The relay is a zudp relay node on its own port of each replica: IK only,
   admitting the keys of devices with a control session there, and relaying
   between two devices only when one's session watches the other (netmap
-  peer or on-demand pair). Two nodes whose sessions sit on different
-  replicas cannot relay to each other yet.
+  peer or on-demand pair).
+- Two nodes whose sessions sit on different replicas each use their own
+  replica's relay; the relays hand frames, and the introductions for hole
+  punching, to each other over the replica link, as unreliable datagrams.
+  Both replicas check the pair, and a frame crosses at most one link
+  ([how](decisions/data-plane.md#12-22-devices-on-different-replicas-relay)).
 - Each node enforces the inbound filter from its netmap before writing to
   the TUN device.
 

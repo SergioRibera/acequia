@@ -119,9 +119,16 @@ says.
   denied, unknown and offline look alike; pairs are revalidated on every
   revision and torn down at once. (2026-12-15 "Peers on demand
   implemented in the control plane".)
-- The relay carries frames only between devices with control sessions on
-  that replica that are related by policy. (2026-12-15 "The coordinator
-  relays data-plane sessions on a socket of its own".)
+- The relay carries frames only between devices with control sessions, on
+  that replica or on another one linked to it, that are related by policy.
+  (2026-12-15 "The coordinator relays data-plane sessions on a socket of
+  its own".)
+- Between replicas, frames travel only on the authenticated replica link,
+  for a device the sending replica announced and holds the session of, and
+  are never passed to a third replica. Each replica checks the half of the
+  pair its own sessions know; a device nobody vouches for is refused on its
+  own replica, exactly as if the other were offline. (2026-12-22 "Devices
+  on different replicas relay to each other".)
 - Revocation removes a device from every netmap, ends its sessions and
   revokes its data-plane key at peers.
 

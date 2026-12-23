@@ -68,6 +68,11 @@ on_every_backend!(
     redeem_gives_a_snapshot,
     the_relay_carries_only_related_devices_with_sessions,
     the_relay_keeps_to_its_budget,
+    relays_of_two_replicas_carry_only_related_devices,
+    sessions_across_relays_move_to_a_direct_path,
+    a_dying_replica_takes_its_relay_along,
+    a_replaced_key_goes_on_across_relays_for_the_overlap,
+    relayed_frames_spend_the_budgets_of_both_replicas,
     a_node_that_leaves_ends_its_session_at_once,
     registrations_and_policy_changes_arrive_as_acked_deltas,
     reconnecting_resumes_from_the_held_netmap,
@@ -526,35 +531,35 @@ async fn the_relay_carries_only_related_devices_with_sessions(h: Harness) {
 /// Packets of 1 000 bytes that arrive out of 30 Mbit/s sent for a second
 /// from one device to another through a relay with `budget`.
 async fn relayed_in_a_second(h: &Harness, budget: RelayBudget, names: [&str; 2]) -> usize {
+    let control = Control::start_with(h, relaying(budget)).await;
+    let arrived = relayed_between(h, [&control, &control], names).await;
+    control.stop().await;
+    arrived
+}
+
+/// A replica that runs a relay with `budget`.
+fn relaying(budget: RelayBudget) -> ServerConfig {
+    ServerConfig {
+        relay: Some(0),
+        relay_budget: budget,
+        ..test_config()
+    }
+}
+
+/// [`relayed_in_a_second`], each device on its own replica.
+async fn relayed_between(h: &Harness, at: [&Control; 2], names: [&str; 2]) -> usize {
     const PACKETS: usize = 3_750;
-    let control = Control::start_with(
-        h,
-        ServerConfig {
-            relay: Some(0),
-            relay_budget: budget,
-            ..test_config()
-        },
-    )
-    .await;
-    let relay = control.relay.expect("a relay");
-    let mut from = Node::register(h, &control, names[0]).await;
-    let to = Node::register(h, &control, names[1]).await;
+    let mut from = Node::register(h, at[0], names[0]).await;
+    let to = Node::register(h, at[1], names[1]).await;
     h.admin
         .set_policy(&device_permit(from.device, to.device))
         .await
         .unwrap();
     from.netmap_until(|netmap| netmap.peers.contains_key(&to.device))
         .await;
-    let a = data_plane_with(&from, relay, control.key, false).await;
-    let mut b = data_plane_with(&to, relay, control.key, false).await;
-    for (socket, peer) in [(&a, &to), (&b, &from)] {
-        socket.allow_key(*peer.keypair.public()).unwrap();
-        socket
-            .connect_with_key(relay, *control.key.as_bytes())
-            .await
-            .unwrap();
-    }
-    let target = a.connect_via(relay, *to.keypair.public()).await.unwrap();
+    let a = relay_client(&from, at[0], &[&to], false).await;
+    let mut b = relay_client(&to, at[1], &[&from], false).await;
+    let target = dial_relayed(&a, at[0], &to).await;
     let send = async {
         let payload = Bytes::from(vec![7; 1_000]);
         let mut tick = tokio::time::interval(Duration::from_millis(10));
@@ -578,8 +583,371 @@ async fn relayed_in_a_second(h: &Harness, budget: RelayBudget, names: [&str; 2])
     let ((), arrived) = tokio::join!(send, receive);
     from.session.shutdown().await;
     to.session.shutdown().await;
-    control.stop().await;
     arrived
+}
+
+/// `node`'s data-plane socket, connected to the relay of `control`, where
+/// its session is, and accepting `peers`.
+async fn relay_client(
+    node: &Node,
+    control: &Control,
+    peers: &[&Node],
+    punching: bool,
+) -> ZudpSocket<RawBytes> {
+    let relay = control.relay.expect("a relay");
+    let socket = data_plane_with(node, relay, control.key, punching).await;
+    for peer in peers {
+        socket.allow_key(*peer.keypair.public()).unwrap();
+    }
+    socket
+        .connect_with_key(relay, *control.key.as_bytes())
+        .await
+        .unwrap();
+    socket
+}
+
+/// A session with `peer` through the relay of `control`. Dialed until it
+/// opens: another replica may not have said yet that its relay serves the
+/// peer.
+async fn dial_relayed(
+    socket: &ZudpSocket<RawBytes>,
+    control: &Control,
+    peer: &Node,
+) -> zudp::PeerAddr {
+    let relay = control.relay.expect("a relay");
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            match socket.connect_via(relay, *peer.keypair.public()).await {
+                Ok(peer) => return peer,
+                Err(zudp::Error::Unreachable { .. } | zudp::Error::HandshakeTimeout { .. }) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    })
+    .await
+    .expect("the relays never connected the two")
+}
+
+/// The payload and sender of the next packet that arrives while `sender`
+/// repeats `payload`, since any datagram may be lost.
+async fn arrives(
+    sender: &ZudpSocket<RawBytes>,
+    to: zudp::PeerAddr,
+    payload: &'static [u8],
+    receiver: &mut ZudpSocket<RawBytes>,
+) -> zudp::PeerAddr {
+    let repeat = async {
+        loop {
+            sender
+                .send_unreliable(RawBytes(Bytes::from_static(payload)), to)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let receive = async {
+        loop {
+            let packet = receiver.recv().await.unwrap();
+            if packet.msg.0[..] == *payload {
+                return packet.from;
+            }
+        }
+    };
+    tokio::time::timeout(PATIENCE, async {
+        tokio::select! {
+            from = receive => from,
+            () = repeat => unreachable!("repeats for ever"),
+        }
+    })
+    .await
+    .expect("the packet never arrived")
+}
+
+/// Waits for `socket` to report its session with `peer` ended.
+async fn ended(events: &mut zudp::PeerEvents, peer: zudp::PeerAddr) -> zudp::DisconnectReason {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let zudp::PeerEvent::Disconnected { addr, reason } = events.recv().await.unwrap()
+                && addr == peer
+            {
+                return reason;
+            }
+        }
+    })
+    .await
+    .expect("the session never ended")
+}
+
+/// Two linked replicas, each with a relay.
+async fn two_relays(h: &Harness) -> (Control, Control) {
+    let a = Control::start_with(h, relaying(RelayBudget::default())).await;
+    let b = Control::start_with(h, relaying(RelayBudget::default())).await;
+    a.links_reach(1).await;
+    b.links_reach(1).await;
+    (a, b)
+}
+
+/// A laptop on `a` that may reach a server on `b`, which holds nothing
+/// about the laptop.
+async fn one_way_pair(h: &Harness, a: &Control, b: &Control) -> (Node, Node) {
+    let mut laptop = Node::register(h, a, "laptop").await;
+    let server = Node::register(h, b, "server").await;
+    h.admin
+        .set_policy(&device_permit(laptop.device, server.device))
+        .await
+        .unwrap();
+    laptop
+        .netmap_until(|netmap| netmap.peers.contains_key(&server.device))
+        .await;
+    (laptop, server)
+}
+
+async fn relays_of_two_replicas_carry_only_related_devices(h: Harness) {
+    let (a, b) = two_relays(&h).await;
+    let outsider = Node::register(&h, &a, "outsider").await;
+    let (laptop, mut server) = one_way_pair(&h, &a, &b).await;
+    let mut from_laptop = relay_client(&laptop, &a, &[&server], false).await;
+    let mut from_server = relay_client(&server, &b, &[&laptop], false).await;
+    let from_outsider = relay_client(&outsider, &a, &[&server], false).await;
+
+    // Each device goes through its own replica's relay, both ways.
+    let to_server = dial_relayed(&from_laptop, &a, &server).await;
+    let to_laptop = arrives(&from_laptop, to_server, b"across", &mut from_server).await;
+    assert_eq!(
+        to_laptop,
+        zudp::PeerAddr::Relayed {
+            relay: b.relay.expect("a relay"),
+            key: *laptop.keypair.public()
+        }
+    );
+    let from = arrives(&from_server, to_laptop, b"and back", &mut from_laptop).await;
+    assert_eq!(from, to_server);
+    // A full-size packet of the default tunnel MTU too.
+    let full: &'static [u8] = &[7; 1_280];
+    arrives(&from_laptop, to_server, full, &mut from_server).await;
+
+    // A device the policy keeps apart hears what it would of a stranger.
+    let relay = a.relay.expect("a relay");
+    for key in [*server.keypair.public(), [9; 32]] {
+        from_outsider.allow_key(key).unwrap();
+        let refused = from_outsider.connect_via(relay, key).await;
+        assert!(
+            matches!(refused, Err(zudp::Error::Unreachable { .. })),
+            "{refused:?}"
+        );
+    }
+
+    // Revoking the server ends its relay session at once, and the laptop's
+    // session with it as soon as it sends.
+    let mut server_events = from_server.events();
+    let mut laptop_events = from_laptop.events();
+    h.admin.revoke_device(server.device).await.unwrap();
+    assert!(matches!(
+        stopped(&mut server.events).await,
+        Stop::Rejected(AuthRejection::Revoked)
+    ));
+    ended(&mut server_events, relay_of(&b)).await;
+    let send = async {
+        // Fails once the session is gone.
+        while from_laptop
+            .send_unreliable(RawBytes(Bytes::from_static(b"late")), to_server)
+            .await
+            .is_ok()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let (reason, ()) = tokio::join!(ended(&mut laptop_events, to_server), send);
+    // Its own `Close` through the relays, or the relay's word.
+    assert!(
+        matches!(
+            reason,
+            zudp::DisconnectReason::Unreachable | zudp::DisconnectReason::Closed(_)
+        ),
+        "{reason:?}"
+    );
+    assert!(matches!(
+        from_laptop
+            .connect_via(relay, *server.keypair.public())
+            .await,
+        Err(zudp::Error::Unreachable { .. })
+    ));
+
+    laptop.session.shutdown().await;
+    outsider.session.shutdown().await;
+    a.stop().await;
+    b.stop().await;
+}
+
+fn relay_of(control: &Control) -> zudp::PeerAddr {
+    zudp::PeerAddr::Direct(control.relay.expect("a relay"))
+}
+
+async fn sessions_across_relays_move_to_a_direct_path(h: Harness) {
+    async fn direct(events: &mut zudp::PeerEvents) -> SocketAddr {
+        tokio::time::timeout(PATIENCE, async {
+            loop {
+                if let zudp::PeerEvent::PathChanged {
+                    path: zudp::Path::Direct(at),
+                    ..
+                } = events.recv().await.unwrap()
+                {
+                    return at;
+                }
+            }
+        })
+        .await
+        .expect("the session never left the relays")
+    }
+
+    let (a, b) = two_relays(&h).await;
+    let (laptop, server) = one_way_pair(&h, &a, &b).await;
+    let from_laptop = relay_client(&laptop, &a, &[&server], true).await;
+    let from_server = relay_client(&server, &b, &[&laptop], true).await;
+    let mut laptop_events = from_laptop.events();
+    let mut server_events = from_server.events();
+    let _to_server = dial_relayed(&from_laptop, &a, &server).await;
+    let (server_at, laptop_at) =
+        tokio::join!(direct(&mut laptop_events), direct(&mut server_events));
+    assert_eq!(server_at, from_server.local_addr().unwrap());
+    assert_eq!(laptop_at, from_laptop.local_addr().unwrap());
+
+    laptop.session.shutdown().await;
+    server.session.shutdown().await;
+    a.stop().await;
+    b.stop().await;
+}
+
+async fn a_dying_replica_takes_its_relay_along(h: Harness) {
+    let (a, b) = two_relays(&h).await;
+    let (laptop, server) = one_way_pair(&h, &a, &b).await;
+    let from_laptop = relay_client(&laptop, &a, &[&server], false).await;
+    let mut from_server = relay_client(&server, &b, &[&laptop], false).await;
+    let to_server = dial_relayed(&from_laptop, &a, &server).await;
+    arrives(&from_laptop, to_server, b"across", &mut from_server).await;
+
+    b.kill().await;
+    a.links_reach(0).await;
+    let _known = from_laptop.remove_peer(to_server);
+    assert!(matches!(
+        from_laptop
+            .connect_via(a.relay.expect("a relay"), *server.keypair.public())
+            .await,
+        Err(zudp::Error::Unreachable { .. })
+    ));
+
+    // The server comes back through the replica that is left, and uses its
+    // relay.
+    drop(from_server);
+    let server = resume(server, &a).await;
+    a.sessions_reach(2).await;
+    let mut from_server = tokio::time::timeout(PATIENCE, async {
+        let relay = a.relay.expect("a relay");
+        let socket = data_plane_with(&server, relay, a.key, false).await;
+        socket.allow_key(*laptop.keypair.public()).unwrap();
+        // The relay answers once the session is identified.
+        while socket
+            .connect_with_key(relay, *a.key.as_bytes())
+            .await
+            .is_err()
+        {}
+        socket
+    })
+    .await
+    .expect("the relay never took the server");
+    let to_server = dial_relayed(&from_laptop, &a, &server).await;
+    arrives(&from_laptop, to_server, b"again", &mut from_server).await;
+
+    laptop.session.shutdown().await;
+    server.session.shutdown().await;
+    a.stop().await;
+}
+
+async fn a_replaced_key_goes_on_across_relays_for_the_overlap(h: Harness) {
+    let (a, b) = two_relays(&h).await;
+    let (mut laptop, server) = one_way_pair(&h, &a, &b).await;
+    let mut from_laptop = relay_client(&laptop, &a, &[&server], false).await;
+    let mut from_server = relay_client(&server, &b, &[&laptop], false).await;
+    let to_server = dial_relayed(&from_laptop, &a, &server).await;
+    let to_laptop = arrives(&from_laptop, to_server, b"across", &mut from_server).await;
+
+    // The laptop's control session moves to a new key while both ends send
+    // through the relays with the old one: a single refusal would end the
+    // sessions, and sending would fail.
+    h.admin.rotate_device_key(laptop.device).await.unwrap();
+    let next = StaticKeypair::generate().unwrap();
+    let rotate = async {
+        until(&mut laptop.events, |event| {
+            matches!(event, Event::KeyRotationDue { .. }).then_some(())
+        })
+        .await;
+        laptop.session.rotate_key(next.clone()).await.unwrap();
+        let mut moved = false;
+        until(&mut laptop.events, |event| {
+            moved |= matches!(event, Event::DeviceKeyChanged(_));
+            (moved && matches!(event, Event::Connected { .. })).then_some(())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    let send = async {
+        loop {
+            for (socket, peer) in [(&from_laptop, to_server), (&from_server, to_laptop)] {
+                socket
+                    .send_unreliable(RawBytes(Bytes::from_static(b"meanwhile")), peer)
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        () = rotate => {}
+        () = send => unreachable!("sends for ever"),
+    }
+    arrives(&from_laptop, to_server, b"old key", &mut from_server).await;
+    arrives(&from_server, to_laptop, b"old key back", &mut from_laptop).await;
+
+    // The new key is served too.
+    laptop.keypair = next;
+    from_server.allow_key(*laptop.keypair.public()).unwrap();
+    let renewed = relay_client(&laptop, &a, &[&server], false).await;
+    let to_server = dial_relayed(&renewed, &a, &server).await;
+    arrives(&renewed, to_server, b"new key", &mut from_server).await;
+
+    laptop.session.shutdown().await;
+    server.session.shutdown().await;
+    a.stop().await;
+    b.stop().await;
+}
+
+async fn relayed_frames_spend_the_budgets_of_both_replicas(h: Harness) {
+    let default = RelayBudget::default();
+    // 5 Mbit/s for a second and its burst are about 780 packets.
+    let device = RelayBudget {
+        device_mbps: 5,
+        ..default
+    };
+    let total = RelayBudget {
+        total_mbps: 5,
+        ..default
+    };
+    for (budgets, names, expected) in [
+        ([default, default], ["laptop", "server"], 3_300..3_751),
+        ([device, default], ["tablet", "printer"], 300..1_200),
+        ([default, total], ["phone", "camera"], 300..1_200),
+    ] {
+        let a = Control::start_with(&h, relaying(budgets[0])).await;
+        let b = Control::start_with(&h, relaying(budgets[1])).await;
+        a.links_reach(1).await;
+        b.links_reach(1).await;
+        let arrived = relayed_between(&h, [&a, &b], names).await;
+        assert!(expected.contains(&arrived), "{names:?}: {arrived} arrived");
+        a.stop().await;
+        b.stop().await;
+    }
 }
 
 async fn the_relay_keeps_to_its_budget(h: Harness) {

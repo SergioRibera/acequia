@@ -447,6 +447,36 @@ fn chunk_debug_hides_the_data() {
     assert!(!format!("{chunk:?}").contains("171"));
 }
 
+fn relayed_frame() -> RelayedFrame {
+    RelayedFrame {
+        from: DevicePublicKey::from_bytes([1; 32]),
+        to: DevicePublicKey::from_bytes([2; 32]),
+        watched: true,
+        inner: vec![0xab; 1_310],
+    }
+}
+
+fn relay_introduction() -> RelayIntroduction {
+    RelayIntroduction {
+        from: DevicePublicKey::from_bytes([1; 32]),
+        to: DevicePublicKey::from_bytes([2; 32]),
+        watched: false,
+        observed: "192.0.2.1:41641".parse().unwrap(),
+    }
+}
+
+/// What relaying a frame between replicas adds to it: a full-size packet of
+/// the default tunnel MTU stays in one unfragmented datagram of the link.
+#[test]
+fn a_relayed_frame_costs_71_bytes_between_replicas() {
+    let frame = relayed_frame();
+    let inner = frame.inner.len();
+    let encoded = Envelope::new(ProtocolVersion::V1, ReplicaMessage::Relayed(frame))
+        .encode(None)
+        .unwrap();
+    assert_eq!(encoded.len() - inner, 71);
+}
+
 #[test]
 fn replica_messages_round_trip() {
     let fixture = Fixture::new();
@@ -479,6 +509,19 @@ fn replica_messages_round_trip() {
             device: fixture.device(2),
             message: Box::new(ServerMessage::Keepalive(Keepalive { seq: 3 })),
         },
+        ReplicaMessage::RelayClients {
+            attached: vec![RelayClient {
+                device: fixture.device(1),
+                key: DevicePublicKey::from_bytes([1; 32]),
+            }],
+            detached: vec![DevicePublicKey::from_bytes([2; 32])],
+        },
+        ReplicaMessage::Relayed(relayed_frame()),
+        ReplicaMessage::RelayIntroduce(relay_introduction()),
+        ReplicaMessage::RelayUnreachable {
+            from: DevicePublicKey::from_bytes([1; 32]),
+            to: DevicePublicKey::from_bytes([2; 32]),
+        },
     ];
     for message in messages {
         round_trip(message);
@@ -492,6 +535,10 @@ fn replica_debug_hides_endpoints() {
         endpoints: vec!["192.0.2.1:41641".parse().unwrap()],
     });
     assert!(!format!("{message:?}").contains("192.0.2.1"));
+    let introduction = ReplicaMessage::RelayIntroduce(relay_introduction());
+    assert!(!format!("{introduction:?}").contains("192.0.2.1"));
+    let frame = ReplicaMessage::Relayed(relayed_frame());
+    assert!(!format!("{frame:?}").contains("171"));
     assert_eq!(ReplicaId([0xab; 16]).to_string(), "ab".repeat(16));
 }
 

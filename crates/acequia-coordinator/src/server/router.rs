@@ -10,15 +10,19 @@
 //! Sessions on other replicas are reached over replica links (see
 //! [`links`]): every replica tells the others which devices it holds, so
 //! `deliver` forwards to the replica holding a device, and asks the
-//! replica holding a watched device for its endpoints.
+//! replica holding a watched device for its endpoints. Which devices the
+//! relays connect, here and across replicas, is decided from the same
+//! state (see [`relay`]).
 //!
 //! Endpoints and on-demand pairs live here and nowhere else: in memory, for
 //! as long as the session lasts. They are never written to the database or
 //! logged.
 
 mod links;
+mod relay;
 
-pub(super) use links::{LINK_QUEUE, LinkEndpoints};
+pub(super) use links::{LINK_QUEUE, LinkEndpoints, LinkQueues};
+pub(super) use relay::{HandOver, RELAY_QUEUE, RelayVerdict};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
@@ -26,8 +30,8 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use acequia_core::DeviceId;
 use acequia_core::control::{ReplicaId, ReplicaMessage, ServerMessage, SessionClaim};
+use acequia_core::{DeviceId, DevicePublicKey};
 use tokio::sync::{Notify, mpsc};
 use zudp::PeerAddr;
 
@@ -72,6 +76,12 @@ struct State {
     directory: HashMap<DeviceId, ReplicaId>,
     /// Endpoints of watched devices whose session another replica holds.
     remote_endpoints: HashMap<DeviceId, Vec<SocketAddr>>,
+    /// Keys that may use this replica's relay, and the device each one is.
+    relay_keys: HashMap<DevicePublicKey, DeviceId>,
+    /// For devices here, the devices on other replicas that watch them
+    /// without being watched back and whose relayed frames arrived: whom
+    /// they may answer.
+    relay_callers: HashMap<DeviceId, BTreeSet<DeviceId>>,
 }
 
 /// One link to another replica: its outgoing queue, and who it is once its
@@ -82,6 +92,10 @@ struct Link {
     out: mpsc::Sender<ReplicaMessage>,
     /// Endpoints due on the link, latest per device.
     endpoints: Arc<LinkEndpoints>,
+    /// Frames for clients of the other replica's relay.
+    relayed: mpsc::Sender<ReplicaMessage>,
+    /// Keys that may use the other replica's relay.
+    relay_keys: HashMap<DevicePublicKey, DeviceId>,
 }
 
 #[derive(Debug)]
@@ -282,22 +296,6 @@ impl Router {
         told
     }
 
-    /// Whether `a`'s or `b`'s session here watches the other (a netmap
-    /// peer or an on-demand pair): what lets the relay carry their frames.
-    pub(super) fn related(&self, a: DeviceId, b: DeviceId) -> bool {
-        let state = self.lock();
-        let watches = |from: DeviceId, to: DeviceId| {
-            state.sessions.get(&from).is_some_and(|attached| {
-                attached.inherited.contains(&to)
-                    || state
-                        .watchers
-                        .get(&to)
-                        .is_some_and(|watchers| watchers.contains(&attached.slot))
-            })
-        };
-        watches(a, b) || watches(b, a)
-    }
-
     /// Whether this replica holds a session of `device`.
     #[must_use]
     pub fn is_online(&self, device: DeviceId) -> bool {
@@ -459,6 +457,23 @@ impl State {
             .map_err(|_| DeliverError::Overloaded)
     }
 
+    /// Whether the session of `from` here watches `to`.
+    fn watches(&self, from: DeviceId, to: DeviceId) -> bool {
+        self.sessions.get(&from).is_some_and(|attached| {
+            attached.inherited.contains(&to)
+                || self
+                    .watchers
+                    .get(&to)
+                    .is_some_and(|watchers| watchers.contains(&attached.slot))
+        })
+    }
+
+    /// Whether `a`'s or `b`'s session here watches the other (a netmap
+    /// peer or an on-demand pair): what lets the relay carry their frames.
+    fn related(&self, a: DeviceId, b: DeviceId) -> bool {
+        self.watches(a, b) || self.watches(b, a)
+    }
+
     /// The endpoints known for `device`, wherever its session is.
     fn endpoints_of(&self, device: DeviceId) -> Option<&[SocketAddr]> {
         match self.sessions.get(&device) {
@@ -485,6 +500,7 @@ impl State {
     fn take_session(&mut self, device: DeviceId) -> Option<Attached> {
         let attached = self.replace_session(device)?;
         self.remote_watchers.remove(&device);
+        self.relay_callers.remove(&device);
         self.forget_due_endpoints(device);
         if !attached.endpoints.is_empty() {
             self.post_to_watchers(device, &[]);

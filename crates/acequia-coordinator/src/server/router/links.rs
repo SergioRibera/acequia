@@ -20,7 +20,7 @@
 //! queued before them, so devices that move often, or a watch naming
 //! thousands of devices, cannot fill it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -31,8 +31,9 @@ use zudp::PeerAddr;
 
 use super::{Link, Router, State};
 
-/// Messages queued per link before it counts as stuck and is dropped.
-pub(in crate::server) const LINK_QUEUE: usize = 1_024;
+/// Messages queued per link before it counts as stuck and is dropped. A
+/// session that attaches is two: the session, and its key on the relay.
+pub(in crate::server) const LINK_QUEUE: usize = 2_048;
 
 /// Devices per [`ReplicaMessage::Watch`], so one stays far below a frame.
 const WATCH_BATCH: usize = 4_096;
@@ -82,15 +83,26 @@ impl LinkEndpoints {
     }
 }
 
+/// What the router leaves for a link's writers.
+#[derive(Debug)]
+pub(in crate::server) struct LinkQueues {
+    /// Reliable messages, in order.
+    pub(in crate::server) out: mpsc::Sender<ReplicaMessage>,
+    /// Endpoints due, sent after what `out` holds.
+    pub(in crate::server) endpoints: Arc<LinkEndpoints>,
+    /// Relayed frames, sent as unreliable datagrams; dropped when full.
+    pub(in crate::server) relayed: mpsc::Sender<ReplicaMessage>,
+}
+
 impl Router {
-    /// A link's transport is up: queue this replica's hello on `out`;
-    /// endpoints for the link are left in `endpoints`.
-    pub(in crate::server) fn link_up(
-        &self,
-        peer: PeerAddr,
-        out: mpsc::Sender<ReplicaMessage>,
-        endpoints: Arc<LinkEndpoints>,
-    ) {
+    /// A link's transport is up: queues this replica's hello, and who uses
+    /// its relay.
+    pub(in crate::server) fn link_up(&self, peer: PeerAddr, queues: LinkQueues) {
+        let LinkQueues {
+            out,
+            endpoints,
+            relayed,
+        } = queues;
         let mut state = self.lock();
         let hello = ReplicaMessage::Hello {
             replica: self.me,
@@ -103,13 +115,18 @@ impl Router {
                 })
                 .collect(),
         };
-        if out.try_send(hello).is_ok() {
+        let opened = std::iter::once(hello)
+            .chain(state.relay_clients())
+            .all(|message| out.try_send(message).is_ok());
+        if opened {
             state.links.insert(
                 peer,
                 Link {
                     replica: None,
                     out,
                     endpoints,
+                    relayed,
+                    relay_keys: HashMap::new(),
                 },
             );
         }
@@ -197,6 +214,21 @@ impl Router {
                     tracing::debug!(%device, %error, "message from another replica not delivered");
                 }
             }
+            (Some(_), ReplicaMessage::RelayClients { attached, detached }) => {
+                for key in &detached {
+                    link.relay_keys.remove(key);
+                }
+                link.relay_keys
+                    .extend(attached.iter().map(|client| (client.key, client.device)));
+            }
+            // Relayed traffic is taken by the relay, not here
+            // (`Router::relay_verdict`).
+            (
+                Some(_),
+                ReplicaMessage::Relayed(_)
+                | ReplicaMessage::RelayIntroduce(_)
+                | ReplicaMessage::RelayUnreachable { .. },
+            ) => {}
             (Some(replica), ReplicaMessage::Hello { .. }) => {
                 tracing::warn!(%replica, "second hello on a replica link; dropping it");
                 state.drop_link(peer);
@@ -408,9 +440,17 @@ mod tests {
         }
         // The queue is never drained: the writer is stuck.
         let (out, _queue) = mpsc::channel(LINK_QUEUE);
+        let (relayed, _frames) = mpsc::channel(1);
         let due = Arc::new(LinkEndpoints::default());
         let peer = PeerAddr::Direct("192.0.2.9:7447".parse().unwrap());
-        router.link_up(peer, out, Arc::clone(&due));
+        router.link_up(
+            peer,
+            LinkQueues {
+                out,
+                endpoints: Arc::clone(&due),
+                relayed,
+            },
+        );
         router.link_message(
             peer,
             ReplicaMessage::Hello {
@@ -450,7 +490,15 @@ mod tests {
         let device = DeviceId::random(OrgId::from([7; 32])).unwrap();
         let (out, mut queue) = mpsc::channel(LINK_QUEUE);
         let peer = PeerAddr::Direct("192.0.2.9:7447".parse().unwrap());
-        router.link_up(peer, out, Arc::new(LinkEndpoints::default()));
+        let (relayed, _frames) = mpsc::channel(1);
+        router.link_up(
+            peer,
+            LinkQueues {
+                out,
+                endpoints: Arc::new(LinkEndpoints::default()),
+                relayed,
+            },
+        );
         router.attach(
             device,
             SessionId(1),

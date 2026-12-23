@@ -65,10 +65,10 @@ use tokio::task::JoinSet;
 use zudp::{Keypair, PeerAddr, PeerEvent, RawBytes, Zudp, ZudpSocket};
 
 pub use relay::{DEFAULT_RELAY_PORT, RelayBudget};
-use router::LinkEndpoints;
 #[doc(hidden)]
 pub use router::measure_router;
 pub use router::{DeliverError, Router};
+use router::{LinkEndpoints, LinkQueues};
 
 use crate::keys::TransportKeyFile;
 use crate::model::Clock;
@@ -87,7 +87,34 @@ struct LinkWriter {
     home: Option<OrgId>,
 }
 
+/// Relayed frames sealed and handed to the kernel together.
+const RELAYED_AT_ONCE: usize = 64;
+
 impl LinkWriter {
+    /// Sends relayed frames as they come, each in one unreliable datagram:
+    /// tunneled packets are never retransmitted. Ends with the link.
+    async fn relay(&self, mut frames: mpsc::Receiver<ReplicaMessage>) {
+        let mut batch = Vec::with_capacity(RELAYED_AT_ONCE);
+        while frames.recv_many(&mut batch, RELAYED_AT_ONCE).await > 0 {
+            let encoded: Vec<RawBytes> = batch
+                .drain(..)
+                .filter_map(|message| {
+                    Envelope::new(ProtocolVersion::V1, message)
+                        .encode(self.home)
+                        .inspect_err(
+                            |error| tracing::error!(%error, "cannot encode a relayed frame"),
+                        )
+                        .ok()
+                })
+                .map(|frame| RawBytes(Bytes::from(frame)))
+                .collect();
+            if let Err(error) = self.sender.send_unreliable_whole(encoded, self.peer).await {
+                // The link's own writer notices a transport that is gone.
+                tracing::debug!(%error, "relayed frames not sent to a replica");
+            }
+        }
+    }
+
     /// Sends `messages` in order; false once the link must close.
     async fn send_all(&self, messages: Vec<ReplicaMessage>) -> bool {
         for message in messages {
@@ -781,8 +808,9 @@ struct Dispatcher<C> {
     unidentified: BTreeMap<SessionId, Pending>,
     tasks: JoinSet<(PeerAddr, SessionId)>,
     next_id: u64,
-    /// Replica links, with their writer tasks.
-    links: HashMap<PeerAddr, tokio::task::AbortHandle>,
+    /// Replica links, with their writer tasks: reliable messages, and
+    /// relayed frames.
+    links: HashMap<PeerAddr, [tokio::task::AbortHandle; 2]>,
     /// The writer tasks; dropping the set aborts them.
     link_writers: JoinSet<()>,
     replica_key: [u8; 32],
@@ -829,7 +857,7 @@ impl<C: Clock + 'static> Dispatcher<C> {
         if self.links.contains_key(&peer) {
             let home = Some(self.shared.coordinator.org_id());
             match Envelope::<ReplicaMessage>::decode(&frame, home) {
-                Ok(envelope) => self.shared.router.link_message(peer, envelope.message),
+                Ok(envelope) => self.link_message(peer, envelope.message),
                 // A newer replica during a rolling upgrade: what this build
                 // does not know it cannot act on; the link goes on.
                 Err(DecodeError::Unsupported { index, .. }) => {
@@ -853,6 +881,22 @@ impl<C: Clock + 'static> Dispatcher<C> {
                 .sessions_refused
                 .inc(["queue_full"]);
             self.drop_session(peer);
+        }
+    }
+
+    /// Relayed traffic goes to the relay's own task, so it holds up neither
+    /// sessions nor what replicas tell each other; the router takes the
+    /// rest.
+    fn link_message(&self, peer: PeerAddr, message: ReplicaMessage) {
+        match message {
+            ReplicaMessage::Relayed(_)
+            | ReplicaMessage::RelayIntroduce(_)
+            | ReplicaMessage::RelayUnreachable { .. } => {
+                if let Some(relay) = &self.shared.relay {
+                    relay.hand(peer, message);
+                }
+            }
+            message => self.shared.router.link_message(peer, message),
         }
     }
 
@@ -1066,13 +1110,19 @@ impl<C: Clock + 'static> Dispatcher<C> {
             return;
         }
         let (out, mut queue) = mpsc::channel::<ReplicaMessage>(router::LINK_QUEUE);
+        let (relayed, frames) = mpsc::channel(router::RELAY_QUEUE);
         let endpoints = Arc::new(LinkEndpoints::default());
-        let writer = LinkWriter {
+        let writer = || LinkWriter {
             sender: self.shared.sender.clone(),
             peer,
             send_timeout: self.shared.config.send_timeout,
             home: Some(self.shared.coordinator.org_id()),
         };
+        let relay_writer = writer();
+        let relay_task = self
+            .link_writers
+            .spawn(async move { relay_writer.relay(frames).await });
+        let writer = writer();
         let due = Arc::clone(&endpoints);
         let task = self.link_writers.spawn(async move {
             loop {
@@ -1093,20 +1143,29 @@ impl<C: Clock + 'static> Dispatcher<C> {
             // The router dropped the link, or the transport failed.
             let _known = writer.sender.remove_peer(peer);
         });
-        self.links.insert(peer, task);
+        self.links.insert(peer, [task, relay_task]);
         self.shared
             .coordinator
             .metrics()
             .replica_links
             .set_count(self.links.len());
-        self.shared.router.link_up(peer, out, endpoints);
+        self.shared.router.link_up(
+            peer,
+            LinkQueues {
+                out,
+                endpoints,
+                relayed,
+            },
+        );
         tracing::debug!("replica link opened");
     }
 
     /// The transport of a link is gone.
     fn forget_link(&mut self, peer: PeerAddr) {
-        if let Some(writer) = self.links.remove(&peer) {
-            writer.abort();
+        if let Some(writers) = self.links.remove(&peer) {
+            for writer in writers {
+                writer.abort();
+            }
             self.shared.router.link_down(peer);
             self.shared
                 .coordinator

@@ -70,8 +70,7 @@ what is missing for 1.0, with the state of each item.
 - **Platforms:** Linux and Android supported; macOS and Windows build but
   never ran (preview); the iOS app does not compile until Freya drops rfd
   there ([docs/upstream.md](docs/upstream.md)).
-- **Not built:** SCIM and suspending people, federation,
-  relaying across replicas.
+- **Not built:** SCIM and suspending people, federation.
 - **Formats are frozen** as of the 1.0 baseline: wire, IPC, state files, links
   and migrations only grow ([docs/compatibility.md](docs/compatibility.md)).
 

@@ -51,7 +51,9 @@ pub use on_demand::{
     LookupKey, LookupResult, OnDemand, OnDemandPeer, RequestId,
 };
 pub use reauth::Reauthentication;
-pub use replica::{ReplicaId, ReplicaMessage, SessionClaim};
+pub use replica::{
+    RelayClient, RelayIntroduction, RelayedFrame, ReplicaId, ReplicaMessage, SessionClaim,
+};
 
 use crate::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap,

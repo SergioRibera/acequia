@@ -149,6 +149,9 @@ pub struct Metrics {
     pub replica_links: Gauge,
     /// Devices whose key may use this replica's relay.
     pub relay_clients: Gauge,
+    /// Relayed frames between replicas dropped for lack of room, by
+    /// direction (`out`, `in`).
+    pub relay_replica_dropped: CounterVec<1>,
     /// The relay's budget, when this replica runs one.
     relay_budget: OnceLock<RelayBudget>,
     /// Admin calls by call and result.
@@ -239,6 +242,7 @@ impl Default for Metrics {
             replicas: Gauge::default(),
             replica_links: Gauge::default(),
             relay_clients: Gauge::default(),
+            relay_replica_dropped: CounterVec::default(),
             relay_budget: OnceLock::new(),
             admin_calls: CounterVec::default(),
             admin_seconds: HistogramVec::new(SECONDS),
@@ -589,6 +593,30 @@ impl Metrics {
                 (["unreachable"], relay.relay_unreachable),
                 (["denied"], relay.relay_denied),
             ],
+        );
+        out.counter(
+            "acequia_coordinator_relay_replica_packets",
+            "Frames the relay exchanged with the relays of other replicas; `in` is part of the forwarded ones.",
+            ["direction"],
+            [
+                (["out"], relay.relay_handed_over_packets),
+                (["in"], relay.relay_taken_over_packets),
+            ],
+        );
+        out.counter(
+            "acequia_coordinator_relay_replica_bytes",
+            "Bytes the relay exchanged with the relays of other replicas.",
+            ["direction"],
+            [
+                (["out"], relay.relay_handed_over_bytes),
+                (["in"], relay.relay_taken_over_bytes),
+            ],
+        );
+        out.counter(
+            "acequia_coordinator_relay_replica_dropped",
+            "Relayed frames between replicas dropped because a queue was full.",
+            ["direction"],
+            self.relay_replica_dropped.snapshot(),
         );
         out.counter(
             "acequia_coordinator_relay_sessions_evicted",

@@ -16,6 +16,11 @@
 //!   watches the other (a netmap peer or an on-demand pair of its
 //!   session), so the relay never connects devices the policy keeps apart,
 //!   and the replica's router stays the only source of that answer.
+//! - **Replicas.** A node uses the relay of the replica holding its session.
+//!   A frame for a client of another replica's relay goes there over the
+//!   replica link, as an unreliable datagram ([`Uplink`]); that replica
+//!   checks the pair again and delivers it ([`RelayClients::take`]), never
+//!   to a third one. Introductions for hole punching cross the same way.
 //!
 //! It never sends to an address a client names, only to keys holding a
 //! session with it, so it cannot reflect traffic; zudp's per-key, per-
@@ -23,26 +28,37 @@
 
 mod budget;
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
+use acequia_core::control::{RelayIntroduction, RelayedFrame, ReplicaMessage};
 use acequia_core::{DeviceId, DevicePublicKey};
-use zudp::{HandshakeMode, KeyPolicy, Keypair, RawBytes, Zudp, ZudpSocket};
+use bytes::Bytes;
+use tokio::sync::mpsc;
+use zudp::{
+    HandshakeMode, KeyPolicy, Keypair, PeerAddr, RawBytes, RelayDelivery, RelayUplink, Zudp,
+    ZudpSocket,
+};
 
 pub use self::budget::RelayBudget;
 use super::Router;
+use super::router::{HandOver, RELAY_QUEUE, RelayVerdict};
 use crate::metrics::Metrics;
 
 /// Default UDP port of the relay.
 pub const DEFAULT_RELAY_PORT: u16 = 7448;
 
-/// Which keys may use the relay, and the device each one is.
+/// What other replicas handed over, taken in one go by the relay's task.
+const TAKEN_AT_ONCE: usize = 64;
+
+/// Who may use the relay, on this replica and through it on the others. The
+/// keys and their devices are the router's.
 pub(super) struct RelayClients {
     sender: zudp::ZudpSender,
-    keys: RwLock<HashMap<[u8; 32], DeviceId>>,
     router: Arc<Router>,
+    /// Relayed traffic of other replicas, for the relay's task.
+    intake: mpsc::Sender<(PeerAddr, ReplicaMessage)>,
     port: u16,
     metrics: Arc<Metrics>,
 }
@@ -65,17 +81,9 @@ impl RelayClients {
     /// The other keys it still uses it with, from before it replaced its
     /// key.
     pub(super) fn attach(&self, device: DeviceId, key: DevicePublicKey) -> Vec<DevicePublicKey> {
-        let key = *key.as_bytes();
-        let older = {
-            let mut keys = self.keys.write().unwrap_or_else(PoisonError::into_inner);
-            keys.insert(key, device);
-            self.metrics.relay_clients.set_count(keys.len());
-            keys.iter()
-                .filter(|&(held, &of)| of == device && *held != key)
-                .map(|(held, _)| DevicePublicKey::from(*held))
-                .collect()
-        };
-        if let Err(error) = self.sender.allow_key(key) {
+        let (older, clients) = self.router.relay_attach(device, key);
+        self.metrics.relay_clients.set_count(clients);
+        if let Err(error) = self.sender.allow_key(*key.as_bytes()) {
             tracing::error!(%error, "cannot allow a key on the relay");
         }
         older
@@ -84,46 +92,115 @@ impl RelayClients {
     /// The replica holds no session of the device any more: its relayed
     /// sessions end now, whatever key they use.
     pub(super) fn detach_all(&self, device: DeviceId) {
-        let held: Vec<DevicePublicKey> = self
-            .keys
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|&(_, &of)| of == device)
-            .map(|(held, _)| DevicePublicKey::from(*held))
-            .collect();
-        for key in held {
+        for key in self.router.relay_keys_of(device) {
             self.detach(device, key);
         }
     }
 
     /// `key` stops using the relay, if it is still `device`'s.
     pub(super) fn detach(&self, device: DeviceId, key: DevicePublicKey) {
-        let key = *key.as_bytes();
-        {
-            let mut keys = self.keys.write().unwrap_or_else(PoisonError::into_inner);
-            if keys.get(&key) != Some(&device) {
-                return;
-            }
-            keys.remove(&key);
-            self.metrics.relay_clients.set_count(keys.len());
-        }
-        if let Err(error) = self.sender.revoke_key(key) {
+        let Some(clients) = self.router.relay_detach(device, key) else {
+            return;
+        };
+        self.metrics.relay_clients.set_count(clients);
+        if let Err(error) = self.sender.revoke_key(*key.as_bytes()) {
             tracing::error!(%error, "cannot revoke a key on the relay");
         }
     }
 
-    /// Whether frames between the clients with keys `from` and `to` are
-    /// relayed: both have a session here and one watches the other.
-    fn allows(&self, from: &[u8; 32], to: &[u8; 32]) -> bool {
-        let (a, b) = {
-            let keys = self.keys.read().unwrap_or_else(PoisonError::into_inner);
-            match (keys.get(from), keys.get(to)) {
-                (Some(&a), Some(&b)) => (a, b),
-                _ => return false,
+    /// Queues relayed traffic from the replica at `peer`; dropped when the
+    /// relay does not keep up, as any datagram may be.
+    pub(super) fn hand(&self, peer: PeerAddr, message: ReplicaMessage) {
+        if self.intake.try_send((peer, message)).is_err() {
+            self.metrics.relay_replica_dropped.inc(["in"]);
+        }
+    }
+
+    /// Delivers what the replica at `peer` handed over, if the pair is
+    /// related and the target uses this relay.
+    async fn take(&self, peer: PeerAddr, message: ReplicaMessage) {
+        match message {
+            ReplicaMessage::Relayed(RelayedFrame {
+                from,
+                to,
+                watched,
+                inner,
+            }) => {
+                let refused = match self.router.relay_verdict(peer, from, to, watched) {
+                    RelayVerdict::Deliver => {
+                        self.sender
+                            .relay_deliver(*from.as_bytes(), *to.as_bytes(), Bytes::from(inner))
+                            .await
+                            == RelayDelivery::Unreachable
+                    }
+                    RelayVerdict::Refuse => true,
+                    RelayVerdict::Ignore => false,
+                };
+                if refused {
+                    self.router.relay_refuse(peer, from, to);
+                }
             }
-        };
-        a != b && self.router.related(a, b)
+            ReplicaMessage::RelayIntroduce(RelayIntroduction {
+                from,
+                to,
+                watched,
+                observed,
+            }) => {
+                if self.router.relay_verdict(peer, from, to, watched) == RelayVerdict::Deliver {
+                    self.sender
+                        .relay_introduce(*from.as_bytes(), *to.as_bytes(), observed)
+                        .await;
+                }
+            }
+            ReplicaMessage::RelayUnreachable { from, to } => {
+                if self.router.relay_refused(peer, from, to) {
+                    self.sender
+                        .relay_unreachable(*from.as_bytes(), *to.as_bytes())
+                        .await;
+                }
+            }
+            // The router's: the dispatcher hands over nothing else.
+            ReplicaMessage::Hello { .. }
+            | ReplicaMessage::Sessions { .. }
+            | ReplicaMessage::Endpoints(_)
+            | ReplicaMessage::Deliver { .. }
+            | ReplicaMessage::Watch { .. }
+            | ReplicaMessage::Unwatch { .. }
+            | ReplicaMessage::RelayClients { .. } => {}
+        }
+    }
+}
+
+/// The relay's way to the clients of the other replicas' relays.
+struct Uplink {
+    router: Arc<Router>,
+    metrics: Arc<Metrics>,
+}
+
+impl Uplink {
+    /// Whether a relay serving the target was found, counting what its
+    /// queue had no room for.
+    fn found(&self, handed: HandOver) -> bool {
+        if handed == HandOver::Dropped {
+            self.metrics.relay_replica_dropped.inc(["out"]);
+        }
+        handed != HandOver::Unknown
+    }
+}
+
+impl RelayUplink for Uplink {
+    fn forward(&self, from: &[u8; 32], to: &[u8; 32], inner: Bytes) -> bool {
+        self.found(
+            self.router
+                .relay_forward((*from).into(), (*to).into(), &inner),
+        )
+    }
+
+    fn introduce(&self, from: &[u8; 32], to: &[u8; 32], observed: SocketAddr) {
+        self.found(
+            self.router
+                .relay_introduce((*from).into(), (*to).into(), observed),
+        );
     }
 }
 
@@ -134,6 +211,7 @@ pub(super) type RelayRecorder = Arc<dyn Fn(&crate::service::analytics::RelayUsag
 pub(super) struct Relay {
     socket: ZudpSocket<RawBytes>,
     clients: Arc<RelayClients>,
+    intake: mpsc::Receiver<(PeerAddr, ReplicaMessage)>,
     recorder: Option<RelayRecorder>,
 }
 
@@ -178,20 +256,26 @@ impl Relay {
             .listen::<RawBytes>()
             .await?;
         let port = socket.local_addr()?.port();
+        let policy = Arc::clone(&router);
+        socket.set_relay_policy(Some(Arc::new(move |from: &[u8; 32], to: &[u8; 32]| {
+            policy.relay_allows((*from).into(), (*to).into())
+        })));
+        socket.set_relay_uplink(Some(Arc::new(Uplink {
+            router: Arc::clone(&router),
+            metrics: Arc::clone(&metrics),
+        })));
+        let (queue, intake) = mpsc::channel(RELAY_QUEUE);
         let clients = Arc::new(RelayClients {
             sender: socket.sender(),
-            keys: RwLock::default(),
             router,
+            intake: queue,
             port,
             metrics,
         });
-        let policy = Arc::clone(&clients);
-        socket.set_relay_policy(Some(Arc::new(move |from: &[u8; 32], to: &[u8; 32]| {
-            policy.allows(from, to)
-        })));
         Ok(Self {
             socket,
             clients,
+            intake,
             recorder: None,
         })
     }
@@ -210,29 +294,23 @@ impl Relay {
             return;
         };
         let traffic = self.socket.take_relay_key_traffic();
-        let keys = self
+        let (devices, clients) = self
             .clients
-            .keys
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+            .router
+            .relay_devices(traffic.iter().map(|entry| entry.key.into()));
         let devices = traffic
             .iter()
-            .filter_map(|entry| {
-                keys.get(&entry.key).map(|device| {
-                    (
-                        *device,
-                        [
-                            entry.sent_bytes,
-                            entry.received_bytes,
-                            entry.sent_packets,
-                            entry.received_packets,
-                        ],
-                    )
-                })
+            .zip(devices)
+            .filter_map(|(entry, device)| {
+                let usage = [
+                    entry.sent_bytes,
+                    entry.received_bytes,
+                    entry.sent_packets,
+                    entry.received_packets,
+                ];
+                device.map(|device| (device, usage))
             })
             .collect();
-        let clients = keys.len() as u64;
-        drop(keys);
         let usage = crate::service::analytics::RelayUsage {
             frames: stats
                 .relay_forwarded_packets
@@ -240,7 +318,7 @@ impl Relay {
             bytes: stats
                 .relay_forwarded_bytes
                 .saturating_sub(last.relay_forwarded_bytes),
-            clients,
+            clients: clients as u64,
             introductions: stats
                 .relay_introductions
                 .saturating_sub(last.relay_introductions),
@@ -264,15 +342,23 @@ impl Relay {
 
     /// Relays until `stop` completes, then ends every client session
     /// (authenticated `Close`). Clients send nothing to the relay itself;
-    /// whatever they do send is read and dropped so it cannot pile up.
+    /// whatever they do send is read and dropped so it cannot pile up. What
+    /// other replicas hand over is delivered here.
     pub(super) async fn run(mut self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         let mut sample = super::sample_ticks();
         let mut last = zudp::EngineStats::default();
+        let mut taken = Vec::with_capacity(TAKEN_AT_ONCE);
         loop {
             tokio::select! {
                 () = &mut stop => break,
                 _ = sample.tick() => self.sample(&mut last),
+                // Never 0: `clients` holds a sender.
+                _ = self.intake.recv_many(&mut taken, TAKEN_AT_ONCE) => {
+                    for (peer, message) in taken.drain(..) {
+                        self.clients.take(peer, message).await;
+                    }
+                }
                 received = self.socket.recv() => if let Err(error) = received {
                     tracing::error!(%error, "the relay stopped");
                     return;

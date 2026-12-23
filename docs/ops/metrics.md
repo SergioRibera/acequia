@@ -78,7 +78,9 @@ All names start with `acequia_coordinator_`. Counters end in `_total`.
 | `replica_links` | gauge | | Links up to other replicas; should be `replicas - 1` |
 | `relay_clients` | gauge | | Devices whose key may use this replica's relay |
 | `relay_budget_bytes_per_second` | gauge | `scope` = `device`, `address`, `total` | The relay's configured budgets (`[relay]`); compare `rate(relay_forwarded_bytes_total)` with `total` |
-| `relay_forwarded_packets_total`, `relay_forwarded_bytes_total` | counter | | What the relay carried |
+| `relay_forwarded_packets_total`, `relay_forwarded_bytes_total` | counter | | What the relay delivered to its devices, frames from other replicas included |
+| `relay_replica_packets_total`, `relay_replica_bytes_total` | counter | `direction` = `out`, `in` | Frames handed to the relays of other replicas, and taken from them; `in` is part of the forwarded ones, `out` is not |
+| `relay_replica_dropped_total` | counter | `direction` = `out`, `in` | Relayed traffic between replicas dropped because a queue was full: the link or this replica does not keep up |
 | `relay_dropped_total` | counter | `reason` = `rate_limited`, `oversize`, `unreachable`, `denied` | Relay frames not carried |
 | `relay_sessions_evicted_total`, `relay_introductions_total` | counter | | Relay table pressure, hole-punching introductions |
 | `transport_dropped_total` | counter | `socket` = `control`, `relay`; `reason` | Packets zudp dropped (rate limits, full peer table, plaintext, refused handshakes) |

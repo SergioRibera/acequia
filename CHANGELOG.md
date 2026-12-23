@@ -21,7 +21,7 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
   end-to-end encrypted over zudp, and through the coordinator's relay when
   they cannot. Each device sees only what the organization's rules allow.
 - **Coordinator** on SQLite, or on Postgres with several replicas that
-  devices fail over between. Online backup with verification and restore,
+  devices fail over between and relay across. Online backup with verification and restore,
   rotation of the coordinator and integrations keys, OpenMetrics metrics.
 - **Joining** with signed invite links and QR codes, open links, and sign-in
   through OpenID Connect or OAuth 2.0 (GitHub, GitLab, Discord),
@@ -60,8 +60,6 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 
 - macOS and Windows packages are unsigned previews that have never run in
   production. There is no iOS app.
-- Two devices connected to different replicas cannot relay through each
-  other's; they need a direct path.
 - The organization key cannot be rotated.
 - SCIM and suspending a person are not available.
 - Phones open the release page to update; nothing installs there.

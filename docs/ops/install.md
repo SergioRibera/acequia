@@ -266,8 +266,15 @@ Nodes learn every replica from the coordinator they connect to
 (`serve.advertise_public`, then `[invite] endpoints`) and move to another
 one when theirs stops answering, after its silence timeout.
 
-Limits today (docs/production-readiness.md, C-5): two nodes whose sessions sit on different replicas cannot
-relay to each other (they still connect directly); rate limits are per
+Two nodes on different replicas that cannot connect directly relay through
+both: the replicas pass their packets to each other at `serve.advertise`,
+over the UDP port they already use between them, so nothing else has to be
+open. The path between replicas should carry UDP packets of 1 460 bytes
+whole, and more if `tunnel.mtu` is raised on the nodes. While replicas of
+two releases run side by side, one from before this does not take part:
+nodes on it still connect directly to those on others.
+
+Limits today (docs/production-readiness.md, C-5): rate limits are per
 replica. Put the replicas behind one DNS name only if every node can reach
 every replica.
 

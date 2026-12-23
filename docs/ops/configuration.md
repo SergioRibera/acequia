@@ -155,6 +155,11 @@ second of each may be used at once. Frames are limited too, at one per 400
 bytes of the budget, so a stream of very small packets (voice, games)
 reaches the frame limit first: 50 Mbit/s allow 15 625 packets a second.
 
+Between devices on different replicas a packet goes through both relays and
+counts on both: against the three budgets of the sender's replica, and
+against the device and total budgets of the receiver's. It also uses the
+link between the replicas once.
+
 `relay_dropped_total{reason="rate_limited"}` growing means someone hits a
 budget. If `rate(relay_forwarded_bytes_total)` is near
 `relay_budget_bytes_per_second{scope="total"}` raise the total or add a

@@ -17,7 +17,7 @@ topic you are about to change.
 | [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 20 |
 | [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 14 |
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 11 |
-| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 23 |
+| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 24 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 7 |
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 8 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 13 |
@@ -190,6 +190,7 @@ In each table, oldest first.
 | 2026-12-15 | [zudp 65ed39b and istmo 6a71e41; the staggered dial stays](data-plane.md#12-15-zudp-65ed39b-and-istmo-6a71e41) |
 | 2026-12-22 | [Relayed sessions look for a direct path at the peer's own addresses](data-plane.md#12-22-relayed-sessions-look-for-a-direct-path) |
 | 2026-12-22 | [The relay's budgets are the coordinator's configuration](data-plane.md#12-22-the-relays-budgets-are-configuration) |
+| 2026-12-22 | [Devices on different replicas relay to each other](data-plane.md#12-22-devices-on-different-replicas-relay) |
 
 ### Exit nodes
 
