@@ -19,10 +19,10 @@ topic you are about to change.
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 11 |
 | [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 26 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 7 |
-| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 8 |
+| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 9 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 13 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 10 |
-| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 17 |
+| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 18 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 6 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 11 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
@@ -225,6 +225,7 @@ In each table, oldest first.
 | 2026-12-15 | [Node blocklist downloads go to public addresses only; logs name hosts only](dns.md#12-15-node-blocklist-downloads-go-to-public) |
 | 2026-12-15 | [One download guard for nodes and coordinators](dns.md#12-15-one-download-guard-for-nodes-and) |
 | 2026-12-22 | [The DNS tab shows what the blocklists blocked, kept on the device only](dns.md#12-22-the-dns-tab-shows-what-the) |
+| 2026-12-23 | [Block lists are things of the organization, edited by network administrators; the coordinator keeps a copy](dns.md#12-23-block-lists-are-things-of-the) |
 
 ### Client service and command line
 
@@ -284,6 +285,7 @@ In each table, oldest first.
 | 2026-12-22 | [Names are read by id and lists by page](app.md#12-22-names-are-read-by-id-and-lists-by-page) |
 | 2026-12-23 | [Administrators read the identity providers in the app (A19); they are changed on the server](app.md#12-23-administrators-read-the-identity-providers) |
 | 2026-12-23 | [The directory in the app (S01 to S12, G03), and asking (M12, M14)](app.md#12-23-the-directory-in-the-app) |
+| 2026-12-23 | [Screens of the block lists (L01 to L13)](app.md#12-23-screens-of-the-block-lists) |
 
 ### Organization analytics
 

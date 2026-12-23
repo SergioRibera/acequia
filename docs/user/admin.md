@@ -92,8 +92,35 @@ restore are changes too.
 
 A device offers itself as an exit node (`acequia exit advertise`), a
 network admin approves it, and a rule grants the internet through it
-([exit-nodes.md](exit-nodes.md)). DNS profiles assign blocklists and
-allowed domains per group; devices download pinned lists themselves.
+([exit-nodes.md](exit-nodes.md)).
+
+**Block lists** say which names the network's DNS does not answer. Owners and
+network admins manage them in Admin, DNS filter:
+
+1. **Add a list** with the plus button: a public one (ads, threats, social
+   networks, adult content, gambling, ways around the filter), one from an
+   `https://` address, or a text file of up to 16 MB. The file can hold one
+   domain per line, a hosts file or ad blocker rules.
+2. Say **why it blocks**, whether people are **told when it blocks**, and
+   whether they **may ask to unblock**. Notifications suit lists like social
+   networks; with ads they would not stop.
+3. **Choose the groups**: open a group and switch its lists on. A device in
+   several groups gets the lists of all of them, and a name allowed in any of
+   them is allowed.
+
+Changes are in the history, can be undone, and wait for a second
+administrator where the network asks for one. Lists from an address are
+checked every day; if one stops working, the last good version stays in use.
+
+Good to know:
+
+- Blocking is by name, not by address or app. A person with their own VPN or
+  encrypted DNS gets around it: switch on **Block public encrypted DNS** and
+  add the list of ways around the filter to make that harder.
+- A phone holds about a million names. Prefer the "mini" lists there.
+- A blocked site shows the browser's own error. acequia tells about it with a
+  notification, and only while the app is running; it does not open other
+  people's encrypted pages to show a message.
 
 ## Integrations
 

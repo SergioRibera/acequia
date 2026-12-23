@@ -36,6 +36,11 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
   its addresses; access to the local network is a switch.
 - **DNS**: names of the network's devices, blocklists per group, and a
   history of blocked names that stays on the device.
+- **Block lists in the app**: public lists to choose from, your own from an
+  address or a file, and which groups use each. Every list can say why it
+  blocks, tell people when it does, and let them ask to unblock. The
+  coordinator keeps a copy, so a list keeps working when its source is down.
+  The DNS profile option to block public encrypted DNS now takes effect.
 - **Apps** for the Linux desktop (tray) and Android, in English and
   Spanish, and the `acequia` command line. Several saved networks with
   switching.

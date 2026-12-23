@@ -295,7 +295,11 @@ checks its own grant before forwarding.
 - Blocklists: the coordinator pins URL + BLAKE3 hash per list in the netmap
   and re-checks its sources daily, pinning a new hash only when content
   changes; nodes download, verify and cache by hash when the pinned set
-  changes, retrying failed lists with backoff while the rest apply.
+  changes, retrying failed lists with backoff while the rest apply. The
+  coordinator keeps the approved content and serves it when the source does
+  not, or for lists imported from a file.
+- Lists have a name, a reason, and switches to tell people when they block
+  and to let them ask; network admins edit them like rules.
 - Per-OS integration: systemd-resolved / NetworkManager / resolv.conf, Windows
   NRPT, macOS resolver configuration, mobile VPN DNS settings.
 - Browsers with their own DoH bypass system DNS; the resolver must handle the

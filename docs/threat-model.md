@@ -206,6 +206,10 @@ says.
   readable by the operator and administrators, and can be cleared or
   turned off. (2026-12-22 "The DNS tab shows what the blocklists
   blocked".)
+- The notification of a blocked name is made on the device; the name reaches
+  the coordinator only if the person confirms asking for it. Each device is
+  told the names and reasons of the lists it applies, not of the others.
+  (2026-12-23 "Block lists are things of the organization".)
 - Diagnostics reports leave only when the person shares one; keys, codes,
   addresses and, by default, names are removed. (2026-12-21 "A diagnostics
   report a person can send".)

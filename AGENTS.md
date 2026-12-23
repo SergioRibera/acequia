@@ -74,6 +74,10 @@ what is missing for 1.0, with the state of each item;
 - **People and directories:** suspending people; SCIM 2.0 server, off by
   default, administered by owners in the app or on the coordinator's command
   line and never tried against a live identity provider ([docs/ops/scim.md](docs/ops/scim.md)).
+- **Block lists:** public, from a URL or a file, edited by network admins with
+  history and approval; per list, a notification when it blocks and whether
+  people may ask. Blocks as rules (people, schedules) are only a proposal:
+  [design/dns-rules.md](design/dns-rules.md).
 - **Asks:** members ask for a device or a blocked name; network admins answer.
   An ask changes no access.
 - **Not built:** federation.
