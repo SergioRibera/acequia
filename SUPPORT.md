@@ -19,7 +19,8 @@ level and no chat or forum. Which versions get fixes is in the
 - Using it: [joining](docs/user/join.md),
   [several networks](docs/user/networks.md),
   [exit nodes](docs/user/exit-nodes.md),
-  [administering](docs/user/admin.md).
+  [administering](docs/user/admin.md),
+  [when something does not work](docs/user/troubleshooting.md).
 - Running it: [install](docs/ops/install.md),
   [configuration](docs/ops/configuration.md),
   [TLS proxy](docs/ops/tls-proxy.md),

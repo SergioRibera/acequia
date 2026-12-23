@@ -49,7 +49,8 @@ istmo's.
 ## Status
 
 [docs/production-readiness.md](docs/production-readiness.md) is the list of
-what is missing for 1.0, with the state of each item.
+what is missing for 1.0, with the state of each item;
+[docs/launch.md](docs/launch.md) is what to do next, in order.
 
 - **Works end to end, tested in network namespaces:** joining (invite links,
   open links, OIDC and OAuth 2.0 sign-in, approval), policy with rules,

@@ -127,6 +127,7 @@ the same links.
   [identity providers](docs/ops/providers.md), [people and groups from a
   directory (SCIM)](docs/ops/scim.md), [upgrade](docs/ops/upgrade.md),
   [Postgres](docs/ops/postgres.md), [backup and restore](docs/ops/backup.md),
+  [testing on real networks](docs/ops/field-test.md),
   [day-to-day operation](docs/ops/operations.md) (checks, bulk revocation,
   exports, erasure, retention), [key rotation](docs/ops/key-rotation.md),
   [metrics](docs/ops/metrics.md),
@@ -135,7 +136,8 @@ the same links.
   [HTTP API](docs/api/README.md).
 - Users and admins: [joining](docs/user/join.md), [exit
   nodes](docs/user/exit-nodes.md), [several networks](docs/user/networks.md),
-  [administering](docs/user/admin.md).
+  [administering](docs/user/admin.md), [when something does not
+  work](docs/user/troubleshooting.md).
 - Security: [threat model](docs/threat-model.md), [SECURITY.md](SECURITY.md).
 - Project: [changelog](CHANGELOG.md), [release
   policy](docs/release-policy.md), [compatibility](docs/compatibility.md),

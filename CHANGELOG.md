@@ -74,6 +74,7 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 - macOS and Windows packages are unsigned previews that have never run in
   production. There is no iOS app.
 - The organization key cannot be rotated.
+- Networks that block UDP cannot be used: there is no fallback over TCP.
 - SCIM has not been tried against a live identity provider.
 - People can only ask for devices their list shows; the rest are not named to
   them.
