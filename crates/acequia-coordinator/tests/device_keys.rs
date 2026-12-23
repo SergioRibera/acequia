@@ -22,7 +22,7 @@ use std::time::Duration;
 use acequia_coordinator::model::{Clock as _, ExternalIdentity, InviteApproval, UserName};
 use acequia_coordinator::oidc::Oidc;
 use acequia_coordinator::oidc::testing::{FakeIssuer, browse};
-use acequia_coordinator::server::{Server, ServerConfig};
+use acequia_coordinator::server::{Server, ServerConfig, ServerStats};
 use acequia_coordinator::web::WebServer;
 use acequia_coordinator::{
     Coordinator, Enrollment, Error, KeyRotation, NewInvite, NewInviteTarget,
@@ -90,6 +90,7 @@ const APP: &str = "http://127.0.0.1:5555/callback";
 struct Control {
     addr: std::net::SocketAddr,
     key: CoordinatorKey,
+    stats: Arc<ServerStats>,
     _stop: oneshot::Sender<()>,
 }
 
@@ -112,6 +113,7 @@ async fn serve(coordinator: Arc<Coordinator<ManualClock>>) -> Control {
     .await
     .unwrap();
     let addr = server.local_addr().unwrap();
+    let stats = server.stats();
     let (stop, stopped) = oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -124,11 +126,23 @@ async fn serve(coordinator: Arc<Coordinator<ManualClock>>) -> Control {
     Control {
         addr,
         key: key.coordinator_key(),
+        stats,
         _stop: stop,
     }
 }
 
 impl Control {
+    /// Waits until the server has ended every session.
+    async fn idle(&self) {
+        tokio::time::timeout(PATIENCE, async {
+            while self.stats.sessions() != 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the server keeps a session");
+    }
+
     fn config(&self, keypair: StaticKeypair) -> SessionConfig {
         SessionConfig {
             keepalive: Duration::from_millis(300),
@@ -493,6 +507,9 @@ async fn old_keys_are_asked_to_be_replaced(h: Harness) {
     let node = Node::join(&h, &control, "laptop", NewInviteTarget::RandomPlaceholder).await;
     assert!(!coordinator.upkeep(node.device).await.unwrap().rotate);
     node.session.shutdown().await;
+    // Still setting up, that session would find the key old once the clock
+    // moves and take the server's one request a second.
+    control.idle().await;
     // Weeks without a session: the device comes back with its old key and
     // only then replaces it.
     h.clock.advance(90 * DAY);
