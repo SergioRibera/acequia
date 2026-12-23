@@ -27,6 +27,9 @@ mod erase;
 #[path = "operator/export.rs"]
 mod export;
 
+#[path = "operator/doctor.rs"]
+mod doctor;
+
 #[path = "operator/scan.rs"]
 mod scan;
 
@@ -38,6 +41,12 @@ use std::process::{Command, Output, Stdio};
 use acequia_coordinator::model::{Device, UserName};
 use acequia_core::control::admin::{Change, Effect, Role, RuleSpec, Selector, Target};
 use acequia_core::{DeviceId, UserId};
+use doctor::{
+    a_port_in_use_is_told, a_sound_installation_has_no_errors, doctor_changes_nothing,
+    old_backups_are_a_warning, other_schemas_are_told_apart,
+    pools_larger_than_the_server_are_an_error, providers_and_the_public_page_are_read,
+    what_does_not_belong_together_is_an_error,
+};
 use erase::{
     an_erased_person_is_named_nowhere, erasing_from_the_command_line_asks_first,
     late_analytics_of_removed_devices_go, others_with_the_name_inside_theirs_keep_it,
@@ -93,6 +102,14 @@ on_every_backend!(
     the_directory_holds_no_secret,
     a_person_gets_everything_about_them,
     exports_go_to_new_files_only,
+    a_port_in_use_is_told,
+    a_sound_installation_has_no_errors,
+    doctor_changes_nothing,
+    old_backups_are_a_warning,
+    other_schemas_are_told_apart,
+    pools_larger_than_the_server_are_an_error,
+    providers_and_the_public_page_are_read,
+    what_does_not_belong_together_is_an_error,
 );
 
 /// Registers a device of `person`, who holds `role`.

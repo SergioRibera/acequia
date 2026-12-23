@@ -9,6 +9,7 @@ pub mod analytics;
 pub mod api;
 pub mod backup;
 pub mod config;
+pub mod doctor;
 mod error;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]

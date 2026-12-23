@@ -4,6 +4,7 @@ mod access;
 mod backup;
 mod bulk;
 mod confirm;
+mod doctor;
 mod erase;
 mod export;
 mod output;
@@ -16,6 +17,7 @@ mod webhooks;
 use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use acequia_coordinator::analytics::AnalyticsStore;
@@ -110,6 +112,11 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Check the installation: configuration, database, keys, clock, ports,
+    /// public addresses, sign-in providers and backups. Changes nothing.
+    /// Exits with 1 when something is wrong and 3 when there are only
+    /// warnings.
+    Doctor(doctor::Doctor),
     #[command(flatten)]
     Admin(AdminCommand),
 }
@@ -689,6 +696,25 @@ impl Cli {
         Ok(settings)
     }
 
+    /// The `doctor` command, which reports a rejected configuration instead
+    /// of failing on it: [`Cli::doctor`].
+    pub(crate) const fn is_doctor(&self) -> bool {
+        matches!(self.command, Command::Doctor(_))
+    }
+
+    /// Runs `doctor`.
+    pub(crate) async fn doctor(
+        self,
+        settings: Result<Settings, CliError>,
+    ) -> Result<ExitCode, CliError> {
+        match self.command {
+            Command::Doctor(doctor) => doctor.run(settings).await,
+            _ => Box::pin(self.run(settings?))
+                .await
+                .map(|()| ExitCode::SUCCESS),
+        }
+    }
+
     /// Whether the command is `serve`, which blocks under the service host
     /// and starts its own async runtime: [`Cli::serve`].
     pub(crate) const fn is_serve(&self) -> bool {
@@ -727,6 +753,7 @@ impl Cli {
             }
             // `main` runs `serve` outside any async runtime; see `Cli::serve`.
             Command::Serve { .. } => return serve::run(settings),
+            Command::Doctor(doctor) => return doctor.run(Ok(settings)).await.map(drop),
             Command::Admin(command) => command,
         };
         let admin = open(&settings).await?;

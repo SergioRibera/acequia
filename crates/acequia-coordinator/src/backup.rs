@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Settings;
 use crate::keys::{IntegrationsKeyFile, KeyError, OrgKeyFile, TransportKeyFile, copy_private};
 use crate::model::Timestamp;
-use crate::store::{Backend, MigrationRecord, Store, StoreError};
+use crate::store::{Backend, SchemaState, Store, StoreError};
 
 /// The manifest's file name.
 pub const MANIFEST: &str = "backup.json";
@@ -474,35 +474,17 @@ async fn check_database(
 }
 
 async fn schema_outcome(store: &Store) -> Result<Outcome, BackupError> {
-    let applied = store.applied_migrations().await?;
-    let known: BTreeMap<i64, Vec<u8>> = store
-        .known_migrations()
-        .into_iter()
-        .map(|MigrationRecord { version, checksum }| (version, checksum))
-        .collect();
-    let mut unknown = Vec::new();
-    let mut changed = Vec::new();
-    for migration in &applied {
-        match known.get(&migration.version) {
-            None => unknown.push(migration.version),
-            Some(checksum) if *checksum != migration.checksum => changed.push(migration.version),
-            Some(_) => {}
+    Ok(match store.schema_state().await? {
+        SchemaState::Newer(versions) => Outcome::Fail(format!(
+            "migrations {versions:?} are newer than this build; restore with the release that took the backup"
+        )),
+        SchemaState::Changed(versions) => {
+            Outcome::Fail(format!("migrations {versions:?} differ from this build's"))
         }
-    }
-    let pending = known.len().saturating_sub(applied.len() - unknown.len());
-    let last = applied.last().map_or(0, |migration| migration.version);
-    Ok(if !unknown.is_empty() {
-        Outcome::Fail(format!(
-            "migrations {unknown:?} are newer than this build; restore with the release that took the backup"
-        ))
-    } else if !changed.is_empty() {
-        Outcome::Fail(format!("migrations {changed:?} differ from this build's"))
-    } else if pending > 0 {
-        Outcome::Warn(format!(
+        SchemaState::Behind { last, pending } => Outcome::Warn(format!(
             "at migration {last}; {pending} newer migrations run at the next start"
-        ))
-    } else {
-        Outcome::Ok(format!("at migration {last}, current"))
+        )),
+        SchemaState::Current(last) => Outcome::Ok(format!("at migration {last}, current")),
     })
 }
 

@@ -47,7 +47,9 @@ pub use ingest::{AnalyticsAckOutcome, FlushReport, Flushed};
 pub(crate) use ingest::{FlushContext, Ingest, Pending};
 pub use maintain::MaintenanceReport;
 
-use crate::store::{AnalyticsSettingsRow, Backend, StoreError};
+use crate::store::{
+    AnalyticsSettingsRow, Backend, MigrationRecord, RowExt as _, SchemaState, StoreError,
+};
 
 static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/analytics/sqlite");
 static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/analytics/postgres");
@@ -144,6 +146,53 @@ impl AnalyticsStore {
         self.backend
     }
 
+    /// How the schema compares with this build's; `None` without tables.
+    pub(crate) async fn schema_state(&self) -> Result<Option<SchemaState>, StoreError> {
+        let catalog = match self.backend {
+            Backend::Sqlite => "SELECT COUNT(*) AS n FROM sqlite_master WHERE name = $1",
+            Backend::Postgres => {
+                "SELECT COUNT(*) AS n FROM information_schema.tables \
+                 WHERE table_schema = current_schema() AND table_name = $1"
+            }
+        };
+        let tables = sqlx::query(catalog)
+            .bind(MIGRATIONS_TABLE)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(StoreError::query("look for the analytics tables"))?
+            .get_int("n")?;
+        if tables == 0 {
+            return Ok(None);
+        }
+        let sql = sqlx::AssertSqlSafe(format!(
+            "SELECT version, checksum FROM {MIGRATIONS_TABLE} WHERE success ORDER BY version"
+        ));
+        let applied = sqlx::query(sql)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(StoreError::query("read the applied migrations"))?
+            .iter()
+            .map(|row| {
+                Ok(MigrationRecord {
+                    version: row.get_int("version")?,
+                    checksum: row.get_blob("checksum")?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let shipped = match self.backend {
+            Backend::Sqlite => &SQLITE_MIGRATIONS,
+            Backend::Postgres => &POSTGRES_MIGRATIONS,
+        };
+        let known = shipped
+            .iter()
+            .map(|migration| MigrationRecord {
+                version: migration.version,
+                checksum: migration.checksum.to_vec(),
+            })
+            .collect();
+        Ok(Some(SchemaState::new(&applied, known)))
+    }
+
     /// Closes every connection.
     pub async fn close(&self) {
         self.pool.close().await;
@@ -177,7 +226,6 @@ impl AnalyticsStore {
     ///
     /// [`StoreError::Query`].
     pub async fn table_rows(&self) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
-        use crate::store::RowExt as _;
         let mut rows = std::collections::BTreeMap::new();
         for table in maintain::TABLES.iter().map(|table| table.name).chain([
             "analytics_cursor",
@@ -204,7 +252,6 @@ impl AnalyticsStore {
     ///
     /// [`StoreError::Query`].
     pub async fn org_total(&self, table: &str, column: &str) -> Result<i64, StoreError> {
-        use crate::store::RowExt as _;
         let valid = |name: &str| name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
         if !valid(table) || !valid(column) {
             return Ok(0);
@@ -227,7 +274,6 @@ impl AnalyticsStore {
     ///
     /// [`StoreError::Query`].
     pub async fn texts(&self, table: &str, column: &str) -> Result<Vec<String>, StoreError> {
-        use crate::store::RowExt as _;
         let valid = |name: &str| {
             name.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')

@@ -492,6 +492,27 @@ impl Oidc {
         })
     }
 
+    /// Reads the discovery document and the signing keys of every `OpenID`
+    /// provider, whose issuer is given; there is nothing to read of the
+    /// others.
+    pub async fn check(&self) -> Vec<(ProviderId, Option<String>, Result<(), OidcError>)> {
+        let mut checked = Vec::with_capacity(self.providers.len());
+        for provider in &self.providers {
+            let id = provider.settings.id.clone();
+            checked.push(match &provider.settings.protocol {
+                Protocol::Oidc(issuer) => {
+                    let result = match self.discovery(provider, issuer).await {
+                        Ok(found) => self.jwks(provider, &found, false).await.map(drop),
+                        Err(error) => Err(error),
+                    };
+                    (id, Some(issuer.issuer.clone()), result)
+                }
+                Protocol::OAuth2(_) => (id, None, Ok(())),
+            });
+        }
+        checked
+    }
+
     async fn discovery(
         &self,
         provider: &Provider,
