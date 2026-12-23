@@ -173,10 +173,17 @@ impl FakeUpstream {
 
                         udp.send_to(b"garbage", peer).await.unwrap();
                     }
-                    let response = answer(&query, behavior, false);
-                    udp.send_to(&response.to_vec().unwrap(), peer)
-                        .await
-                        .unwrap();
+                    let mut response = answer(&query, behavior, false);
+                    let sent = udp.send_to(&response.to_vec().unwrap(), peer).await;
+                    if sent.is_err() {
+                        // macOS sends datagrams of 9216 bytes at most: do as
+                        // a server whose answer does not fit.
+                        response.answers.clear();
+                        response.metadata.truncation = true;
+                        udp.send_to(&response.to_vec().unwrap(), peer)
+                            .await
+                            .unwrap();
+                    }
                 }
             })
         };
