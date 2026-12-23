@@ -169,6 +169,7 @@ dependencies = [
  "istmo-build",
  "istmo-clipboard",
  "istmo-core",
+ "istmo-file-picker",
  "istmo-notifications",
  "istmo-opener",
  "istmo-plugins",
@@ -442,7 +443,6 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -3851,6 +3851,17 @@ dependencies = [
  "tracing",
  "wasm-bindgen-futures",
  "wincode",
+]
+
+[[package]]
+name = "istmo-file-picker"
+version = "0.1.1-alpha.14"
+source = "git+https://github.com/SergioRibera/istmo?rev=085fe6b88d68f438cd119c6a5c54c738b8f18ddb#085fe6b88d68f438cd119c6a5c54c738b8f18ddb"
+dependencies = [
+ "istmo-build",
+ "istmo-core",
+ "istmo-macros",
+ "rfd",
 ]
 
 [[package]]
@@ -7489,7 +7500,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",

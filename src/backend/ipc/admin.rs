@@ -14,11 +14,13 @@ use std::time::Instant;
 
 mod analytics;
 mod asks;
+mod dns_lists;
 mod integrations;
 mod scim;
 
 pub(super) use analytics::*;
 pub(super) use asks::*;
+pub(super) use dns_lists::*;
 pub(super) use integrations::*;
 pub(super) use scim::*;
 
@@ -32,13 +34,12 @@ use super::state::{Context, Directory, Refs, RuleSlot};
 use super::summary;
 use crate::backend::mock::describe_ports;
 use crate::backend::types::{
-    self as app, AdminOverview, BlockList, ChangeRequest, DevicePosture, DnsAdmin, DnsGroup,
-    DnsProfile, ExitApproval, ExitNodeAdmin, Explanation, GroupDetail, GroupSummary, HistoryFilter,
-    Invite, InviteFor, InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, Page,
-    PickScope, PolicyVersion, PostureCheck, PostureItem, Preview, RequestDetail, RequestStatus,
-    Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleList, SearchHit,
-    SearchResults, SelfExplanation, Share, StaleInfo, Submitted, Target, TargetKind, UserDetail,
-    UserState, UserSummary,
+    self as app, AdminOverview, ChangeRequest, DevicePosture, DnsAdmin, DnsProfile, ExitApproval,
+    ExitNodeAdmin, Explanation, GroupDetail, GroupSummary, HistoryFilter, Invite, InviteFor,
+    InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, Page, PickScope, PolicyVersion,
+    PostureCheck, PostureItem, Preview, RequestDetail, RequestStatus, Role, RoleDetail, RoleMember,
+    RoleSummary, Rule, RuleFilter, RuleList, SearchHit, SearchResults, SelfExplanation, Share,
+    StaleInfo, Submitted, Target, TargetKind, UserDetail, UserState, UserSummary,
 };
 use crate::backend::{BackendError, IdentitySettings, Pending, Provider};
 
@@ -1686,6 +1687,10 @@ async fn app_change(
         // Changes that are not rules show as a card named by their summary.
         core::Change::DnsProfileAssign { .. }
         | core::Change::DnsAllowedDomains { .. }
+        | core::Change::DnsListCreate(_)
+        | core::Change::DnsListUpdate { .. }
+        | core::Change::DnsListDelete { .. }
+        | core::Change::DnsGroupLists { .. }
         | core::Change::ExitNodeApprove { .. }
         | core::Change::ShareCreate(_)
         | core::Change::ShareUpdate { .. }
@@ -2180,17 +2185,6 @@ pub(super) fn shares(admin: &Admin) -> Pending<Vec<Share>> {
     })
 }
 
-fn list_name(url: &str) -> String {
-    let host = url
-        .split("://")
-        .nth(1)
-        .unwrap_or(url)
-        .split('/')
-        .next()
-        .unwrap_or(url);
-    host.to_owned()
-}
-
 pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
     admin.run(async |a| {
         a.directory().await?;
@@ -2237,7 +2231,7 @@ pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
                         .profile
                         .lists
                         .iter()
-                        .map(|l| list_name(&l.url))
+                        .map(|l| core::dns_list_name(&l.url))
                         .collect::<Vec<_>>()
                         .join(", "),
                     groups: assigned
@@ -2273,67 +2267,6 @@ fn group_filter(profile: Option<String>, lists: usize) -> String {
     profile.unwrap_or_else(|| match lists {
         0 => t!("backend-no-filter").to_owned(),
         n => t!("count-lists", count = u64::try_from(n).unwrap_or(u64::MAX)),
-    })
-}
-
-pub(super) fn dns_group(admin: &Admin, group: app::GroupId) -> Pending<DnsGroup> {
-    admin.run(async move |a| {
-        a.directory().await?;
-        let remote = a.remote_group(group)?;
-        let AdminReply::DnsGroup(view) = a.call(AdminCall::DnsGroup { group: remote }).await?
-        else {
-            return Err(unexpected());
-        };
-        let profile = match view.profile {
-            Some(id) => match a.call(AdminCall::DnsProfiles).await? {
-                AdminReply::DnsProfiles(profiles) => profiles
-                    .into_iter()
-                    .find(|p| p.id == id)
-                    .map(|p| p.profile.name),
-                _ => None,
-            },
-            None => None,
-        };
-        let (group, devices) = a
-            .names(None, |n| {
-                (
-                    n.dir.group_name(remote),
-                    n.dir.group(remote).map_or(0, |g| g.devices),
-                )
-            })
-            .await;
-        let lists: Vec<BlockList> = view
-            .lists
-            .iter()
-            .map(|state| BlockList {
-                name: list_name(&state.list.url),
-                detail: state.pinned_at.map_or_else(
-                    || t!("backend-not-downloaded-yet").to_owned(),
-                    |at| t!("backend-updated", value = ago(at)),
-                ),
-                tone: if state.list.url.contains("doh") {
-                    app::ListTone::Doh
-                } else if state.list.url.contains("malware") {
-                    app::ListTone::Malware
-                } else {
-                    app::ListTone::Ads
-                },
-            })
-            .collect();
-        Ok(DnsGroup {
-            group,
-            devices,
-            enabled: view.profile.is_some() || !view.lists.is_empty(),
-            from_profile: profile.is_some(),
-            profile: group_filter(profile, view.lists.len()),
-            summary: lists
-                .iter()
-                .map(|l| l.name.clone())
-                .collect::<Vec<_>>()
-                .join(", "),
-            lists,
-            allowed: u32::try_from(view.allowed_domains.len()).unwrap_or(u32::MAX),
-        })
     })
 }
 

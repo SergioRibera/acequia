@@ -74,6 +74,16 @@ pub trait Platform {
     /// Hands a text file to the system share sheet, or the clipboard where
     /// there is no share sheet; resolves with what happened.
     fn export_text(&self, name: &str, text: String) -> PlatformFuture<Result<Exported, String>>;
+    /// Asks for a text file and reads it, up to `max` bytes; `None` when
+    /// the person backs out.
+    fn pick_text(
+        &self,
+        max: u64,
+    ) -> PlatformFuture<Result<Option<crate::backend::PickedText>, crate::backend::PickProblem>>
+    {
+        log::debug!("no file picker here (up to {max} bytes)");
+        Box::pin(async { Err(crate::backend::PickProblem::Unavailable) })
+    }
     /// The app's own recorded crashes, newest first, for the diagnostics
     /// report (none where the app records none).
     fn app_crashes(&self) -> Vec<acequia_ipc::diagnostics::CrashReport> {
@@ -326,6 +336,7 @@ impl Component for Root {
                 background: State::create(None),
                 background_flow: State::create(screens::background::Flow::default()),
                 updates: State::create(None),
+                unblock: State::create(None),
                 integrations: screens::integrations::Drafts::create(),
             }
         });

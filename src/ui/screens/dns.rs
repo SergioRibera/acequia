@@ -35,6 +35,16 @@ pub fn thousands(n: u32) -> String {
     out
 }
 
+/// Whether `text` is written like a name the filter could have blocked.
+#[must_use]
+pub fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 253
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DnsScreen;
 
@@ -48,7 +58,15 @@ impl Component for DnsScreen {
         let platform = crate::ui::shell::use_platform();
         let confirm = use_state(|| false);
         let clearing = use_state(|| false);
-        let asking = use_state(|| None::<AskSubject>);
+        let mut asking = use_state(|| None::<AskSubject>);
+        use_side_effect(move || {
+            let mut unblock = store.unblock;
+            let name = unblock.read().clone();
+            if let Some(name) = name {
+                unblock.set(None);
+                asking.set(Some(AskSubject::Domain(name)));
+            }
+        });
         let mine = use_my_asks();
         let body = loaded(
             &dns.state.read(),
@@ -400,9 +418,10 @@ fn blocked_row(name: &BlockedDomain, unblock: Unblock<'_>) -> Element {
             ])
         },
         when: name.when.to_string(),
+        reason: name.reason.clone(),
         action: unblock
             .asking
-            .filter(|_| !asked)
+            .filter(|_| !asked && name.asks)
             .map(|mut asking| Action::new(move || asking.set(Some(subject.clone())))),
     }
     .into_element()
@@ -534,6 +553,8 @@ struct BlockedRow {
     /// "12 veces, lists.acme.example".
     detail: String,
     when: String,
+    /// Why the organization blocks it; may be empty.
+    reason: String,
     /// Asks for the domain to be unblocked; `None` when nobody can be asked
     /// from the app.
     action: Option<Action>,
@@ -554,7 +575,12 @@ impl Component for BlockedRow {
             .height(Size::px(
                 if look.form.is_phone() { 52. } else { 48. }
                     + crate::ui::kit::grow(13.)
-                    + crate::ui::kit::grow(12.),
+                    + crate::ui::kit::grow(12.)
+                    + if self.reason.is_empty() {
+                        0.
+                    } else {
+                        16. + crate::ui::kit::grow(12.)
+                    },
             ))
             .padding((0., 12.))
             .background(if hovered { p.sunken } else { p.surface })
@@ -575,7 +601,10 @@ impl Component for BlockedRow {
                 rect()
                     .width(Size::flex(1.))
                     .child(line(self.domain.clone(), 14., 400, p.ink))
-                    .child(line(self.detail.clone(), 12., 400, p.ink_subtle)),
+                    .child(line(self.detail.clone(), 12., 400, p.ink_subtle))
+                    .maybe(!self.reason.is_empty(), |r| {
+                        r.child(line(self.reason.clone(), 12., 400, p.ink_muted))
+                    }),
             )
             .child(line(self.when.clone(), 12., 400, p.ink_subtle));
         interactive(

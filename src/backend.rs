@@ -282,6 +282,22 @@ pub trait Backend {
     fn shares(&self) -> Pending<Vec<Share>>;
     fn dns_profiles(&self) -> Pending<DnsAdmin>;
     fn dns_group(&self, group: GroupId) -> Pending<DnsGroup>;
+    /// The organization's block lists.
+    fn dns_lists(&self) -> Pending<Vec<DnsList>>;
+    /// Adds (`None`) or changes a list. `file` is the content its
+    /// [`DnsListSource::File`] names, when the person just picked it.
+    fn save_dns_list(
+        &self,
+        id: Option<DnsListId>,
+        spec: DnsListSpec,
+        file: Option<PickedText>,
+    ) -> Pending<Submitted>;
+    /// Deletes a list no group uses.
+    fn delete_dns_list(&self, id: DnsListId) -> Pending<Submitted>;
+    /// Downloads a list now; what it finds shows in [`Backend::dns_lists`].
+    fn refresh_dns_list(&self, id: DnsListId) -> Pending<()>;
+    /// Replaces what filters a group's DNS.
+    fn set_dns_group(&self, group: GroupId, filter: DnsGroupFilter) -> Pending<Submitted>;
     fn posture(&self, device: DeviceId) -> Pending<DevicePosture>;
 
     // ----- admin: integrations (design/integrations.md) -----

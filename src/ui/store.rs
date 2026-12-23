@@ -113,6 +113,8 @@ pub struct Store {
     pub background_flow: State<crate::ui::screens::background::Flow>,
     /// Newer versions of acequia, as the service told last.
     pub updates: State<Option<UpdateStatus>>,
+    /// A blocked name to ask an administrator for, from its notification.
+    pub unblock: State<Option<String>>,
     /// The token or webhook being written (K03, W03) and their pickers.
     pub integrations: crate::ui::screens::integrations::Drafts,
 }

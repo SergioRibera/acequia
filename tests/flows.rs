@@ -30,6 +30,8 @@ mod admin;
 mod analytics;
 #[path = "flows/asks.rs"]
 mod asks;
+#[path = "flows/dns_lists.rs"]
+mod dns_lists;
 #[path = "flows/integrations.rs"]
 mod integrations;
 #[path = "flows/live.rs"]
@@ -199,7 +201,7 @@ fn dns_history_see_all_search_clear_and_turn_off() {
     h.click("DNS");
     // The latest five names, how often and what blocked them.
     assert!(h.has("ads.tracker.example"), "{:?}", h.texts());
-    assert!(h.has("12 veces, lists.acme.example"), "{:?}", h.texts());
+    assert!(h.has("12 veces, Publicidad y rastreo"), "{:?}", h.texts());
     assert!(h.has("3 veces, regla local"), "{:?}", h.texts());
     assert!(h.has("hace 1 min"), "{:?}", h.texts());
     assert!(!h.has("cloudflare-dns.com"), "only the latest five");

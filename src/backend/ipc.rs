@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use super::offload::{UiSender, ui_channel};
 use acequia_core::control::admin::{AdminCall, AdminReply, Notice as CoreNotice, RequestBox};
+use acequia_ipc::dns_history::DnsListInfo;
 use acequia_ipc::updates::UpdateStatus;
 use acequia_ipc::{
     Client, ClientError, Event, IpcError, Join, Login, LoginState, PeerInfo, PreferencesUpdate,
@@ -58,6 +59,7 @@ use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
     Page, Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
 };
+use crate::backend::types::{DnsGroupFilter, DnsList, DnsListId, DnsListSpec, PickedText};
 use crate::backend::types::{ReauthSettings, Reauthentication, Suspension};
 
 /// How long the notice relay waits before subscribing again after the
@@ -150,8 +152,17 @@ const fn history_page(limit: u32) -> Request {
     })
 }
 
-/// The DNS history the service answered, timed from now.
-fn dns_history(reply: Reply) -> Option<DnsHistory> {
+/// The lists the filter applies, in words; none when they are not known.
+fn list_words(reply: Result<Reply, BackendError>) -> Vec<DnsListInfo> {
+    match reply {
+        Ok(Reply::DnsLists(lists)) => lists,
+        _ => Vec::new(),
+    }
+}
+
+/// The DNS history the service answered, timed from now and explained by
+/// `lists`.
+fn dns_history(reply: Reply, lists: &[DnsListInfo]) -> Option<DnsHistory> {
     use acequia_ipc::dns_history::DnsBlockSource;
 
     let Reply::DnsHistory(page) = reply else {
@@ -166,14 +177,28 @@ fn dns_history(reply: Reply) -> Option<DnsHistory> {
         names: page
             .names
             .into_iter()
-            .map(|name| BlockedDomain {
-                domain: name.name,
-                blocked_by: match name.blocked_by {
-                    DnsBlockSource::List { origin } => BlockedBy::List(list_host(&origin)),
-                    DnsBlockSource::Local => BlockedBy::Local,
-                },
-                when: Ago(now.saturating_sub(name.last_at)),
-                count: name.count,
+            .map(|name| {
+                let list = match &name.blocked_by {
+                    DnsBlockSource::List { origin } => {
+                        lists.iter().find(|list| list.name == *origin)
+                    }
+                    DnsBlockSource::Local => None,
+                };
+                BlockedDomain {
+                    domain: name.name,
+                    reason: list.map(|list| list.reason.clone()).unwrap_or_default(),
+                    asks: list.is_none_or(|list| list.requests),
+                    blocked_by: match name.blocked_by {
+                        DnsBlockSource::List { origin } => BlockedBy::List(if list.is_some() {
+                            origin
+                        } else {
+                            list_host(&origin)
+                        }),
+                        DnsBlockSource::Local => BlockedBy::Local,
+                    },
+                    when: Ago(now.saturating_sub(name.last_at)),
+                    count: name.count,
+                }
             })
             .collect(),
     })
@@ -629,6 +654,12 @@ fn relay_notices(client: &Client, ctx: &Arc<Context>, tx: &UiSender<BackendEvent
                         }
                     }
                 }
+                Ok(Some(Event::NameBlocked(blocked))) => {
+                    let told = BackendEvent::Notice(notices::name_blocked(&blocked));
+                    if tx.send(told).is_err() {
+                        return;
+                    }
+                }
                 Ok(Some(_) | None) => {
                     if tx.is_closed() {
                         return;
@@ -884,7 +915,10 @@ impl Backend for IpcBackend {
                                     None => continue,
                                 }
                             }
-                            Ok(Event::Notice(_) | Event::Posture(_)) | Err(_) => continue,
+                            Ok(Event::Notice(_) | Event::Posture(_) | Event::NameBlocked(_))
+                            | Err(_) => {
+                                continue;
+                            }
                         };
                         if tx.send(mapped).is_err() {
                             return;
@@ -1095,11 +1129,13 @@ impl Backend for IpcBackend {
         let call = self.call(Request::Dns);
         let status = self.call(Request::Status);
         let history = self.call(history_page(RECENT_BLOCKED));
+        let words = self.call(Request::DnsLists);
         Box::pin(async move {
             let Reply::Dns(dns) = call.await? else {
                 return Err(unexpected());
             };
             let enabled = matches!(status.await?, Reply::Status(s) if s.preferences.accept_dns);
+            let words = list_words(words.await);
             Ok(DnsInfo {
                 enabled,
                 enforced: false,
@@ -1109,14 +1145,21 @@ impl Backend for IpcBackend {
                 blocked: u32::try_from(dns.stats.blocked).unwrap_or(u32::MAX),
                 queries: u32::try_from(dns.stats.queries).unwrap_or(u32::MAX),
                 // Another account's device, or a service without it.
-                history: history.await.ok().and_then(dns_history),
+                history: history
+                    .await
+                    .ok()
+                    .and_then(|page| dns_history(page, &words)),
             })
         })
     }
 
     fn dns_history(&self) -> Pending<DnsHistory> {
         let call = self.call(history_page(acequia_ipc::dns_history::MAX_DNS_HISTORY_PAGE));
-        Box::pin(async move { dns_history(call.await?).ok_or_else(unexpected) })
+        let lists = self.call(Request::DnsLists);
+        Box::pin(async move {
+            let page = call.await?;
+            dns_history(page, &list_words(lists.await)).ok_or_else(unexpected)
+        })
     }
 
     fn clear_dns_history(&self) -> Pending<()> {
@@ -1637,6 +1680,26 @@ impl Backend for IpcBackend {
     }
     fn dns_group(&self, group: GroupId) -> Pending<DnsGroup> {
         admin::dns_group(&self.admin(), group)
+    }
+    fn dns_lists(&self) -> Pending<Vec<DnsList>> {
+        admin::dns_lists(&self.admin())
+    }
+    fn save_dns_list(
+        &self,
+        id: Option<DnsListId>,
+        spec: DnsListSpec,
+        file: Option<PickedText>,
+    ) -> Pending<Submitted> {
+        admin::save_dns_list(&self.admin(), id, spec, file)
+    }
+    fn delete_dns_list(&self, id: DnsListId) -> Pending<Submitted> {
+        admin::delete_dns_list(&self.admin(), id)
+    }
+    fn refresh_dns_list(&self, id: DnsListId) -> Pending<()> {
+        admin::refresh_dns_list(&self.admin(), id)
+    }
+    fn set_dns_group(&self, group: GroupId, filter: DnsGroupFilter) -> Pending<Submitted> {
+        admin::set_dns_group(&self.admin(), group, filter)
     }
     fn posture(&self, device: DeviceId) -> Pending<DevicePosture> {
         admin::posture(&self.admin(), device)

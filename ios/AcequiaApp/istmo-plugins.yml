@@ -22,6 +22,12 @@ targets:
         createIntermediateGroups: true
         excludes:
           - "*.fragment"
+      - path: "../.istmo/plugins/ISTMO_FILE_PICKER"
+        name: ISTMO_FILE_PICKER
+        type: group
+        createIntermediateGroups: true
+        excludes:
+          - "*.fragment"
       - path: "../.istmo/plugins/ISTMO_NOTIFICATIONS"
         name: ISTMO_NOTIFICATIONS
         type: group

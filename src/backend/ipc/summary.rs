@@ -64,6 +64,23 @@ pub(super) fn describe(
             ),
             value2 = dir.group_name(*group)
         ),
+        Change::DnsListCreate(list) => t!("backend-added-dns-list", list = list.name),
+        // Stored like rule creations: only the coordinator's own summary
+        // tells an addition from an edit.
+        Change::DnsListUpdate { list, .. } if fallback.starts_with("Added ") => {
+            t!("backend-added-dns-list", list = list.name)
+        }
+        Change::DnsListUpdate { list, .. } => t!("backend-edited-dns-list", list = list.name),
+        Change::DnsListDelete { .. } => t!("backend-deleted-dns-list").to_owned(),
+        Change::DnsGroupLists { group, filter } if filter.lists.is_empty() => t!(
+            "backend-removed-dns-filter-of",
+            value = dir.group_name(*group)
+        ),
+        Change::DnsGroupLists { group, filter } => t!(
+            "backend-changed-dns-lists-of",
+            group = dir.group_name(*group),
+            count = filter.lists.len()
+        ),
         Change::ExitNodeApprove {
             device,
             approve: true,

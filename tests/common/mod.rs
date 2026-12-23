@@ -85,6 +85,9 @@ pub struct Recorder {
     /// The app's own log lines the diagnostics report takes.
     pub app_logs: RefCell<Vec<String>>,
     pub background: Cell<bool>,
+    /// What the file picker answers; `None` when the person backs out.
+    pub picked:
+        RefCell<Option<Result<acequia::backend::PickedText, acequia::backend::PickProblem>>>,
     pub dismissed: Cell<u32>,
     /// What the OS allows in the background; `Some` makes this an Android
     /// phone with background controls.
@@ -149,6 +152,15 @@ impl Platform for Recorder {
     ) -> acequia::ui::shell::PlatformFuture<Result<acequia::ui::shell::Exported, String>> {
         self.exported.borrow_mut().push((name.to_owned(), text));
         Box::pin(async { Ok(acequia::ui::shell::Exported::Shared) })
+    }
+    fn pick_text(
+        &self,
+        _max: u64,
+    ) -> acequia::ui::shell::PlatformFuture<
+        Result<Option<acequia::backend::PickedText>, acequia::backend::PickProblem>,
+    > {
+        let picked = self.picked.borrow().clone().transpose();
+        Box::pin(async move { picked })
     }
     fn app_logs(&self) -> Vec<String> {
         self.app_logs.borrow().clone()

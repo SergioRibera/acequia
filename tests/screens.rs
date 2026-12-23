@@ -14,6 +14,8 @@ mod analytics;
 #[path = "screens/background.rs"]
 mod background;
 mod common;
+#[path = "screens/dns_lists.rs"]
+mod dns_lists;
 #[path = "screens/integrations.rs"]
 mod integrations;
 #[path = "screens/networks.rs"]
@@ -267,7 +269,7 @@ fn member_exit_node() {
 fn member_dns_history() {
     let tab = || Some((Tab::Dns, Route::Dns));
     let all = || Some((Tab::Dns, Route::DnsHistory));
-    let recent = &["ads.tracker.example", "12 veces, lists.acme.example"];
+    let recent = &["ads.tracker.example", "12 veces, Publicidad y rastreo"];
     shoot("DH01-dns-historial", member(tab()), |_| {}, recent);
     let mut h = shoot(
         "DH02-dns-lo-bloqueado",
@@ -586,7 +588,12 @@ fn admin_home_and_directory() {
         "A17-filtro-dns-admin",
         admin(Route::DnsAdmin),
         |_| {},
-        &["Estricto", "Familiar", "Mínimo", "Exigir el filtro"],
+        &[
+            "LISTAS DE BLOQUEO",
+            "Redes sociales",
+            "Estricto",
+            "Filtrar otro grupo",
+        ],
     );
     shoot(
         "A18-infraestructura",
@@ -877,7 +884,11 @@ fn rules_governance() {
         "P26-filtro-dns-grupo",
         admin(Route::DnsGroup(GroupId(10))),
         |_| {},
-        &["Filtra DNS", "Perfil Estricto", "Malware"],
+        &[
+            "Usa el perfil Estricto",
+            "Amenazas",
+            "Bloquear DNS cifrado público",
+        ],
     );
     shoot(
         "P27-dispositivo-requisitos",

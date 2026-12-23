@@ -111,8 +111,6 @@ backend-since = Desde { $value }
 backend-offered-by-in = Lo ofrece { $exit } en { $region }, { $value }
 backend-rejected-in = Rechazado en { $region }
 backend-no-filter = Sin filtro
-backend-not-downloaded-yet = Sin descargar todavía
-backend-updated = Actualizada { $value }
 backend-not-reported = Sin informar
 backend-yes = Sí
 backend-no = No
@@ -282,3 +280,10 @@ backend-managed-by-the-directory = Lo gestiona el proveedor de identidad de tu o
 backend-person-was-suspended = Se suspendió a una persona
 backend-person-s-suspension-was-lifted = Se levantó la suspensión de una persona
 backend-directory-stopped-syncing = El directorio de la organización dejó de sincronizarse
+backend-added-dns-list = Agregó la lista de bloqueo { $list }.
+backend-edited-dns-list = Editó la lista de bloqueo { $list }.
+backend-deleted-dns-list = Eliminó una lista de bloqueo.
+backend-changed-dns-lists-of = { $group } ahora usa { $count ->
+        [one] 1 lista de bloqueo
+       *[other] { $count } listas de bloqueo
+    }.

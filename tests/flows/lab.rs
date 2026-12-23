@@ -372,6 +372,34 @@ fn lab_admin_rules_history_requests_and_check() {
     assert!(h.has("De sergio, en lab"), "{:?}", h.texts());
 }
 
+/// A file is imported over the control session, a group applies it, and
+/// the coordinator answers with both.
+#[test]
+fn lab_imports_a_block_list() {
+    let lab = Lab::start();
+    let mut h = open(&lab, Tab::Admin, Route::AddDnsList, "Desde un archivo");
+    *h.platform.picked.borrow_mut() = Some(Ok(acequia::backend::PickedText {
+        name: "obra.txt".into(),
+        content: b"uno.example\ndos.example\n".as_slice().into(),
+    }));
+    h.click("Desde un archivo");
+    h.wait_for("obra.txt");
+    h.click("Agregar lista");
+    h.wait_for("Lista agregada. Ahora elegí qué grupos la usan");
+
+    let mut h = open(&lab, Tab::Admin, Route::DnsAdmin, "obra");
+    wait_part(&mut h, "2 dominios");
+    h.click_last("lab");
+    h.wait_for("Bloquear DNS cifrado público");
+    h.click_toggle_of("obra");
+    h.click("Guardar cambios");
+    h.wait_for("Se guardó el filtro del grupo");
+    let mut h = open(&lab, Tab::Admin, Route::DnsAdmin, "2 listas");
+    h.click("obra");
+    h.wait_for("Grupos que la usan");
+    assert!(h.has("lab"), "{:?}", h.texts());
+}
+
 /// Filtro DNS by group, its lists, and Exit nodes with none offered.
 #[test]
 fn lab_admin_dns_and_exit_nodes() {
@@ -379,9 +407,9 @@ fn lab_admin_dns_and_exit_nodes() {
     let mut h = open(&lab, Tab::Admin, Route::DnsAdmin, "Por grupo");
     assert!(h.has("1 lista"), "{:?}", h.texts());
     assert!(!h.has("Pedidos de desbloqueo"), "{:?}", h.texts());
-    h.click("lab");
-    h.wait_for("lists.example");
-    assert!(h.has("LISTAS"), "{:?}", h.texts());
+    h.click_last("lab");
+    h.wait_for("lists.example: ads.txt");
+    assert!(h.has("Listas de bloqueo"), "{:?}", h.texts());
     let _ = open(
         &lab,
         Tab::Admin,

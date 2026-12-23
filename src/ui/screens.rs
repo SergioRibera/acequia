@@ -6,6 +6,7 @@ pub mod asks;
 pub mod background;
 pub mod disclosure;
 pub mod dns;
+pub mod dns_lists;
 pub mod ended;
 pub mod integrations;
 pub mod invites;
@@ -148,7 +149,11 @@ pub fn screen(route: &Route) -> Element {
         Route::Role(role) => rules::RoleScreen { role }.into_element(),
         Route::ExitNodes => rules::ExitNodesScreen.into_element(),
         Route::Shares => rules::SharesScreen.into_element(),
-        Route::DnsAdmin => admin::DnsAdminScreen.into_element(),
+        Route::DnsAdmin => dns_lists::DnsAdminScreen.into_element(),
+        Route::AddDnsList => dns_lists::AddDnsListScreen.into_element(),
+        Route::DnsList(id) => dns_lists::DnsListScreen { id }.into_element(),
+        Route::DnsListForm(start) => dns_lists::DnsListFormScreen { start }.into_element(),
+        Route::PickDnsGroup => dns_lists::PickDnsGroupScreen.into_element(),
         Route::Analytics => analytics::AnalyticsScreen.into_element(),
         Route::AnalyticsDns => analytics::AnalyticsDnsScreen.into_element(),
         Route::AnalyticsDomains => analytics::AnalyticsDomainsScreen.into_element(),
@@ -168,7 +173,7 @@ pub fn screen(route: &Route) -> Element {
         Route::AnalyticsEnrollment => analytics::AnalyticsEnrollmentScreen.into_element(),
         Route::AnalyticsAdministration => analytics::AnalyticsAdministrationScreen.into_element(),
         Route::AnalyticsIntegrations => analytics::AnalyticsIntegrationsScreen.into_element(),
-        Route::DnsGroup(id) => rules::DnsGroupScreen { id }.into_element(),
+        Route::DnsGroup(id) => dns_lists::DnsGroupScreen { id }.into_element(),
         Route::DevicePosture(id) => rules::DevicePostureScreen { id }.into_element(),
         Route::AdvancedRule(id) => rules::AdvancedRuleScreen { id }.into_element(),
     }
@@ -227,6 +232,13 @@ pub fn open_link(store: Store, link: &str) {
         (Some("updates"), _) => store.open(Tab::Settings, Route::Updates),
         (Some("sign-in-again"), _) => store.open(Tab::Settings, Route::SignInAgain),
         (Some("networks"), _) => store.open(Tab::Settings, Route::Networks),
+        (Some("dns"), Some("ask")) => {
+            store.open(Tab::Dns, Route::Dns);
+            if let Some(name) = parts.next().filter(|name| dns::is_name(name)) {
+                let mut unblock = store.unblock;
+                unblock.set(Some(name.to_owned()));
+            }
+        }
         (Some("dns"), _) => store.open(Tab::Dns, Route::Dns),
         (Some("peer"), Some(id)) => {
             if let Ok(id) = id.parse() {

@@ -429,6 +429,27 @@ pub(super) fn analytics(
     ))
 }
 
+/// A list of the organization blocked a name, and it says so.
+pub(super) fn name_blocked(blocked: &acequia_ipc::dns_history::BlockedByList) -> Notice {
+    let list = &blocked.list;
+    notice(
+        format!("dns:{}", blocked.name),
+        &t!("dns-notice-blocked", domain = blocked.name),
+        if list.reason.is_empty() {
+            t!("dns-notice-list", list = list.name)
+        } else {
+            list.reason.clone()
+        },
+        list.requests.then(|| t!("dns-notice-ask")),
+        if list.requests {
+            format!("acequia://dns/ask/{}", blocked.name)
+        } else {
+            "acequia://dns".to_owned()
+        },
+        NoticeChannel::Os,
+    )
+}
+
 /// The organization asks this device's person to sign in again.
 pub(super) fn reauthentication(state: crate::backend::types::Reauthentication) -> Notice {
     let now = std::time::SystemTime::now()
@@ -518,6 +539,33 @@ mod tests {
             "Desde el 1 de ene. a las 02:00 UTC: conectividad."
         );
         assert!(analytics(&change(false), 3_600).is_none());
+    }
+
+    #[test]
+    fn a_blocked_name_is_explained_and_asked_for_where_its_list_allows() {
+        use acequia_ipc::dns_history::{BlockedByList, DnsListInfo};
+        acequia_i18n::set_thread_language(Some(acequia_i18n::Lang::Es));
+        let mut blocked = BlockedByList {
+            name: "facebook.com".to_owned(),
+            list: DnsListInfo {
+                name: "Redes sociales".to_owned(),
+                reason: String::new(),
+                requests: true,
+            },
+        };
+        let told = name_blocked(&blocked);
+        assert_eq!(
+            told.title,
+            "facebook.com está bloqueado por tu organización"
+        );
+        assert_eq!(told.body, "Lo bloquea la lista Redes sociales.");
+        assert_eq!(told.action.as_deref(), Some("Solicitar desbloqueo"));
+        assert_eq!(told.link, "acequia://dns/ask/facebook.com");
+        blocked.list.requests = false;
+        blocked.list.reason = "En horario de trabajo no".to_owned();
+        let told = name_blocked(&blocked);
+        assert_eq!(told.body, "En horario de trabajo no");
+        assert_eq!((told.action, told.link.as_str()), (None, "acequia://dns"));
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub use acequia_core::control::{Reauthentication, Suspension};
 mod analytics;
 mod asks;
 mod collected;
+mod dns_lists;
 mod integrations;
 mod networks;
 mod scim;
@@ -18,6 +19,7 @@ pub use acequia_ipc::SessionEnd;
 pub use analytics::*;
 pub use asks::*;
 pub use collected::{Collected, CollectedDomain, collected, collected_text, rise_text};
+pub use dns_lists::*;
 pub use integrations::*;
 pub use networks::*;
 pub use scim::*;
@@ -316,6 +318,10 @@ pub struct BlockedDomain {
     pub domain: String,
     /// What blocked it.
     pub blocked_by: BlockedBy,
+    /// Why the organization blocks it; may be empty.
+    pub reason: String,
+    /// An administrator can be asked for it.
+    pub asks: bool,
     /// Since it was last blocked.
     pub when: Ago,
     /// Times blocked.
@@ -325,7 +331,8 @@ pub struct BlockedDomain {
 /// What blocked a name.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum BlockedBy {
-    /// A list of the organization, by where it is served from.
+    /// A list of the organization, by its name (by where it is served
+    /// from until that is known).
     List(String),
     /// A rule of this device (browsers' own DNS servers).
     Local,
@@ -1347,33 +1354,18 @@ pub struct DnsGroupRow {
     pub allowed: u32,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct BlockList {
-    pub name: String,
-    pub detail: String,
-    pub tone: ListTone,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ListTone {
-    Ads,
-    Malware,
-    Doh,
-}
-
+/// What filters a group's DNS, with the lists it can choose from.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DnsGroup {
     pub group: String,
     pub devices: u32,
-    pub enabled: bool,
-    /// The profile's name, or what filters the group without one ("2
-    /// listas", "Sin filtro").
-    pub profile: String,
-    /// Whether the lists come from a profile.
-    pub from_profile: bool,
-    pub summary: String,
-    pub lists: Vec<BlockList>,
-    pub allowed: u32,
+    /// The profile its lists come from; choosing lists leaves it.
+    pub profile: Option<String>,
+    pub filter: DnsGroupFilter,
+    /// Every list of the organization.
+    pub lists: Vec<DnsList>,
+    /// Domains never blocked for its members.
+    pub allowed: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

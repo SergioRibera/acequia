@@ -8,8 +8,8 @@ use freya::prelude::*;
 use super::super::{loaded, page, pair, show_more};
 use super::Draft;
 use crate::backend::{
-    Change, Condition, DeviceId, ExitApproval, GroupId, HistoryFilter, ListTone, Moment, Page,
-    Peer, PolicyVersion, Role, RuleFilter, RuleId, Verdict,
+    Change, Condition, DeviceId, ExitApproval, HistoryFilter, Moment, Page, Peer, PolicyVersion,
+    Role, RuleFilter, RuleId, Verdict,
 };
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
@@ -1176,133 +1176,6 @@ impl Component for SharesScreen {
             body,
             None,
         )
-    }
-}
-
-/// P26 Filtro DNS de un grupo.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct DnsGroupScreen {
-    pub id: GroupId,
-}
-
-impl Component for DnsGroupScreen {
-    fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
-        let store = use_store();
-        let id = self.id;
-        let group = use_load(move |b| b.dns_group(id));
-        let title = group.state.read().ready().map_or_else(
-            || t!("governance-dns-filter").to_owned(),
-            |g| t!("governance-dns-filter-2", group = g.group),
-        );
-        let body = loaded(
-            &group.state.read(),
-            p,
-            move || group.reload(),
-            |g| {
-                let head = card(p)
-                    .padding(12.)
-                    .spacing(8.)
-                    .child(
-                        rect()
-                            .horizontal()
-                            .content(Content::flex())
-                            .cross_align(Alignment::center())
-                            .spacing(8.)
-                            .child(effect_tag(Tag::Dns, p))
-                            .child(
-                                line(
-                                    t!("count-devices", count = g.devices),
-                                    12.,
-                                    400,
-                                    p.ink_subtle,
-                                )
-                                .width(Size::flex(1.)),
-                            )
-                            .child(
-                                ChipItem::new(if g.enabled {
-                                    t!("governance-filters")
-                                } else {
-                                    t!("governance-no-filter")
-                                })
-                                .tone(if g.enabled {
-                                    ChipTone::Selected
-                                } else {
-                                    ChipTone::Outline
-                                }),
-                            ),
-                    )
-                    .child(
-                        rect()
-                            .horizontal()
-                            .spacing(6.)
-                            .cross_align(Alignment::center())
-                            .child(ChipItem::new(g.group.clone()).tone(ChipTone::Filled))
-                            .child(Icon::new(IconName::ChevronRight, 14., p.ink_subtle))
-                            .child(
-                                ChipItem::new(if g.from_profile {
-                                    t!("governance-profile", profile = g.profile)
-                                } else {
-                                    g.profile.clone()
-                                })
-                                .tone(ChipTone::Info)
-                                .icon(IconName::Filter),
-                            ),
-                    )
-                    .child(text(g.summary.clone(), 13., 400, p.ink).width(Size::fill()));
-                let lists = g
-                    .lists
-                    .iter()
-                    .map(|l| {
-                        let (icon, tone) = match l.tone {
-                            ListTone::Ads => (IconName::Filter, TileTone::Info),
-                            ListTone::Malware => (IconName::Alert, TileTone::Danger),
-                            ListTone::Doh => (IconName::Lock, TileTone::Neutral),
-                        };
-                        ResultRow::new(icon, l.name.clone(), l.detail.clone())
-                            .tone(tone)
-                            .end(ResultEnd::Nothing)
-                            .into_element()
-                    })
-                    .collect();
-                let allowed = t!(
-                    "governance-for",
-                    value = t!("count-domains", count = g.allowed),
-                    group = g.group
-                );
-                vec![
-                    head.into_element(),
-                    caps(
-                        if g.from_profile {
-                            t!("governance-profile-lists")
-                        } else {
-                            t!("governance-lists")
-                        },
-                        p,
-                    )
-                    .into_element(),
-                    rows(p, lists).into_element(),
-                    card(p)
-                        .child(
-                            ResultRow::new(
-                                IconName::Check,
-                                t!("governance-always-allowed-domains"),
-                                allowed,
-                            )
-                            .tone(TileTone::Success)
-                            .end(ResultEnd::Nothing),
-                        )
-                        .into_element(),
-                    Banner::new(
-                        Tone::Info,
-                        t!("governance-if-device-is-in-several-groups"),
-                        t!("governance-it-gets-all-of-their-filters"),
-                    )
-                    .into_element(),
-                ]
-            },
-        );
-        page(StackHeader::new(title, store.back_action()), body, None)
     }
 }
 

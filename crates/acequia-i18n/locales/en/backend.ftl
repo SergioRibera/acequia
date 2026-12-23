@@ -120,8 +120,6 @@ backend-since = Since { $value }
 backend-offered-by-in = Offered by { $exit } in { $region }, { $value }
 backend-rejected-in = Rejected in { $region }
 backend-no-filter = No filter
-backend-not-downloaded-yet = Not downloaded yet
-backend-updated = Updated { $value }
 backend-not-reported = Not reported
 backend-yes = Yes
 backend-no = No
@@ -291,3 +289,10 @@ backend-managed-by-the-directory = Your organization's identity provider manages
 backend-person-was-suspended = A person was suspended
 backend-person-s-suspension-was-lifted = A person's suspension was lifted
 backend-directory-stopped-syncing = The organization's directory stopped syncing
+backend-added-dns-list = Added the block list { $list }.
+backend-edited-dns-list = Edited the block list { $list }.
+backend-deleted-dns-list = Deleted a block list.
+backend-changed-dns-lists-of = { $group } now uses { $count ->
+        [one] 1 block list
+       *[other] { $count } block lists
+    }.

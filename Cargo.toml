@@ -164,6 +164,7 @@ gui = [
     "dep:istmo-opener",
     "dep:istmo-notifications",
     "dep:istmo-share",
+    "dep:istmo-file-picker",
     "dep:istmo-barcode-scanner",
     "dep:istmo-clipboard",
     "dep:istmo-web-auth",
@@ -185,6 +186,7 @@ gui = [
     "dep:accesskit_winit",
     "dep:env_logger",
     "dep:pollster",
+    "dep:blake3",
     "dep:flume",
     "dep:android_logger",
     "dep:tracing",
@@ -252,6 +254,8 @@ istmo-opener          = { workspace = true, optional = true }
 istmo-notifications   = { version = "0.1.1-alpha.14", optional = true }
 # Native share sheet for invitation links.
 istmo-share           = { version = "0.1.1-alpha.14", optional = true }
+# System file picker, for block lists imported from a file.
+istmo-file-picker     = { version = "0.1.1-alpha.14", optional = true }
 # Camera QR scanner for invite links (Google code scanner on Android,
 # AVFoundation on iOS; desktop answers "unavailable").
 istmo-barcode-scanner = { version = "0.1.1-alpha.14", optional = true }
@@ -282,6 +286,8 @@ qrcode = { version = "0.14", default-features = false, optional = true }
 # Illustrations of full-screen states, SVG built from the palette at run
 # time (Freya's image source takes `Bytes`; already in Freya's tree).
 bytes = { workspace = true, optional = true }
+# Names the content of a block list imported from a file.
+blake3 = { workspace = true, optional = true }
 # The packet tunnel of phones (`VpnClient` in the app; on Android the
 # tunnel itself, in the `:tunnel` process). A dependency on every target
 # although only phones use it: istmo-build writes the Xcode fragment
@@ -441,6 +447,7 @@ istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "
 istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "085fe6b88d68f438cd119c6a5c54c738b8f18ddb" }
 istmo-clipboard       = { git = "https://github.com/SergioRibera/istmo", rev = "085fe6b88d68f438cd119c6a5c54c738b8f18ddb" }
 istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "085fe6b88d68f438cd119c6a5c54c738b8f18ddb" }
+istmo-file-picker     = { git = "https://github.com/SergioRibera/istmo", rev = "085fe6b88d68f438cd119c6a5c54c738b8f18ddb" }
 istmo-ios             = { git = "https://github.com/SergioRibera/istmo", rev = "085fe6b88d68f438cd119c6a5c54c738b8f18ddb" }
 istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "085fe6b88d68f438cd119c6a5c54c738b8f18ddb" }
 istmo-menu            = { git = "https://github.com/SergioRibera/istmo", rev = "085fe6b88d68f438cd119c6a5c54c738b8f18ddb" }

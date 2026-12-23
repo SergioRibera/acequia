@@ -49,3 +49,6 @@ dns-history-no-match = Nada coincide con { $q }
 dns-history-try-another = Probá con otra parte del nombre.
 dns-history-count = { $shown } de { $total }
 dns-history-show-more = Mostrar más
+dns-notice-blocked = { $domain } está bloqueado por tu organización
+dns-notice-list = Lo bloquea la lista { $list }.
+dns-notice-ask = Solicitar desbloqueo

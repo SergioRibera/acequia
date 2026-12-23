@@ -23,12 +23,13 @@ use std::time::Duration;
 use freya::prelude::Clipboard;
 use istmo::Runtime;
 use istmo_clipboard::{ClipboardClient, CopyText};
+use istmo_file_picker::{FileFilter, FilePickerClient, PickConfig};
 use istmo_notifications::{Action as NotificationAction, Notification, NotificationsClient};
 use istmo_opener::OpenerClient;
 use istmo_share::{ShareClient, ShareFile, ShareOutcome, ShareRequest};
 
-use crate::backend::Notice;
 use crate::backend::offload::{detach, offload};
+use crate::backend::{Notice, PickProblem, PickedText};
 use crate::ui::background::{BackgroundState, BatteryState, Later, NotificationAccess, SystemPage};
 use crate::ui::language::Lang;
 use crate::ui::shell::{Exported, PasteFuture, Platform, PlatformFuture};
@@ -47,6 +48,7 @@ pub struct IstmoPlatform {
     opener: Option<Arc<OpenerClient>>,
     share: Option<Arc<ShareClient>>,
     clipboard: Option<Arc<ClipboardClient>>,
+    files: Option<Arc<FilePickerClient>>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     device_info: Option<istmo::plugins::DeviceInfoClient>,
     /// The VPN as the app sees it: battery optimization and always-on.
@@ -86,6 +88,10 @@ impl IstmoPlatform {
             opener: opener.map(Arc::new),
             share: share.map(Arc::new),
             clipboard: clipboard.map(Arc::new),
+            files: FilePickerClient::from_runtime(runtime)
+                .inspect_err(|e| log::warn!("file picker unavailable: {e}"))
+                .ok()
+                .map(Arc::new),
             #[cfg(any(target_os = "android", target_os = "ios"))]
             device_info: istmo::plugins::DeviceInfoClient::from_runtime(runtime)
                 .inspect_err(|e| log::warn!("device info unavailable: {e}"))
@@ -130,6 +136,54 @@ fn notification(notice: &Notice) -> Option<Notification> {
         n = n.with_action(button.with_url(notice.link.clone()));
     }
     Some(n)
+}
+
+/// Asks for a text file and reads it, up to `max` bytes.
+async fn pick_text(
+    client: Arc<FilePickerClient>,
+    max: u64,
+) -> Result<Option<PickedText>, PickProblem> {
+    use std::io::Read as _;
+
+    let unreadable = |e: &dyn std::fmt::Display| {
+        log::warn!("the file could not be read: {e}");
+        PickProblem::Unreadable
+    };
+    let picked = client
+        .pick_file_owned(PickConfig {
+            filter: FileFilter {
+                mime_types: vec!["text/plain".into(), "application/octet-stream".into()],
+                extensions: ["txt", "list", "hosts", "conf"].map(str::to_owned).to_vec(),
+                uti_types: vec!["public.plain-text".into(), "public.data".into()],
+            },
+            ..PickConfig::default()
+        })
+        .await
+        .map_err(|e| {
+            log::warn!("the file picker failed: {e}");
+            PickProblem::Unavailable
+        })?;
+    let Some(file) = picked else {
+        return Ok(None);
+    };
+    let file = Arc::new(file);
+    let name = file.display_name.clone();
+    let reader = file
+        .open_reader(&client)
+        .await
+        .map_err(|e| unreadable(&e))?;
+    let mut content = Vec::new();
+    reader
+        .take(max.saturating_add(1))
+        .read_to_end(&mut content)
+        .map_err(|e| unreadable(&e))?;
+    if content.len() as u64 > max {
+        return Err(PickProblem::TooLarge);
+    }
+    Ok(Some(PickedText {
+        name,
+        content: content.into(),
+    }))
 }
 
 impl Platform for IstmoPlatform {
@@ -366,6 +420,14 @@ impl Platform for IstmoPlatform {
                 Err(_) => Err(t!("app-system-didn-t-answer").to_owned()),
             }
         })
+    }
+
+    fn pick_text(&self, max: u64) -> PlatformFuture<Result<Option<PickedText>, PickProblem>> {
+        let Some(client) = self.files.clone() else {
+            return Box::pin(async { Err(PickProblem::Unavailable) });
+        };
+        let picked = offload("acequia-pick", move || pick_text(client, max));
+        Box::pin(async move { picked.await.unwrap_or(Err(PickProblem::Unavailable)) })
     }
 
     fn foreground(&self) -> bool {

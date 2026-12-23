@@ -68,6 +68,8 @@ fn screens() -> Vec<(Scenario, Tab, Route)> {
             ExitNodes,
             Shares,
             DnsAdmin,
+            AddDnsList,
+            PickDnsGroup,
             Infrastructure,
             Identity,
             OrgSettings,

@@ -128,6 +128,12 @@ pub enum Route {
     Shares,
     DnsAdmin,
     DnsGroup(GroupId),
+    /// The public lists, an address or a file.
+    AddDnsList,
+    DnsList(crate::backend::DnsListId),
+    DnsListForm(crate::ui::screens::dns_lists::ListStart),
+    /// A group to filter that filters nothing yet.
+    PickDnsGroup,
     DevicePosture(DeviceId),
     AdvancedRule(RuleId),
     Infrastructure,
@@ -267,6 +273,8 @@ impl Route {
                 | Self::PickTokenScopes
                 | Self::SecretShown(_)
                 | Self::WebhookForm
+                | Self::DnsListForm(_)
+                | Self::DnsGroup(_)
                 | Self::PickWebhookEvents
                 | Self::ScimProvider
                 | Self::ScimLeave(_)

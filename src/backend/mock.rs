@@ -20,6 +20,7 @@ use futures_channel::mpsc::{UnboundedSender, unbounded};
 mod analytics;
 mod analytics_net;
 mod asks;
+mod dns_lists;
 mod integrations;
 mod networks;
 mod reported;
@@ -29,21 +30,20 @@ pub use networks::{DemoNetwork, LIMIT as NETWORK_LIMIT};
 
 use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
-    Account, AdminOverview, AdminRoles, Ago, BlockList, BlockedBy, BlockedDomain, Change,
-    ChangeRequest, Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceId, DeviceKind,
-    DevicePosture, Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsGroupRow, DnsHistory, DnsInfo,
-    DnsProfile, Effect, Enrollment, ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Feature,
-    Federation, FederationPreview, Field, FieldError, GroupDetail, GroupId, GroupSummary,
-    HistoryFilter, IdentitySettings, Impact, InfraNode, Infrastructure, Invite, InviteFor,
-    InviteId, InviteInfo, InviteMembership, InviteState, InviteUses, JoinProblem, ListTone,
-    Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite, NewProvider, Notice, OrgSettings,
-    Page, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction, PickScope, PolicyVersion,
-    PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider, ReauthDevice,
-    ReauthSettings, Reauthentication, RequestDetail, RequestId, RequestStatus, Role, RoleDetail,
-    RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind, RuleList, Schedule, SearchHit,
-    SearchResults, Selector, SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted,
-    SwitchOutcome, SwitchProgress, Target, TargetKind, UserDetail, UserId, UserState, UserSummary,
-    Verdict, Warning,
+    Account, AdminOverview, AdminRoles, Ago, BlockedBy, BlockedDomain, Change, ChangeRequest,
+    Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceId, DeviceKind, DevicePosture,
+    Diagnostics, DiffRow, DnsAdmin, DnsGroup, DnsHistory, DnsInfo, DnsProfile, Effect, Enrollment,
+    ExitApproval, ExitChoice, ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview,
+    Field, FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
+    InfraNode, Infrastructure, Invite, InviteFor, InviteId, InviteInfo, InviteMembership,
+    InviteState, InviteUses, JoinProblem, Mailbox, Moment, MyDevice, NetworkId, Networks,
+    NewInvite, NewProvider, Notice, OrgSettings, Page, Peer, PeerAccess, PeerDetail, PeerPath,
+    PendingAction, PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview,
+    Protocol, Provider, ReauthDevice, ReauthSettings, Reauthentication, RequestDetail, RequestId,
+    RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind,
+    RuleList, Schedule, SearchHit, SearchResults, Selector, SelfExplanation, Share, ShareId,
+    StaleInfo, Status, Submitted, SwitchOutcome, SwitchProgress, Target, TargetKind, UserDetail,
+    UserId, UserState, UserSummary, Verdict, Warning,
 };
 use crate::backend::types::{
     Ask, AskBox, AskId, AskSubject, ScimCredentials, ScimEvent, ScimGroup, ScimLeaver, ScimMapping,
@@ -53,6 +53,7 @@ use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
     Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
 };
+use crate::backend::types::{DnsGroupFilter, DnsList, DnsListId, DnsListSpec, PickedText};
 
 /// Starting state of the mock, one per family of boards.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -225,6 +226,8 @@ struct World {
     scim: scim::Scim,
     /// What members asked for.
     asks: Vec<Ask>,
+    /// DNS block lists and who applies them.
+    dns_lists: dns_lists::DnsLists,
     /// Organization analytics (page 12).
     analytics: analytics::Analytics,
     updates: UpdateStatus,
@@ -570,6 +573,21 @@ pub fn describe_rule(rule: &Rule) -> String {
 }
 
 impl World {
+    /// A change of the network: applied, or a request while another
+    /// administrator has to approve it.
+    fn applied(&mut self) -> Submitted {
+        if self.integrations.owners > 1 {
+            return Submitted::Requested {
+                id: RequestId(self.fresh_id()),
+                approver: "lucia".into(),
+            };
+        }
+        self.version += 1;
+        Submitted::Applied {
+            version: self.version,
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "the seed data of every board lives in one place"
@@ -1395,6 +1413,7 @@ impl World {
                 },
             ),
             scim: scim::Scim::default(),
+            dns_lists: dns_lists::DnsLists::default(),
             asks: asks::seed(),
             analytics: analytics::Analytics::seed(),
             updates: UpdateStatus {
@@ -1992,16 +2011,7 @@ impl Backend for MockBackend {
     }
 
     fn allow_domain(&self, _group: GroupId, _domain: String, _note: String) -> Pending<Submitted> {
-        self.reply(|w| {
-            if w.integrations.owners > 1 {
-                return Ok(Submitted::Requested {
-                    id: RequestId(w.fresh_id()),
-                    approver: "lucia".into(),
-                });
-            }
-            w.version += 1;
-            Ok(Submitted::Applied { version: w.version })
-        })
+        self.read_mut(World::applied)
     }
 
     fn scim(&self) -> Pending<ScimStatus> {
@@ -3464,32 +3474,7 @@ impl Backend for MockBackend {
                     groups: vec![(GroupId(18), "qa".into())],
                 },
             ],
-            groups: vec![
-                DnsGroupRow {
-                    id: GroupId(10),
-                    name: "devs".into(),
-                    filter: "Estricto".into(),
-                    allowed: 12,
-                },
-                DnsGroupRow {
-                    id: GroupId(15),
-                    name: "hogar".into(),
-                    filter: "Familiar".into(),
-                    allowed: 0,
-                },
-                DnsGroupRow {
-                    id: GroupId(20),
-                    name: "qa".into(),
-                    filter: "Mínimo".into(),
-                    allowed: 0,
-                },
-                DnsGroupRow {
-                    id: GroupId(21),
-                    name: "oficina".into(),
-                    filter: "Estricto".into(),
-                    allowed: 0,
-                },
-            ],
+            groups: w.dns_groups(),
             allowed_domains: 12,
             unblock_requests: Some(3),
             enforced: Some(w.dns.enforced),
@@ -3497,38 +3482,35 @@ impl Backend for MockBackend {
     }
 
     fn dns_group(&self, group: GroupId) -> Pending<DnsGroup> {
-        self.read(move |w| {
-            let name = w
-                .groups
-                .iter()
-                .find(|g| g.id == group)
-                .map_or_else(|| "devs".into(), |g| g.name.clone());
-            DnsGroup {
-                group: name,
-                devices: 48,
-                enabled: true,
-                profile: "Estricto".into(),
-                from_profile: true,
-                summary: "Publicidad y rastreo, malware y DoH externo".into(),
-                lists: vec![
-                    BlockList {
-                        name: "Publicidad y rastreo".into(),
-                        detail: "Formato hosts, actualizada hoy, 112 mil reglas".into(),
-                        tone: ListTone::Ads,
-                    },
-                    BlockList {
-                        name: "Malware".into(),
-                        detail: "Formato dominios, actualizada hoy, 38 mil reglas".into(),
-                        tone: ListTone::Malware,
-                    },
-                    BlockList {
-                        name: "DoH externo".into(),
-                        detail: "Bloquea resolvers públicos que saltean el filtro".into(),
-                        tone: ListTone::Doh,
-                    },
-                ],
-                allowed: 3,
-            }
+        self.read(move |w| w.dns_group(group))
+    }
+    fn dns_lists(&self) -> Pending<Vec<DnsList>> {
+        self.read(World::dns_lists)
+    }
+    fn save_dns_list(
+        &self,
+        id: Option<DnsListId>,
+        spec: DnsListSpec,
+        file: Option<PickedText>,
+    ) -> Pending<Submitted> {
+        self.reply(move |w| {
+            w.dns_lists.save(id, spec, file)?;
+            Ok(w.applied())
+        })
+    }
+    fn delete_dns_list(&self, id: DnsListId) -> Pending<Submitted> {
+        self.reply(move |w| {
+            w.dns_lists.delete(id)?;
+            Ok(w.applied())
+        })
+    }
+    fn refresh_dns_list(&self, id: DnsListId) -> Pending<()> {
+        self.read_mut(move |w| w.dns_lists.refresh(id))
+    }
+    fn set_dns_group(&self, group: GroupId, filter: DnsGroupFilter) -> Pending<Submitted> {
+        self.read_mut(move |w| {
+            w.dns_lists.filter(group, filter);
+            w.applied()
         })
     }
 
@@ -4134,41 +4116,47 @@ fn mock_diagnostics(w: &World, include_names: bool) -> acequia_ipc::diagnostics:
 fn demo_dns_history() -> DnsHistory {
     let list = |host: &str| BlockedBy::List(host.to_owned());
     let names = [
-        ("ads.tracker.example", list("lists.acme.example"), 60, 12),
+        ("ads.tracker.example", list("Publicidad y rastreo"), 60, 12),
         (
             "telemetry.vendor.example",
-            list("lists.acme.example"),
+            list("Publicidad y rastreo"),
             240,
             48,
         ),
         ("dns.google", BlockedBy::Local, 720, 3),
+        ("malware-cdn.example", list("Amenazas"), 3_600, 1),
+        ("www.facebook.com", list("Redes sociales"), 5_400, 7),
         (
-            "malware-cdn.example",
-            list("threats.acme.example"),
-            3_600,
-            1,
+            "metrics.app.example",
+            list("Publicidad y rastreo"),
+            9_000,
+            22,
         ),
-        ("pixel.adnet.example", list("lists.acme.example"), 5_400, 7),
-        ("metrics.app.example", list("lists.acme.example"), 9_000, 22),
-        ("beacon.shop.example", list("lists.acme.example"), 30_000, 2),
+        (
+            "beacon.shop.example",
+            list("Publicidad y rastreo"),
+            30_000,
+            2,
+        ),
         (
             "cdn.trackers.example",
-            list("lists.acme.example"),
+            list("Publicidad y rastreo"),
             90_000,
             5,
         ),
-        (
-            "phish-login.example",
-            list("threats.acme.example"),
-            200_000,
-            1,
-        ),
+        ("phish-login.example", list("Amenazas"), 200_000, 1),
         ("cloudflare-dns.com", BlockedBy::Local, 300_000, 4),
     ];
     let names: Vec<BlockedDomain> = names
         .into_iter()
         .map(|(domain, blocked_by, ago, count)| BlockedDomain {
             domain: domain.to_owned(),
+            reason: if blocked_by == BlockedBy::List("Redes sociales".into()) {
+                "No se usan en las computadoras de la oficina".to_owned()
+            } else {
+                String::new()
+            },
+            asks: blocked_by != BlockedBy::List("Amenazas".into()),
             blocked_by,
             when: Ago(ago),
             count,

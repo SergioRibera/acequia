@@ -135,6 +135,9 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
     runtime.register_host(istmo_web_auth::WebAuthHost::new(
         istmo_web_auth::desktop::DesktopWebAuth::new(&runtime),
     ));
+    let files = istmo_file_picker::DesktopFilePicker::new();
+    runtime.register_host(istmo_file_picker::FilePickerHost::new(files.clone()));
+    files.install_release_hook(&runtime);
     match istmo_share::DesktopShare::with_global_registry() {
         Ok(share) => runtime.register_host(istmo_share::ShareHost::new(share)),
         Err(err) => log::warn!("no desktop share sheet: {err}"),
