@@ -1146,7 +1146,6 @@ async fn watch_revision<C: Clock + 'static>(shared: Arc<Shared<C>>) {
     let coordinator = &shared.coordinator;
     let mut ticks = tokio::time::interval(shared.config.revision_poll);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Sessions sync when they start; only later moves matter.
     let mut seen: Option<u64> = None;
     loop {
         ticks.tick().await;
@@ -1162,6 +1161,12 @@ async fn watch_revision<C: Clock + 'static>(shared: Arc<Shared<C>>) {
             .revision_database
             .set(i64::try_from(revision).unwrap_or(i64::MAX));
         let Some(after) = seen.filter(|&after| after < revision) else {
+            if seen.is_none() {
+                // Sessions sync when they start, but a slow database may
+                // answer this first read after a session synced and the
+                // directory moved again: those here sync once more.
+                shared.router.netmap_changed(&Affected::All);
+            }
             seen = Some(seen.map_or(revision, |seen| seen.max(revision)));
             metrics
                 .revision_applied
