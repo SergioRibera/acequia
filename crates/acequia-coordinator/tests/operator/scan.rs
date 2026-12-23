@@ -4,16 +4,32 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::{AnyConnection, AssertSqlSafe, Connection as _, Row as _};
 
+/// A connection that sees the directory's tables and, on Postgres, those of
+/// the analytics schema.
+async fn connect(url: &str) -> AnyConnection {
+    let mut db = AnyConnection::connect(url).await.unwrap();
+    if !url.starts_with("sqlite") {
+        let schema = acequia_coordinator::analytics::SCHEMA;
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "SET search_path TO public, {schema}"
+        )))
+        .execute(&mut db)
+        .await
+        .unwrap();
+    }
+    db
+}
+
 /// The columns of every table, by table.
 pub(crate) async fn columns(url: &str) -> BTreeMap<String, BTreeSet<String>> {
     sqlx::any::install_default_drivers();
-    let mut db = AnyConnection::connect(url).await.unwrap();
+    let mut db = connect(url).await;
     let catalog = if url.starts_with("sqlite") {
         "SELECT m.name AS t, c.name AS c FROM sqlite_master m, pragma_table_info(m.name) c \
          WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'"
     } else {
         "SELECT CAST(table_name AS TEXT) AS t, CAST(column_name AS TEXT) AS c \
-         FROM information_schema.columns WHERE table_schema = current_schema()"
+         FROM information_schema.columns WHERE table_schema = ANY(current_schemas(false))"
     };
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for row in sqlx::query(catalog).fetch_all(&mut db).await.unwrap() {
@@ -29,7 +45,7 @@ pub(crate) async fn holding(url: &str, needles: &[&str]) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let sqlite = url.starts_with("sqlite");
     let columns = columns(url).await;
-    let mut db = AnyConnection::connect(url).await.unwrap();
+    let mut db = connect(url).await;
     for (table, columns) in columns {
         for column in columns {
             // Binary values come out as hex digits on both.
@@ -73,7 +89,7 @@ fn unhex(digits: &str) -> Vec<u8> {
 
 /// Runs `sql` with blobs and texts bound in order.
 pub(crate) async fn run(url: &str, sql: &str, blobs: &[&[u8]], texts: &[&str]) {
-    let mut db = AnyConnection::connect(url).await.unwrap();
+    let mut db = connect(url).await;
     let mut query = sqlx::query(AssertSqlSafe(sql.to_owned()));
     for blob in blobs {
         query = query.bind(blob.to_vec());
@@ -88,7 +104,7 @@ pub(crate) async fn run(url: &str, sql: &str, blobs: &[&[u8]], texts: &[&str]) {
 /// `table.column` of every column of a SQLite database that is neither a
 /// number nor the organization's id.
 pub(crate) async fn text_columns(url: &str) -> BTreeSet<String> {
-    let mut db = AnyConnection::connect(url).await.unwrap();
+    let mut db = connect(url).await;
     let rows = sqlx::query(
         "SELECT m.name AS t, c.name AS c FROM sqlite_master m, pragma_table_info(m.name) c \
          WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND m.name NOT LIKE '%_migrations' \

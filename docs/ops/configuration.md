@@ -167,7 +167,7 @@ an open UDP port at one of the two ends is usually enough.
 ```toml
 [analytics]
 # Default: analytics.db in the state directory with a SQLite database, the
-# same database (tables prefixed analytics_) with Postgres.
+# same database (schema acequia_analytics) with Postgres.
 database_url = "postgres://acequia@db/acequia_analytics"
 max_connections = 4   # default
 flush_secs = 60       # how often buffered reports are written (default)

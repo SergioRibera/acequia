@@ -6,8 +6,8 @@
 //! version, `store::analytics`); everything reported lives in
 //! [`AnalyticsStore`], its own pool with its own migrations
 //! (`migrations/analytics/{sqlite,postgres}`): a second SQLite file beside
-//! `coordinator.db`, or tables prefixed `analytics_` in the Postgres
-//! database (partitioned by time there, so expired data is dropped whole).
+//! `coordinator.db`, or the schema [`SCHEMA`] of the Postgres database
+//! (partitioned by time there, so expired data is dropped whole).
 //!
 //! No stored row holds an address, a name that was not blocked, an owner,
 //! or a pair of devices: hourly and daily counters per organization,
@@ -22,6 +22,7 @@ mod maintain;
 pub(crate) mod metric;
 pub mod parquet;
 pub(crate) mod query;
+mod schema;
 pub(crate) mod snapshot;
 
 use std::collections::HashSet;
@@ -46,6 +47,7 @@ pub use crate::service::analytics::{Presence, RelayUsage, SessionEnd};
 pub use ingest::{AnalyticsAckOutcome, FlushReport, Flushed};
 pub(crate) use ingest::{FlushContext, Ingest, Pending};
 pub use maintain::MaintenanceReport;
+pub use schema::SCHEMA;
 
 use crate::store::{
     AnalyticsSettingsRow, Backend, MigrationRecord, RowExt as _, SchemaState, StoreError,
@@ -54,8 +56,7 @@ use crate::store::{
 static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/analytics/sqlite");
 static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/analytics/postgres");
 
-/// Table of applied analytics migrations: apart from the directory's, as
-/// both share one Postgres database by default.
+/// Table of applied analytics migrations.
 const MIGRATIONS_TABLE: &str = "_analytics_migrations";
 
 /// Hours the coordinator accepts a report for, behind its clock.
@@ -105,6 +106,11 @@ impl AnalyticsStore {
                 .max_lifetime(None)
         } else {
             AnyPoolOptions::new().max_connections(max_connections.max(1))
+        };
+        let pool = if backend == Backend::Postgres {
+            pool.after_connect(|connection, _| Box::pin(schema::enter(connection)))
+        } else {
+            pool
         }
         .connect_with(options)
         .await
@@ -117,7 +123,8 @@ impl AnalyticsStore {
     }
 
     /// Applies pending migrations. A new SQLite file is set to vacuum
-    /// incrementally first, so retention deletes give space back.
+    /// incrementally first, so retention deletes give space back; on
+    /// Postgres the tables get a schema of their own ([`SCHEMA`]).
     ///
     /// # Errors
     ///
@@ -130,6 +137,9 @@ impl AnalyticsStore {
                 .execute(&self.pool)
                 .await
                 .map_err(StoreError::query("set the analytics file to vacuum"))?;
+        }
+        if self.backend == Backend::Postgres {
+            schema::prepare(&self.pool).await?;
         }
         let shipped = match self.backend {
             Backend::Sqlite => &SQLITE_MIGRATIONS,
@@ -227,14 +237,11 @@ impl AnalyticsStore {
     /// [`StoreError::Query`].
     pub async fn table_rows(&self) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
         let mut rows = std::collections::BTreeMap::new();
-        for table in maintain::TABLES.iter().map(|table| table.name).chain([
-            "analytics_cursor",
-            "analytics_activity",
-            "analytics_schedule_windows",
-            "analytics_rollups",
-            "analytics_blocklist_pins",
-            "analytics_reads",
-        ]) {
+        for table in maintain::TABLES
+            .iter()
+            .map(|table| table.name)
+            .chain(schema::OTHER_TABLES)
+        {
             let sql = sqlx::AssertSqlSafe(format!("SELECT COUNT(*) AS n FROM {table}"));
             let count = sqlx::query(sql)
                 .fetch_one(&self.pool)

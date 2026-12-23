@@ -189,7 +189,22 @@ default.
 ## Analytics partitions
 
 The analytics store (`[analytics] database_url`, the main database when
-unset) keeps per-hour tables (`analytics_dns_hourly`,
+unset) lives in the schema `acequia_analytics`, created at startup; tables
+an earlier build left in the default schema are moved there. The role needs
+`CREATE` on the database for that, or the schema made beforehand. To keep
+analytics away from the directory's tables, give it a role of its own and
+put that role in `[analytics] database_url`:
+
+```sql
+CREATE ROLE acequia_analytics LOGIN PASSWORD '…';
+CREATE SCHEMA acequia_analytics AUTHORIZATION acequia_analytics;
+```
+
+Do this before analytics is first used: tables already there belong to the
+main role, and only their owner can change them. `pg_dump` of the database
+includes the schema.
+
+The store keeps per-hour tables (`analytics_dns_hourly`,
 `analytics_dns_list_hourly`, `analytics_dns_override_hourly`) and per-day
 ones (`analytics_dns_daily`, `analytics_dns_list_daily`,
 `analytics_dns_override_daily`, `analytics_dns_device_daily`,

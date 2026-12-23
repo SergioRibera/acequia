@@ -368,7 +368,7 @@ impl AnalyticsStore {
         let rows = sqlx::query(
             "SELECT CAST(c.relname AS TEXT) AS name FROM pg_inherits i \
              JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent \
-             WHERE p.relname = $1",
+             WHERE p.relname = $1 AND pg_table_is_visible(p.oid)",
         )
         .bind(table.name)
         .fetch_all(&self.pool)
