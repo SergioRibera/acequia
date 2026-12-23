@@ -260,3 +260,64 @@ async fn only_the_relay_works_at_first() {
     lab.beta.kill();
     lab.control.stop().await;
 }
+
+/// Traffic nobody answers over a path that loses one packet in ten per
+/// link: the case most easily taken for a dead path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, needs CAP_NET_ADMIN: run with `just latency-lab`"]
+async fn a_lossy_path_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::start(dir.path()).await;
+    lab.restart().await;
+    let stop = Arc::new(AtomicBool::new(false));
+    let servers = serve(lab.beta.pid, Arc::clone(&stop));
+    lab.first().await.expect("a direct answer");
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let before = packets();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    eprintln!(
+        "LAB packets of an idle device in 60 s: {}",
+        packets() - before
+    );
+
+    for (node, n) in [(&lab.alpha, 1), (&lab.beta, 2)] {
+        let (outer, inner) = (format!("v{n}o"), format!("v{n}n"));
+        let lossy = ["root", "netem", "delay", DELAY, "loss", "10%"];
+        run(
+            "tc",
+            &[&["qdisc", "replace", "dev", &outer][..], &lossy[..]].concat(),
+        );
+        in_ns(
+            node.pid,
+            &[&["tc", "qdisc", "replace", "dev", &inner][..], &lossy[..]].concat(),
+        );
+    }
+    let quiet = SocketAddr::new(lab.echo.ip(), UDP_PORT + 1);
+    let sink = mesh::on_ns_thread(lab.beta.pid, move || {
+        std::net::UdpSocket::bind(quiet).unwrap()
+    })
+    .join()
+    .unwrap();
+    let timed_out = |node: &Node| node.logs().matches("peer timed out").count();
+    let before = timed_out(&lab.alpha) + timed_out(&lab.beta);
+    mesh::in_ns_thread(lab.alpha.pid, move || {
+        let socket = std::net::UdpSocket::bind("[::]:0").unwrap();
+        for _ in 0..3000 {
+            socket.send_to(b"one way", quiet).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    })
+    .await;
+    drop(sink);
+    let dropped = timed_out(&lab.alpha) + timed_out(&lab.beta) - before;
+    eprintln!("LAB sessions given up in 60 s of one-way traffic at 10% loss per link: {dropped}");
+
+    stop.store(true, Ordering::Relaxed);
+    for server in servers {
+        server.join().unwrap();
+    }
+    lab.alpha.kill();
+    lab.beta.kill();
+    lab.control.stop().await;
+}
