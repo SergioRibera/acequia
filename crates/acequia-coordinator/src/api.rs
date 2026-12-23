@@ -16,7 +16,7 @@
 //! as `docs/api/openapi.json`.
 
 pub(crate) mod analytics;
-mod client;
+pub(crate) mod client;
 pub use client::ForwardedHeader;
 mod limits;
 pub(crate) mod routes;
