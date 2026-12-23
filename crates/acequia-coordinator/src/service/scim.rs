@@ -25,6 +25,7 @@ pub use groups::MapTo;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use acequia_core::control::admin::EventType;
 use acequia_core::{GroupId, LocalId, ScimToken, TokenVerifier, UserId};
@@ -331,6 +332,22 @@ pub struct ScimEvent {
     pub detail: String,
     /// Devices that lost or got back their access.
     pub devices: u32,
+}
+
+impl ScimEvent {
+    /// An id that sorts after those given before it: a synchronisation
+    /// records many events within the second `at` tells apart.
+    fn next_id() -> Result<LocalId, Error> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let mut id = *LocalId::random().map_err(Error::Randomness)?.as_bytes();
+        let nanos = u64::try_from(nanos).unwrap_or(u64::MAX).to_be_bytes();
+        for (byte, time) in id.iter_mut().zip(nanos) {
+            *byte = time;
+        }
+        Ok(LocalId::from(id))
+    }
 }
 
 /// Why a directory call was refused.
@@ -722,8 +739,8 @@ impl<C: Clock> Coordinator<C> {
             detail: detail.into(),
             devices,
         };
-        let id = LocalId::random().map_err(Error::Randomness)?;
-        tx.insert_scim_event(self.org, id, &event).await?;
+        tx.insert_scim_event(self.org, ScimEvent::next_id()?, &event)
+            .await?;
         Ok(())
     }
 

@@ -572,7 +572,7 @@ impl Tx {
     ) -> Result<Vec<ScimEvent>, StoreError> {
         sqlx::query(
             "SELECT at, kind, subject, detail, devices FROM scim_events WHERE org = $1 \
-             ORDER BY at DESC, id LIMIT $2",
+             ORDER BY at DESC, id DESC LIMIT $2",
         )
         .bind(org_blob(org))
         .bind(i64::from(limit))
