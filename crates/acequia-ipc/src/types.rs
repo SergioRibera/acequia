@@ -199,6 +199,15 @@ pub enum Request {
     /// Whether the device's person is suspended in the active network
     /// ([`Reply::Suspension`]).
     Suspension,
+    /// Whether the local network stays reachable while an exit node is in
+    /// use ([`Reply::LocalNetwork`]).
+    LocalNetwork,
+    /// Keep the local network reachable while an exit node is in use, or
+    /// send that traffic into the tunnel too. Kept for every network.
+    SetLocalNetwork {
+        /// Reachable.
+        allowed: bool,
+    },
 }
 
 impl Request {
@@ -219,7 +228,8 @@ impl Request {
             | Self::Diagnostics(_)
             | Self::Updates
             | Self::Reauthentication
-            | Self::Suspension => Access::Read,
+            | Self::Suspension
+            | Self::LocalNetwork => Access::Read,
             Self::Login(_)
             | Self::Join(_)
             | Self::Enrollment(_)
@@ -229,6 +239,7 @@ impl Request {
             | Self::Down
             | Self::Logout
             | Self::SetPreferences(_)
+            | Self::SetLocalNetwork { .. }
             | Self::SwitchNetwork { .. }
             | Self::CancelSwitch
             | Self::RenameNetwork { .. }
@@ -323,6 +334,8 @@ impl Request {
             Self::InstallUpdate { .. } => "install-update",
             Self::Reauthentication => "reauthentication",
             Self::Suspension => "suspension",
+            Self::LocalNetwork => "local-network",
+            Self::SetLocalNetwork { .. } => "set-local-network",
         }
     }
 }
@@ -804,6 +817,19 @@ pub enum Reply {
     Reauthentication(Reauthentication),
     /// For [`Request::Suspension`].
     Suspension(Suspension),
+    /// For [`Request::LocalNetwork`].
+    LocalNetwork(LocalNetwork),
+}
+
+/// The network the device is connected to while an exit node is in use:
+/// its private addresses only, public ones always go through the tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalNetwork {
+    /// Its devices (printers, file servers, the router) are reachable.
+    pub allowed: bool,
+    /// [`Request::SetLocalNetwork`] works here: not on a phone, whose
+    /// system sends everything into the tunnel.
+    pub adjustable: bool,
 }
 
 /// Counters of the tunnel since it came up, for `acequia status
@@ -1548,6 +1574,10 @@ mod tests {
         assert_eq!(Request::SetOperator { user: None }.access(), Access::Admin);
         assert_eq!(
             Request::SetPreferences(PreferencesUpdate::default()).access(),
+            Access::Change
+        );
+        assert_eq!(
+            Request::SetLocalNetwork { allowed: true }.access(),
             Access::Change
         );
         assert_eq!(

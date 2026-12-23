@@ -660,7 +660,9 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::CheckUpdates
             | Request::InstallUpdate { .. }
             | Request::Reauthentication
-            | Request::Suspension => Err(IpcError::Malformed),
+            | Request::Suspension
+            | Request::LocalNetwork
+            | Request::SetLocalNetwork { .. } => Err(IpcError::Malformed),
         }
     }
 

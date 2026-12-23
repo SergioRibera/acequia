@@ -312,6 +312,15 @@ pub enum ExitCommand {
     },
     /// Send internet traffic directly again.
     Off,
+    /// Whether printers, file servers and other devices of the network
+    /// this computer is connected to stay reachable while an exit node is
+    /// in use. Only private addresses: public ones always go through the
+    /// exit node.
+    LocalNetwork {
+        /// `true` (the default) or `false`; omit to show it.
+        #[arg(action = clap::ArgAction::Set)]
+        allow: Option<bool>,
+    },
     /// Offer this device as an exit node; a network admin approves it.
     /// Needs `[exit] enabled = true` in the service configuration.
     Advertise {
@@ -607,6 +616,20 @@ fn exit(client: &Client, command: ExitCommand) -> Result<String, CliError> {
         ExitCommand::Off => {
             select(ExitNode::None)?;
             Ok("internet traffic goes directly\n".to_owned())
+        }
+        ExitCommand::LocalNetwork { allow } => {
+            if let Some(allowed) = allow {
+                expect_done(&client.request(&Request::SetLocalNetwork { allowed })?)?;
+            }
+            match client.request(&Request::LocalNetwork)? {
+                Reply::LocalNetwork(local) if local.allowed => {
+                    Ok("the local network stays reachable through an exit node\n".to_owned())
+                }
+                Reply::LocalNetwork(_) => {
+                    Ok("the local network is not reachable through an exit node\n".to_owned())
+                }
+                _ => Err(CliError::UnexpectedReply),
+            }
         }
         ExitCommand::Advertise { region } => {
             exit_admin(client, AdminCall::ExitAdvertise { region })?;
@@ -1140,6 +1163,20 @@ mod tests {
             } if exit == "exit-fra"
         ));
         assert!(Cli::try_parse_from(["acequia", "exit", "advertise"]).is_err());
+        for (args, expected) in [
+            (vec!["acequia", "exit", "local-network"], None),
+            (
+                vec!["acequia", "exit", "local-network", "false"],
+                Some(false),
+            ),
+        ] {
+            assert!(matches!(
+                Cli::parse_from(args).command,
+                Command::Exit {
+                    command: ExitCommand::LocalNetwork { allow }
+                } if allow == expected
+            ));
+        }
     }
 
     #[test]

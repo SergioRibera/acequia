@@ -48,8 +48,9 @@ use acequia_dns::{MeshDomains, ResolverConfig};
 use acequia_ipc::diagnostics::{BuildInfo, PlatformInfo, ProcessExit, crash};
 use acequia_ipc::tunnel::{ADMIN_WAIT, AppMessage, CHANGE_WAIT, RESOLVE_WAIT, StartOptions};
 use acequia_ipc::{
-    Event, ExitUse, InvitePreview, IpcError, LoginState, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES,
-    MAX_PEERS_PAGE, Reply, Request, Response, SwitchConfirmation, Topics, TunnelState, codec,
+    Event, ExitUse, InvitePreview, IpcError, LocalNetwork, LoginState, MAX_ADMIN_REQUEST_BYTES,
+    MAX_LOG_LINES, MAX_PEERS_PAGE, Reply, Request, Response, SwitchConfirmation, Topics,
+    TunnelState, codec,
 };
 use acequia_session::{CoordinatorResolver, SocketHook};
 use istmo_vpn::IpPrefix;
@@ -673,6 +674,13 @@ impl TunnelNode {
                 Ok(Reply::Reauthentication(self.shared.reauthentication()))
             }
             Request::Suspension => Ok(Reply::Suspension(self.shared.suspension())),
+            Request::LocalNetwork => Ok(Reply::LocalNetwork(LocalNetwork {
+                allowed: false,
+                adjustable: false,
+            })),
+            Request::SetLocalNetwork { .. } => Err(IpcError::Invalid(
+                "a phone's system sends everything into the tunnel".to_owned(),
+            )),
             Request::AnalyticsPreview => Ok(Reply::AnalyticsPreview(Box::new(
                 self.shared.analytics().preview(),
             ))),

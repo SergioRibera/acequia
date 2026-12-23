@@ -114,6 +114,9 @@ pub trait Backend {
     fn set_connected(&self, up: bool) -> Pending<()>;
     fn exit_nodes_available(&self) -> Pending<Vec<ExitChoice>>;
     fn set_exit_node(&self, exit: Option<DeviceId>) -> Pending<()>;
+    /// Whether the local network's private addresses stay reachable while
+    /// an exit node is in use; `None` when this device cannot choose.
+    fn local_network(&self) -> Pending<Option<bool>>;
     fn set_local_network(&self, allowed: bool) -> Pending<()>;
     fn dns(&self) -> Pending<DnsInfo>;
     fn set_dns_enabled(&self, enabled: bool) -> Pending<()>;

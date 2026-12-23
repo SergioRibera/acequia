@@ -32,9 +32,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use acequia_core::control::admin::AdminCall;
 use acequia_ipc::{
-    ADMIN_TIMEOUT, Access, InvitePreview, IpcError, Join, MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES,
-    MAX_MESSAGE_BYTES, MAX_PEERS_PAGE, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Reply, Request,
-    Response, Topics, codec,
+    ADMIN_TIMEOUT, Access, InvitePreview, IpcError, Join, LocalNetwork, MAX_ADMIN_REQUEST_BYTES,
+    MAX_LOG_LINES, MAX_MESSAGE_BYTES, MAX_PEERS_PAGE, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Reply,
+    Request, Response, Topics, codec,
 };
 use acequia_session::CoordinatorResolver;
 use acequia_tunnel::account::LoginCommand;
@@ -266,6 +266,11 @@ impl IpcHandler {
                 Ok(Reply::Reauthentication(self.shared.reauthentication()))
             }
             Request::Suspension => Ok(Reply::Suspension(self.shared.suspension())),
+            Request::LocalNetwork => Ok(Reply::LocalNetwork(LocalNetwork {
+                allowed: self.shared.local_network(),
+                adjustable: true,
+            })),
+            Request::SetLocalNetwork { allowed } => self.change(Change::SetLocalNetwork(allowed)),
             Request::AnalyticsPreview => Ok(Reply::AnalyticsPreview(Box::new(
                 self.shared.analytics().preview(),
             ))),

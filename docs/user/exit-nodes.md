@@ -24,6 +24,24 @@ traffic until it is back. On Linux with strict reverse path filtering,
 set `[exit] loosen_rp_filter = true` or the coordinator connection breaks
 while an exit node is in use (the service warns).
 
+### The network you are connected to
+
+Public addresses always go through the exit node, whatever the Wi-Fi or
+cable network you are on claims as its own. Its private addresses
+(printers, file servers, the router) stay reachable directly by default.
+Switch it off on a network you do not trust: "Access to my local network"
+on the exit node screen, or
+
+```sh
+acequia exit local-network          # how it is now
+acequia exit local-network false    # everything goes through the exit node
+```
+
+The choice holds for every saved network until you change it. With it off on
+Linux, the private ranges of containers and virtual machines on the computer
+go through the exit node too, so they stop being reachable meanwhile. Phones
+have no such switch: their system sends everything into the tunnel.
+
 ## Offering one (Linux; macOS preview)
 
 On the server that will forward:

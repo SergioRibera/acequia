@@ -123,8 +123,7 @@ impl MockConfig {
     /// Every feature the real backend does not offer yet missing.
     #[must_use]
     pub const fn as_service(self) -> Self {
-        self.without(Feature::LocalNetwork)
-            .without(Feature::RequestAccess)
+        self.without(Feature::RequestAccess)
             .without(Feature::RequestUnblock)
             .without(Feature::ApproveMembers)
             .without(Feature::AskUpdate)
@@ -1879,6 +1878,10 @@ impl Backend for MockBackend {
                 exit.and_then(|id| w.exit_choices.iter().find(|c| c.id == id).cloned());
             Ok(())
         })
+    }
+
+    fn local_network(&self) -> Pending<Option<bool>> {
+        self.read(|w| Some(w.local_network))
     }
 
     fn set_local_network(&self, allowed: bool) -> Pending<()> {
@@ -3781,6 +3784,11 @@ impl MockWorld<'_> {
     /// The switch under way, as the service reports it.
     pub fn switch(&mut self, switch: Option<SwitchProgress>) {
         self.0.switch = switch;
+    }
+    /// Whether the local network stays reachable through an exit node.
+    #[must_use]
+    pub const fn local_network(&self) -> bool {
+        self.0.local_network
     }
     /// Networks removed so far, with whether the coordinator was asked.
     #[must_use]

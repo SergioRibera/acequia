@@ -877,7 +877,12 @@ impl Component for ExitNodeScreen {
         let backend = use_backend();
         let choices = use_live_load(|b| b.exit_nodes_available());
         let mut confirm = use_state(|| None::<ExitChoice>);
-        let mut local = use_state(|| true);
+        let chosen = use_live_load(|b| b.local_network());
+        // What was just pressed, until the service has it.
+        let mut pressed = use_state(|| None::<bool>);
+        let local = pressed
+            .read()
+            .or_else(|| chosen.state.read().ready().copied().flatten());
         let busy = use_state(|| false);
         let current = store
             .status
@@ -959,7 +964,9 @@ impl Component for ExitNodeScreen {
                     lead(t!("network-choose-where-your-internet-traffic-goes"), p).into_element(),
                     rows(p, items).into_element(),
                 ];
-                if backend.offers(Feature::LocalNetwork) {
+                if let Some(on) = local
+                    && backend.offers(Feature::LocalNetwork)
+                {
                     out.push(
                         card(p)
                             .child(
@@ -967,17 +974,14 @@ impl Component for ExitNodeScreen {
                                     IconName::Home,
                                     t!("network-access-to-my-local-network"),
                                 )
-                                .trailing(Trailing::Toggle {
-                                    on: *local.read(),
-                                    locked: false,
-                                })
+                                .trailing(Trailing::Toggle { on, locked: false })
                                 .on_press(move || {
-                                    let next = !*local.read();
-                                    local.set(next);
+                                    let next = !on;
+                                    pressed.set(Some(next));
                                     let future = backend.set_local_network(next);
                                     crate::ui::store::detach(async move {
                                         if let Err(e) = future.await {
-                                            local.set(!next);
+                                            pressed.set(Some(on));
                                             store.snack(Snack::error(
                                                 "lan",
                                                 t!("network-couldn-t-change-it", e = e),

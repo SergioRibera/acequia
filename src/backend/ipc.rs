@@ -749,15 +749,15 @@ impl Backend for IpcBackend {
     /// have no call yet (see each method that answers `Unavailable`).
     fn offers(&self, feature: Feature) -> bool {
         match feature {
-            Feature::LocalNetwork
-            | Feature::RequestAccess
+            Feature::RequestAccess
             | Feature::RequestUnblock
             | Feature::ApproveMembers
             | Feature::AskUpdate
             | Feature::InstallService
             | Feature::EditIdentityProviders
             | Feature::Federation => false,
-            Feature::Integrations
+            Feature::LocalNetwork
+            | Feature::Integrations
             | Feature::Analytics
             | Feature::SuspendUser
             | Feature::IdentityProviders => true,
@@ -1071,8 +1071,19 @@ impl Backend for IpcBackend {
         }))
     }
 
-    fn set_local_network(&self, _allowed: bool) -> Pending<()> {
-        unavailable()
+    fn local_network(&self) -> Pending<Option<bool>> {
+        let call = self.call(Request::LocalNetwork);
+        Box::pin(async move {
+            // A service that predates the choice drops the request.
+            Ok(match call.await {
+                Ok(Reply::LocalNetwork(local)) if local.adjustable => Some(local.allowed),
+                _ => None,
+            })
+        })
+    }
+
+    fn set_local_network(&self, allowed: bool) -> Pending<()> {
+        self.done(Request::SetLocalNetwork { allowed })
     }
 
     fn dns(&self) -> Pending<DnsInfo> {

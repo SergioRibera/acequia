@@ -2200,7 +2200,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 [[package]]
 name = "istmo-build"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=6d1e86364378ddcecd758481f35e993f356ba90a#6d1e86364378ddcecd758481f35e993f356ba90a"
+source = "git+https://github.com/SergioRibera/istmo?rev=085fe6b88d68f438cd119c6a5c54c738b8f18ddb#085fe6b88d68f438cd119c6a5c54c738b8f18ddb"
 dependencies = [
  "embed-resource",
  "globset",
@@ -2218,7 +2218,7 @@ dependencies = [
 [[package]]
 name = "istmo-core"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=6d1e86364378ddcecd758481f35e993f356ba90a#6d1e86364378ddcecd758481f35e993f356ba90a"
+source = "git+https://github.com/SergioRibera/istmo?rev=085fe6b88d68f438cd119c6a5c54c738b8f18ddb#085fe6b88d68f438cd119c6a5c54c738b8f18ddb"
 dependencies = [
  "flume 0.11.1",
  "futures-core",
@@ -2233,7 +2233,7 @@ dependencies = [
 [[package]]
 name = "istmo-macros"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=6d1e86364378ddcecd758481f35e993f356ba90a#6d1e86364378ddcecd758481f35e993f356ba90a"
+source = "git+https://github.com/SergioRibera/istmo?rev=085fe6b88d68f438cd119c6a5c54c738b8f18ddb#085fe6b88d68f438cd119c6a5c54c738b8f18ddb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2243,7 +2243,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=6d1e86364378ddcecd758481f35e993f356ba90a#6d1e86364378ddcecd758481f35e993f356ba90a"
+source = "git+https://github.com/SergioRibera/istmo?rev=085fe6b88d68f438cd119c6a5c54c738b8f18ddb#085fe6b88d68f438cd119c6a5c54c738b8f18ddb"
 dependencies = [
  "block2",
  "flume 0.11.1",
@@ -2265,7 +2265,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins-schema"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=6d1e86364378ddcecd758481f35e993f356ba90a#6d1e86364378ddcecd758481f35e993f356ba90a"
+source = "git+https://github.com/SergioRibera/istmo?rev=085fe6b88d68f438cd119c6a5c54c738b8f18ddb#085fe6b88d68f438cd119c6a5c54c738b8f18ddb"
 dependencies = [
  "istmo-build",
 ]
@@ -2273,7 +2273,7 @@ dependencies = [
 [[package]]
 name = "istmo-vpn"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=6d1e86364378ddcecd758481f35e993f356ba90a#6d1e86364378ddcecd758481f35e993f356ba90a"
+source = "git+https://github.com/SergioRibera/istmo?rev=085fe6b88d68f438cd119c6a5c54c738b8f18ddb#085fe6b88d68f438cd119c6a5c54c738b8f18ddb"
 dependencies = [
  "async-io",
  "core-foundation",

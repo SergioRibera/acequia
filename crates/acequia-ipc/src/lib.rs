@@ -54,8 +54,8 @@ pub use session_end::SessionEnd;
 pub use types::{
     Access, BlocklistStatus, CoordinatorTarget, Dials, DnsStats, DnsStatus, Drops, EnrollRequest,
     EnrollTarget, EnrollmentView, Event, ExitNode, ExitNodeInfo, ExitServing, ExitStatus, ExitUse,
-    InvitePreview, IpcError, Join, JoinError, LockedAction, Login, LoginStartRequest, LoginState,
-    MAX_NETWORKS, Membership, NetmapInfo, NetworkError, NetworkInfo, NetworkLabel,
+    InvitePreview, IpcError, Join, JoinError, LocalNetwork, LockedAction, Login, LoginStartRequest,
+    LoginState, MAX_NETWORKS, Membership, NetmapInfo, NetworkError, NetworkInfo, NetworkLabel,
     NetworkLabelError, NetworkState, Networks, OperatorName, OperatorNameError, PathCounts,
     PeerInfo, PeerPage, PeerPath, PinMismatch, Pong, PostureState, Preferences, PreferencesUpdate,
     Reply, Request, Response, SelfDevice, SessionState, Status, SwitchConfirmation, SwitchProgress,

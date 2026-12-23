@@ -141,6 +141,20 @@ pub struct UpdateFile {
     pub attempt: Option<SeenVersion>,
 }
 
+/// The `local-network` file: what the device's operator chose about the
+/// network it is connected to, in the state directory every network shares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalNetworkFile {
+    /// Its private addresses stay reachable while an exit node is in use.
+    pub allowed: bool,
+}
+
+impl Default for LocalNetworkFile {
+    fn default() -> Self {
+        Self { allowed: true }
+    }
+}
+
 /// A version and when it was first seen or tried.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeenVersion {
@@ -591,6 +605,27 @@ impl StateDir {
         write_file(&self.file(UPDATE), update)
     }
 
+    /// What was chosen about the local network, `None` before anything
+    /// was.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the file exists but cannot be used
+    /// ([`StateError::NewerVersion`] when a newer acequia wrote it).
+    pub fn local_network(&self) -> Result<Option<LocalNetworkFile>, StateError> {
+        optional(read_file(&self.file(LOCAL_NETWORK), MAX_SMALL_FILE))
+    }
+
+    /// Saves what was chosen about the local network.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`], or [`StateError::NewerVersion`] when a newer
+    /// acequia wrote the file (it is left as it is).
+    pub fn save_local_network(&self, chosen: LocalNetworkFile) -> Result<(), StateError> {
+        write_file(&self.file(LOCAL_NETWORK), &chosen)
+    }
+
     /// Forgets the identity, the device key, the netmap, the on-demand
     /// pairs, the coordinators, the next coordinator key and the DNS
     /// history (logout).
@@ -662,6 +697,10 @@ const ANALYTICS: Kind = Kind {
 const UPDATE: Kind = Kind {
     name: "update",
     magic: b"acequia-update v1\n",
+};
+const LOCAL_NETWORK: Kind = Kind {
+    name: "local-network",
+    magic: b"acequia-local-network v1\n",
 };
 
 /// The `on-demand` file: the pairs and the node that held them.

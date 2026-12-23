@@ -22,7 +22,7 @@ use acequia_core::golden::{self, Form};
 use acequia_core::{DeviceId, Netmap, OrgId, StaticKeypair};
 use acequia_tunnel::state::networks::{NetworkStore, SavedNetwork};
 use acequia_tunnel::state::{
-    AnalyticsFile, DnsHistoryFile, Identity, StateDir, StateError, UpdateFile,
+    AnalyticsFile, DnsHistoryFile, Identity, LocalNetworkFile, StateDir, StateError, UpdateFile,
 };
 use serde::de::DeserializeOwned;
 
@@ -217,6 +217,20 @@ fn update_files() {
 }
 
 #[test]
+fn local_network_files() {
+    check_file::<LocalNetworkFile>(
+        "local_network.hex",
+        "State file `local-network` (acequia-local-network v1).",
+        "local-network",
+        |state, chosen| state.save_local_network(*chosen).unwrap(),
+        |state, _| {
+            let chosen = state.local_network()?.unwrap_or_default();
+            state.save_local_network(chosen)
+        },
+    );
+}
+
+#[test]
 fn network_index_files() {
     check_file::<Vec<SavedNetwork>>(
         "networks_index.hex",
@@ -277,25 +291,28 @@ fn device_key_files() {
     .unwrap_or_else(|report| panic!("{report}"));
 }
 
+/// `act` refuses the file `name` a newer acequia wrote and leaves it as it
+/// was.
+fn check(name: &str, magic: &str, act: &dyn Fn(&StateDir) -> Result<(), StateError>) {
+    let newer = format!("{magic}\nwhatever a later layout holds");
+    let (_dir, state) = planted(name, newer.as_bytes());
+    let error = act(&state).unwrap_err();
+    assert!(
+        matches!(error, StateError::NewerVersion { found: 9, .. }),
+        "{name}: {error:?}"
+    );
+    assert_eq!(
+        fs::read(state.path().join(name)).unwrap(),
+        newer.as_bytes(),
+        "{name} was touched"
+    );
+}
+
 /// Files a newer acequia wrote are refused with a typed error and left
 /// byte for byte as they were, whatever this version would write there.
 #[test]
 fn newer_files_are_refused_and_left_untouched() {
     let device = DeviceId::new(golden::home(), acequia_core::LocalId::from([1; 16]));
-    let check = |name: &str, magic: &str, act: &dyn Fn(&StateDir) -> Result<(), StateError>| {
-        let newer = format!("{magic}\nwhatever a later layout holds");
-        let (_dir, state) = planted(name, newer.as_bytes());
-        let error = act(&state).unwrap_err();
-        assert!(
-            matches!(error, StateError::NewerVersion { found: 9, .. }),
-            "{name}: {error:?}"
-        );
-        assert_eq!(
-            fs::read(state.path().join(name)).unwrap(),
-            newer.as_bytes(),
-            "{name} was touched"
-        );
-    };
     let read_identity = |state: &StateDir| state.identity().map(drop);
     let write_identity = |state: &StateDir| {
         let generated = golden::generate::<Identity>(None);
@@ -379,6 +396,21 @@ fn newer_files_are_refused_and_left_untouched() {
         "networks/active",
         "acequia-active-network v9",
         &|state: &StateDir| NetworkStore::of(state).set_active(None),
+    );
+}
+
+/// So is the choice about the local network.
+#[test]
+fn a_newer_local_network_choice_is_left_untouched() {
+    check(
+        "local-network",
+        "acequia-local-network v9",
+        &|state: &StateDir| state.local_network().map(drop),
+    );
+    check(
+        "local-network",
+        "acequia-local-network v9",
+        &|state: &StateDir| state.save_local_network(LocalNetworkFile::default()),
     );
 }
 

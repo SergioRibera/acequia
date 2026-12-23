@@ -307,3 +307,5 @@ EventType::UserSuspended 010a3b0161016101011200010161
 EventType::UserReactivated 010a3b0161016101011300010161
 EventType::ScimFailing 010a3b0161016101011400010161
 AdminCall::IdentityProviders 010a5b
+Request::LocalNetwork 0125
+Request::SetLocalNetwork 012601

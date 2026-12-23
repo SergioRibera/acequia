@@ -280,6 +280,84 @@ fn bypass_rules(pid: u32) -> usize {
         .count()
 }
 
+/// The route guard's IPv4 policy rules in `pid`'s namespace (istmo's
+/// default priorities).
+fn guard_rules(pid: u32) -> usize {
+    ip(pid, &["rule", "show"])
+        .lines()
+        .filter(|line| {
+            ["5110:", "5111:", "5112:"]
+                .iter()
+                .any(|p| line.starts_with(p))
+        })
+        .count()
+}
+
+/// With the local network reachable: the mesh aliases, the four private
+/// ranges and everything else.
+const GUARD_RULES: usize = 6;
+
+/// The client's network turns out to be hostile: it gives the client an
+/// address in the internet server's range and pushes routes to the public
+/// server and into the mesh's aliases. Everything still goes through the
+/// exit node, and the printer stays reachable until the person says no.
+async fn a_hostile_local_network_gets_nothing(client: &Node) {
+    let printer = "192.168.77.9";
+    let claimed = ["198.51.100.2", "192.0.2.1", "100.127.255.7"];
+    for args in [
+        "addr add 198.51.100.77/24 dev v4n",
+        "addr add 192.168.77.2/24 dev v4n",
+        "route add 192.0.2.1/32 via 10.4.0.1 dev v4n",
+        "route add 100.127.255.0/24 via 10.4.0.1 dev v4n",
+    ] {
+        ip(client.pid, &args.split(' ').collect::<Vec<_>>());
+    }
+    let main = ip(client.pid, &["route", "show", "table", "main"]);
+    for prefix in ["198.51.100.0/24", "192.0.2.1", "100.127.255.0/24"] {
+        assert!(
+            main.lines()
+                .any(|route| route.starts_with(prefix) && route.contains("dev v4n")),
+            "the network claims {prefix}: {main}"
+        );
+    }
+    let device = |target: &str| ip(client.pid, &["route", "get", target]);
+    for target in claimed {
+        assert!(device(target).contains("dev aq"), "{}", device(target));
+    }
+    assert!(device(printer).contains("dev v4n"), "{}", device(printer));
+    assert_eq!(
+        seen_from(
+            client,
+            SocketAddr::new(INTERNET4.into(), ECHO_PORT),
+            Duration::from_secs(2)
+        )
+        .await,
+        Some(IpAddr::V4(EXIT_UPLINK4)),
+        "the server the network claims must see the exit node\n{}",
+        client.logs()
+    );
+
+    assert_eq!(
+        client.cli(&["exit", "local-network", "false"]).await,
+        "the local network is not reachable through an exit node\n"
+    );
+    assert!(device(printer).contains("dev aq"), "{}", device(printer));
+    assert_eq!(
+        client.cli(&["exit", "local-network", "true"]).await,
+        "the local network stays reachable through an exit node\n"
+    );
+    assert!(device(printer).contains("dev v4n"), "{}", device(printer));
+
+    for args in [
+        "route del 100.127.255.0/24 dev v4n",
+        "route del 192.0.2.1/32 dev v4n",
+        "addr del 192.168.77.2/24 dev v4n",
+        "addr del 198.51.100.77/24 dev v4n",
+    ] {
+        ip(client.pid, &args.split(' ').collect::<Vec<_>>());
+    }
+}
+
 /// Waits until the socket bypass's table in `pid`'s namespace holds the
 /// default route through `gateway`.
 async fn bypass_table_until(node: &Node, gateway: &str) {
@@ -701,6 +779,8 @@ async fn internet_traffic_goes_through_an_exit_node() {
         );
     }
 
+    a_hostile_local_network_gets_nothing(&client).await;
+
     // The physical default route moves to another gateway: the bypass
     // follows it and the control session, the data plane and the exit
     // node keep working.
@@ -749,6 +829,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
     )
     .await;
 
+    assert_eq!(guard_rules(client.pid), GUARD_RULES);
     // A crash leaves the rules behind; the next start removes them before
     // the exit node, still selected, installs them once again.
     client.crash();
@@ -765,6 +846,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
         "{}",
         client.logs()
     );
+    assert_eq!(guard_rules(client.pid), GUARD_RULES);
     assert_eq!(
         bypass_rules(client.pid),
         3,
@@ -897,6 +979,7 @@ async fn internet_traffic_goes_through_an_exit_node() {
         "no coordinator host route"
     );
     assert_eq!(bypass_rules(client.pid), 0, "bypass rules removed");
+    assert_eq!(guard_rules(client.pid), 0, "guard rules removed");
     assert_eq!(rp_filter(client.pid, "all"), "1", "strict filtering back");
     assert_eq!(rp_filter(client.pid, "v4n"), "1", "strict filtering back");
     assert_eq!(

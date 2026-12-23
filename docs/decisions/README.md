@@ -207,6 +207,7 @@ In each table, oldest first.
 | 2026-12-15 | [Security review of exit forwarding](exit-nodes.md#12-15-security-review-of-exit-forwarding) |
 | 2026-12-15 | [Exit-node clients keep their own sockets out of the tunnel by socket, never by destination](exit-nodes.md#12-15-exit-node-clients-keep-their-own) |
 | 2026-12-15 | [`[exit] loosen_rp_filter` (default false) maps to istmo's `SocketBypassConfig::loosen_rp_filter`](exit-nodes.md#12-15-exit-loosen-rp-filter) |
+| 2026-12-23 | [With an exit node, the local network takes no public traffic out of the tunnel](exit-nodes.md#12-23-the-local-network-takes-no-public-traffic) |
 
 ### DNS and blocklists
 

@@ -55,12 +55,14 @@ pub fn answer_wait(request: &Request) -> Duration {
         | Request::InstallUpdate { .. }
         | Request::Reauthentication
         | Request::Suspension
+        | Request::LocalNetwork
         | Request::SetOperator { .. } => Duration::ZERO,
         Request::Up
         | Request::Down
         | Request::Login(_)
         | Request::Logout
         | Request::SetPreferences(_)
+        | Request::SetLocalNetwork { .. }
         | Request::SwitchNetwork { .. }
         | Request::CancelSwitch
         | Request::RenameNetwork { .. }

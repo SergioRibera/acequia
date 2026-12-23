@@ -103,8 +103,8 @@ use acequia_tunnel::blocklists::{BlocklistLimits, Blocklists};
 use acequia_tunnel::error_chain;
 use acequia_tunnel::mesh::Mesh;
 use acequia_tunnel::requests::{Answer, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
-use acequia_tunnel::state::DeviceKeys;
 use acequia_tunnel::state::networks::Standing;
+use acequia_tunnel::state::{DeviceKeys, LocalNetworkFile};
 use acequia_tunnel::status::StandingTold;
 use acequia_tunnel::update::Updates;
 use acequia_tunnel::view::ViewChanges;
@@ -166,6 +166,7 @@ pub(crate) enum Change {
     Logout,
     SetOperator(Option<OperatorName>),
     SetPreferences(PreferencesUpdate),
+    SetLocalNetwork(bool),
 }
 
 /// What the daemon task is asked to do.
@@ -252,6 +253,7 @@ impl Daemon {
             net,
         } = load_networks(&store)?;
         let prefs = load_prefs(&root, !saved.is_empty())?;
+        let local_network = root.local_network()?.unwrap_or_default();
         let (held, held_pairs) = held_view(&state, identity.as_ref());
         let operator = resolve_operator(prefs.operator.as_ref());
 
@@ -266,6 +268,7 @@ impl Daemon {
             logs,
             settings.state_dir.join(crate::CRASH_DIR),
         ));
+        shared.set_local_network(local_network.allowed);
 
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let runtime = Handle::current();
@@ -684,7 +687,8 @@ struct Node<D: DataPlane> {
     underlay: UnderlayBypass,
     /// Peers whose last endpoint report was empty: offline.
     offline: HashSet<DeviceId>,
-    tunnel: Option<Tunnel<D::Io>>,
+    /// Boxed: most of the size of the futures that hold the daemon.
+    tunnel: Option<Box<Tunnel<D::Io>>>,
     /// The netmap or the pairs changed since they were saved.
     dirty: bool,
     /// The coordinators last written to the active network's state.
@@ -841,6 +845,17 @@ impl<D: DataPlane> Node<D> {
                 .is_some_and(|switch| switch.deadline().is_some())
     }
 
+    /// Keeps the local network reachable through an exit node, or not, now
+    /// and in every network.
+    async fn set_local_network(&mut self, allowed: bool) -> Result<(), IpcError> {
+        self.root
+            .save_local_network(LocalNetworkFile { allowed })
+            .map_err(|error| failed(&error))?;
+        self.shared.set_local_network(allowed);
+        self.apply_exit().await;
+        Ok(())
+    }
+
     async fn change(&mut self, change: Change) -> Result<(), IpcError> {
         match change {
             Change::Up => {
@@ -933,6 +948,7 @@ impl<D: DataPlane> Node<D> {
                 }
                 Ok(())
             }
+            Change::SetLocalNetwork(allowed) => self.set_local_network(allowed).await,
         }
     }
 
@@ -1800,9 +1816,11 @@ impl<D: DataPlane> Node<D> {
         // A switch that left an exit node with the kill switch on keeps
         // internet blocked until its target is up.
         let hold = self.switch.as_ref().is_some_and(|switch| switch.hold);
+        let local_network = self.shared.local_network();
         let Some(exit) = self.net.exit_node else {
             let route = ExitRoute {
                 full_tunnel: hold,
+                local_network,
                 ..ExitRoute::default()
             };
             return (ExitUse::Direct, route);
@@ -1814,6 +1832,7 @@ impl<D: DataPlane> Node<D> {
         if !listed || self.offline.contains(&exit) {
             let route = ExitRoute {
                 full_tunnel: blocked,
+                local_network,
                 ..ExitRoute::default()
             };
             return (ExitUse::Unavailable { exit, blocked }, route);
@@ -1821,6 +1840,7 @@ impl<D: DataPlane> Node<D> {
         let route = ExitRoute {
             via: Some(exit),
             full_tunnel: true,
+            local_network,
             dns: Some(exit_resolver(exit)),
         };
         (ExitUse::Active { exit }, route)
@@ -1871,7 +1891,7 @@ impl<D: DataPlane> Node<D> {
         }
         let serving = self
             .tunnel
-            .as_ref()
+            .as_deref()
             .map(Tunnel::exit_serving)
             .unwrap_or_default();
         let mut notice = None;
@@ -1991,7 +2011,7 @@ impl<D: DataPlane> Node<D> {
         // Through an exit node every name goes to the stub, which sends it
         // on through the tunnel: nothing leaks to the local network's
         // resolvers.
-        let full_tunnel = self.tunnel.as_ref().is_some_and(Tunnel::full_tunnel);
+        let full_tunnel = self.tunnel.as_deref().is_some_and(Tunnel::full_tunnel);
         SystemDnsWanted {
             configure: self.settings.dns.system && self.net.accept_dns,
             default_route: self.settings.dns.default_route || full_tunnel,
@@ -2091,7 +2111,7 @@ impl<D: DataPlane> Node<D> {
                         tunnel.engine(),
                         tunnel.io(),
                     )));
-                self.tunnel = Some(tunnel);
+                self.tunnel = Some(Box::new(tunnel));
                 self.mesh.forget_allowed();
                 self.sync_allowed();
                 self.offer_relay();

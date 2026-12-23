@@ -26,8 +26,8 @@ use acequia_dns::{MeshDomains, Resolver, ResolverConfig, Server, ServerConfig, U
 use acequia_ipc::{ExitServing, SystemDns as SystemDnsState};
 use istmo_vpn::desktop::{
     Enforcement, Forwarding, ForwardingConfig, Interface, IpPrefix, Journal, LinkError, LinkSetup,
-    NetworkMonitor, Recovered, SocketBypass, SystemDns, TokioTunQueue, TokioTunReader,
-    TokioTunWriter, Tun, TunConfig, TunError,
+    NetworkMonitor, Recovered, RouteGuard, RouteGuardConfig, SocketBypass, SystemDns,
+    TokioTunQueue, TokioTunReader, TokioTunWriter, Tun, TunConfig, TunError,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -57,6 +57,10 @@ pub(crate) enum TunnelError {
     /// The tunnel's own sockets cannot be kept out of its default routes.
     #[error("cannot keep the tunnel's own sockets out of it")]
     Bypass(#[source] LinkError),
+    /// The local network's routes cannot be kept from taking traffic out
+    /// of the tunnel.
+    #[error("cannot keep the local network from taking the tunnel's traffic")]
+    Guard(#[source] LinkError),
     /// The DNS stub could not listen on the tunnel.
     #[error("cannot start the DNS stub")]
     Stub(#[source] acequia_dns::ServerError),
@@ -86,6 +90,7 @@ pub(crate) struct Journals {
     dns: Journal,
     forward: Journal,
     bypass: Journal,
+    guard: Journal,
 }
 
 impl From<&std::path::Path> for Journals {
@@ -95,6 +100,7 @@ impl From<&std::path::Path> for Journals {
             dns: Journal::at(state_dir.join("dns.journal")),
             forward: Journal::at(state_dir.join("forward.journal")),
             bypass: Journal::at(state_dir.join("bypass.journal")),
+            guard: Journal::at(state_dir.join("guard.journal")),
         }
     }
 }
@@ -102,8 +108,15 @@ impl From<&std::path::Path> for Journals {
 impl Journals {
     /// Undoes what a previous run left: routes and addresses on an
     /// interface that outlived it, bypass routes, the socket bypass's rules
-    /// and table, the system resolver's configuration.
+    /// and table, the route guard's, the system resolver's configuration.
     pub(crate) async fn recover(&self) {
+        // First, so the host's own routes work again while the rest goes.
+        if let Err(error) = RouteGuard::recover(&self.guard).await {
+            tracing::warn!(
+                error = %error_chain(&error),
+                "cannot undo the previous run's route guard"
+            );
+        }
         match LinkSetup::recover(&self.link).await {
             Ok(recovered) if recovered != Recovered::default() => tracing::info!(
                 addresses = recovered.addresses,
@@ -166,8 +179,29 @@ pub(crate) struct ExitRoute {
     /// The tunnel takes the default routes (an exit node in use, or the
     /// kill switch holding traffic while it is gone).
     pub(crate) full_tunnel: bool,
+    /// The private addresses of the network the host is connected to stay
+    /// outside the tunnel meanwhile.
+    pub(crate) local_network: bool,
     /// The resolver the stub forwards to instead of the system's.
     pub(crate) dns: Option<SocketAddr>,
+}
+
+/// What the local network may take from a tunnel holding the default
+/// routes: its private addresses when `allowed`, never a public one nor
+/// one of the tunnel's own routes.
+fn guard_config(link: &LinkConfig, allowed: bool) -> RouteGuardConfig {
+    let config = link
+        .routes()
+        .iter()
+        .filter(|route| !route.is_default())
+        .fold(RouteGuardConfig::default(), |config, route| {
+            config.tunnel(*route)
+        });
+    if allowed {
+        config.private_direct()
+    } else {
+        config
+    }
 }
 
 /// Prefixes of the devices an exit node forwards for: the IPv4 aliases it
@@ -249,6 +283,8 @@ pub(crate) struct Tunnel<I> {
     interface: Interface,
     journals: Journals,
     bypass: UnderlayBypass,
+    /// While the tunnel holds the default routes.
+    guard: Option<RouteGuard>,
     link: Option<LinkSetup>,
     link_config: LinkConfig,
     exit_route: ExitRoute,
@@ -326,6 +362,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             interface,
             journals: params.journals.clone(),
             bypass: params.bypass.clone(),
+            guard: None,
             link: Some(link),
             link_config,
             exit_route: ExitRoute::default(),
@@ -505,12 +542,10 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             route.full_tunnel,
         );
         self.exit_route = route;
-        if let Some(link) = &mut self.link
-            && config != self.link_config
-        {
-            link.update(&config).await.map_err(TunnelError::Link)?;
-            self.link_config = config;
+        if !self.exit_route.full_tunnel {
+            self.stop_guard().await;
         }
+        self.update_link(config).await?;
         if !self.exit_route.full_tunnel {
             self.bypass.stop().await;
         }
@@ -522,6 +557,46 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             "internet route changed"
         );
         Ok(())
+    }
+
+    /// Brings the link to `config`, and the route guard with its routes.
+    async fn update_link(&mut self, config: LinkConfig) -> Result<(), TunnelError> {
+        if let Some(link) = &mut self.link
+            && config != self.link_config
+        {
+            link.update(&config).await.map_err(TunnelError::Link)?;
+            self.link_config = config;
+        }
+        self.guard_routes().await
+    }
+
+    /// Keeps the local network's routes from taking traffic out of the
+    /// tunnel while it holds the default routes: follows the tunnel's
+    /// routes and whether the local network stays reachable.
+    async fn guard_routes(&mut self) -> Result<(), TunnelError> {
+        if !self.exit_route.full_tunnel {
+            return Ok(());
+        }
+        let config = guard_config(&self.link_config, self.exit_route.local_network);
+        if let Some(guard) = &mut self.guard {
+            return guard.update(config).await.map_err(TunnelError::Guard);
+        }
+        let guard = RouteGuard::new(&self.interface, config, self.journals.guard.clone())
+            .await
+            .map_err(TunnelError::Guard)?;
+        self.guard = Some(guard);
+        Ok(())
+    }
+
+    async fn stop_guard(&mut self) {
+        if let Some(guard) = self.guard.take()
+            && let Err(error) = guard.cleanup().await
+        {
+            tracing::warn!(
+                error = %error_chain(&error),
+                "cannot remove the route guard; the next start retries"
+            );
+        }
     }
 
     pub(crate) fn interface(&self) -> &str {
@@ -576,12 +651,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             Some(IpAddr::V4(STUB_ADDR)),
             self.exit_route.full_tunnel,
         );
-        if config != self.link_config
-            && let Some(link) = &mut self.link
-        {
-            link.update(&config).await.map_err(TunnelError::Link)?;
-            self.link_config = config;
-        }
+        self.update_link(config).await?;
         self.route_dns(domains, wanted).await;
         self.apply_upstreams(netmap, resolver);
         Ok(())
@@ -671,36 +741,28 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             Some(IpAddr::V4(STUB_ADDR)),
             self.exit_route.full_tunnel,
         );
-        if config != self.link_config
+        if config.addresses() != self.link_config.addresses()
             && let Some(link) = &mut self.link
         {
-            if config.addresses() != self.link_config.addresses() {
-                // The stub's address leaves first and comes back after
-                // the new alias, so the node's own alias comes first on the
-                // interface again: the source of its traffic. The old alias
-                // stays meanwhile, as Linux drops a device's IPv4 routes
-                // when its last IPv4 address goes.
-                let stub = IpAddr::V4(STUB_ADDR);
-                let bare = self
-                    .link_config
-                    .addresses()
-                    .iter()
-                    .filter(|prefix| !prefix.is_ipv6() && prefix.addr() != stub)
-                    .fold(
-                        LinkConfig::for_node(
-                            to.netmap,
-                            to.aliases,
-                            None,
-                            self.exit_route.full_tunnel,
-                        ),
-                        |bare, kept| bare.address(*kept),
-                    );
-                link.update(&bare).await.map_err(TunnelError::Link)?;
-                self.link_config = bare;
-            }
-            link.update(&config).await.map_err(TunnelError::Link)?;
-            self.link_config = config;
+            // The stub's address leaves first and comes back after
+            // the new alias, so the node's own alias comes first on the
+            // interface again: the source of its traffic. The old alias
+            // stays meanwhile, as Linux drops a device's IPv4 routes
+            // when its last IPv4 address goes.
+            let stub = IpAddr::V4(STUB_ADDR);
+            let bare = self
+                .link_config
+                .addresses()
+                .iter()
+                .filter(|prefix| !prefix.is_ipv6() && prefix.addr() != stub)
+                .fold(
+                    LinkConfig::for_node(to.netmap, to.aliases, None, self.exit_route.full_tunnel),
+                    |bare, kept| bare.address(*kept),
+                );
+            link.update(&bare).await.map_err(TunnelError::Link)?;
+            self.link_config = bare;
         }
+        self.update_link(config).await?;
         spawn_pumps(
             &mut self.pumps,
             &self.stop_pumps,
@@ -794,7 +856,18 @@ impl<I: PacketIo + 'static> Tunnel<I> {
             self.system_upstreams = read_upstreams(&applied.dns).await;
         }
         self.apply_upstreams(netmap, resolver);
-        event == TunnelEvent::Network && self.bypass.refresh().await
+        if event != TunnelEvent::Network {
+            return false;
+        }
+        if let Some(guard) = &mut self.guard
+            && let Err(error) = guard.refresh().await
+        {
+            tracing::warn!(
+                error = %error_chain(&error),
+                "cannot follow the host's routes; the local network may take traffic out of the tunnel"
+            );
+        }
+        self.bypass.refresh().await
     }
 
     fn apply_upstreams(&mut self, netmap: &Netmap, resolver: &Resolver) {
@@ -844,6 +917,7 @@ impl<I: PacketIo + 'static> Tunnel<I> {
                 );
             }
         }
+        self.stop_guard().await;
         if let Some(link) = self.link.take()
             && let Err(error) = link.cleanup().await
         {

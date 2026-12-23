@@ -241,6 +241,7 @@ pub struct Shared {
     unsettled: AtomicBool,
     reauthentication: RwLock<Reauthentication>,
     suspension: RwLock<Suspension>,
+    local_network: AtomicBool,
     resolver: Arc<Resolver>,
     dns_history: crate::dns_history::DnsHistory,
     analytics: Arc<crate::analytics::Analytics>,
@@ -282,6 +283,7 @@ impl Shared {
             unsettled: AtomicBool::new(false),
             reauthentication: RwLock::default(),
             suspension: RwLock::default(),
+            local_network: AtomicBool::new(true),
             resolver,
             dns_history,
             analytics,
@@ -410,6 +412,17 @@ impl Shared {
         if std::mem::replace(&mut *write(&self.reauthentication), state) != state {
             self.publish(&Event::Reauthentication(state), |topics| topics.state);
         }
+    }
+
+    /// Whether the local network stays reachable while an exit node is in
+    /// use, as the device's operator chose.
+    pub fn local_network(&self) -> bool {
+        self.local_network.load(Ordering::Relaxed)
+    }
+
+    /// Records what the device's operator chose about the local network.
+    pub fn set_local_network(&self, allowed: bool) {
+        self.local_network.store(allowed, Ordering::Relaxed);
     }
 
     /// Whether the device's person is suspended in the active network.

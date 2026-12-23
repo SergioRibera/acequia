@@ -216,19 +216,25 @@ fn approving_members_is_not_offered_without_the_coordinator() {
     assert!(!h.has("Aprobar a miembros con cuenta"), "{:?}", h.texts());
 }
 
-/// M13: no "Acceso a mi red local" switch while the service has no such
-/// setting.
+/// M13: the "Acceso a mi red local" switch, kept across visits; not there
+/// when the service has no such setting.
 #[test]
-fn local_network_access_is_not_offered_without_the_service() {
-    let h = Harness::new(service(Scenario::Member, Tab::Network, Route::ExitNode));
+fn local_network_access_is_switched_and_remembered() {
+    let screen = || service(Scenario::Member, Tab::Network, Route::ExitNode);
+    let mut h = Harness::new(screen());
+    assert!(h.has("Acceso a mi red local"), "{:?}", h.texts());
+    h.shot("M13-red-local");
+    h.click_toggle_of("Acceso a mi red local");
+    h.shot("M13-red-local-apagada");
+    let mut allowed = true;
+    h.backend.with_world(|w| allowed = w.local_network());
+    assert!(!allowed, "{:?}", h.texts());
+
+    let mut opts = screen();
+    opts.mock = opts.mock.without(Feature::LocalNetwork);
+    let h = Harness::new(opts);
     assert!(h.has("Exit node"), "{:?}", h.texts());
     assert!(!h.has("Acceso a mi red local"), "{:?}", h.texts());
-    let h = Harness::new(Opts {
-        mock: MockConfig::default(),
-        start: Some((Tab::Network, Route::ExitNode)),
-        ..Opts::default()
-    });
-    assert!(h.has("Acceso a mi red local"), "{:?}", h.texts());
 }
 
 /// O7: without an install call the screen points to the installer.

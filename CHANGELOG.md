@@ -29,7 +29,9 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 - **Access rules** over users, groups and devices, with ports, schedules
   and device checks, a preview of who gains or loses access, approval by a
   second administrator, history and undo.
-- **Exit nodes** with an optional kill switch, for desktops and phones.
+- **Exit nodes** with an optional kill switch, for desktops and phones. A
+  hostile Wi-Fi cannot take public traffic out of the tunnel by claiming
+  its addresses; access to the local network is a switch.
 - **DNS**: names of the network's devices, blocklists per group, and a
   history of blocked names that stays on the device.
 - **Apps** for the Linux desktop (tray) and Android, in English and
