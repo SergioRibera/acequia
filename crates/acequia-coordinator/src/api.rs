@@ -208,6 +208,7 @@ impl Fail {
             "token_invalid" => "Invalid API token",
             "token_expired" => "API token expired",
             "token_revoked" => "API token revoked",
+            "token_owner_suspended" => "The API token's creator is suspended",
             "ip_not_allowed" => "Client address not allowed",
             "scope_missing" => "Scope missing",
             "forbidden" => "Not allowed",
@@ -215,6 +216,7 @@ impl Fail {
             "method_not_allowed" => "Method not allowed",
             "name_taken" => "Name taken",
             "last_owner" => "Last owner",
+            "managed_by_scim" => "Managed by the directory",
             "idempotent_replay" => "Already done",
             "stale_base" => "Stale base version",
             "conflict" => "Conflict",
@@ -286,6 +288,8 @@ impl From<AdminError> for Fail {
                 .detail(format!("the policy is at version {current}")),
             AdminError::NameTaken => Self::new(StatusCode::CONFLICT, "name_taken"),
             AdminError::LastOwner => Self::new(StatusCode::CONFLICT, "last_owner"),
+            AdminError::ManagedByDirectory => Self::new(StatusCode::CONFLICT, "managed_by_scim")
+                .detail("change it in the organization's identity provider"),
             AdminError::Limited => Self::limited(Duration::from_secs(2)),
             AdminError::Internal => Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
             error @ (AdminError::Stale { .. }
@@ -565,6 +569,10 @@ async fn authenticate<C: Clock>(
                 ),
                 TokenRefusal::Revoked(id) => (
                     Fail::new(StatusCode::UNAUTHORIZED, "token_revoked"),
+                    Some(id),
+                ),
+                TokenRefusal::CreatorSuspended(id) => (
+                    Fail::new(StatusCode::UNAUTHORIZED, "token_owner_suspended"),
                     Some(id),
                 ),
                 TokenRefusal::IpNotAllowed(id) => {

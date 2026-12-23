@@ -26,7 +26,8 @@ use acequia_core::control::{
     LoginRejection, LoginReply, LoginRequest, LoginResponse, Lookup, LookupAnswer, LookupResult,
     NetmapAck, NetmapChunk, NetmapPayload, NextCoordinatorKey, NextDeviceKey, NextDeviceKeyAnswer,
     OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion, Reauthentication, RedeemInvite,
-    RelayOffer, RotateDeviceKey, ServerHello, ServerMessage, TransferId, encode_value, split,
+    RelayOffer, RotateDeviceKey, ServerHello, ServerMessage, Suspension, TransferId, encode_value,
+    split,
 };
 use acequia_core::{
     CoordinatorKey, DeviceId, DevicePublicKey, Netmap, NetmapVersion, OrgId, PostureReport,
@@ -143,8 +144,9 @@ enum Phase {
     /// Waiting for a registration or authentication.
     Identify,
     /// A device is registered or authenticated and waits for an admin's
-    /// approval, or for its person to prove it is theirs again: no netmap,
-    /// relay, endpoints or requests until then.
+    /// approval, for its person to prove it is theirs again or for their
+    /// suspension to be lifted: no netmap, relay, endpoints or requests
+    /// until then.
     Waiting(Box<Waiting>),
     /// A device is registered or authenticated.
     Streaming(Box<Streaming>),
@@ -157,6 +159,19 @@ enum WaitsFor {
     Approval,
     /// Its person proving it is theirs (or an admin renewing it).
     Proof,
+    /// Its person's suspension being lifted.
+    Reactivation,
+}
+
+impl WaitsFor {
+    /// What a node is told when this is over.
+    fn over(self) -> ServerMessage {
+        match self {
+            Self::Approval => ServerMessage::Approval(Approval::Approved),
+            Self::Proof => ServerMessage::Reauthentication(Reauthentication::default()),
+            Self::Reactivation => ServerMessage::Suspension(Suspension::default()),
+        }
+    }
 }
 
 /// State of a session whose device waits to be let in. Memory only.
@@ -1063,6 +1078,10 @@ impl<C: Clock + 'static> Session<C> {
                 self.wait(device, WaitsFor::Proof, budget, held);
                 self.tell_expired(device).await
             }
+            Ok(Admission::Suspended) => {
+                self.wait(device, WaitsFor::Reactivation, budget, held);
+                self.tell_suspended(device).await
+            }
             Ok(Admission::Rejected) => self.turned_away(AuthRejection::NotApproved).await,
             Ok(Admission::Gone) => self.turned_away(AuthRejection::Revoked).await,
             Err(error) => self.failed(&error).await,
@@ -1085,9 +1104,10 @@ impl<C: Clock + 'static> Session<C> {
         }));
     }
 
-    /// The streaming device expired: it loses the relay, its endpoints and
-    /// its netmap now, and keeps the session to be renewed over it.
-    async fn expire(&mut self) -> Flow {
+    /// The streaming device expired or its person was suspended: it loses
+    /// the relay, its endpoints and its netmap now, and keeps the session to
+    /// be let back in over it.
+    async fn put_out(&mut self, waits_for: WaitsFor) -> Flow {
         let Phase::Streaming(streaming) = &self.phase else {
             return Flow::Continue;
         };
@@ -1103,12 +1123,21 @@ impl<C: Clock + 'static> Session<C> {
                 .coordinator
                 .presence_end(&presence, crate::service::analytics::SessionEnd::Closed);
         }
-        self.wait(device, WaitsFor::Proof, budget, held);
-        self.tell_expired(device).await
+        self.wait(device, waits_for, budget, held);
+        match waits_for {
+            WaitsFor::Reactivation => self.tell_suspended(device).await,
+            WaitsFor::Proof | WaitsFor::Approval => self.tell_expired(device).await,
+        }
     }
 
-    /// Takes the netmap from an expired device (an empty one, so nodes of
-    /// any version drop their peers) and tells it why.
+    /// Takes the netmap from a suspended person's device and tells it why.
+    async fn tell_suspended(&mut self, device: DeviceId) -> Flow {
+        tracing::info!(session = %self.id, %device, "device's person is suspended");
+        let state = ServerMessage::Suspension(Suspension { suspended: true });
+        self.take_netmap(device, state).await
+    }
+
+    /// Takes the netmap from an expired device and tells it why.
     async fn tell_expired(&mut self, device: DeviceId) -> Flow {
         tracing::info!(session = %self.id, %device, "device expired; waiting for its person");
         let state = match self.shared.coordinator.upkeep(device).await {
@@ -1119,12 +1148,19 @@ impl<C: Clock + 'static> Session<C> {
             Err(error) => return self.failed(&error).await,
         };
         self.reauthentication = state;
+        self.take_netmap(device, ServerMessage::Reauthentication(state))
+            .await
+    }
+
+    /// Sends `why` and an empty netmap, so nodes of any version drop their
+    /// peers, and ends the pairs the device held.
+    async fn take_netmap(&mut self, device: DeviceId, why: ServerMessage) -> Flow {
         let ended = match &self.phase {
             Phase::Waiting(waiting) => waiting.held.iter().map(|pair| pair.peer).collect(),
             Phase::Hello | Phase::Identify | Phase::Streaming(_) => Vec::new(),
         };
         let mut messages = vec![
-            ServerMessage::Reauthentication(state),
+            why,
             ServerMessage::Snapshot(Box::new(Netmap::empty(device))),
         ];
         if !ended.is_empty() {
@@ -1213,7 +1249,8 @@ impl<C: Clock + 'static> Session<C> {
     }
 
     /// Looks again whether the waiting device was decided: streams once it
-    /// is approved or renewed, ends the session once it is turned away.
+    /// is let in, tells it when it waits for something else now and ends the
+    /// session once it is turned away.
     async fn recheck_approval(&mut self) -> Flow {
         let Phase::Waiting(waiting) = &self.phase else {
             return Flow::Continue;
@@ -1221,7 +1258,9 @@ impl<C: Clock + 'static> Session<C> {
         let device = waiting.device;
         let waits_for = waiting.waits_for;
         match self.shared.coordinator.admission(device).await {
-            Ok(Admission::Pending | Admission::Expired) => Flow::Continue,
+            Ok(Admission::Pending) => Flow::Continue,
+            Ok(Admission::Expired) => self.wait_instead(WaitsFor::Proof).await,
+            Ok(Admission::Suspended) => self.wait_instead(WaitsFor::Reactivation).await,
             Ok(Admission::Admitted) => {
                 let Phase::Waiting(waiting) = std::mem::replace(&mut self.phase, Phase::Identify)
                 else {
@@ -1229,11 +1268,7 @@ impl<C: Clock + 'static> Session<C> {
                 };
                 tracing::info!(session = %self.id, %device, ?waits_for, "device let in");
                 self.reauthentication = Reauthentication::default();
-                let let_in = match waits_for {
-                    WaitsFor::Approval => ServerMessage::Approval(Approval::Approved),
-                    WaitsFor::Proof => ServerMessage::Reauthentication(self.reauthentication),
-                };
-                if self.send(let_in).await != Flow::Continue {
+                if self.send(waits_for.over()).await != Flow::Continue {
                     self.shared.router.detach(device, self.id);
                     return Flow::Close;
                 }
@@ -1243,6 +1278,27 @@ impl<C: Clock + 'static> Session<C> {
             Ok(Admission::Rejected) => self.turned_away(AuthRejection::NotApproved).await,
             Ok(Admission::Gone) => self.turned_away(AuthRejection::Revoked).await,
             Err(error) => self.failed(&error).await,
+        }
+    }
+
+    /// What the waiting device waited for is over and it waits for
+    /// `waits_for`, unless it already did.
+    async fn wait_instead(&mut self, waits_for: WaitsFor) -> Flow {
+        let Phase::Waiting(waiting) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        if waiting.waits_for == waits_for {
+            return Flow::Continue;
+        }
+        let device = waiting.device;
+        let before = std::mem::replace(&mut waiting.waits_for, waits_for);
+        self.reauthentication = Reauthentication::default();
+        if self.send(before.over()).await != Flow::Continue {
+            return Flow::Close;
+        }
+        match waits_for {
+            WaitsFor::Reactivation => self.tell_suspended(device).await,
+            WaitsFor::Proof | WaitsFor::Approval => self.tell_expired(device).await,
         }
     }
 
@@ -1813,7 +1869,12 @@ impl<C: Clock + 'static> Session<C> {
             .observe_duration([trigger], started.elapsed());
         let (update, peers) = match synced {
             Ok(synced) => synced,
-            Err(Error::ReauthenticationRequired(_)) => return self.expire().await,
+            Err(Error::ReauthenticationRequired(_)) => {
+                return self.put_out(WaitsFor::Proof).await;
+            }
+            Err(Error::UserSuspended(_)) => {
+                return self.put_out(WaitsFor::Reactivation).await;
+            }
             Err(error) => return self.failed(&error).await,
         };
         metrics.netmap_updates.inc([match &update {

@@ -49,6 +49,8 @@ pub enum TokenRefusal {
     Expired(TokenId),
     /// Revoked.
     Revoked(TokenId),
+    /// Its creator is suspended; it works again once they are not.
+    CreatorSuspended(TokenId),
     /// Called from a client address outside its allowlist.
     IpNotAllowed(TokenId),
 }
@@ -607,6 +609,13 @@ impl<C: Clock> Coordinator<C> {
             Some(row) => tx.roles_of(row.created_by).await?,
             None => BTreeSet::new(),
         };
+        let suspended = match &row {
+            Some(row) => tx
+                .user(row.created_by)
+                .await?
+                .is_some_and(|user| user.suspended.is_some()),
+            None => false,
+        };
         let people_admins_create = tx.settings(self.org).await?.people_admins_create_tokens;
         tx.commit().await?;
         // Unknown tokens and wrong secrets look the same; tokens never
@@ -624,6 +633,10 @@ impl<C: Clock> Coordinator<C> {
             TokenState::Revoked | TokenState::Unclaimed => {
                 return Ok(Err(TokenRefusal::Revoked(id)));
             }
+        }
+        // Refused, not revoked: it works again once its creator is back.
+        if suspended {
+            return Ok(Err(TokenRefusal::CreatorSuspended(id)));
         }
         // A token is a delegation of its creator's rights: it ends when
         // the creator could no longer create it.

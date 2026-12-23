@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use acequia_core::control::Reauthentication;
+use acequia_core::control::{Reauthentication, Suspension};
 use acequia_i18n::{Lang, t};
 
 use acequia_ipc::{ExitNodeInfo, ExitUse, LoginState, Networks, SessionState, Status, TunnelState};
@@ -83,6 +83,8 @@ pub enum OngoingState {
     /// Out of the network until its person signs in again (or an
     /// administrator renews it).
     SignIn,
+    /// Out of the network while its person is suspended.
+    Suspended,
     /// The session ended for good (revoked, refused) or the device is off.
     Stopped,
 }
@@ -124,9 +126,11 @@ impl OngoingTracker {
         networks: &Networks,
         exits: &[ExitNodeInfo],
         reauthentication: Reauthentication,
+        suspension: Suspension,
         now: Instant,
     ) -> Option<OngoingNotice> {
         let state = match self.classify(status, now) {
+            OngoingState::Connected if suspension.suspended => OngoingState::Suspended,
             OngoingState::Connected if reauthentication.expired => OngoingState::SignIn,
             state => state,
         };
@@ -280,6 +284,11 @@ fn copy(
             }
         }
         OngoingState::SignIn => expired_copy(network, true),
+        OngoingState::Suspended => (
+            t!("ongoing-access-to-suspended", net = net),
+            t!("ongoing-an-administrator-has-to-restore-it").to_owned(),
+            None,
+        ),
         OngoingState::Stopped => (
             t!("ongoing-no-connection-to", net = net),
             t!("ongoing-open-acequia-to-see-what-happened").to_owned(),
@@ -383,6 +392,7 @@ mod tests {
                 &Networks::default(),
                 &[],
                 Reauthentication::default(),
+                Suspension::default(),
                 now,
             )
             .unwrap();
@@ -399,6 +409,7 @@ mod tests {
                 &Networks::default(),
                 &[],
                 Reauthentication::default(),
+                Suspension::default(),
                 now,
             )
             .unwrap();
@@ -410,6 +421,7 @@ mod tests {
                 &Networks::default(),
                 &[],
                 Reauthentication::default(),
+                Suspension::default(),
                 now,
             )
             .unwrap();
@@ -429,6 +441,7 @@ mod tests {
                     &Networks::default(),
                     &[],
                     Reauthentication::default(),
+                    Suspension::default(),
                     now
                 )
                 .is_some()
@@ -440,6 +453,7 @@ mod tests {
                     &Networks::default(),
                     &[],
                     Reauthentication::default(),
+                    Suspension::default(),
                     now
                 )
                 .is_none()
@@ -457,6 +471,7 @@ mod tests {
                 &Networks::default(),
                 &[],
                 Reauthentication::default(),
+                Suspension::default(),
                 start,
             )
             .unwrap();
@@ -466,6 +481,7 @@ mod tests {
             &Networks::default(),
             &[],
             Reauthentication::default(),
+            Suspension::default(),
             start,
         );
         let lost = status(
@@ -480,6 +496,7 @@ mod tests {
                 &Networks::default(),
                 &[],
                 Reauthentication::default(),
+                Suspension::default(),
                 start,
             )
             .unwrap();
@@ -493,6 +510,7 @@ mod tests {
                 &Networks::default(),
                 &[],
                 Reauthentication::default(),
+                Suspension::default(),
                 later,
             )
             .unwrap();
@@ -511,6 +529,7 @@ mod tests {
                 &Networks::default(),
                 &[],
                 Reauthentication::default(),
+                Suspension::default(),
                 Instant::now(),
             )
             .unwrap();
@@ -530,16 +549,55 @@ mod tests {
         };
         let networks = Networks::default();
         let notice = tracker
-            .update(&connected, &networks, &[], expired, Instant::now())
+            .update(
+                &connected,
+                &networks,
+                &[],
+                expired,
+                Suspension::default(),
+                Instant::now(),
+            )
             .unwrap();
         assert_eq!(notice.state, OngoingState::SignIn);
         assert_eq!(notice.title, "Venció el acceso a acme.example");
         assert_eq!(notice.text, "Volvé a iniciar sesión para volver a la red");
         expired.sign_in = false;
         let notice = tracker
-            .update(&connected, &networks, &[], expired, Instant::now())
+            .update(
+                &connected,
+                &networks,
+                &[],
+                expired,
+                Suspension::default(),
+                Instant::now(),
+            )
             .unwrap();
         assert_eq!(notice.text, "Un administrador tiene que renovarlo");
+    }
+
+    #[test]
+    fn a_suspended_person_reads_who_restores_their_access() {
+        spanish();
+        let mut tracker = OngoingTracker::default();
+        let connected = status(SessionState::Connected, 0);
+        let networks = Networks::default();
+        let mut tell = |suspended| {
+            tracker
+                .update(
+                    &connected,
+                    &networks,
+                    &[],
+                    Reauthentication::default(),
+                    Suspension { suspended },
+                    Instant::now(),
+                )
+                .unwrap()
+        };
+        let notice = tell(true);
+        assert_eq!(notice.state, OngoingState::Suspended);
+        assert_eq!(notice.title, "Acceso a acme.example suspendido");
+        assert_eq!(notice.text, "Un administrador tiene que restaurarlo");
+        assert_eq!(tell(false).state, OngoingState::Connected);
     }
 
     #[test]
@@ -561,6 +619,7 @@ mod tests {
                 &Networks::default(),
                 &exits,
                 Reauthentication::default(),
+                Suspension::default(),
                 Instant::now(),
             )
             .unwrap();
@@ -580,6 +639,7 @@ mod tests {
                 &Networks::default(),
                 &[],
                 Reauthentication::default(),
+                Suspension::default(),
                 Instant::now(),
             )
             .unwrap();

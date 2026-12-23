@@ -207,6 +207,8 @@ fn table(devices: &[SelectedDevice]) {
             device.created_at.to_string(),
             if device.pending {
                 "waiting"
+            } else if device.suspended {
+                "suspended"
             } else if device.expired {
                 "expired"
             } else {

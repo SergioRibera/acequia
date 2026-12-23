@@ -62,7 +62,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
-use acequia_core::control::{Approval, PeerEndpoints, Reauthentication};
+use acequia_core::control::{Approval, PeerEndpoints, Reauthentication, Suspension};
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, Netmap, OrgId,
     StaticKeypair,
@@ -105,6 +105,7 @@ use acequia_tunnel::mesh::Mesh;
 use acequia_tunnel::requests::{Answer, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
 use acequia_tunnel::state::DeviceKeys;
 use acequia_tunnel::state::networks::Standing;
+use acequia_tunnel::status::StandingTold;
 use acequia_tunnel::update::Updates;
 use acequia_tunnel::view::ViewChanges;
 
@@ -310,7 +311,7 @@ impl Daemon {
             saved_coordinators: Vec::new(),
             key_overlap: acequia_tunnel::dataplane::KEY_OVERLAP,
             endpoints_changed: Arc::new(Notify::new()),
-            reauthentication_told: true,
+            told: StandingTold::ALL,
             failures_tx,
             failures,
             peer_requests_tx,
@@ -694,7 +695,7 @@ struct Node<D: DataPlane> {
     endpoints_changed: Arc<Notify>,
     /// Whether this session's coordinator said what it asks of the
     /// person, or passed the point where it would have.
-    reauthentication_told: bool,
+    told: StandingTold,
     failures_tx: mpsc::Sender<String>,
     failures: mpsc::Receiver<String>,
     peer_requests_tx: mpsc::Sender<PeerRequest>,
@@ -819,7 +820,7 @@ impl<D: DataPlane> Node<D> {
                 | Wake::Answer(None) => {}
                 Wake::Answer(Some(answer)) => self.on_answer(answer).await,
                 Wake::Save => {
-                    self.settle_reauthentication();
+                    self.settle_standing();
                     self.save();
                     self.touch().await;
                 }
@@ -1430,7 +1431,7 @@ impl<D: DataPlane> Node<D> {
                 let name = record.unverified().name.clone();
                 self.rename(name);
                 self.identified = true;
-                self.reauthentication_told = false;
+                self.told = StandingTold::NOTHING;
                 self.shared
                     .update(|core| core.session = SessionState::Connected);
                 self.switch_up().await;
@@ -1449,7 +1450,7 @@ impl<D: DataPlane> Node<D> {
                 });
             }
             Event::Netmap { netmap, changes } => {
-                self.settle_reauthentication();
+                self.settle_standing();
                 self.apply_netmap(netmap, changes).await;
             }
             Event::Incoming(incoming) => {
@@ -1503,8 +1504,12 @@ impl<D: DataPlane> Node<D> {
                 return;
             }
             Event::Reauthentication(state) => {
-                self.reauthentication_told = true;
+                self.told.reauthentication = true;
                 self.reauthentication(state);
+            }
+            Event::Suspension(state) => {
+                self.told.suspension = true;
+                self.shared.set_suspension(state);
             }
             Event::Disconnected(reason) => {
                 let reason = error_chain(&reason);
@@ -1563,12 +1568,16 @@ impl<D: DataPlane> Node<D> {
         }
     }
 
-    /// A coordinator that asks for the person's proof says so before the
-    /// first netmap of a session: past it, silence ends an earlier
-    /// warning.
-    fn settle_reauthentication(&mut self) {
-        if self.identified && !self.reauthentication_told {
-            self.reauthentication_told = true;
+    /// A coordinator that asks for the person's proof, or keeps them
+    /// suspended, says so before the first netmap of a session: past it,
+    /// silence ends an earlier warning.
+    fn settle_standing(&mut self) {
+        if self.identified && !self.told.suspension {
+            self.told.suspension = true;
+            self.shared.set_suspension(Suspension::default());
+        }
+        if self.identified && !self.told.reauthentication {
+            self.told.reauthentication = true;
             self.reauthentication(Reauthentication::default());
         }
     }

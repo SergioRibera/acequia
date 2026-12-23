@@ -27,3 +27,5 @@ ongoing-connecting = Conectando
 ongoing-access-to-expired = Venció el acceso a { $net }
 ongoing-sign-in-again-to-return = Volvé a iniciar sesión para volver a la red
 ongoing-an-administrator-has-to-renew-it = Un administrador tiene que renovarlo
+ongoing-access-to-suspended = Acceso a { $net } suspendido
+ongoing-an-administrator-has-to-restore-it = Un administrador tiene que restaurarlo

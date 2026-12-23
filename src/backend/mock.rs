@@ -1244,6 +1244,7 @@ impl World {
             registration_problem: None,
             locked: false,
             reauthentication: Reauthentication::default(),
+            suspended: false,
         };
 
         Self {
@@ -3703,6 +3704,11 @@ impl MockWorld<'_> {
         self.0.status.locked = on;
         self.0.settings.lock_connection = on;
     }
+    /// This device's person is suspended, or no longer is.
+    pub const fn suspended(&mut self, suspended: bool) {
+        self.0.status.suspended = suspended;
+    }
+
     /// The organization asks this device's person to sign in again.
     pub const fn reauthentication(&mut self, state: Reauthentication) {
         self.0.status.reauthentication = state;

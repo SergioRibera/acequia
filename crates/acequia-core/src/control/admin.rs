@@ -23,6 +23,7 @@
 
 mod analytics;
 mod reauth;
+mod suspension;
 mod webhook;
 
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,7 @@ pub use reauth::{
     REAUTH_WARNING_DAYS_MAX, ReauthenticationDevice, ReauthenticationSpec, ReauthenticationView,
     WithoutProvider,
 };
+pub use suspension::SuspendedUser;
 pub use webhook::{
     DeliveryError, DeliveryState, DeliveryView, EventSelection, EventType, WEBHOOK_EVENTS_MAX,
     WEBHOOK_NAME_MAX, WEBHOOK_SECRET_PREFIX, WEBHOOK_URL_MAX, WEBHOOKS_MAX, WebhookChanges,
@@ -701,6 +703,23 @@ pub enum AdminCall {
     DeviceRenew {
         /// The device.
         device: DeviceId,
+    },
+    /// Suspends a person: account, devices, groups and roles stay, none of
+    /// it gives access until [`AdminCall::UserReactivate`]. People admins
+    /// (only people without roles), owners; never oneself.
+    UserSuspend {
+        /// The person.
+        user: UserId,
+    },
+    /// Lifts a suspension. As [`AdminCall::UserSuspend`].
+    UserReactivate {
+        /// The person.
+        user: UserId,
+    },
+    /// Suspended people by name, [`PAGE_MAX`] per page. Any role.
+    SuspendedUsers {
+        /// The previous page's last person.
+        cursor: Option<UserId>,
     },
 }
 
@@ -1928,6 +1947,8 @@ pub enum AdminReply {
     MyRequirements(Vec<PostureCheck>),
     /// [`AdminCall::Reauthentication`].
     Reauthentication(Box<ReauthenticationView>),
+    /// [`AdminCall::SuspendedUsers`].
+    SuspendedUsers(Vec<SuspendedUser>),
 }
 
 /// The entries behind the ids of an [`AdminCall::Resolve`].
@@ -2076,6 +2097,10 @@ pub enum AdminError {
         /// The rules' names.
         rules: Vec<String>,
     },
+    /// The organization's directory (SCIM) manages it: it is changed
+    /// there. Only answers calls newer than this variant.
+    #[error("managed by the organization's directory; change it there")]
+    ManagedByDirectory,
 }
 
 /// Pushed to the devices of the people concerned.

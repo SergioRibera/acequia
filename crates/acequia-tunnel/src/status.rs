@@ -17,8 +17,8 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use acequia_core::control::Reauthentication;
 use acequia_core::control::admin::Notice;
+use acequia_core::control::{Reauthentication, Suspension};
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgId, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
 use acequia_ipc::updates::UpdateStatus;
@@ -203,6 +203,29 @@ struct PeerList {
     exits: Vec<DeviceId>,
 }
 
+/// What the coordinator already said in this session about the device's
+/// person. Nothing is awaited until a session is identified.
+#[derive(Debug, Clone, Copy)]
+pub struct StandingTold {
+    /// Whether they have to prove the device is theirs again.
+    pub reauthentication: bool,
+    /// Whether they are suspended.
+    pub suspension: bool,
+}
+
+impl StandingTold {
+    /// A session just identified: anything may still come.
+    pub const NOTHING: Self = Self {
+        reauthentication: false,
+        suspension: false,
+    };
+    /// Nothing more is awaited.
+    pub const ALL: Self = Self {
+        reauthentication: true,
+        suspension: true,
+    };
+}
+
 /// State shared between the daemon task and the IPC handlers.
 #[derive(Debug)]
 pub struct Shared {
@@ -217,6 +240,7 @@ pub struct Shared {
     /// The driver is in the middle of something a restart would undo.
     unsettled: AtomicBool,
     reauthentication: RwLock<Reauthentication>,
+    suspension: RwLock<Suspension>,
     resolver: Arc<Resolver>,
     dns_history: crate::dns_history::DnsHistory,
     analytics: Arc<crate::analytics::Analytics>,
@@ -257,6 +281,7 @@ impl Shared {
             updates: RwLock::default(),
             unsettled: AtomicBool::new(false),
             reauthentication: RwLock::default(),
+            suspension: RwLock::default(),
             resolver,
             dns_history,
             analytics,
@@ -385,6 +410,30 @@ impl Shared {
         if std::mem::replace(&mut *write(&self.reauthentication), state) != state {
             self.publish(&Event::Reauthentication(state), |topics| topics.state);
         }
+    }
+
+    /// Whether the device's person is suspended in the active network.
+    pub fn suspension(&self) -> Suspension {
+        *read(&self.suspension)
+    }
+
+    /// Records whether the device's person is suspended and tells state
+    /// subscribers when it changed.
+    pub fn set_suspension(&self, state: Suspension) {
+        if std::mem::replace(&mut *write(&self.suspension), state) != state {
+            if state.suspended {
+                tracing::warn!(
+                    "this device's person is suspended; it is out of the network until an administrator reactivates them"
+                );
+            }
+            self.publish(&Event::Suspension(state), |topics| topics.state);
+        }
+    }
+
+    /// Forgets what the network just left asked of the device's person.
+    pub fn clear_standing(&self) {
+        self.set_reauthentication(Reauthentication::default());
+        self.set_suspension(Suspension::default());
     }
 
     /// Changes the core state.

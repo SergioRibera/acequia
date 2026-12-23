@@ -206,6 +206,7 @@ pub(super) fn users(users: &[User], names: &Names) {
     println!("{:<24}  {:<12}  {:<5}  GROUPS", "NAME", "KIND", "ADMIN");
     for user in users {
         let kind = match user.kind {
+            _ if user.suspended.is_some() => "suspended",
             UserKind::Placeholder => "placeholder",
             UserKind::Member { .. } => "member",
         };
@@ -226,6 +227,17 @@ pub(super) fn user(user: &User, devices: &[Device], names: &Names) {
     println!("  admin    {}", if user.admin { "yes" } else { "no" });
     println!("  groups   {}", names.group_list(&user.groups));
     println!("  created  {}", user.created_at);
+    if let Some(held) = user.suspended {
+        println!(
+            "  suspended since {}{}",
+            held.since,
+            if held.by_directory {
+                " by the directory"
+            } else {
+                ""
+            }
+        );
+    }
     let owned: Vec<&Device> = devices.iter().filter(|d| d.owner == user.id).collect();
     if owned.is_empty() {
         println!("  devices  -");
@@ -289,6 +301,7 @@ fn state(device: &Device) -> String {
         (Some(at), true) => format!("rejected {at}"),
         (Some(at), false) => format!("revoked {at}"),
         (None, true) => "waiting for approval".to_owned(),
+        (None, false) if device.suspended => "suspended".to_owned(),
         (None, false) if device.expired => "expired".to_owned(),
         (None, false) => "live".to_owned(),
     }

@@ -732,6 +732,7 @@ pub(super) fn refusal(error: &core::AdminError) -> BackendError {
         )),
         core::AdminError::NameTaken => refused(t!("backend-that-name-is-already-in-use")),
         core::AdminError::LastOwner => refused(t!("backend-there-always-has-to-be-owner")),
+        core::AdminError::ManagedByDirectory => refused(t!("backend-managed-by-the-directory")),
         core::AdminError::NoChange => refused(t!("backend-there-s-nothing-to-change")),
         core::AdminError::Limited => refused(t!("backend-too-many-requests-in-row-try")),
         core::AdminError::Internal => refused(t!("backend-coordinator-had-error-try-again")),

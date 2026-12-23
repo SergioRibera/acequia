@@ -687,8 +687,7 @@ impl<D: DataPlane> Node<D> {
         self.dirty = false;
         self.offline.clear();
         self.shared.clear_netmap();
-        self.shared
-            .set_reauthentication(acequia_core::control::Reauthentication::default());
+        self.shared.clear_standing();
         self.shared.update(|core| {
             core.session = SessionState::Idle;
             core.dns.names = 0;
@@ -890,8 +889,7 @@ impl<D: DataPlane> Node<D> {
             .map_err(|error| failed(&error))?;
         self.set_want_up(false)?;
         self.shared.clear_netmap();
-        self.shared
-            .set_reauthentication(acequia_core::control::Reauthentication::default());
+        self.shared.clear_standing();
         self.shared.update(|core| {
             core.login = LoginState::LoggedOut;
             core.last_error = None;

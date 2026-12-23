@@ -54,7 +54,7 @@ use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
     Page, Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
 };
-use crate::backend::types::{ReauthSettings, Reauthentication};
+use crate::backend::types::{ReauthSettings, Reauthentication, Suspension};
 
 /// How long the notice relay waits before subscribing again after the
 /// service refused (not the operator) or went away.
@@ -433,6 +433,7 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
         registration_problem,
         locked: status.locked,
         reauthentication: extras.reauthentication,
+        suspended: extras.suspension.suspended,
     }
 }
 
@@ -490,10 +491,15 @@ fn read_extras(client: &Client, status: &acequia_ipc::Status, ctx: &Context) {
         Ok(Reply::Reauthentication(state)) => state,
         _ => Reauthentication::default(),
     };
+    let suspension = match client.request(&Request::Suspension) {
+        Ok(Reply::Suspension(state)) => state,
+        _ => Suspension::default(),
+    };
     ctx.set_extras(state::StatusExtras {
         exits,
         blocked_day,
         reauthentication,
+        suspension,
     });
 }
 
@@ -677,6 +683,13 @@ impl Follower {
                         {
                             return;
                         }
+                        if let Some(state) = ctx.suspension_news()
+                            && tx
+                                .send(BackendEvent::Notice(notices::suspension(state)))
+                                .is_err()
+                        {
+                            return;
+                        }
                         let after = map_status(&status, &ctx);
                         if after != before && tx.send(BackendEvent::Status(after)).is_err() {
                             return;
@@ -736,12 +749,11 @@ impl Backend for IpcBackend {
             | Feature::RequestAccess
             | Feature::RequestUnblock
             | Feature::ApproveMembers
-            | Feature::SuspendUser
             | Feature::AskUpdate
             | Feature::InstallService
             | Feature::IdentityProviders
             | Feature::Federation => false,
-            Feature::Integrations | Feature::Analytics => true,
+            Feature::Integrations | Feature::Analytics | Feature::SuspendUser => true,
         }
     }
 
@@ -846,6 +858,20 @@ impl Backend for IpcBackend {
                                     None => continue,
                                 }
                             }
+                            Ok(Event::Suspension(state)) => {
+                                ctx.set_suspension(state);
+                                if let Some(state) = ctx.suspension_news()
+                                    && tx
+                                        .send(BackendEvent::Notice(notices::suspension(state)))
+                                        .is_err()
+                                {
+                                    return;
+                                }
+                                match &shown {
+                                    Some(status) => BackendEvent::Status(map_status(status, &ctx)),
+                                    None => continue,
+                                }
+                            }
                             Ok(Event::Notice(_) | Event::Posture(_)) | Err(_) => continue,
                         };
                         if tx.send(mapped).is_err() {
@@ -875,6 +901,7 @@ impl Backend for IpcBackend {
         let exits = self.call(Request::ExitNodes);
         let dns = self.call(Request::Dns);
         let asked = self.call(Request::Reauthentication);
+        let suspension = self.call(Request::Suspension);
         Box::pin(async move {
             match call.await {
                 Ok(Reply::Status(status)) => {
@@ -895,10 +922,15 @@ impl Backend for IpcBackend {
                         Ok(Reply::Reauthentication(state)) => state,
                         _ => Reauthentication::default(),
                     };
+                    let suspension = match suspension.await {
+                        Ok(Reply::Suspension(state)) => state,
+                        _ => Suspension::default(),
+                    };
                     admin.ctx.set_extras(state::StatusExtras {
                         exits,
                         blocked_day,
                         reauthentication,
+                        suspension,
                     });
                     if connected(&status) && !admin.ctx.account().fresh() {
                         // Roles decide whether the Admin tab shows; a member
@@ -924,6 +956,7 @@ impl Backend for IpcBackend {
                     registration_problem: None,
                     locked: false,
                     reauthentication: Reauthentication::default(),
+                    suspended: false,
                 }),
                 Err(err) => Err(err),
             }
@@ -1386,8 +1419,8 @@ impl Backend for IpcBackend {
     fn set_user_admin(&self, id: UserId, admin: bool) -> Pending<()> {
         admin::set_user_admin(&self.admin(), id, admin)
     }
-    fn suspend_user(&self, _id: UserId, _suspended: bool) -> Pending<()> {
-        unavailable()
+    fn suspend_user(&self, id: UserId, suspended: bool) -> Pending<()> {
+        admin::suspend_user(&self.admin(), id, suspended)
     }
     fn delete_user(&self, id: UserId) -> Pending<()> {
         admin::delete_user(&self.admin(), id)

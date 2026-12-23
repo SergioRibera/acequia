@@ -82,7 +82,7 @@ use acequia_core::control::analytics::{AnalyticsPolicy, AnalyticsReport, HourSta
 use acequia_core::control::{
     Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, EnrollVia,
     Incoming, LoginCall, LoginLinked, LoginProof, LoginRejection, LoginReply, LookupKey, OnDemand,
-    OnDemandPeer, PeerEndpoints, Reauthentication, Registration,
+    OnDemandPeer, PeerEndpoints, Reauthentication, Registration, Suspension,
 };
 use acequia_core::{
     ApplyError, CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey,
@@ -351,6 +351,10 @@ pub enum Event {
     /// renews it). Assume nothing is due after every [`Event::Connected`]
     /// until this says otherwise.
     Reauthentication(Reauthentication),
+    /// The device's person was suspended (it stays connected without a
+    /// netmap), or no longer is. Assume they are not after every
+    /// [`Event::Connected`] until this says otherwise.
+    Suspension(Suspension),
     /// The connection ended; the session reconnects after a backoff.
     Disconnected(Disconnect),
     /// The session ended for good; no more events follow.

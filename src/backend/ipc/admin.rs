@@ -8,7 +8,7 @@
 //! and back. Lists are read a page at a time.
 
 use acequia_i18n::t;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -225,9 +225,33 @@ impl Admin {
         if let AdminReply::Roles(roles) = self.call(AdminCall::Roles).await? {
             dir.roles = roles;
         }
+        dir.suspended = self.suspended().await;
         dir.loaded = Some(Instant::now());
         *self.ctx.directory() = dir;
         Ok(())
+    }
+
+    /// Everyone suspended; nobody when the coordinator predates suspension,
+    /// so its other screens still work.
+    async fn suspended(&self) -> HashSet<acequia_core::UserId> {
+        let mut found = HashSet::new();
+        let mut cursor = None;
+        loop {
+            let people = match self.call(AdminCall::SuspendedUsers { cursor }).await {
+                Ok(AdminReply::SuspendedUsers(people)) => people,
+                Ok(_) => return found,
+                Err(error) => {
+                    log::debug!("who is suspended is not known: {error}");
+                    return found;
+                }
+            };
+            cursor = people.last().map(|person| person.user);
+            let full = people.len() >= PAGE_MAX;
+            found.extend(people.into_iter().map(|person| person.user));
+            if !full {
+                return found;
+            }
+        }
     }
 
     /// Converts with the directory and the small ids. `convert` runs again
@@ -633,7 +657,9 @@ fn user_summary(n: &mut Names<'_>, user: &core::UserView) -> UserSummary {
         devices: user.devices,
         admin: !user.roles.is_empty(),
         groups: user.groups.iter().map(|g| n.dir.group_name(*g)).collect(),
-        state: if user.placeholder {
+        state: if n.dir.suspended.contains(&user.id) {
+            UserState::Suspended
+        } else if user.placeholder {
             UserState::Guest
         } else {
             UserState::Active
@@ -754,6 +780,20 @@ pub(super) fn delete_user(admin: &Admin, id: app::UserId) -> Pending<()> {
         a.done(AdminCall::UserDelete { user })
             .await
             .map_err(|error| a.person_refusal(user, error))
+    })
+}
+
+pub(super) fn suspend_user(admin: &Admin, id: app::UserId, suspended: bool) -> Pending<()> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let user = a.remote_user(id)?;
+        a.done(if suspended {
+            AdminCall::UserSuspend { user }
+        } else {
+            AdminCall::UserReactivate { user }
+        })
+        .await
+        .map_err(|error| a.person_refusal(user, error))
     })
 }
 

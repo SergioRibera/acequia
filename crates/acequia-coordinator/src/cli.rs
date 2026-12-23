@@ -281,6 +281,17 @@ enum UserCommand {
         #[arg(action = clap::ArgAction::Set)]
         admin: bool,
     },
+    /// Suspend a user: account, devices, groups and roles stay and give no
+    /// access until `reactivate`.
+    Suspend {
+        /// User name or id.
+        user: String,
+    },
+    /// Lift a user's suspension, whoever suspended them.
+    Reactivate {
+        /// User name or id.
+        user: String,
+    },
     /// Delete a user without live devices. Records keep their name: see
     /// `erase`.
     Delete {
@@ -1040,6 +1051,25 @@ impl UserCommand {
                 let user = admin.user(&user).await?;
                 admin.delete_user(user.id).await?;
                 println!("deleted user {}", user.name);
+            }
+            Self::Suspend { user } => {
+                let user = admin.user(&user).await?;
+                if admin.suspend_user(user.id).await? {
+                    println!(
+                        "suspended user {}: their devices lose access now",
+                        user.name
+                    );
+                } else {
+                    println!("user {} was suspended already", user.name);
+                }
+            }
+            Self::Reactivate { user } => {
+                let user = admin.user(&user).await?;
+                if admin.reactivate_user(user.id).await? {
+                    println!("user {} has access again", user.name);
+                } else {
+                    println!("user {} was not suspended", user.name);
+                }
             }
             Self::Erase(erase) => erase.run(settings).await?,
             Self::Export { user, also, out } => {

@@ -108,7 +108,8 @@ impl<C: Clock> Coordinator<C> {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownUser`], [`Error::LastOwner`] for the only owner,
+    /// [`Error::UnknownUser`], [`Error::LastOwner`] for the only owner
+    /// who is not suspended,
     /// [`Error::Store`].
     pub async fn plan_erasure(
         &self,
@@ -117,7 +118,7 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<ErasurePlan, Error> {
         let mut tx = self.store.read().await?;
         let person = self.person(&mut tx, user, options).await?;
-        self.keep_an_owner(&mut tx, &person.plan).await?;
+        self.keep_an_owner(&mut tx, user).await?;
         tx.commit().await?;
         Ok(person.plan)
     }
@@ -145,7 +146,7 @@ impl<C: Clock> Coordinator<C> {
             tokens,
             mut redactor,
         } = self.person(&mut tx, user, options).await?;
-        self.keep_an_owner(&mut tx, &plan).await?;
+        self.keep_an_owner(&mut tx, user).await?;
         if !plan.in_use.is_empty() && !options.keep_mentions {
             return Err(Error::InUse {
                 mentions: plan.in_use,
@@ -213,23 +214,6 @@ impl<C: Clock> Coordinator<C> {
         if let Some(state) = &self.analytics {
             state.store.close().await;
         }
-    }
-
-    /// Refuses the only owner.
-    async fn keep_an_owner(&self, tx: &mut Tx, plan: &ErasurePlan) -> Result<(), Error> {
-        if !plan.roles.contains(&Role::Owner) {
-            return Ok(());
-        }
-        let owners = tx
-            .role_members(self.org)
-            .await?
-            .iter()
-            .filter(|(role, ..)| *role == Role::Owner)
-            .count();
-        if owners <= 1 {
-            return Err(Error::LastOwner);
-        }
-        Ok(())
     }
 
     /// Reads everything about `user` and what names them.

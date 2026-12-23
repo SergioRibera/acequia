@@ -33,7 +33,7 @@ use std::collections::BTreeSet;
 
 use acequia_core::control::admin::{
     AdminCall, AdminError, AdminReply, Field, InviteTargetSpec, MyAccount, MyDevice, Notice,
-    Problem, Role, WhoAmI,
+    PAGE_MAX, Problem, Role, WhoAmI,
 };
 use acequia_core::{DeviceId, TokenId, UserId};
 
@@ -214,6 +214,8 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::GroupDelete { group } => ("group.delete", group.to_string()),
         AdminCall::DeviceRename { device, name } => ("device.rename", format!("{device} {name}")),
         AdminCall::DeviceRenew { device } => ("device.renew", device.to_string()),
+        AdminCall::UserSuspend { user } => ("user.suspend", user.to_string()),
+        AdminCall::UserReactivate { user } => ("user.reactivate", user.to_string()),
         AdminCall::DeviceRevoke { device } => ("device.revoke", device.to_string()),
         AdminCall::InviteCreate {
             target,
@@ -338,6 +340,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::AnalyticsExport { .. }
         | AdminCall::AnalyticsDomains
         | AdminCall::Reauthentication
+        | AdminCall::SuspendedUsers { .. }
         | AdminCall::AnalyticsMoreDomains
         | AdminCall::AnalyticsExportParquet { .. }
         | AdminCall::AnalyticsAlerts
@@ -363,7 +366,8 @@ pub(super) fn refused(error: Error) -> AdminError {
         Error::UserOwnsDevices { .. } => invalid(Field::Request, "the person still owns devices"),
         Error::RoleHolder(_)
         | Error::GroupHoldsRoleHolder(_)
-        | Error::ReauthenticationRequired(_) => AdminError::Forbidden,
+        | Error::ReauthenticationRequired(_)
+        | Error::UserSuspended(_) => AdminError::Forbidden,
         Error::NamedByRules { rules } => AdminError::NamedByRules { rules },
         Error::HoldsRoles(_) => invalid(Field::Request, "take the person's roles away first"),
         Error::LastOwner => AdminError::LastOwner,
@@ -475,6 +479,7 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::Users { query, cursor } => self.user_views(&query, cursor).await,
             AdminCall::PendingDevices => self.pending_device_views().await,
             AdminCall::Reauthentication => self.reauthentication_view().await,
+            AdminCall::SuspendedUsers { cursor } => self.suspended_views(cursor).await,
             AdminCall::WhoAmI
             | AdminCall::MyAccount
             | AdminCall::AnalyticsSettings
@@ -509,6 +514,8 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::UserDevices { .. }
             | AdminCall::DnsGroups { .. }
             | AdminCall::DeviceRenew { .. }
+            | AdminCall::UserSuspend { .. }
+            | AdminCall::UserReactivate { .. }
             | AdminCall::Search { .. }
             | AdminCall::Invites
             | AdminCall::InviteCreate { .. }
@@ -558,6 +565,9 @@ impl<C: Clock> Coordinator<C> {
         let found = self.load_live_device(&mut tx, device).await?;
         if found.expired {
             return Err(Error::ReauthenticationRequired(device));
+        }
+        if found.suspended {
+            return Err(Error::UserSuspended(found.owner));
         }
         let roles = tx.roles_of(found.owner).await?;
         tx.commit().await?;
@@ -761,6 +771,27 @@ impl<C: Clock> Coordinator<C> {
                     .await
                     .map_err(refused)?;
                 self.device_view(renewed).await
+            }
+            AdminCall::SuspendedUsers { cursor } => {
+                caller.require(Permission::Read)?;
+                self.suspended_views(cursor).await
+            }
+            AdminCall::UserSuspend { user } => {
+                caller.require(Permission::People)?;
+                if user == caller.user {
+                    return Err(AdminError::Forbidden);
+                }
+                self.suspend_user_within(user, caller.reach())
+                    .await
+                    .map_err(refused)?;
+                Ok(AdminReply::Done)
+            }
+            AdminCall::UserReactivate { user } => {
+                caller.require(Permission::People)?;
+                self.reactivate_user_within(user, caller.reach())
+                    .await
+                    .map_err(refused)?;
+                Ok(AdminReply::Done)
             }
             AdminCall::DeviceRevoke { device } => {
                 caller.require(Permission::People)?;
@@ -1071,6 +1102,16 @@ impl<C: Clock> Coordinator<C> {
     async fn reauthentication_view(&self) -> Result<AdminReply, AdminError> {
         let view = self.reauthentication().await.map_err(refused)?;
         Ok(AdminReply::Reauthentication(Box::new(view)))
+    }
+
+    async fn suspended_views(&self, cursor: Option<UserId>) -> Result<AdminReply, AdminError> {
+        let people = self.suspended_users().await.map_err(refused)?;
+        let start = cursor
+            .and_then(|cursor| people.iter().position(|person| person.user == cursor))
+            .map_or(0, |at| at + 1);
+        Ok(AdminReply::SuspendedUsers(
+            people.into_iter().skip(start).take(PAGE_MAX).collect(),
+        ))
     }
 
     /// Whether the caller owns `device`.

@@ -234,6 +234,16 @@ impl Component for NetworkScreen {
             }
             _ => {}
         }
+        if status.suspended {
+            body.push(
+                Banner::new(
+                    Tone::Danger,
+                    t!("suspended-access-suspended"),
+                    t!("suspended-ask-an-administrator"),
+                )
+                .into_element(),
+            );
+        }
         if let Some(banner) = super::reauth::banner(store, status.reauthentication, backend_now) {
             body.push(banner);
         }

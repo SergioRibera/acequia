@@ -74,6 +74,7 @@ on_every_backend!(
     calls_land_in_activity_and_audit,
     hr_onboarding_end_to_end,
     problems_follow_rfc_9457,
+    people_are_suspended_and_their_tokens_with_them,
 );
 
 /// The web endpoint with the API, on a loopback port.
@@ -302,6 +303,62 @@ async fn token_view(h: &Harness, by: &Person, id: acequia_core::TokenId) -> Toke
         AdminReply::Token(token) => *token,
         other => panic!("unexpected {other:?}"),
     }
+}
+
+async fn people_are_suspended_and_their_tokens_with_them(h: Harness) {
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    let ana = Person::new(&h, "ana", &[]).await;
+    let web = Web::enabled(&h).await;
+    let (_, secret) = olga
+        .token(
+            &h,
+            spec(
+                "hr",
+                Role::PeopleAdmin,
+                &[Scope::UsersRead, Scope::UsersWrite],
+            ),
+        )
+        .await;
+    Person::new(&h, "pepa", &[Role::Owner]).await;
+    let path = |user: UserId, what: &str| format!("/api/v1/users/{}{what}", user.local());
+
+    let shown = web.get(&path(ana.user, ""), &secret).await;
+    assert_eq!(shown.ok(200)["suspended_at"], Value::Null);
+    let suspended = web
+        .post(&path(ana.user, "/suspend"), &secret, &json!({}))
+        .await;
+    let since = suspended.ok(200)["suspended_at"].clone();
+    assert!(since.is_string());
+    let again = web
+        .post(&path(ana.user, "/suspend"), &secret, &json!({}))
+        .await;
+    assert_eq!(again.ok(200)["suspended_at"], since);
+    let listed = web.get("/api/v1/users", &secret).await;
+    let ana_id = ana.user.local().to_string();
+    assert!(
+        listed.ok(200)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|user| (user["id"] == ana_id.as_str()) == user["suspended_at"].is_string())
+    );
+    // Role holders are beyond a people admin's token.
+    web.post(&path(olga.user, "/suspend"), &secret, &json!({}))
+        .await
+        .problem(403, "forbidden");
+    let back = web
+        .post(&path(ana.user, "/reactivate"), &secret, &json!({}))
+        .await;
+    assert_eq!(back.ok(200)["suspended_at"], Value::Null);
+
+    // The token stops with its creator and works again with them.
+    h.admin.suspend_user(olga.user).await.unwrap();
+    web.get("/api/v1/whoami", &secret)
+        .await
+        .problem(401, "token_owner_suspended");
+    h.admin.reactivate_user(olga.user).await.unwrap();
+    web.get("/api/v1/whoami", &secret).await.ok(200);
+    web.stop().await;
 }
 
 async fn tokens_are_created_used_revoked_and_expire(h: Harness) {

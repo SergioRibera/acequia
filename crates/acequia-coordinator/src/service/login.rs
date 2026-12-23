@@ -386,6 +386,7 @@ impl<C: Clock> Coordinator<C> {
     ///
     /// [`Error::Login`] ([`LoginRejection::Closed`] when the mode does not
     /// allow it, [`LoginRejection::NoAccount`],
+    /// [`LoginRejection::NotAllowed`] for a suspended person,
     /// [`LoginRejection::TooManyDevices`], and the login's own refusals),
     /// [`Error::DeviceNameTaken`], [`Error::DeviceKeyTaken`],
     /// [`Error::Store`].
@@ -439,6 +440,7 @@ impl<C: Clock> Coordinator<C> {
                 }
             }
         };
+        owner.may_sign_in()?;
         if let Some(max) = self.enrollment.max_devices_per_user
             && tx.live_device_count(owner.id).await? >= max
         {
@@ -455,6 +457,7 @@ impl<C: Clock> Coordinator<C> {
             revoked_at: None,
             pending: self.enrollment.approval,
             expired: false,
+            suspended: false,
             invite: None,
         };
         match tx.insert_new_device(&device).await? {
@@ -527,6 +530,8 @@ impl<C: Clock> Coordinator<C> {
         let vouched = self.redeem_login(&mut tx, key, proof).await?;
         let owner = self.load_user(&mut tx, found.owner).await?;
         let holder = tx.user_by_identity(self.org, &vouched.identity).await?;
+        owner.may_sign_in()?;
+        holder.as_ref().map_or(Ok(()), User::may_sign_in)?;
         let known = matches!(
             &owner.kind,
             UserKind::Member { identity: Some(bound) } if *bound == vouched.identity

@@ -36,6 +36,8 @@ pub(crate) enum Route {
     Users,
     UserCreate,
     User(LocalOf),
+    UserSuspend(LocalOf),
+    UserReactivate(LocalOf),
     Groups,
     GroupMembers(LocalOf),
     Devices,
@@ -88,6 +90,8 @@ impl Route {
             ["users"] if post => Ok(Self::UserCreate),
             ["users"] => pick(Self::Users, get),
             ["users", id] => pick(Self::User(local(id)?), get),
+            ["users", id, "suspend"] => pick(Self::UserSuspend(local(id)?), post),
+            ["users", id, "reactivate"] => pick(Self::UserReactivate(local(id)?), post),
             ["groups"] => pick(Self::Groups, get),
             ["groups", id, "members"] => pick(Self::GroupMembers(local(id)?), put),
             ["devices"] => pick(Self::Devices, get),
@@ -138,6 +142,8 @@ impl Route {
             Self::InviteRevoke(_) => "/api/v1/invites/{id}/revoke",
             Self::Users | Self::UserCreate => "/api/v1/users",
             Self::User(_) => "/api/v1/users/{id}",
+            Self::UserSuspend(_) => "/api/v1/users/{id}/suspend",
+            Self::UserReactivate(_) => "/api/v1/users/{id}/reactivate",
             Self::Groups => "/api/v1/groups",
             Self::GroupMembers(_) => "/api/v1/groups/{id}/members",
             Self::Devices => "/api/v1/devices",
@@ -177,7 +183,7 @@ impl Route {
             Self::InviteCreate => Scope::InvitesCreate,
             Self::InviteRevoke(_) => Scope::InvitesRevoke,
             Self::Users | Self::User(_) => Scope::UsersRead,
-            Self::UserCreate => Scope::UsersWrite,
+            Self::UserCreate | Self::UserSuspend(_) | Self::UserReactivate(_) => Scope::UsersWrite,
             Self::Groups => Scope::GroupsRead,
             Self::GroupMembers(_) => Scope::GroupsWrite,
             Self::Devices | Self::DevicesPending | Self::Device(_) => Scope::DevicesRead,
@@ -216,6 +222,8 @@ pub(super) async fn dispatch<C: Clock>(
         Route::Users => list_users(ctx).await,
         Route::UserCreate => create_user(ctx).await,
         Route::User(local) => get_user(ctx, Id::new(org, local)).await,
+        Route::UserSuspend(local) => suspend_user(ctx, Id::new(org, local)).await,
+        Route::UserReactivate(local) => reactivate_user(ctx, Id::new(org, local)).await,
         Route::Groups => list_groups(ctx).await,
         Route::GroupMembers(local) => set_members(ctx, Id::new(org, local)).await,
         Route::Devices => list_devices(ctx).await,
@@ -574,6 +582,52 @@ async fn get_user<C: Clock>(
 ) -> Result<Reply, Fail> {
     let (view, origin) = ctx.coordinator.api_user(&ctx.token.caller, user).await?;
     Ok(Reply::json(StatusCode::OK, &User::of(view, origin))?.about(format!("user:{}", id(user))))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/users/{id}/suspend", tag = "users",
+    params(("id" = String, Path, description = "Person id")),
+    responses(
+        (status = 200, description = "The person, suspended (also when they already were)", body = User),
+        (status = 403, description = "`scope_missing` (`users:write`) or `forbidden`: the person holds roles and the token acts as a people admin", body = Problem, content_type = "application/problem+json"),
+        (status = 404, description = "No such person", body = Problem, content_type = "application/problem+json"),
+        (status = 409, description = "`last_owner`: the last owner who is not suspended; `managed_by_scim`: the organization's directory decides", body = Problem, content_type = "application/problem+json"),
+    ),
+    security(("bearer" = []))
+)]
+/// Suspends a person: account, devices, groups and roles stay and give no
+/// access. Needs `users:write`.
+async fn suspend_user<C: Clock>(
+    ctx: &mut Context<'_, C>,
+    user: acequia_core::UserId,
+) -> Result<Reply, Fail> {
+    match admin(ctx, AdminCall::UserSuspend { user }).await? {
+        AdminReply::Done => get_user(ctx, user).await,
+        other => Err(unexpected(&other)),
+    }
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/users/{id}/reactivate", tag = "users",
+    params(("id" = String, Path, description = "Person id")),
+    responses(
+        (status = 200, description = "The person, with access again (also when they had it)", body = User),
+        (status = 403, description = "`scope_missing` (`users:write`) or `forbidden`: the person holds roles and the token acts as a people admin", body = Problem, content_type = "application/problem+json"),
+        (status = 404, description = "No such person", body = Problem, content_type = "application/problem+json"),
+        (status = 409, description = "`managed_by_scim`: the organization's directory decides", body = Problem, content_type = "application/problem+json"),
+    ),
+    security(("bearer" = []))
+)]
+/// Lifts a person's suspension: everything works as before. Needs
+/// `users:write`.
+async fn reactivate_user<C: Clock>(
+    ctx: &mut Context<'_, C>,
+    user: acequia_core::UserId,
+) -> Result<Reply, Fail> {
+    match admin(ctx, AdminCall::UserReactivate { user }).await? {
+        AdminReply::Done => get_user(ctx, user).await,
+        other => Err(unexpected(&other)),
+    }
 }
 
 #[utoipa::path(
@@ -1198,6 +1252,8 @@ impl Modify for BearerToken {
         list_users,
         create_user,
         get_user,
+        suspend_user,
+        reactivate_user,
         list_groups,
         set_members,
         list_devices,

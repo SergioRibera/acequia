@@ -39,6 +39,8 @@ pub enum Admission {
     Pending,
     /// Its person has to prove it is theirs again.
     Expired,
+    /// Its person is suspended.
+    Suspended,
     /// Turned away while it waited.
     Rejected,
     /// Unknown, or revoked after it was admitted.
@@ -320,6 +322,7 @@ impl<C: Clock> Coordinator<C> {
         let reach = match (creator, token) {
             // An invite made with a token hands out what the token still
             // may: nothing once it was revoked or expired.
+            (Some(creator), _) if self.is_suspended(tx, creator).await? => None,
             (_, Some(token)) => match tx.token(token).await? {
                 Some(row)
                     if row.revoked_at.is_none()
@@ -375,6 +378,13 @@ impl<C: Clock> Coordinator<C> {
         Ok(joined)
     }
 
+    async fn is_suspended(&self, tx: &mut Tx, user: UserId) -> Result<bool, Error> {
+        Ok(tx
+            .user(user)
+            .await?
+            .is_some_and(|user| user.suspended.is_some()))
+    }
+
     /// Where `device` stands with the organization's admins.
     ///
     /// # Errors
@@ -390,6 +400,7 @@ impl<C: Clock> Coordinator<C> {
         Ok(match found {
             Some(found) if found.is_admitted() => Admission::Admitted,
             Some(found) if found.pending && found.is_live() => Admission::Pending,
+            Some(found) if found.suspended && found.is_live() => Admission::Suspended,
             Some(found) if found.expired && found.is_live() => Admission::Expired,
             Some(found) if found.pending => Admission::Rejected,
             None | Some(_) => Admission::Gone,
@@ -651,6 +662,7 @@ impl<C: Clock> Coordinator<C> {
             revoked_at: None,
             pending: invite.approval.required(),
             expired: false,
+            suspended: false,
             invite: Some(id),
         };
         // The checks above saw no conflict, but a concurrent registration may
@@ -728,6 +740,17 @@ impl<C: Clock> Coordinator<C> {
         if let Some(reason) = rejection {
             tracing::info!(invite = %id, ?reason, "invite redemption rejected");
             return Err(Error::InviteRejected(reason));
+        }
+        let creator = tx.invite_creator(id).await?;
+        let user = match invite.target {
+            InviteTarget::User(user) => Some(user),
+            InviteTarget::RandomPlaceholder => None,
+        };
+        for person in creator.into_iter().chain(user) {
+            if self.is_suspended(tx, person).await? {
+                tracing::info!(invite = %id, %person, "invite of a suspended person refused");
+                return Err(Error::InviteRejected(InviteRejection::Revoked));
+            }
         }
         if let InviteTarget::User(user) = invite.target
             && !self.may_register_for(tx, id, user).await?
@@ -820,6 +843,7 @@ mod tests {
             revoked_at: None,
             pending: false,
             expired: false,
+            suspended: false,
             invite: None,
         }
     }

@@ -81,6 +81,9 @@ struct Person {
     groups: Vec<String>,
     created_at: String,
     created_by_token: Option<String>,
+    suspended_at: Option<String>,
+    /// The organization's directory suspended them, not an administrator.
+    suspended_by_directory: bool,
 }
 
 impl Person {
@@ -107,6 +110,8 @@ impl Person {
             created_by_token: origin
                 .and_then(|origin| origin.token.as_ref())
                 .map(|(token, _)| id(*token)),
+            suspended_at: user.suspended.map(|held| time(held.since)),
+            suspended_by_directory: user.suspended.is_some_and(|held| held.by_directory),
         }
     }
 }

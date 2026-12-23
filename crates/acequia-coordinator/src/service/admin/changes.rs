@@ -430,12 +430,8 @@ impl<C: Clock> Coordinator<C> {
                 if holds == member {
                     return Err(AdminError::NoChange);
                 }
-                let owners = holders
-                    .iter()
-                    .filter(|(held, _, _)| *held == Role::Owner)
-                    .count();
-                if role == Role::Owner && !member && owners <= 1 {
-                    return Err(AdminError::LastOwner);
+                if role == Role::Owner && !member {
+                    self.keep_an_owner(&mut tx, user).await?;
                 }
                 Prepared {
                     change: Change::RoleSet { user, role, member },
@@ -963,18 +959,10 @@ impl<C: Clock> Coordinator<C> {
                 (current_source, false)
             }
             Effect::Role { user, role, member } => {
-                tx.set_role(*role, *user, *member, now).await?;
                 if *role == Role::Owner && !*member {
-                    let owners = tx
-                        .role_members(self.org)
-                        .await?
-                        .iter()
-                        .filter(|(held, _, _)| *held == Role::Owner)
-                        .count();
-                    if owners == 0 {
-                        return Err(AdminError::LastOwner);
-                    }
+                    self.keep_an_owner(&mut tx, *user).await?;
                 }
+                tx.set_role(*role, *user, *member, now).await?;
                 (current_source, false)
             }
             Effect::Membership {
@@ -1056,8 +1044,12 @@ impl<C: Clock> Coordinator<C> {
             let mut deciders = vec![row.author];
             deciders.extend(meta.approver);
             for user in deciders {
+                let suspended = tx
+                    .user(user)
+                    .await?
+                    .is_some_and(|found| found.suspended.is_some());
                 let roles = tx.roles_of(user).await?;
-                if !roles.contains(&row.role) && !roles.contains(&Role::Owner) {
+                if suspended || !roles.contains(&row.role) && !roles.contains(&Role::Owner) {
                     return Err(AdminError::Forbidden);
                 }
             }

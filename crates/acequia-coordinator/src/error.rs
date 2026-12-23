@@ -171,6 +171,10 @@ pub enum Error {
     /// The device's person has to prove it is theirs: it has no netmap.
     #[error("device {0} has to be renewed by its person")]
     ReauthenticationRequired(DeviceId),
+    /// The person is suspended: their devices have no netmap and they
+    /// register, sign in and administer nothing.
+    #[error("user {0} is suspended")]
+    UserSuspended(UserId),
     /// A re-authentication setting that makes no sense.
     #[error("{0}")]
     InvalidReauthentication(&'static str),
@@ -267,6 +271,7 @@ impl Error {
             | Self::NotPending(_)
             | Self::AwaitingApproval(_)
             | Self::ReauthenticationRequired(_)
+            | Self::UserSuspended(_)
             | Self::InvalidReauthentication(_)
             | Self::InviteAuthorApproval(_)
             | Self::EmptySelection

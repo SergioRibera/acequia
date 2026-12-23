@@ -159,15 +159,7 @@ impl<C: Clock> Coordinator<C> {
         self.load_user(&mut tx, user).await?;
         let roles = tx.roles_of(user).await?;
         if roles.contains(&Role::Owner) {
-            let owners = tx
-                .role_members(self.org)
-                .await?
-                .iter()
-                .filter(|(role, _, _)| *role == Role::Owner)
-                .count();
-            if owners <= 1 {
-                return Err(Error::LastOwner);
-            }
+            self.keep_an_owner(&mut tx, user).await?;
         }
         if !roles.is_empty() {
             return Err(Error::HoldsRoles(user));
@@ -225,7 +217,7 @@ impl<C: Clock> Coordinator<C> {
     ///
     /// [`Error::UnknownUser`], [`Error::NotPlaceholder`],
     /// [`Error::PlaceholderTarget`], [`Error::UserNameTaken`],
-    /// [`Error::Store`].
+    /// [`Error::UserSuspended`] when the placeholder is, [`Error::Store`].
     pub async fn claim_placeholder(
         &self,
         placeholder: UserId,
@@ -248,6 +240,10 @@ impl<C: Clock> Coordinator<C> {
         let mut current = self.load_user(tx, placeholder).await?;
         if current.kind != UserKind::Placeholder {
             return Err(Error::NotPlaceholder(placeholder));
+        }
+        if current.suspended.is_some() {
+            // Their devices would come back with whoever takes them over.
+            return Err(Error::UserSuspended(placeholder));
         }
         match target {
             ClaimTarget::User(user) => {
@@ -363,6 +359,7 @@ impl<C: Clock> Coordinator<C> {
             admin,
             groups: BTreeSet::new(),
             created_at: self.now(),
+            suspended: None,
         };
         tx.insert_user(&user).await?;
         let data = super::webhooks::EventData {

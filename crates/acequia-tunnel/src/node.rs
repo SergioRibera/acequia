@@ -548,6 +548,12 @@ impl TunnelNode {
         self.shared.reauthentication()
     }
 
+    /// Whether the device's person is suspended in the active network.
+    #[must_use]
+    pub fn suspension(&self) -> acequia_core::control::Suspension {
+        self.shared.suspension()
+    }
+
     /// Turns the device off or on, as `Down` and `Up` from the app do: the
     /// choice is saved, so the next start keeps it.
     ///
@@ -666,6 +672,7 @@ impl TunnelNode {
             Request::Reauthentication => {
                 Ok(Reply::Reauthentication(self.shared.reauthentication()))
             }
+            Request::Suspension => Ok(Reply::Suspension(self.shared.suspension())),
             Request::AnalyticsPreview => Ok(Reply::AnalyticsPreview(Box::new(
                 self.shared.analytics().preview(),
             ))),

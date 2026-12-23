@@ -19,6 +19,7 @@ mod netmap;
 mod policy;
 mod replicas;
 mod retention;
+mod suspension;
 mod upkeep;
 mod users;
 pub(crate) mod webhooks;

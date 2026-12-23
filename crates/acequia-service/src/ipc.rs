@@ -265,6 +265,7 @@ impl IpcHandler {
             Request::Reauthentication => {
                 Ok(Reply::Reauthentication(self.shared.reauthentication()))
             }
+            Request::Suspension => Ok(Reply::Suspension(self.shared.suspension())),
             Request::AnalyticsPreview => Ok(Reply::AnalyticsPreview(Box::new(
                 self.shared.analytics().preview(),
             ))),

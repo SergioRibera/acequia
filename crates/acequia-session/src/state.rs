@@ -371,6 +371,7 @@ impl State {
             ServerMessage::Reauthentication(state) => {
                 Ok(vec![Action::Emit(Event::Reauthentication(state))])
             }
+            ServerMessage::Suspension(state) => Ok(vec![Action::Emit(Event::Suspension(state))]),
             // Echo of a probe; hearing it is all that matters.
             ServerMessage::Keepalive(_) => Ok(Vec::new()),
             ServerMessage::Auth(AuthResult::Rejected(reason)) => Err(Stop::Rejected(reason).into()),

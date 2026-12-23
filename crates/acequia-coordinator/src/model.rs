@@ -220,6 +220,18 @@ pub struct User {
     pub groups: BTreeSet<GroupId>,
     /// Creation time.
     pub created_at: Timestamp,
+    /// Set while the person has no access: account, devices, groups and
+    /// roles stay, and none of their devices is in a netmap.
+    pub suspended: Option<Suspended>,
+}
+
+/// Since when a person is suspended, and by whom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Suspended {
+    /// Since when.
+    pub since: Timestamp,
+    /// The organization's directory (SCIM) did it, not an administrator.
+    pub by_directory: bool,
 }
 
 /// A group.
@@ -259,6 +271,9 @@ pub struct Device {
     /// Its person did not prove it is theirs in time: it keeps its
     /// registration but is outside every netmap until it is renewed.
     pub expired: bool,
+    /// Its person is suspended: as an expired device, until the suspension
+    /// is lifted.
+    pub suspended: bool,
     /// The invite it registered with, if any.
     pub invite: Option<InviteId>,
 }
@@ -271,11 +286,11 @@ impl Device {
         self.revoked_at.is_none()
     }
 
-    /// Whether the device is part of the network: live, approved and not
-    /// expired.
+    /// Whether the device is part of the network: live, approved, not
+    /// expired and its person not suspended.
     #[must_use]
     pub const fn is_admitted(&self) -> bool {
-        self.revoked_at.is_none() && !self.pending && !self.expired
+        self.revoked_at.is_none() && !self.pending && !self.expired && !self.suspended
     }
 
     /// The record the organization signs for it.

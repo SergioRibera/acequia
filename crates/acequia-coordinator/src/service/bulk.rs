@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acequia_core::control::admin::Role;
 use acequia_core::{DeviceId, GroupId, InviteId, LocalId, UserId};
 
 use super::Coordinator;
@@ -246,13 +245,7 @@ impl<C: Clock> Coordinator<C> {
         tx: &mut Tx,
         devices: &BTreeSet<DeviceId>,
     ) -> Result<BTreeSet<DeviceId>, Error> {
-        let owners: BTreeSet<UserId> = tx
-            .role_members(self.org)
-            .await?
-            .into_iter()
-            .filter(|(role, ..)| *role == Role::Owner)
-            .map(|(_, user, _)| user)
-            .collect();
+        let owners = tx.active_owners(self.org).await?;
         let mut theirs = BTreeSet::new();
         let mut keeps = false;
         for &owner in &owners {

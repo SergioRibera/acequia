@@ -1366,6 +1366,140 @@
         ]
       }
     },
+    "/api/v1/users/{id}/reactivate": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Lifts a person's suspension: everything works as before. Needs\n`users:write`.",
+        "operationId": "reactivate_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Person id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The person, with access again (also when they had it)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`scope_missing` (`users:write`) or `forbidden`: the person holds roles and the token acts as a people admin",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`managed_by_scim`: the organization's directory decides",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{id}/suspend": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Suspends a person: account, devices, groups and roles stay and give no\naccess. Needs `users:write`.",
+        "operationId": "suspend_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Person id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The person, suspended (also when they already were)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`scope_missing` (`users:write`) or `forbidden`: the person holds roles and the token acts as a people admin",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`last_owner`: the last owner who is not suspended; `managed_by_scim`: the organization's directory decides",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/webhooks": {
       "get": {
         "tags": [
@@ -3401,6 +3535,13 @@
                     "type": "string"
                   },
                   "description": "Roles held."
+                },
+                "suspended_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Since when the person is suspended (RFC 3339); `null` when they are\nnot."
                 }
               }
             },
@@ -3831,6 +3972,13 @@
               "type": "string"
             },
             "description": "Roles held."
+          },
+          "suspended_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Since when the person is suspended (RFC 3339); `null` when they are\nnot."
           }
         }
       },

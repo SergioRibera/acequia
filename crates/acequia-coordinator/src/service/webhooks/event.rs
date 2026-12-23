@@ -117,7 +117,9 @@ pub(crate) struct EventData {
     pub(crate) token: Option<Named>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) by: Option<By>,
-    /// Why a device was revoked: `admin`, `token` or `left`.
+    /// Why a device was revoked (`admin`, `token`, `scim` or `left`), or
+    /// who suspended a person or let them back in (`admin`, `token` or
+    /// `scim`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
     /// How a request was decided.
@@ -318,6 +320,8 @@ pub(crate) const fn names_actor(kind: EventType) -> bool {
             | EventType::InviteRevoked
             | EventType::UserCreated
             | EventType::UserLinked
+            | EventType::UserSuspended
+            | EventType::UserReactivated
     )
 }
 

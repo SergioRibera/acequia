@@ -7,7 +7,7 @@ use std::time::Duration;
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::control::{
     EnrollVia, EnrollmentInfo, LoginLinked, LoginProof, LoginRejection, LoginStart, LoginStarted,
-    Reauthentication,
+    Reauthentication, Suspension,
 };
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, InviteCode, InviteLink, OpenLink,
@@ -196,6 +196,9 @@ pub enum Request {
     /// Whether the person has to prove the device is theirs again, and by
     /// when ([`Reply::Reauthentication`]).
     Reauthentication,
+    /// Whether the device's person is suspended in the active network
+    /// ([`Reply::Suspension`]).
+    Suspension,
 }
 
 impl Request {
@@ -215,7 +218,8 @@ impl Request {
             | Self::Metrics
             | Self::Diagnostics(_)
             | Self::Updates
-            | Self::Reauthentication => Access::Read,
+            | Self::Reauthentication
+            | Self::Suspension => Access::Read,
             Self::Login(_)
             | Self::Join(_)
             | Self::Enrollment(_)
@@ -318,6 +322,7 @@ impl Request {
             Self::CheckUpdates => "check-updates",
             Self::InstallUpdate { .. } => "install-update",
             Self::Reauthentication => "reauthentication",
+            Self::Suspension => "suspension",
         }
     }
 }
@@ -797,6 +802,8 @@ pub enum Reply {
     Updates(Box<crate::updates::UpdateStatus>),
     /// For [`Request::Reauthentication`].
     Reauthentication(Reauthentication),
+    /// For [`Request::Suspension`].
+    Suspension(Suspension),
 }
 
 /// Counters of the tunnel since it came up, for `acequia status
@@ -1430,7 +1437,8 @@ impl Topics {
             | Event::NetworksChanged(_)
             | Event::AnalyticsChanged(_)
             | Event::UpdatesChanged(_)
-            | Event::Reauthentication(_) => self.state,
+            | Event::Reauthentication(_)
+            | Event::Suspension(_) => self.state,
             Event::Peers { .. } => self.peers,
             Event::Notice(_) => self.notices,
             Event::Posture(_) => self.posture,
@@ -1480,6 +1488,9 @@ pub enum Event {
     /// The active network asks for the person's proof by another time, or
     /// no longer, or stopped waiting for it. Sent to state subscribers.
     Reauthentication(Reauthentication),
+    /// The device's person was suspended in the active network, or no
+    /// longer is. Sent to state subscribers.
+    Suspension(Suspension),
 }
 
 #[cfg(test)]

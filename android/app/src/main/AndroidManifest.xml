@@ -38,6 +38,6 @@
         <!-- build.rs fills this block with the services plugins declare
              (`android_service` in their istmo.toml). -->
         <!-- istmo:services:start -->
-        <!-- istmo:services:end -->
+<!-- istmo:services:end -->
     </application>
 </manifest>

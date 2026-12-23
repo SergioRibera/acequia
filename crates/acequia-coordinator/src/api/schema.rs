@@ -218,6 +218,9 @@ pub struct User {
     pub contact_email: Option<String>,
     /// The token that created the placeholder, by name.
     pub created_by_token: Option<String>,
+    /// Since when the person is suspended (RFC 3339); `null` when they are
+    /// not.
+    pub suspended_at: Option<String>,
 }
 
 impl User {
@@ -235,6 +238,7 @@ impl User {
             devices: view.devices,
             contact_email: origin.contact_email,
             created_by_token: origin.created_by_token,
+            suspended_at: origin.suspended_at.map(time),
         }
     }
 }

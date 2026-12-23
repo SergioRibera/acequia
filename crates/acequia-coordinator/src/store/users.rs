@@ -6,7 +6,7 @@ use acequia_core::{DeviceId, GroupId, OrgId, UserId};
 use sqlx::any::AnyRow;
 
 use super::{Changed, RowExt as _, StoreError, Tx, count, flag, local_blob, org_blob};
-use crate::model::{ExternalIdentity, User, UserKind, UserName};
+use crate::model::{ExternalIdentity, Suspended, User, UserKind, UserName};
 
 impl Tx {
     pub(crate) async fn insert_user(&mut self, user: &User) -> Result<(), StoreError> {
@@ -33,6 +33,33 @@ impl Tx {
         Ok(())
     }
 
+    /// Suspends `id` or lifts their suspension, recording their devices too:
+    /// each enters or leaves the network with its owner.
+    pub(crate) async fn set_suspended(
+        &mut self,
+        id: UserId,
+        suspended: Option<Suspended>,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE users SET suspended_at = $3, suspended_by_directory = $4 \
+             WHERE org = $1 AND id = $2",
+        )
+        .bind(org_blob(id.org()))
+        .bind(local_blob(id))
+        .bind(suspended.map(|suspended| suspended.since.0))
+        .bind(flag(
+            suspended.is_some_and(|suspended| suspended.by_directory),
+        ))
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("suspend a user"))?;
+        self.record(Changed::User(id));
+        for device in self.owned_devices(id).await? {
+            self.record(Changed::Device(device));
+        }
+        Ok(())
+    }
+
     /// Writes name, kind and admin flag (not memberships).
     pub(crate) async fn update_user(&mut self, user: &User) -> Result<(), StoreError> {
         let (placeholder, provider, subject) = kind_columns(&user.kind);
@@ -55,7 +82,8 @@ impl Tx {
 
     pub(crate) async fn user(&mut self, id: UserId) -> Result<Option<User>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, placeholder, admin, provider, subject, created_at \
+            "SELECT id, name, placeholder, admin, provider, subject, created_at, \
+             suspended_at, suspended_by_directory \
              FROM users WHERE org = $1 AND id = $2",
         )
         .bind(org_blob(id.org()))
@@ -72,7 +100,8 @@ impl Tx {
         name: &UserName,
     ) -> Result<Option<User>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, placeholder, admin, provider, subject, created_at \
+            "SELECT id, name, placeholder, admin, provider, subject, created_at, \
+             suspended_at, suspended_by_directory \
              FROM users WHERE org = $1 AND name = $2",
         )
         .bind(org_blob(org))
@@ -89,7 +118,8 @@ impl Tx {
         identity: &ExternalIdentity,
     ) -> Result<Option<User>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, placeholder, admin, provider, subject, created_at \
+            "SELECT id, name, placeholder, admin, provider, subject, created_at, \
+             suspended_at, suspended_by_directory \
              FROM users WHERE org = $1 AND provider = $2 AND subject = $3",
         )
         .bind(org_blob(org))
@@ -103,7 +133,8 @@ impl Tx {
 
     pub(crate) async fn users(&mut self, org: OrgId) -> Result<Vec<User>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, name, placeholder, admin, provider, subject, created_at \
+            "SELECT id, name, placeholder, admin, provider, subject, created_at, \
+             suspended_at, suspended_by_directory \
              FROM users WHERE org = $1 ORDER BY name",
         )
         .bind(org_blob(org))
@@ -329,5 +360,12 @@ pub(super) fn user_from_row(org: OrgId, row: &AnyRow) -> Result<User, StoreError
         admin: row.get_flag("admin")?,
         groups: BTreeSet::new(),
         created_at: row.get_time("created_at")?,
+        suspended: match row.get_opt_time("suspended_at")? {
+            Some(since) => Some(Suspended {
+                since,
+                by_directory: row.get_flag("suspended_by_directory")?,
+            }),
+            None => None,
+        },
     })
 }

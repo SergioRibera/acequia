@@ -70,13 +70,15 @@ pub struct InviteMade {
     pub web_host: Option<HostName>,
 }
 
-/// Where a person came from, as the API shows it.
+/// What the API shows of a person besides [`UserView`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApiUserOrigin {
     /// The token that created the placeholder, by name.
     pub created_by_token: Option<String>,
     /// The placeholder's contact address.
     pub contact_email: Option<String>,
+    /// Since when they are suspended.
+    pub suspended_at: Option<i64>,
 }
 
 /// One membership change asked for by a member list.
@@ -307,7 +309,8 @@ impl<C: Clock> Coordinator<C> {
             .skip(start)
             .take(PAGE_MAX)
             .map(|user| {
-                let origin = origins.remove(&user.id).unwrap_or_default();
+                let mut origin = origins.remove(&user.id).unwrap_or_default();
+                origin.suspended_at = user.suspended.map(|held| held.since.0);
                 (
                     UserView {
                         id: user.id,
@@ -338,11 +341,16 @@ impl<C: Clock> Coordinator<C> {
             return Err(AdminError::Internal);
         };
         let mut tx = self.store.read().await?;
-        let origin = self
+        let mut origin = self
             .user_origin_map(&mut tx)
             .await?
             .remove(&id)
             .unwrap_or_default();
+        origin.suspended_at = self
+            .load_user(&mut tx, id)
+            .await?
+            .suspended
+            .map(|held| held.since.0);
         tx.commit().await?;
         Ok((view, origin))
     }
@@ -363,6 +371,7 @@ impl<C: Clock> Coordinator<C> {
                             .token
                             .map(|(id, name)| name.unwrap_or_else(|| id.local().to_string())),
                         contact_email: origin.note,
+                        suspended_at: None,
                     },
                 )
             })

@@ -630,6 +630,26 @@ impl Tx {
             .collect()
     }
 
+    /// Owners who are not suspended.
+    pub(crate) async fn active_owners(
+        &mut self,
+        org: OrgId,
+    ) -> Result<BTreeSet<UserId>, StoreError> {
+        sqlx::query(
+            "SELECT m.user_id FROM role_members m \
+             JOIN users u ON u.org = m.org AND u.id = m.user_id \
+             WHERE m.org = $1 AND m.role = $2 AND u.suspended_at IS NULL",
+        )
+        .bind(org_blob(org))
+        .bind(Role::Owner.as_str())
+        .fetch_all(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("list the owners"))?
+        .iter()
+        .map(|row| row.get_id(org, "user_id"))
+        .collect()
+    }
+
     pub(crate) async fn roles_of(&mut self, user: UserId) -> Result<BTreeSet<Role>, StoreError> {
         let rows = sqlx::query("SELECT role FROM role_members WHERE org = $1 AND user_id = $2")
             .bind(org_blob(user.org()))
@@ -1373,7 +1393,8 @@ impl Tx {
             .collect()
     }
 
-    /// Admitted devices of `users` (live and not waiting for approval).
+    /// Admitted devices of those of `users` who are not suspended (live and
+    /// not waiting for approval).
     pub(crate) async fn live_devices_of(
         &mut self,
         org: OrgId,
@@ -1383,7 +1404,9 @@ impl Tx {
         for &user in users {
             let rows = sqlx::query(
                 "SELECT id FROM devices \
-                 WHERE org = $1 AND owner = $2 AND revoked_at IS NULL AND pending = 0",
+                 WHERE org = $1 AND owner = $2 AND revoked_at IS NULL AND pending = 0 \
+                 AND NOT EXISTS (SELECT 1 FROM users \
+                 WHERE users.org = $1 AND users.id = $2 AND suspended_at IS NOT NULL)",
             )
             .bind(org_blob(org))
             .bind(local_blob(user))

@@ -3,16 +3,16 @@
 //! are shown with, and who the device's owner is.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use acequia_core::control::Reauthentication;
 use acequia_core::control::admin::{
     DeviceView, DirectoryCounts, DirectoryEntries, DirectoryRefs, ExitNodeView, GroupEntry,
     GroupView, RESOLVE_MAX, Role, RoleMember, UserView, WhoAmI,
 };
+use acequia_core::control::{Reauthentication, Suspension};
 use acequia_core::{ChangeRequestId, ClientVersion, InviteId, RuleId, ShareId};
 
 use crate::backend::types::{self as app, AdminRoles};
@@ -167,6 +167,8 @@ pub(super) struct Directory {
     wanted: RefCell<Refs>,
     pub(super) exits: HashMap<acequia_core::DeviceId, ExitNodeView>,
     pub(super) roles: Vec<RoleMember>,
+    /// People who are suspended.
+    pub(super) suspended: HashSet<acequia_core::UserId>,
     pub(super) counts: DirectoryCounts,
     pub(super) loaded: Option<Instant>,
 }
@@ -335,6 +337,7 @@ pub(super) struct StatusExtras {
     pub(super) exits: Vec<acequia_ipc::ExitNodeInfo>,
     pub(super) blocked_day: Option<u32>,
     pub(super) reauthentication: Reauthentication,
+    pub(super) suspension: Suspension,
 }
 
 /// Everything the backend shares between calls and its event threads.
@@ -351,6 +354,8 @@ pub(super) struct Context {
     extras: Mutex<StatusExtras>,
     /// What the person was last told about signing in again.
     told: Mutex<Reauthentication>,
+    /// What the person was last told about being suspended.
+    suspension_told: Mutex<Suspension>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -403,6 +408,15 @@ impl Context {
             return None;
         }
         (std::mem::replace(&mut *lock(&self.told), state) != state).then_some(state)
+    }
+    pub(super) fn set_suspension(&self, state: Suspension) {
+        lock(&self.extras).suspension = state;
+    }
+    /// What to tell the person about being suspended, once when they are
+    /// and once when they no longer are.
+    pub(super) fn suspension_news(&self) -> Option<Suspension> {
+        let state = lock(&self.extras).suspension;
+        (std::mem::replace(&mut *lock(&self.suspension_told), state) != state).then_some(state)
     }
     /// Forgets what the coordinator said, so the next read asks again.
     pub(super) fn invalidate(&self) {

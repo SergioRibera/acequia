@@ -278,3 +278,7 @@ backend-from-to = { $from } a { $to }
 backend-organization-keeps-connection-on = Tu organización mantiene esta conexión activa.
 backend-asks-devices-to-prove = Pide volver a iniciar sesión cada { $days } días
 backend-stopped-asking-devices = Dejó de pedir que se vuelva a iniciar sesión
+backend-managed-by-the-directory = Lo gestiona el proveedor de identidad de tu organización. Cambialo ahí.
+backend-person-was-suspended = Se suspendió a una persona
+backend-person-s-suspension-was-lifted = Se levantó la suspensión de una persona
+backend-directory-stopped-syncing = El directorio de la organización dejó de sincronizarse

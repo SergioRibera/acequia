@@ -31,6 +31,7 @@ pub mod login;
 mod on_demand;
 mod reauth;
 mod replica;
+mod suspension;
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -55,6 +56,7 @@ pub use replica::{
     RelayClient, RelayIntroduction, RelayedFrame, ReplicaId, ReplicaMessage, SessionClaim,
     Spending, SpendingLimit,
 };
+pub use suspension::Suspension;
 
 use crate::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, InviteCode, Netmap,
@@ -249,6 +251,9 @@ pub enum ServerMessage {
     /// When the device must prove its person again. Older nodes skip it;
     /// an expired one also gets an empty netmap.
     Reauthentication(Reauthentication),
+    /// The device's person was suspended, or no longer is. Older nodes skip
+    /// it; a suspended one also gets an empty netmap.
+    Suspension(Suspension),
 }
 
 /// The transport key the coordinators move to

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use acequia_core::control::admin::{ReauthenticationSpec, WithoutProvider};
 use acequia_core::{DeviceId, DevicePublicKey, OrgId};
 
-use super::devices::device_from_row;
+use super::devices::{device_columns, device_from_row};
 use super::{Changed, RowExt as _, StoreError, Tx, flag, local_blob, org_blob};
 use crate::model::{Device, Timestamp};
 
@@ -31,8 +31,10 @@ pub(crate) struct ProofRow {
     pub(crate) warned_at: Option<Timestamp>,
 }
 
-const DEVICE: &str = "id, name, public_key, owner, created_at, revoked_at, pending, invite, \
-                      expired, COALESCE(proven_at, created_at) AS proof, warned_at";
+const DEVICE: &str = concat!(
+    device_columns!(),
+    ", COALESCE(proven_at, created_at) AS proof, warned_at"
+);
 
 fn proof_from_row(org: OrgId, row: &sqlx::any::AnyRow) -> Result<ProofRow, StoreError> {
     Ok(ProofRow {

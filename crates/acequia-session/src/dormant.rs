@@ -36,6 +36,8 @@ pub enum Standing {
     Refused(AuthRejection),
     /// Its person has to prove it is theirs again.
     Expired,
+    /// Its person is suspended.
+    Suspended,
 }
 
 /// What [`check`] found.
@@ -154,6 +156,9 @@ async fn standing(
             ServerMessage::Approval(Approval::Pending) => return Ok(Standing::Pending),
             ServerMessage::Reauthentication(state) if state.expired => {
                 return Ok(Standing::Expired);
+            }
+            ServerMessage::Suspension(state) if state.suspended => {
+                return Ok(Standing::Suspended);
             }
             ServerMessage::Keepalive(_) | ServerMessage::Notice(_) => {}
             ServerMessage::Auth(AuthResult::Rejected(reason)) => {

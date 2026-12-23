@@ -395,6 +395,29 @@ pub(super) fn reauthentication(state: crate::backend::types::Reauthentication) -
     )
 }
 
+/// This device's person was suspended, or no longer is.
+pub(super) fn suspension(state: crate::backend::types::Suspension) -> Notice {
+    let (title, body) = if state.suspended {
+        (
+            t!("suspended-access-suspended"),
+            t!("suspended-ask-an-administrator"),
+        )
+    } else {
+        (
+            t!("suspended-access-restored"),
+            t!("suspended-back-in-the-network"),
+        )
+    };
+    notice(
+        "suspended".to_owned(),
+        title,
+        body.to_owned(),
+        None,
+        "acequia://network".to_owned(),
+        NoticeChannel::Os,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use acequia_core::control::admin::AdminEvent;

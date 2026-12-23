@@ -3,8 +3,6 @@
 
 use std::time::Duration;
 
-use acequia_core::control::admin::Role;
-
 use super::{Diagnosis, Held, chain};
 use crate::analytics::AnalyticsStore;
 use crate::config::Settings;
@@ -196,12 +194,7 @@ async fn organization(
             "correct org.domain, or point database.url at the right database",
         );
     }
-    if !tx
-        .role_members(org.id)
-        .await?
-        .iter()
-        .any(|(role, ..)| *role == Role::Owner)
-    {
+    if tx.active_owners(org.id).await?.is_empty() {
         out.warning(
             AREA,
             "nobody is an owner: changes that need one cannot be approved",

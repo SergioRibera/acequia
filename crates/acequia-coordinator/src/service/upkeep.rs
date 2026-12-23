@@ -21,7 +21,7 @@ use acequia_core::control::Reauthentication;
 use acequia_core::control::admin::{
     AdminError, Change, REAUTH_DEVICES_MAX, REAUTH_EXEMPT_MAX, REAUTH_PERIOD_DAYS_MAX,
     REAUTH_WARNING_DAYS_MAX, ReauthenticationDevice, ReauthenticationSpec, ReauthenticationView,
-    Role, WithoutProvider,
+    WithoutProvider,
 };
 use acequia_core::{DeviceId, DevicePublicKey, GroupId, UserId};
 
@@ -70,6 +70,7 @@ struct Rules {
     /// The exempt groups and every group nested in them.
     exempt: BTreeSet<GroupId>,
     users: BTreeMap<UserId, User>,
+    /// Those who are not suspended.
     owners: BTreeSet<UserId>,
 }
 
@@ -96,13 +97,7 @@ impl Rules {
             .into_iter()
             .map(|user| (user.id, user))
             .collect();
-        let owners = tx
-            .role_members(org)
-            .await?
-            .into_iter()
-            .filter(|(role, ..)| *role == Role::Owner)
-            .map(|(_, user, _)| user)
-            .collect();
+        let owners = tx.active_owners(org).await?;
         Ok(Self {
             spec,
             exempt,

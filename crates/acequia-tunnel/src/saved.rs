@@ -107,6 +107,8 @@ pub const fn standing(probe: &Probe, before: Standing) -> Standing {
         (Probe::Expired, _) => Standing::NeedsLogin,
         (Probe::Admitted(_), Standing::Pending) => Standing::Approved,
         (Probe::Admitted(_), _) => Standing::Ready,
+        // Nothing to do about it from here: a switch there says so.
+        (Probe::Suspended, before) => before,
         (Probe::Refused(reason), _) => refused(*reason),
     }
 }
@@ -240,6 +242,8 @@ pub enum Probe {
     Pending,
     /// Its person has to prove it is theirs again.
     Expired,
+    /// Its person is suspended.
+    Suspended,
     /// Refused for good.
     Refused(AuthRejection),
 }
@@ -290,6 +294,7 @@ pub async fn probe(config: SessionConfig, identity: &Identity) -> Result<Probed,
                 Event::DeviceKeyChanged(changed) => key = Some(changed),
                 Event::Connected { .. } => connected = true,
                 Event::Reauthentication(state) if state.expired => return Ok(Probe::Expired),
+                Event::Suspension(state) if state.suspended => return Ok(Probe::Suspended),
                 Event::Approval(Approval::Pending) => return Ok(Probe::Pending),
                 Event::Netmap { netmap, .. } => return Ok(Probe::Admitted(Some(netmap))),
                 Event::Stopped(Stop::Rejected(reason)) => return Ok(Probe::Refused(reason)),

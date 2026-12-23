@@ -1,5 +1,5 @@
-//! A device's key replaced, and its access expired and given back, end to
-//! end: two daemon processes in network namespaces of their own, the
+//! A device's key replaced, and its access expired or suspended and given
+//! back, end to end: two daemon processes in network namespaces of their own, the
 //! coordinator and its relay in this one, traffic over the zudp data plane.
 //!
 //! Needs `CAP_NET_ADMIN`: `just test-netns` (`unshare -rn`).
@@ -327,6 +327,62 @@ async fn an_expired_device_comes_back_where_it_was() {
         assert!(Instant::now() < deadline, "{}", beta.logs());
     }
 
+    alpha.kill();
+    beta.kill();
+    control.stop().await;
+}
+
+/// Beta's person is suspended: alpha drops the device and its traffic, and
+/// beta says why. Reactivated, it is back with the same name and address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn a_suspended_person_s_device_comes_back_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = start(dir.path()).await;
+    let alpha = Node::start("alpha", 11, &control);
+    let beta = Node::start("beta", 12, &control);
+    let me_alpha = alpha.login(&control).await;
+    let me_beta = beta.login(&control).await;
+    permit_both(&control, &me_alpha, &me_beta).await;
+    let deadline = Instant::now() + PATIENCE;
+    while !alpha.ping(me_beta.ipv6.into()).await {
+        assert!(Instant::now() < deadline, "{}", alpha.logs());
+    }
+    let owner = control
+        .admin
+        .device(&me_beta.id.to_string())
+        .await
+        .unwrap()
+        .owner;
+
+    control.admin.suspend_user(owner).await.unwrap();
+    beta.peers_until("no peers", <[_]>::is_empty).await;
+    alpha
+        .peers_until("beta gone", |peers| {
+            peers.iter().all(|peer| peer.id != me_beta.id)
+        })
+        .await;
+    assert!(!alpha.ping(me_beta.ipv6.into()).await);
+    assert!(!beta.ping(me_alpha.ipv6.into()).await);
+    let status = beta.cli(&["status"]).await;
+    assert!(status.contains("access:      suspended"), "{status}");
+    assert_eq!(beta.status().await.session, SessionState::Connected);
+
+    control.admin.reactivate_user(owner).await.unwrap();
+    beta.peers_until("alpha again", |peers| {
+        peers.iter().any(|peer| peer.id == me_alpha.id)
+    })
+    .await;
+    let status = beta.cli(&["status"]).await;
+    assert!(!status.contains("suspended"), "{status}");
+    let acequia_ipc::LoginState::LoggedIn(back) = beta.status().await.login else {
+        panic!("beta is not registered any more")
+    };
+    assert_eq!(*back, me_beta, "same name, id and addresses");
+    let deadline = Instant::now() + PATIENCE;
+    while !alpha.ping(me_beta.ipv6.into()).await {
+        assert!(Instant::now() < deadline, "{}", beta.logs());
+    }
     alpha.kill();
     beta.kill();
     control.stop().await;

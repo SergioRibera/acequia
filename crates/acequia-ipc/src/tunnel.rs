@@ -54,6 +54,7 @@ pub fn answer_wait(request: &Request) -> Duration {
         | Request::CheckUpdates
         | Request::InstallUpdate { .. }
         | Request::Reauthentication
+        | Request::Suspension
         | Request::SetOperator { .. } => Duration::ZERO,
         Request::Up
         | Request::Down

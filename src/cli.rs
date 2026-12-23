@@ -454,6 +454,7 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
         Command::Status { metrics } => {
             write(out, &status_report(&status(&client)?))?;
             write(out, &reauthentication_line(&client))?;
+            write(out, suspension_line(&client))?;
             if !metrics {
                 return Ok(());
             }
@@ -649,6 +650,17 @@ fn reauthentication_line(client: &Client) -> String {
     match client.request(&Request::Reauthentication) {
         Ok(Reply::Reauthentication(state)) => format::reauthentication(state, now()),
         _ => String::new(),
+    }
+}
+
+/// Whether this device's person is suspended; nothing when they are not, or
+/// when the service predates the question.
+fn suspension_line(client: &Client) -> &'static str {
+    match client.request(&Request::Suspension) {
+        Ok(Reply::Suspension(state)) if state.suspended => {
+            "access:      suspended; an administrator restores it\n"
+        }
+        _ => "",
     }
 }
 

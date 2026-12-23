@@ -15,7 +15,7 @@ use acequia_core::{DeviceId, GroupId, Id, IdKind, OrgId, UserId};
 use sqlx::AssertSqlSafe;
 
 use super::blocklists::blocklist_from_row;
-use super::devices::device_from_row;
+use super::devices::{device_columns, device_from_row};
 use super::groups::group_from_row;
 use super::users::user_from_row;
 use super::{RowExt as _, StoreError, Tx, local_blob, org_blob};
@@ -191,8 +191,8 @@ impl Tx {
         let ids = changed_ids("device");
         let org = span.org;
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT id, name, public_key, owner, created_at, revoked_at, pending, invite, expired FROM devices \
-             WHERE org = $1 AND id IN ({ids})"
+            "SELECT {columns} FROM devices WHERE org = $1 AND id IN ({ids})",
+            columns = device_columns!(),
         )))
         .bind(org_blob(org))
         .bind(after)
@@ -224,7 +224,8 @@ impl Tx {
         let ids = changed_ids("user");
         let org = span.org;
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT id, name, placeholder, admin, provider, subject, created_at FROM users \
+            "SELECT id, name, placeholder, admin, provider, subject, created_at, \
+             suspended_at, suspended_by_directory FROM users \
              WHERE org = $1 AND id IN ({ids})"
         )))
         .bind(org_blob(org))

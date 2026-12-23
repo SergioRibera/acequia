@@ -27,3 +27,5 @@ ongoing-connecting = Connecting
 ongoing-access-to-expired = Access to { $net } expired
 ongoing-sign-in-again-to-return = Sign in again to return to the network
 ongoing-an-administrator-has-to-renew-it = An administrator has to renew it
+ongoing-access-to-suspended = Access to { $net } suspended
+ongoing-an-administrator-has-to-restore-it = An administrator has to restore it

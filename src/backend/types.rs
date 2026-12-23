@@ -5,7 +5,7 @@ use std::fmt;
 
 use acequia_i18n::t;
 
-pub use acequia_core::control::Reauthentication;
+pub use acequia_core::control::{Reauthentication, Suspension};
 
 mod analytics;
 mod collected;
@@ -199,6 +199,9 @@ pub struct Status {
     /// Whether the organization asks this device's person to sign in
     /// again, and by when.
     pub reauthentication: Reauthentication,
+    /// This device's person is suspended: it stays registered and outside
+    /// the network until an administrator restores their access.
+    pub suspended: bool,
 }
 
 /// How often devices prove their person again, as owners set it, and the

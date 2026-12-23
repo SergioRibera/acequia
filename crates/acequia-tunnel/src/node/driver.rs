@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
 use acequia_core::control::{
-    Approval, Incoming, LookupKey, OnDemandPeer, PeerEndpoints, Reauthentication,
+    Approval, Incoming, LookupKey, OnDemandPeer, PeerEndpoints, Reauthentication, Suspension,
 };
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, OrgDomain, OrgId,
@@ -41,7 +41,7 @@ use crate::posture::{PostureProbe, report_posture};
 use crate::requests::{Answer, Connected, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
 use crate::state::networks::{NetworkStore, SavedNetwork, Standing};
 use crate::state::{DeviceKeys, Identity, StateDir};
-use crate::status::{Core, DnsCore, EventSink, Shared, self_device};
+use crate::status::{Core, DnsCore, EventSink, Shared, StandingTold, self_device};
 use crate::view::ViewChanges;
 
 /// Interval at which a changed netmap and pairs are written, and traffic
@@ -270,7 +270,7 @@ pub(super) struct Driver<D: DataPlane, H: TunnelHost> {
     endpoints_changed: Arc<Notify>,
     /// Whether this session's coordinator said what it asks of the
     /// person, or passed the point where it would have.
-    reauthentication_told: bool,
+    told: StandingTold,
     failures_tx: mpsc::Sender<String>,
     failures: mpsc::Receiver<String>,
     peer_requests_tx: mpsc::Sender<PeerRequest>,
@@ -381,7 +381,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             saved_coordinators: Vec::new(),
             key_overlap: KEY_OVERLAP,
             endpoints_changed: Arc::new(Notify::new()),
-            reauthentication_told: true,
+            told: StandingTold::ALL,
             failures_tx,
             failures,
             peer_requests_tx,
@@ -568,7 +568,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 Wake::PeerRequest(None) | Wake::Name(None) => {}
                 Wake::Answer(answer) => self.on_answer(answer).await,
                 Wake::Save => {
-                    self.settle_reauthentication();
+                    self.settle_standing();
                     self.save();
                     self.touch().await;
                 }
@@ -659,7 +659,8 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::Updates
             | Request::CheckUpdates
             | Request::InstallUpdate { .. }
-            | Request::Reauthentication => Err(IpcError::Malformed),
+            | Request::Reauthentication
+            | Request::Suspension => Err(IpcError::Malformed),
         }
     }
 
@@ -894,8 +895,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             );
         }
         self.shared.clear_netmap();
-        self.shared
-            .set_reauthentication(Reauthentication::default());
+        self.shared.clear_standing();
         self.shared.update(|core| {
             core.login = LoginState::LoggedOut;
             core.last_error = None;
@@ -1092,7 +1092,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             Event::Connected { record, .. } => {
                 self.rename(record.unverified().name.clone());
                 self.identified = true;
-                self.reauthentication_told = false;
+                self.told = StandingTold::NOTHING;
                 self.shared
                     .update(|core| core.session = SessionState::Connected);
                 // A device that comes back (from sleep or a lost network) is
@@ -1115,7 +1115,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 });
             }
             Event::Netmap { netmap, changes } => {
-                self.settle_reauthentication();
+                self.settle_standing();
                 let Some(identity) = &self.identity else {
                     return;
                 };
@@ -1180,8 +1180,12 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 return;
             }
             Event::Reauthentication(state) => {
-                self.reauthentication_told = true;
+                self.told.reauthentication = true;
                 self.reauthentication(state);
+            }
+            Event::Suspension(state) => {
+                self.told.suspension = true;
+                self.shared.set_suspension(state);
             }
             Event::Disconnected(reason) => {
                 let reason = crate::error_chain(&reason);
@@ -1242,12 +1246,16 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         }
     }
 
-    /// A coordinator that asks for the person's proof says so before the
-    /// first netmap of a session: past it, silence ends an earlier
-    /// warning.
-    fn settle_reauthentication(&mut self) {
-        if self.identified && !self.reauthentication_told {
-            self.reauthentication_told = true;
+    /// A coordinator that asks for the person's proof, or keeps them
+    /// suspended, says so before the first netmap of a session: past it,
+    /// silence ends an earlier warning.
+    fn settle_standing(&mut self) {
+        if self.identified && !self.told.suspension {
+            self.told.suspension = true;
+            self.shared.set_suspension(Suspension::default());
+        }
+        if self.identified && !self.told.reauthentication {
+            self.told.reauthentication = true;
             self.reauthentication(Reauthentication::default());
         }
     }

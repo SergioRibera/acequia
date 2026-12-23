@@ -67,11 +67,18 @@ pub enum EventType {
     WebhookTest,
     /// `analytics.alert`: an analytics alert crossed its threshold.
     AnalyticsAlert,
+    /// `user.suspended`: a person was suspended.
+    UserSuspended,
+    /// `user.reactivated`: their suspension was lifted.
+    UserReactivated,
+    /// `scim.failing`: calls of the organization's directory stopped
+    /// working.
+    ScimFailing,
 }
 
 impl EventType {
     /// Every event type.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 21] = [
         Self::DevicePendingApproval,
         Self::DeviceApproved,
         Self::DeviceRejected,
@@ -90,6 +97,9 @@ impl EventType {
         Self::TokenExpiring,
         Self::WebhookTest,
         Self::AnalyticsAlert,
+        Self::UserSuspended,
+        Self::UserReactivated,
+        Self::ScimFailing,
     ];
 
     /// The dotted name (`invite.used`).
@@ -114,6 +124,9 @@ impl EventType {
             Self::TokenExpiring => "token.expiring",
             Self::WebhookTest => "webhook.test",
             Self::AnalyticsAlert => "analytics.alert",
+            Self::UserSuspended => "user.suspended",
+            Self::UserReactivated => "user.reactivated",
+            Self::ScimFailing => "scim.failing",
         }
     }
 
@@ -139,6 +152,9 @@ impl EventType {
             Self::TokenExpiring => "An API token expires in 7 days.",
             Self::WebhookTest => "A test sent from the webhook's screen.",
             Self::AnalyticsAlert => "An analytics alert crossed its threshold.",
+            Self::UserSuspended => "A person was suspended.",
+            Self::UserReactivated => "A person's suspension was lifted.",
+            Self::ScimFailing => "Directory provisioning stopped working.",
         }
     }
 
@@ -490,7 +506,7 @@ mod tests {
             assert_eq!(kind.as_str().parse::<EventType>().unwrap(), kind);
             assert_eq!(EventSelection::All.includes(kind), kind.subscribable());
         }
-        assert_eq!(EventSelection::All.len(), 17);
+        assert_eq!(EventSelection::All.len(), 20);
         let only = EventSelection::Only(BTreeSet::from([EventType::InviteUsed]));
         assert!(only.includes(EventType::InviteUsed));
         assert!(!only.includes(EventType::DeviceRevoked));
