@@ -180,17 +180,21 @@ fn report(what: &str, samples: &[Duration]) {
     eprintln!("LAB {what}: median {median:.2?} of {samples:.2?}");
 }
 
+/// Repetitions of each measurement.
+fn runs() -> usize {
+    std::env::var("LAB_RUNS").map_or(5, |runs| runs.parse().unwrap())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement, needs CAP_NET_ADMIN: run with `just latency-lab`"]
-async fn waits_of_traffic_between_two_devices() {
-    let runs: usize = std::env::var("LAB_RUNS").map_or(5, |runs| runs.parse().unwrap());
+async fn the_direct_path_works() {
     let dir = tempfile::tempdir().unwrap();
     let mut lab = Lab::start(dir.path()).await;
     let stop = Arc::new(AtomicBool::new(false));
 
     let (mut direct, mut warm, mut died) = (Vec::new(), Vec::new(), Vec::new());
     let mut rested = None;
-    for _ in 0..runs {
+    for _ in 0..runs() {
         lab.restart().await;
         let servers = serve(lab.beta.pid, Arc::clone(&stop));
         direct.push(lab.first().await.expect("a direct answer"));
@@ -213,9 +217,21 @@ async fn waits_of_traffic_between_two_devices() {
     report("packet after a rest", rested.as_slice());
     report("outage, session opened directly", &died);
 
+    lab.alpha.kill();
+    lab.beta.kill();
+    lab.control.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, needs CAP_NET_ADMIN: run with `just latency-lab`"]
+async fn only_the_relay_works_at_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::start(dir.path()).await;
+    let stop = Arc::new(AtomicBool::new(false));
+
     let (mut relayed, mut died) = (Vec::new(), Vec::new());
     let mut idle = 0;
-    for _ in 0..runs {
+    for _ in 0..runs() {
         let blocked = Blocked::start();
         lab.restart().await;
         let servers = serve(lab.beta.pid, Arc::clone(&stop));

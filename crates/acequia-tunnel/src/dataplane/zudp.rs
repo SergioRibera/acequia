@@ -96,6 +96,10 @@ const MAX_DIRECT: usize = 8;
 /// Endpoints one dial tries in all, those that arrive while it runs
 /// included.
 const MAX_DIALED: usize = 16;
+/// How long a dial tries the direct ways alone before the relay joins in.
+/// Longer than a handshake takes on most direct paths, so those rarely start
+/// relayed; short enough not to be noticed where only the relay works.
+const RELAY_AFTER: Duration = Duration::from_millis(250);
 /// First wait before probing a relayed peer's endpoints again.
 const PROBE_MIN: Duration = Duration::from_secs(30);
 /// Longest wait between probes of a peer that stays relayed.
@@ -638,15 +642,19 @@ impl Shared {
     }
 
     /// Opens a session with `peer`: directly at its endpoints, all at once,
-    /// then through the relay.
+    /// and through the relay too when none answered within [`RELAY_AFTER`].
+    /// The first that answers carries the packets; a relayed session then
+    /// moves to a direct path when there is one.
     async fn dial(self: Arc<Self>, peer: DeviceId) {
         let Some(key) = self.read().peers.get(&peer).map(|slot| slot.key) else {
             return;
         };
         // Every dial returns the handle of the one session zudp keeps with
         // `key`, which may name another address than the one dialed.
-        let mut direct = JoinSet::new();
+        let mut dials = JoinSet::new();
         let mut tried = HashSet::new();
+        let mut relay_after = std::pin::pin!(tokio::time::sleep(RELAY_AFTER));
+        let mut relay_tried = false;
         loop {
             // Listening before the endpoints are read: news in between is
             // not missed.
@@ -655,53 +663,57 @@ impl Shared {
             for endpoint in self.untried(peer, key, &mut tried) {
                 let sender = self.sender.clone();
                 let wait = self.handshake_timeout;
-                direct.spawn(async move {
+                dials.spawn(async move {
                     tokio::time::timeout(wait, sender.connect_with_key(endpoint, key)).await
                 });
             }
+            if !relay_tried && (dials.is_empty() || relay_after.is_elapsed()) {
+                relay_tried = true;
+                if let Some(relay) = self.relay_at() {
+                    let sender = self.sender.clone();
+                    let wait = self.handshake_timeout;
+                    dials.spawn(async move {
+                        tokio::time::timeout(wait, sender.connect_via(relay, key)).await
+                    });
+                }
+            }
             let attempt = tokio::select! {
-                attempt = direct.join_next() => match attempt {
+                attempt = dials.join_next() => match attempt {
                     Some(attempt) => attempt,
                     None => break,
                 },
+                () = &mut relay_after, if !relay_tried => continue,
                 // A peer that replaced its key moves to another port, and
                 // where to arrives after the key: the dial under way goes
                 // there too instead of waiting for the old one to fail.
                 () = news => continue,
             };
             if let Ok(Ok(Ok(route))) = attempt {
-                direct.abort_all();
-                // A session the peer opened through the relay meanwhile is
-                // the one every dial of its key returns.
-                let counter = if route.is_relayed() {
-                    &self.stats.relayed_dials
-                } else {
-                    &self.stats.direct_dials
-                };
-                counter.fetch_add(1, Ordering::Relaxed);
-                tracing::debug!(%peer, relayed = route.is_relayed(), "data-plane session");
-                self.routed(peer, route, key).await;
-                return;
-            }
-        }
-        if let Some(relay) = self.relay_at() {
-            let attempt =
-                tokio::time::timeout(self.handshake_timeout, self.sender.connect_via(relay, key))
-                    .await;
-            if let Ok(Ok(route)) = attempt {
-                // Both ends approve punching; zudp moves the session to a
-                // direct path when the NATs let it.
-                if let Err(error) = self.sender.punch(route) {
-                    tracing::debug!(%error, "hole punching not started");
-                }
-                self.stats.relayed_dials.fetch_add(1, Ordering::Relaxed);
-                tracing::debug!(%peer, "relayed data-plane session");
-                self.routed(peer, route, key).await;
+                dials.abort_all();
+                self.opened(peer, route, key).await;
                 return;
             }
         }
         tracing::debug!(%peer, "peer not reachable on the data plane");
         self.unreachable(peer);
+    }
+
+    /// A dial of `peer` opened a session, or found the one the peer opened
+    /// meanwhile.
+    async fn opened(&self, peer: DeviceId, route: PeerAddr, key: [u8; 32]) {
+        let counter = if route.is_relayed() {
+            // Both ends approve punching; zudp moves the session to a
+            // direct path when the NATs let it.
+            if let Err(error) = self.sender.punch(route) {
+                tracing::debug!(%error, "hole punching not started");
+            }
+            &self.stats.relayed_dials
+        } else {
+            &self.stats.direct_dials
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        tracing::debug!(%peer, relayed = route.is_relayed(), "data-plane session");
+        self.routed(peer, route, key).await;
     }
 
     /// A session with `key` is up at `addr` (opened by either end).
