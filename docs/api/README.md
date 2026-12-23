@@ -172,7 +172,7 @@ Errors are RFC 9457 problems (`application/problem+json`):
 | 403 | `ip_not_allowed`, `scope_missing` (names the scope), `forbidden` (the role or its reach) |
 | 404 | `not_found` (also every unknown id; and every path while the API is off) |
 | 405 | `method_not_allowed` |
-| 409 | `name_taken`, `last_owner`, `idempotent_replay` (with `id`), `stale_base`, `conflict` |
+| 409 | `name_taken`, `last_owner`, `managed_by_scim`, `idempotent_replay` (with `id`), `stale_base`, `conflict` |
 | 413 | `body_too_large` (64 KiB) |
 | 422 | `invalid`, with `errors: [{ field, code, message }]` |
 | 429 | `rate_limited`, with `Retry-After` |
@@ -363,8 +363,14 @@ export API=https://join.acme.example/api/v1
 
 Offboarding without SCIM: with `devices:revoke`, HR revokes the person's
 devices (`GET /users/{id}` lists how many; `GET /devices` finds them,
-`POST /devices/{id}/revoke` revokes each). Suspending a person
-(`/users/{id}/suspend`) arrives with SCIM provisioning.
+`POST /devices/{id}/revoke` revokes each). With `users:write`,
+`POST /users/{id}/suspend` takes all access away at once and keeps the
+account, devices, groups and roles for `POST /users/{id}/reactivate`. The
+last owner who is not suspended cannot be suspended (`409 last_owner`).
+
+With an identity provider connected ([SCIM](../ops/scim.md)), people it
+manages are suspended and reactivated there, and the people of a mapped group
+change there: those calls answer `409 managed_by_scim`.
 
 ## Webhooks
 
@@ -413,6 +419,8 @@ allow_private_destinations = false
 | `invite.created`, `invite.revoked` | `invite { id, selector, target, groups, external_ref? }`, `by` |
 | `invite.used` | `invite`, `device`, `user` |
 | `user.created`, `user.linked` | `user`, `by` |
+| `user.suspended`, `user.reactivated` | `user`, `by`, `reason` (`admin`, `token`, `scim`: who decided it; the operator's command line is `admin`) |
+| `scim.failing` | `provider`, `last_error` |
 | `request.created` | `request { id, author, role, summary }` |
 | `request.decided` | `request`, `decision` (`approved`, `rejected`, `withdrawn`, `expired`), `version?` |
 | `posture.failing`, `posture.ok` | `device`, `user`, `checks` |

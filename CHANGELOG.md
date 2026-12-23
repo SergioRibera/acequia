@@ -38,6 +38,10 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 - **Connection lock**: an organization can keep its members' connection
   on.
 - **HTTP admin API** with scoped tokens, and signed webhooks.
+- **Suspending people**: their devices, tokens and sign-in stop at once and
+  come back as they were. In the app, the command line and the HTTP API.
+- **SCIM 2.0**, off by default: Okta, Microsoft Entra ID and others create
+  accounts, suspend people who leave and fill the groups mapped to them.
 - **Organization analytics**, off by default and shown to members before
   anything is collected, with exports and alerts.
 - **Diagnostics report** without keys, addresses or names, to share when
@@ -61,6 +65,7 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 - macOS and Windows packages are unsigned previews that have never run in
   production. There is no iOS app.
 - The organization key cannot be rotated.
-- SCIM and suspending a person are not available.
+- SCIM is set up on the coordinator's command line; the app has no screens
+  for it. It has not been tried against a live identity provider.
 - Phones open the release page to update; nothing installs there.
 - No external security audit has been done.

@@ -124,7 +124,8 @@ the same links.
 - Operators: [install](docs/ops/install.md),
   [containers](docs/ops/containers.md), [configuration
   reference](docs/ops/configuration.md), [TLS proxy](docs/ops/tls-proxy.md),
-  [identity providers](docs/ops/providers.md), [upgrade](docs/ops/upgrade.md),
+  [identity providers](docs/ops/providers.md), [people and groups from a
+  directory (SCIM)](docs/ops/scim.md), [upgrade](docs/ops/upgrade.md),
   [Postgres](docs/ops/postgres.md), [backup and restore](docs/ops/backup.md),
   [day-to-day operation](docs/ops/operations.md) (checks, bulk revocation,
   exports, erasure, retention), [key rotation](docs/ops/key-rotation.md),

@@ -24,12 +24,16 @@ role, approval by a second administrator, rate limits. A people admin cannot
 revoke an owner's device; the command line can. Protect shell access to the
 host as you protect the owners' accounts.
 
+It also decides over a connected identity provider: `user reactivate` lets in
+somebody the directory suspended, which administrators cannot do
+([scim.md](scim.md#suspended-people)).
+
 What it leaves behind:
 
 | Change | Recorded |
 |---|---|
 | `policy set`, `role`, `exit` and what else prints `saved as policy version` | In the change history, without an author |
-| `device revoke-bulk`, `user erase` | In the audit log, by `(operator)` |
+| `device revoke-bulk`, `user erase`, `user suspend`, `user reactivate` | In the audit log, by `(operator)` |
 | Other single changes (`device revoke`, `user delete`, `group`, `invite`, `settings set`, ...) | Not in the audit log. Some are webhook events |
 
 ## Checking an installation
@@ -126,12 +130,14 @@ the 32 hexadecimal digits the HTTP API uses; times are RFC 3339 in UTC.
 account at the provider, contact address and roles), `groups`, `devices`
 (revoked ones too, with their exit-node state), `invites`, `policy` (the
 Cedar text in force, and its rules in words), `dns`, `shares`, `tokens`,
-`webhooks` and `settings`. It is one snapshot of the database. The history,
+`webhooks`, `settings`, and what an identity provider said
+(`provisioned_people`, `provisioned_groups`). It is one snapshot of the database. The history,
 the audit log and statistics are not in it.
 
 **`user export`** (`acequia-person`, version 1), everything held about one
 person: `person`, `known_as` (every name the records give them), `devices`
-with their last posture report, `invites`, `tokens` and `token_activity`,
+with their last posture report, `provisioned` (what the identity provider
+said about them), `invites`, `tokens` and `token_activity`,
 `webhooks`, `change_requests`, `policy_versions`, `texts` (every note, reason
 and line of a policy, past or in force, that names them), `named_by`
 (configuration in use that does), `audit`, `events`, `sign_ins` and
@@ -186,6 +192,8 @@ that contains theirs is left alone. What it does not do:
   (`--also`), or a name inside a blocklist address or an allowed domain.
 - Work after `user delete`: the account that ties the names together is gone.
   Erase instead of deleting.
+- Tell the identity provider: with a directory connected, delete them there
+  first, or it creates them again ([scim.md](scim.md#erasing-a-person)).
 - Reach what left the database: **backups** (they keep the person until you
   delete them, and restoring one brings them back: erase again), logs, what
   webhooks delivered, exports, and what other devices keep locally (their

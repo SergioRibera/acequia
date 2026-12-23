@@ -16,6 +16,7 @@ says.
 | Database | SQLite file or Postgres | directory, policy and history, invite and token verifiers (not the secrets), sealed webhook secrets, audit; never underlay endpoints |
 | Device keys (`device.key` per saved network) | client service state directory (root, `0600`) | impersonating that device until it is revoked |
 | Invite codes and links, API tokens, webhook secrets, login codes | shown once, bearer secrets | registering a device, calling the admin API, forging webhook events |
+| Directory (SCIM) token | shown once, held by the identity provider | creating accounts, suspending anybody the directory manages, choosing who is in mapped groups |
 | OIDC/OAuth client secrets | coordinator configuration | signing in through the coordinator's client at the provider |
 | Tunneled traffic and DNS queries | between devices, through relays and exit nodes | confidentiality and integrity of what the mesh carries |
 | Underlay endpoints (devices' real addresses) | coordinator memory only | locating people's devices |
@@ -33,7 +34,7 @@ says.
     │  data plane (zudp, IK) ── peer devices, relay (UDP 7448), exit nodes
     │
  local users ── IPC socket ── acequia-service (root) ── OS: TUN, routes, DNS, firewall
- browsers ── TLS proxy ── web endpoint (/invite, /auth/callback, /api/v1) ── providers
+ browsers ── TLS proxy ── web endpoint (/invite, /auth/callback, /api/v1, /scim/v2) ── providers
 ```
 
 | Actor | Trusted for | Not trusted for |
@@ -48,6 +49,7 @@ says.
 | Local non-admin users | reading status, peers, DNS and logs | changing the device, unless they are its operator |
 | Organization admins | what their role permits | approving their own changes; acting beyond their role's reach |
 | Identity providers | asserting `(issuer, subject)` | emails (never used to link accounts) |
+| Connected directory (SCIM) | who has an account, who is suspended, who is in the groups mapped to it | roles; accounts that existed before, until an operator links them; suspending the last active owner |
 | Release host (GitHub, or a mirror) | availability of updates | what they contain: the manifest is verified with a key in the build, packages with the hashes in it |
 | Phones' OS | the VPN entry point, key storage of the app's process | n/a |
 
@@ -180,6 +182,15 @@ says.
   per-token and per-address budgets, idempotency keys, activity log
   without bodies. (2026-12-16 "API tokens and the HTTP admin API";
   rejected path "The API reads one configured forwarding header".)
+- Directory (SCIM): off by default; a hashed token of its own that opens
+  nothing else, replaced with an hour of grace; bodies, rates and totals
+  bounded. An account that matches by address or name waits for an operator;
+  roles never come from it; the last owner who is not suspended stays; groups
+  change nothing until mapped. Administrators cannot undo it, the operator on
+  the host can. (2026-12-22 "SCIM 2.0 server"; "What the directory decides".)
+- A suspended person's devices leave every netmap, their API tokens, sign-in
+  and administration are refused, on every replica. (2026-12-22 "Suspending
+  people".)
 - Outbound requests the coordinator makes for others (blocklists,
   webhooks) go only to public addresses unless the operator opts out, and
   follow no redirects to private ones. (2026-12-15 "One download guard
@@ -256,6 +267,8 @@ accepts is narrow. (2026-12-22 "Update notices and automatic installs".)
 | Devices of people without a provider never expire unless owners say so, and at least one device of an owner never does | nobody could sign in for the first; the second keeps an organization from locking itself out | by design |
 | A leaked organization key cannot be replaced: every device joins a new organization | the organization's id derives from the key; the coordinator and integrations keys do rotate | C-10 ([ops/key-rotation.md](ops/key-rotation.md)) |
 | No external security audit | internal reviews only; none is planned for now | C-9 |
+| Whoever controls the identity provider, or its token, can suspend everybody it manages but one owner, and join mapped groups with a new account | that is what connecting a directory delegates; map no group whose access should not be theirs to give, watch `scim events`, `scim disconnect` stops it | [ops/scim.md](ops/scim.md) |
+| With Entra ID, a person who signed in before being provisioned, or signs in by themselves, may have a second account the directory does not suspend | its sign-in ids differ per application and addresses are never trusted to link | [ops/scim.md](ops/scim.md#signing-in-as-the-account-the-directory-made) |
 | Posture is self-reported | no attestation | S-14 |
 | Phishing links pin the attacker's keys, which then verify | a link is what the person chose to trust; the app shows domain, host and fingerprints | design/invites.md |
 | Exit nodes see their users' internet traffic in clear | inherent to an exit node | — |

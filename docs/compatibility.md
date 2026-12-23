@@ -18,6 +18,8 @@ place because nothing had shipped; from then on they are not.
 | Mobile app ↔ tunnel | IPC 1 | `acequia_ipc::tunnel` (`AppMessage`, `StartOptions`) | `crates/acequia-ipc/tests/golden/{app_message,start_options}.hex` |
 | Invite and open links | `v=1` | `acequia_core::{InviteLink, OpenLink}` | `crates/acequia-core/tests/golden/links.txt` |
 | Invite codes, API tokens, coordinator keys (text) | `aq-`, `aqt_`, hex | `acequia_core::{InviteCode, ApiToken, CoordinatorKey}` | `crates/acequia-core/tests/golden/texts.txt` |
+| Directory (SCIM) tokens (added after the baseline, 2026-12-22) | `aqs_` and the digits of an API token | `acequia_core::ScimToken` | none: unit tests in `scim_token.rs` |
+| SCIM server (added after the baseline, 2026-12-22) | `/scim/v2`, RFC 7643 and 7644 | `acequia_coordinator::scim` | none: `crates/acequia-coordinator/tests/scim.rs` |
 | Node state files: `identity`, `prefs`, `netmap`, `on-demand` | magic `acequia-<kind> v1` | `acequia_tunnel::state` | `crates/acequia-tunnel/tests/golden/*.hex`, `crates/acequia-service/tests/golden/*.hex` |
 | Node state file `coordinators` (added after the baseline, 2026-12-22) | `acequia-coordinators v1` | `acequia_tunnel::state::StateDir::coordinators` | `crates/acequia-tunnel/tests/golden/coordinators.hex` |
 | Node state file `next-coordinator-key` (added after the baseline, 2026-12-22) | `acequia-next-coordinator-key v1` | `acequia_tunnel::state::StateDir::next_coordinator_key` | `crates/acequia-tunnel/tests/golden/next_coordinator_key.hex` |
@@ -30,7 +32,7 @@ place because nothing had shipped; from then on they are not.
 | `org.key`, `coordinator.key`, `integrations.key` | `acequia-<kind>-key v1` | `acequia_coordinator::keys` | `crates/acequia-coordinator/tests/golden/key_files.txt` |
 | Webhook payload | v1 | `acequia_coordinator` webhooks (`payload`) | `crates/acequia-coordinator/tests/golden/webhook_payload.txt` |
 | HTTP admin API | `/api/v1` | `acequia_coordinator::api` | `docs/api/openapi.json` (drift test in `tests/api.rs`) |
-| Database schema | migration `0012` at the baseline; `0013` to `0018` appended since | `crates/acequia-coordinator/migrations/{sqlite,postgres}` | `crates/acequia-coordinator/tests/golden/migrations.txt` (BLAKE3 per file) |
+| Database schema | migration `0012` at the baseline; `0013` to `0020` appended since | `crates/acequia-coordinator/migrations/{sqlite,postgres}` | `crates/acequia-coordinator/tests/golden/migrations.txt` (BLAKE3 per file) |
 | Analytics store schema (added after the baseline, 2026-12-22) | migrations `0001` and `0002`, its own `_analytics_migrations` table | `crates/acequia-coordinator/migrations/analytics/{sqlite,postgres}` | `crates/acequia-coordinator/tests/golden/migrations.txt` |
 
 Not acequia's to freeze: the link, DNS, forwarding and socket-bypass

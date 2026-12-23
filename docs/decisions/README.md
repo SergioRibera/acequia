@@ -146,6 +146,9 @@ In each table, oldest first.
 | 2026-12-16 | [The API reads one configured forwarding header](rejected.md#12-16-the-api-reads-one-configured-forwarding) (logged under rejected paths, settled) |
 | 2026-12-22 | [The coordinator's command line is not held to the admin API's reach, on purpose](admin-api.md#12-22-the-command-line-is-the-organization) |
 | 2026-12-22 | [Erasing a person removes the account and leaves a pseudonym in the records](admin-api.md#12-22-erasing-a-person) |
+| 2026-12-22 | [Suspending people: the account keeps everything and none of it gives access](admin-api.md#12-22-suspending-people) |
+| 2026-12-22 | [SCIM 2.0 server at `/scim/v2`, part 3 of design/integrations.md](admin-api.md#12-22-scim-server) |
+| 2026-12-22 | [What the directory decides about a person, administrators do not undo; the operator can](admin-api.md#12-22-what-the-directory-decides) |
 
 ### Joining and sign-in
 
@@ -284,6 +287,7 @@ In each table, oldest first.
 | 2026-12-22 | [Members are told every domain collected, each with its own start](analytics.md#12-22-members-are-told-every-domain) |
 | 2026-12-22 | [Erasing a person deletes their devices' rows; totals and owner buckets only expire](analytics.md#12-22-what-an-erasure-reaches) |
 | 2026-12-22 | [Of two groups a few people apart, one is hidden; analytics has its own Postgres schema](analytics.md#12-22-groups-a-few-people-apart) |
+| 2026-12-22 | [Suspended people count when analytics compares groups](analytics.md#12-22-suspended-people-count) |
 
 ### Releases, packaging and CI
 

@@ -8,6 +8,7 @@ relies on a reverse proxy for TLS. It serves:
 | `GET /invite` | Page that hands the link in its fragment (`#v=1&…`, never sent to any server) to the app as `acequia://join?…` | anyone holding an https invite or join link |
 | `GET /auth/callback` | Where identity providers send the browser back; the coordinator finishes the login and redirects to the app with a one-time code | browsers signing in |
 | `/api/v1/…` | HTTP admin API for API tokens, when `[api] enabled` ([../api/README.md](../api/README.md)) | integrations |
+| `/scim/v2/…` | SCIM 2.0 server for the organization's identity provider, when `[scim] enabled` ([scim.md](scim.md)) | the identity provider |
 | `GET /healthz` | `ok` | your load balancer or monitoring |
 
 Everything else answers 404. The node control protocol (UDP 7447) and the
@@ -47,8 +48,9 @@ forwarded_header = "x-forwarded-for"   # or "forwarded"
 ## What the proxy must do
 
 1. Terminate TLS with a valid certificate for the web host.
-2. Forward only `/invite`, `/auth/callback` and `/api/v1/` (and `/healthz`
-   if you probe through it); answer everything else itself.
+2. Forward only `/invite`, `/auth/callback`, `/api/v1/` and, with a
+   directory connected, `/scim/v2/` (and `/healthz` if you probe through it);
+   answer everything else itself. Leave out what you do not use.
 3. Set (or append to) the header named by `forwarded_header`, and nothing
    that lets a client choose it unseen.
 4. Send `Strict-Transport-Security`; the coordinator cannot, since it does
@@ -57,8 +59,8 @@ forwarded_header = "x-forwarded-for"   # or "forwarded"
 5. Keep query strings of `/auth/callback` out of access logs: they carry
    the provider's authorization code (single use, useless without the
    coordinator's PKCE verifier, but still a credential in transit).
-6. Allow request bodies of 64 KiB (the API's limit); nothing larger is
-   needed.
+6. Allow request bodies of 64 KiB (the API's limit), and of 1 MiB under
+   `/scim/v2/`; nothing larger is needed.
 
 The coordinator already sends `Cache-Control: no-store`,
 `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
@@ -71,7 +73,7 @@ leave them alone.
 join.example.net {
 	header Strict-Transport-Security "max-age=63072000"
 
-	@acequia path /invite /auth/callback /api/v1/*
+	@acequia path /invite /auth/callback /api/v1/* /scim/v2/*
 	handle @acequia {
 		# Caddy replaces X-Forwarded-For with the client's address unless
 		# the client is one of its own trusted_proxies.
@@ -118,6 +120,7 @@ server {
     location = /invite        { proxy_pass http://127.0.0.1:7480; }
     location = /auth/callback { proxy_pass http://127.0.0.1:7480; access_log off; }
     location /api/v1/         { proxy_pass http://127.0.0.1:7480; }
+    location /scim/v2/        { proxy_pass http://127.0.0.1:7480; client_max_body_size 1m; }
     location /                { return 404; }
 }
 
@@ -156,7 +159,7 @@ providers:
 http:
   routers:
     acequia:
-      rule: "Host(`join.example.net`) && (Path(`/invite`) || Path(`/auth/callback`) || PathPrefix(`/api/v1/`))"
+      rule: "Host(`join.example.net`) && (Path(`/invite`) || Path(`/auth/callback`) || PathPrefix(`/api/v1/`) || PathPrefix(`/scim/v2/`))"
       entryPoints: [websecure]
       tls:
         certResolver: le

@@ -16,7 +16,7 @@ no screens to connect a directory or map its groups.
 
 1. Turn it on and restart every replica. It is served by the same listener
    as invite links and the HTTP API, behind the same
-   [TLS proxy](tls-proxy.md), which must pass `/scim/`:
+   [TLS proxy](tls-proxy.md), which must pass `/scim/v2/`:
 
    ```toml
    [web]
