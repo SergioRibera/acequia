@@ -45,9 +45,12 @@ fn connecting_shows_the_button_working() {
         b.set_latency(std::time::Duration::from_millis(200));
     });
     h.wait(300);
+    // Long enough to look at the button on a busy machine.
+    h.backend.set_latency(std::time::Duration::from_secs(1));
     h.click("Conectar");
     assert!(h.has("Conectando"), "{:?}", h.texts());
-    h.wait(1500);
+    h.backend.set_latency(std::time::Duration::ZERO);
+    h.wait(2_500);
     assert!(h.has("Filtro DNS"), "{:?}", h.texts());
 }
 
