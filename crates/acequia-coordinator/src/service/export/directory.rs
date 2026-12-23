@@ -10,8 +10,8 @@ use acequia_policy::rules::{RuleEntry, RuleSet};
 use serde::Serialize;
 
 use super::{
-    DIRECTORY_FORMAT, DeviceEntry, EXPORT_VERSION, InviteEntry, Person, TokenEntry, WebhookEntry,
-    direction, id, ids, list_format, time,
+    DIRECTORY_FORMAT, DeviceEntry, EXPORT_VERSION, InviteEntry, Person, ProvisionedGroup,
+    ProvisionedPerson, TokenEntry, WebhookEntry, direction, id, ids, list_format, time,
 };
 use crate::analytics::query::hex;
 use crate::error::Error;
@@ -37,6 +37,9 @@ pub struct DirectoryExport {
     shares: Vec<Share>,
     tokens: Vec<TokenEntry>,
     webhooks: Vec<WebhookEntry>,
+    /// People and groups of the identity provider.
+    provisioned_people: Vec<ProvisionedPerson>,
+    provisioned_groups: Vec<ProvisionedGroup>,
     settings: Settings,
 }
 
@@ -337,6 +340,18 @@ impl<C: Clock> Coordinator<C> {
                 .await?
                 .iter()
                 .map(WebhookEntry::new)
+                .collect(),
+            provisioned_people: tx
+                .all_scim_users(self.org)
+                .await?
+                .into_iter()
+                .map(ProvisionedPerson::from)
+                .collect(),
+            provisioned_groups: self
+                .scim_groups_in(tx)
+                .await?
+                .into_iter()
+                .map(ProvisionedGroup::from)
                 .collect(),
             settings: self.settings_entry(tx).await?,
         })

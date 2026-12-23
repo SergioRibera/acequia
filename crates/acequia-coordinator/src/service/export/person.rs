@@ -8,8 +8,8 @@ use serde::Serialize;
 
 use super::super::erase;
 use super::{
-    DeviceEntry, EXPORT_VERSION, InviteEntry, PERSON_FORMAT, Person, TokenEntry, WebhookEntry, id,
-    time,
+    DeviceEntry, EXPORT_VERSION, InviteEntry, PERSON_FORMAT, Person, ProvisionedPerson, TokenEntry,
+    WebhookEntry, id, time,
 };
 use crate::analytics::AnalyticsRow;
 use crate::error::Error;
@@ -30,6 +30,9 @@ pub struct PersonExport {
     person: Person,
     /// Every name and address the records give them.
     known_as: Vec<String>,
+    /// What the identity provider said about them, or about somebody with
+    /// their address or name whom nobody has told apart yet.
+    provisioned: Vec<ProvisionedPerson>,
     devices: Vec<OwnDevice>,
     invites: Vec<InviteEntry>,
     tokens: Vec<TokenEntry>,
@@ -294,6 +297,12 @@ impl<C: Clock> Coordinator<C> {
                 origins.get(&user),
             ),
             known_as: plan.names.clone(),
+            provisioned: tx
+                .scim_people_about(user)
+                .await?
+                .into_iter()
+                .map(ProvisionedPerson::from)
+                .collect(),
             devices,
             invites,
             tokens: tx

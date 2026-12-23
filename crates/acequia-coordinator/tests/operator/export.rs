@@ -69,6 +69,8 @@ pub(crate) async fn the_directory_holds_no_secret(h: Harness) {
             "devices",
             "invites",
             "policy",
+            "provisioned_groups",
+            "provisioned_people",
             "dns",
             "shares",
             "tokens",

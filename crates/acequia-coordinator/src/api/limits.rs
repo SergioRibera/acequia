@@ -1,6 +1,6 @@
-//! Request budgets of the API, kept in each replica's memory and counting
-//! what the others granted: per token, and failed authentications per client
-//! address.
+//! Request budgets of the HTTP servers, kept in each replica's memory and
+//! counting what the others granted: per token, and failed authentications
+//! per client address.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -14,7 +14,7 @@ const MAX_KEYS: usize = 16_384;
 /// A token bucket per key: `burst` requests at once, refilled at `rate`
 /// per minute.
 #[derive(Debug)]
-pub(super) struct Limiter {
+pub(crate) struct Limiter {
     burst: f64,
     per_sec: f64,
     buckets: Mutex<HashMap<Caller, Bucket>>,
@@ -29,7 +29,7 @@ struct Bucket {
 }
 
 impl Limiter {
-    pub(super) fn new(per_minute: u32, burst: u32) -> Self {
+    pub(crate) fn new(per_minute: u32, burst: u32) -> Self {
         Self {
             burst: f64::from(burst.max(1)),
             per_sec: f64::from(per_minute.max(1)) / 60.0,
@@ -39,7 +39,7 @@ impl Limiter {
     }
 
     /// Tells the other replicas what it grants through `reporter`.
-    pub(super) fn reporting(mut self, reporter: Reporter) -> Self {
+    pub(crate) fn reporting(mut self, reporter: Reporter) -> Self {
         self.reporter = Some(reporter);
         self
     }
@@ -54,7 +54,7 @@ impl Limiter {
 
     /// Takes one request from `key`'s budget; `Err` with the time until
     /// one is available when it is empty.
-    pub(super) fn take(&self, key: Caller) -> Result<(), Duration> {
+    pub(crate) fn take(&self, key: Caller) -> Result<(), Duration> {
         self.spend(key, true)?;
         if let Some(reporter) = &self.reporter {
             reporter.spent(key);
@@ -63,7 +63,7 @@ impl Limiter {
     }
 
     /// Whether `key` has a request left, without spending it.
-    pub(super) fn check(&self, key: Caller) -> Result<(), Duration> {
+    pub(crate) fn check(&self, key: Caller) -> Result<(), Duration> {
         self.spend(key, false)
     }
 

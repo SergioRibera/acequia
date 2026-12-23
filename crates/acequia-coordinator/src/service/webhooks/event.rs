@@ -122,6 +122,13 @@ pub(crate) struct EventData {
     /// `scim`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
+    /// The directory that is failing (`okta`, `entra`, `authentik` or
+    /// `generic`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider: Option<String>,
+    /// How its last call failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_error: Option<String>,
     /// How a request was decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) decision: Option<String>,

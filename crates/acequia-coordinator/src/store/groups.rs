@@ -66,6 +66,12 @@ impl Tx {
         {
             self.record(change);
         }
+        sqlx::query("UPDATE scim_groups SET target = NULL WHERE org = $1 AND target = $2")
+            .bind(org_blob(org))
+            .bind(local_blob(id))
+            .execute(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("unmap a deleted group"))?;
         sqlx::query("DELETE FROM groups WHERE org = $1 AND id = $2")
             .bind(org_blob(id.org()))
             .bind(local_blob(id))

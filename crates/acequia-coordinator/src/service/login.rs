@@ -657,6 +657,9 @@ impl<C: Clock> Coordinator<C> {
     pub(super) async fn join_default_groups(&self, tx: &mut Tx, user: UserId) -> Result<(), Error> {
         for name in &self.enrollment.default_groups {
             if let Some(group) = tx.group_by_name(self.org, name).await? {
+                if self.group_is_managed(tx, group.id).await? {
+                    continue;
+                }
                 tx.add_user_group(user, group.id).await?;
             } else {
                 tracing::warn!(group = %name, "default group does not exist; skipped");

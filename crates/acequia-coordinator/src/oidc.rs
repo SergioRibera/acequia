@@ -109,6 +109,18 @@ pub enum Protocol {
     OAuth2(OAuth2Settings),
 }
 
+impl Protocol {
+    /// What accounts name the provider by: the issuer, or the namespace of
+    /// an OAuth 2.0 server.
+    #[must_use]
+    pub fn namespace(&self) -> &str {
+        match self {
+            Self::Oidc(oidc) => &oidc.issuer,
+            Self::OAuth2(oauth2) => &oauth2.namespace,
+        }
+    }
+}
+
 /// An `OpenID` Connect issuer as configured.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OidcIssuer {
@@ -327,10 +339,7 @@ impl Oidc {
     pub fn name_of_issuer(&self, issuer: &str) -> Option<String> {
         self.providers
             .iter()
-            .find(|provider| match &provider.settings.protocol {
-                Protocol::Oidc(oidc) => oidc.issuer == issuer,
-                Protocol::OAuth2(oauth2) => oauth2.namespace == issuer,
-            })
+            .find(|provider| provider.settings.protocol.namespace() == issuer)
             .map(|provider| provider.settings.name.as_str().to_owned())
     }
 

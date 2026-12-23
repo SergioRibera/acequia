@@ -175,6 +175,18 @@ pub enum Error {
     /// register, sign in and administer nothing.
     #[error("user {0} is suspended")]
     UserSuspended(UserId),
+    /// The organization's directory decides about this person's access.
+    #[error("the organization's directory manages user {0}")]
+    UserManagedByDirectory(UserId),
+    /// The organization's directory decides who is in this group.
+    #[error("the organization's directory decides who is in group {0}")]
+    GroupManagedByDirectory(GroupId),
+    /// A directory is connected already.
+    #[error("a directory is connected already; disconnect it first")]
+    DirectoryConnected,
+    /// No directory is connected.
+    #[error("no directory is connected")]
+    NoDirectory,
     /// A re-authentication setting that makes no sense.
     #[error("{0}")]
     InvalidReauthentication(&'static str),
@@ -272,6 +284,10 @@ impl Error {
             | Self::AwaitingApproval(_)
             | Self::ReauthenticationRequired(_)
             | Self::UserSuspended(_)
+            | Self::UserManagedByDirectory(_)
+            | Self::GroupManagedByDirectory(_)
+            | Self::DirectoryConnected
+            | Self::NoDirectory
             | Self::InvalidReauthentication(_)
             | Self::InviteAuthorApproval(_)
             | Self::EmptySelection

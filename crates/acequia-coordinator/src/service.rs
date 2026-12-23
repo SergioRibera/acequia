@@ -19,6 +19,7 @@ mod netmap;
 mod policy;
 mod replicas;
 mod retention;
+pub(crate) mod scim;
 mod suspension;
 mod upkeep;
 mod users;
@@ -56,6 +57,12 @@ pub use netmap::{
 };
 pub use replicas::LiveReplica;
 pub use retention::{Pruned, RETENTION_DAYS_MIN, Retention};
+pub use scim::{
+    Disconnect, MapTo, OnDeactivate, SCIM_EVENT_RETENTION_SECS, SCIM_FAILING_AFTER_SECS,
+    SCIM_FAILURES, SCIM_MAPPED_MAX, SCIM_PAGE_MAX, SCIM_ROTATION_GRACE_SECS, ScimError, ScimEvent,
+    ScimEventKind, ScimGroup, ScimPerson, ScimProvider, ScimState, ScimStatus, ScimTarget,
+    ScimUser, UnknownValue,
+};
 pub use upkeep::{KeyRotation, Upkeep};
 pub use users::ClaimTarget;
 pub use webhooks::{
@@ -100,6 +107,8 @@ pub struct Coordinator<C = SystemClock> {
     analytics: Option<Arc<analytics::State>>,
     /// When devices replace their keys.
     rotation: upkeep::KeyRotation,
+    /// The sign-in provider whose subjects are the directory's ids.
+    scim_identities: Option<String>,
     /// How long audit entries and history are kept.
     retention: retention::Retention,
 }
@@ -182,6 +191,7 @@ impl<C: Clock> Coordinator<C> {
             metrics: Arc::default(),
             analytics: None,
             rotation: upkeep::KeyRotation::default(),
+            scim_identities: None,
             retention: retention::Retention::default(),
         }
     }
@@ -414,7 +424,7 @@ impl<C: Clock> Coordinator<C> {
     /// # Errors
     ///
     /// [`Error::RoleHolder`], [`Error::GroupHoldsRoleHolder`],
-    /// [`Error::Store`].
+    /// [`Error::GroupManagedByDirectory`], [`Error::Store`].
     async fn check_membership_reach(
         &self,
         tx: &mut Tx,
@@ -424,6 +434,9 @@ impl<C: Clock> Coordinator<C> {
         reach: Reach,
     ) -> Result<(), Error> {
         self.check_member_reach(tx, member, reach).await?;
+        if matches!(member, Member::User(_)) {
+            self.check_group_unmanaged(tx, group).await?;
+        }
         if join {
             self.check_group_reach(tx, group, reach).await?;
         }

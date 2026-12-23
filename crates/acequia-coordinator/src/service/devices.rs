@@ -99,6 +99,7 @@ impl<C: Clock> Coordinator<C> {
         self.check_reach(&mut tx, current.owner, reach).await?;
         let reason = match super::webhooks::actor() {
             Some(super::webhooks::Actor::Token(_)) => "token",
+            Some(super::webhooks::Actor::Directory) => "scim",
             Some(super::webhooks::Actor::User(_)) | None => "admin",
         };
         let current = self.revoke_in(&mut tx, current, reason, self.now()).await?;

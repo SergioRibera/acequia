@@ -18,7 +18,7 @@
 pub(crate) mod analytics;
 pub(crate) mod client;
 pub use client::ForwardedHeader;
-mod limits;
+pub(crate) mod limits;
 pub(crate) mod routes;
 pub mod schema;
 
@@ -119,7 +119,7 @@ fn failures(settings: &ApiSettings) -> Limiter {
 }
 
 /// What a client address is counted as.
-fn caller_at(client: IpAddr) -> Caller {
+pub(crate) fn caller_at(client: IpAddr) -> Caller {
     match client {
         IpAddr::V4(ip) => Caller::new("ip4", &ip.octets()),
         IpAddr::V6(ip) => Caller::new("ip6", &ip.octets()),
@@ -381,7 +381,11 @@ impl Reply {
     }
 }
 
-fn json_response(status: StatusCode, body: Vec<u8>, request_id: &str) -> Response<Full<Bytes>> {
+pub(crate) fn json_response(
+    status: StatusCode,
+    body: Vec<u8>,
+    request_id: &str,
+) -> Response<Full<Bytes>> {
     let mut response = crate::web::respond(status, Bytes::from(body), "application/json");
     if let Ok(value) = HeaderValue::from_str(request_id) {
         response.headers_mut().insert("x-request-id", value);

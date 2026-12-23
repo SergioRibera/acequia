@@ -165,6 +165,7 @@ impl<C: Clock> Coordinator<C> {
         }
         tx.delete_logins_of(user, identity.as_ref()).await?;
         tx.delete_token_traces(user).await?;
+        tx.delete_scim_lookalikes(user).await?;
         tx.delete_user(user).await?;
 
         let records = self
@@ -318,6 +319,9 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<Vec<String>, Error> {
         let mut names = vec![user.name.as_str().to_owned()];
         names.extend(tx.contact_email(user.id).await?);
+        if let Some(known) = tx.scim_user_of(user.id).await? {
+            names.extend(known.person.names().map(str::to_owned));
+        }
         let renamed = format!("{} ", user.id);
         for subject in tx.audit_names(self.org).await? {
             if let Some(name) = subject.strip_prefix(&renamed) {

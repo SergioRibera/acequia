@@ -56,6 +56,11 @@ const NOBODY: &str = "
     reauth_exempt_groups: group_id
     replicas: id address public_address
     role_members: role user_id
+    scim_connections: id provider verifier previous_verifier on_deactivate
+    scim_events: id kind
+    scim_group_members: group_id member
+    scim_groups: id external_id target
+    scim_users: id user_id candidate
     shares: id direction group_org group_id partner partner_domain ports
     user_groups: user_id group_id
     users: id provider created_by_token
@@ -73,6 +78,7 @@ const LEAVES: &str = "
     devices: name
     logins: subject display
     netmap_state: acked sent
+    scim_users: external_id user_name user_name_key display_name given_name family_name email
     users: name subject contact_email
 ";
 
@@ -83,6 +89,7 @@ const REWRITTEN: &str = "
     api_tokens: reason
     invites: external_ref
     policies: source note summary change inverse
+    scim_events: subject detail
     webhook_deliveries: excerpt
     webhook_events: data
 ";
@@ -95,6 +102,7 @@ const IN_USE: &str = "
     dns_profiles: name
     exit_nodes: region
     groups: name
+    scim_groups: display_name
     webhooks: name url
 ";
 

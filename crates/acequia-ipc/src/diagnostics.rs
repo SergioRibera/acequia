@@ -343,6 +343,7 @@ impl Redactor {
         if lower.contains("://")
             || lower.starts_with("aq-")
             || lower.starts_with("aqt_")
+            || lower.starts_with("aqs_")
             || lower.starts_with("whsec_")
             || lower.contains("#v=")
         {
@@ -798,7 +799,7 @@ mod tests {
         let r = Redactor::default();
         let line = "1766 INFO acequia_tunnel::node: dial 203.0.113.7:7447 via [2001:db8::1]:7448 \
                     peer=10.1.0.2 fd12:3456::1 code aq-ABCD-EFGH link acequia://join?v=1&i=x \
-                    https://join.example/invite#v=1 token aqt_abcdefgh key \
+                    https://join.example/invite#v=1 token aqt_abcdefgh aqs_abcdefgh key \
                     0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.";
         let scrubbed = r.scrub(line);
         for leak in [
@@ -810,6 +811,7 @@ mod tests {
             "acequia://",
             "join.example",
             "aqt_",
+            "aqs_",
             "0123456789abcdef",
         ] {
             assert!(!scrubbed.contains(leak), "{leak} in {scrubbed}");

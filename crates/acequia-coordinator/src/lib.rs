@@ -19,6 +19,7 @@ mod limits;
 pub mod metrics;
 pub mod model;
 pub mod oidc;
+pub mod scim;
 pub mod server;
 mod service;
 pub mod setup;
@@ -46,4 +47,10 @@ pub use service::{
 pub use service::{
     DIRECTORY_FORMAT, DeviceSelection, DirectoryExport, EXPORT_VERSION, Erased, ErasureOptions,
     ErasurePlan, Mention, PERSON_FORMAT, PersonExport, RevocationPlan, Revoked, SelectedDevice,
+};
+pub use service::{
+    Disconnect, MapTo, OnDeactivate, SCIM_EVENT_RETENTION_SECS, SCIM_FAILING_AFTER_SECS,
+    SCIM_FAILURES, SCIM_MAPPED_MAX, SCIM_PAGE_MAX, SCIM_ROTATION_GRACE_SECS, ScimError, ScimEvent,
+    ScimEventKind, ScimGroup, ScimPerson, ScimProvider, ScimState, ScimStatus, ScimTarget,
+    ScimUser, UnknownValue,
 };

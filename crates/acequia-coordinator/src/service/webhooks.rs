@@ -78,6 +78,8 @@ pub(crate) struct Settings {
 pub(crate) enum Actor {
     User(UserId),
     Token(TokenId),
+    /// The organization's directory, over SCIM.
+    Directory,
 }
 
 tokio::task_local! {
@@ -384,6 +386,14 @@ impl<C: Clock> Coordinator<C> {
                 kind: "user".to_owned(),
                 id: id(user),
                 name: tx.user(user).await?.map(|found| found.name.to_string()),
+            },
+            Actor::Directory => By {
+                kind: "scim".to_owned(),
+                id: tx
+                    .scim_connection(self.org)
+                    .await?
+                    .map_or_else(String::new, |row| row.id.to_string()),
+                name: None,
             },
             Actor::Token(token) => By {
                 kind: "token".to_owned(),

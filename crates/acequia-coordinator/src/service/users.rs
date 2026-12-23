@@ -179,11 +179,13 @@ impl<C: Clock> Coordinator<C> {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownUser`], [`Error::UnknownGroup`], [`Error::Store`].
+    /// [`Error::UnknownUser`], [`Error::UnknownGroup`],
+    /// [`Error::GroupManagedByDirectory`], [`Error::Store`].
     pub async fn add_user_to_group(&self, user: UserId, group: GroupId) -> Result<bool, Error> {
         let mut tx = self.directory_write().await?;
         self.load_user(&mut tx, user).await?;
         self.load_group(&mut tx, group).await?;
+        self.check_group_unmanaged(&mut tx, group).await?;
         let added = tx.add_user_group(user, group).await?;
         tx.commit().await?;
         Ok(added)
@@ -193,7 +195,8 @@ impl<C: Clock> Coordinator<C> {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownUser`], [`Error::UnknownGroup`], [`Error::Store`].
+    /// [`Error::UnknownUser`], [`Error::UnknownGroup`],
+    /// [`Error::GroupManagedByDirectory`], [`Error::Store`].
     pub async fn remove_user_from_group(
         &self,
         user: UserId,
@@ -202,6 +205,7 @@ impl<C: Clock> Coordinator<C> {
         let mut tx = self.directory_write().await?;
         self.load_user(&mut tx, user).await?;
         self.load_group(&mut tx, group).await?;
+        self.check_group_unmanaged(&mut tx, group).await?;
         let removed = tx.remove_user_group(user, group).await?;
         tx.commit().await?;
         Ok(removed)

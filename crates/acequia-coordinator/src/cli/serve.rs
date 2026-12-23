@@ -11,6 +11,7 @@ use acequia_coordinator::analytics::AnalyticsStore;
 use acequia_coordinator::api::Api;
 use acequia_coordinator::config::Settings;
 use acequia_coordinator::metrics::MetricsServer;
+use acequia_coordinator::scim::Scim;
 use acequia_coordinator::server::Server;
 use acequia_coordinator::web::WebServer;
 use istmo_core::{Runtime, RuntimeConfig, RuntimeInit};
@@ -163,8 +164,10 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
         .await?
         .with_blocklist_refresh(fetcher(settings)?)
         .with_next_key_file(settings.transport_key_file.next());
-    let web =
-        web.map(|web| web.with_api(Api::from(settings.api.clone()).with_router(server.router())));
+    let web = web.map(|web| {
+        web.with_api(Api::from(settings.api.clone()).with_router(server.router()))
+            .with_scim(Scim::from(settings.scim.clone()))
+    });
     tracing::info!(
         org = %admin.org_id(),
         domain = %admin.domain(),
@@ -193,6 +196,7 @@ async fn serve(settings: &Settings, ctx: &ServiceContext) -> Result<(), CliError
             tracing::info!(
                 listen = %web.local_addr()?,
                 api = settings.api.enabled,
+                scim = settings.scim.enabled,
                 "web endpoint serving"
             );
             Some(tokio::spawn(web.run(Arc::clone(&admin), async {

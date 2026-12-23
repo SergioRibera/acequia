@@ -371,6 +371,12 @@ pub(super) fn refused(error: Error) -> AdminError {
         Error::NamedByRules { rules } => AdminError::NamedByRules { rules },
         Error::HoldsRoles(_) => invalid(Field::Request, "take the person's roles away first"),
         Error::LastOwner => AdminError::LastOwner,
+        Error::UserManagedByDirectory(_) => AdminError::ManagedByDirectory,
+        // A change request is older than the refusal of its own.
+        Error::GroupManagedByDirectory(_) => invalid(
+            Field::Request,
+            "the organization's directory decides who is in this group",
+        ),
         Error::GroupCycle { .. } => invalid(Field::Request, "a group cannot be nested in itself"),
         Error::InviteAlreadyRevoked(_) => invalid(Field::Request, "already revoked"),
         Error::PlaceholderTarget(_) | Error::NotPlaceholder(_) => {

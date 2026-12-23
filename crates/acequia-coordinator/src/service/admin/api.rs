@@ -465,6 +465,9 @@ impl<C: Clock> Coordinator<C> {
         }
         let mut tx = self.store.read().await?;
         self.load_group(&mut tx, group).await?;
+        if self.group_is_managed(&mut tx, group).await? {
+            return Err(AdminError::ManagedByDirectory);
+        }
         for &user in users {
             self.load_user(&mut tx, user).await?;
         }

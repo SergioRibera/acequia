@@ -10,6 +10,8 @@
 //! - `GET /healthz`.
 //! - `/api/v1/...`: the HTTP admin API ([`crate::api`]) when `[api]
 //!   enabled`; 404 otherwise.
+//! - `/scim/v2/...`: the SCIM server ([`crate::scim`]) when `[scim]
+//!   enabled`; 404 otherwise.
 //!
 //! Every answer forbids caching, framing and referrers (the callback's
 //! query holds the provider's code).
@@ -33,6 +35,7 @@ use tokio::task::JoinSet;
 
 use crate::api::Api;
 use crate::model::Clock;
+use crate::scim::{Scim, ScimSettings};
 use crate::service::{CallbackOutcome, CallbackQuery, Coordinator};
 
 /// Connections served at once; more wait in the listen backlog.
@@ -71,6 +74,7 @@ pub enum WebError {
 pub struct WebServer {
     listener: TcpListener,
     api: Arc<Api>,
+    scim: Arc<Scim>,
 }
 
 impl WebServer {
@@ -86,6 +90,7 @@ impl WebServer {
         Ok(Self {
             listener,
             api: Arc::new(Api::from(crate::api::ApiSettings::default())),
+            scim: Arc::new(Scim::from(ScimSettings::default())),
         })
     }
 
@@ -94,6 +99,14 @@ impl WebServer {
     #[must_use]
     pub fn with_api(mut self, api: Api) -> Self {
         self.api = Arc::new(api);
+        self
+    }
+
+    /// Serves the organization's directory under `/scim/v2` as `scim` says
+    /// (off unless enabled).
+    #[must_use]
+    pub fn with_scim(mut self, scim: Scim) -> Self {
+        self.scim = Arc::new(scim);
         self
     }
 
@@ -140,15 +153,17 @@ impl WebServer {
             let coordinator = Arc::clone(&coordinator);
             let pages = Arc::clone(&pages);
             let api = Arc::clone(&self.api);
+            let scim = Arc::clone(&self.scim);
             connections.spawn(async move {
                 let _permit = permit;
                 let service = hyper::service::service_fn(move |request| {
                     let coordinator = Arc::clone(&coordinator);
                     let pages = Arc::clone(&pages);
                     let api = Arc::clone(&api);
+                    let scim = Arc::clone(&scim);
                     async move {
                         Ok::<_, Infallible>(
-                            handle(&coordinator, &pages, &api, request, peer.ip()).await,
+                            handle(&coordinator, &pages, &api, &scim, request, peer.ip()).await,
                         )
                     }
                 });
@@ -212,6 +227,7 @@ async fn handle<C: Clock>(
     coordinator: &Coordinator<C>,
     pages: &Pages,
     api: &Api,
+    scim: &Scim,
     request: Request<Incoming>,
     peer: std::net::IpAddr,
 ) -> Response<Full<Bytes>> {
@@ -220,6 +236,9 @@ async fn handle<C: Clock>(
     }
     if request.uri().path() == "/api" || request.uri().path().starts_with("/api/") {
         return Box::pin(crate::api::serve(api, coordinator, request, peer)).await;
+    }
+    if request.uri().path().starts_with("/scim/") {
+        return Box::pin(crate::scim::serve(scim, coordinator, request, peer)).await;
     }
     if request.method() != Method::GET && request.method() != Method::HEAD {
         return text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");

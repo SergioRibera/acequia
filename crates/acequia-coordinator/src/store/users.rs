@@ -260,6 +260,17 @@ impl Tx {
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("copy group memberships to another user"))?;
+        sqlx::query(
+            "UPDATE scim_users SET user_id = $3 WHERE org = $1 AND user_id = $2 \
+             AND NOT EXISTS (SELECT 1 FROM scim_users other \
+                 WHERE other.org = $1 AND other.user_id = $3)",
+        )
+        .bind(org.clone())
+        .bind(local_blob(from))
+        .bind(local_blob(to))
+        .execute(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("move a directory person to another user"))?;
         sqlx::query("UPDATE invites SET user_id = $3 WHERE org = $1 AND user_id = $2")
             .bind(org)
             .bind(local_blob(from))

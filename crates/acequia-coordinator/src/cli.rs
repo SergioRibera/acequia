@@ -10,6 +10,7 @@ mod export;
 mod output;
 mod reauth;
 mod rotation;
+mod scim;
 mod serve;
 mod tokens;
 mod webhooks;
@@ -187,6 +188,10 @@ enum AdminCommand {
     /// Manage webhooks.
     #[command(subcommand)]
     Webhook(webhooks::WebhookCommand),
+    /// Manage the organization's directory: the identity provider that
+    /// creates and turns off people over SCIM.
+    #[command(subcommand)]
+    Scim(scim::ScimCommand),
     /// Explain why one device may or may not reach another now.
     Explain {
         /// Connecting device, name or id.
@@ -567,6 +572,14 @@ pub(crate) enum CliError {
     /// The state directory could not be created.
     #[error(transparent)]
     Key(#[from] KeyError),
+    /// A person or group of the directory could not be changed.
+    #[error("`{what}`: {source}")]
+    Directory {
+        /// As the operator named it.
+        what: String,
+        /// Why.
+        source: Box<acequia_coordinator::ScimError>,
+    },
     /// The operation failed.
     #[error(transparent)]
     Coordinator(#[from] Error),
@@ -820,7 +833,7 @@ async fn open(settings: &Settings) -> Result<Admin, CliError> {
         }
         .into());
     }
-    Ok(admin)
+    Ok(admin.with_scim_identities(settings.scim.identities.clone()))
 }
 
 fn coordinator_key(settings: &Settings, create: bool) -> Result<(), CliError> {
@@ -931,6 +944,7 @@ impl AdminCommand {
             Self::Webhook(command) => {
                 Box::pin(command.run(open(settings).await?, settings)).await?;
             }
+            Self::Scim(command) => Box::pin(command.run(admin, settings)).await?,
             Self::Explain { from, to, port } => {
                 access::explain(admin, &from, &to, port.as_deref()).await?;
             }

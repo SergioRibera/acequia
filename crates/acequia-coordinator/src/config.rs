@@ -98,6 +98,18 @@
 //! burst = 60
 //! failed_auth_per_minute = 30
 //!
+//! # The SCIM 2.0 server (`/scim/v2`) on the web endpoint, for the
+//! # organization's identity provider. Off by default; when off,
+//! # `/scim/v2` answers 404.
+//! [scim]
+//! enabled = true
+//! requests_per_minute = 1200
+//! burst = 120
+//! failed_auth_per_minute = 30
+//! # The `[[providers]]` id people sign in with, when its account ids are
+//! # the directory's external ids (Okta).
+//! identity_provider = "okta"
+//!
 //! # Organization analytics: what nodes report lands in a store of its own
 //! # (docs/analytics.md). Default: `analytics.db` beside a SQLite
 //! # database, the same database (tables prefixed `analytics_`) on
@@ -256,6 +268,8 @@ pub struct Config {
     /// The HTTP admin API on the web endpoint.
     #[config(merge = "deep")]
     pub api: ApiConfig,
+    /// `[scim]` section.
+    pub scim: ScimConfig,
     /// Operations metrics.
     #[config(merge = "deep")]
     pub metrics: MetricsConfig,
@@ -335,6 +349,27 @@ pub struct ApiConfig {
     /// Failed authentications one client address may make per minute
     /// before it is answered 429. Default: 30.
     pub failed_auth_per_minute: Option<u32>,
+}
+
+/// `[scim]` section: the SCIM 2.0 server (`/scim/v2`) on `[web] listen`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScimConfig {
+    /// Serve it. Default: false (`/scim/v2` answers 404).
+    pub enabled: Option<bool>,
+    /// Requests the identity provider may make per minute, sustained.
+    /// Default: 1200.
+    pub requests_per_minute: Option<u32>,
+    /// Requests it may make in a burst. Default: 120.
+    pub burst: Option<u32>,
+    /// Failed authentications one client address may make per minute
+    /// before it is answered 429. Default: 30.
+    pub failed_auth_per_minute: Option<u32>,
+    /// Id of the `[[providers]]` entry whose account ids are the
+    /// directory's external ids: people the directory creates are then the
+    /// ones who sign in with it. True of Okta; not of Microsoft Entra ID,
+    /// whose tokens name people by another id. Default: none.
+    pub identity_provider: Option<String>,
 }
 
 /// `[metrics]` section: OpenMetrics on a listener of its own.
@@ -767,6 +802,15 @@ pub enum ConfigError {
     /// An `api` limit is zero.
     #[error("api.{0} must be at least 1")]
     ApiZero(&'static str),
+    /// The SCIM server is on but nothing serves it.
+    #[error("scim.enabled needs web.listen")]
+    ScimWithoutWeb,
+    /// A `scim` limit is zero.
+    #[error("scim.{0} must be at least 1")]
+    ScimZero(&'static str),
+    /// The directory's sign-in provider is not configured.
+    #[error("scim.identity_provider: no provider has the id `{0}`")]
+    ScimIdentityProvider(String),
     /// A metrics client network is not a network.
     #[error("metrics.allow: `{0}` is not a network (address/prefix)")]
     MetricsAllow(String),
@@ -894,6 +938,8 @@ pub struct Settings {
     pub enrollment: EnrollmentSettings,
     /// The HTTP admin API.
     pub api: crate::api::ApiSettings,
+    /// The SCIM server.
+    pub scim: crate::scim::ScimSettings,
     /// Where metrics are served; `None`: not at all.
     pub metrics: Option<crate::metrics::MetricsSettings>,
     /// The analytics store.
@@ -1034,6 +1080,7 @@ impl Config {
             invite_links.web_host.as_ref(),
             &mut serve,
         )?;
+        let scim = resolve_scim(self.scim, &api, &enrollment, self.web.listen.is_some())?;
         let integrations_key_file = IntegrationsKeyFile::from(
             self.webhooks
                 .key_file
@@ -1066,6 +1113,7 @@ impl Config {
             retention: self.retention.resolve()?,
             enrollment,
             api,
+            scim,
             metrics,
             analytics_url,
             analytics_max_connections: self.analytics.max_connections.unwrap_or(4).max(1),
@@ -1162,6 +1210,57 @@ fn resolve_api(
             "failed_auth_per_minute",
             defaults.failed_auth_per_minute,
         )?,
+    })
+}
+
+fn resolve_scim(
+    config: ScimConfig,
+    api: &crate::api::ApiSettings,
+    enrollment: &EnrollmentSettings,
+    served: bool,
+) -> Result<crate::scim::ScimSettings, ConfigError> {
+    let defaults = crate::scim::ScimSettings::default();
+    let positive = |value: Option<u32>, name, default| match value {
+        Some(0) => Err(ConfigError::ScimZero(name)),
+        Some(n) => Ok(n),
+        None => Ok(default),
+    };
+    let enabled = config.enabled.unwrap_or(false);
+    if enabled && !served {
+        return Err(ConfigError::ScimWithoutWeb);
+    }
+    let identities = match config.identity_provider {
+        Some(id) => Some(
+            enrollment
+                .providers
+                .iter()
+                .find(|provider| provider.id.as_str() == id)
+                .map(|provider| provider.protocol.namespace().to_owned())
+                .ok_or(ConfigError::ScimIdentityProvider(id))?,
+        ),
+        None => None,
+    };
+    Ok(crate::scim::ScimSettings {
+        enabled,
+        base_url: enrollment
+            .public_url
+            .as_deref()
+            .map(|url| format!("{}{}", url.trim_end_matches('/'), crate::scim::SCIM_PATH)),
+        // The same proxy is in front of both.
+        trusted_proxies: api.trusted_proxies.clone(),
+        forwarded_header: api.forwarded_header,
+        requests_per_minute: positive(
+            config.requests_per_minute,
+            "requests_per_minute",
+            defaults.requests_per_minute,
+        )?,
+        burst: positive(config.burst, "burst", defaults.burst)?,
+        failed_auth_per_minute: positive(
+            config.failed_auth_per_minute,
+            "failed_auth_per_minute",
+            defaults.failed_auth_per_minute,
+        )?,
+        identities,
     })
 }
 

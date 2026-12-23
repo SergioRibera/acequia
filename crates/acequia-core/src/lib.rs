@@ -24,6 +24,7 @@ mod netmap;
 mod org;
 mod posture;
 mod public;
+mod scim_token;
 pub mod shape;
 mod static_key;
 mod token;
@@ -57,6 +58,7 @@ pub use posture::{
     PostureRequired, PostureSource, PostureValue,
 };
 pub use public::PublicUnicast;
+pub use scim_token::{ParseScimTokenError, SCIM_TOKEN_PREFIX, ScimToken};
 pub use static_key::{CoordinatorKey, ParseKeyError, StaticKeypair};
 pub use token::{
     API_TOKEN_DIGITS, API_TOKEN_PREFIX, ApiToken, IpNetwork, ParseNetworkError, ParseTokenError,

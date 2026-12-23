@@ -352,6 +352,9 @@ impl<C: Clock> Coordinator<C> {
         let mut joined = 0;
         if let Some(reach) = reach {
             for &group in &groups {
+                if self.group_is_managed(tx, group).await? {
+                    continue;
+                }
                 match self.check_group_reach(tx, group, reach).await {
                     Ok(()) => {
                         tx.add_user_group(owner, group).await?;
@@ -575,7 +578,7 @@ impl<C: Clock> Coordinator<C> {
     /// [`Error::Store`].
     pub async fn revoke_invite(&self, invite: InviteId) -> Result<Invite, Error> {
         let mut tx = self.store.write().await?;
-        let (mut current, _) = if invite.org() == self.org {
+        let (current, _) = if invite.org() == self.org {
             tx.invite(invite).await?
         } else {
             None
@@ -584,17 +587,27 @@ impl<C: Clock> Coordinator<C> {
         if current.revoked_at.is_some() {
             return Err(Error::InviteAlreadyRevoked(invite));
         }
-        let now = self.now();
-        tx.revoke_invite(invite, now).await?;
-        current.revoked_at = Some(now);
-        let data = EventData {
-            invite: Some(self.invite_data(&mut tx, &current).await?),
-            ..EventData::default()
-        };
-        self.emit(&mut tx, EventType::InviteRevoked, data).await?;
+        let current = self.revoke_invite_in(&mut tx, current).await?;
         tx.commit().await?;
         tracing::info!(%invite, "invite revoked");
         Ok(current)
+    }
+
+    /// Revokes the live `invite` inside `tx`.
+    pub(super) async fn revoke_invite_in(
+        &self,
+        tx: &mut Tx,
+        mut invite: Invite,
+    ) -> Result<Invite, Error> {
+        let now = self.now();
+        tx.revoke_invite(invite.id, now).await?;
+        invite.revoked_at = Some(now);
+        let data = EventData {
+            invite: Some(self.invite_data(tx, &invite).await?),
+            ..EventData::default()
+        };
+        self.emit(tx, EventType::InviteRevoked, data).await?;
+        Ok(invite)
     }
 
     /// Registers a device with an invite code and returns its signed record.

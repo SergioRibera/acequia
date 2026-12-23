@@ -31,7 +31,7 @@ impl TextColumn {
     pub(crate) const AUDIT_SUBJECT: Self = column("admin_audit", "subject");
     pub(crate) const EVENT_DATA: Self = column("webhook_events", "data");
     /// Records of what happened, whose text is rewritten.
-    pub(crate) const RECORDS: [Self; 9] = [
+    pub(crate) const RECORDS: [Self; 11] = [
         column("policies", "note"),
         column("policies", "summary"),
         column("change_requests", "note"),
@@ -40,6 +40,8 @@ impl TextColumn {
         column("webhook_deliveries", "excerpt"),
         column("api_tokens", "reason"),
         column("invites", "external_ref"),
+        column("scim_events", "subject"),
+        column("scim_events", "detail"),
         Self {
             only: "AND version < (SELECT MAX(newest.version) FROM analytics_settings newest \
                    WHERE newest.org = $1)",
@@ -49,8 +51,9 @@ impl TextColumn {
     /// Names and descriptions in use, which administrators edit: what each
     /// is, and where. API tokens, webhooks and exit nodes have some too,
     /// and leave with the person who made or owns them.
-    pub(crate) const IN_USE: [(&'static str, Self); 4] = [
+    pub(crate) const IN_USE: [(&'static str, Self); 5] = [
         ("group", column("groups", "name")),
+        ("directory group", column("scim_groups", "display_name")),
         ("DNS profile", column("dns_profiles", "name")),
         ("analytics alert", column("analytics_alerts", "name")),
         (

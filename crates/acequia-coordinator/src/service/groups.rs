@@ -272,7 +272,11 @@ impl<C: Clock> Coordinator<C> {
             .ok_or_else(|| Error::UnknownGroup(id.to_string()))
     }
 
-    async fn check_group_name_free(&self, tx: &mut Tx, name: &GroupName) -> Result<(), Error> {
+    pub(super) async fn check_group_name_free(
+        &self,
+        tx: &mut Tx,
+        name: &GroupName,
+    ) -> Result<(), Error> {
         if tx.group_by_name(self.org, name).await?.is_some() {
             return Err(Error::GroupNameTaken(name.clone()));
         }

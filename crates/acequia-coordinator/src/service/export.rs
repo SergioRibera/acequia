@@ -16,6 +16,7 @@ pub use self::directory::DirectoryExport;
 pub use self::person::PersonExport;
 use crate::analytics::query::hex;
 use crate::model::{Device, Invite, InviteApproval, InviteTarget, Timestamp, User, UserKind};
+use crate::service::{ScimGroup, ScimTarget, ScimUser};
 use crate::store::{ExitRow, Origin, PauseKind, TokenRow, WebhookRow};
 
 /// `format` of [`DirectoryExport`].
@@ -112,6 +113,74 @@ impl Person {
                 .map(|(token, _)| id(*token)),
             suspended_at: user.suspended.map(|held| time(held.since)),
             suspended_by_directory: user.suspended.is_some_and(|held| held.by_directory),
+        }
+    }
+}
+
+/// What the identity provider said about a person.
+#[derive(Debug, Serialize)]
+struct ProvisionedPerson {
+    id: String,
+    /// The account it is; `null` while nobody said whether it is
+    /// `candidate`.
+    account: Option<String>,
+    candidate: Option<String>,
+    external_id: Option<String>,
+    user_name: String,
+    display_name: Option<String>,
+    given_name: Option<String>,
+    family_name: Option<String>,
+    email: Option<String>,
+    active: bool,
+    created_at: String,
+    updated_at: String,
+    deleted_at: Option<String>,
+}
+
+impl From<ScimUser> for ProvisionedPerson {
+    fn from(user: ScimUser) -> Self {
+        let person = user.person;
+        Self {
+            id: user.id.to_string(),
+            account: user.account.map(id),
+            candidate: user.candidate.map(id),
+            external_id: person.external_id,
+            user_name: person.user_name,
+            display_name: person.display_name,
+            given_name: person.given_name,
+            family_name: person.family_name,
+            email: person.email,
+            active: person.active,
+            created_at: time(user.created_at),
+            updated_at: time(user.updated_at),
+            deleted_at: user.deleted_at.map(time),
+        }
+    }
+}
+
+/// A group of the identity provider and the group it is mapped to.
+#[derive(Debug, Serialize)]
+struct ProvisionedGroup {
+    id: String,
+    external_id: Option<String>,
+    display_name: String,
+    group: Option<String>,
+    ignored: bool,
+    members: Vec<String>,
+}
+
+impl From<ScimGroup> for ProvisionedGroup {
+    fn from(group: ScimGroup) -> Self {
+        Self {
+            id: group.id.to_string(),
+            external_id: group.external_id,
+            display_name: group.display_name,
+            group: match group.target {
+                ScimTarget::Group(target) => Some(id(target)),
+                ScimTarget::Unassigned | ScimTarget::Ignored => None,
+            },
+            ignored: group.target == ScimTarget::Ignored,
+            members: group.members.iter().map(ToString::to_string).collect(),
         }
     }
 }
