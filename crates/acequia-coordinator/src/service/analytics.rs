@@ -40,6 +40,7 @@ pub struct RelayUsage {
 use super::Coordinator;
 use crate::analytics::metric::Denial;
 use crate::analytics::query::hex;
+use crate::analytics::query::overlap::People;
 use crate::analytics::{
     AnalyticsAckOutcome, AnalyticsStore, FlushContext, FlushReport, Ingest, OwnerBuckets, Pending,
     SettingsHistory, owner_bytes, policy_of, retention_days, source_id, source_label,
@@ -500,6 +501,26 @@ impl<C: Clock> Coordinator<C> {
         self.analytics
             .as_ref()
             .map_or(0, |state| state.events.live_sessions())
+    }
+
+    /// The people in each group now, for telling groups a few people
+    /// apart.
+    pub(crate) async fn group_people(&self) -> Result<People, Error> {
+        self.on_snapshot(|snapshot| {
+            let directory = &snapshot.directory;
+            let mut people = People::default();
+            for device in directory.devices() {
+                people.add(
+                    owner_bytes(directory.owner(device), device),
+                    directory
+                        .groups_of(device)
+                        .into_iter()
+                        .map(|group| *group.local().as_bytes()),
+                );
+            }
+            people
+        })
+        .await
     }
 
     /// The owner buckets of each group's members, for the peers' side of

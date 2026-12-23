@@ -8,9 +8,14 @@
 //! asked for) is kept only when the owner buckets seen in the range
 //! number at least the threshold. Cells under it fold into one `other`
 //! cell, returned only when its own owners reach the threshold.
-//! [`suppress`] is that rule alone, tested as a property.
+//! [`suppress`] is that rule alone, tested as a property. Before it, a
+//! group that differs from another by a few people is taken out
+//! ([`overlap`]).
+
+pub(crate) mod overlap;
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use acequia_core::OrgId;
 use acequia_core::control::admin::{Dataset, Dimension, Granularity};
@@ -229,6 +234,8 @@ pub(crate) struct Plan {
     /// `k`: what the organization (or the filtered group) must reach first,
     /// and the list cell of a domain row split by list.
     pub(crate) org_threshold: u8,
+    /// Who is in each group, for telling groups a few people apart.
+    pub(crate) people: Arc<overlap::People>,
 }
 
 /// The result before labels: column names, rows, cells folded.
@@ -263,7 +270,7 @@ impl AnalyticsStore {
             return self.timeline(org, plan).await;
         };
         let mut tx = self.read().await?;
-        let base = fetch(&mut tx, org, plan, &source).await?;
+        let mut base = fetch(&mut tx, org, plan, &source).await?;
         let owners = if plan.dataset == Dataset::DnsDevice {
             HashMap::new()
         } else {
@@ -272,7 +279,14 @@ impl AnalyticsStore {
         tx.commit()
             .await
             .map_err(StoreError::query("end an analytics read"))?;
-        Ok(shape(plan, &source, base, &owners))
+        if plan.dataset == Dataset::DnsDevice {
+            return Ok(shape(plan, &source, base, &owners));
+        }
+        let hidden = overlap::hidden(&plan.people, &owners, "group", plan.org_threshold);
+        let withheld = overlap::withhold(plan, &mut base, |row| (row.group, &row.keys[0]), &hidden);
+        let mut computed = shape(plan, &source, base, &owners);
+        computed.suppressed = computed.suppressed.saturating_add(withheld);
+        Ok(computed)
     }
 
     async fn timeline(&self, org: OrgId, plan: &Plan) -> Result<Computed, StoreError> {

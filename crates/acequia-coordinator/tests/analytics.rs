@@ -38,6 +38,7 @@ use acequia_core::control::analytics::{
     ListCount, Section,
 };
 use acequia_core::{BlocklistFormat, DeviceId, GroupId, UserId};
+use sqlx::Connection as _;
 use support::{Db, Harness, ManualClock};
 
 type Admin = Arc<Coordinator<ManualClock>>;
@@ -72,6 +73,8 @@ on_every_backend!(
     levels_and_ranges_decide_what_is_stored,
     queries_keep_k_and_are_audited,
     a_list_one_person_hit_is_not_shown,
+    groups_one_person_apart_are_not_both_shown,
+    tables_of_an_earlier_version_move_to_their_schema,
     exports_and_upkeep,
     the_api_answers_within_scopes,
 );
@@ -614,6 +617,126 @@ async fn levels_and_ranges_decide_what_is_stored(h: Harness) {
     );
 }
 
+/// Devices of `people` report an hour of 50 lookups each.
+async fn people_report(h: &Harness, admin: &Admin, people: &[&str], groups: &[GroupId]) {
+    let hour = HourStamp(now_hour(h).0 - 1);
+    for person in people {
+        let device = h.device(&format!("{person}-pc"), person).await.id;
+        for &group in groups {
+            h.admin.add_device_to_group(device, group).await.unwrap();
+        }
+        // Registered now; the hour before counts for nobody.
+        report(admin, device, vec![hour_report(hour.next(), 50, 4, &[])]).await;
+    }
+}
+
+const OUTSIDERS: [&str; 12] = [
+    "uma", "vera", "walt", "xena", "yago", "zoe", "saul", "tina", "rosa", "quim", "paco", "nora",
+];
+
+/// Devices of people in no group: enough that a group is far from the
+/// whole organization.
+async fn outsiders(h: &Harness) -> Vec<DeviceId> {
+    let mut devices = Vec::new();
+    for person in OUTSIDERS {
+        devices.push(h.device(&format!("{person}-pc"), person).await.id);
+    }
+    devices
+}
+
+/// Each of `devices` reports ten lookups in `hour`, none blocked.
+async fn quiet_reports(admin: &Admin, devices: &[DeviceId], hour: HourStamp) {
+    for &device in devices {
+        let mut quiet = hour_report(hour, 10, 0, &[]);
+        quiet.sections = vec![Section::Dns(DnsHour {
+            queries: 10,
+            ..DnsHour::default()
+        })];
+        report(admin, device, vec![quiet]).await;
+    }
+}
+
+async fn groups_one_person_apart_are_not_both_shown(h: Harness) {
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    olga.submit(&admin, spec(DnsLevel::Counts, 3))
+        .await
+        .unwrap();
+    let team = listed_group(&h, "team").await;
+    let team_and_boss = listed_group(&h, "team and boss").await;
+    h.clock.advance(2 * 3_600);
+    let team_people = ["ana", "bea", "carla", "dora", "eva", "fede", "gala"];
+    people_report(&h, &admin, &team_people, &[team, team_and_boss]).await;
+    people_report(&h, &admin, &["boss"], &[team_and_boss]).await;
+    people_report(&h, &admin, &OUTSIDERS, &[]).await;
+
+    let by_group = day_query(&h, Dataset::DnsQueries, &[Dimension::Group]);
+    let shown = olga.query(&admin, by_group.clone()).await.unwrap();
+    assert_eq!(shown.rows.len(), 1, "{:?}", shown.rows);
+    assert_eq!(shown.rows[0].values[0], 8 * 50);
+    assert_eq!(shown.suppressed, 1);
+    // Asking for one of them alone tells no more.
+    for (group, queries) in [(team, None), (team_and_boss, Some(8 * 50))] {
+        let mut one = day_query(&h, Dataset::DnsQueries, &[]);
+        one.group = Some(group);
+        let result = olga.query(&admin, one).await.unwrap();
+        assert_eq!(result.rows.first().map(|row| row.values[0]), queries);
+        assert_eq!(result.suppressed, u32::from(queries.is_none()));
+    }
+}
+
+async fn tables_of_an_earlier_version_move_to_their_schema(h: Harness) {
+    let Some(url) = h.postgres.clone() else {
+        return;
+    };
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    olga.submit(&admin, spec(DnsLevel::Counts, 3))
+        .await
+        .unwrap();
+    h.clock.advance(2 * 3_600);
+    people_report(&h, &admin, &OUTSIDERS, &[]).await;
+    let schema = acequia_coordinator::analytics::SCHEMA;
+    let mut db = sqlx::AnyConnection::connect(&url).await.unwrap();
+    let tables = async |db: &mut sqlx::AnyConnection, schema: &str| -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT CAST(tablename AS TEXT) FROM pg_tables WHERE schemaname = $1 ORDER BY 1",
+        )
+        .bind(schema.to_owned())
+        .fetch_all(db)
+        .await
+        .unwrap()
+    };
+    let before = tables(&mut db, schema).await;
+    let directory = tables(&mut db, "public").await;
+    assert!(before.iter().any(|name| name.contains("_p")), "{before:?}");
+    // As the version before kept them.
+    for table in &before {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {schema}.{table} SET SCHEMA public"
+        )))
+        .execute(&mut db)
+        .await
+        .unwrap();
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema}")))
+        .execute(&mut db)
+        .await
+        .unwrap();
+
+    let (one, two) = tokio::join!(replica(&h), replica(&h));
+    assert_eq!(tables(&mut db, schema).await, before);
+    assert_eq!(tables(&mut db, "public").await, directory);
+    for admin in [one, two] {
+        let total_now = olga
+            .query(&admin, day_query(&h, Dataset::DnsQueries, &[]))
+            .await
+            .unwrap();
+        assert_eq!(total(&total_now, "queries"), 12 * 50);
+    }
+    db.close().await.unwrap();
+}
+
 async fn queries_keep_k_and_are_audited(h: Harness) {
     let admin = replica(&h).await;
     let olga = Person::new(&h, "olga", &[Role::Owner]).await;
@@ -640,9 +763,11 @@ async fn queries_keep_k_and_are_audited(h: Harness) {
         h.admin.add_device_to_group(device, solo).await.unwrap();
         solo_devices.push(device);
     }
+    let others = outsiders(&h).await;
     // Past the day's delay for names.
     h.clock.advance(26 * 3_600);
     let hour = HourStamp(now_hour(&h).0 - 1);
+    quiet_reports(&admin, &others, hour).await;
     for (n, &device) in ventas_devices.iter().enumerate() {
         let names: &[&str] = if n == 0 || n == 1 {
             &["ads.example", "only-two.example"]
@@ -678,7 +803,7 @@ async fn queries_keep_k_and_are_audited(h: Harness) {
             .iter()
             .any(|(_, name)| name == "https://lists.example (hosts)")
     );
-    // The organization total counts all seven devices.
+    // The organization total counts every device.
     let total_result = aida
         .query(
             &admin,
@@ -686,8 +811,8 @@ async fn queries_keep_k_and_are_audited(h: Harness) {
         )
         .await
         .unwrap();
-    assert_eq!(total(&total_result, "queries"), 450);
-    assert_eq!(total_result.coverage.devices_reporting, 9);
+    assert_eq!(total(&total_result, "queries"), 450 + 12 * 10);
+    assert_eq!(total_result.coverage.devices_reporting, 9 + 12);
 
     // Names: only one blocked by at least three people.
     let names = aida
@@ -893,7 +1018,9 @@ async fn exports_and_upkeep(h: Harness) {
         h.admin.add_device_to_group(device, group).await.unwrap();
         devices.push(device);
     }
+    let others = outsiders(&h).await;
     h.clock.advance(2 * 3_600);
+    quiet_reports(&admin, &others, HourStamp(now_hour(&h).0 - 1)).await;
     for device in devices {
         let hour = HourStamp(now_hour(&h).0 - 1);
         report(&admin, device, vec![hour_report(hour, 7, 3, &[])]).await;
@@ -1024,8 +1151,10 @@ async fn the_api_answers_within_scopes(h: Harness) {
         h.admin.add_device_to_group(device, group).await.unwrap();
         devices.push(device);
     }
+    let others = outsiders(&h).await;
     h.clock.advance(26 * 3_600);
     let hour = HourStamp(now_hour(&h).0 - 1);
+    quiet_reports(&admin, &others, hour).await;
     for device in devices {
         report(
             &admin,

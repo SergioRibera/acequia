@@ -6,7 +6,7 @@
 //! after a flush; the firing is a conditional write on the alert's row, so
 //! one replica sends it.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use acequia_core::control::admin::{AlertView, Comparison, EventType, Granularity, HOURLY_DAYS};
 use acequia_core::control::analytics::HourStamp;
@@ -138,6 +138,7 @@ impl<C: Clock> Coordinator<C> {
             today: HourStamp::of_secs(now).day(),
             threshold: k,
             org_threshold: k,
+            people: Arc::new(self.group_people().await?),
         };
         let (part, whole) = alert.spec.metrics();
         let Some(part_value) = state.store.metric_total(self.org, &plan, part).await? else {

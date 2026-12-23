@@ -4,6 +4,7 @@
 //! (queries and exports) of owners, network admins and auditors.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use acequia_core::control::admin::{
     ALERTS_MAX, AdminError, AdminReply, AlertSpec, AnalyticsDomainsSpec, AnalyticsDomainsView,
@@ -796,6 +797,7 @@ impl<C: Clock> Coordinator<C> {
             today: HourStamp::of_secs(now).day(),
             threshold,
             org_threshold: spec.k,
+            people: Arc::new(self.group_people().await?),
         })
     }
 

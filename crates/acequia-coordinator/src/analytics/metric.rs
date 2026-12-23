@@ -20,7 +20,7 @@ use acequia_core::control::analytics::{
 };
 use sqlx::{Any, Transaction};
 
-use super::query::{Cell, Combine, Computed, OutRow, Plan, hex, suppress};
+use super::query::{Cell, Combine, Computed, OutRow, Plan, hex, overlap, suppress};
 use super::{AnalyticsStore, DEVICE_HOUR_CAP, HOURLY_DAYS, ORG_TOTAL};
 use crate::store::{RowExt as _, StoreError};
 
@@ -1087,7 +1087,7 @@ impl AnalyticsStore {
             return Ok(Computed::default());
         };
         let mut tx = self.read().await?;
-        let base = fetch(&mut tx, org, plan, source).await?;
+        let mut base = fetch(&mut tx, org, plan, source).await?;
         let owners = if judged(plan.dataset) || source.columns.contains(&"people") {
             super::query::fetch_owners(&mut tx, org, plan).await?
         } else {
@@ -1096,7 +1096,19 @@ impl AnalyticsStore {
         tx.commit()
             .await
             .map_err(StoreError::query("end an analytics read"))?;
-        Ok(shape(plan, source, base, &owners))
+        if !judged(plan.dataset) {
+            return Ok(shape(plan, source, base, &owners));
+        }
+        let hidden = overlap::hidden(
+            &plan.people,
+            &owners,
+            plan.dataset.as_str(),
+            plan.org_threshold,
+        );
+        let withheld = overlap::withhold(plan, &mut base, |row| (row.group, &row.keys[0]), &hidden);
+        let mut computed = shape(plan, source, base, &owners);
+        computed.suppressed = computed.suppressed.saturating_add(withheld);
+        Ok(computed)
     }
 
     async fn control_health(&self, org: OrgId, plan: &Plan) -> Result<Computed, StoreError> {

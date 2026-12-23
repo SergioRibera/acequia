@@ -281,6 +281,7 @@ In each table, oldest first.
 | 2026-12-22 | [Organization analytics, everything else (docs/analytics.md phase 3): exit nodes, posture, enrollment and identity, inventory and stability, administration and integrations, lock coverage, the relay per replica and per device, Parquet exports, and Q08 to Q12](analytics.md#12-22-organization-analytics-everything-else) |
 | 2026-12-22 | [Members are told every domain collected, each with its own start](analytics.md#12-22-members-are-told-every-domain) |
 | 2026-12-22 | [Erasing a person deletes their devices' rows; totals and owner buckets only expire](analytics.md#12-22-what-an-erasure-reaches) |
+| 2026-12-22 | [Of two groups a few people apart, one is hidden; analytics has its own Postgres schema](analytics.md#12-22-groups-a-few-people-apart) |
 
 ### Releases, packaging and CI
 

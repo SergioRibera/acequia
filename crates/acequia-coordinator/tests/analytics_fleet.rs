@@ -489,6 +489,18 @@ fn allow(name: &str, who: Target, to: Target, requires: Vec<PostureCheck>) -> Ru
     }
 }
 
+/// Devices of people in no group: enough that a group is far from the
+/// whole organization.
+async fn outsiders(h: &Harness) -> Vec<DeviceId> {
+    let mut devices = Vec::new();
+    for name in [
+        "uma", "vera", "walt", "xena", "yago", "zoe", "saul", "tina", "rosa", "quim",
+    ] {
+        devices.push(h.device(&format!("{name}-pc"), name).await.id);
+    }
+    devices
+}
+
 async fn coordinator_facts_are_rolled_up(h: Harness) {
     let admin = replica(&h).await;
     let olga = Person::new(&h, "olga", &[Role::Owner]).await;
@@ -501,6 +513,7 @@ async fn coordinator_facts_are_rolled_up(h: Harness) {
         h.admin.add_device_to_group(device, ventas).await.unwrap();
         people.push(device);
     }
+    outsiders(&h).await;
     let server = h.device("db", "srv").await.id;
     olga.submit(
         &admin,
@@ -799,6 +812,7 @@ async fn the_catalog_lists_every_dataset_and_days_export_as_parquet(h: Harness) 
         h.admin.add_device_to_group(device, ventas).await.unwrap();
         devices.push(device);
     }
+    devices.extend(outsiders(&h).await);
     h.clock.advance(30 * 3_600);
     let hour = last_hour(&h);
     for &device in &devices {

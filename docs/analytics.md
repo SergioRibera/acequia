@@ -337,10 +337,18 @@ for tier B.
 - The organization total is returned only when the organization has at least
   `k` owners with reporting devices; smaller organizations see counts but no
   group breakdowns.
-- Not prevented: differencing two overlapping groups that both pass `k`
-  (group A versus A plus one person). Mitigations: reads are audited
-  (§4.6); group breakdowns are only offered on groups, not on ad hoc
-  filters; open question in §10.
+- **Two groups a few people apart are not both shown.** Subtracting one
+  from the other would give the figures of those few. When a group differs
+  by one to `k - 1` people from another that is shown, or from the whole
+  organization, the smaller is left out: its rows are dropped, not folded
+  into "Otros", and `suppressed` counts it. People are compared as the
+  directory has them now and, while a range has few contributors, as those
+  who contributed. The decision depends on the groups and the range, never
+  on the filter: asking for one group at a time answers the same. Alerts
+  and exports follow it. Groups with the same people both stay.
+- Not prevented: differences that come from combining more than two groups,
+  from ranges before people changed groups, from two groups' cells for one
+  list or port, or from two ranges a day apart. Reads are audited (§4.6).
 
 ### 4.5 Legal note (GDPR, LGPD and similar)
 
@@ -564,7 +572,10 @@ Analytics has its own pool and its own migration directory
 (`migrations/analytics/{sqlite,postgres}`, BLAKE3 golden fixtures like the
 main schema): on SQLite a second file `analytics.db` beside
 `coordinator.db` (`[analytics] database_url`), on Postgres the same database
-by default with every table prefixed `analytics_`, or another URL.
+by default, or another URL, always in a schema of its own
+(`acequia_analytics`), so the store's role can be one that reaches nothing
+of the directory ([postgres.md](ops/postgres.md#analytics-partitions)).
+Tables an earlier build made in the default schema move there at startup.
 
 Why: analytics writes must not contend with the organization lock that
 directory writes take; retention deletes on SQLite must not bloat or lock
@@ -985,18 +996,15 @@ exportable with its tier rules, and the catalog endpoint lists them all.
 
 1. Scope naming: tier-based `analytics:*` (proposed) or per-domain
    `dns:read`, `traffic:read`…, as "dns:read-style" suggested.
-2. Differencing between overlapping groups that both pass `k`: refuse
-   breakdowns on groups whose difference with another offered group is under
-   `k` owners, or add calibrated noise to tier A group cells?
+2. Settled: of two groups a few people apart, one is left out (§4.4).
 3. Should people admins see enrollment tier B (who registered which device
    when), which they partly see already through the directory?
 4. Device-level malware hunting (which device resolved a malicious domain)
    is tier B × C and rejected here; organizations needing it want endpoint
    tooling. Confirm.
 5. zudp: per-key relay counters for RLY-2 (to be proposed in zudp).
-6. Whether the analytics store on Postgres should default to a separate
-   schema with its own role, so a compromised analytics reader role cannot
-   read the directory.
+6. Settled: the store has its own schema on Postgres (§6.1); a role of its
+   own is the operator's choice.
 
 ## 11. Changes from observability.md §4
 
