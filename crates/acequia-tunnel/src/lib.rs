@@ -29,6 +29,7 @@
 
 pub mod account;
 pub mod analytics;
+mod block_notices;
 #[cfg(feature = "fetch")]
 pub mod blocklists;
 pub mod dataplane;

@@ -261,6 +261,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::Withdraw { id } => ("request.withdraw", id.to_string()),
         AdminCall::RequestUpdate { id, .. } => ("request.update", id.to_string()),
         AdminCall::DnsProfileCreate { profile } => ("dns.profile.create", profile.name.clone()),
+        AdminCall::DnsListRefresh { id } => ("dns.list.refresh", id.to_string()),
         AdminCall::TokenClaim { id } => ("token.claim", id.to_string()),
         AdminCall::WebhookClaimSecret { id } => ("webhook.claim", id.to_string()),
         AdminCall::WebhookSetEnabled { id, enabled } => (
@@ -323,6 +324,11 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::Roles
         | AdminCall::ExitNodes
         | AdminCall::DnsProfiles
+        | AdminCall::DnsLists
+        | AdminCall::DnsGroupFilter { .. }
+        | AdminCall::DnsListPart { .. }
+        // The version that uses the file records it.
+        | AdminCall::DnsListUpload { .. }
         | AdminCall::DnsGroup { .. }
         | AdminCall::Shares
         | AdminCall::Settings
@@ -438,7 +444,7 @@ fn lock_summary(lock: &acequia_core::control::admin::ConnectionLock) -> String {
     summary
 }
 
-fn invalid(field: Field, message: &str) -> AdminError {
+pub(super) fn invalid(field: Field, message: &str) -> AdminError {
     AdminError::Invalid(vec![Problem {
         field,
         message: message.to_owned(),
@@ -447,7 +453,7 @@ fn invalid(field: Field, message: &str) -> AdminError {
 
 /// Text of at most `max` characters without control characters (line
 /// breaks allowed when `lines`).
-fn bounded(text: &str, max: usize, field: Field, lines: bool) -> Result<(), AdminError> {
+pub(super) fn bounded(text: &str, max: usize, field: Field, lines: bool) -> Result<(), AdminError> {
     if text.chars().count() > max {
         return Err(invalid(field, &format!("at most {max} characters")));
     }
@@ -500,6 +506,9 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::SettingsSet { settings } => self.set_settings(settings).await,
             AdminCall::DnsProfiles => self.dns_profile_views().await,
             AdminCall::DnsProfileCreate { profile } => self.create_dns_profile(profile).await,
+            AdminCall::DnsLists => self.dns_list_views().await,
+            AdminCall::DnsGroupFilter { group } => self.dns_group_filter_view(group).await,
+            AdminCall::DnsListRefresh { id } => self.refresh_dns_list(id).await,
             AdminCall::DnsGroup { group } => self.dns_group_view(group).await,
             AdminCall::Shares => self.share_views().await,
             AdminCall::Users { query, cursor } => self.user_views(&query, cursor).await,
@@ -520,6 +529,8 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::AnalyticsAlertCreate(_)
             | AdminCall::AnalyticsAlertUpdate { .. }
             | AdminCall::AnalyticsAlertDelete { .. }
+            | AdminCall::DnsListUpload { .. }
+            | AdminCall::DnsListPart { .. }
             | AdminCall::MyPosture
             | AdminCall::MyRequirements
             | AdminCall::ExplainSelf { .. }
@@ -1005,6 +1016,30 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::DnsProfileCreate { profile } => {
                 caller.require(Permission::Network)?;
                 self.create_dns_profile(profile).await
+            }
+            AdminCall::DnsLists => {
+                caller.require(Permission::Read)?;
+                self.dns_list_views().await
+            }
+            AdminCall::DnsGroupFilter { group } => {
+                caller.require(Permission::Read)?;
+                self.dns_group_filter_view(group).await
+            }
+            AdminCall::DnsListUpload {
+                blake3,
+                size,
+                index,
+                data,
+            } => {
+                caller.require(Permission::Network)?;
+                self.upload_dns_list(blake3, size, index, &data).await
+            }
+            AdminCall::DnsListRefresh { id } => {
+                caller.require(Permission::Network)?;
+                self.refresh_dns_list(id).await
+            }
+            AdminCall::DnsListPart { blake3, index } => {
+                self.dns_list_part(caller.device()?, blake3, index).await
             }
             AdminCall::DnsGroup { group } => {
                 caller.require(Permission::Read)?;

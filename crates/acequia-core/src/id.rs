@@ -115,6 +115,8 @@ id_kinds! {
     Alert => AlertId;
     /// Something a member asked administrators for.
     Ask => AskId;
+    /// A DNS block list of the organization.
+    DnsList => DnsListId;
 }
 
 /// Organization-scoped identifier of an entity of kind `K`.

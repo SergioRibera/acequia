@@ -653,6 +653,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::Metrics
             | Request::Diagnostics(_)
             | Request::DnsHistory(_)
+            | Request::DnsLists
             | Request::ClearDnsHistory
             | Request::RecordDnsHistory { .. }
             | Request::AnalyticsPreview
@@ -891,10 +892,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.dirty = false;
         #[cfg(feature = "fetch")]
         if let Some(lists) = &self.blocklists {
-            lists.pin(
-                &std::collections::BTreeSet::new(),
-                &std::collections::BTreeSet::new(),
-            );
+            lists.clear();
         }
         self.shared.clear_netmap();
         self.shared.clear_standing();
@@ -1004,6 +1002,14 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             Arc::clone(&self.posture),
             Arc::clone(&self.posture_wake),
         ));
+        #[cfg(feature = "fetch")]
+        if let Some(lists) = &self.blocklists {
+            self.session_tasks.spawn(
+                lists
+                    .told()
+                    .follow(Arc::clone(&session), Arc::clone(&self.shared)),
+            );
+        }
         self.session_tasks.spawn(crate::analytics::report_analytics(
             Arc::clone(&session),
             Arc::clone(&self.shared),

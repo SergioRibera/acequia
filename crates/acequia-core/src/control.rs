@@ -27,6 +27,7 @@ pub mod analytics;
 mod chunk;
 mod codec;
 mod device_keys;
+mod dns_lists;
 pub mod login;
 mod on_demand;
 mod reauth;
@@ -42,6 +43,7 @@ pub use chunk::{CHUNK_SIZE, NetmapChunk, NetmapPayload, PayloadError, TransferId
 pub use codec::{DecodeError, EncodeError, Envelope, Message, decode_value, encode_value};
 
 pub use device_keys::{NextDeviceKey, NextDeviceKeyAnswer, RotateDeviceKey};
+pub use dns_lists::{DnsListNote, DnsLists};
 pub use login::{
     AppState, Enroll, EnrollVia, EnrollmentInfo, EnrollmentMode, LoginCall, LoginCode, LoginLinked,
     LoginProof, LoginRedirect, LoginRejection, LoginReply, LoginRequest, LoginResponse, LoginStart,
@@ -254,6 +256,9 @@ pub enum ServerMessage {
     /// The device's person was suspended, or no longer is. Older nodes skip
     /// it; a suspended one also gets an empty netmap.
     Suspension(Suspension),
+    /// The lists the node's DNS filter applies, in words. Older nodes skip
+    /// it and block without explaining.
+    DnsLists(DnsLists),
 }
 
 /// The transport key the coordinators move to

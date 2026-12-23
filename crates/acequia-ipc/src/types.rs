@@ -208,6 +208,9 @@ pub enum Request {
         /// Reachable.
         allowed: bool,
     },
+    /// The lists the active network's filter applies, in words
+    /// ([`Reply::DnsLists`]).
+    DnsLists,
 }
 
 impl Request {
@@ -252,6 +255,7 @@ impl Request {
             | Self::DnsHistory(_)
             | Self::ClearDnsHistory
             | Self::RecordDnsHistory { .. }
+            | Self::DnsLists
             | Self::AnalyticsPreview => Access::Account,
         }
     }
@@ -336,6 +340,7 @@ impl Request {
             Self::Suspension => "suspension",
             Self::LocalNetwork => "local-network",
             Self::SetLocalNetwork { .. } => "set-local-network",
+            Self::DnsLists => "dns-lists",
         }
     }
 }
@@ -819,6 +824,8 @@ pub enum Reply {
     Suspension(Suspension),
     /// For [`Request::LocalNetwork`].
     LocalNetwork(LocalNetwork),
+    /// For [`Request::DnsLists`].
+    DnsLists(Vec<crate::dns_history::DnsListInfo>),
 }
 
 /// The network the device is connected to while an exit node is in use:
@@ -1416,7 +1423,8 @@ pub struct Topics {
     pub state: bool,
     /// [`Event::Peers`] when the peers or their online state change.
     pub peers: bool,
-    /// [`Event::Notice`] for every coordinator notice ([`Access::Account`]).
+    /// [`Event::Notice`] for every coordinator notice and
+    /// [`Event::NameBlocked`] ([`Access::Account`]).
     pub notices: bool,
     /// [`Event::Posture`] when what the coordinator asks for or what was
     /// reported changes ([`Access::Account`]).
@@ -1466,7 +1474,7 @@ impl Topics {
             | Event::Reauthentication(_)
             | Event::Suspension(_) => self.state,
             Event::Peers { .. } => self.peers,
-            Event::Notice(_) => self.notices,
+            Event::Notice(_) | Event::NameBlocked(_) => self.notices,
             Event::Posture(_) => self.posture,
         }
     }
@@ -1517,6 +1525,9 @@ pub enum Event {
     /// The device's person was suspended in the active network, or no
     /// longer is. Sent to state subscribers.
     Suspension(Suspension),
+    /// A list that tells people blocked a name on this device. Sent to
+    /// notice subscribers ([`Access::Account`]).
+    NameBlocked(Box<crate::dns_history::BlockedByList>),
 }
 
 #[cfg(test)]

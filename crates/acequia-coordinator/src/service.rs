@@ -10,6 +10,7 @@ mod blocklists;
 mod bulk;
 pub(crate) mod convert;
 mod devices;
+mod dns_lists;
 mod erase;
 mod export;
 mod groups;
@@ -86,6 +87,8 @@ pub struct Coordinator<C = SystemClock> {
     key: OrgSigningKey,
     clock: C,
     netmaps: netmap::Cache,
+    /// Woken when a block list waits for its download.
+    lists_due: tokio::sync::Notify,
     /// What invite links carry besides the code; `None`: no links.
     links: Option<InviteLinks>,
     /// How devices join without an invite, and the identity providers.
@@ -185,6 +188,7 @@ impl<C: Clock> Coordinator<C> {
             key,
             clock,
             netmaps: netmap::Cache::default(),
+            lists_due: tokio::sync::Notify::new(),
             links: None,
             enrollment: login::Enrollment::default(),
             previews: admin::Previews::default(),

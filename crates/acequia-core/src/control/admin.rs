@@ -9,7 +9,7 @@
 //! ([`AdminCall::WhoAmI`], [`AdminCall::ExplainSelf`],
 //! [`AdminCall::MyPosture`], [`AdminCall::ExitAdvertise`],
 //! [`AdminCall::ExitWithdraw`], [`AdminCall::MyAccount`],
-//! [`AdminCall::MyRequirements`]) and ask administrators for something
+//! [`AdminCall::MyRequirements`], [`AdminCall::DnsListPart`]) and ask administrators for something
 //! ([`AdminCall::Ask`], [`AskBox::Mine`]).
 //!
 //! Every change of access goes through [`AdminCall::Submit`]: it applies as
@@ -24,6 +24,8 @@
 
 mod analytics;
 mod ask;
+mod dns_lists;
+mod dns_presets;
 mod identity;
 mod reauth;
 mod scim;
@@ -41,6 +43,12 @@ pub use analytics::{
     RETENTION_DAYS, RETENTION_DEFAULT, SENSITIVE_RETENTION_MAX, Tier,
 };
 pub use ask::{ASKS_PER_DAY, AskBox, AskState, AskSubject, AskView};
+pub use dns_lists::{
+    DNS_GROUP_LISTS_MAX, DNS_LIST_FILE_MAX, DNS_LIST_NAME_MAX, DNS_LIST_PART_SIZE,
+    DNS_LIST_URL_MAX, DNS_LISTS_MAX, DnsGroupFilter, DnsGroupFilterView, DnsListPart,
+    DnsListProblem, DnsListSource, DnsListSpec, DnsListView,
+};
+pub use dns_presets::{DNS_LIST_PRESETS, DnsListCategory, DnsListPreset, dns_list_name};
 pub use identity::IdentityProviderView;
 pub use reauth::{
     REAUTH_DEVICES_MAX, REAUTH_EXEMPT_MAX, REAUTH_PERIOD_DAYS_MAX, REAUTH_WARNING_DAYS_DEFAULT,
@@ -59,10 +67,12 @@ pub use webhook::{
 };
 
 use super::RequestId;
+use crate::bytes;
 use crate::{
-    ApiToken, AskId, BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsProfileId, GroupId,
-    HostName, InviteCode, InviteId, InviteLink, IpNetwork, LocalId, OrgId, PortRange, PostureCheck,
-    PostureSource, PostureValue, Protocol, RuleId, ShareId, TokenId, UserId, WebhookId,
+    ApiToken, AskId, BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsListId,
+    DnsProfileId, GroupId, HostName, InviteCode, InviteId, InviteLink, IpNetwork, LocalId, OrgId,
+    PortRange, PostureCheck, PostureSource, PostureValue, Protocol, RuleId, ShareId, TokenId,
+    UserId, WebhookId,
 };
 
 /// Notes, reasons and descriptions are at most this many characters.
@@ -819,6 +829,47 @@ pub enum AdminCall {
         /// They are the same.
         same: bool,
     },
+
+    // --- DNS block lists ---
+    /// The organization's DNS block lists, by name. Any role. They change
+    /// through [`Change::DnsListCreate`], [`Change::DnsListUpdate`] and
+    /// [`Change::DnsListDelete`].
+    DnsLists,
+    /// What a group filters DNS with ([`AdminReply::DnsGroupFilter`]). Any
+    /// role. It changes through [`Change::DnsGroupLists`] and
+    /// [`Change::DnsAllowedDomains`].
+    DnsGroupFilter {
+        /// The group.
+        group: GroupId,
+    },
+    /// Uploads one part of a file to import, before the change that names
+    /// it ([`DnsListSource::File`]). A file no list uses is dropped a month
+    /// later. Network admin, owner.
+    DnsListUpload {
+        /// BLAKE3 of the whole file.
+        #[serde(with = "bytes")]
+        blake3: [u8; 32],
+        /// Bytes of the whole file, at most [`DNS_LIST_FILE_MAX`].
+        size: u32,
+        /// Which part, from 0.
+        index: u32,
+        /// Its bytes: [`DNS_LIST_PART_SIZE`], fewer only in the last.
+        data: Vec<u8>,
+    },
+    /// Downloads a list again now. Network admin, owner.
+    DnsListRefresh {
+        /// The list.
+        id: DnsListId,
+    },
+    /// One part of the content of a list the device's groups apply, as the
+    /// coordinator approved it ([`AdminReply::DnsListPart`]). Everyone.
+    DnsListPart {
+        /// The pin ([`crate::BlocklistRef::blake3`]).
+        #[serde(with = "bytes")]
+        blake3: [u8; 32],
+        /// Which part, from 0.
+        index: u32,
+    },
 }
 
 /// Ids to read ([`AdminCall::Resolve`]).
@@ -1160,6 +1211,27 @@ pub enum Change {
     AnalyticsMoreDomains(AnalyticsMoreDomainsSpec),
     /// The re-authentication setting replaced. Owners.
     Reauthentication(ReauthenticationSpec),
+    /// A new DNS block list.
+    DnsListCreate(DnsListSpec),
+    /// A DNS block list edited.
+    DnsListUpdate {
+        /// The list.
+        id: DnsListId,
+        /// Its new form.
+        list: DnsListSpec,
+    },
+    /// A DNS block list no group applies deleted.
+    DnsListDelete {
+        /// The list.
+        id: DnsListId,
+    },
+    /// What a group filters DNS with, replaced.
+    DnsGroupLists {
+        /// The group.
+        group: GroupId,
+        /// The filter.
+        filter: DnsGroupFilter,
+    },
 }
 
 /// A member of a group.
@@ -2061,6 +2133,12 @@ pub enum AdminReply {
     ScimPeople(Vec<ScimPerson>),
     /// [`AdminCall::ScimConnect`] and [`AdminCall::ScimRotate`].
     ScimCredentials(ScimCredentials),
+    /// [`AdminCall::DnsLists`].
+    DnsLists(Vec<DnsListView>),
+    /// [`AdminCall::DnsGroupFilter`].
+    DnsGroupFilter(DnsGroupFilterView),
+    /// [`AdminCall::DnsListPart`].
+    DnsListPart(DnsListPart),
 }
 
 /// The entries behind the ids of an [`AdminCall::Resolve`].

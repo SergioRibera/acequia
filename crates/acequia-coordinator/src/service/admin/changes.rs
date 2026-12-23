@@ -3,7 +3,7 @@
 //! measured), then applied as exactly one policy version in a transaction
 //! that checks nothing moved since it was prepared.
 //!
-//! Every change has a subject (`rule:<id>`, `dns:<group>`, `exit:<device>`,
+//! Every change has a subject (`rule:<id>`, `dns:<group>`, `dnslist:<id>`, `exit:<device>`,
 //! `share:<id>`, `role:<user>:<role>`, `member:<group>:<member>`, or
 //! `rules:*` for a restore, which touches every rule). A request is stale
 //! when a version after its base changed the same subject; otherwise it is
@@ -16,8 +16,8 @@ use acequia_core::control::admin::{
     Notice, Preview, Role, Submitted,
 };
 use acequia_core::{
-    BlocklistFormat, ChangeRequestId, DeviceId, DnsProfileId, GroupId, OrgDomain, RuleId, ShareId,
-    UserId,
+    BlocklistFormat, ChangeRequestId, DeviceId, DnsListId, DnsProfileId, GroupId, OrgDomain,
+    RuleId, ShareId, UserId,
 };
 use acequia_policy::rules::{RuleEntry, RuleSet, summarize_change};
 use acequia_policy::{Change as Edit, Compiler, ImpactOptions, Policy};
@@ -31,7 +31,7 @@ use crate::Coordinator;
 use crate::error::Error;
 use crate::model::{Clock, Timestamp};
 use crate::service::Reach;
-use crate::store::{RequestRow, ShareRow, Tx, VersionMeta};
+use crate::store::{DnsListRow, RequestRow, ShareRow, Tx, VersionMeta};
 
 /// Peer budget impact warnings are measured against: the coordinator's
 /// default cap of outbound peers per netmap.
@@ -86,6 +86,7 @@ pub(in crate::service) enum Effect {
         group: GroupId,
         profile: Option<DnsProfileId>,
         lists: Vec<(String, BlocklistFormat)>,
+        block_doh: bool,
     },
     DnsDomains {
         group: GroupId,
@@ -120,6 +121,18 @@ pub(in crate::service) enum Effect {
     AnalyticsMoreDomains(Box<wire::AnalyticsMoreDomainsSpec>),
     /// A new re-authentication setting.
     Reauthentication(Box<wire::ReauthenticationSpec>),
+    /// A block list; `before`: the URL its groups know it by.
+    DnsList {
+        before: Option<String>,
+        list: Box<DnsListRow>,
+    },
+    DnsListDelete(DnsListId),
+    /// What a group filters DNS with.
+    DnsGroupLists {
+        group: GroupId,
+        lists: Vec<DnsListRow>,
+        block_doh: bool,
+    },
 }
 
 /// A change ready to apply.
@@ -180,6 +193,10 @@ fn acting_role(caller: &Caller, change: &Change) -> Option<Role> {
         | Change::RuleEnable { .. }
         | Change::DnsProfileAssign { .. }
         | Change::DnsAllowedDomains { .. }
+        | Change::DnsListCreate(_)
+        | Change::DnsListUpdate { .. }
+        | Change::DnsListDelete { .. }
+        | Change::DnsGroupLists { .. }
         | Change::ExitNodeApprove { .. }
         | Change::ShareCreate(_)
         | Change::ShareUpdate { .. }
@@ -336,17 +353,21 @@ impl<C: Clock> Coordinator<C> {
             Change::DnsProfileAssign { group, profile } => {
                 let found = self.load_group(&mut tx, group).await?;
                 let profiles = tx.dns_profiles(self.org).await?;
-                let lists = match profile {
-                    None => Vec::new(),
-                    Some(profile) => profiles
-                        .iter()
-                        .find(|row| row.id == profile)
-                        .ok_or(AdminError::NotFound)?
-                        .lists
-                        .clone(),
+                let (lists, block_doh) = match profile {
+                    None => (Vec::new(), false),
+                    Some(profile) => {
+                        let row = profiles
+                            .iter()
+                            .find(|row| row.id == profile)
+                            .ok_or(AdminError::NotFound)?;
+                        (row.lists.clone(), row.block_doh)
+                    }
                 };
                 let previous = tx.group_dns_profile(group).await?;
-                if previous == profile {
+                let held = self.restore_group_filter(&mut tx, group).await?;
+                let unfiltered = matches!(&held, Change::DnsGroupLists { filter, .. }
+                    if filter.lists.is_empty() && !filter.block_doh);
+                if previous == profile && (profile.is_some() || unfiltered) {
                     return Err(AdminError::NoChange);
                 }
                 let name = profile
@@ -357,14 +378,15 @@ impl<C: Clock> Coordinator<C> {
                     subject: format!("dns:{}", group.local()),
                     summary: format!("Set DNS filtering of {} to {name}.", found.name),
                     rule: None,
-                    inverse: Some(Change::DnsProfileAssign {
-                        group,
-                        profile: previous,
+                    inverse: Some(match previous {
+                        None if !unfiltered => held,
+                        profile => Change::DnsProfileAssign { group, profile },
                     }),
                     effect: Effect::DnsProfile {
                         group,
                         profile,
                         lists,
+                        block_doh,
                     },
                     version,
                     warnings: Vec::new(),
@@ -453,6 +475,12 @@ impl<C: Clock> Coordinator<C> {
                     candidate: None,
                     immediate: false,
                 }
+            }
+            change @ (Change::DnsListCreate(_)
+            | Change::DnsListUpdate { .. }
+            | Change::DnsListDelete { .. }
+            | Change::DnsGroupLists { .. }) => {
+                self.prepare_dns_list(&mut tx, change, version).await?
             }
             Change::TokenCreate(spec) => self.prepare_token(&mut tx, spec, version).await?,
             Change::AnalyticsSettings(spec) => {
@@ -941,9 +969,11 @@ impl<C: Clock> Coordinator<C> {
                 group,
                 profile,
                 lists,
+                block_doh,
             } => {
                 self.assign_profile(&mut tx, *group, *profile, lists)
                     .await?;
+                tx.set_doh_blocked(*group, *block_doh).await?;
                 (current_source, false)
             }
             Effect::DnsDomains { group, domains } => {
@@ -1008,6 +1038,24 @@ impl<C: Clock> Coordinator<C> {
             }
             Effect::AnalyticsMoreDomains(spec) => {
                 self.write_analytics_more(&mut tx, spec).await?;
+                (current_source, false)
+            }
+            Effect::DnsList { before, list } => {
+                self.write_dns_list(&mut tx, before.as_deref(), list)
+                    .await?;
+                (current_source, false)
+            }
+            Effect::DnsListDelete(id) => {
+                tx.delete_dns_list(*id).await?;
+                (current_source, false)
+            }
+            Effect::DnsGroupLists {
+                group,
+                lists,
+                block_doh,
+            } => {
+                self.write_group_lists(&mut tx, *group, lists, *block_doh)
+                    .await?;
                 (current_source, false)
             }
             Effect::Reauthentication(spec) => {
@@ -1076,6 +1124,12 @@ impl<C: Clock> Coordinator<C> {
         {
             tracing::warn!(%error, "analytics policy not refreshed; the revision poll will");
         }
+        if matches!(
+            prepared.effect,
+            Effect::DnsList { .. } | Effect::DnsProfile { .. } | Effect::DnsGroupLists { .. }
+        ) {
+            self.lists_due.notify_one();
+        }
         Ok(Some(saved.version))
     }
 
@@ -1094,6 +1148,7 @@ impl<C: Clock> Coordinator<C> {
             }
         }
         for (url, format) in lists {
+            self.ensure_list(tx, url, *format).await?;
             tx.upsert_group_blocklist(group, url, *format).await?;
         }
         Ok(())
@@ -1587,7 +1642,9 @@ impl Measurement {
                 let (directory, edit) = membership(snapshot, *group, *member, *join);
                 job(After::Directory(directory), vec![edit])
             }
-            Effect::DnsProfile { group, .. } | Effect::DnsDomains { group, .. } => {
+            Effect::DnsProfile { group, .. }
+            | Effect::DnsDomains { group, .. }
+            | Effect::DnsGroupLists { group, .. } => {
                 let mut impact = acequia_policy::Impact::default();
                 for device in snapshot.compiler.devices_in(*group) {
                     impact
@@ -1605,7 +1662,9 @@ impl Measurement {
             | Effect::AnalyticsSettings(_)
             | Effect::AnalyticsDomains(_)
             | Effect::AnalyticsMoreDomains(_)
-            | Effect::Reauthentication(_) => Ok(Self::Done(Box::default())),
+            | Effect::Reauthentication(_)
+            | Effect::DnsList { .. }
+            | Effect::DnsListDelete(_) => Ok(Self::Done(Box::default())),
         }
     }
 }

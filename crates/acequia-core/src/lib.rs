@@ -38,9 +38,9 @@ pub use device::{
 pub use dns::{BlocklistFormat, BlocklistRef, NodeDns};
 pub use filter::{EmptyPortRange, InboundRule, PortRange, Protocol, Subject, Transport};
 pub use id::{
-    Alert, AlertId, Ask, AskId, ChangeRequest, ChangeRequestId, Device, DeviceId, DnsProfile,
-    DnsProfileId, Group, GroupId, Id, IdKind, Invite, InviteId, LocalId, ParseIdError, Rule,
-    RuleId, Share, ShareId, Token, TokenId, User, UserId, Webhook, WebhookId,
+    Alert, AlertId, Ask, AskId, ChangeRequest, ChangeRequestId, Device, DeviceId, DnsList,
+    DnsListId, DnsProfile, DnsProfileId, Group, GroupId, Id, IdKind, Invite, InviteId, LocalId,
+    ParseIdError, Rule, RuleId, Share, ShareId, Token, TokenId, User, UserId, Webhook, WebhookId,
 };
 pub use invite::{
     CoordinatorCountError, CoordinatorEndpoint, DEFAULT_COORDINATOR_PORT, EndpointHost, HostName,

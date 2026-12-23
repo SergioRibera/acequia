@@ -254,6 +254,7 @@ impl IpcHandler {
                 .dns_history()
                 .page(&query)
                 .map(|page| Reply::DnsHistory(Box::new(page))),
+            Request::DnsLists => Ok(Reply::DnsLists(self.shared.dns_lists())),
             Request::ClearDnsHistory => {
                 self.shared.dns_history().clear();
                 Ok(Reply::Done)

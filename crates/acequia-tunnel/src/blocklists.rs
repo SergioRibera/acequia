@@ -5,6 +5,8 @@
 //! downloaded and verified otherwise (`acequia_dns::Fetcher`). The lists that
 //! load are applied at once; the others are retried with exponential backoff
 //! (1 minute up to 1 hour) until they load or the pinned set changes. The
+//! A list its URL no longer serves as pinned, or imported from a file, comes
+//! from the coordinator's copy instead. The
 //! previous filter stays active until its replacement is built, and cached
 //! lists no longer pinned are pruned after each pass.
 //!
@@ -13,20 +15,31 @@
 //! taken in the pinned order while they fit, and a list that does not fit
 //! is reported as refused and not retried until the pins change.
 
+use std::borrow::Borrow;
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use acequia_core::BlocklistRef;
+use acequia_core::control::admin::{AdminCall, AdminError, AdminReply};
 use acequia_dns::{Fetcher, Filter, Resolver, UrlOrigin};
 use acequia_ipc::BlocklistStatus;
+use acequia_session::{AdminCallError, Session};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+
+use crate::status::Shared;
 
 /// First retry delay of a list that failed to load.
 const RETRY_MIN: Duration = Duration::from_secs(60);
 /// Longest retry delay.
 const RETRY_MAX: Duration = Duration::from_secs(3600);
+/// Longest wait for one part of the coordinator's copy.
+const PART_TIMEOUT: Duration = Duration::from_secs(30);
+/// Pause when the coordinator says the calls come too fast, and how many
+/// in a row are taken.
+const PART_PAUSE: Duration = Duration::from_secs(1);
+const PART_WAITS: u32 = 30;
 
 /// How much of the pinned lists a device takes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -43,6 +56,7 @@ pub type Report = Box<dyn Fn(Vec<BlocklistStatus>) + Send + Sync>;
 #[derive(Debug)]
 pub struct Blocklists {
     pins: watch::Sender<Pinned>,
+    copies: watch::Sender<Option<Weak<Session>>>,
     task: JoinHandle<()>,
 }
 
@@ -57,14 +71,34 @@ impl Blocklists {
         report: Report,
     ) -> Self {
         let (pins, receiver) = watch::channel(Pinned::default());
+        let (copies, copies_held) = watch::channel(None);
         let loader = Loader {
             fetcher,
             limits,
             resolver,
             report,
         };
-        let task = tokio::spawn(loader.run(receiver));
-        Self { pins, task }
+        let task = tokio::spawn(loader.run(receiver, copies_held));
+        Self { pins, copies, task }
+    }
+
+    /// What follows the coordinator's description of the lists.
+    #[must_use]
+    pub fn told(&self) -> Told {
+        Told {
+            pins: self.pins.clone(),
+            copies: self.copies.clone(),
+        }
+    }
+
+    /// Forgets the lists: the device left its network.
+    pub fn clear(&self) {
+        self.copies.send_replace(None);
+        self.pins.send_if_modified(|current| {
+            let changed = *current != Pinned::default();
+            *current = Pinned::default();
+            changed
+        });
     }
 
     /// Sets the pinned lists and the organization's allowed domains
@@ -89,10 +123,95 @@ impl Drop for Blocklists {
 }
 
 /// What the coordinator pinned for the node's filter.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Pinned {
     lists: BTreeSet<BlocklistRef>,
     allowed: BTreeSet<String>,
+    /// Also block public DNS-over-HTTPS.
+    block_doh: bool,
+}
+
+/// Follows the coordinator's description of the lists.
+#[derive(Debug, Clone)]
+pub struct Told {
+    pins: watch::Sender<Pinned>,
+    copies: watch::Sender<Option<Weak<Session>>>,
+}
+
+impl Told {
+    /// Hands what `session` says about the lists to `shared` and the
+    /// loader, until the session ends.
+    pub async fn follow<S>(self, session: Arc<Session>, shared: Arc<S>)
+    where
+        S: Borrow<Shared> + Send + Sync + ?Sized + 'static,
+    {
+        let mut lists = session.dns_lists();
+        loop {
+            let held = lists.borrow_and_update().clone();
+            if let Some(held) = held {
+                (*shared).borrow().set_dns_lists(&held);
+                self.copies.send_if_modified(|current| {
+                    let same = current
+                        .as_ref()
+                        .is_some_and(|current| current.ptr_eq(&Arc::downgrade(&session)));
+                    *current = Some(Arc::downgrade(&session));
+                    !same
+                });
+                self.pins.send_if_modified(|current| {
+                    let changed = current.block_doh != held.block_doh;
+                    current.block_doh = held.block_doh;
+                    changed
+                });
+            }
+            if lists.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Why the coordinator's copy of a list could not be had.
+#[derive(Debug, thiserror::Error)]
+enum CopyError {
+    #[error(transparent)]
+    Call(#[from] AdminCallError),
+    #[error("the coordinator took too long to answer")]
+    Timeout,
+    #[error("the coordinator's answer is not the list")]
+    Malformed,
+}
+
+/// The coordinator's copy of the list pinned as `blake3`, of `max` bytes
+/// at most.
+async fn copy_of(session: &Session, blake3: [u8; 32], max: u64) -> Result<Vec<u8>, CopyError> {
+    let mut content = Vec::new();
+    let mut index = 0;
+    let mut waits = 0;
+    loop {
+        let call = AdminCall::DnsListPart { blake3, index };
+        let answer = tokio::time::timeout(PART_TIMEOUT, session.admin(call))
+            .await
+            .map_err(|_elapsed| CopyError::Timeout)?;
+        let part = match answer {
+            Ok(AdminReply::DnsListPart(part)) => part,
+            Ok(_) => return Err(CopyError::Malformed),
+            Err(AdminCallError::Refused(AdminError::Limited)) if waits < PART_WAITS => {
+                waits += 1;
+                tokio::time::sleep(PART_PAUSE).await;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        waits = 0;
+        content.extend_from_slice(&part.data);
+        if part.data.is_empty() || content.len() as u64 > max {
+            return Err(CopyError::Malformed);
+        }
+        index += 1;
+        if index >= part.count {
+            return Ok(content);
+        }
+    }
 }
 
 struct Loader {
@@ -114,17 +233,19 @@ enum Outcome {
 }
 
 impl Loader {
-    async fn run(self, mut pins: watch::Receiver<Pinned>) {
+    async fn run(
+        self,
+        mut pins: watch::Receiver<Pinned>,
+        mut copies: watch::Receiver<Option<Weak<Session>>>,
+    ) {
         let mut retry = RETRY_MIN;
         loop {
-            let Pinned {
-                lists: wanted,
-                allowed,
-            } = pins.borrow_and_update().clone();
+            let pinned = pins.borrow_and_update().clone();
+            let copies_held = copies.borrow_and_update().clone();
             let failed = if let Some(fetcher) = &self.fetcher {
-                self.load(fetcher, &wanted, &allowed).await
+                self.load(fetcher, &pinned, copies_held).await
             } else {
-                (self.report)(statuses(&wanted, |_| {
+                (self.report)(statuses(&pinned.lists, |_| {
                     Outcome::Refused("blocklist downloads are unavailable".to_owned())
                 }));
                 false
@@ -147,6 +268,12 @@ impl Loader {
                     }
                     retry = RETRY_MIN;
                 }
+                // A session that can hand the coordinator's copies.
+                changed = copies.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
                 () = tokio::time::sleep(retry) => {
                     retry = (retry * 2).min(RETRY_MAX);
                 }
@@ -159,14 +286,26 @@ impl Loader {
     async fn load(
         &self,
         fetcher: &Fetcher,
-        wanted: &BTreeSet<BlocklistRef>,
-        allowed: &BTreeSet<String>,
+        pinned: &Pinned,
+        copies: Option<Weak<Session>>,
     ) -> bool {
+        let Pinned {
+            lists: wanted,
+            allowed,
+            block_doh,
+        } = pinned;
         let mut lists = Vec::new();
         let mut outcomes = Vec::new();
         let mut held = 0usize;
         for reference in wanted {
-            let outcome = match fetcher.load(reference).await {
+            let loaded = match fetcher.load(reference).await {
+                Ok(list) => Ok(list),
+                Err(error) => {
+                    self.load_copy(fetcher, reference, copies.as_ref(), error)
+                        .await
+                }
+            };
+            let outcome = match loaded {
                 Ok(list) => {
                     let rules = list.block_rules().saturating_add(list.allow_rules());
                     match self.limits.max_rules {
@@ -202,6 +341,7 @@ impl Loader {
             .fold(Filter::builder(), acequia_dns::FilterBuilder::blocklist);
         let filter = builder
             .allow_domains(allowed.iter().map(String::as_str))
+            .block_doh_endpoints(*block_doh)
             .build();
         self.resolver.set_filter(filter);
         let failed = outcomes
@@ -220,6 +360,31 @@ impl Loader {
             tracing::warn!(%error, "cannot prune the blocklist cache");
         }
         failed
+    }
+}
+
+impl Loader {
+    /// The coordinator's copy of a list that did not load, or why it did
+    /// not.
+    async fn load_copy(
+        &self,
+        fetcher: &Fetcher,
+        reference: &BlocklistRef,
+        copies: Option<&Weak<Session>>,
+        error: acequia_dns::FetchError,
+    ) -> Result<acequia_dns::Blocklist, acequia_dns::FetchError> {
+        let Some(session) = copies.and_then(Weak::upgrade) else {
+            return Err(error);
+        };
+        let content = match copy_of(&session, reference.blake3, fetcher.max_bytes()).await {
+            Ok(content) => content,
+            Err(copy) => {
+                tracing::debug!(url = %UrlOrigin(&reference.url), error = %copy, "no copy of the list");
+                return Err(error);
+            }
+        };
+        tracing::info!(url = %UrlOrigin(&reference.url), "blocklist taken from the coordinator");
+        fetcher.load_content(reference, content).await
     }
 }
 

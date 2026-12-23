@@ -76,6 +76,8 @@ pub(crate) enum Action {
     AnalyticsAck(acequia_core::control::analytics::HourStamp),
     /// The rule behind each inbound rule the node holds.
     RuleTags(acequia_core::control::analytics::RuleTags),
+    /// The lists the node's DNS filter applies, in words.
+    DnsLists(acequia_core::control::DnsLists),
 }
 
 /// The answer to a request.
@@ -362,6 +364,7 @@ impl State {
             ServerMessage::AnalyticsPolicy(policy) => Ok(vec![Action::AnalyticsPolicy(policy)]),
             ServerMessage::AnalyticsAck(ack) => Ok(vec![Action::AnalyticsAck(ack.through)]),
             ServerMessage::RuleTags(tags) => Ok(vec![Action::RuleTags(tags)]),
+            ServerMessage::DnsLists(lists) => Ok(vec![Action::DnsLists(lists)]),
             ServerMessage::RotateDeviceKey(due) => Ok(vec![Action::Emit(Event::KeyRotationDue {
                 overlap: std::time::Duration::from_secs(due.overlap_secs.into()),
             })]),
@@ -992,6 +995,7 @@ mod tests {
                 | Action::AnalyticsPolicy(_)
                 | Action::AnalyticsAck(_)
                 | Action::RuleTags(_)
+                | Action::DnsLists(_)
                 | Action::NextDeviceKey(..) => None,
             })
             .collect()
@@ -1013,6 +1017,7 @@ mod tests {
                 | Action::AnalyticsPolicy(_)
                 | Action::AnalyticsAck(_)
                 | Action::RuleTags(_)
+                | Action::DnsLists(_)
                 | Action::NextDeviceKey(..) => None,
             })
             .collect()
@@ -1214,6 +1219,7 @@ mod tests {
             | Action::AnalyticsPolicy(_)
             | Action::AnalyticsAck(_)
             | Action::RuleTags(_)
+            | Action::DnsLists(_)
             | Action::NextDeviceKey(..) => None,
         })
     }

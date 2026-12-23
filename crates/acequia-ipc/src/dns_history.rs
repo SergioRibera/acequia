@@ -68,6 +68,29 @@ pub enum DnsBlockSource {
     Local,
 }
 
+/// A list the organization's filter applies, as it describes it
+/// ([`Request::DnsLists`](crate::Request::DnsLists)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsListInfo {
+    /// Its name; blocked names carry it as [`DnsBlockSource::List`]'s
+    /// `origin` once known.
+    pub name: String,
+    /// Why it blocks; may be empty.
+    pub reason: String,
+    /// The person may ask an administrator for a name it blocks.
+    pub requests: bool,
+}
+
+/// A name blocked by a list that tells people when it does
+/// ([`Event::NameBlocked`](crate::Event::NameBlocked)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedByList {
+    /// The name asked, lowercase, without the trailing dot.
+    pub name: String,
+    /// The list.
+    pub list: DnsListInfo,
+}
+
 impl DnsHistoryQuery {
     /// Whether `name` matches the search.
     #[must_use]

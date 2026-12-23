@@ -53,10 +53,13 @@ impl TextColumn {
     /// Names and descriptions in use, which administrators edit: what each
     /// is, and where. API tokens, webhooks and exit nodes have some too,
     /// and leave with the person who made or owns them.
-    pub(crate) const IN_USE: [(&'static str, Self); 5] = [
+    pub(crate) const IN_USE: [(&'static str, Self); 8] = [
         ("group", column("groups", "name")),
         ("directory group", column("scim_groups", "display_name")),
         ("DNS profile", column("dns_profiles", "name")),
+        ("block list", column("dns_lists", "name")),
+        ("block list reason", column("dns_lists", "reason")),
+        ("block list file", column("dns_lists", "file_name")),
         ("analytics alert", column("analytics_alerts", "name")),
         (
             "analytics purpose",

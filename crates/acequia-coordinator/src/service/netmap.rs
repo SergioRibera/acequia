@@ -40,9 +40,11 @@ use acequia_core::{
 use acequia_policy::{Change, Compiler, Directory, NodeView, Policy};
 
 use super::Coordinator;
+use super::dns_lists::ListWords;
 use crate::error::Error;
 use crate::model::{Clock, Device, GroupBlocklist, PolicyRevision};
 use crate::store::{Changed, LockPolicy, Slot, Span, Tx};
+use acequia_core::control::DnsLists;
 
 /// Changed entities above which a replica reloads the whole directory
 /// instead of applying the change log: past this, re-reading every row costs
@@ -310,8 +312,32 @@ struct Delta {
     attributes: BTreeMap<DeviceId, DeviceAttributes>,
     /// Allowed domains of the groups whose DNS settings changed.
     allowed: BTreeMap<GroupId, BTreeSet<String>>,
+    /// The block lists in words, when a group's DNS settings changed.
+    list_words: Option<ListsInWords>,
     /// The schedule epoch at the span's end.
     epoch: i64,
+}
+
+/// What the block lists tell the people they block, by URL, and the groups
+/// that also block public DNS-over-HTTPS.
+#[derive(Debug, Default)]
+struct ListsInWords {
+    lists: BTreeMap<String, ListWords>,
+    block_doh: BTreeSet<GroupId>,
+}
+
+impl ListsInWords {
+    async fn read(tx: &mut Tx, org: OrgId) -> Result<Self, Error> {
+        Ok(Self {
+            lists: tx
+                .dns_lists(org)
+                .await?
+                .into_iter()
+                .map(|list| (list.url.clone(), ListWords::of(&list)))
+                .collect(),
+            block_doh: tx.doh_blocked(org).await?,
+        })
+    }
 }
 
 /// What a device carries for the compiler besides its memberships.
@@ -413,6 +439,11 @@ impl Delta {
                 allowed.insert(*group, domains.get(group).cloned().unwrap_or_default());
             }
         }
+        let list_words = if has(|change| matches!(change, Changed::Blocklist(_))) {
+            Some(ListsInWords::read(tx, span.org).await?)
+        } else {
+            None
+        };
         let epoch = tx.schedule_epoch(span.org).await?;
         Ok(Self {
             span,
@@ -425,6 +456,7 @@ impl Delta {
             records,
             attributes,
             allowed,
+            list_words,
             epoch,
         })
     }
@@ -454,6 +486,7 @@ pub(super) struct Snapshot {
     blocklists: BTreeMap<GroupId, BTreeSet<BlocklistRef>>,
     /// Allowed domains per group.
     allowed: BTreeMap<GroupId, BTreeSet<String>>,
+    list_words: ListsInWords,
     /// Posture each device is held to satisfy, for its own netmap.
     posture: HashMap<DeviceId, Vec<PostureCheck>>,
     /// Names of users and groups, for the netmaps naming them.
@@ -530,6 +563,7 @@ impl Snapshot {
             }
         }
         let allowed = tx.allowed_domains(org, None).await?;
+        let list_words = ListsInWords::read(tx, org).await?;
         let epoch = tx.schedule_epoch(org).await?;
         let lock = tx.lock_policy(org).await?;
         let policy = parse_policy(tx.policy(org).await?.as_ref())?;
@@ -550,6 +584,7 @@ impl Snapshot {
             addresses,
             blocklists,
             allowed,
+            list_words,
             posture,
             user_names,
             group_names,
@@ -557,6 +592,33 @@ impl Snapshot {
             lock,
             views: Mutex::default(),
         })
+    }
+
+    /// Whether a group of `device` applies the list pinned as `blake3`.
+    pub(super) fn applies_list(&self, device: DeviceId, blake3: &[u8; 32]) -> bool {
+        self.directory
+            .groups_of(device)
+            .iter()
+            .filter_map(|group| self.blocklists.get(group))
+            .flatten()
+            .any(|list| list.blake3 == *blake3)
+    }
+
+    /// The lists `device` applies, in words.
+    pub(super) fn list_notes(&self, device: DeviceId) -> DnsLists {
+        let groups = self.directory.groups_of(device);
+        let notes: BTreeSet<_> = groups
+            .iter()
+            .filter_map(|group| self.blocklists.get(group))
+            .flatten()
+            .filter_map(|list| Some(self.list_words.lists.get(&list.url)?.note(list.blake3)))
+            .collect();
+        DnsLists {
+            lists: notes.into_iter().take(DnsLists::MAX).collect(),
+            block_doh: groups
+                .iter()
+                .any(|group| self.list_words.block_doh.contains(group)),
+        }
     }
 
     /// The groups of `device` whose blocklists it filters DNS with.
@@ -591,8 +653,12 @@ impl Snapshot {
             mut records,
             attributes,
             allowed,
+            list_words,
             epoch,
         } = delta;
+        if let Some(words) = list_words {
+            self.list_words = words;
+        }
         let mut devices: HashMap<DeviceId, Device> = devices
             .into_iter()
             .map(|device| (device.id, device))

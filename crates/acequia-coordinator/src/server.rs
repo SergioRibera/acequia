@@ -1532,7 +1532,10 @@ async fn refresh_blocklists<C: Clock>(coordinator: Arc<Coordinator<C>>, fetcher:
     let mut ticks = tokio::time::interval(BLOCKLIST_CHECK_INTERVAL);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        ticks.tick().await;
+        tokio::select! {
+            _ = ticks.tick() => {}
+            () = coordinator.blocklists_due() => {}
+        }
         let scope = RefreshScope::Due(BLOCKLIST_REFRESH_INTERVAL);
         let result = match coordinator.refresh_blocklists(&fetcher, scope).await {
             Ok(report) if report.changed() => {

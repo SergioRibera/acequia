@@ -80,9 +80,9 @@ use std::time::Duration;
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::control::analytics::{AnalyticsPolicy, AnalyticsReport, HourStamp, RuleTags};
 use acequia_core::control::{
-    Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, EncodeError, EnrollVia,
-    Incoming, LoginCall, LoginLinked, LoginProof, LoginRejection, LoginReply, LookupKey, OnDemand,
-    OnDemandPeer, PeerEndpoints, Reauthentication, Registration, Suspension,
+    Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, DnsLists, EncodeError,
+    EnrollVia, Incoming, LoginCall, LoginLinked, LoginProof, LoginRejection, LoginReply, LookupKey,
+    OnDemand, OnDemandPeer, PeerEndpoints, Reauthentication, Registration, Suspension,
 };
 use acequia_core::{
     ApplyError, CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey,
@@ -551,6 +551,7 @@ pub struct Session {
     connected: watch::Receiver<Option<SocketAddr>>,
     analytics: watch::Receiver<Option<AnalyticsPolicy>>,
     rule_tags: watch::Receiver<Option<Arc<RuleTags>>>,
+    dns_lists: watch::Receiver<Option<Arc<DnsLists>>>,
 }
 
 impl Session {
@@ -598,6 +599,7 @@ impl Session {
         let (connected_tx, connected) = watch::channel(None);
         let (analytics_tx, analytics) = watch::channel(None);
         let (rule_tags_tx, rule_tags) = watch::channel(None);
+        let (dns_lists_tx, dns_lists) = watch::channel(None);
         let outlets = driver::Outlets {
             notices: notices.clone(),
             required: required_tx,
@@ -605,6 +607,7 @@ impl Session {
             connected: connected_tx,
             analytics: analytics_tx,
             rule_tags: rule_tags_tx,
+            dns_lists: dns_lists_tx,
         };
         let driver = driver::Driver::new(config, credentials, held, events, inbox, outlets);
         let task = tokio::spawn(driver.run());
@@ -618,6 +621,7 @@ impl Session {
                 connected,
                 analytics,
                 rule_tags,
+                dns_lists,
             },
             receiver,
         )
@@ -774,6 +778,14 @@ impl Session {
     #[must_use]
     pub fn rule_tags(&self) -> watch::Receiver<Option<Arc<RuleTags>>> {
         self.rule_tags.clone()
+    }
+
+    /// The lists the device's DNS filter applies, in words; `None` until a
+    /// coordinator that sends them did. One that does also serves their
+    /// content ([`AdminCall::DnsListPart`]).
+    #[must_use]
+    pub fn dns_lists(&self) -> watch::Receiver<Option<Arc<DnsLists>>> {
+        self.dns_lists.clone()
     }
 
     /// Sends closed analytics hours and waits until the coordinator stored

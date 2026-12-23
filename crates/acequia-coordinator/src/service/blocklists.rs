@@ -2,15 +2,17 @@
 //! source, pins the BLAKE3 of its content and re-pins only when the content
 //! changes; nodes apply the pinned lists of their groups.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use acequia_core::control::admin::DnsListProblem;
 use acequia_core::{BlocklistFormat, GroupId};
-use acequia_dns::{Blocklist, FetchError, Fetcher, UrlOrigin};
+use acequia_dns::{FetchError, Fetcher, UrlOrigin};
 
 use super::Coordinator;
+use super::dns_lists::count_rules;
 use crate::error::Error;
-use crate::model::{Clock, GroupBlocklist};
+use crate::model::{Clock, GroupBlocklist, Timestamp};
 
 /// How often sources are re-fetched.
 pub const BLOCKLIST_REFRESH_INTERVAL: Duration = Duration::from_hours(24);
@@ -100,6 +102,7 @@ impl<C: Clock> Coordinator<C> {
         }
         let mut tx = self.directory_write().await?;
         self.load_group(&mut tx, group).await?;
+        self.ensure_list(&mut tx, url, format).await?;
         tx.upsert_group_blocklist(group, url, format).await?;
         if let Some(hash) = &blake3 {
             tx.pin_group_blocklist(group, url, hash, self.now()).await?;
@@ -156,20 +159,33 @@ impl<C: Clock> Coordinator<C> {
         scope: RefreshScope,
     ) -> Result<RefreshReport, Error> {
         let now = self.now();
-        let due = |assignment: &GroupBlocklist| match &scope {
+        let due = |url: &str, checked_at: Option<Timestamp>| match &scope {
             RefreshScope::All => true,
-            RefreshScope::Url(url) => assignment.url == url.trim(),
-            RefreshScope::Due(interval) => assignment
-                .checked_at
-                .is_none_or(|checked| checked.saturating_add(*interval) <= now),
+            RefreshScope::Url(wanted) => url == wanted.trim(),
+            RefreshScope::Due(interval) => {
+                checked_at.is_none_or(|checked| checked.saturating_add(*interval) <= now)
+            }
         };
-        let sources: BTreeSet<(String, BlocklistFormat)> = self
-            .blocklists()
-            .await?
-            .into_iter()
-            .filter(due)
-            .map(|assignment| (assignment.url, assignment.format))
+        let mut tx = self.store.read().await?;
+        let lists = tx.dns_lists(self.org).await?;
+        let assigned = tx.group_blocklists(self.org).await?;
+        tx.commit().await?;
+        let mut sources: BTreeMap<(String, BlocklistFormat), Option<Timestamp>> = BTreeMap::new();
+        for assignment in assigned {
+            sources.insert((assignment.url, assignment.format), assignment.checked_at);
+        }
+        for list in &lists {
+            sources.insert((list.url.clone(), list.format), list.checked_at);
+        }
+        let files: BTreeSet<&str> = lists
+            .iter()
+            .filter(|list| list.file_name.is_some())
+            .map(|list| list.url.as_str())
             .collect();
+        let sources = sources
+            .into_iter()
+            .filter(|((url, _), checked_at)| !files.contains(url.as_str()) && due(url, *checked_at))
+            .map(|(source, _)| source);
 
         let mut report = RefreshReport::default();
         for (url, format) in sources {
@@ -205,6 +221,7 @@ impl<C: Clock> Coordinator<C> {
                 outcome,
             });
         }
+        self.prune_contents().await?;
         Ok(report)
     }
 
@@ -216,21 +233,35 @@ impl<C: Clock> Coordinator<C> {
     ) -> Result<RefreshOutcome, Error> {
         let content = match fetcher.download(url).await {
             Ok(content) => content,
-            Err(error) => return Ok(RefreshOutcome::Failed(error)),
+            Err(error) => {
+                let problem = if matches!(error, FetchError::TooLarge { .. }) {
+                    DnsListProblem::TooLarge
+                } else {
+                    DnsListProblem::Unreachable
+                };
+                let mut tx = self.store.write().await?;
+                tx.fail_dns_list(self.org, (url, format), problem, self.now())
+                    .await?;
+                tx.commit().await?;
+                return Ok(RefreshOutcome::Failed(error));
+            }
         };
         let hash = *blake3::hash(&content).as_bytes();
-        // A panic while parsing counts as an unusable list.
-        let rules = tokio::task::spawn_blocking(move || Blocklist::parse(format, &content))
-            .await
-            .map_or(0, |list| list.block_rules());
+        let rules = count_rules(format, content.clone()).await;
         let now = self.now();
         let mut tx = self.store.write().await?;
         if rules == 0 {
             tx.mark_blocklist_checked(self.org, url, format, now)
                 .await?;
+            tx.fail_dns_list(self.org, (url, format), DnsListProblem::Empty, now)
+                .await?;
             tx.commit().await?;
             return Ok(RefreshOutcome::Empty);
         }
+        self.keep_download(&mut tx, &hash, &content, rules).await?;
+        let changed = tx
+            .pin_dns_list(self.org, (url, format), &hash, rules, now)
+            .await?;
         let assignments = tx
             .pin_blocklist_source(self.org, url, format, &hash, now)
             .await?;
@@ -241,7 +272,7 @@ impl<C: Clock> Coordinator<C> {
             tx.bump_revision(self.org).await?;
         }
         tx.commit().await?;
-        Ok(if assignments == 0 {
+        Ok(if assignments == 0 && !changed {
             RefreshOutcome::Unchanged
         } else {
             RefreshOutcome::Pinned {

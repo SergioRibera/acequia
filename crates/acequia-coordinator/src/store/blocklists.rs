@@ -178,7 +178,7 @@ pub(super) fn blocklist_from_row(org: OrgId, row: &AnyRow) -> Result<GroupBlockl
 }
 
 /// Stored name of a blocklist format.
-const fn format_name(format: BlocklistFormat) -> &'static str {
+pub(super) const fn format_name(format: BlocklistFormat) -> &'static str {
     match format {
         BlocklistFormat::Hosts => "hosts",
         BlocklistFormat::Domains => "domains",
@@ -187,7 +187,7 @@ const fn format_name(format: BlocklistFormat) -> &'static str {
 }
 
 /// Format stored as `name`.
-fn parse_format(name: &str) -> Option<BlocklistFormat> {
+pub(super) fn parse_format(name: &str) -> Option<BlocklistFormat> {
     match name {
         "hosts" => Some(BlocklistFormat::Hosts),
         "domains" => Some(BlocklistFormat::Domains),

@@ -9,7 +9,7 @@ mod text;
 
 use std::collections::BTreeSet;
 
-use acequia_core::control::admin::{Change, Role, RuleSpec};
+use acequia_core::control::admin::{Change, DnsListSource, Role, RuleSpec};
 use acequia_core::{DeviceId, TokenId, UserId};
 use acequia_policy::rules::Target;
 
@@ -538,10 +538,19 @@ fn each_text(change: &mut Change, visit: &mut dyn FnMut(&mut String)) {
             changes.url.as_mut().map(&mut *visit);
         }
         Change::AnalyticsSettings(settings) => visit(&mut settings.purpose),
+        Change::DnsListCreate(list) | Change::DnsListUpdate { list, .. } => {
+            visit(&mut list.name);
+            visit(&mut list.reason);
+            if let DnsListSource::File { name, .. } = &mut list.source {
+                visit(name);
+            }
+        }
         Change::RuleDelete { .. }
         | Change::RuleEnable { .. }
         | Change::DnsProfileAssign { .. }
         | Change::DnsAllowedDomains { .. }
+        | Change::DnsListDelete { .. }
+        | Change::DnsGroupLists { .. }
         | Change::ExitNodeApprove { .. }
         | Change::ShareCreate(_)
         | Change::ShareUpdate { .. }

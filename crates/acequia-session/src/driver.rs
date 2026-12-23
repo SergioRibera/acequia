@@ -64,6 +64,7 @@ pub(crate) struct Driver {
     connected_out: watch::Sender<Option<SocketAddr>>,
     analytics: watch::Sender<Option<AnalyticsPolicy>>,
     rule_tags: watch::Sender<Option<std::sync::Arc<RuleTags>>>,
+    dns_lists: watch::Sender<Option<std::sync::Arc<acequia_core::control::DnsLists>>>,
     /// The analytics report waiting for its acknowledgement: its last
     /// hour and who waits.
     analytics_waiting: Option<(HourStamp, crate::AnalyticsWaiter)>,
@@ -77,6 +78,7 @@ pub(crate) struct Outlets {
     pub(crate) connected: watch::Sender<Option<SocketAddr>>,
     pub(crate) analytics: watch::Sender<Option<AnalyticsPolicy>>,
     pub(crate) rule_tags: watch::Sender<Option<std::sync::Arc<RuleTags>>>,
+    pub(crate) dns_lists: watch::Sender<Option<std::sync::Arc<acequia_core::control::DnsLists>>>,
 }
 
 /// A caller waiting for an answer.
@@ -138,6 +140,7 @@ impl Driver {
             connected_out: outlets.connected,
             analytics: outlets.analytics,
             rule_tags: outlets.rule_tags,
+            dns_lists: outlets.dns_lists,
             analytics_waiting: None,
             config,
             state,
@@ -644,6 +647,15 @@ impl Driver {
                     self.analytics.send_if_modified(|held| {
                         let changed = held.as_ref() != Some(&policy);
                         *held = Some(policy);
+                        changed
+                    });
+                }
+                Action::DnsLists(lists) => {
+                    self.dns_lists.send_if_modified(|held| {
+                        let changed = held.as_deref() != Some(&lists);
+                        if changed {
+                            *held = Some(std::sync::Arc::new(lists));
+                        }
                         changed
                     });
                 }

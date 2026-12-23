@@ -239,6 +239,30 @@ impl Fetcher {
             self.write_cached(reference, &content).await?;
             content
         };
+        self.parse(reference, content).await
+    }
+
+    /// Loads one list from `content` got elsewhere: verified against the
+    /// pin and cached like a download.
+    ///
+    /// # Errors
+    ///
+    /// As [`Fetcher::load`].
+    pub async fn load_content(
+        &self,
+        reference: &BlocklistRef,
+        content: Vec<u8>,
+    ) -> Result<Blocklist, FetchError> {
+        blocklist::verify(reference, &content)?;
+        self.write_cached(reference, &content).await?;
+        self.parse(reference, content).await
+    }
+
+    async fn parse(
+        &self,
+        reference: &BlocklistRef,
+        content: Vec<u8>,
+    ) -> Result<Blocklist, FetchError> {
         let owned = reference.clone();
         tokio::task::spawn_blocking(move || Blocklist::load(&owned, &content))
             .await
@@ -336,6 +360,12 @@ impl Fetcher {
         tracing::warn!(path = %path.display(), "cached blocklist is corrupt; downloading again");
         remove_if_exists(&path).await?;
         Ok(None)
+    }
+
+    /// Largest list this fetcher takes.
+    #[must_use]
+    pub const fn max_bytes(&self) -> u64 {
+        self.config.max_bytes
     }
 
     /// Downloads `url` within the size and time limits, without checking

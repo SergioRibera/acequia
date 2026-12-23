@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use acequia_core::control::admin::Notice;
-use acequia_core::control::{Reauthentication, Suspension};
+use acequia_core::control::{DnsLists, Reauthentication, Suspension};
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgId, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
 use acequia_ipc::updates::UpdateStatus;
@@ -30,6 +30,7 @@ use acequia_ipc::{
 use acequia_ipc::{Dials, Drops, PathCounts, PeerPath, TunnelMetrics};
 use tokio::sync::watch;
 
+use crate::block_notices::BlockNotices;
 use crate::dataplane::{PacketIo, PathInfo, PeerPaths};
 use crate::engine::Engine;
 use crate::logs::LogRing;
@@ -246,7 +247,8 @@ pub struct Shared {
     dns_history: crate::dns_history::DnsHistory,
     analytics: Arc<crate::analytics::Analytics>,
     logs: Arc<LogRing>,
-    sink: OnceLock<Arc<dyn EventSink>>,
+    block_notices: Arc<BlockNotices>,
+    sink: Arc<OnceLock<Arc<dyn EventSink>>>,
     status_line: watch::Sender<String>,
 }
 
@@ -267,8 +269,10 @@ impl Shared {
         let line = status_line(&core, 0);
         let dns_history = crate::dns_history::DnsHistory::default();
         let analytics = Arc::new(crate::analytics::Analytics::default());
+        let sink = Arc::new(OnceLock::new());
+        let block_notices = Arc::new(BlockNotices::new(dns_history.sink(), Arc::clone(&sink)));
         resolver.set_block_sink(Some(Arc::new(acequia_dns::BlockSinks(vec![
-            dns_history.sink(),
+            Arc::clone(&block_notices) as Arc<dyn acequia_dns::BlockSink>,
             analytics.sink(),
         ]))));
         Self {
@@ -288,9 +292,21 @@ impl Shared {
             dns_history,
             analytics,
             logs,
-            sink: OnceLock::new(),
+            block_notices,
+            sink,
             status_line: watch::channel(line).0,
         }
+    }
+
+    /// Takes what the coordinator says about the lists the filter applies.
+    pub fn set_dns_lists(&self, lists: &DnsLists) {
+        self.block_notices.set(lists);
+    }
+
+    /// The lists the filter applies, in words.
+    #[must_use]
+    pub fn dns_lists(&self) -> Vec<acequia_ipc::dns_history::DnsListInfo> {
+        self.block_notices.lists()
     }
 
     /// The names the DNS filter blocked on this device.
@@ -447,6 +463,7 @@ impl Shared {
     pub fn clear_standing(&self) {
         self.set_reauthentication(Reauthentication::default());
         self.set_suspension(Suspension::default());
+        self.block_notices.set(&DnsLists::default());
     }
 
     /// Changes the core state.

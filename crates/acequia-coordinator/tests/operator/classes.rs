@@ -37,10 +37,14 @@ const NOBODY: &str = "
     device_posture: device_id class
     devices: id public_key owner invite next_key
     directory_changes: kind id
+    dns_list_contents: blake3
+    dns_list_parts: blake3
+    dns_lists: id format blake3 problem
     dns_profile_lists: profile format
     dns_profiles: id
     enrolled_devices: device_id
     exit_nodes: device_id state approved_by
+    group_block_doh: group_id
     group_blocklists: group_id format blake3
     group_allowed_domains: group_id
     group_dns_profile: group_id profile
@@ -101,6 +105,7 @@ const IN_USE: &str = "
     analytics_alerts: name
     analytics_settings: purpose
     api_tokens: name
+    dns_lists: name reason file_name
     dns_profiles: name
     exit_nodes: region
     groups: name
@@ -115,6 +120,8 @@ const NOT_SEARCHED: &str = "
     analytics_dns_override_daily: group_id entry
     analytics_dns_override_hourly: group_id entry
     asks: domain
+    dns_list_parts: data
+    dns_lists: url
     dns_profile_lists: url
     group_allowed_domains: domain
     group_blocklists: url

@@ -1315,6 +1315,11 @@ impl<D: DataPlane> Node<D> {
             Arc::clone(&self.posture),
             Arc::clone(&self.posture_wake),
         ));
+        self.session_tasks.spawn(
+            self.blocklists
+                .told()
+                .follow(Arc::clone(&session), Arc::clone(&self.shared)),
+        );
         self.session_tasks
             .spawn(acequia_tunnel::analytics::report_analytics(
                 Arc::clone(&session),

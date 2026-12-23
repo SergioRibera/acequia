@@ -1,0 +1,253 @@
+//! What the organization says about the lists the DNS filter applies: the
+//! list a blocked name is shown under, and the notice a person gets when a
+//! list that asks for it blocks one.
+//!
+//! A page asks for dozens of names and programs retry in the background, so
+//! notices are few: one per name an hour, one per list every
+//! [`LIST_GAP`] and [`LIST_PER_HOUR`] an hour. The names stay on the
+//! device: they reach only its administrators and operator
+//! ([`acequia_ipc::Access::Account`]).
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use acequia_core::control::{DnsListNote, DnsLists};
+use acequia_dns::{BlockEvent, BlockSink, BlockSource};
+use acequia_ipc::Event;
+use acequia_ipc::dns_history::{BlockedByList, DnsListInfo};
+
+use crate::status::{Audience, EventSink};
+
+/// Between two notices of one list.
+const LIST_GAP: Duration = Duration::from_secs(30);
+/// Notices of one list in an hour.
+const LIST_PER_HOUR: usize = 6;
+const HOUR: Duration = Duration::from_hours(1);
+/// Names remembered so as not to repeat them.
+const NAMES_KEPT: usize = 256;
+
+/// The lists in words, and what was said of them.
+#[derive(Debug, Default)]
+struct Words {
+    notes: HashMap<[u8; 32], (Arc<DnsListNote>, Arc<str>)>,
+    /// When each list last spoke, within the hour.
+    spoke: HashMap<String, VecDeque<SystemTime>>,
+    names: VecDeque<(String, SystemTime)>,
+}
+
+impl Words {
+    /// Whether to tell that `list` blocked `name` at `at`.
+    fn may_tell(&mut self, list: &str, name: &str, at: SystemTime) -> bool {
+        // A clock moved back counts as time passed.
+        let recent = |then: SystemTime, within: Duration| {
+            at.duration_since(then).is_ok_and(|ago| ago < within)
+        };
+        self.names.retain(|(_, then)| recent(*then, HOUR));
+        if self.names.iter().any(|(seen, _)| seen == name) {
+            return false;
+        }
+        let spoke = self.spoke.entry(list.to_owned()).or_default();
+        spoke.retain(|then| recent(*then, HOUR));
+        if spoke.len() >= LIST_PER_HOUR || spoke.back().is_some_and(|last| recent(*last, LIST_GAP))
+        {
+            return false;
+        }
+        spoke.push_back(at);
+        if self.names.len() == NAMES_KEPT {
+            self.names.pop_front();
+        }
+        self.names.push_back((name.to_owned(), at));
+        true
+    }
+}
+
+/// Names the lists for the history and tells the person.
+#[derive(Debug)]
+pub(crate) struct BlockNotices {
+    words: Mutex<Words>,
+    history: Arc<dyn BlockSink>,
+    sink: Arc<OnceLock<Arc<dyn EventSink>>>,
+}
+
+impl BlockNotices {
+    /// Hands blocked names to `history` under the name of their list, and
+    /// notices to `sink`.
+    pub(crate) fn new(
+        history: Arc<dyn BlockSink>,
+        sink: Arc<OnceLock<Arc<dyn EventSink>>>,
+    ) -> Self {
+        Self {
+            words: Mutex::default(),
+            history,
+            sink,
+        }
+    }
+
+    fn words(&self) -> std::sync::MutexGuard<'_, Words> {
+        self.words.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The lists as the coordinator describes them now.
+    pub(crate) fn set(&self, lists: &DnsLists) {
+        self.words().notes = lists
+            .lists
+            .iter()
+            .take(DnsLists::MAX)
+            .map(|note| {
+                let shown: Arc<str> = note.name.as_str().into();
+                (note.blake3, (Arc::new(note.clone()), shown))
+            })
+            .collect();
+    }
+
+    /// The lists for the app, by name.
+    pub(crate) fn lists(&self) -> Vec<DnsListInfo> {
+        let mut lists: Vec<DnsListInfo> = self
+            .words()
+            .notes
+            .values()
+            .map(|(note, _)| DnsListInfo {
+                name: note.name.clone(),
+                reason: note.reason.clone(),
+                requests: note.requests,
+            })
+            .collect();
+        lists.sort_by(|a, b| a.name.cmp(&b.name));
+        lists
+    }
+}
+
+impl BlockSink for BlockNotices {
+    fn blocked(&self, event: &BlockEvent<'_>) {
+        let mut words = self.words();
+        let Some((note, shown)) = event.pin.and_then(|pin| words.notes.get(pin)).cloned() else {
+            drop(words);
+            self.history.blocked(event);
+            return;
+        };
+        let tell = note.notify && words.may_tell(&note.name, event.name, event.at);
+        drop(words);
+        self.history.blocked(&BlockEvent {
+            source: &BlockSource::List(shown),
+            ..*event
+        });
+        if tell && let Some(sink) = self.sink.get() {
+            sink.publish(
+                &Event::NameBlocked(Box::new(BlockedByList {
+                    name: event.name.to_owned(),
+                    list: DnsListInfo {
+                        name: note.name.clone(),
+                        reason: note.reason.clone(),
+                        requests: note.requests,
+                    },
+                })),
+                |topics| topics.notices,
+                Audience::Account,
+            );
+        }
+    }
+
+    fn overridden(&self, entry: &str) {
+        self.history.overridden(entry);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use acequia_dns::BlockHistory;
+    use acequia_ipc::Topics;
+
+    use super::*;
+
+    #[derive(Debug, Default)]
+    struct Heard(Mutex<Vec<String>>);
+
+    impl EventSink for Heard {
+        fn publish(&self, event: &Event, wants: fn(Topics) -> bool, audience: Audience) {
+            assert!(matches!(audience, Audience::Account));
+            assert!(!wants(Topics {
+                state: true,
+                peers: true,
+                ..Topics::default()
+            }));
+            if let Event::NameBlocked(blocked) = event {
+                self.0.lock().unwrap().push(blocked.name.clone());
+            }
+        }
+    }
+
+    fn note(pin: u8, name: &str, notify: bool) -> DnsListNote {
+        DnsListNote {
+            blake3: [pin; 32],
+            name: name.to_owned(),
+            reason: "Not at work".to_owned(),
+            notify,
+            requests: true,
+        }
+    }
+
+    fn world() -> (Arc<BlockHistory>, Arc<Heard>, BlockNotices) {
+        let history = Arc::new(BlockHistory::default());
+        let heard = Arc::new(Heard::default());
+        let sink = Arc::new(OnceLock::new());
+        sink.set(Arc::clone(&heard) as Arc<dyn EventSink>).unwrap();
+        let notices = BlockNotices::new(Arc::clone(&history) as Arc<dyn BlockSink>, sink);
+        notices.set(&DnsLists {
+            lists: vec![note(1, "Social", true), note(2, "Ads", false)],
+            block_doh: false,
+        });
+        (history, heard, notices)
+    }
+
+    fn block(notices: &BlockNotices, pin: u8, name: &str, at: SystemTime) {
+        notices.blocked(&BlockEvent {
+            name,
+            source: &BlockSource::List("https://lists.example".into()),
+            pin: Some(&[pin; 32]),
+            at,
+        });
+    }
+
+    #[test]
+    fn only_lists_that_ask_for_it_tell_and_seldom() {
+        let (_, heard, notices) = world();
+        let start = SystemTime::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        block(&notices, 1, "facebook.com", at(0));
+        block(&notices, 1, "static.fbcdn.net", at(1));
+        block(&notices, 2, "ads.example", at(2));
+        block(&notices, 9, "unknown.example", at(3));
+        block(&notices, 1, "facebook.com", at(120));
+        block(&notices, 1, "tiktok.com", at(121));
+        assert_eq!(*heard.0.lock().unwrap(), ["facebook.com", "tiktok.com"]);
+        for n in 0..20 {
+            block(&notices, 1, &format!("n{n}.example"), at(200 + n * 40));
+        }
+        assert_eq!(heard.0.lock().unwrap().len(), LIST_PER_HOUR);
+        block(&notices, 1, "facebook.com", at(3 * 3600));
+        assert_eq!(heard.0.lock().unwrap().len(), LIST_PER_HOUR + 1);
+    }
+
+    #[test]
+    fn blocked_names_are_kept_under_their_list() {
+        let (history, _, notices) = world();
+        let now = SystemTime::now();
+        block(&notices, 1, "facebook.com", now);
+        block(&notices, 9, "unknown.example", now);
+        let sources: Vec<String> = ["facebook.com", "unknown.example"]
+            .iter()
+            .map(|name| {
+                history
+                    .names(now)
+                    .into_iter()
+                    .find(|held| held.name == *name)
+                    .map(|held| format!("{:?}", held.source))
+                    .unwrap()
+            })
+            .collect();
+        assert!(sources[0].contains("Social"), "{sources:?}");
+        assert!(sources[1].contains("lists.example"), "{sources:?}");
+        assert_eq!(notices.lists().len(), 2);
+    }
+}

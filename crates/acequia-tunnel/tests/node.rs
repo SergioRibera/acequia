@@ -12,18 +12,21 @@
 #![expect(clippy::unwrap_used, reason = "setup failures should fail the test")]
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use acequia_coordinator::keys::OrgKeyFile;
-use acequia_coordinator::model::GroupName;
-use acequia_coordinator::model::SystemClock;
+use acequia_coordinator::model::{GroupName, SystemClock, UserName};
 use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::store::Store;
-use acequia_coordinator::{Coordinator, NewInvite, NewInviteTarget};
-use acequia_core::control::admin::{AdminCall, Change, Effect, RuleSpec, Selector, Target};
+use acequia_coordinator::{ClaimTarget, Coordinator, NewInvite, NewInviteTarget};
+use acequia_core::control::admin::{
+    AdminCall, AdminReply, Change, DNS_LIST_PART_SIZE, DnsGroupFilter, DnsListSource, DnsListSpec,
+    Effect, Role, RuleSpec, Selector, Submitted, Target,
+};
 use acequia_core::{
     BlocklistFormat, CoordinatorEndpoint, DeviceId, DeviceName, InviteLink, OrgDomain, OrgPrefix,
     PostureCheck, PostureValue, StaticKeypair,
@@ -263,7 +266,7 @@ impl Phone {
         codec::decode::<Response>(&answer, 1 << 20).unwrap()
     }
 
-    /// `cdn.tracker.example` was blocked once by the list at `origin`, and
+    /// `cdn.tracker.example` was blocked once by the list `origin`, and
     /// clearing forgets it.
     async fn check_blocked_names(&self, origin: &str) {
         let history = self.blocked_names(Some("tracker")).await;
@@ -306,6 +309,44 @@ impl Phone {
         codec::decode::<Response>(&answer, 1 << 20)
             .unwrap()
             .unwrap()
+    }
+
+    /// The first blocked name the app was told of.
+    fn told_blocked(&self) -> Option<acequia_ipc::dns_history::BlockedByList> {
+        self.flow
+            .events()
+            .iter()
+            .filter_map(|event| codec::decode::<Event>(event, 1 << 20).ok())
+            .find_map(|event| match event {
+                Event::NameBlocked(blocked) => Some(*blocked),
+                _ => None,
+            })
+    }
+
+    /// Asks the coordinator as the phone's owner.
+    async fn admin(&self, call: AdminCall) -> AdminReply {
+        match self.request(Request::Admin(Box::new(call))).await {
+            Reply::Admin(reply) => *reply,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Submits `change`, which has to apply at once.
+    async fn submit(&self, change: Change) {
+        let AdminReply::WhoAmI(me) = self.admin(AdminCall::WhoAmI).await else {
+            panic!("not an account");
+        };
+        let reply = self
+            .admin(AdminCall::Submit {
+                change,
+                base_version: me.policy_version,
+                note: String::new(),
+            })
+            .await;
+        assert!(
+            matches!(reply, AdminReply::Submitted(Submitted::Applied { .. })),
+            "{reply:?}"
+        );
     }
 
     async fn status(&self) -> Status {
@@ -867,9 +908,10 @@ async fn phones_load_pinned_blocklists_within_their_budget() {
         roomy.resolve_a("cdn.tracker.example.").await,
         [Ipv4Addr::UNSPECIFIED]
     );
-    // The app reads what was blocked, by the list's origin, kept on the
-    // phone only.
-    roomy.check_blocked_names(&status.origin).await;
+    // The app reads what was blocked, by the list's name (its host and file
+    // until someone names it), kept on the phone only.
+    let host = status.origin.trim_start_matches("http://");
+    roomy.check_blocked_names(&format!("{host}: ads.txt")).await;
 
     // The tight phone leaves out a list over its budget, and says so.
     let dns = tight
@@ -891,6 +933,160 @@ async fn phones_load_pinned_blocklists_within_their_budget() {
 
     roomy.node.stop().await;
     tight.node.stop().await;
+    control.stop().await;
+}
+
+/// Names the phone's owner, who joined without one, and lets them run the
+/// network.
+async fn make_network_admin(control: &Control, phone: &Phone) {
+    let AdminReply::WhoAmI(me) = phone.admin(AdminCall::WhoAmI).await else {
+        panic!("not an account");
+    };
+    let member = control
+        .admin
+        .create_user(UserName::try_from("nora").unwrap(), false, None)
+        .await
+        .unwrap();
+    control
+        .admin
+        .claim_placeholder(me.user, ClaimTarget::User(member.id))
+        .await
+        .unwrap();
+    control
+        .admin
+        .apply_as_operator(Change::RoleSet {
+            user: member.id,
+            role: Role::NetworkAdmin,
+            member: true,
+        })
+        .await
+        .unwrap();
+}
+
+/// Sends a list's content to the coordinator, in parts.
+async fn upload(phone: &Phone, content: &[u8]) -> [u8; 32] {
+    let blake3 = *blake3::hash(content).as_bytes();
+    let parts = content.chunks(usize::try_from(DNS_LIST_PART_SIZE).unwrap());
+    assert!(parts.len() > 1);
+    for (index, part) in (0_u32..).zip(parts) {
+        let reply = phone
+            .admin(AdminCall::DnsListUpload {
+                blake3,
+                size: u32::try_from(content.len()).unwrap(),
+                index,
+                data: part.to_vec(),
+            })
+            .await;
+        assert_eq!(reply, AdminReply::Done);
+    }
+    blake3
+}
+
+/// An administrator's phone imports a list from a file, which no address
+/// serves: the phone takes the coordinator's copy, blocks its names, shows
+/// the list by its name and tells the app what it blocked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_imported_list_reaches_the_phones_from_the_coordinator() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let hub = LoopbackHub::default();
+    let phone = Phone::start_with(
+        &control,
+        &hub,
+        "phone-a",
+        false,
+        |dir| {
+            Some(BlocklistConfig {
+                cache_dir: dir.join("blocklists"),
+                max_list_bytes: 1 << 20,
+                max_rules: Some(1 << 16),
+                from_private: false,
+            })
+        },
+        PhoneSecurity::default(),
+    )
+    .await;
+    let device = phone.device().await;
+    let group = control
+        .admin
+        .create_group(GroupName::try_from("phones").unwrap(), BTreeSet::new())
+        .await
+        .unwrap();
+    control
+        .admin
+        .add_device_to_group(device, group.id)
+        .await
+        .unwrap();
+    make_network_admin(&control, &phone).await;
+    let topics = Topics {
+        notices: true,
+        ..Topics::default()
+    };
+    phone
+        .node
+        .app_message(&codec::encode(&AppMessage::Subscribe(topics)).unwrap())
+        .await;
+
+    // More than one part, so the phone has to put it together.
+    let mut content = "social.example\n".to_owned();
+    for n in 0..12_000 {
+        writeln!(content, "site-{n}.example").unwrap();
+    }
+    let content = content.into_bytes();
+    let blake3 = upload(&phone, &content).await;
+    phone
+        .submit(Change::DnsListCreate(DnsListSpec {
+            name: "Office".to_owned(),
+            reason: "Not at work".to_owned(),
+            source: DnsListSource::File {
+                blake3,
+                name: "office.txt".to_owned(),
+            },
+            format: BlocklistFormat::Domains,
+            notify: true,
+            requests: true,
+        }))
+        .await;
+    let AdminReply::DnsLists(lists) = phone.admin(AdminCall::DnsLists).await else {
+        panic!("not lists");
+    };
+    phone
+        .submit(Change::DnsGroupLists {
+            group: group.id,
+            filter: DnsGroupFilter {
+                lists: vec![lists[0].id],
+                block_doh: false,
+            },
+        })
+        .await;
+
+    let dns = phone
+        .dns_until("loaded the list", |dns| {
+            dns.blocklists.first().is_some_and(|list| list.loaded)
+        })
+        .await;
+    assert_eq!(dns.blocklists[0].rules, 12_001);
+    phone
+        .status_until("up", |status| {
+            matches!(status.tunnel, TunnelState::Up { .. })
+        })
+        .await;
+    assert_eq!(
+        phone.resolve_a("www.social.example.").await,
+        [Ipv4Addr::UNSPECIFIED]
+    );
+    let page = phone.blocked_names(None).await;
+    assert_eq!(
+        page.names[0].blocked_by,
+        acequia_ipc::dns_history::DnsBlockSource::List {
+            origin: "Office".to_owned()
+        }
+    );
+    let told = phone.told_blocked().expect("the app is told");
+    assert_eq!(told.name, "www.social.example");
+    assert_eq!(told.list.reason, "Not at work");
+
+    phone.node.stop().await;
     control.stop().await;
 }
 
