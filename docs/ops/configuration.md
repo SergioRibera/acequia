@@ -88,14 +88,14 @@ CIDR prefixes such as `10.0.0.0/8` or `::1/128`.
 | `enrollment.approval` | `false` | `ACEQUIA_COORDINATOR_ENROLLMENT__APPROVAL` | Devices joining without an invite wait for an admin. |
 | `enrollment.default_groups` | none | `ACEQUIA_COORDINATOR_ENROLLMENT__DEFAULT_GROUPS` | Groups (by name) accounts created by enrollment join once admitted. |
 | `enrollment.max_devices_per_user` | `0` (no limit) | `ACEQUIA_COORDINATOR_ENROLLMENT__MAX_DEVICES_PER_USER` | Live devices an account may register by itself. |
-| `enrollment.joins_per_source_per_hour` | `10` | `ACEQUIA_COORDINATOR_ENROLLMENT__JOINS_PER_SOURCE_PER_HOUR` | Registrations without an invite per IPv4 `/24` or IPv6 `/56` (per replica). |
-| `enrollment.logins_per_source_per_hour` | `60` | `ACEQUIA_COORDINATOR_ENROLLMENT__LOGINS_PER_SOURCE_PER_HOUR` | Provider logins started per source (per replica). |
+| `enrollment.joins_per_source_per_hour` | `10` | `ACEQUIA_COORDINATOR_ENROLLMENT__JOINS_PER_SOURCE_PER_HOUR` | Registrations without an invite per IPv4 `/24` or IPv6 `/56`, counted by all replicas together. |
+| `enrollment.logins_per_source_per_hour` | `60` | `ACEQUIA_COORDINATOR_ENROLLMENT__LOGINS_PER_SOURCE_PER_HOUR` | Provider logins started per source, counted by all replicas together. |
 | `web.listen` | none (nothing served) | `ACEQUIA_COORDINATOR_WEB__LISTEN` | TCP address of the plain HTTP endpoint (`/invite`, `/auth/callback`, `/api/v1`, `/healthz`). Put it behind a TLS proxy ([tls-proxy.md](tls-proxy.md)). |
 | `web.public_url` | `https://<invite.web_host>` | `ACEQUIA_COORDINATOR_WEB__PUBLIC_URL` | Public https origin of that endpoint; providers redirect to `<public_url>/auth/callback`. |
 | `web.trusted_proxies` | none | `ACEQUIA_COORDINATOR_WEB__TRUSTED_PROXIES` | Networks of the proxies whose forwarding header names the client. |
 | `web.forwarded_header` | `x-forwarded-for` | `ACEQUIA_COORDINATOR_WEB__FORWARDED_HEADER` | The one header those proxies write: `x-forwarded-for` or `forwarded`. |
 | `api.enabled` | `false` | `ACEQUIA_COORDINATOR_API__ENABLED` | Serve the HTTP admin API at `/api/v1` (needs `web.listen`). |
-| `api.requests_per_minute` | `600` | `ACEQUIA_COORDINATOR_API__REQUESTS_PER_MINUTE` | Per token, sustained (per replica). |
+| `api.requests_per_minute` | `600` | `ACEQUIA_COORDINATOR_API__REQUESTS_PER_MINUTE` | Per token, sustained, counted by all replicas together. |
 | `api.burst` | `60` | `ACEQUIA_COORDINATOR_API__BURST` | Per token, in a burst. |
 | `api.failed_auth_per_minute` | `30` | `ACEQUIA_COORDINATOR_API__FAILED_AUTH_PER_MINUTE` | Failed authentications per client address before 429. |
 | `metrics.enabled` | `false` | `ACEQUIA_COORDINATOR_METRICS__ENABLED` | Serve OpenMetrics at `/metrics` ([metrics.md](metrics.md)). |

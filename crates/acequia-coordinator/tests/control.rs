@@ -98,6 +98,7 @@ on_every_backend!(
     resumed_sessions_redeclare_their_pairs,
     pairs_reach_neither_database_nor_logs,
     failed_redemptions_are_limited_per_source,
+    replicas_count_failed_redemptions_together,
     resync_floods_are_coalesced,
     unidentified_sessions_make_room_for_nodes,
     migrated_unidentified_sessions_stay_on_the_budget,
@@ -2385,6 +2386,38 @@ async fn failed_redemptions_are_limited_per_source(h: Harness) {
         ServerMessage::Error(ControlError::Internal)
     );
     control.stop().await;
+}
+
+/// Trying another replica gives nobody more guesses.
+async fn replicas_count_failed_redemptions_together(h: Harness) {
+    let (a, b) = two_replicas(&h).await;
+    let good = invite(&h).await;
+    let wrong = InviteCode::generate(good.id()).unwrap();
+    for n in 0..acequia_coordinator::server::REDEEM_FAILURES {
+        let control = if n % 2 == 0 { &a } else { &b };
+        assert!(matches!(
+            raw_redeem(control, wrong.clone(), &format!("guess-{n}")).await,
+            ServerMessage::Error(ControlError::InviteRejected(_))
+        ));
+    }
+    // Each hears of the other's half within a moment. Alone, a replica
+    // would still take five more.
+    for control in [&a, &b] {
+        let mut late = 0;
+        while raw_redeem(control, wrong.clone(), "late").await
+            != ServerMessage::Error(ControlError::Internal)
+        {
+            late += 1;
+            assert!(late < 4, "a replica counts only its own failures");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    assert_eq!(
+        raw_redeem(&a, good, "honest").await,
+        ServerMessage::Error(ControlError::Internal)
+    );
+    a.stop().await;
+    b.stop().await;
 }
 
 /// Snapshots a raw session receives within `window`.

@@ -37,6 +37,7 @@ use zudp::PeerAddr;
 
 use super::session::{Input, SessionId};
 use crate::Affected;
+use crate::limits::SharedLimits;
 
 /// Why [`Router::deliver`] could not hand a message over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -55,6 +56,8 @@ pub enum DeliverError {
 pub struct Router {
     me: ReplicaId,
     state: Mutex<State>,
+    /// What the replicas count together.
+    limits: SharedLimits,
 }
 
 #[derive(Debug, Default)]
@@ -82,6 +85,8 @@ struct State {
     /// without being watched back and whose relayed frames arrived: whom
     /// they may answer.
     relay_callers: HashMap<DeviceId, BTreeSet<DeviceId>>,
+    /// The latest attachment heard of, here or on another replica.
+    latest: u64,
 }
 
 /// One link to another replica: its outgoing queue, and who it is once its
@@ -208,6 +213,7 @@ impl Router {
         Self {
             me,
             state: Mutex::default(),
+            limits: SharedLimits::default(),
         }
     }
 
@@ -319,7 +325,11 @@ impl Router {
             None => (Vec::new(), BTreeSet::new()),
         };
         let slot = state.allocate_slot(device);
-        let since = now_millis();
+        // Later than every attachment heard of, whatever this host's clock
+        // says: a node that moves here from a replica whose clock is ahead
+        // is here.
+        let since = now_millis().max(state.latest.saturating_add(1));
+        state.latest = since;
         state.sessions.insert(
             device,
             Attached {

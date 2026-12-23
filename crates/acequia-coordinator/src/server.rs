@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use acequia_core::control::{
     ClientMessage, CoordinatorList, DecodeError, Envelope, ProtocolVersion, ReplicaId,
-    ReplicaMessage, ServerMessage,
+    ReplicaMessage, ServerMessage, SpendingLimit,
 };
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DevicePublicKey, OrgId, StaticKeypair,
@@ -71,6 +71,7 @@ pub use router::{DeliverError, Router};
 use router::{LinkEndpoints, LinkQueues};
 
 use crate::keys::TransportKeyFile;
+use crate::limits::SHARE_INTERVAL;
 use crate::model::Clock;
 use crate::{
     Affected, BLOCKLIST_REFRESH_INTERVAL, CHANGES_RETAINED, Coordinator, Dispatch, LiveReplica,
@@ -387,11 +388,11 @@ struct Shared<C> {
     /// Approved exit nodes this replica told network admins are down.
     exits_down: std::sync::Mutex<std::collections::HashSet<DeviceId>>,
     /// Failed redemptions per source.
-    redemptions: sources::FailureLimit,
+    redemptions: Arc<sources::FailureLimit>,
     /// Registrations without an invite per source.
-    enrollments: sources::RateLimit,
+    enrollments: Arc<sources::RateLimit>,
     /// Provider logins started per source.
-    logins: sources::RateLimit,
+    logins: Arc<sources::RateLimit>,
     /// The public control endpoints listed to nodes; replaced (never
     /// changed in place) when the live replicas change.
     coordinators: std::sync::RwLock<Arc<CoordinatorList>>,
@@ -414,8 +415,24 @@ impl<C> Shared<C> {
         stats: Arc<ServerStats>,
         relay: Option<Arc<relay::RelayClients>>,
     ) -> Arc<Self> {
-        let enrollments = sources::RateLimit::new(config.enrollments_per_source, ENROLL_WINDOW);
-        let logins = sources::RateLimit::new(config.logins_per_source, ENROLL_WINDOW);
+        let limits = router.limits();
+        let redemptions = Arc::new(sources::FailureLimit::new(
+            REDEEM_FAILURES,
+            REDEEM_WINDOW,
+            limits.reporter(SpendingLimit::Redemptions),
+        ));
+        limits.join(SpendingLimit::Redemptions, &redemptions);
+        let per_source = |limit, max| {
+            let counter = Arc::new(sources::RateLimit::new(
+                max,
+                ENROLL_WINDOW,
+                limits.reporter(limit),
+            ));
+            limits.join(limit, &counter);
+            counter
+        };
+        let enrollments = per_source(SpendingLimit::Enrollments, config.enrollments_per_source);
+        let logins = per_source(SpendingLimit::Logins, config.logins_per_source);
         let coordinators = std::sync::RwLock::new(Arc::new(coordinator_list(&config, &[])));
         Arc::new(Self {
             coordinator,
@@ -425,7 +442,7 @@ impl<C> Shared<C> {
             stats,
             relay,
             exits_down: std::sync::Mutex::default(),
-            redemptions: sources::FailureLimit::new(REDEEM_FAILURES, REDEEM_WINDOW),
+            redemptions,
             enrollments,
             logins,
             coordinators,
@@ -730,6 +747,7 @@ impl<C: Clock + 'static> Server<C> {
             background.spawn(flush_analytics(Arc::clone(&shared)));
             background.spawn(maintain_analytics(Arc::clone(&shared)));
         }
+        background.spawn(share_spent(Arc::clone(&shared.router)));
         background.spawn(deliver_webhooks(Arc::clone(&shared)));
         let (dialed, mut dials) = mpsc::channel(16);
         if let Some(address) = advertised {
@@ -1282,6 +1300,16 @@ async fn maintain_analytics<C: Clock + 'static>(shared: Arc<Shared<C>>) {
             Ok(report) => tracing::debug!(?report, "analytics maintained"),
             Err(error) => tracing::warn!(%error, "cannot maintain the analytics store"),
         }
+    }
+}
+
+/// Tells the other replicas what callers spent here.
+async fn share_spent(router: Arc<Router>) {
+    let mut ticks = tokio::time::interval(SHARE_INTERVAL);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        router.share_spent();
     }
 }
 

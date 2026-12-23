@@ -125,6 +125,7 @@ In each table, oldest first.
 | 2026-12-13 | [The coordinator service runs with the least identity each OS allows](rejected.md#12-13-the-coordinator-service-runs-with-the) (logged under rejected paths, settled) |
 | 2026-12-22 | [Devices replace their keys by themselves; both keys are proved and no traffic is lost](coordinator.md#12-22-devices-replace-their-keys) |
 | 2026-12-22 | [The command line gets `doctor`, bulk revocation, exports and retention of its records](coordinator.md#12-22-operator-tools) |
+| 2026-12-22 | [Replicas count limits together, and order sessions without trusting their clocks](coordinator.md#12-22-replicas-count-limits-together) |
 
 ### Administration and integrations
 

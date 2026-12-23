@@ -186,4 +186,63 @@ pub enum ReplicaMessage {
         /// Key of the client it was for.
         to: DevicePublicKey,
     },
+    /// What callers spent on the sender of the limits all replicas share,
+    /// since its last message.
+    Spent(Vec<Spending>),
+}
+
+/// What one caller spent of a limit on one replica.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spending {
+    /// Which limit ([`SpendingLimit::code`]); one the receiver does not
+    /// know is ignored.
+    pub limit: u8,
+    /// A digest of who spent it, the same on every replica.
+    pub caller: [u8; 32],
+    /// How much.
+    pub count: u32,
+}
+
+/// A limit the replicas count together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpendingLimit {
+    /// Requests of an API token.
+    ApiToken,
+    /// Failed authentications of an API client.
+    ApiFailures,
+    /// Failed invite redemptions of a source.
+    Redemptions,
+    /// Registrations of a source without an invite.
+    Enrollments,
+    /// Provider logins started by a source.
+    Logins,
+}
+
+impl SpendingLimit {
+    /// Every limit.
+    pub const ALL: [Self; 5] = [
+        Self::ApiToken,
+        Self::ApiFailures,
+        Self::Redemptions,
+        Self::Enrollments,
+        Self::Logins,
+    ];
+
+    /// The limit on the wire.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::ApiToken => 0,
+            Self::ApiFailures => 1,
+            Self::Redemptions => 2,
+            Self::Enrollments => 3,
+            Self::Logins => 4,
+        }
+    }
+
+    /// The limit with `code`; `None` when this version does not know it.
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|limit| limit.code() == code)
+    }
 }

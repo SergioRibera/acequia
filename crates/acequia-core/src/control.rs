@@ -53,6 +53,7 @@ pub use on_demand::{
 pub use reauth::Reauthentication;
 pub use replica::{
     RelayClient, RelayIntroduction, RelayedFrame, ReplicaId, ReplicaMessage, SessionClaim,
+    Spending, SpendingLimit,
 };
 
 use crate::{

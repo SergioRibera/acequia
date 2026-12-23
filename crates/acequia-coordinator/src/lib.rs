@@ -15,6 +15,7 @@ mod error;
 #[doc(hidden)]
 pub mod fuzzing;
 pub mod keys;
+mod limits;
 pub mod metrics;
 pub mod model;
 pub mod oidc;

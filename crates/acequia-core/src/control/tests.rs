@@ -522,6 +522,11 @@ fn replica_messages_round_trip() {
             from: DevicePublicKey::from_bytes([1; 32]),
             to: DevicePublicKey::from_bytes([2; 32]),
         },
+        ReplicaMessage::Spent(vec![Spending {
+            limit: SpendingLimit::Logins.code(),
+            caller: [3; 32],
+            count: 2,
+        }]),
     ];
     for message in messages {
         round_trip(message);

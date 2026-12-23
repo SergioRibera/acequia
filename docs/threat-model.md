@@ -265,7 +265,7 @@ accepts is narrow. (2026-12-22 "Update notices and automatic installs".)
 | A version that installs and does not start is not rolled back | the package tools keep no previous version; the delay lets a bad release be withdrawn | S-7 |
 | The release host sees each device's address and acequia's version about once a day | that is what downloading the manifest takes; administrators can point it at a mirror or turn it off, phones cannot yet | [PRIVACY.md](../PRIVACY.md) |
 | The web endpoint relies on the operator's TLS proxy and HSTS | no built-in TLS | C-7 ([ops/tls-proxy.md](ops/tls-proxy.md)) |
-| Rate limits are per replica, so N replicas allow N times as much | limits live in memory | C-15 |
+| Replicas count the limits per source and per API token together, but tell each other every 250 ms: a burst spread over N replicas can pass N times the limit once, and more while the replicas cannot reach each other | limits live in memory, so no request waits for the database | 2026-12-22 "Replicas count limits together" |
 | Open enrollment can be flooded by a distributed attacker | limits are per source; approval mode is the control | 2026-12-16 "Security review of open enrollment" |
 | Windows: owner-only key file DACLs have never run | istmo's `private_files` is only compile-checked for Windows | S-9, C-11 |
 | macOS and Windows services never ran; their guards are compile-checked only | no run-time testing | S-8 |

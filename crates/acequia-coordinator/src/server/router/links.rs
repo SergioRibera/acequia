@@ -30,6 +30,7 @@ use tokio::sync::{Notify, mpsc};
 use zudp::PeerAddr;
 
 use super::{Link, Router, State};
+use crate::limits::SharedLimits;
 
 /// Messages queued per link before it counts as stuck and is dropped. A
 /// session that attaches is two: the session, and its key on the relay.
@@ -37,6 +38,12 @@ pub(in crate::server) const LINK_QUEUE: usize = 2_048;
 
 /// Devices per [`ReplicaMessage::Watch`], so one stays far below a frame.
 const WATCH_BATCH: usize = 4_096;
+
+/// Sessions per message, so one stays far below a frame.
+const CLAIMS_BATCH: usize = 4_096;
+
+/// Callers per [`ReplicaMessage::Spent`], so one stays far below a frame.
+const SPENT_BATCH: usize = 1_024;
 
 /// Endpoints due on one link, the latest per device, shared between the
 /// router and the link's writer.
@@ -104,18 +111,25 @@ impl Router {
             relayed,
         } = queues;
         let mut state = self.lock();
+        let claims: Vec<SessionClaim> = state
+            .sessions
+            .iter()
+            .map(|(&device, attached)| SessionClaim {
+                device,
+                since: attached.since,
+            })
+            .collect();
+        let mut batches = claims.chunks(CLAIMS_BATCH).map(<[SessionClaim]>::to_vec);
         let hello = ReplicaMessage::Hello {
             replica: self.me,
-            sessions: state
-                .sessions
-                .iter()
-                .map(|(&device, attached)| SessionClaim {
-                    device,
-                    since: attached.since,
-                })
-                .collect(),
+            sessions: batches.next().unwrap_or_default(),
         };
+        let more = batches.map(|attached| ReplicaMessage::Sessions {
+            attached,
+            detached: Vec::new(),
+        });
         let opened = std::iter::once(hello)
+            .chain(more)
             .chain(state.relay_clients())
             .all(|message| out.try_send(message).is_ok());
         if opened {
@@ -129,6 +143,23 @@ impl Router {
                     relay_keys: HashMap::new(),
                 },
             );
+        }
+    }
+
+    /// What the replicas count together.
+    pub(crate) const fn limits(&self) -> &SharedLimits {
+        &self.limits
+    }
+
+    /// Tells the other replicas what was spent here since the last call.
+    pub(in crate::server) fn share_spent(&self) {
+        let spent = self.limits.take();
+        if spent.is_empty() {
+            return;
+        }
+        let mut state = self.lock();
+        for batch in spent.chunks(SPENT_BATCH) {
+            state.broadcast(&ReplicaMessage::Spent(batch.to_vec()));
         }
     }
 
@@ -214,6 +245,7 @@ impl Router {
                     tracing::debug!(%device, %error, "message from another replica not delivered");
                 }
             }
+            (Some(_), ReplicaMessage::Spent(spent)) => self.limits.spent_elsewhere(&spent),
             (Some(_), ReplicaMessage::RelayClients { attached, detached }) => {
                 for key in &detached {
                     link.relay_keys.remove(key);
@@ -324,6 +356,7 @@ impl State {
     /// replica has not noticed ended yet (it drops it when this replica's
     /// own claim reaches it).
     fn remote_attached(&mut self, replica: ReplicaId, device: DeviceId, since: u64) -> bool {
+        self.latest = self.latest.max(since);
         if self
             .sessions
             .get(&device)
@@ -479,6 +512,99 @@ mod tests {
             ReplicaMessage::Endpoints(PeerEndpoints { peer, endpoints })
                 if *peer == devices[0] && *endpoints == last
         )));
+    }
+
+    /// A router linked to another replica that says it holds `device`
+    /// since `since`, and what the link sends.
+    fn linked(device: DeviceId, since: u64) -> (Router, PeerAddr, mpsc::Receiver<ReplicaMessage>) {
+        let router = Router::new(ReplicaId([1; 16]));
+        let (out, queue) = mpsc::channel(LINK_QUEUE);
+        let peer = PeerAddr::Direct("192.0.2.9:7447".parse().unwrap());
+        let (relayed, _frames) = mpsc::channel(1);
+        router.link_up(
+            peer,
+            LinkQueues {
+                out,
+                endpoints: Arc::new(LinkEndpoints::default()),
+                relayed,
+            },
+        );
+        router.link_message(
+            peer,
+            ReplicaMessage::Hello {
+                replica: ReplicaId([2; 16]),
+                sessions: vec![SessionClaim { device, since }],
+            },
+        );
+        (router, peer, queue)
+    }
+
+    /// The node left a replica whose clock is an hour ahead: its session is
+    /// here, and that replica hears so.
+    #[test]
+    fn a_clock_ahead_does_not_keep_a_device_that_moved() {
+        let device = DeviceId::random(OrgId::from([7; 32])).unwrap();
+        let ahead = super::super::now_millis() + 3_600_000;
+        let (router, peer, mut queue) = linked(device, ahead);
+        assert!(router.is_online_elsewhere(device));
+        let (inbox, _input) = mpsc::channel::<Input>(8);
+        router.attach(
+            device,
+            SessionId(1),
+            Arc::new(Mailbox::new(inbox.downgrade())),
+        );
+        let mut claimed = None;
+        while let Ok(message) = queue.try_recv() {
+            if let ReplicaMessage::Sessions { attached, .. } = message {
+                claimed = attached.first().map(|claim| claim.since);
+            }
+        }
+        assert!(claimed.unwrap() > ahead);
+        // Said again before it hears of the move: stale.
+        router.link_message(
+            peer,
+            ReplicaMessage::Sessions {
+                attached: vec![SessionClaim {
+                    device,
+                    since: ahead,
+                }],
+                detached: Vec::new(),
+            },
+        );
+        assert!(router.is_online(device));
+    }
+
+    #[test]
+    fn a_link_opens_with_every_session_in_batches() {
+        let router = Router::new(ReplicaId([1; 16]));
+        let (inbox, _input) = mpsc::channel::<Input>(8);
+        let count = CLAIMS_BATCH * 2 + 1;
+        for n in 0..count {
+            router.attach(
+                DeviceId::random(OrgId::from([7; 32])).unwrap(),
+                SessionId(u64::try_from(n).unwrap()),
+                Arc::new(Mailbox::new(inbox.downgrade())),
+            );
+        }
+        let (out, mut queue) = mpsc::channel(LINK_QUEUE);
+        let (relayed, _frames) = mpsc::channel(1);
+        router.link_up(
+            PeerAddr::Direct("192.0.2.9:7447".parse().unwrap()),
+            LinkQueues {
+                out,
+                endpoints: Arc::new(LinkEndpoints::default()),
+                relayed,
+            },
+        );
+        let mut sizes = Vec::new();
+        while let Ok(message) = queue.try_recv() {
+            sizes.push(match message {
+                ReplicaMessage::Hello { sessions, .. } => sessions.len(),
+                ReplicaMessage::Sessions { attached, .. } => attached.len(),
+                other => panic!("{other:?}"),
+            });
+        }
+        assert_eq!(sizes, [CLAIMS_BATCH, CLAIMS_BATCH, 1]);
     }
 
     /// A session that attaches between this replica's hello and the other's

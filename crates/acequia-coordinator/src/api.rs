@@ -26,8 +26,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use acequia_core::control::ServerMessage;
 use acequia_core::control::admin::{AdminError, Field, Scope};
+use acequia_core::control::{ServerMessage, SpendingLimit};
 use acequia_core::{IpNetwork, LocalId, TokenId};
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -38,6 +38,7 @@ use utoipa::OpenApi as _;
 
 use self::limits::Limiter;
 use self::schema::{FieldError, Problem};
+use crate::limits::Caller;
 use crate::model::Clock;
 use crate::server::Router;
 use crate::service::{ApiCall, ApiCaller, Coordinator, Dispatch, TokenRefusal};
@@ -83,8 +84,8 @@ impl Default for ApiSettings {
 /// The API's state on one replica.
 pub struct Api {
     settings: ApiSettings,
-    per_token: Limiter<TokenId>,
-    failures: Limiter<IpAddr>,
+    per_token: Arc<Limiter>,
+    failures: Arc<Limiter>,
     /// Delivers notices (requests to approve, say) to sessions.
     router: Option<Arc<Router>>,
 }
@@ -100,22 +101,45 @@ impl std::fmt::Debug for Api {
 impl From<ApiSettings> for Api {
     fn from(settings: ApiSettings) -> Self {
         Self {
-            per_token: Limiter::new(settings.requests_per_minute, settings.burst),
-            failures: Limiter::new(
-                settings.failed_auth_per_minute,
-                settings.failed_auth_per_minute,
-            ),
+            per_token: Arc::new(per_token(&settings)),
+            failures: Arc::new(failures(&settings)),
             settings,
             router: None,
         }
     }
 }
 
+fn per_token(settings: &ApiSettings) -> Limiter {
+    Limiter::new(settings.requests_per_minute, settings.burst)
+}
+
+fn failures(settings: &ApiSettings) -> Limiter {
+    let per_minute = settings.failed_auth_per_minute;
+    Limiter::new(per_minute, per_minute)
+}
+
+/// What a client address is counted as.
+fn caller_at(client: IpAddr) -> Caller {
+    match client {
+        IpAddr::V4(ip) => Caller::new("ip4", &ip.octets()),
+        IpAddr::V6(ip) => Caller::new("ip6", &ip.octets()),
+    }
+}
+
 impl Api {
     /// Pushes the notices calls cause (a request to approve, say) through
-    /// `router` to the sessions of the people concerned.
+    /// `router` to the sessions of the people concerned, and counts its
+    /// budgets together with the replicas `router` links to.
     #[must_use]
     pub fn with_router(mut self, router: Arc<Router>) -> Self {
+        let limits = router.limits();
+        let join = |limit, counter: Limiter| {
+            let counter = Arc::new(counter.reporting(limits.reporter(limit)));
+            limits.join(limit, &counter);
+            counter
+        };
+        self.per_token = join(SpendingLimit::ApiToken, per_token(&self.settings));
+        self.failures = join(SpendingLimit::ApiFailures, failures(&self.settings));
         self.router = Some(router);
         self
     }
@@ -454,7 +478,7 @@ async fn answer<C: Clock>(
         &api.settings.trusted_proxies,
         api.settings.forwarded_header,
     );
-    if let Err(wait) = api.failures.check(client) {
+    if let Err(wait) = api.failures.check(caller_at(client)) {
         return failed(template, Fail::limited(wait));
     }
     let token = match authenticate(api, coordinator, &parts.headers, client).await {
@@ -515,7 +539,7 @@ async fn authenticate<C: Clock>(
 ) -> Result<ApiCaller, Box<(Fail, Option<TokenId>)>> {
     let failed = |fail: Fail, token| {
         // Only the budget spent matters here; a refusal is coming anyway.
-        let _spent = api.failures.take(client);
+        let _spent = api.failures.take(caller_at(client));
         Err(Box::new((fail, token)))
     };
     let presented = headers
@@ -568,7 +592,8 @@ async fn call<C: Clock>(
     body: Incoming,
     token: &ApiCaller,
 ) -> Result<Reply, Fail> {
-    api.per_token.take(token.id()).map_err(Fail::limited)?;
+    let caller = Caller::new("token", token.id().local().as_bytes());
+    api.per_token.take(caller).map_err(Fail::limited)?;
     if let Some(scope) = route.scope()
         && !token.may(scope)
     {

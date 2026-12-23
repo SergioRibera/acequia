@@ -166,7 +166,8 @@ impl RelayClients {
             | ReplicaMessage::Deliver { .. }
             | ReplicaMessage::Watch { .. }
             | ReplicaMessage::Unwatch { .. }
-            | ReplicaMessage::RelayClients { .. } => {}
+            | ReplicaMessage::RelayClients { .. }
+            | ReplicaMessage::Spent(_) => {}
         }
     }
 }
