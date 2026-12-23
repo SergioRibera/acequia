@@ -12,6 +12,7 @@ Related: [configuration.md](configuration.md) (every key),
 [providers.md](providers.md) (sign-in), [upgrade.md](upgrade.md),
 [backup.md](backup.md), [metrics.md](metrics.md),
 [postgres.md](postgres.md) (replicated coordinators),
+[containers.md](containers.md) (Docker images),
 [../threat-model.md](../threat-model.md).
 
 ## Packages

@@ -48,6 +48,8 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
   (off by default), once releases are signed.
 - **Packages** for Debian, Ubuntu, Fedora and Arch (x86_64 and aarch64,
   glibc 2.35 or newer), an install script, SBOMs and build provenance.
+- **Container images** of the coordinator and the headless node, without a
+  shell and without privileges beyond `NET_ADMIN` for the node.
 
 ### Known limitations
 
@@ -55,7 +57,7 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
   production. There is no iOS app.
 - Two devices connected to different replicas cannot relay through each
   other's; they need a direct path.
-- Device keys do not expire. The organization key cannot be rotated.
+- The organization key cannot be rotated.
 - SCIM and suspending a person are not available.
 - Phones open the release page to update; nothing installs there.
 - No external security audit has been done.

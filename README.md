@@ -121,7 +121,8 @@ the same links.
 
 ## Documentation
 
-- Operators: [install](docs/ops/install.md), [configuration
+- Operators: [install](docs/ops/install.md),
+  [containers](docs/ops/containers.md), [configuration
   reference](docs/ops/configuration.md), [TLS proxy](docs/ops/tls-proxy.md),
   [identity providers](docs/ops/providers.md), [upgrade](docs/ops/upgrade.md),
   [Postgres](docs/ops/postgres.md), [backup and restore](docs/ops/backup.md), [key

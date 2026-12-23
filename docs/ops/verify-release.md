@@ -23,6 +23,10 @@ A checksum alone does not help against somebody who can replace the
 release's files: they would replace `SHA256SUMS` too. The provenance and
 the GPG signature are what cover that case.
 
+The container images are not files of the release: they are on the
+registry with a provenance attestation of their own
+([containers.md](containers.md#checking-an-image)).
+
 ## 1. Checksums
 
 Download the file you want and `SHA256SUMS` into one directory:

@@ -291,6 +291,7 @@ In each table, oldest first.
 | 2026-12-22 | [The decision log lives in files by topic; SBOM, build provenance, release policy and community files](releases.md#12-22-the-decision-log-lives-in-files-by-topic) |
 | 2026-12-22 | [The minimum Rust is 1.95, declared once and checked](releases.md#12-22-the-minimum-rust-is-1-95-declared-once) |
 | 2026-12-22 | [Update notices and automatic installs](releases.md#12-22-updates) |
+| 2026-12-22 | [Container images of the coordinator and the node, from Nix](releases.md#12-22-container-images) |
 
 ### Rejected paths
 

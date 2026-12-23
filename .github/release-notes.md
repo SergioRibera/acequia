@@ -24,6 +24,8 @@ curl -fsSL https://github.com/{{REPO}}/releases/download/{{TAG}}/install.sh | sh
 
 Windows (preview, PowerShell): `iwr https://github.com/{{REPO}}/releases/download/{{TAG}}/install.ps1 -OutFile install.ps1; .\install.ps1 client` (or `node`, `coordinator`).
 
+Containers, x86_64 and aarch64 Linux: `ghcr.io/sergioribera/acequia-coordinator` and `ghcr.io/sergioribera/acequia-node`, tagged with the version (`docs/ops/containers.md`).
+
 A new coordinator creates its organization on first start; `sudo cat /var/lib/acequia-coordinator/setup-link` (or `acequia-coordinator setup-link` with the service's environment) shows the first owner's invite. A node then joins with `acequia login '<link>'`.
 
 `SHA256SUMS` lists every file's checksum (`sha256sum -c SHA256SUMS --ignore-missing`). The `.cdx.json` files are the CycloneDX SBOM of each product. How to check signatures, provenance and SBOMs: `docs/ops/verify-release.md`.

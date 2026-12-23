@@ -62,6 +62,11 @@
             builtins.toJSON {
               nix = map (t: { inherit (t) system runner; }) (builtins.filter (t: t.kind == "nix") entries);
               cross = map (t: { inherit (t) system runner; }) (builtins.filter (t: t.kind == "cross") entries);
+              # Container images (nix/images.nix) exist for Linux alone.
+              images = map (t: {
+                inherit (t) system runner;
+                arch = (lib.systems.elaborate t.system).go.GOARCH;
+              }) (builtins.filter (t: lib.hasSuffix "-linux" t.system) entries);
               android.abis = lib.concatStringsSep "," targets.android.abis;
             };
 
@@ -484,6 +489,15 @@
             );
           };
 
+          # Container images of the coordinator and the node (Linux only).
+          serverImages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+            import ./nix/images.nix {
+              inherit pkgs lib version;
+              coordinator = products.server.unwrapped;
+              node = products.node.unwrapped;
+            }
+          );
+
           # Windows, cross-built from Linux (nix/windows.nix): `.#windows-bundles`.
           windowsTarget = targets.desktop.x86_64-windows or null;
           windowsDrvs = lib.mapAttrs (
@@ -561,6 +575,7 @@
             acequia-coordinator-packaged = products.server.packaged;
             install-scripts = installScripts;
           }
+          // serverImages
           // nativeBundles
           // packageTestBundles
           // windowsBundles;

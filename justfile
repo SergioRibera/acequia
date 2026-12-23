@@ -72,6 +72,11 @@ bundle-desktop:
 package-test *args:
     scripts/package-test.sh {{args}}
 
+# Runs the coordinator's and the node's container images (nix/images.nix)
+# with Docker or rootful Podman (scripts/image-test.sh).
+image-test *args:
+    scripts/image-test.sh {{args}}
+
 # Windows installers, cross-built from Linux (x86_64-linux hosts only).
 bundle-windows:
     nix build .#windows-bundles

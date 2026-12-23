@@ -300,6 +300,51 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Container images of the coordinator and the node (nix/images.nix), one
+  # per architecture, each started once before it is kept.
+  images:
+    name: images (${{ matrix.system }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix).images }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - uses: ./.github/actions/setup-nix
+        with:
+          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          watch-store: "true"
+
+      - name: build
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for product in coordinator node; do
+            nix build -L ".#acequia-$product-image" -o "image-$product"
+            cp -L "image-$product" "dist/acequia-$product-$ARCH.tar.gz"
+          done
+          ls -la dist
+
+      - name: try them
+        env:
+          CONTAINER_ENGINE: docker
+        run: bash scripts/image-test.sh image-coordinator image-node
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   # One CycloneDX SBOM per product (.github/scripts/sbom.sh), with the
   # cargo-cyclonedx of the nixpkgs revision flake.lock pins.
   sbom:
@@ -550,3 +595,65 @@ jobs:
           body_path: NOTES.md
           fail_on_unmatched_files: true
           files: dist/*
+
+  # The images on the repository's container registry, after the release they
+  # belong to: `<version>` for both architectures, and `latest` unless it is
+  # a prerelease. The only job that can write packages.
+  publish-images:
+    name: publish container images
+    needs: [plan, images, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        product: [coordinator, node]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          path: images
+          merge-multiple: true
+
+      - name: log in
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - id: push
+        name: push
+        env:
+          PRODUCT: ${{ matrix.product }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          # Registry names are lowercase; account names need not be.
+          name="ghcr.io/${OWNER,,}/acequia-$PRODUCT"
+          sources=()
+          for archive in images/acequia-"$PRODUCT"-*.tar.gz; do
+            arch=$(basename "$archive" .tar.gz)
+            arch=${arch##*-}
+            docker load -i "$archive"
+            docker tag "acequia-$PRODUCT:$VERSION" "$name:$VERSION-$arch"
+            docker push "$name:$VERSION-$arch"
+            sources+=("$name:$VERSION-$arch")
+          done
+          tags=(-t "$name:$VERSION")
+          case "$VERSION" in *-*) ;; *) tags+=(-t "$name:latest") ;; esac
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          digest=$(docker buildx imagetools inspect "$name:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          {
+            echo "name=$name"
+            echo "digest=$digest"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/attest@v4
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-name: ${{ steps.push.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
