@@ -22,7 +22,10 @@ releaseAbis?.let { abis -> istmo { defaultAbis.set(abis) } }
 
 // Debug APKs build the Rust library optimized (Cargo.toml
 // `[profile.android-dev]`): the tunnel's data path runs per packet.
-istmo { profiles.put("debug", "android-dev") }
+istmo {
+    profiles.put("debug", "android-dev")
+    profiles.put("release", "android-release")
+}
 
 // THIRD-PARTY-NOTICES.html in the APK's assets: the licence of every crate
 // the Android library links and of Skia and the fonts

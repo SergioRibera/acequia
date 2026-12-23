@@ -413,6 +413,15 @@ inherits = "dev"
 opt-level = 2
 debug = "line-tables-only"
 
+# The Rust library of the release APK (android/app/build.gradle.kts), stored
+# uncompressed in it: without symbols, and optimized as one unit. Panics still
+# log their file and line.
+[profile.android-release]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
 # istmo from git until its next release: the VPN service's foreground
 # notification with its stop action and the battery-optimization state and
 # request (istmo-vpn), and named system settings pages (istmo-opener) are on
