@@ -152,7 +152,7 @@ test-postgres:
         dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/aqpg.XXXXXX")
         trap 'pg_ctl -D "$dir/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
         initdb -D "$dir/data" -U postgres --auth=trust >/dev/null
-        pg_ctl -D "$dir/data" -o "-k $dir -c listen_addresses=''" -l "$dir/log" -w start >/dev/null
+        pg_ctl -D "$dir/data" -o "-k $dir -c listen_addresses='' -c max_connections=500" -l "$dir/log" -w start >/dev/null
         export ACEQUIA_TEST_POSTGRES="postgres://postgres@localhost/postgres?host=$dir"
     fi
     cargo test --locked -p acequia-coordinator ${ACEQUIA_POSTGRES_TESTS:-{{postgres_tests}}} -- --nocapture postgres::
