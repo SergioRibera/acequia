@@ -102,7 +102,7 @@ time, roughly by volume:
 | `logins` | one row per provider sign-in, deleted when redeemed | expired rows deleted by the sweep |
 | `replicas` | one update per replica every 10 s | rows of replicas silent for 30 s deleted |
 | `device_posture` | an update per posture report (hourly per device by default, or when a value changes) | rows live with their device |
-| `admin_audit` | one row per non-versioned admin action | none: kept forever (production-readiness C-14) |
+| `admin_audit` | one row per non-versioned admin action | kept forever, or `retention.audit_days` (sweep, every 60 s) |
 
 Autovacuum's defaults (`autovacuum_vacuum_scale_factor = 0.2`) wait until a
 fifth of a table is dead. On the tables above that means large bursts of
@@ -182,7 +182,9 @@ FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 15;
 ```
 
 `admin_audit` and `policies` (one row per policy version) only grow; at
-100 000 audit rows the table is about 19 MB. Nothing prunes them yet.
+100 000 audit rows the table is about 19 MB. `[retention]` bounds both
+([operations.md](operations.md#how-long-records-are-kept)); it is off by
+default.
 
 ## Analytics partitions
 

@@ -46,6 +46,11 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
   version, more insistently when an access rule requires it. An
   administrator can have the service install it, by command or by itself
   (off by default), once releases are signed.
+- **Operator tools** on the coordinator's command line: `doctor` checks an
+  installation, `device revoke-bulk` answers an incident, `export` and `user
+  export` write what is held as JSON, `user erase` removes a person and leaves
+  a pseudonym in the records, and `[retention]` can limit the audit log and
+  the history (kept without limit by default).
 - **Packages** for Debian, Ubuntu, Fedora and Arch (x86_64 and aarch64,
   glibc 2.35 or newer), an install script, SBOMs and build provenance.
 - **Container images** of the coordinator and the headless node, without a

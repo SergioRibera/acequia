@@ -71,7 +71,7 @@ your consent before the first connection.
 | Which account you signed in with: the provider, your account id there and an account name | Your organization's coordinator, which gets them from the provider | Only if you sign in with a provider your organization set up | While your account exists. An e-mail address the provider returns is checked and, if there is no user name, its first part becomes your account name; the address is not stored |
 | Your account name, your groups' names and your devices' names | The devices of your network that may reach yours or be reached by it | Showing who is who | In their copy of the network map |
 | Device checks: disk encryption, firewall, screen lock, whether system updates are recent, app version | Your organization's coordinator | Only the checks your organization's rules ask for | The last report per device |
-| Actions as an administrator (rules, invitations, approvals) | Your organization's coordinator | Running the network, accountability | In the history and audit log, without a time limit |
+| Actions as an administrator (rules, invitations, approvals) | Your organization's coordinator | Running the network, accountability | In the history and audit log, without a time limit unless your organization sets one |
 | Hourly statistics, only the areas your organization turned on ([below](#statistics-your-organization-may-collect)) | Your organization's coordinator | Statistics for its administrators | As long as your organization sets: 90 days by default, 400 at most |
 | A download of each blocklist your organization uses, which shows your IP address and acequia's version | The host that serves the list | DNS filtering | Whatever that host logs |
 | A download of the list of versions about once a day, and of the new version if it is installed automatically or by command. It shows your IP address and acequia's version, and nothing about you, your device or your organization | The host of the project's releases (GitHub), or the address the computer's administrator set | Telling you about new versions | Whatever that host logs ([GitHub's policy](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)) |
@@ -229,11 +229,22 @@ microphone or list of apps.
 The publisher has no access to any organization's coordinator and cannot
 see, correct or delete anything there.
 
-What an administrator can delete today: deleting your account removes it
-with its devices, their last checks and its group memberships. Entries in
-the change history and the audit log stay. Statistics cannot be deleted
-for one person or device yet: they expire with the retention your
-organization set.
+What the operator of your organization's server can do today:
+
+- **Give you a copy** of everything the coordinator holds about you, as a
+  file (`user export`).
+- **Erase you** (`user erase`): your account, its devices, their last checks
+  and its memberships go, with the statistics about each of your devices. In
+  the change history, the audit log and webhook events your names and your
+  devices' names are replaced by a pseudonym; the random number that
+  identified your account stays, so the record of what happened still makes
+  sense. Statistics added up by group stay until they expire: they hold no
+  name or id, only sums and a rough count of the people behind them. So do backups, server
+  logs and what the organization already sent to other systems, which the
+  operator deletes separately.
+
+Deleting an account in the app, instead of erasing it, leaves your name in
+the history and the audit log.
 
 Depending on where you live, data protection law (the GDPR in the European
 Union, for example) gives you rights of access, correction, deletion,
@@ -261,8 +272,12 @@ What this asks of you, in general:
   ways of monitoring people. With employees, many countries ask for an
   impact assessment, information in advance or an agreement with their
   representatives first.
-- Decide how long you keep what has no automatic limit: the audit log,
-  the change history, revoked devices, your system logs and your backups.
+- Decide how long you keep what has no automatic limit: the audit log and
+  the change history (`[retention]` in the coordinator's configuration sets
+  one), revoked devices, your system logs and your backups.
+- Answer requests for a copy or for erasure with `user export` and `user
+  erase` ([docs/ops/operations.md](docs/ops/operations.md)), and erase again
+  after restoring a backup taken before.
 - Exit nodes show their operator the destinations of other people's
   traffic. Say who runs them.
 
@@ -271,8 +286,8 @@ How long the coordinator keeps things by itself:
 | Data | Kept |
 |---|---|
 | Accounts, groups, devices, revoked devices | Until the account is deleted |
-| Change history and audit log | No limit |
-| Change requests | Until the account that made them is deleted |
+| Change history and audit log | No limit, unless the organization sets one of 30 days or more |
+| Change requests | Until the account that made them is deleted, or the limit of the history |
 | Last device checks | Replaced by the next report |
 | Sign-in in progress | 10 minutes |
 | API activity, with the calling program's address | 90 days |

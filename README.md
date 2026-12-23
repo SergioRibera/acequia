@@ -125,8 +125,10 @@ the same links.
   [containers](docs/ops/containers.md), [configuration
   reference](docs/ops/configuration.md), [TLS proxy](docs/ops/tls-proxy.md),
   [identity providers](docs/ops/providers.md), [upgrade](docs/ops/upgrade.md),
-  [Postgres](docs/ops/postgres.md), [backup and restore](docs/ops/backup.md), [key
-  rotation](docs/ops/key-rotation.md), [metrics](docs/ops/metrics.md),
+  [Postgres](docs/ops/postgres.md), [backup and restore](docs/ops/backup.md),
+  [day-to-day operation](docs/ops/operations.md) (checks, bulk revocation,
+  exports, erasure, retention), [key rotation](docs/ops/key-rotation.md),
+  [metrics](docs/ops/metrics.md),
   [release signing](docs/ops/release-signing.md), [verifying a
   release](docs/ops/verify-release.md),
   [HTTP API](docs/api/README.md).

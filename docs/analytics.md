@@ -355,7 +355,7 @@ gives the controller what these laws ask for:
 | Transparency | §4.2 surfaces; notices ahead of tier C; members read exactly what their device sends |
 | Storage limitation | `retention_days` (default 90, tier B and C at most 90), hourly rows kept 14 days then rolled up, partitions dropped on schedule (§6.4) |
 | Access control and accountability | per-domain role table (§7.2), every read and export audited with actor, dataset, range and breakdown, visible to owners |
-| Rights of the data subject | access: Q22/Q24 on the device, and owners can export one person's tier B rows; erasure (not built): "Borrar datos analíticos de esta persona / este dispositivo" deletes tier B rows of that person or device (tier A aggregates are not personal once `k` applies) |
+| Rights of the data subject | access: Q22/Q24 on the device, and owners can export one person's tier B rows; erasure: `acequia-coordinator user erase` deletes the tier B rows of that person's devices, and rows of devices that no longer exist go within an hour (tier A aggregates and owner buckets stay until `retention_days`, [ops/operations.md](ops/operations.md#what-statistics-keep)); "Borrar datos analíticos de esta persona / este dispositivo" in the app is not built |
 | Employee monitoring | tier B and C are monitoring of employees in most jurisdictions. The app's settings screen says so, recommends a data protection impact assessment and, where applicable, works-council agreement before turning them on. acequia does not decide the lawful basis |
 
 This is a design note, not legal advice.

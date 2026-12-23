@@ -14,8 +14,8 @@ topic you are about to change.
 | [foundations.md](foundations.md) | Product shape, components, addressing, identities and what comes from istmo. | 17 |
 | [policy.md](policy.md) | Cedar, the rules model, the compiler, explain and impact. | 8 |
 | [control-protocol.md](control-protocol.md) | Codec, transport, node sessions, netmap delivery, peers on demand and the frozen 1.0 formats. | 10 |
-| [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 19 |
-| [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 12 |
+| [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 20 |
+| [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 14 |
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 11 |
 | [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 23 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 7 |
@@ -23,7 +23,7 @@ topic you are about to change.
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 13 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 10 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 17 |
-| [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 5 |
+| [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 6 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 9 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
 
@@ -124,6 +124,7 @@ In each table, oldest first.
 | 2026-12-22 | [A replica registering an address removes whoever was registered there](coordinator.md#12-22-a-replica-supersedes-its-previous-run) |
 | 2026-12-13 | [The coordinator service runs with the least identity each OS allows](rejected.md#12-13-the-coordinator-service-runs-with-the) (logged under rejected paths, settled) |
 | 2026-12-22 | [Devices replace their keys by themselves; both keys are proved and no traffic is lost](coordinator.md#12-22-devices-replace-their-keys) |
+| 2026-12-22 | [The command line gets `doctor`, bulk revocation, exports and retention of its records](coordinator.md#12-22-operator-tools) |
 
 ### Administration and integrations
 
@@ -142,6 +143,8 @@ In each table, oldest first.
 | 2026-12-16 | [API tokens and the HTTP admin API (`/api/v1`), part 1 of design/integrations.md; webhooks and SCIM follow](admin-api.md#12-16-api-tokens-and-the-http-admin) |
 | 2026-12-16 | [Webhooks, part 2 of design/integrations.md: an outbox written with each change, leased workers on every replica, Standard Webhooks signatures; payloads are identifiers only unless a webhook asks for full details](admin-api.md#12-16-webhooks-part-2-of-design-integrations) |
 | 2026-12-16 | [The API reads one configured forwarding header](rejected.md#12-16-the-api-reads-one-configured-forwarding) (logged under rejected paths, settled) |
+| 2026-12-22 | [The coordinator's command line is not held to the admin API's reach, on purpose](admin-api.md#12-22-the-command-line-is-the-organization) |
+| 2026-12-22 | [Erasing a person removes the account and leaves a pseudonym in the records](admin-api.md#12-22-erasing-a-person) |
 
 ### Joining and sign-in
 
@@ -277,6 +280,7 @@ In each table, oldest first.
 | 2026-12-22 | [Organization analytics, connectivity, traffic and policy (docs/analytics.md phase 2)](analytics.md#12-22-organization-analytics-connectivity-traffic-and-policy) |
 | 2026-12-22 | [Organization analytics, everything else (docs/analytics.md phase 3): exit nodes, posture, enrollment and identity, inventory and stability, administration and integrations, lock coverage, the relay per replica and per device, Parquet exports, and Q08 to Q12](analytics.md#12-22-organization-analytics-everything-else) |
 | 2026-12-22 | [Members are told every domain collected, each with its own start](analytics.md#12-22-members-are-told-every-domain) |
+| 2026-12-22 | [Erasing a person deletes their devices' rows; totals and owner buckets only expire](analytics.md#12-22-what-an-erasure-reaches) |
 
 ### Releases, packaging and CI
 

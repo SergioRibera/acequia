@@ -86,7 +86,10 @@ Text formats (links, codes, tokens, keys, webhook JSON) follow the same
 spirit: links ignore unknown query keys, so a `v=1` link may gain
 optional keys; nothing else may change. Webhook payloads may gain JSON
 fields (receivers must ignore unknown fields, docs/api/README.md) but
-never lose or rename one.
+never lose or rename one. The JSON of `acequia-coordinator export` and
+`user export` ([ops/operations.md](ops/operations.md#exports)) may gain keys
+within its `version`, never lose, rename or change one; anything else moves
+`version`.
 
 ## 3. What a receiver does with something newer
 

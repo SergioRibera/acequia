@@ -8,6 +8,7 @@ with the node (`acequia-node`: `acequia-service` and the command line, no
 graphics libraries), and phones with the Android app.
 
 Related: [configuration.md](configuration.md) (every key),
+[operations.md](operations.md) (`doctor` after installing, and daily work),
 [tls-proxy.md](tls-proxy.md) (the public web endpoint),
 [providers.md](providers.md) (sign-in), [upgrade.md](upgrade.md),
 [backup.md](backup.md), [metrics.md](metrics.md),

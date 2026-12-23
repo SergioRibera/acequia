@@ -217,5 +217,8 @@ refused while one exists).
 - [ ] `backup verify` on every backup, alerting on failure.
 - [ ] `org.key` also stored offline, twice.
 - [ ] A restore rehearsed on a scratch host at least once a release.
+- [ ] `acequia-coordinator doctor --backups <dir>` in the monitoring, for the
+      age of the newest backup ([operations.md](operations.md)).
+- [ ] People erased since the backup are erased again after a restore.
 - [ ] Incident notes record revocations, so they can be repeated after a
       restore.
