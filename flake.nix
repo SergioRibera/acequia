@@ -611,7 +611,8 @@
           # Devshell: Rust toolchain and cargo tooling, the desktop shell's
           # wayland/x11 libraries, the databases the coordinator supports and
           # the tools zudp's tunnel benchmark compares against.
-          devShells.default = pkgs.mkShell {
+          devShells.default = pkgs.mkShell (
+          {
             packages = with pkgs; [
               toolchain
               rust-analyzer
@@ -623,6 +624,17 @@
               typos
               actionlint
               pkg-config
+              # Skia text rendering of the Freya UI.
+              fontconfig
+              freetype
+              # Coordinator storage backends.
+              sqlite
+              postgresql
+              # Android tooling normally comes from Android Studio / a Docker image.
+              # iOS builds require Xcode + xcodegen on a macOS host.
+            ]
+            # macOS has its own frameworks and none of these tools.
+            ++ lib.optionals stdenv.hostPlatform.isLinux [
               libGL
               wayland
               libxkbcommon
@@ -630,12 +642,6 @@
               libXcursor
               libXrandr
               libXi
-              # Skia text rendering of the Freya UI.
-              fontconfig
-              freetype
-              # Coordinator storage backends.
-              sqlite
-              postgresql
               # Network debugging and tunnel benchmarks.
               iperf3
               iproute2
@@ -645,9 +651,9 @@
               wireguard-tools
               wireguard-go
               boringtun
-              # Android tooling normally comes from Android Studio / a Docker image.
-              # iOS builds require Xcode + xcodegen on a macOS host.
             ];
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             LD_LIBRARY_PATH = lib.makeLibraryPath (
               with pkgs;
               [
@@ -663,7 +669,7 @@
                 freetype
               ]
             );
-          };
+          });
 
           # Android: the default shell plus the SDK (platform 34, its
           # android.jar, which the build script of Freya's `mundy` reads), the
