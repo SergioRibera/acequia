@@ -1,6 +1,8 @@
 //! Full-screen states: a screen that cannot load says why, from the
 //! service's status first, and offers the action that fixes it.
 
+use std::time::{Duration, Instant};
+
 use acequia::backend::mock::{DemoNetwork, Fault, MockConfig, Scenario};
 use acequia::backend::{Connection, SessionEnd};
 use acequia::ui::nav::{Route, Tab};
@@ -42,16 +44,24 @@ fn connecting_shows_the_button_working() {
     let mut h = Harness::with(dns(FormFactor::Tray), |b| {
         b.with_world(|w| w.connection(Connection::Disconnected));
         b.inject(Some(Fault::WhileDisconnected));
-        b.set_latency(std::time::Duration::from_millis(200));
+        b.set_latency(Duration::from_millis(200));
     });
-    h.wait(300);
+    wait_for(&mut h, "Trabajo");
     // Long enough to look at the button on a busy machine.
-    h.backend.set_latency(std::time::Duration::from_secs(1));
+    h.backend.set_latency(Duration::from_secs(5));
     h.click("Conectar");
-    assert!(h.has("Conectando"), "{:?}", h.texts());
-    h.backend.set_latency(std::time::Duration::ZERO);
-    h.wait(2_500);
-    assert!(h.has("Filtro DNS"), "{:?}", h.texts());
+    wait_for(&mut h, "Conectando");
+    h.backend.set_latency(Duration::ZERO);
+    wait_for(&mut h, "Filtro DNS");
+}
+
+/// Waits until `text` is on screen, however busy the machine is.
+fn wait_for(h: &mut Harness, text: &str) {
+    let patience = Instant::now() + Duration::from_secs(40);
+    while !h.has(text) {
+        assert!(Instant::now() < patience, "no {text}: {:?}", h.texts());
+        h.wait(20);
+    }
 }
 
 #[test]
