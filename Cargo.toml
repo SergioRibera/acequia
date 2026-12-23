@@ -447,5 +447,6 @@ istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "
 # zudp main until its next release: an engine whose socket receiver is dropped while
 # peers keep sending drops their frames instead of spinning (stopping a server in process).
 # Relayed peers are probed at the addresses they reported, and IK replies complete a dial
-# whichever address of the peer they come from.
-zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "318bf79fd89e66f2162ac3c97277fed1a7959059" }
+# whichever address of the peer they come from.  Relays of different replicas hand each
+# other the frames of their clients.
+zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "0a873ca712eb48e22152d3e86016ec0497912ff1" }
