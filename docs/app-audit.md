@@ -224,7 +224,7 @@ run. Rendering would be software-only (Freya has no iOS GPU driver).
     `AdminError`, is lost. **This matches "join screen did not show
     coordinator errors".**
 - **Cross-thread wakes.** Only timers were moved to the thread-and-oneshot
-  `sleep` (`backend.rs:244-259`, commit d50611f).
+  `sleep` (`backend.rs:244-259`, commit ce0677f).
   - The UI still awaits futures woken from other threads: the events channel
     (`shell.rs:276-294`), the theme and link feeds (`shell.rs:194-231`) and
     every istmo plugin future in `platform.rs`.

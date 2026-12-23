@@ -2,7 +2,8 @@
 
 Rendered from the real interface by `tests/screens.rs` (freya-testing,
 headless, Inter Display, 2x like the Penpot exports) on the mock backend.
-Each file is named after the Penpot board it reproduces; the board lives in
+The images are not in the repository: the command below writes them here, where
+Git ignores them. Each file is named after the Penpot board it reproduces; the board lives in
 the **acequia** file (see `design/UX.md`).
 
 ```bash

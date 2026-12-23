@@ -14,6 +14,9 @@ ios/*.xcodeproj/
 ios/build/
 ios/DerivedData/
 
+# Rendered by the screen tests (design/screens/app/README.md)
+design/screens/**/*.png
+
 # Nix result symlinks
 result
 result-*

@@ -1,6 +1,6 @@
 # Production readiness for 1.0 (2026-12-21)
 
-Read-only review of what stands between today's tree (`970a885`, version
+Read-only review of what stands between today's tree (`092f7eb`, version
 `0.1.0`) and a 1.0 people can run in production. Sources: AGENTS.md (status)
 and the [decision log](decisions/README.md) (every "Known limits", "Not done", "Not measured", "Not
 verified on a device" and "untested" note), docs/design.md ("Gaps in the
