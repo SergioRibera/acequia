@@ -572,14 +572,19 @@ async fn subscribers_get_a_snapshot_then_changes() {
     .unwrap();
     let admin = Caller::new(&UserId::from_uid(0), true);
     let _ = blocking(move || handler.handle(&admin, &request)).await;
-    let event = blocking(move || events.recv_timeout(Duration::from_secs(5)))
-        .await
-        .unwrap()
-        .expect("a state event");
-    let Event::State(status) = event else {
-        panic!("{event:?}")
-    };
-    assert!(!status.preferences.accept_dns);
+    // The service may tell about its own connection attempts before.
+    blocking(move || {
+        loop {
+            let event = events
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .expect("a state event with the change");
+            if matches!(&event, Event::State(status) if !status.preferences.accept_dns) {
+                break;
+            }
+        }
+    })
+    .await;
 
     daemon.shutdown().await;
 }
