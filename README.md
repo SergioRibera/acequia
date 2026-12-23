@@ -1,284 +1,183 @@
-# acequia
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/logo/final/acequia-horizontal-dark.svg">
+    <img src="design/logo/final/acequia-horizontal.svg" alt="acequia" width="320">
+  </picture>
+</p>
 
-Self-hosted, open source mesh VPN with policy-driven access and DNS filtering
+<p align="center">
+  <b>A private network for all your devices, on your own server.</b><br>
+  Open source mesh VPN with access rules, exit nodes and DNS filtering.
+</p>
 
-Multi-platform application built on
-[istmo](https://github.com/SergioRibera/istmo) (platform layer) and
-[zudp](https://github.com/OxidShell/zudp) (transport), both taken from git
-revisions pinned in `Cargo.toml`: one Rust crate drives the desktop app, the client service and the Android
-app (see [Platforms](#platforms) for what is supported).
+<p align="center">
+  <a href="#get-started">Get started</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
 
-Author: Sergio Ribera <contact@sergioribera.rs>
-License: MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT),
-[LICENSE-APACHE](LICENSE-APACHE); third-party notices ship with every
-package as `THIRD-PARTY-NOTICES.html`, `just notices` writes them).
-Security reports: [SECURITY.md](SECURITY.md). Privacy policy:
-[PRIVACY.md](PRIVACY.md). Help: [SUPPORT.md](SUPPORT.md). Contributing:
-[CONTRIBUTING.md](CONTRIBUTING.md).
+acequia connects your laptops, phones and servers as if they were on the same
+local network, wherever they are. Devices talk **directly to each other**,
+encrypted, without opening ports. You decide who can reach what, and nothing
+depends on somebody else's cloud: the server that coordinates the network is
+yours.
 
-**Nothing has been released yet.** The version is `0.1.0`; the install
-commands and release links below work once the first release exists. What
-is missing for 1.0 is in
-[docs/production-readiness.md](docs/production-readiness.md).
+If you know Tailscale, it is the same idea, with every piece open source and
+self-hosted.
+
+<table>
+  <tr>
+    <td width="25%"><img src="docs/images/network.webp" alt="The app's main screen: connected, with the list of devices, whether each is reached directly or through the relay, and its latency"></td>
+    <td width="25%"><img src="docs/images/rules.webp" alt="Access rules: one blocks contractors from the production database, another lets developers use SSH and HTTPS on the build servers in working hours"></td>
+    <td width="25%"><img src="docs/images/exit-node.webp" alt="Choosing the exit node that internet traffic goes through"></td>
+    <td width="25%"><img src="docs/images/dns.webp" alt="The DNS filter: how many lookups were blocked in a day and the latest blocked names"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Your devices</b></td>
+    <td align="center"><b>Who reaches what</b></td>
+    <td align="center"><b>Exit nodes</b></td>
+    <td align="center"><b>DNS filter</b></td>
+  </tr>
+</table>
+
+<p align="center"><sub>The app with sample data. It is the same on the desktop and on Android, in English and Spanish.</sub></p>
+
+> [!IMPORTANT]
+> **acequia is new and has no release yet.** The download commands below start
+> working with the first one; until then, [build it from source](#build-from-source).
+> It has not had an external security audit.
+
+## What it does
+
+- **Direct connections.** Devices find a way to each other through home
+  routers and firewalls. When there is none, traffic goes through your server,
+  still encrypted end to end.
+- **Access rules.** Nothing is reachable until a rule allows it. Rules use
+  people, groups and devices, and can ask for working hours, an encrypted
+  disk or an updated system.
+- **Exit nodes.** Send all your internet traffic through one of your servers. An
+  optional switch blocks the internet if that server becomes unavailable.
+- **DNS.** Every device gets a name, such as `laptop.corp.example`. Ads,
+  trackers or any list you choose are blocked per group.
+- **Easy to join.** An invitation link or QR code is enough. People can also
+  sign in with your identity provider (OpenID Connect or OAuth 2.0).
+- **Made to be administered.** Approvals, history of changes, statistics
+  (off by default), an HTTP API and webhooks.
+
+## How it works
+
+```mermaid
+flowchart LR
+    C["<b>Coordinator</b><br/>your server"]
+    A["Laptop"]
+    B["Phone"]
+    D["Server"]
+    A <==>|"encrypted, direct"| B
+    A <==>|"encrypted, direct"| D
+    C -.->|"who is who, and the rules"| A
+    C -.-> B
+    C -.-> D
+```
+
+There are three programs:
+
+| Program | Where it goes | What it does |
+|---|---|---|
+| `acequia-coordinator` | A server with a public address | Knows the devices, people and rules. Relays traffic only when two devices cannot connect directly |
+| `acequia` | Computers and phones | The app |
+| `acequia-node` | Servers without a screen | The same client, from the command line |
+
+If the coordinator goes down, devices that are already connected keep talking
+to each other.
+
+## Get started
+
+You need a Linux server that receives UDP ports **7447** and **7448**.
+
+**1. Say what your network is called.** On the server, before installing,
+create `/etc/acequia-coordinator/config.toml`:
+
+```toml
+[org]
+name = "My network"
+domain = "corp.example.net"           # your devices' names end in this; it cannot be changed later
+
+[invite]
+endpoints = ["vpn.example.net:7447"]  # the server's public address
+```
+
+**2. Install the coordinator** and read your invitation, which makes you the
+owner:
+
+```sh
+curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh -s -- coordinator
+sudo cat /var/lib/acequia-coordinator/setup-link
+```
+
+**3. Join your devices.** Install the app and open the invitation in it:
+
+```sh
+curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh
+```
+
+On a server without a screen:
+
+```sh
+curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh -s -- node
+acequia login '<invitation>'
+```
+
+That invitation works once. For the next devices and people, create more in
+the app, under Admin > Invitations.
+
+Before other people depend on it, [back up the coordinator's
+keys](docs/ops/backup.md): they cannot be recreated. The whole installation is
+in the [installation guide](docs/ops/install.md); there are also [container
+images](docs/ops/containers.md).
 
 ## Platforms
 
-| Platform | Status | What that means |
-|---|---|---|
-| Linux (x86_64, aarch64): client, node, coordinator | **Supported** | Built, installed and tested on every release ([docs/ops/install.md](docs/ops/install.md#supported-distributions)). The coordinator on SQLite or Postgres. |
-| Android | **Supported** | APKs and `.aab` on every release. |
-| macOS (Apple silicon) | **Preview** | Built, packaged and compile-checked; never run in production. |
-| Windows (x86_64) | **Preview** | Built, packaged and compile-checked; never installed or run in production. |
-| iOS | **Not available** | Does not compile (see below). |
+| Platform | Status |
+|---|---|
+| Linux (x86_64, aarch64) | **Supported**: `.deb`, `.rpm` and Arch packages |
+| Android | **Supported**: APK |
+| macOS (Apple silicon) | **Preview**: it builds, but has never been run. Unsigned |
+| Windows (x86_64) | **Preview**: it builds, but has never been run. Unsigned |
+| iOS | Not available yet |
 
-What "preview" means today (from the [decision log](docs/decisions/README.md)):
+What is missing in the previews is in the [installation
+guide](docs/ops/install.md#platform-status), and what is missing for 1.0 in
+[production readiness](docs/production-readiness.md).
 
-- **Runtime untested.** The client service, the app and the coordinator
-  build and pass clippy for macOS and Windows, but the tunnel device,
-  routes, system DNS (resolver files, NRPT), launchd and the Windows
-  service manager, the socket bypass for exit nodes, pf anchors and the
-  Wintun driver have never run there (["Runtime on macOS and
-  Windows is untested"](docs/decisions/data-plane.md#12-15-the-client-service-uses-istmo-vpns),
-  ["Not installed on Windows"](docs/decisions/releases.md#12-15-windows-bundles-ship-the-signed-wintun)).
-- **Posture reports only the client version** on macOS and Windows: no
-  disk encryption, firewall or OS-update check, so a rule that requires
-  them denies every Mac and Windows device ([service relay
-  entry](docs/decisions/client-service.md#12-15-the-service-relays-the-admin-api)).
-- **Windows refuses to be an exit node** (`exit.enabled` is a
-  configuration error): its NAT has none of the guards Linux and macOS
-  install ([Node hardening](docs/decisions/client-service.md#12-15-node-hardening)). macOS exit serving (`pf`) only
-  builds.
-- **Key files on Windows** are meant to be readable by their owner,
-  `SYSTEM` and administrators only (istmo's `private_files` sets the ACL),
-  but that code has never run there. The Windows coordinator is
-  preview-only and requires the explicit preview opt-in documented in
-  [docs/ops/install.md](docs/ops/install.md#windows-coordinator-preview).
-- **Installers are unsigned.** The project has no Apple or Windows
-  certificates and none are planned for now, so Gatekeeper and SmartScreen
-  warn. The workflow can sign: macOS `.pkg`s are signed and notarized
-  and Windows installers Authenticode-signed only when the release had
-  the certificates; the release notes say which
-  ([docs/ops/release-signing.md](docs/ops/release-signing.md)).
+## Build from source
 
-**iOS is not available.** The app does not compile for iOS until Freya
-stops depending on `rfd` there ([docs/upstream.md](docs/upstream.md),
-"Freya: no rfd on iOS"); the packet tunnel extension was never built or
-run on a device. No iOS build is released.
-
-## Install
-
-One command picks the right package for your system (`.deb`, `.rpm` or
-Arch package on Linux, `.pkg` on macOS), checks it against the release's
-`SHA256SUMS` and installs it ([how to verify more than
-that](docs/ops/verify-release.md)). The services are registered and started by
-the package itself.
+With [Nix](https://nixos.org) (flakes enabled):
 
 ```sh
-# Desktop client: the app (tray) and the privileged acequia-service.
-curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh
-
-# Headless node for servers: acequia-service and the acequia command line, no GUI.
-curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh -s -- node
-
-# Coordinator: the control plane of your network.
-curl -fsSL https://github.com/SergioRibera/acequia/releases/latest/download/install.sh | sh -s -- coordinator
+git clone https://github.com/SergioRibera/acequia && cd acequia
+nix build .#acequia-coordinator   # or .#acequia-node, .#acequia
 ```
 
-macOS and Windows are **preview** builds ([Platforms](#platforms)); the
-install scripts say so before they download anything.
-Windows (PowerShell, as an administrator for the MSI):
-
-```powershell
-iwr https://github.com/SergioRibera/acequia/releases/latest/download/install.ps1 -OutFile install.ps1
-.\install.ps1 client   # or node, coordinator
-```
-
-Options: `--version vX.Y.Z`, `--format deb|rpm|archlinux|pkg|msi|nsis`,
-`--list`, `--uninstall`. Android: the APKs on the release page.
-
-**First steps.** The coordinator creates its organization the first time
-it starts (domain from `org.domain` in
-`/etc/acequia-coordinator/config.toml`, `acequia.internal` otherwise; its
-keys and SQLite database in `/var/lib/acequia-coordinator`) and writes a
-one-use invite for the first owner to an owner-only file (the log only says where; the invite is a secret and is never logged):
+To look at the app without a network, on sample data:
 
 ```sh
-sudo cat /var/lib/acequia-coordinator/setup-link
-# or, with the service's paths:
-sudo env XDG_CONFIG_HOME=/etc XDG_STATE_HOME=/var/lib acequia-coordinator setup-link
+nix develop -c env ACEQUIA_BACKEND=mock just run
 ```
-
-`setup-link --new` issues a fresh owner invite when the first one
-expired; it writes the database, so run it as the service runs, not as
-root against the SQLite file:
-`sudo systemd-run --pty --wait -p DynamicUser=yes -p StateDirectory=acequia-coordinator -E XDG_CONFIG_HOME=/etc -E XDG_STATE_HOME=/var/lib /usr/bin/acequia-coordinator setup-link --new`.
-
-List the coordinator's public address in `invite.endpoints` to get a
-link; without it the file holds the code, the coordinator key and the
-`acequia login` command to type. On a node (or the client),
-`acequia login '<link>'` registers the device; the desktop app opens
-the same links.
 
 ## Documentation
 
-- Operators: [install](docs/ops/install.md),
-  [containers](docs/ops/containers.md), [configuration
-  reference](docs/ops/configuration.md), [TLS proxy](docs/ops/tls-proxy.md),
-  [identity providers](docs/ops/providers.md), [people and groups from a
-  directory (SCIM)](docs/ops/scim.md), [upgrade](docs/ops/upgrade.md),
-  [Postgres](docs/ops/postgres.md), [backup and restore](docs/ops/backup.md),
-  [testing on real networks](docs/ops/field-test.md),
-  [day-to-day operation](docs/ops/operations.md) (checks, bulk revocation,
-  exports, erasure, retention), [key rotation](docs/ops/key-rotation.md),
-  [metrics](docs/ops/metrics.md),
-  [release signing](docs/ops/release-signing.md), [verifying a
-  release](docs/ops/verify-release.md),
-  [HTTP API](docs/api/README.md).
-- Users and admins: [joining](docs/user/join.md), [exit
-  nodes](docs/user/exit-nodes.md), [several networks](docs/user/networks.md),
-  [administering](docs/user/admin.md), [when something does not
-  work](docs/user/troubleshooting.md).
-- Security: [threat model](docs/threat-model.md), [SECURITY.md](SECURITY.md).
-- Project: [changelog](CHANGELOG.md), [release
-  policy](docs/release-policy.md), [compatibility](docs/compatibility.md),
-  [code of conduct](CODE_OF_CONDUCT.md).
-- Design: [docs/design.md](docs/design.md), [decision
-  log](docs/decisions/README.md).
+| I want to... | |
+|---|---|
+| **Use it** | [Join a network](docs/user/join.md) · [Exit nodes](docs/user/exit-nodes.md) · [Several networks](docs/user/networks.md) · [When something does not work](docs/user/troubleshooting.md) |
+| **Administer a network** | [People, devices and rules](docs/user/admin.md) · [Sign-in providers](docs/ops/providers.md) · [Directory (SCIM)](docs/ops/scim.md) · [HTTP API](docs/api/README.md) |
+| **Run the server** | [Install](docs/ops/install.md) · [Containers](docs/ops/containers.md) · [Configuration](docs/ops/configuration.md) · [TLS proxy](docs/ops/tls-proxy.md) · [Postgres](docs/ops/postgres.md) · [Backup](docs/ops/backup.md) · [Upgrade](docs/ops/upgrade.md) · [Day to day](docs/ops/operations.md) · [Metrics](docs/ops/metrics.md) · [Key rotation](docs/ops/key-rotation.md) · [Test on real networks](docs/ops/field-test.md) |
+| **Check its security** | [Security policy](SECURITY.md) · [Threat model](docs/threat-model.md) · [Verify a download](docs/ops/verify-release.md) · [Privacy](PRIVACY.md) |
+| **Change the code** | [Contributing](CONTRIBUTING.md) · [Development](docs/development.md) · [Design](docs/design.md) · [Decisions](docs/decisions/README.md) · [Compatibility](docs/compatibility.md) · [Releases](docs/release-policy.md) · [Release signing](docs/ops/release-signing.md) |
 
-## Selected features
+Questions and problems: [SUPPORT.md](SUPPORT.md). Changes in each version:
+[CHANGELOG.md](CHANGELOG.md). [Code of conduct](CODE_OF_CONDUCT.md).
 
-- Archetype: `app`
-- Platforms: Linux and Android supported; macOS and Windows preview; iOS
-  not available ([Platforms](#platforms))
-- CI: github-actions 
-- Plugins: AppLifecycle DeepLinks istmo-opener 
-- UI framework: `freya` (see `src/app.rs`)
-- Desktop packaging: nix-bundle-app (`nix build .#bundles`, every product and format of `nix/targets.nix` for the host)
-- Publish targets: github-release 
+## License
 
-Rust: 1.95 or newer ([release policy](docs/release-policy.md#rust-version));
-development uses the toolchain `rust-toolchain.toml` and the flake pin.
-
-## Quickstart
-
-```sh
-cargo build         # also runs build.rs: Kotlin / Swift glue, istmo doctor
-git add Cargo.lock   # Nix builds and releases read the locked versions
-just run            # desktop shell
-just build-android  # debug APK (Gradle runs cargo for every ABI)
-just build-ios      # xcodegen + simulator build; fails today (docs/upstream.md)
-just bundle-desktop # deb/rpm/arch/pkg installers of every product via nix-bundle-app
-```
-
-## How it fits together
-
-- `istmo.toml` is the single source of truth for the app id, name,
-  version, icon and minimum OS versions.
-- `build.rs` (`istmo_build::emit()`) runs on every cargo build with the
-  `gui` feature. It reads
-  `istmo.toml` and the manifest of every istmo plugin crate the app
-  depends on, and generates the native glue: dispatchers, codecs and an
-  `IstmoPluginRegistry` that registers every plugin backend. Warnings
-  prefixed `istmo doctor:` point at setup mistakes.
-- `src/lib.rs` declares the runtime (`istmo::runtime!`) and the
-  `#[istmo::mobile_app]` entry point. Plugin crates are wired
-  automatically; built-in `istmo::plugins` clients are listed there.
-- `src/app.rs` holds the shared app state and UI.
-- `src/main.rs` + `src/desktop.rs` run the same app on an in-process runtime;
-  plugins with a desktop backend run in-process, calls to the others fail
-  with a log line until you emulate them.
-- Features: `gui` (the app) and `cli` (`src/cli`, the command line of the
-  client service, desktop only); both by default. `acequia` opens the app,
-  `acequia <command>` (`acequia --help`) runs a command. A server or
-  headless build is `cargo build --no-default-features --features cli`
-  and links no graphics stack; phones build `gui`. On Windows the command
-  line is `acequia.exe` (console) and the app `acequia-app.exe` (no
-  console window, `src/bin/acequia-app.rs`).
-- `android/` is a plain Gradle project. The `io.github.sergioribera.istmo`
-  plugin builds the crate for every ABI, links the plugins' Kotlin sources,
-  manifests and dependencies, and applies `[app]`. The launcher activity is
-  `rs.sergioribera.acequia.AcequiaActivity`, a subclass of istmo's
-  `IstmoGameActivity`.
-  The repo ships no Gradle wrapper: run `gradle wrapper` once in
-  `android/`, and `./gradlew istmoDoctor` to check the toolchain.
-- `ios/` is an xcodegen project. Run one `cargo build` (or `cargo check`)
-  before `xcodegen generate`: it writes `ios/AcequiaApp/istmo-plugins.yml`
-  (plugin sources, app identity, link settings, the cargo pre-build phase)
-  and `ios/.istmo/`. `main.swift` is `IstmoApp.run()`.
-
-Adding a plugin crate is a `cargo add istmo-<plugin>`: the next build
-wires its client in Rust and registers its native backend.
-
-## Releases
-
-Three desktop products, each a native installer that registers and
-starts its service:
-
-| Product | Contents | Linux (supported) | macOS (preview) | Windows (preview) |
-|---|---|---|---|---|
-| `acequia` (client) | `acequia` (app and command line), `acequia-service` | deb, rpm, Arch | pkg | msi, nsis |
-| `acequia-node` | `acequia` (command line only), `acequia-service`, no GUI library | deb, rpm, Arch | pkg | msi, nsis |
-| `acequia-coordinator` | `acequia-coordinator` | deb, rpm, Arch | pkg | msi, nsis |
-
-Linux: x86_64 and aarch64; macOS: Apple silicon (nixpkgs dropped
-x86_64-darwin); Windows: x86_64, cross-built from Linux with the MSVC SDK
-(`nix/windows.nix`). The client and the node ship the same service and
-conflict with each other. Android ships per-ABI and universal APKs and a
-Play Store `.aab`. macOS and Windows are preview builds and iOS is not
-released ([Platforms](#platforms)).
-
-`nix/targets.nix` lists what gets built: products and formats per system,
-and the Android ABIs. `nix run .#matrix` turns it into the matrix
-`.github/workflows/release.yml` fans out over, and `.#install-scripts`
-writes `install.sh` / `install.ps1` from the file names of every system's
-bundles (nix-bundle-app's multi-product install scripts), so shipping a
-new format is a change to that file only. `nix/package.nix` builds each
-product from cargo steps: the client builds `acequia` with the `gui` and
-`cli` features, the node with `cli` alone (no GUI library), and Windows a
-console `acequia.exe` plus the windowed `acequia-app.exe`.
-
-Pushing a `v*` tag (its version must match `Cargo.toml`), or running the
-workflow by hand with a tag:
-
-- builds every product's installers with Nix and nix-bundle-app on each
-  system (Linux x86_64 and aarch64, macOS on Apple silicon, Windows from
-  Linux), through the attic cache at `cache.sergioribera.rs`;
-- builds the APKs and the `.aab` in the Android dev shell
-  (`nix develop .#android`);
-- signs when the secrets exist, and ships unsigned otherwise (every
-  secret and what happens without it:
-  [docs/ops/release-signing.md](docs/ops/release-signing.md)):
-  `ANDROID_KEYSTORE_B64` / `ANDROID_STORE_PASSWORD` / `ANDROID_KEY_ALIAS` /
-  `ANDROID_KEY_PASSWORD` (release keystore; without it the debug key),
-  `APPLE_CERTIFICATE_P12_BASE64` / `APPLE_CERTIFICATE_PASSWORD` (Developer
-  ID Application, the `.app` inside each `.pkg`),
-  `APPLE_INSTALLER_CERTIFICATE_P12_BASE64` /
-  `APPLE_INSTALLER_CERTIFICATE_PASSWORD` (Developer ID Installer, the
-  `.pkg`), `APPLE_API_ISSUER_ID` / `APPLE_API_KEY_ID` /
-  `APPLE_API_KEY_P8_BASE64` (notarization), `WINDOWS_CERTIFICATE_PFX_BASE64`
-  / `WINDOWS_CERTIFICATE_PASSWORD` (Authenticode), `GPG_PRIVATE_KEY` /
-  `GPG_PASSPHRASE` (`SHA256SUMS.asc`); `ATTIC_TOKEN` pushes to the cache;
-- publishes the GitHub release with the installers, `install.sh`,
-  `install.ps1`, one CycloneDX SBOM per product, `SHA256SUMS`, a build
-  provenance attestation of every file, notes from git-cliff (`cliff.toml`; a
-  hand-written `release-notes/<tag>.md` wins), the platform status and
-  install section of `.github/release-notes.md`, which also says which
-  platforms shipped unsigned, and `latest.json`: every
-  file with product, platform, arch, kind, size and sha256, which installed
-  clients read to tell about (and, if an administrator wants, install) new
-  versions; signed as `latest.json.sig` with `UPDATE_SIGNING_KEY`, whose
-  public half (`UPDATE_PUBLIC_KEY`) is compiled into them. Tags with a `-` are
-  pre-releases.
-
-The workflow has never run on GitHub.
-
-## Continuous integration
-
-`.github/workflows/ci.yml` runs `just lint`, the tests in four groups,
-the coordinator on Postgres, the end-to-end tests in network namespaces,
-clippy for the Android targets and the debug APK, `cargo deny` and the
-third-party notices, the fuzz targets' build, every Linux installer with
-the install scripts (`nix build .#bundles .#install-scripts`) and
-actionlint. macOS and Windows get clippy and the platform-neutral tests
-only, labelled preview; nothing builds the iOS app. Releases fire on `v*`
-tags.
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer.
+Made by Sergio Ribera.

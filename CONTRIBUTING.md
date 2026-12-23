@@ -10,6 +10,7 @@ pull request. Behaviour in the project's spaces follows the
 Open an issue first and say what you want to change and why. Read:
 
 - [docs/design.md](docs/design.md), the architecture;
+- [docs/development.md](docs/development.md), how it builds and releases;
 - the file of your topic in the [decision log](docs/decisions/README.md),
   and [what was already rejected](docs/decisions/rejected.md);
 - [docs/production-readiness.md](docs/production-readiness.md), what is
