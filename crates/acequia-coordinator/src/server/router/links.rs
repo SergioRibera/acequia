@@ -213,25 +213,32 @@ impl State {
     /// Queues `message` on the link to `replica`. A full or closed queue
     /// drops the link; says whether the message was queued.
     pub(super) fn send(&mut self, replica: ReplicaId, message: ReplicaMessage) -> bool {
-        let Some(&peer) = self.replicas.get(&replica) else {
-            return false;
-        };
-        let queued = self
-            .links
-            .get(&peer)
-            .is_some_and(|link| link.out.try_send(message).is_ok());
-        if !queued {
-            tracing::warn!(%replica, "replica link queue full; dropping the link");
-            self.drop_link(peer);
-        }
-        queued
+        self.replicas
+            .get(&replica)
+            .copied()
+            .is_some_and(|peer| self.send_to(peer, message))
     }
 
-    /// Queues `message` on every identified link.
+    /// [`State::send`] on the link with `peer`.
+    fn send_to(&mut self, peer: PeerAddr, message: ReplicaMessage) -> bool {
+        let Some(link) = self.links.get(&peer) else {
+            return false;
+        };
+        if link.out.try_send(message).is_ok() {
+            return true;
+        }
+        tracing::warn!(replica = ?link.replica, "replica link queue full; dropping the link");
+        self.drop_link(peer);
+        false
+    }
+
+    /// Queues `message` on every link, after its hello. A link whose other
+    /// side did not say who it is yet gets it too: the hello it was sent
+    /// may already miss what `message` says.
     pub(super) fn broadcast(&mut self, message: &ReplicaMessage) {
-        let replicas: Vec<ReplicaId> = self.replicas.keys().copied().collect();
-        for replica in replicas {
-            self.send(replica, message.clone());
+        let peers: Vec<PeerAddr> = self.links.keys().copied().collect();
+        for peer in peers {
+            self.send_to(peer, message.clone());
         }
     }
 
@@ -432,5 +439,30 @@ mod tests {
             ReplicaMessage::Endpoints(PeerEndpoints { peer, endpoints })
                 if *peer == devices[0] && *endpoints == last
         )));
+    }
+
+    /// A session that attaches between this replica's hello and the other's
+    /// is in neither: it is announced after the hello.
+    #[test]
+    fn a_link_hears_of_sessions_from_before_the_other_side_said_who_it_is() {
+        let router = Router::new(ReplicaId([1; 16]));
+        let (inbox, _input) = mpsc::channel::<Input>(8);
+        let device = DeviceId::random(OrgId::from([7; 32])).unwrap();
+        let (out, mut queue) = mpsc::channel(LINK_QUEUE);
+        let peer = PeerAddr::Direct("192.0.2.9:7447".parse().unwrap());
+        router.link_up(peer, out, Arc::new(LinkEndpoints::default()));
+        router.attach(
+            device,
+            SessionId(1),
+            Arc::new(Mailbox::new(inbox.downgrade())),
+        );
+        let ReplicaMessage::Hello { sessions, .. } = queue.try_recv().unwrap() else {
+            panic!("the hello goes first");
+        };
+        assert_eq!(sessions.len(), 0);
+        let ReplicaMessage::Sessions { attached, .. } = queue.try_recv().unwrap() else {
+            panic!("the session is not announced");
+        };
+        assert_eq!(attached[0].device, device);
     }
 }
