@@ -12,9 +12,9 @@ use crate::backend::{
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
     Action, AddLink, Banner, Btn, CardMode, ChipItem, ChipTone, ConfirmDialog, EmptyState, NavRow,
-    ResultRow, RuleCard, SearchField, Snack, StackHeader, TextField, TileTone, Tone, Trailing,
-    action_bar, avatar, card, device_icon, hint, keyed, lead, line, meta, modal, rows, section,
-    sentence, status_mark, text, tile,
+    ResultEnd, ResultRow, RuleCard, SearchField, Snack, StackHeader, TextField, TileTone, Tone,
+    Trailing, action_bar, avatar, card, device_icon, hint, keyed, lead, line, meta, modal, rows,
+    section, sentence, status_mark, text, tile,
 };
 use crate::ui::nav::Route;
 use crate::ui::store::{Load, Store, run, use_backend, use_load, use_pages, use_store};
@@ -1542,6 +1542,7 @@ impl Component for IdentityScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
+        let editable = use_backend().offers(Feature::EditIdentityProviders);
         let identity = use_load(|b| b.identity());
         let mut invites = use_state(|| true);
         let body = loaded(
@@ -1553,11 +1554,24 @@ impl Component for IdentityScreen {
                     .providers
                     .iter()
                     .map(|pr| {
-                        ResultRow::new(IconName::Key, pr.name.clone(), pr.detail.clone())
-                            .on_press(move || store.go(Route::NewProvider))
-                            .into_element()
+                        let row = ResultRow::new(IconName::Key, pr.name.clone(), pr.detail.clone());
+                        if editable {
+                            row.on_press(move || store.go(Route::NewProvider))
+                        } else {
+                            row.end(ResultEnd::Nothing)
+                        }
+                        .into_element()
                     })
                     .collect();
+                if !editable {
+                    if items.is_empty() {
+                        return vec![lead(t!("admin-no-providers"), p).into_element()];
+                    }
+                    return vec![
+                        rows(p, items).into_element(),
+                        hint(t!("admin-providers-are-set-on-the-server"), p).into_element(),
+                    ];
+                }
                 items.push(
                     NavRow::new(
                         IconName::Ticket,
@@ -1579,15 +1593,15 @@ impl Component for IdentityScreen {
                 ]
             },
         );
-        page(
-            StackHeader::new(t!("admin-identity"), store.back_action()).action(
-                IconName::Plus,
-                t!("admin-add-provider"),
-                move || store.go(Route::NewProvider),
-            ),
-            body,
-            None,
-        )
+        let header = StackHeader::new(t!("admin-identity"), store.back_action());
+        let header = if editable {
+            header.action(IconName::Plus, t!("admin-add-provider"), move || {
+                store.go(Route::NewProvider);
+            })
+        } else {
+            header
+        };
+        page(header, body, None)
     }
 }
 

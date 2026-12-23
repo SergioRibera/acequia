@@ -161,3 +161,9 @@ admin-lock = Lock
 admin-try-another-name = Try another name.
 admin-no-group-filters-yet = No group filters anything yet. Choose a group's filter from Groups.
 admin-other-groups-filter-nothing = The other groups filter nothing. Choose their filter from Groups.
+admin-provider-detail = { $place }, { $count ->
+        [one] 1 person
+       *[other] { $count } people
+    }
+admin-providers-are-set-on-the-server = Providers are set in the server's configuration. Accounts are never joined by email on their own.
+admin-no-providers = Nobody signs in with a provider: people join with invitations. Providers are set in the server's configuration.

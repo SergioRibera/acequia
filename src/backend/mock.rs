@@ -127,10 +127,9 @@ impl MockConfig {
             .without(Feature::RequestAccess)
             .without(Feature::RequestUnblock)
             .without(Feature::ApproveMembers)
-            .without(Feature::SuspendUser)
             .without(Feature::AskUpdate)
             .without(Feature::InstallService)
-            .without(Feature::IdentityProviders)
+            .without(Feature::EditIdentityProviders)
             .without(Feature::Federation)
     }
 }
@@ -148,6 +147,7 @@ const fn feature_bit(feature: Feature) -> u16 {
         Feature::Federation => 8,
         Feature::Integrations => 9,
         Feature::Analytics => 10,
+        Feature::EditIdentityProviders => 11,
     }
 }
 

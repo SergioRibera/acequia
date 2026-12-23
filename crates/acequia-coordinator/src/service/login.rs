@@ -20,7 +20,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use acequia_core::control::admin::{AdminEvent, Notice, Role};
+use acequia_core::control::admin::{AdminEvent, IdentityProviderView, Notice, Role};
 use acequia_core::control::{
     Enroll, EnrollVia, EnrollmentInfo, EnrollmentMode, LoginLinked, LoginProof, LoginRejection,
     LoginStart, LoginStarted, Registration,
@@ -176,6 +176,14 @@ impl<C: Clock> Coordinator<C> {
             .oidc
             .as_ref()
             .and_then(|oidc| oidc.name_of_issuer(issuer))
+    }
+
+    /// The configured providers, without who signs in with them.
+    pub(super) fn identity_providers(&self) -> Vec<IdentityProviderView> {
+        self.enrollment
+            .oidc
+            .as_ref()
+            .map_or_else(Vec::new, |oidc| oidc.views())
     }
 
     fn oidc(&self) -> Result<(&Arc<Oidc>, &str), Error> {

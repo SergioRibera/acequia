@@ -36,7 +36,7 @@ use crate::backend::types::{
     SearchResults, SelfExplanation, Share, StaleInfo, Submitted, Target, TargetKind, UserDetail,
     UserState, UserSummary,
 };
-use crate::backend::{BackendError, Pending};
+use crate::backend::{BackendError, IdentitySettings, Pending, Provider};
 
 /// Times a conversion is repeated for the entries it still lacks: what a
 /// round reads may name others (a device its owner, a person their groups).
@@ -438,6 +438,11 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
             _ => 0,
         };
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        // Not known when the coordinator predates the call.
+        let providers = match a.call(AdminCall::IdentityProviders).await {
+            Ok(AdminReply::IdentityProviders(providers)) => Some(count(providers.len())),
+            _ => None,
+        };
         let dir = a.ctx.directory();
         let approvals = a.ctx.account().approvals;
         Ok(AdminOverview {
@@ -448,10 +453,10 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
             rules: count(rules),
             requests: if me.roles.is_empty() { 0 } else { approvals },
             dns_lists: dir.counts.blocklists,
-            // The coordinator reports no relay health, lists no identity
-            // providers and has no federation yet.
+            // The coordinator reports no relay health and has no federation
+            // yet.
             infra_warnings: None,
-            providers: None,
+            providers,
             federations: None,
             exit_nodes: count(
                 dir.exits
@@ -462,6 +467,34 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
             shares: count(shares),
         })
     })
+}
+
+/// The identity providers, for reading: they are set in the coordinator's
+/// configuration.
+pub(super) fn identity(admin: &Admin) -> Pending<IdentitySettings> {
+    admin.run(async |a| {
+        let reply = a.call(AdminCall::IdentityProviders).await?;
+        let AdminReply::IdentityProviders(providers) = reply else {
+            return Err(unexpected());
+        };
+        Ok(IdentitySettings {
+            providers: providers.iter().map(provider).collect(),
+            invites_without_account: true,
+        })
+    })
+}
+
+fn provider(view: &core::IdentityProviderView) -> Provider {
+    let place = if view.domains.is_empty() {
+        let issuer = view.issuer.strip_prefix("oauth2:").unwrap_or(&view.issuer);
+        issuer.strip_prefix("https://").unwrap_or(issuer).to_owned()
+    } else {
+        view.domains.join(", ")
+    };
+    Provider {
+        name: view.name.to_string(),
+        detail: t!("admin-provider-detail", place = place, count = view.users),
+    }
 }
 
 pub(super) fn invites(admin: &Admin) -> Pending<Vec<Invite>> {

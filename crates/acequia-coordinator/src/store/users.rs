@@ -112,6 +112,21 @@ impl Tx {
         self.complete_user(org, row).await
     }
 
+    /// People who sign in with `provider`, as accounts name it.
+    pub(crate) async fn count_users_of(
+        &mut self,
+        org: OrgId,
+        provider: &str,
+    ) -> Result<u32, StoreError> {
+        let row = sqlx::query("SELECT COUNT(*) AS n FROM users WHERE org = $1 AND provider = $2")
+            .bind(org_blob(org))
+            .bind(provider)
+            .fetch_one(&mut *self.inner)
+            .await
+            .map_err(StoreError::query("count the users of a provider"))?;
+        count(row.get_int("n")?, "user count")
+    }
+
     pub(crate) async fn user_by_identity(
         &mut self,
         org: OrgId,

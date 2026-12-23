@@ -22,6 +22,7 @@
 //! requests over a bound answer [`AdminError::Invalid`].
 
 mod analytics;
+mod identity;
 mod reauth;
 mod suspension;
 mod webhook;
@@ -36,6 +37,7 @@ pub use analytics::{
     ExportDay, Granularity, HOURLY_DAYS, K_DEFAULT, K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX,
     RETENTION_DAYS, RETENTION_DEFAULT, SENSITIVE_RETENTION_MAX, Tier,
 };
+pub use identity::IdentityProviderView;
 pub use reauth::{
     REAUTH_DEVICES_MAX, REAUTH_EXEMPT_MAX, REAUTH_PERIOD_DAYS_MAX, REAUTH_WARNING_DAYS_DEFAULT,
     REAUTH_WARNING_DAYS_MAX, ReauthenticationDevice, ReauthenticationSpec, ReauthenticationView,
@@ -721,6 +723,8 @@ pub enum AdminCall {
         /// The previous page's last person.
         cursor: Option<UserId>,
     },
+    /// The identity providers people sign in with. Any role.
+    IdentityProviders,
 }
 
 /// Ids to read ([`AdminCall::Resolve`]).
@@ -1949,6 +1953,8 @@ pub enum AdminReply {
     Reauthentication(Box<ReauthenticationView>),
     /// [`AdminCall::SuspendedUsers`].
     SuspendedUsers(Vec<SuspendedUser>),
+    /// [`AdminCall::IdentityProviders`], in the order sign-in shows them.
+    IdentityProviders(Vec<IdentityProviderView>),
 }
 
 /// The entries behind the ids of an [`AdminCall::Resolve`].

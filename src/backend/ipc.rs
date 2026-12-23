@@ -751,9 +751,12 @@ impl Backend for IpcBackend {
             | Feature::ApproveMembers
             | Feature::AskUpdate
             | Feature::InstallService
-            | Feature::IdentityProviders
+            | Feature::EditIdentityProviders
             | Feature::Federation => false,
-            Feature::Integrations | Feature::Analytics | Feature::SuspendUser => true,
+            Feature::Integrations
+            | Feature::Analytics
+            | Feature::SuspendUser
+            | Feature::IdentityProviders => true,
         }
     }
 
@@ -1503,7 +1506,7 @@ impl Backend for IpcBackend {
         })
     }
     fn identity(&self) -> Pending<IdentitySettings> {
-        unavailable()
+        admin::identity(&self.admin())
     }
     fn save_provider(&self, _provider: NewProvider) -> Pending<()> {
         unavailable()

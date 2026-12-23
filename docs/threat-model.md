@@ -272,6 +272,7 @@ accepts is narrow. (2026-12-22 "Update notices and automatic installs".)
 | Posture is self-reported | no attestation | S-14 |
 | Phishing links pin the attacker's keys, which then verify | a link is what the person chose to trust; the app shows domain, host and fingerprints | design/invites.md |
 | Exit nodes see their users' internet traffic in clear | inherent to an exit node | — |
+| Computers using an exit node reach the network they are connected to directly, kill switch included: its routes are more specific than the tunnel's. A hostile network that hands out public ranges as its own receives the traffic to them outside the tunnel | not decided: closing it also cuts off printers and other local devices | G-10 (M13) |
 | Root on a device can stop the service or read its keys | the OS trust boundary; phones need MDM to enforce always-on | 2026-12-21 "Conexión bloqueada" |
 | The update signing key signs whatever its holder wants, and it sits in the release workflow's secrets | one key, no threshold and no transparency log; who controls the repository can use it. Automatic installs are off by default and wait a day | S-7 ([ops/release-signing.md](ops/release-signing.md#release-manifest)) |
 | Whoever withholds the manifest keeps a device on an old version unnoticed | the manifest has no expiry; a rule requiring a client version is the control | S-7 |

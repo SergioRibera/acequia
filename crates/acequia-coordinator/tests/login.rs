@@ -30,12 +30,13 @@ use acequia_coordinator::oidc::{Oidc, Protocol, ProviderSettings};
 use acequia_coordinator::server::{Server, ServerConfig};
 use acequia_coordinator::web::WebServer;
 use acequia_coordinator::{Coordinator, Enrollment, Error, NewInvite, NewInviteTarget};
+use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Change, Role};
 use acequia_core::control::{
     AppState, ControlError, Enroll, EnrollVia, EnrollmentMode, LoginCall, LoginCode, LoginProof,
     LoginRedirect, LoginRejection, LoginReply, LoginStart, PkceChallenge, PkceVerifier, ProviderId,
     RedeemInvite,
 };
-use acequia_core::{DeviceName, DevicePublicKey, StaticKeypair};
+use acequia_core::{DeviceId, DeviceName, DevicePublicKey, StaticKeypair, UserId};
 use acequia_session::{Credentials, Disconnect, Event, Session, SessionConfig, enroll};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -242,6 +243,39 @@ fn refusal<T: std::fmt::Debug>(result: Result<T, Error>) -> LoginRejection {
     }
 }
 
+/// Any role reads which providers there are and how many people use them;
+/// members do not.
+async fn administrators_see_the_provider(h: &Harness, sso: &Sso, user: UserId, device: DeviceId) {
+    let ask = async || {
+        let call = AdminCall::IdentityProviders;
+        sso.coordinator.admin(device, call, &|_| false).await.result
+    };
+    assert_eq!(ask().await, Err(AdminError::Forbidden));
+    let role = Role::Auditor;
+    let change = Change::RoleSet {
+        user,
+        role,
+        member: true,
+    };
+    h.admin.apply_as_operator(change).await.unwrap();
+    let Ok(AdminReply::IdentityProviders(providers)) = ask().await else {
+        panic!("the providers were refused");
+    };
+    let [provider] = &providers[..] else {
+        panic!("{providers:?}");
+    };
+    assert_eq!(provider.id.as_str(), "corp");
+    assert_eq!(provider.issuer, sso.issuer.issuer);
+    assert_eq!(provider.users, 1);
+    let role = Role::Auditor;
+    let change = Change::RoleSet {
+        user,
+        role,
+        member: false,
+    };
+    h.admin.apply_as_operator(change).await.unwrap();
+}
+
 async fn a_provider_login_registers_and_maps_identities(h: Harness) {
     let sso = Sso::start(&h, mode(EnrollmentMode::Providers)).await;
     let info = sso.coordinator.enrollment_info();
@@ -267,6 +301,7 @@ async fn a_provider_login_registers_and_maps_identities(h: Harness) {
     };
     assert_eq!(identity.provider, sso.issuer.issuer);
     assert_eq!(identity.subject, "alice-sub");
+    administrators_see_the_provider(&h, &sso, registration.owner, registration.record.id()).await;
     let device = h
         .admin
         .device(&registration.record.id().to_string())

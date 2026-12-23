@@ -152,3 +152,9 @@ admin-lock = Bloquear
 admin-try-another-name = Probá con otro nombre.
 admin-no-group-filters-yet = Ningún grupo filtra nada todavía. El filtro de un grupo se elige desde Grupos.
 admin-other-groups-filter-nothing = Los demás grupos no filtran nada. Su filtro se elige desde Grupos.
+admin-provider-detail = { $place }, { $count ->
+        [one] 1 persona
+       *[other] { $count } personas
+    }
+admin-providers-are-set-on-the-server = Los proveedores se configuran en el servidor. Las cuentas nunca se unen solas por email.
+admin-no-providers = Nadie entra con un proveedor: las personas se suman con invitaciones. Los proveedores se configuran en el servidor.

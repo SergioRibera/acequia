@@ -166,25 +166,36 @@ fn withdraw_my_pending_request() {
     assert!(h.has("Solicitud retirada"), "{:?}", h.texts());
 }
 
-/// With the real service's features, the admin home lists no identity
-/// providers nor federation, and the counts nobody knows are not shown.
+/// With the real service's features, the admin home lists the identity
+/// providers for reading and no federation, and the counts nobody knows are
+/// not shown.
 #[test]
 fn the_admin_home_shows_what_the_coordinator_serves() {
-    let h = Harness::new(service(Scenario::Admin, Tab::Admin, Route::Admin));
+    let mut h = Harness::new(service(Scenario::Admin, Tab::Admin, Route::Admin));
     assert!(h.has("Infraestructura"), "{:?}", h.texts());
-    assert!(!h.has("Identidad"), "{:?}", h.texts());
     assert!(!h.has("Federación"), "{:?}", h.texts());
     assert!(h.has("Ajustes de la organización"));
+    h.click("Identidad");
+    assert!(h.has("Google"), "{:?}", h.texts());
+    assert!(
+        h.has_part("se configuran en el servidor"),
+        "{:?}",
+        h.texts()
+    );
+    assert!(!h.has("Permitir invitaciones sin cuenta"));
+    h.shot("service-A19-identity");
+    // Nothing to change here: the row leads nowhere.
+    h.click("Google");
+    assert!(!h.has("Issuer"), "{:?}", h.texts());
+    assert!(h.has("GitHub"), "{:?}", h.texts());
 }
 
-/// Suspending a person has no coordinator call: the row is not offered.
+/// An administrator lets back in somebody suspended.
 #[test]
-fn suspension_is_not_offered_without_the_coordinator() {
+fn suspension_is_offered() {
     let mut h = Harness::new(service(Scenario::Admin, Tab::Admin, Route::Users));
     h.click("Martín Paz");
-    assert!(!h.has("Reactivar acceso"), "{:?}", h.texts());
-    assert!(!h.has("Suspender acceso"), "{:?}", h.texts());
-    assert!(h.has("Eliminar usuario"));
+    assert!(h.has("Reactivar acceso"), "{:?}", h.texts());
     let mut h = Harness::new(admin(Route::Users));
     h.click("Martín Paz");
     assert!(h.has("Reactivar acceso"), "{:?}", h.texts());

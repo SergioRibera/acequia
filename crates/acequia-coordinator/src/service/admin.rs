@@ -341,6 +341,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::AnalyticsDomains
         | AdminCall::Reauthentication
         | AdminCall::SuspendedUsers { .. }
+        | AdminCall::IdentityProviders
         | AdminCall::AnalyticsMoreDomains
         | AdminCall::AnalyticsExportParquet { .. }
         | AdminCall::AnalyticsAlerts
@@ -486,6 +487,7 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::PendingDevices => self.pending_device_views().await,
             AdminCall::Reauthentication => self.reauthentication_view().await,
             AdminCall::SuspendedUsers { cursor } => self.suspended_views(cursor).await,
+            AdminCall::IdentityProviders => self.identity_provider_views().await,
             AdminCall::WhoAmI
             | AdminCall::MyAccount
             | AdminCall::AnalyticsSettings
@@ -781,6 +783,10 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::SuspendedUsers { cursor } => {
                 caller.require(Permission::Read)?;
                 self.suspended_views(cursor).await
+            }
+            AdminCall::IdentityProviders => {
+                caller.require(Permission::Read)?;
+                self.identity_provider_views().await
             }
             AdminCall::UserSuspend { user } => {
                 caller.require(Permission::People)?;
@@ -1118,6 +1124,16 @@ impl<C: Clock> Coordinator<C> {
         Ok(AdminReply::SuspendedUsers(
             people.into_iter().skip(start).take(PAGE_MAX).collect(),
         ))
+    }
+
+    async fn identity_provider_views(&self) -> Result<AdminReply, AdminError> {
+        let mut views = self.identity_providers();
+        let mut tx = self.store.read().await?;
+        for view in &mut views {
+            view.users = tx.count_users_of(self.org, &view.issuer).await?;
+        }
+        tx.commit().await?;
+        Ok(AdminReply::IdentityProviders(views))
     }
 
     /// Whether the caller owns `device`.

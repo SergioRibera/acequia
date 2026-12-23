@@ -220,7 +220,7 @@ the app.
 | `exit.allowed_private` | none | `ACEQUIA_SERVICE_EXIT__ALLOWED_PRIVATE` | Non-public prefixes exit users may reach through this node (its LAN). |
 | `exit.max_flows_per_user` | `4096` | `ACEQUIA_SERVICE_EXIT__MAX_FLOWS_PER_USER` | Connections per exit user, 1 to 1 000 000. |
 | `exit.dns_upstreams` | this host's resolvers | `ACEQUIA_SERVICE_EXIT__DNS_UPSTREAMS` | Resolvers (`ip:port`) for exit users' DNS. |
-| `exit.kill_switch` | `false` | `ACEQUIA_SERVICE_EXIT__KILL_SWITCH` | Block internet traffic while the exit node in use is gone (instead of sending it directly). |
+| `exit.kill_switch` | `false` | `ACEQUIA_SERVICE_EXIT__KILL_SWITCH` | Block internet traffic while the exit node in use is gone (instead of sending it directly). The addresses of the network the computer is connected to stay reachable. |
 | `exit.loosen_rp_filter` | `false` | `ACEQUIA_SERVICE_EXIT__LOOSEN_RP_FILTER` | Linux: switch strict reverse path filtering to loose while an exit node is in use, and restore it afterwards. |
 | `update.check` | `true` | `ACEQUIA_SERVICE_UPDATE__CHECK` | Read the release manifest about once a day and tell about newer versions ([upgrade.md](upgrade.md#devices-finding-and-installing-new-versions)). |
 | `update.manifest_url` | the project's `latest.json` on GitHub | `ACEQUIA_SERVICE_UPDATE__MANIFEST_URL` | Address of the manifest; its signature is at the same address plus `.sig`. The keys it is checked against are part of the build. |

@@ -253,6 +253,7 @@ In each table, oldest first.
 | 2026-12-21 | [The Android tunnel runs in a `:tunnel` process of its own; the app reaches it only through istmo-vpn's binder link](mobile.md#12-21-the-android-tunnel-runs-in-a) |
 | 2026-12-21 | [Phone round trips: the debug APK's Rust is optimized, the phone tunnel runs on one runtime worker; the rest is the phone's kernel](mobile.md#12-21-phone-round-trips) |
 | 2026-12-22 | [Android backs nothing of the app up, and a new phone starts clean](mobile.md#12-22-android-backs-nothing-up) |
+| 2026-12-23 | [The release APK has a build profile of its own](mobile.md#12-23-the-release-apk-has-a-profile) |
 
 ### App interface
 
@@ -275,6 +276,7 @@ In each table, oldest first.
 | 2026-12-22 | [The end of a session says why and what to do next; supersedes M06 "Sesión expirada"](app.md#12-22-the-end-of-a-session-says-why) |
 | 2026-12-22 | [What the coordinator receives is accepted before the VPN dialog](app.md#12-22-what-the-coordinator-receives-is-accepted-before-the-vpn-dialog) |
 | 2026-12-22 | [Names are read by id and lists by page](app.md#12-22-names-are-read-by-id-and-lists-by-page) |
+| 2026-12-23 | [Administrators read the identity providers in the app (A19); they are changed on the server](app.md#12-23-administrators-read-the-identity-providers) |
 
 ### Organization analytics
 

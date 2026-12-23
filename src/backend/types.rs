@@ -590,6 +590,9 @@ pub enum Feature {
     InstallService,
     /// Identity providers (A19, A20).
     IdentityProviders,
+    /// Adding and changing identity providers, and whether people may join
+    /// without one, from the app (A20).
+    EditIdentityProviders,
     /// Federation with other organizations (A21, A22).
     Federation,
     /// API tokens and webhooks (design/integrations.md, page 10).

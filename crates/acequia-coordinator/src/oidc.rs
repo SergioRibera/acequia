@@ -24,6 +24,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use acequia_core::control::admin::IdentityProviderView;
 use acequia_core::control::{LoginRejection, ProviderId, ProviderInfo, ProviderName};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -329,6 +330,23 @@ impl Oidc {
             .map(|provider| ProviderInfo {
                 id: provider.settings.id.clone(),
                 name: provider.settings.name.clone(),
+            })
+            .collect()
+    }
+
+    /// The providers for administrators, `users` still to be counted.
+    pub(crate) fn views(&self) -> Vec<IdentityProviderView> {
+        self.providers
+            .iter()
+            .map(|Provider { settings, .. }| IdentityProviderView {
+                id: settings.id.clone(),
+                name: settings.name.clone(),
+                issuer: settings.protocol.namespace().to_owned(),
+                domains: match &settings.protocol {
+                    Protocol::Oidc(oidc) => oidc.allowed_domains.clone(),
+                    Protocol::OAuth2(_) => Vec::new(),
+                },
+                users: 0,
             })
             .collect()
     }
