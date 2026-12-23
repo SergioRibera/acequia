@@ -3,8 +3,8 @@
 use freya::prelude::*;
 
 use crate::backend::{
-    CoordinatorInfo, DeviceId, GroupId, Invite, NetworkId, RequestId, Role, RuleId, TokenId,
-    UserId, WebhookId,
+    Ask, CoordinatorInfo, DeviceId, GroupId, Invite, NetworkId, RequestId, Role, RuleId,
+    ScimCredentials, ScimGroup, ScimProvider, TokenId, UserId, WebhookId,
 };
 use crate::ui::screens::integrations::{Shown, Waiting};
 
@@ -52,6 +52,8 @@ pub enum Route {
     PostureBlocked(DeviceId),
     Account,
     MyDevices,
+    /// What this person asked administrators for.
+    MyAsks,
     /// N19 Ajustes, Redes.
     Networks,
     /// N08 and its dialog N10.
@@ -87,6 +89,9 @@ pub enum Route {
     VpnPermission(Entry),
     // Admin.
     Approvals,
+    /// What members ask for.
+    Asks,
+    Ask(Box<Ask>),
     Invites,
     NewInvite,
     /// I01 / I02.
@@ -140,6 +145,22 @@ pub enum Route {
     ReauthSettings,
     /// G02 / G05 / G06 Integraciones.
     Integrations,
+    /// S04, S05, S09, S10, S11: the organization's directory.
+    Scim,
+    /// S01.
+    ScimProvider,
+    /// S02: the last step of connecting this provider, or a change.
+    ScimLeave(Option<ScimProvider>),
+    /// S03.
+    ScimCredentials(ScimCredentials),
+    /// S06.
+    ScimGroups,
+    /// S07.
+    ScimGroup(Box<ScimGroup>),
+    /// S08.
+    ScimEvents,
+    /// People to tell from accounts that exist.
+    ScimPeople,
     /// K01 / K02 / K18 / K22.
     Tokens,
     /// K08, K10, K11, K15, K19.
@@ -225,6 +246,7 @@ impl Route {
                 | Self::PickPosture
                 | Self::Review
                 | Self::Request(_)
+                | Self::Ask(_)
                 | Self::Version(_)
                 | Self::Welcome
                 | Self::JoinAddress
@@ -246,6 +268,10 @@ impl Route {
                 | Self::SecretShown(_)
                 | Self::WebhookForm
                 | Self::PickWebhookEvents
+                | Self::ScimProvider
+                | Self::ScimLeave(_)
+                | Self::ScimCredentials(_)
+                | Self::ScimGroup(_)
         )
     }
 }

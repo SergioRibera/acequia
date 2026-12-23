@@ -31,6 +31,7 @@ const NOBODY: &str = "
     api_idempotency: token key route body object
     api_token_activity: token method route error_code object request_id
     api_tokens: id role scopes ip_allow created_by request approved_by verifier revoked_by
+    asks: id author device kind target state decided_by
     change_requests: id author role subject status impact decided_by author_token
     device_groups: device_id group_id
     device_posture: device_id class
@@ -85,6 +86,7 @@ const LEAVES: &str = "
 /// Text of records, where the names are replaced.
 const REWRITTEN: &str = "
     admin_audit: subject
+    asks: note reason
     change_requests: change summary note reason
     api_tokens: reason
     invites: external_ref
@@ -112,6 +114,7 @@ const NOT_SEARCHED: &str = "
     analytics_dns_domain_daily: group_id domain source
     analytics_dns_override_daily: group_id entry
     analytics_dns_override_hourly: group_id entry
+    asks: domain
     dns_profile_lists: url
     group_allowed_domains: domain
     group_blocklists: url

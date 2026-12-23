@@ -227,7 +227,7 @@ an hour the coordinator deletes the rows of devices that no longer exist.
 | Record | Kept |
 |---|---|
 | Admin audit log | **forever**, unless `retention.audit_days` is set |
-| Replaced policy versions, decided change requests | **forever**, unless `retention.history_days` is set |
+| Replaced policy versions, decided change requests, answered requests of members | **forever**, unless `retention.history_days` is set |
 | Webhook events and deliveries | 30 days |
 | API activity; ended API tokens | 90 days |
 | Idempotency keys | 24 hours |

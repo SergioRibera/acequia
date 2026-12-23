@@ -51,6 +51,10 @@ use crate::backend::types::{
 };
 use crate::backend::types::{Ago, BlockedBy, BlockedDomain, DnsHistory};
 use crate::backend::types::{
+    Ask, AskBox, AskId, ScimCredentials, ScimEvent, ScimGroup, ScimLeaver, ScimMapping, ScimPerson,
+    ScimProvider, ScimStatus,
+};
+use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
     Page, Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
 };
@@ -749,14 +753,15 @@ impl Backend for IpcBackend {
     /// have no call yet (see each method that answers `Unavailable`).
     fn offers(&self, feature: Feature) -> bool {
         match feature {
-            Feature::RequestAccess
-            | Feature::RequestUnblock
-            | Feature::ApproveMembers
+            Feature::ApproveMembers
             | Feature::AskUpdate
             | Feature::InstallService
             | Feature::EditIdentityProviders
             | Feature::Federation => false,
             Feature::LocalNetwork
+            | Feature::RequestAccess
+            | Feature::RequestUnblock
+            | Feature::Scim
             | Feature::Integrations
             | Feature::Analytics
             | Feature::SuspendUser
@@ -1129,12 +1134,24 @@ impl Backend for IpcBackend {
         }))
     }
 
-    fn request_unblock(&self, _domain: String) -> Pending<()> {
-        unavailable()
+    fn request_unblock(&self, domain: String, note: String) -> Pending<()> {
+        admin::request_unblock(&self.admin(), domain, note)
     }
 
-    fn request_access(&self, _peer: DeviceId) -> Pending<()> {
-        unavailable()
+    fn request_access(&self, peer: DeviceId, note: String) -> Pending<()> {
+        admin::request_access(&self.admin(), peer, note)
+    }
+
+    fn asks(&self, mailbox: AskBox, skip: usize) -> Pending<Page<Ask>> {
+        admin::asks(&self.admin(), mailbox, skip, self.peers())
+    }
+
+    fn answer_ask(&self, id: AskId, granted: bool, reason: String) -> Pending<()> {
+        admin::answer_ask(&self.admin(), id, granted, reason)
+    }
+
+    fn allow_domain(&self, group: GroupId, domain: String, note: String) -> Pending<Submitted> {
+        admin::allow_domain(&self.admin(), group, domain, note)
     }
 
     fn account(&self) -> Pending<Account> {
@@ -1682,6 +1699,40 @@ impl Backend for IpcBackend {
                 _ => Err(unexpected()),
             }
         })
+    }
+    fn scim(&self) -> Pending<ScimStatus> {
+        admin::scim(&self.admin())
+    }
+    fn scim_groups(&self, skip: usize) -> Pending<Page<ScimGroup>> {
+        admin::scim_groups(&self.admin(), skip)
+    }
+    fn scim_events(&self, skip: usize) -> Pending<Page<ScimEvent>> {
+        admin::scim_events(&self.admin(), skip)
+    }
+    fn scim_people(&self, skip: usize) -> Pending<Page<ScimPerson>> {
+        admin::scim_people(&self.admin(), skip)
+    }
+    fn connect_scim(
+        &self,
+        provider: ScimProvider,
+        on_leave: ScimLeaver,
+    ) -> Pending<ScimCredentials> {
+        admin::connect_scim(&self.admin(), provider, on_leave)
+    }
+    fn rotate_scim(&self) -> Pending<ScimCredentials> {
+        admin::rotate_scim(&self.admin())
+    }
+    fn set_scim_on_leave(&self, on_leave: ScimLeaver) -> Pending<()> {
+        admin::set_scim_on_leave(&self.admin(), on_leave)
+    }
+    fn disconnect_scim(&self, reactivate: bool) -> Pending<()> {
+        admin::disconnect_scim(&self.admin(), reactivate)
+    }
+    fn map_scim_group(&self, group: acequia_core::LocalId, to: ScimMapping) -> Pending<()> {
+        admin::map_scim_group(&self.admin(), group, to)
+    }
+    fn link_scim_person(&self, person: acequia_core::LocalId, same: bool) -> Pending<()> {
+        admin::link_scim_person(&self.admin(), person, same)
     }
     fn integrations(&self) -> Pending<IntegrationsSummary> {
         admin::integrations(&self.admin())

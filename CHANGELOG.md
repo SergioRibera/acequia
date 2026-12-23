@@ -44,6 +44,11 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
   come back as they were. In the app, the command line and the HTTP API.
 - **SCIM 2.0**, off by default: Okta, Microsoft Entra ID and others create
   accounts, suspend people who leave and fill the groups mapped to them.
+  Owners connect it, map groups and see what it did in the app or on the
+  coordinator's command line.
+- **Asking administrators**: from a device they cannot reach or a name the DNS
+  filter blocked, people ask for it after confirming what is sent. Whoever
+  runs the network writes the rule or allows the name, and answers.
 - **Organization analytics**, off by default and shown to members before
   anything is collected, with exports and alerts.
 - **Diagnostics report** without keys, addresses or names, to share when
@@ -67,7 +72,8 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 - macOS and Windows packages are unsigned previews that have never run in
   production. There is no iOS app.
 - The organization key cannot be rotated.
-- SCIM is set up on the coordinator's command line; the app has no screens
-  for it. It has not been tried against a live identity provider.
+- SCIM has not been tried against a live identity provider.
+- People can only ask for devices their list shows; the rest are not named to
+  them.
 - Phones open the release page to update; nothing installs there.
 - No external security audit has been done.

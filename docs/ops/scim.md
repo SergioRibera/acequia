@@ -5,9 +5,11 @@ client) can create accounts, turn people off when they leave and say who is
 in which group. The coordinator serves SCIM 2.0 at `<public_url>/scim/v2`.
 It is off by default.
 
-Everything here is done on the coordinator's command line. The app shows
-who is suspended, and refuses to change what the directory manages; it has
-no screens to connect a directory or map its groups.
+Turning it on is done in the coordinator's configuration. The rest can be done
+on its command line, as shown here, or by an owner in the app: Admin,
+Integrations, Directory. People admins and auditors see there what the
+directory holds and did, and network admins its state. Neither the app nor
+the command line changes what the directory manages.
 
 > The server was tested with the requests Okta and Microsoft Entra ID
 > document, not against their services. Try it with a few people first.

@@ -9,7 +9,8 @@
 //! ([`AdminCall::WhoAmI`], [`AdminCall::ExplainSelf`],
 //! [`AdminCall::MyPosture`], [`AdminCall::ExitAdvertise`],
 //! [`AdminCall::ExitWithdraw`], [`AdminCall::MyAccount`],
-//! [`AdminCall::MyRequirements`]).
+//! [`AdminCall::MyRequirements`]) and ask administrators for something
+//! ([`AdminCall::Ask`], [`AskBox::Mine`]).
 //!
 //! Every change of access goes through [`AdminCall::Submit`]: it applies as
 //! one policy version when the acting role has one member, and becomes a
@@ -22,8 +23,10 @@
 //! requests over a bound answer [`AdminError::Invalid`].
 
 mod analytics;
+mod ask;
 mod identity;
 mod reauth;
+mod scim;
 mod suspension;
 mod webhook;
 
@@ -37,11 +40,16 @@ pub use analytics::{
     ExportDay, Granularity, HOURLY_DAYS, K_DEFAULT, K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX,
     RETENTION_DAYS, RETENTION_DEFAULT, SENSITIVE_RETENTION_MAX, Tier,
 };
+pub use ask::{ASKS_PER_DAY, AskBox, AskState, AskSubject, AskView};
 pub use identity::IdentityProviderView;
 pub use reauth::{
     REAUTH_DEVICES_MAX, REAUTH_EXEMPT_MAX, REAUTH_PERIOD_DAYS_MAX, REAUTH_WARNING_DAYS_DEFAULT,
     REAUTH_WARNING_DAYS_MAX, ReauthenticationDevice, ReauthenticationSpec, ReauthenticationView,
     WithoutProvider,
+};
+pub use scim::{
+    ScimConnection, ScimCredentials, ScimEvent, ScimEventKind, ScimGroupView, ScimLeaver,
+    ScimMapping, ScimPerson, ScimProvider, ScimSecret, ScimState, ScimTarget, ScimView,
 };
 pub use suspension::SuspendedUser;
 pub use webhook::{
@@ -52,8 +60,8 @@ pub use webhook::{
 
 use super::RequestId;
 use crate::{
-    ApiToken, BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsProfileId, GroupId,
-    HostName, InviteCode, InviteId, InviteLink, IpNetwork, OrgId, PortRange, PostureCheck,
+    ApiToken, AskId, BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsProfileId, GroupId,
+    HostName, InviteCode, InviteId, InviteLink, IpNetwork, LocalId, OrgId, PortRange, PostureCheck,
     PostureSource, PostureValue, Protocol, RuleId, ShareId, TokenId, UserId, WebhookId,
 };
 
@@ -725,6 +733,92 @@ pub enum AdminCall {
     },
     /// The identity providers people sign in with. Any role.
     IdentityProviders,
+
+    // --- What members ask for ---
+    /// Asks administrators for something; asking twice for the same is one
+    /// ask. At most [`ASKS_PER_DAY`] a day. Everyone.
+    Ask {
+        /// What for.
+        subject: AskSubject,
+        /// Why, up to [`NOTE_MAX`] characters.
+        note: String,
+    },
+    /// Asks, newest first, [`PAGE_MAX`] per page. Everyone their own; the
+    /// rest network admin, owner, auditor.
+    Asks {
+        /// Which.
+        mailbox: AskBox,
+        /// Asks to skip: the ones already read.
+        skip: u32,
+    },
+    /// Answers an ask: the member is told. It changes nothing else.
+    /// Network admin, owner.
+    AskAnswer {
+        /// The ask.
+        id: AskId,
+        /// Done, or refused.
+        granted: bool,
+        /// What to tell them, up to [`NOTE_MAX`] characters.
+        reason: String,
+    },
+
+    // --- The organization's directory (SCIM) ---
+    /// Whether SCIM is served, and the connection. Any role.
+    Scim,
+    /// Its groups by name, [`PAGE_MAX`] per page. Owner, people admin,
+    /// auditor.
+    ScimGroups {
+        /// Groups to skip: the ones already read.
+        skip: u32,
+    },
+    /// What it did, newest first, [`PAGE_MAX`] per page. Owner, people
+    /// admin, auditor.
+    ScimEvents {
+        /// Events to skip: the ones already read.
+        skip: u32,
+    },
+    /// People to tell from accounts that exist, [`PAGE_MAX`] per page.
+    /// Owner, people admin, auditor.
+    ScimPeople {
+        /// People to skip: the ones already read.
+        skip: u32,
+    },
+    /// Connects a directory; its token is returned once. Owner.
+    ScimConnect {
+        /// Whose.
+        provider: ScimProvider,
+        /// What happens to people it turns off.
+        on_leave: ScimLeaver,
+    },
+    /// Replaces its token, returned once; the previous one works for
+    /// another hour. Owner.
+    ScimRotate,
+    /// Changes what happens to people it turns off from now on. Owner.
+    ScimOnLeave {
+        /// What.
+        on_leave: ScimLeaver,
+    },
+    /// Disconnects it: nothing is deleted. Owner.
+    ScimDisconnect {
+        /// Let in everyone it suspended.
+        reactivate: bool,
+    },
+    /// Maps one of its groups. Owner.
+    ScimMap {
+        /// Its group.
+        group: LocalId,
+        /// To what.
+        to: ScimMapping,
+    },
+    /// Says whether a person it told about is the account that shares
+    /// their address or name (the directory manages it from now on), or
+    /// somebody else (they get an account of their own). Owner.
+    ScimLink {
+        /// The person.
+        person: LocalId,
+        /// They are the same.
+        same: bool,
+    },
 }
 
 /// Ids to read ([`AdminCall::Resolve`]).
@@ -1955,6 +2049,18 @@ pub enum AdminReply {
     SuspendedUsers(Vec<SuspendedUser>),
     /// [`AdminCall::IdentityProviders`], in the order sign-in shows them.
     IdentityProviders(Vec<IdentityProviderView>),
+    /// A page of asks.
+    Asks(Vec<AskView>),
+    /// [`AdminCall::Scim`].
+    Scim(ScimView),
+    /// A page of the directory's groups.
+    ScimGroups(Vec<ScimGroupView>),
+    /// A page of what the directory did.
+    ScimEvents(Vec<ScimEvent>),
+    /// A page of people to tell from accounts that exist.
+    ScimPeople(Vec<ScimPerson>),
+    /// [`AdminCall::ScimConnect`] and [`AdminCall::ScimRotate`].
+    ScimCredentials(ScimCredentials),
 }
 
 /// The entries behind the ids of an [`AdminCall::Resolve`].
@@ -2217,6 +2323,34 @@ pub enum AdminEvent {
         name: String,
         /// Why.
         pause: WebhookPause,
+    },
+    /// A member asks for something (network admins and owners hear it).
+    AskCreated {
+        /// The ask.
+        id: AskId,
+        /// Who asks.
+        author: UserId,
+        /// What for.
+        subject: AskSubject,
+    },
+    /// The receiver's ask was answered.
+    AskAnswered {
+        /// The ask.
+        id: AskId,
+        /// What it was for.
+        subject: AskSubject,
+        /// Done, otherwise refused.
+        granted: bool,
+        /// What the administrator said.
+        reason: String,
+    },
+    /// The calls of the organization's directory stopped working (owners
+    /// and people admins hear it once per failing period).
+    ScimFailing {
+        /// Whose directory.
+        provider: ScimProvider,
+        /// Since when (Unix seconds).
+        since: i64,
     },
 }
 

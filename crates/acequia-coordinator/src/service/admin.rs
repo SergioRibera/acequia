@@ -14,12 +14,14 @@
 
 mod analytics;
 mod api;
+mod asks;
 mod changes;
 mod directory;
 mod facts;
 mod posture;
 mod previews;
 mod requests;
+pub(super) mod scim;
 mod tokens;
 mod views;
 
@@ -275,6 +277,10 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         AdminCall::WebhookRetry { webhook, id } => ("webhook.retry", format!("{webhook} {id}")),
         AdminCall::WebhookResume { id } => ("webhook.resume", id.to_string()),
         AdminCall::TokenRevoke { id, .. } => ("token.revoke", id.to_string()),
+        AdminCall::AskAnswer { id, granted, .. } => (
+            if *granted { "ask.grant" } else { "ask.refuse" },
+            id.to_string(),
+        ),
         AdminCall::SettingsSet { settings } => (
             "settings.set",
             format!(
@@ -342,6 +348,19 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::Reauthentication
         | AdminCall::SuspendedUsers { .. }
         | AdminCall::IdentityProviders
+        | AdminCall::Ask { .. }
+        | AdminCall::Asks { .. }
+        | AdminCall::Scim
+        | AdminCall::ScimGroups { .. }
+        | AdminCall::ScimEvents { .. }
+        | AdminCall::ScimPeople { .. }
+        // Audited where they run, with what they change.
+        | AdminCall::ScimConnect { .. }
+        | AdminCall::ScimRotate
+        | AdminCall::ScimOnLeave { .. }
+        | AdminCall::ScimDisconnect { .. }
+        | AdminCall::ScimMap { .. }
+        | AdminCall::ScimLink { .. }
         | AdminCall::AnalyticsMoreDomains
         | AdminCall::AnalyticsExportParquet { .. }
         | AdminCall::AnalyticsAlerts
@@ -559,7 +578,20 @@ impl<C: Clock> Coordinator<C> {
             | AdminCall::WebhookDelete { .. }
             | AdminCall::WebhookTest { .. }
             | AdminCall::WebhookRetry { .. }
-            | AdminCall::WebhookResume { .. } => Err(AdminError::Forbidden),
+            | AdminCall::WebhookResume { .. }
+            | AdminCall::Ask { .. }
+            | AdminCall::Asks { .. }
+            | AdminCall::AskAnswer { .. }
+            | AdminCall::Scim
+            | AdminCall::ScimGroups { .. }
+            | AdminCall::ScimEvents { .. }
+            | AdminCall::ScimPeople { .. }
+            | AdminCall::ScimConnect { .. }
+            | AdminCall::ScimRotate
+            | AdminCall::ScimOnLeave { .. }
+            | AdminCall::ScimDisconnect { .. }
+            | AdminCall::ScimMap { .. }
+            | AdminCall::ScimLink { .. } => Err(AdminError::Forbidden),
         }
     }
 
@@ -689,6 +721,29 @@ impl<C: Clock> Coordinator<C> {
                 self.save_analytics_alert(caller, Some(id), spec).await
             }
             AdminCall::AnalyticsAlertDelete { id } => self.delete_analytics_alert(caller, id).await,
+            AdminCall::Ask { subject, note } => self.ask(caller, subject, &note, notices).await,
+            AdminCall::Asks { mailbox, skip } => self.ask_views(caller, mailbox, skip).await,
+            AdminCall::AskAnswer {
+                id,
+                granted,
+                reason,
+            } => self.answer_ask(caller, id, granted, &reason, notices).await,
+            AdminCall::Scim => self.scim_view(caller).await,
+            AdminCall::ScimGroups { skip } => self.scim_group_views(caller, skip).await,
+            AdminCall::ScimEvents { skip } => self.scim_event_views(caller, skip).await,
+            AdminCall::ScimPeople { skip } => self.scim_people_views(caller, skip).await,
+            AdminCall::ScimConnect { provider, on_leave } => {
+                self.connect_scim(caller, provider, on_leave).await
+            }
+            AdminCall::ScimRotate => self.rotate_scim(caller).await,
+            AdminCall::ScimOnLeave { on_leave } => self.set_scim_on_leave(caller, on_leave).await,
+            AdminCall::ScimDisconnect { reactivate } => {
+                self.disconnect_scim(caller, reactivate).await
+            }
+            AdminCall::ScimMap { group, to } => self.map_scim_group(caller, group, to).await,
+            AdminCall::ScimLink { person, same } => {
+                self.link_scim_person(caller, person, same).await
+            }
             AdminCall::MyPosture => self.posture_view(caller.device()?).await,
             AdminCall::MyRequirements => Ok(self.own_requirements(caller.device()?).await?),
             AdminCall::ExplainSelf { target } => self.explain_self(caller, target).await,

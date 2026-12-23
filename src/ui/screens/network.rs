@@ -3,9 +3,11 @@
 use acequia_i18n::t;
 use freya::prelude::*;
 
+use super::asks::{AskSheet, use_my_asks, waiting};
 use super::{loaded, page, pair};
 use crate::backend::{
-    BackendHandle, Connection, DeviceId, ExitChoice, Feature, Peer, PeerDetail, PeerPath, Status,
+    Ask, AskSubject, BackendHandle, Connection, DeviceId, ExitChoice, Feature, Peer, PeerDetail,
+    PeerPath, Status, Target,
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
@@ -520,6 +522,8 @@ impl Component for PeerScreen {
         let id = self.id;
         let detail = use_live_load(move |b| b.peer(id));
         let busy = use_state(|| false);
+        let asking = use_state(|| None::<AskSubject>);
+        let mine = use_my_asks();
         let admin = store.status.read().as_ref().and_then(|s| s.admin).is_some();
         let title = detail
             .state
@@ -530,9 +534,17 @@ impl Component for PeerScreen {
             &detail.state.read(),
             p,
             move || detail.reload(),
-            |d| peer_body(d, p, store, &platform, &backend, busy, admin),
+            |d| {
+                let ask = AskFor {
+                    admin,
+                    asking,
+                    mine: &mine,
+                };
+                peer_body(d, p, store, &platform, &backend, busy, ask)
+            },
         );
         page(StackHeader::new(title, store.back_action()), body, None)
+            .maybe(asking.read().is_some(), |r| r.child(AskSheet { asking }))
     }
 }
 
@@ -543,9 +555,10 @@ fn peer_body(
     platform: &crate::ui::shell::PlatformHandle,
     backend: &crate::backend::BackendHandle,
     busy: State<bool>,
-    admin: bool,
+    ask: AskFor<'_>,
 ) -> Vec<Element> {
     let peer = &d.peer;
+    let admin = ask.admin;
     let seen = d.seen.map(|seen| t!("network-seen", seen = seen));
     let ms = |latency: &Option<u32>| latency.map(|ms| format!("{ms} ms"));
     let (state_line, detail): (Vec<String>, Vec<String>) = match &peer.path {
@@ -643,8 +656,8 @@ fn peer_body(
             .into_element(),
         );
     }
-    match &peer.path {
-        PeerPath::Relay { .. } => out.push(
+    if matches!(peer.path, PeerPath::Relay { .. }) {
+        out.push(
             Banner::new(
                 Tone::Info,
                 t!("network-it-goes-through-relay"),
@@ -658,55 +671,12 @@ fn peer_body(
                 }
             })
             .into_element(),
-        ),
-        PeerPath::Blocked if admin => out.push(
-            Banner::new(
-                Tone::Danger,
-                t!("network-no-rule-gives-you-access"),
-                t!("network-as-admin-you-can-open-access"),
-            )
-            .action(t!("network-create-rule"), move || {
-                let mut draft = store.draft;
-                draft.set(crate::ui::screens::rules::Draft::new_rule());
-                store.go(Route::RuleEditor);
-            })
-            .into_element(),
-        ),
-        PeerPath::Blocked => {
-            let backend = backend.clone();
-            let id = peer.id;
-            let groups = crate::ui::kit::and_list(&d.my_groups);
-            let banner = Banner::new(
-                Tone::Danger,
-                t!("network-no-rule-gives-you-access"),
-                t!(
-                    "network-your-groups-have-no-rules-to",
-                    groups = groups,
-                    value = peer.groups.first().unwrap_or(&peer.owner)
-                ),
-            );
-            // Without a call to ask for access, only the explanation shows.
-            let banner = if backend.offers(Feature::RequestAccess) {
-                banner.action(t!("network-ask-for-access"), move || {
-                    let future = backend.request_access(id);
-                    run(busy, future, move |r| {
-                        store.snack(match r {
-                            Ok(()) => Snack::success(
-                                "access",
-                                t!("network-request-sent-to-whoever-runs-network"),
-                            ),
-                            Err(e) => {
-                                Snack::error("access", t!("network-couldn-t-ask-for-access", e = e))
-                            }
-                        });
-                    });
-                })
-            } else {
-                banner
-            };
-            out.push(banner.into_element());
-        }
-        _ => {}
+        );
+    }
+    // Listed because it may reach this device, though not the other way.
+    let refused = d.allowed == Some(false) && d.posture_block.is_none();
+    if peer.path == PeerPath::Blocked || refused {
+        out.push(no_access(d, store, backend, ask));
     }
     let copy = |label: &'static str, value: String| {
         let platform = platform.clone();
@@ -843,6 +813,74 @@ fn peer_body(
         );
     }
     out
+}
+
+/// Asking for a device from its screen.
+#[derive(Clone, Copy)]
+struct AskFor<'a> {
+    /// The viewer administers the network and writes the rule instead.
+    admin: bool,
+    asking: State<Option<AskSubject>>,
+    mine: &'a [Ask],
+}
+
+/// No rule reaches the device: administrators write one, members ask.
+fn no_access(
+    d: &PeerDetail,
+    store: crate::ui::store::Store,
+    backend: &BackendHandle,
+    ask: AskFor<'_>,
+) -> Element {
+    let peer = &d.peer;
+    let target = Target::Device {
+        id: peer.id,
+        name: peer.name.clone(),
+        owner: peer.owner.clone(),
+    };
+    if ask.admin {
+        return Banner::new(
+            Tone::Danger,
+            t!("network-no-rule-gives-you-access"),
+            t!("network-as-admin-you-can-open-access"),
+        )
+        .action(t!("network-create-rule"), move || {
+            let mut next = crate::ui::screens::rules::Draft::new_rule();
+            next.rule.reaches.any_of = vec![target.clone()];
+            let mut draft = store.draft;
+            draft.set(next);
+            store.go(Route::RuleEditor);
+        })
+        .into_element();
+    }
+    let subject = AskSubject::Device(target);
+    if waiting(ask.mine, &subject) {
+        return Banner::new(Tone::Info, t!("asks-already"), t!("asks-already-body"))
+            .action(t!("asks-see"), move || store.go(Route::MyAsks))
+            .into_element();
+    }
+    let banner = Banner::new(
+        Tone::Danger,
+        t!("network-no-rule-gives-you-access"),
+        if d.my_groups.is_empty() {
+            t!("network-no-rule-reaches", name = peer.name)
+        } else {
+            t!(
+                "network-your-groups-have-no-rules-to",
+                groups = crate::ui::kit::and_list(&d.my_groups),
+                value = peer.groups.first().unwrap_or(&peer.owner)
+            )
+        },
+    );
+    // Without a call to ask for access, only the explanation shows.
+    if !backend.offers(Feature::RequestAccess) {
+        return banner.into_element();
+    }
+    let mut asking = ask.asking;
+    banner
+        .action(t!("network-ask-for-access"), move || {
+            asking.set(Some(subject.clone()));
+        })
+        .into_element()
 }
 
 /// "Conectado · directo" with the first part in bold.

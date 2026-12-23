@@ -120,7 +120,8 @@ pub trait Backend {
     fn set_local_network(&self, allowed: bool) -> Pending<()>;
     fn dns(&self) -> Pending<DnsInfo>;
     fn set_dns_enabled(&self, enabled: bool) -> Pending<()>;
-    fn request_unblock(&self, domain: String) -> Pending<()>;
+    /// Asks whoever runs the network to let `domain` through the filter.
+    fn request_unblock(&self, domain: String, note: String) -> Pending<()>;
     /// Every name the DNS filter blocked on this device (at most 500),
     /// newest first.
     fn dns_history(&self) -> Pending<DnsHistory>;
@@ -128,7 +129,15 @@ pub trait Backend {
     fn clear_dns_history(&self) -> Pending<()>;
     /// Starts or stops recording blocked names; stopping forgets them.
     fn set_dns_history_recording(&self, recording: bool) -> Pending<()>;
-    fn request_access(&self, peer: DeviceId) -> Pending<()>;
+    /// Asks whoever runs the network to reach `peer`.
+    fn request_access(&self, peer: DeviceId, note: String) -> Pending<()>;
+    /// What was asked for, newest first, after the first `skip`: everyone
+    /// their own; the rest network admins, owners and auditors.
+    fn asks(&self, mailbox: AskBox, skip: usize) -> Pending<Page<Ask>>;
+    /// Tells the member it is done or refused; changes nothing else.
+    fn answer_ask(&self, id: AskId, granted: bool, reason: String) -> Pending<()>;
+    /// Adds `domain` to what the filter of `group` always lets through.
+    fn allow_domain(&self, group: GroupId, domain: String, note: String) -> Pending<Submitted>;
     fn account(&self) -> Pending<Account>;
     fn my_devices(&self) -> Pending<Vec<MyDevice>>;
     // ----- saved networks (design/networks.md) -----
@@ -381,6 +390,28 @@ pub trait Backend {
     fn retry_delivery(&self, webhook: WebhookId, id: String) -> Pending<Delivery>;
     /// Resumes a paused webhook and sends what queued; how many.
     fn resume_webhook(&self, id: WebhookId) -> Pending<u32>;
+
+    // ----- the organization's directory (SCIM) -----
+    fn scim(&self) -> Pending<ScimStatus>;
+    fn scim_groups(&self, skip: usize) -> Pending<Page<ScimGroup>>;
+    fn scim_events(&self, skip: usize) -> Pending<Page<ScimEvent>>;
+    /// People to tell from accounts that exist.
+    fn scim_people(&self, skip: usize) -> Pending<Page<ScimPerson>>;
+    /// Connects a directory; the token is shown once.
+    fn connect_scim(
+        &self,
+        provider: ScimProvider,
+        on_leave: ScimLeaver,
+    ) -> Pending<ScimCredentials>;
+    /// A new token; the previous one works for another hour.
+    fn rotate_scim(&self) -> Pending<ScimCredentials>;
+    fn set_scim_on_leave(&self, on_leave: ScimLeaver) -> Pending<()>;
+    /// Nothing is deleted; `reactivate` lets in whoever it suspended.
+    fn disconnect_scim(&self, reactivate: bool) -> Pending<()>;
+    fn map_scim_group(&self, group: acequia_core::LocalId, to: ScimMapping) -> Pending<()>;
+    /// Whether a person is the account that shares their address, or
+    /// somebody else, who gets one of their own.
+    fn link_scim_person(&self, person: acequia_core::LocalId, same: bool) -> Pending<()>;
 }
 
 /// Shared handle the components receive through context.

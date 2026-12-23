@@ -5,9 +5,11 @@
 //! owners allow it; network admins and auditors read everything and
 //! change nothing. Secrets are shown once and copied as sensitive.
 
+mod scim;
 mod tokens;
 mod webhooks;
 
+pub use scim::*;
 pub use tokens::*;
 pub use webhooks::*;
 
@@ -16,7 +18,7 @@ use freya::prelude::*;
 
 use super::{loaded, page};
 use crate::backend::{
-    AdminRoles, EventType, IntegrationsSummary, OrgSettings, Role, Scope, Secret, TokenId,
+    AdminRoles, EventType, Feature, IntegrationsSummary, OrgSettings, Role, Scope, Secret, TokenId,
     TokenLifetime, WebhookContent, WebhookId,
 };
 use crate::ui::icons::IconName;
@@ -31,6 +33,10 @@ use crate::ui::theme::use_look;
 
 /// What the viewer's roles let them do with integrations (section 1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a permission of its own, any mix of roles is possible"
+)]
 pub struct Access {
     /// Owners manage tokens, webhooks and the setting.
     pub owner: bool,
@@ -38,34 +44,44 @@ pub struct Access {
     pub people_creator: bool,
     /// Network admins and auditors read everything (G06).
     pub reader: bool,
+    /// The directory shows, also to people admins without tokens (G03).
+    pub directory: bool,
 }
 
 impl Access {
     #[must_use]
-    pub const fn of(roles: Option<AdminRoles>, people_tokens: bool) -> Self {
+    pub const fn of(roles: Option<AdminRoles>, people_tokens: bool, directory: bool) -> Self {
         let Some(r) = roles else {
             return Self {
                 owner: false,
                 people_creator: false,
                 reader: false,
+                directory: false,
             };
         };
         Self {
             owner: r.owner,
             people_creator: !r.owner && r.people && people_tokens,
             reader: !r.owner && (r.network || r.auditor),
+            directory,
         }
     }
 
     /// Whether the Integraciones row shows at all (G01).
     #[must_use]
     pub const fn sees(self) -> bool {
-        self.owner || self.people_creator || self.reader
+        self.owner || self.people_creator || self.reader || self.directory
     }
 
     #[must_use]
     pub const fn creates_tokens(self) -> bool {
         self.owner || self.people_creator
+    }
+
+    /// Tokens show to whoever creates or reads them.
+    #[must_use]
+    pub const fn sees_tokens(self) -> bool {
+        self.owner || self.people_creator || self.reader
     }
 
     /// Webhooks are listed for owners and readers, never for people admins.
@@ -86,6 +102,7 @@ fn access(store: Store, people_tokens: bool) -> Access {
     Access::of(
         store.status.read().as_ref().and_then(|s| s.admin),
         people_tokens,
+        false,
     )
 }
 
@@ -210,6 +227,7 @@ pub fn open_link(store: Store, path: &str) {
         }
         (Some("webhooks"), Some(id), _) => id.parse().ok().map(|id| Route::Webhook(WebhookId(id))),
         (Some("webhooks"), None, _) => Some(Route::Webhooks),
+        (Some("scim"), _, _) => Some(Route::Scim),
         _ => None,
     };
     let mut nav = store.nav;
@@ -254,6 +272,8 @@ impl Component for IntegrationsScreen {
         let store = use_store();
         let backend = use_backend();
         let summary = use_load(|b| b.integrations());
+        let directory = use_load(|b| b.scim());
+        let offers_directory = backend.offers(Feature::Scim);
         let settings = use_load(|b| b.org_settings());
         let busy = use_state(|| false);
         let base = settings.state.read().ready().copied();
@@ -262,7 +282,11 @@ impl Component for IntegrationsScreen {
             p,
             move || summary.reload(),
             |s| {
-                let a = access(store, s.people_admins_create_tokens);
+                let a = Access::of(
+                    store.status.read().as_ref().and_then(|s| s.admin),
+                    s.people_admins_create_tokens,
+                    offers_directory,
+                );
                 let mut out = Vec::new();
                 if a.sees_webhooks() && !s.webhooks_failing.is_empty() {
                     let names = crate::ui::kit::and_list(&s.webhooks_failing);
@@ -302,22 +326,25 @@ impl Component for IntegrationsScreen {
                         .into_element(),
                     );
                 }
-                let mut entries = vec![
-                    NavRow::new(IconName::Key, t!("integrations-api-tokens"))
-                        .value(if a.people_creator {
-                            match s.tokens_mine {
-                                1 => t!("integrations-1-yours").to_owned(),
-                                n => t!("integrations-yours", n = n),
-                            }
-                        } else {
-                            match s.tokens_active {
-                                1 => t!("integrations-1-active-2").to_owned(),
-                                n => t!("integrations-active-2", n = n),
-                            }
-                        })
-                        .on_press(move || store.go(Route::Tokens))
-                        .into_element(),
-                ];
+                let mut entries = Vec::new();
+                if a.sees_tokens() {
+                    entries.push(
+                        NavRow::new(IconName::Key, t!("integrations-api-tokens"))
+                            .value(if a.people_creator {
+                                match s.tokens_mine {
+                                    1 => t!("integrations-1-yours").to_owned(),
+                                    n => t!("integrations-yours", n = n),
+                                }
+                            } else {
+                                match s.tokens_active {
+                                    1 => t!("integrations-1-active-2").to_owned(),
+                                    n => t!("integrations-active-2", n = n),
+                                }
+                            })
+                            .on_press(move || store.go(Route::Tokens))
+                            .into_element(),
+                    );
+                }
                 if a.sees_webhooks() {
                     entries.push(
                         NavRow::new(IconName::Webhook, t!("integrations-webhooks"))
@@ -327,6 +354,17 @@ impl Component for IntegrationsScreen {
                             })
                             .on_press(move || store.go(Route::Webhooks))
                             .into_element(),
+                    );
+                }
+                if a.directory {
+                    let row = NavRow::new(IconName::Users, t!("scim-title"));
+                    entries.push(
+                        match directory.state.read().ready() {
+                            Some(status) => row.value(directory_value(status)),
+                            None => row,
+                        }
+                        .on_press(move || store.go(Route::Scim))
+                        .into_element(),
                     );
                 }
                 out.push(rows(p, entries).into_element());

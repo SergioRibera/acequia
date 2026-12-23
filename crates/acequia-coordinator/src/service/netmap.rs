@@ -559,6 +559,15 @@ impl Snapshot {
         })
     }
 
+    /// The groups of `device` whose blocklists it filters DNS with.
+    pub(super) fn filtering_groups(&self, device: DeviceId) -> Vec<GroupId> {
+        self.directory
+            .groups_of(device)
+            .into_iter()
+            .filter(|group| self.blocklists.contains_key(group))
+            .collect()
+    }
+
     /// Moves the snapshot forward by `delta`, keeping the netmap parts of
     /// the nodes the changes cannot affect (only the group rules of nodes
     /// affected on the inbound side alone), and returns the nodes whose

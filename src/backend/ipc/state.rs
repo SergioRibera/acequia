@@ -81,6 +81,7 @@ pub(super) struct Ids {
     pub(super) shares: Interner<ShareId>,
     pub(super) tokens: Interner<acequia_core::TokenId>,
     pub(super) webhooks: Interner<acequia_core::WebhookId>,
+    pub(super) asks: Interner<acequia_core::AskId>,
     /// The minimum version a rule's `client-version` check asks for, as
     /// the screens keep only the check.
     pub(super) client_versions: HashMap<app::RuleId, ClientVersion>,
@@ -113,6 +114,9 @@ impl Ids {
     }
     pub(super) fn webhook(&mut self, id: acequia_core::WebhookId) -> app::WebhookId {
         app::WebhookId(self.webhooks.local(id))
+    }
+    pub(super) fn ask(&mut self, id: acequia_core::AskId) -> app::AskId {
+        app::AskId(self.asks.local(id))
     }
 }
 

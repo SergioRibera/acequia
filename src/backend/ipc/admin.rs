@@ -13,10 +13,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod analytics;
+mod asks;
 mod integrations;
+mod scim;
 
 pub(super) use analytics::*;
+pub(super) use asks::*;
 pub(super) use integrations::*;
+pub(super) use scim::*;
 
 use acequia_core::control::admin::{
     self as core, AdminCall, AdminReply, PAGE_MAX, RequestBox, Role as CoreRole, WhoAmI,
@@ -443,6 +447,17 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
             Ok(AdminReply::IdentityProviders(providers)) => Some(count(providers.len())),
             _ => None,
         };
+        // Only a full page is not counted to the end: the badge says enough.
+        let asks = match a
+            .call(AdminCall::Asks {
+                mailbox: core::AskBox::Pending,
+                skip: 0,
+            })
+            .await
+        {
+            Ok(AdminReply::Asks(asks)) => Some(count(asks.len())),
+            _ => None,
+        };
         let dir = a.ctx.directory();
         let approvals = a.ctx.account().approvals;
         Ok(AdminOverview {
@@ -458,6 +473,7 @@ pub(super) fn admin_overview(admin: &Admin) -> Pending<AdminOverview> {
             infra_warnings: None,
             providers,
             federations: None,
+            asks,
             exit_nodes: count(
                 dir.exits
                     .values()
@@ -978,6 +994,7 @@ pub(super) fn group(admin: &Admin, id: app::GroupId) -> Pending<GroupDetail> {
         let remote = a.remote_group(id)?;
         let (rules, _) = a.all_rules(core::RuleFilter::All, "").await?;
         let (members, total) = a.member_names(remote, 0).await?;
+        let managed_by = a.manager_of(remote).await;
         let me = a.me().await.ok();
         let org = me.as_ref().map(|m| m.device.org());
         a.names(org, |n| {
@@ -1000,6 +1017,7 @@ pub(super) fn group(admin: &Admin, id: app::GroupId) -> Pending<GroupDetail> {
                 zone: String::new(),
                 members: members.clone(),
                 members_total: total,
+                managed_by: managed_by.clone(),
                 rules: naming.into_iter().map(|r| n.rule(r)).collect(),
             })
         })

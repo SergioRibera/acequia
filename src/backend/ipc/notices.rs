@@ -5,10 +5,12 @@
 use acequia_i18n::t;
 use std::collections::HashMap;
 
-use acequia_core::control::admin::{AccessEvent, AdminEvent, Notice as CoreNotice, WebhookPause};
+use acequia_core::control::admin::{
+    AccessEvent, AdminEvent, AskSubject, Notice as CoreNotice, WebhookPause,
+};
 
 use super::state::{Directory, Ids};
-use crate::backend::types::{Notice, NoticeChannel};
+use crate::backend::types::{Notice, NoticeChannel, provider_name};
 
 /// Seconds a posture notice of one check is not repeated.
 const POSTURE_QUIET_SECS: i64 = 24 * 60 * 60;
@@ -68,6 +70,73 @@ pub(super) fn describe(
 
 fn admin(event: &AdminEvent, dir: &Directory, ids: &mut Ids) -> Notice {
     match event {
+        AdminEvent::AskCreated {
+            id,
+            author,
+            subject,
+        } => {
+            let name = dir.user_name(*author);
+            notice(
+                format!("ask:{}", ids.ask(*id).0),
+                t!("asks-notice-new"),
+                match subject {
+                    AskSubject::Device(device) => t!(
+                        "asks-notice-device",
+                        name = name,
+                        device = dir.device_name(*device)
+                    ),
+                    AskSubject::Domain(domain) => {
+                        t!("asks-notice-domain", name = name, domain = domain)
+                    }
+                },
+                Some(t!("notices-review")),
+                "acequia://asks".to_owned(),
+                NoticeChannel::Os,
+            )
+        }
+        AdminEvent::AskAnswered {
+            id,
+            subject,
+            granted,
+            reason,
+        } => {
+            // Members cannot look a device's name up.
+            let subject = match subject {
+                AskSubject::Device(_) => t!("asks-your-device").to_owned(),
+                AskSubject::Domain(domain) => domain.clone(),
+            };
+            notice(
+                format!("ask:{}", ids.ask(*id).0),
+                if *granted {
+                    t!("asks-notice-granted")
+                } else {
+                    t!("asks-notice-refused")
+                },
+                if reason.is_empty() {
+                    subject
+                } else {
+                    t!(
+                        "asks-notice-with-reason",
+                        subject = subject,
+                        reason = reason
+                    )
+                },
+                Some(t!("notices-view")),
+                "acequia://asks/mine".to_owned(),
+                NoticeChannel::Os,
+            )
+        }
+        AdminEvent::ScimFailing { provider, .. } => notice(
+            "scim".to_owned(),
+            t!("scim-notice-failing"),
+            t!(
+                "scim-notice-failing-body",
+                provider = provider_name(*provider)
+            ),
+            Some(t!("notices-review")),
+            "acequia://integrations/scim".to_owned(),
+            NoticeChannel::Os,
+        ),
         AdminEvent::RequestCreated {
             id,
             author,

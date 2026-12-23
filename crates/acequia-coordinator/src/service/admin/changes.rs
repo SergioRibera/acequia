@@ -228,7 +228,7 @@ fn acting_role(caller: &Caller, change: &Change) -> Option<Role> {
     }
 }
 
-fn domain_ok(domain: &str) -> bool {
+pub(super) fn domain_ok(domain: &str) -> bool {
     OrgDomain::try_from(domain).is_ok()
 }
 

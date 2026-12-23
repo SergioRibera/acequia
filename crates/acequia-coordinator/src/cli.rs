@@ -833,7 +833,9 @@ async fn open(settings: &Settings) -> Result<Admin, CliError> {
         }
         .into());
     }
-    Ok(admin.with_scim_identities(settings.scim.identities.clone()))
+    Ok(admin
+        .with_scim_identities(settings.scim.identities.clone())
+        .with_scim_server(settings.scim.enabled, settings.scim.base_url.clone()))
 }
 
 fn coordinator_key(settings: &Settings, create: bool) -> Result<(), CliError> {

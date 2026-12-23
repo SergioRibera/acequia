@@ -294,7 +294,9 @@ fn people_admins_create_tokens_of_their_role_when_allowed() {
         people: true,
         ..AdminRoles::default()
     };
-    let h = Harness::with(admin(Scenario::Admin, Route::Admin), |b| {
+    let mut without_directory = admin(Scenario::Admin, Route::Admin);
+    without_directory.mock = without_directory.mock.without(Feature::Scim);
+    let h = Harness::with(without_directory, |b| {
         b.with_world(|w| w.roles(people));
     });
     assert!(!h.has("Integraciones"), "{:?}", h.texts());

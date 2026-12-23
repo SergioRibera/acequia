@@ -8,15 +8,19 @@ use acequia_i18n::t;
 pub use acequia_core::control::{Reauthentication, Suspension};
 
 mod analytics;
+mod asks;
 mod collected;
 mod integrations;
 mod networks;
+mod scim;
 
 pub use acequia_ipc::SessionEnd;
 pub use analytics::*;
+pub use asks::*;
 pub use collected::{Collected, CollectedDomain, collected, collected_text, rise_text};
 pub use integrations::*;
 pub use networks::*;
+pub use scim::*;
 
 macro_rules! ids {
     ($($name:ident),*) => {$(
@@ -26,7 +30,7 @@ macro_rules! ids {
 }
 
 ids!(
-    DeviceId, UserId, GroupId, RuleId, RequestId, InviteId, ShareId, TokenId, WebhookId
+    DeviceId, UserId, GroupId, RuleId, RequestId, InviteId, ShareId, TokenId, WebhookId, AskId
 );
 
 /// Seconds elapsed since an event, rendered as "hace 2 h" or "2 h ago".
@@ -571,6 +575,9 @@ pub struct AdminOverview {
     pub providers: Option<u32>,
     /// Federated organizations; `None` when federation is not offered.
     pub federations: Option<u32>,
+    /// Asks of members without an answer; `None` when the viewer does not
+    /// see them.
+    pub asks: Option<u32>,
     /// Approved exit nodes.
     pub exit_nodes: u32,
     pub shares: u32,
@@ -606,6 +613,8 @@ pub enum Feature {
     Integrations,
     /// Organization analytics (docs/analytics.md).
     Analytics,
+    /// The organization's directory over SCIM (S01 to S12).
+    Scim,
 }
 
 /// Organization settings (owners change them).
@@ -742,6 +751,8 @@ pub struct GroupDetail {
     /// The first people and devices in it, by name.
     pub members: Vec<String>,
     pub members_total: u32,
+    /// Whose directory decides who is in it (S12).
+    pub managed_by: Option<String>,
     pub rules: Vec<Rule>,
 }
 

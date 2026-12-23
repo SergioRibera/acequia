@@ -175,6 +175,7 @@ fn the_admin_home_shows_what_the_coordinator_serves() {
     assert!(h.has("Infraestructura"), "{:?}", h.texts());
     assert!(!h.has("Federación"), "{:?}", h.texts());
     assert!(h.has("Ajustes de la organización"));
+    h.scroll(180., 300., -400.);
     h.click("Identidad");
     assert!(h.has("Google"), "{:?}", h.texts());
     assert!(

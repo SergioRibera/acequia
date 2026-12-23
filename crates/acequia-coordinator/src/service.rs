@@ -109,6 +109,8 @@ pub struct Coordinator<C = SystemClock> {
     rotation: upkeep::KeyRotation,
     /// The sign-in provider whose subjects are the directory's ids.
     scim_identities: Option<String>,
+    /// Whether and where the directory's calls are served.
+    scim_server: scim::ScimServer,
     /// How long audit entries and history are kept.
     retention: retention::Retention,
 }
@@ -192,6 +194,7 @@ impl<C: Clock> Coordinator<C> {
             analytics: None,
             rotation: upkeep::KeyRotation::default(),
             scim_identities: None,
+            scim_server: scim::ScimServer::default(),
             retention: retention::Retention::default(),
         }
     }

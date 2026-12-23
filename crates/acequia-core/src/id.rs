@@ -113,6 +113,8 @@ id_kinds! {
     Webhook => WebhookId;
     /// An analytics alert of the organization.
     Alert => AlertId;
+    /// Something a member asked administrators for.
+    Ask => AskId;
 }
 
 /// Organization-scoped identifier of an entity of kind `K`.

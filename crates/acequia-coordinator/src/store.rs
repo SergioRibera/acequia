@@ -8,6 +8,7 @@
 
 mod admin;
 mod analytics;
+mod asks;
 mod backup;
 mod blocklists;
 mod changes;
@@ -48,6 +49,7 @@ pub(crate) use admin::{
     VersionMeta, VersionRow,
 };
 pub(crate) use analytics::{AnalyticsSettingsRow, DomainsFrom, MoreFrom};
+pub(crate) use asks::AskRow;
 pub use backup::MigrationRecord;
 pub(crate) use changes::{Changed, Span};
 pub(crate) use devices::NewDevice;

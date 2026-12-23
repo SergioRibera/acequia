@@ -28,12 +28,16 @@ mod a11y;
 mod admin;
 #[path = "flows/analytics.rs"]
 mod analytics;
+#[path = "flows/asks.rs"]
+mod asks;
 #[path = "flows/integrations.rs"]
 mod integrations;
 #[path = "flows/live.rs"]
 mod live;
 #[path = "flows/reauth.rs"]
 mod reauth;
+#[path = "flows/scim.rs"]
+mod scim;
 #[path = "flows/stable.rs"]
 mod stable;
 #[path = "flows/states.rs"]
@@ -168,8 +172,9 @@ fn dns_pause_and_unblock_request() {
     h.click("DNS");
     assert!(h.has("ads.tracker.example"));
     h.click("ads.tracker.example");
+    h.click("Enviar pedido");
     assert!(
-        h.has("Pediste habilitar ads.tracker.example"),
+        h.has("Pedido enviado a quien administra la red"),
         "{:?}",
         h.texts()
     );
@@ -179,7 +184,8 @@ fn dns_pause_and_unblock_request() {
         "{:?}",
         h.texts()
     );
-    h.wait(4_400);
+    // The first one has an action and stays longer.
+    h.wait(8_400);
     assert!(
         h.has("Filtro DNS en pausa"),
         "the queued snackbar follows the first one: {:?}",
@@ -269,9 +275,11 @@ fn the_language_follows_the_system_and_settings_override_it() {
     let mut h = Harness::new(english);
     h.click("Settings");
     assert!(h.has("Language") && h.has("Theme"), "{:?}", h.texts());
+    h.scroll(180., 300., -200.);
     h.click("Español");
     assert!(h.has("Idioma") && h.has("Tema"), "{:?}", h.texts());
     assert!(h.has("Red") && h.has("Ajustes"), "{:?}", h.texts());
+    h.scroll(180., 300., -200.);
     h.click("English");
     assert!(h.has("Language") && h.has("Network"), "{:?}", h.texts());
 

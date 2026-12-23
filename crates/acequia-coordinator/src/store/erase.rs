@@ -31,12 +31,14 @@ impl TextColumn {
     pub(crate) const AUDIT_SUBJECT: Self = column("admin_audit", "subject");
     pub(crate) const EVENT_DATA: Self = column("webhook_events", "data");
     /// Records of what happened, whose text is rewritten.
-    pub(crate) const RECORDS: [Self; 11] = [
+    pub(crate) const RECORDS: [Self; 13] = [
         column("policies", "note"),
         column("policies", "summary"),
         column("change_requests", "note"),
         column("change_requests", "summary"),
         column("change_requests", "reason"),
+        column("asks", "note"),
+        column("asks", "reason"),
         column("webhook_deliveries", "excerpt"),
         column("api_tokens", "reason"),
         column("invites", "external_ref"),

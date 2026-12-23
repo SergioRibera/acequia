@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acequia_core::control::admin::RequestStatus;
+use acequia_core::control::admin::{AskBox, AskState, AskSubject, RequestStatus};
 use acequia_core::{DeviceId, PostureValue, UserId};
 use serde::Serialize;
 
@@ -39,6 +39,8 @@ pub struct PersonExport {
     token_activity: Vec<Activity>,
     webhooks: Vec<WebhookEntry>,
     change_requests: Vec<Request>,
+    /// What they asked administrators for, and asks they answered.
+    asks: Vec<Ask>,
     policy_versions: Vec<Applied>,
     /// Configuration in use that names them.
     named_by: Vec<Named>,
@@ -117,6 +119,21 @@ struct Request {
     summary: String,
     note: String,
     status: &'static str,
+    created_at: String,
+    decided_by: Option<String>,
+    decided_at: Option<String>,
+    reason: String,
+}
+
+#[derive(Debug, Serialize)]
+struct Ask {
+    id: String,
+    author: String,
+    from_device: String,
+    /// The device or the name asked for.
+    subject: String,
+    note: String,
+    state: &'static str,
     created_at: String,
     decided_by: Option<String>,
     decided_at: Option<String>,
@@ -321,6 +338,7 @@ impl<C: Clock> Coordinator<C> {
                 .map(WebhookEntry::new)
                 .collect(),
             change_requests: self.requests_about(tx, about).await?,
+            asks: self.asks_about(tx, about).await?,
             policy_versions: self.versions_about(tx, about).await?,
             texts: self.texts_about(tx, about).await?,
             named_by: plan
@@ -418,6 +436,40 @@ impl<C: Clock> Coordinator<C> {
                 decided_by: request.decided_by.map(id),
                 decided_at: request.decided_at.map(time),
                 reason: request.reason,
+            })
+            .collect())
+    }
+
+    async fn asks_about(&self, tx: &mut Tx, about: &About) -> Result<Vec<Ask>, Error> {
+        let user = about.person.plan.user.id;
+        let mut asks = tx.asks(user, AskBox::Pending, 0, usize::MAX).await?;
+        asks.extend(tx.asks(user, AskBox::Answered, 0, usize::MAX).await?);
+        Ok(asks
+            .into_iter()
+            .filter(|ask| {
+                ask.author == user
+                    || ask.decided_by == Some(user)
+                    || about.names(&ask.note)
+                    || about.names(&ask.reason)
+            })
+            .map(|ask| Ask {
+                id: id(ask.id),
+                author: id(ask.author),
+                from_device: id(ask.device),
+                subject: match ask.subject {
+                    AskSubject::Device(device) => id(device),
+                    AskSubject::Domain(domain) => domain,
+                },
+                note: ask.note,
+                state: match ask.state {
+                    AskState::Pending => "pending",
+                    AskState::Granted => "granted",
+                    AskState::Refused => "refused",
+                },
+                created_at: time(ask.created_at),
+                decided_by: ask.decided_by.map(id),
+                decided_at: ask.decided_at.map(time),
+                reason: ask.reason,
             })
             .collect())
     }

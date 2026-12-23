@@ -39,8 +39,11 @@ impl Component for AdminHome {
             .flatten()
             .and_then(|summary| {
                 let roles = store.status.read().as_ref().and_then(|s| s.admin);
-                let access =
-                    super::integrations::Access::of(roles, summary.people_admins_create_tokens);
+                let access = super::integrations::Access::of(
+                    roles,
+                    summary.people_admins_create_tokens,
+                    backend.offers(Feature::Scim),
+                );
                 access
                     .sees()
                     .then(|| super::integrations::row_value(&summary, access))
@@ -92,6 +95,16 @@ impl Component for AdminHome {
                                 .into_element(),
                         ]
                         .into_iter()
+                        .chain(o.asks.map(|waiting| {
+                            NavRow::new(IconName::Send, t!("asks-members"))
+                                .trailing(if waiting > 0 {
+                                    Trailing::Badge(waiting)
+                                } else {
+                                    Trailing::Chevron
+                                })
+                                .on_press(go(Route::Asks))
+                                .into_element()
+                        }))
                         .chain(analytics.then(|| {
                             NavRow::new(IconName::Activity, t!("admin-analytics"))
                                 .on_press(go(Route::Analytics))
@@ -924,10 +937,13 @@ impl Component for GroupScreen {
                             }),
                     );
                 }
-                members = members.child(AddLink {
-                    label: t!("admin-add").into(),
-                    on_press: Action::new(move || store.go(Route::Users)),
-                });
+                // The directory decides who is in it (S12).
+                if g.managed_by.is_none() {
+                    members = members.child(AddLink {
+                        label: t!("admin-add").into(),
+                        on_press: Action::new(move || store.go(Route::Users)),
+                    });
+                }
                 let rename = {
                     let backend = backend.clone();
                     let current = g.summary.name.clone();
@@ -964,8 +980,18 @@ impl Component for GroupScreen {
                     field.into_element(),
                     section(t!("admin-members", value = g.members_total), p).into_element(),
                     members.into_element(),
-                    section(t!("admin-rules-that-use-it"), p).into_element(),
                 ];
+                if let Some(provider) = &g.managed_by {
+                    out.push(
+                        Banner::new(
+                            Tone::Info,
+                            t!("scim-managed-by", provider = provider),
+                            t!("scim-managed-by-body", provider = provider),
+                        )
+                        .into_element(),
+                    );
+                }
+                out.push(section(t!("admin-rules-that-use-it"), p).into_element());
                 if g.rules.is_empty() {
                     out.push(hint(t!("admin-no-rule-uses-this-group-its"), p).into_element());
                 }

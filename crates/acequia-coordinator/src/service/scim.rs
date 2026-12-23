@@ -27,11 +27,12 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use acequia_core::control::admin::EventType;
+use acequia_core::control::admin::{AdminEvent, EventType, Notice, Role};
 use acequia_core::{GroupId, LocalId, ScimToken, TokenVerifier, UserId};
 
 use super::Coordinator;
-use super::webhooks::EventData;
+use super::admin::{Audience, Dispatch};
+use super::webhooks::{Actor, EventData, actor};
 use crate::error::Error;
 use crate::model::{Clock, Timestamp, User};
 use crate::store::{ConnectionRow, ScimKey, StoreError, Tx};
@@ -400,6 +401,13 @@ pub enum Disconnect {
     Reactivate,
 }
 
+/// Whether the directory's calls are served here, and at which URL.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScimServer {
+    pub(crate) enabled: bool,
+    pub(crate) url: Option<String>,
+}
+
 impl<C: Clock> Coordinator<C> {
     /// The sign-in provider, as accounts name it, whose subjects are the
     /// directory's external ids: people the directory creates are the ones
@@ -407,6 +415,14 @@ impl<C: Clock> Coordinator<C> {
     #[must_use]
     pub fn with_scim_identities(mut self, provider: Option<String>) -> Self {
         self.scim_identities = provider;
+        self
+    }
+
+    /// Whether this coordinator serves the directory's calls, and the URL
+    /// to give the provider, for administrators to see.
+    #[must_use]
+    pub fn with_scim_server(mut self, enabled: bool, url: Option<String>) -> Self {
+        self.scim_server = ScimServer { enabled, url };
         self
     }
 
@@ -593,52 +609,75 @@ impl<C: Clock> Coordinator<C> {
         Ok(true)
     }
 
-    /// Changes the connection's record of its calls, and tells webhooks
-    /// once when that makes it failing. Under the directory's lock, so a
-    /// rotation in between is never written over.
+    /// Changes the connection's record of its calls. Under the directory's
+    /// lock, so a rotation in between is never written over.
     async fn touch_connection(&self, change: impl FnOnce(&mut ConnectionRow)) -> Result<(), Error> {
         let mut tx = self.directory_write().await?;
         let Some(mut row) = tx.scim_connection(self.org).await? else {
             return Ok(());
         };
         change(&mut row);
-        if row.state(self.now()) == ScimState::Failing && !row.failing_told {
-            row.failing_told = true;
-            let data = EventData {
-                provider: Some(row.provider.as_str().to_owned()),
-                last_error: Some("401 invalid token".to_owned()),
-                ..EventData::default()
-            };
-            self.emit(&mut tx, EventType::ScimFailing, data).await?;
-            tracing::warn!(provider = %row.provider, "the directory's calls carry a token that is not good");
-        }
         tx.put_scim_connection(self.org, &row).await?;
         tx.commit().await?;
         Ok(())
     }
 
-    /// Notices a connection that has been failing for long and forgets
-    /// events past [`SCIM_EVENT_RETENTION_SECS`].
+    /// Tells webhooks and returns a notice, once per failing period, that
+    /// the directory's calls stopped working, and forgets events past [`SCIM_EVENT_RETENTION_SECS`].
     ///
     /// # Errors
     ///
     /// [`Error::Store`].
-    pub async fn sweep_scim(&self) -> Result<(), Error> {
+    pub async fn sweep_scim(&self) -> Result<Vec<Dispatch>, Error> {
         let now = self.now();
         let mut tx = self.store.read().await?;
         let row = tx.scim_connection(self.org).await?;
         tx.commit().await?;
         let Some(row) = row else {
-            return Ok(());
+            return Ok(Vec::new());
         };
+        let mut notices = Vec::new();
         if row.state(now) == ScimState::Failing && !row.failing_told {
-            self.touch_connection(|_| {}).await?;
+            notices.extend(self.tell_failing().await?);
         }
         let mut tx = self.store.write().await?;
         let before = Timestamp(now.0.saturating_sub(SCIM_EVENT_RETENTION_SECS));
         tx.prune_scim_events(self.org, before).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(notices)
+    }
+
+    /// Marks the failing connection as told, unless another replica did or
+    /// it works again.
+    async fn tell_failing(&self) -> Result<Option<Dispatch>, Error> {
+        let now = self.now();
+        let mut tx = self.directory_write().await?;
+        let Some(mut row) = tx.scim_connection(self.org).await? else {
+            return Ok(None);
+        };
+        if row.state(now) != ScimState::Failing || row.failing_told {
+            return Ok(None);
+        }
+        row.failing_told = true;
+        tx.put_scim_connection(self.org, &row).await?;
+        let data = EventData {
+            provider: Some(row.provider.as_str().to_owned()),
+            last_error: Some("401 invalid token".to_owned()),
+            ..EventData::default()
+        };
+        self.emit(&mut tx, EventType::ScimFailing, data).await?;
+        tx.commit().await?;
+        tracing::warn!(provider = %row.provider, "the directory's calls carry a token that is not good");
+        Ok(Some(Dispatch {
+            audience: Audience::Approvers {
+                role: Role::PeopleAdmin,
+                except: None,
+            },
+            notice: Notice::Admin(AdminEvent::ScimFailing {
+                provider: super::admin::scim::provider(row.provider),
+                since: row.failing_since.unwrap_or(now).0,
+            }),
+        }))
     }
 
     async fn live_connection(&self, tx: &mut Tx) -> Result<ConnectionRow, Error> {
@@ -717,10 +756,13 @@ impl<C: Clock> Coordinator<C> {
         Ok(())
     }
 
-    /// Records something the directory, or the operator about it, did.
+    /// Records something the directory, or whoever administers it, did.
     async fn scim_audit(&self, tx: &mut Tx, action: &str, subject: &str) -> Result<(), Error> {
-        tx.audit(self.operator(), action, subject, self.now())
-            .await?;
+        let by = match actor() {
+            Some(Actor::User(user)) => user,
+            Some(Actor::Token(_) | Actor::Directory) | None => self.operator(),
+        };
+        tx.audit(by, action, subject, self.now()).await?;
         Ok(())
     }
 

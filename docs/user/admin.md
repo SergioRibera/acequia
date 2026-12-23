@@ -100,3 +100,19 @@ allowed domains per group; devices download pinned lists themselves.
 Owners create API tokens and webhooks from the app (Integraciones).
 Tokens call `https://<web host>/api/v1` ([../api/README.md](../api/README.md));
 webhooks deliver signed events, by default identifiers only.
+
+## What members ask for
+
+Members can ask for a device they cannot reach, or for a name the DNS filter
+blocked, with a reason if they want to give one. Owners and network admins get
+a notice and find the requests under Admin, Member requests:
+
+- For a device, **Create rule** opens a rule with the person and the device
+  already filled in. Mark the request as done once the rule is applied.
+- For a name, **Allow in** a group adds it to the names that group's filter
+  lets through, for everybody in the group. If the change needs approval, the
+  request stays open until you mark it as done.
+- **Reject** sends the reason you write.
+
+A request changes no access by itself. People see their requests and the
+answers under Settings, My requests. Each person can send 20 a day.

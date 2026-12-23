@@ -31,6 +31,8 @@ pub struct Pruned {
     pub versions: u64,
     /// Decided change requests.
     pub requests: u64,
+    /// Answered asks of members.
+    pub asks: u64,
 }
 
 impl<C: Clock> Coordinator<C> {
@@ -72,6 +74,7 @@ impl<C: Clock> Coordinator<C> {
             // Requests are created and decided under this lock.
             tx.lock_requests(self.org).await?;
             pruned.requests = tx.prune_requests(self.org, cutoff(kept)).await?;
+            pruned.asks = tx.prune_asks(self.org, cutoff(kept)).await?;
             pruned.versions = tx.prune_versions(self.org, cutoff(kept)).await?;
         }
         tx.commit().await?;
@@ -80,6 +83,7 @@ impl<C: Clock> Coordinator<C> {
                 audit = pruned.audit,
                 versions = pruned.versions,
                 requests = pruned.requests,
+                asks = pruned.asks,
                 "records past their retention deleted"
             );
         }

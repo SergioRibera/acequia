@@ -149,6 +149,8 @@ In each table, oldest first.
 | 2026-12-22 | [Suspending people: the account keeps everything and none of it gives access](admin-api.md#12-22-suspending-people) |
 | 2026-12-22 | [SCIM 2.0 server at `/scim/v2`, part 3 of design/integrations.md](admin-api.md#12-22-scim-server) |
 | 2026-12-22 | [What the directory decides about a person, administrators do not undo; the operator can](admin-api.md#12-22-what-the-directory-decides) |
+| 2026-12-23 | [Members ask for a device or a blocked name; an ask changes no access](admin-api.md#12-23-members-ask) |
+| 2026-12-23 | [Owners run the directory over the control session; its credentials only travel there](admin-api.md#12-23-the-directory-over-the-session) |
 
 ### Joining and sign-in
 
@@ -279,6 +281,7 @@ In each table, oldest first.
 | 2026-12-22 | [What the coordinator receives is accepted before the VPN dialog](app.md#12-22-what-the-coordinator-receives-is-accepted-before-the-vpn-dialog) |
 | 2026-12-22 | [Names are read by id and lists by page](app.md#12-22-names-are-read-by-id-and-lists-by-page) |
 | 2026-12-23 | [Administrators read the identity providers in the app (A19); they are changed on the server](app.md#12-23-administrators-read-the-identity-providers) |
+| 2026-12-23 | [The directory in the app (S01 to S12, G03), and asking (M12, M14)](app.md#12-23-the-directory-in-the-app) |
 
 ### Organization analytics
 

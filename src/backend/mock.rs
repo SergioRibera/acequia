@@ -19,9 +19,11 @@ use futures_channel::mpsc::{UnboundedSender, unbounded};
 
 mod analytics;
 mod analytics_net;
+mod asks;
 mod integrations;
 mod networks;
 mod reported;
+mod scim;
 
 pub use networks::{DemoNetwork, LIMIT as NETWORK_LIMIT};
 
@@ -42,6 +44,10 @@ use crate::backend::types::{
     SearchResults, Selector, SelfExplanation, Share, ShareId, StaleInfo, Status, Submitted,
     SwitchOutcome, SwitchProgress, Target, TargetKind, UserDetail, UserId, UserState, UserSummary,
     Verdict, Warning,
+};
+use crate::backend::types::{
+    Ask, AskBox, AskId, AskSubject, ScimCredentials, ScimEvent, ScimGroup, ScimLeaver, ScimMapping,
+    ScimPerson, ScimProvider, ScimState, ScimStatus,
 };
 use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
@@ -123,9 +129,7 @@ impl MockConfig {
     /// Every feature the real backend does not offer yet missing.
     #[must_use]
     pub const fn as_service(self) -> Self {
-        self.without(Feature::RequestAccess)
-            .without(Feature::RequestUnblock)
-            .without(Feature::ApproveMembers)
+        self.without(Feature::ApproveMembers)
             .without(Feature::AskUpdate)
             .without(Feature::InstallService)
             .without(Feature::EditIdentityProviders)
@@ -147,6 +151,7 @@ const fn feature_bit(feature: Feature) -> u16 {
         Feature::Integrations => 9,
         Feature::Analytics => 10,
         Feature::EditIdentityProviders => 11,
+        Feature::Scim => 12,
     }
 }
 
@@ -216,6 +221,10 @@ struct World {
     reauth: ReauthSettings,
     /// API tokens and webhooks (page 10).
     integrations: integrations::Integrations,
+    /// The organization's directory (S01 to S12).
+    scim: scim::Scim,
+    /// What members asked for.
+    asks: Vec<Ask>,
     /// Organization analytics (page 12).
     analytics: analytics::Analytics,
     updates: UpdateStatus,
@@ -353,6 +362,10 @@ impl MockBackend {
         self.reply(move |world| Ok(value(world)))
     }
 
+    fn read_mut<T: 'static>(&self, value: impl FnOnce(&mut World) -> T + 'static) -> Pending<T> {
+        self.reply(move |world| Ok(value(world)))
+    }
+
     fn after_change(&self) {
         let (status, peers) = {
             let world = self.world.borrow();
@@ -375,6 +388,14 @@ impl MockBackend {
             }
             out
         })
+    }
+}
+
+/// Everything after the first `skip`, as one page.
+fn paged<T>(items: Vec<T>, skip: usize) -> Page<T> {
+    Page {
+        items: items.into_iter().skip(skip).collect(),
+        more: false,
     }
 }
 
@@ -1373,6 +1394,8 @@ impl World {
                     2
                 },
             ),
+            scim: scim::Scim::default(),
+            asks: asks::seed(),
             analytics: analytics::Analytics::seed(),
             updates: UpdateStatus {
                 phase: UpdatePhase::Idle,
@@ -1941,12 +1964,86 @@ impl Backend for MockBackend {
         })
     }
 
-    fn request_unblock(&self, _domain: String) -> Pending<()> {
-        self.reply(|_| Ok(()))
+    fn request_unblock(&self, domain: String, note: String) -> Pending<()> {
+        self.read_mut(move |w| w.ask(AskSubject::Domain(domain), &note))
     }
 
-    fn request_access(&self, _peer: DeviceId) -> Pending<()> {
-        self.reply(|_| Ok(()))
+    fn request_access(&self, peer: DeviceId, note: String) -> Pending<()> {
+        self.reply(move |w| {
+            let peer = device_named(w, peer)
+                .cloned()
+                .ok_or_else(|| BackendError::Refused("ese dispositivo ya no existe".into()))?;
+            let subject = AskSubject::Device(Target::Device {
+                id: peer.id,
+                name: peer.name,
+                owner: peer.owner,
+            });
+            w.ask(subject, &note);
+            Ok(())
+        })
+    }
+
+    fn asks(&self, mailbox: AskBox, skip: usize) -> Pending<Page<Ask>> {
+        self.read(move |w| paged(w.asks_in(mailbox), skip))
+    }
+
+    fn answer_ask(&self, id: AskId, granted: bool, reason: String) -> Pending<()> {
+        self.reply(move |w| w.answer_ask(id, granted, reason))
+    }
+
+    fn allow_domain(&self, _group: GroupId, _domain: String, _note: String) -> Pending<Submitted> {
+        self.reply(|w| {
+            if w.integrations.owners > 1 {
+                return Ok(Submitted::Requested {
+                    id: RequestId(w.fresh_id()),
+                    approver: "lucia".into(),
+                });
+            }
+            w.version += 1;
+            Ok(Submitted::Applied { version: w.version })
+        })
+    }
+
+    fn scim(&self) -> Pending<ScimStatus> {
+        self.read(|w| w.scim.status())
+    }
+    fn scim_groups(&self, skip: usize) -> Pending<Page<ScimGroup>> {
+        self.read(move |w| paged(w.scim.groups(), skip))
+    }
+    fn scim_events(&self, skip: usize) -> Pending<Page<ScimEvent>> {
+        self.read(move |w| paged(w.scim.events(), skip))
+    }
+    fn scim_people(&self, skip: usize) -> Pending<Page<ScimPerson>> {
+        self.read(move |w| paged(w.scim.people(), skip))
+    }
+    fn connect_scim(
+        &self,
+        provider: ScimProvider,
+        on_leave: ScimLeaver,
+    ) -> Pending<ScimCredentials> {
+        self.reply(move |w| w.scim.connect(provider, on_leave))
+    }
+    fn rotate_scim(&self) -> Pending<ScimCredentials> {
+        self.read_mut(|w| w.scim.rotate())
+    }
+    fn set_scim_on_leave(&self, on_leave: ScimLeaver) -> Pending<()> {
+        self.read_mut(move |w| w.scim.on_leave(on_leave))
+    }
+    fn disconnect_scim(&self, _reactivate: bool) -> Pending<()> {
+        self.read_mut(|w| w.scim.state(ScimState::Disconnected))
+    }
+    fn map_scim_group(&self, group: acequia_core::LocalId, to: ScimMapping) -> Pending<()> {
+        self.read_mut(move |w| {
+            let name = match &to {
+                ScimMapping::Existing(id) => w.groups.iter().find(|g| g.id == *id),
+                ScimMapping::Nothing | ScimMapping::Ignore | ScimMapping::New(_) => None,
+            }
+            .map_or_else(String::new, |g| g.name.clone());
+            w.scim.map(group, to, name);
+        })
+    }
+    fn link_scim_person(&self, person: acequia_core::LocalId, _same: bool) -> Pending<()> {
+        self.read_mut(move |w| w.scim.link(person))
     }
 
     fn account(&self) -> Pending<Account> {
@@ -2284,6 +2381,11 @@ impl Backend for MockBackend {
             infra_warnings: Some(1),
             providers: Some(2),
             federations: Some(1),
+            asks: w
+                .status
+                .admin
+                .filter(|roles| roles.owner || roles.network || roles.auditor)
+                .map(|_| u32::try_from(w.asks_in(AskBox::Pending).len()).unwrap_or(0)),
             exit_nodes: 2,
             shares: u32::try_from(w.shares.len()).unwrap_or(0),
         })
@@ -2639,6 +2741,7 @@ impl Backend for MockBackend {
                 .cloned()
                 .collect();
             Ok(GroupDetail {
+                managed_by: w.scim.manager_of(id),
                 zone: format!("*.{}.acme.example", summary.name),
                 members: vec![
                     "Sergio Ribera".into(),
@@ -3701,6 +3804,20 @@ impl MockBackend {
 pub struct MockWorld<'a>(&'a mut World);
 
 impl MockWorld<'_> {
+    /// Okta is connected, in `state`.
+    pub fn directory(&mut self, state: ScimState) {
+        self.0.scim = scim::Scim::connected();
+        self.0.scim.state(state);
+    }
+    /// The coordinator's configuration does not serve SCIM.
+    pub const fn directory_off(&mut self) {
+        self.0.scim.off = true;
+    }
+    /// What was asked for, answered or not.
+    #[must_use]
+    pub fn asks(&self) -> Vec<Ask> {
+        self.0.asks.clone()
+    }
     pub const fn connection(&mut self, connection: Connection) {
         self.0.status.connection = connection;
     }

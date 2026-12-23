@@ -71,9 +71,11 @@ what is missing for 1.0, with the state of each item.
   never ran (preview); the iOS app does not compile until Freya drops rfd
   there ([docs/upstream.md](docs/upstream.md)).
 - **People and directories:** suspending people; SCIM 2.0 server, off by
-  default, administered on the coordinator's command line only and never
-  tried against a live identity provider ([docs/ops/scim.md](docs/ops/scim.md)).
-- **Not built:** SCIM screens in the app, federation.
+  default, administered by owners in the app or on the coordinator's command
+  line and never tried against a live identity provider ([docs/ops/scim.md](docs/ops/scim.md)).
+- **Asks:** members ask for a device or a blocked name; network admins answer.
+  An ask changes no access.
+- **Not built:** federation.
 - **Formats are frozen** as of the 1.0 baseline: wire, IPC, state files, links
   and migrations only grow ([docs/compatibility.md](docs/compatibility.md)).
 

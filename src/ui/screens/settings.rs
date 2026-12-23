@@ -98,6 +98,9 @@ impl Component for SettingsScreen {
                 .trailing(Trailing::Count(devices))
                 .on_press(move || store.go(Route::MyDevices))
                 .into_element(),
+            NavRow::new(IconName::Send, t!("asks-mine"))
+                .on_press(move || store.go(Route::MyAsks))
+                .into_element(),
             NavRow::new(IconName::Network, t!("settings-networks"))
                 .value(org)
                 .on_press(move || store.go(Route::Networks))

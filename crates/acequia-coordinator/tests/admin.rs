@@ -28,10 +28,11 @@ use acequia_coordinator::server::{Router, Server, ServerConfig};
 use acequia_coordinator::{InviteLinks, NewInvite, NewInviteTarget};
 use acequia_core::DevicePublicKey;
 use acequia_core::control::admin::{
-    AccessEvent, AdminCall, AdminError, AdminEvent, AdminReply, Change, ChangeRequestView,
-    ConnectionLock, Effect, ExitState, Field, Member, Notice, OrgSettings, Rebase, RequestBox,
-    RequestStatus, Role, RuleFilter, RuleSpec, RuleView, ScheduleSpec, SearchScope, Selector,
-    SelfAccess, SelfTarget, Submitted, Target, Verdict,
+    ASKS_PER_DAY, AccessEvent, AdminCall, AdminError, AdminEvent, AdminReply, AskBox, AskState,
+    AskSubject, AskView, Change, ChangeRequestView, ConnectionLock, Effect, ExitState, Field,
+    Member, Notice, OrgSettings, Rebase, RequestBox, RequestStatus, Role, RuleFilter, RuleSpec,
+    RuleView, ScheduleSpec, ScimCredentials, ScimLeaver, ScimMapping, ScimPerson, ScimProvider,
+    ScimState, ScimView, SearchScope, Selector, SelfAccess, SelfTarget, Submitted, Target, Verdict,
 };
 use acequia_core::control::admin::{InviteTargetSpec, Problem};
 use acequia_core::control::{Approval, AuthRejection, AuthResult};
@@ -88,6 +89,8 @@ on_every_backend!(
     invites_name_groups_and_wait_for_approval,
     approval_needs_reach_and_a_second_person,
     the_connection_lock_reaches_netmaps,
+    members_ask_and_network_admins_answer,
+    owners_run_the_directory_from_the_app,
 );
 
 /// How long a test waits for something that should happen.
@@ -2141,5 +2144,252 @@ async fn the_connection_lock_reaches_netmaps(h: Harness) {
         .unwrap();
     olga.netmap_until(|netmap| !netmap.access.locked).await;
     tom.netmap_until(|netmap| !netmap.access.locked).await;
+    control.stop().await;
+}
+
+async fn asks(person: &Person, mailbox: AskBox) -> Result<Vec<AskView>, AdminError> {
+    match person.call(AdminCall::Asks { mailbox, skip: 0 }).await? {
+        AdminReply::Asks(asks) => Ok(asks),
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+async fn ask(person: &Person, subject: AskSubject, note: &str) -> Result<AdminReply, AdminError> {
+    person
+        .call(AdminCall::Ask {
+            subject,
+            note: note.to_owned(),
+        })
+        .await
+}
+
+async fn members_ask_and_network_admins_answer(h: Harness) {
+    let control = Control::start(&h).await;
+    let mut network = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let people = Person::join(&h, &control, "pia", &[Role::PeopleAdmin]).await;
+    let auditor = Person::join(&h, &control, "aldo", &[Role::Auditor]).await;
+    let mut member = Person::join(&h, &control, "mia", &[]).await;
+    let name = acequia_coordinator::model::GroupName::try_from("staff").unwrap();
+    let group = h.admin.create_group(name, [].into()).await.unwrap().id;
+    h.admin.add_user_to_group(member.user, group).await.unwrap();
+    h.admin
+        .assign_blocklist(
+            group,
+            "https://lists.example/a",
+            acequia_core::BlocklistFormat::Domains,
+            Some([7; 32]),
+        )
+        .await
+        .unwrap();
+    let domain = || AskSubject::Domain("games.example".to_owned());
+
+    ask(
+        &member,
+        AskSubject::Domain(" Games.Example. ".to_owned()),
+        "a \n b",
+    )
+    .await
+    .unwrap();
+    let (id, author) = network
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::AskCreated {
+                id,
+                author,
+                subject,
+            }) => {
+                assert_eq!(subject, domain());
+                Some((id, author))
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(author, member.user);
+    // Asking again while nobody answered is the same ask.
+    ask(&member, domain(), "").await.unwrap();
+    ask(&member, AskSubject::Device(network.device), "to print")
+        .await
+        .unwrap();
+    assert_eq!(asks(&member, AskBox::Mine).await.unwrap().len(), 2);
+
+    // What cannot be asked for.
+    for subject in [
+        AskSubject::Device(member.device),
+        AskSubject::Domain("not a name".to_owned()),
+    ] {
+        let refused = ask(&member, subject, "").await;
+        assert!(
+            matches!(refused, Err(AdminError::Invalid(_))),
+            "{refused:?}"
+        );
+    }
+    let unknown = DeviceId::new(member.device.org(), LocalId::from([9; 16]));
+    for device in [foreign_device(), unknown] {
+        let refused = ask(&member, AskSubject::Device(device), "").await;
+        assert_eq!(refused.unwrap_err(), AdminError::NotFound);
+    }
+
+    // Who sees them and who answers.
+    for (person, sees) in [
+        (&network, true),
+        (&auditor, true),
+        (&people, false),
+        (&member, false),
+    ] {
+        assert_eq!(asks(person, AskBox::Pending).await.is_ok(), sees);
+    }
+    let answer = |granted, reason: &str| AdminCall::AskAnswer {
+        id,
+        granted,
+        reason: reason.to_owned(),
+    };
+    for person in [&auditor, &people, &member] {
+        let refused = person.call(answer(true, "")).await;
+        assert_eq!(refused.unwrap_err(), AdminError::Forbidden);
+    }
+    let pending = asks(&network, AskBox::Pending).await.unwrap();
+    let found = pending.iter().find(|ask| ask.id == id).unwrap();
+    assert_eq!(
+        (found.device, found.filtered_by.as_slice()),
+        (member.device, &[group][..])
+    );
+
+    network.call(answer(false, "not at work")).await.unwrap();
+    let (granted, reason) = member
+        .notice(|notice| match notice {
+            Notice::Admin(AdminEvent::AskAnswered {
+                granted, reason, ..
+            }) => Some((granted, reason)),
+            _ => None,
+        })
+        .await;
+    assert_eq!((granted, reason.as_str()), (false, "not at work"));
+    assert_eq!(
+        network.call(answer(true, "")).await.unwrap_err(),
+        AdminError::NotPending(RequestStatus::Rejected)
+    );
+    let mine = asks(&member, AskBox::Mine).await.unwrap();
+    let own = mine.iter().find(|ask| ask.id == id).unwrap();
+    assert_eq!((own.state, own.decided_by), (AskState::Refused, None));
+    let answered = asks(&network, AskBox::Answered).await.unwrap();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].decided_by, Some(network.user));
+
+    // Answered, so it can be asked again; and a day has a limit.
+    for n in 0..ASKS_PER_DAY - 2 {
+        ask(&member, AskSubject::Domain(format!("n{n}.example")), "")
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        ask(&member, domain(), "").await.unwrap_err(),
+        AdminError::Limited
+    );
+    h.clock.advance(24 * 60 * 60 + 1);
+    ask(&member, domain(), "").await.unwrap();
+    control.stop().await;
+}
+
+async fn scim_view(person: &Person) -> Result<ScimView, AdminError> {
+    match person.call(AdminCall::Scim).await? {
+        AdminReply::Scim(view) => Ok(view),
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+fn credentials(reply: AdminReply) -> ScimCredentials {
+    match reply {
+        AdminReply::ScimCredentials(credentials) => credentials,
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+async fn owners_run_the_directory_from_the_app(h: Harness) {
+    let control = Control::start(&h).await;
+    let owner = Person::join(&h, &control, "olga", &[Role::Owner]).await;
+    let network = Person::join(&h, &control, "nico", &[Role::NetworkAdmin]).await;
+    let people = Person::join(&h, &control, "pia", &[Role::PeopleAdmin]).await;
+    let auditor = Person::join(&h, &control, "aldo", &[Role::Auditor]).await;
+    let member = Person::join(&h, &control, "mia", &[]).await;
+    let connect = || AdminCall::ScimConnect {
+        provider: ScimProvider::Okta,
+        on_leave: ScimLeaver::Suspend,
+    };
+    assert_eq!(scim_view(&owner).await.unwrap().connection, None);
+    for person in [&network, &people, &auditor, &member] {
+        for call in [
+            connect(),
+            AdminCall::ScimRotate,
+            AdminCall::ScimDisconnect { reactivate: true },
+            AdminCall::ScimLink {
+                person: LocalId::from([1; 16]),
+                same: true,
+            },
+            AdminCall::ScimMap {
+                group: LocalId::from([1; 16]),
+                to: ScimMapping::Ignore,
+            },
+        ] {
+            let refused = person.call(call).await;
+            assert_eq!(refused.unwrap_err(), AdminError::Forbidden);
+        }
+    }
+    let first = credentials(owner.call(connect()).await.unwrap());
+    assert!(
+        first
+            .token
+            .expose()
+            .starts_with(acequia_core::SCIM_TOKEN_PREFIX)
+    );
+    let second = credentials(owner.call(AdminCall::ScimRotate).await.unwrap());
+    assert_ne!(first.token, second.token);
+    owner
+        .call(AdminCall::ScimOnLeave {
+            on_leave: ScimLeaver::Revoke,
+        })
+        .await
+        .unwrap();
+    let seen = scim_view(&network).await.unwrap().connection.unwrap();
+    assert_eq!(
+        (seen.state, seen.on_leave),
+        (ScimState::Waiting, ScimLeaver::Revoke)
+    );
+    assert_eq!(scim_view(&member).await.unwrap_err(), AdminError::Forbidden);
+
+    // Its content: whoever administers people, and auditors.
+    for (person, reads) in [
+        (&owner, true),
+        (&people, true),
+        (&auditor, true),
+        (&network, false),
+    ] {
+        for call in [
+            AdminCall::ScimGroups { skip: 0 },
+            AdminCall::ScimEvents { skip: 0 },
+            AdminCall::ScimPeople { skip: 0 },
+        ] {
+            assert_eq!(person.call(call).await.is_ok(), reads);
+        }
+    }
+    let unlinked = owner.call(AdminCall::ScimPeople { skip: 0 }).await.unwrap();
+    assert_eq!(unlinked, AdminReply::ScimPeople(Vec::<ScimPerson>::new()));
+    let missing = owner
+        .call(AdminCall::ScimMap {
+            group: LocalId::from([1; 16]),
+            to: ScimMapping::Nothing,
+        })
+        .await;
+    assert_eq!(missing.unwrap_err(), AdminError::NotFound);
+    owner
+        .call(AdminCall::ScimDisconnect { reactivate: false })
+        .await
+        .unwrap();
+    let state = scim_view(&owner).await.unwrap().connection.unwrap().state;
+    assert_eq!(state, ScimState::Disconnected);
+    // In the owner's name, not the operator's.
+    let log = h.admin.audit_log(50).await.unwrap();
+    for action in ["scim.connect", "scim.rotate", "scim.disconnect"] {
+        let (_, actor, ..) = log.iter().find(|(_, _, done, _)| done == action).unwrap();
+        assert_eq!(*actor, owner.user, "{action}");
+    }
     control.stop().await;
 }

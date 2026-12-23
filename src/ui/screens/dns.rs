@@ -4,9 +4,10 @@
 use acequia_i18n::t;
 use freya::prelude::*;
 
+use super::asks::{AskSheet, use_my_asks, waiting};
 use super::network::root_header;
 use super::{loaded, page};
-use crate::backend::{BlockedBy, BlockedDomain, DnsHistory, DnsInfo, Feature};
+use crate::backend::{Ask, AskSubject, BlockedBy, BlockedDomain, DnsHistory, DnsInfo, Feature};
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Banner, Btn, ConfirmDialog, EmptyState, NavRow, SearchField, Snack, StackHeader,
@@ -47,6 +48,8 @@ impl Component for DnsScreen {
         let platform = crate::ui::shell::use_platform();
         let confirm = use_state(|| false);
         let clearing = use_state(|| false);
+        let asking = use_state(|| None::<AskSubject>);
+        let mine = use_my_asks();
         let body = loaded(
             &dns.state.read(),
             p,
@@ -61,6 +64,7 @@ impl Component for DnsScreen {
                         platform: &platform,
                         loader: dns,
                         confirm,
+                        unblock: Unblock::of(&backend, asking, &mine),
                     },
                 )
             },
@@ -74,17 +78,19 @@ impl Component for DnsScreen {
         {
             body.push(card);
         }
-        page(root_header(store), body, None).maybe(*confirm.read(), |r| {
-            r.child(clear_dialog(
-                confirm,
-                clearing,
-                &backend,
-                store,
-                move || {
-                    dns.reload();
-                },
-            ))
-        })
+        page(root_header(store), body, None)
+            .maybe(asking.read().is_some(), |r| r.child(AskSheet { asking }))
+            .maybe(*confirm.read(), |r| {
+                r.child(clear_dialog(
+                    confirm,
+                    clearing,
+                    &backend,
+                    store,
+                    move || {
+                        dns.reload();
+                    },
+                ))
+            })
     }
 }
 
@@ -96,6 +102,29 @@ struct Ctx<'a> {
     platform: &'a crate::ui::shell::PlatformHandle,
     loader: crate::ui::store::Loader<DnsInfo>,
     confirm: State<bool>,
+    unblock: Unblock<'a>,
+}
+
+/// What a blocked name's row offers.
+#[derive(Clone, Copy)]
+struct Unblock<'a> {
+    /// Opens the confirmation; `None` when nobody can be asked.
+    asking: Option<State<Option<AskSubject>>>,
+    /// What the person asked for already.
+    mine: &'a [Ask],
+}
+
+impl<'a> Unblock<'a> {
+    fn of(
+        backend: &crate::backend::BackendHandle,
+        asking: State<Option<AskSubject>>,
+        mine: &'a [Ask],
+    ) -> Self {
+        Self {
+            asking: backend.offers(Feature::RequestUnblock).then_some(asking),
+            mine,
+        }
+    }
 }
 
 fn dns_body(info: &DnsInfo, ctx: &Ctx<'_>) -> Vec<Element> {
@@ -244,11 +273,11 @@ fn recent(history: &DnsHistory, ctx: &Ctx<'_>) -> Vec<Element> {
             .into_element(),
         ];
     }
-    let unblock = ctx.backend.offers(Feature::RequestUnblock);
+    let unblock = ctx.unblock;
     let mut items: Vec<Element> = history
         .names
         .iter()
-        .map(|name| blocked_row(name, unblock, ctx.backend, ctx.store))
+        .map(|name| blocked_row(name, unblock))
         .collect();
     let store = ctx.store;
     items.push(
@@ -261,7 +290,7 @@ fn recent(history: &DnsHistory, ctx: &Ctx<'_>) -> Vec<Element> {
         section(t!("dns-recently-blocked"), p).into_element(),
         rows(p, items).into_element(),
         hint(
-            if unblock {
+            if unblock.asking.is_some() {
                 t!("dns-something-stopped-working-tap-domain-to")
             } else {
                 t!("dns-something-stopped-working-ask-whoever-runs")
@@ -356,36 +385,25 @@ fn clear_dialog(
     }
 }
 
-/// One blocked name; asks for it to be allowed where someone can be asked.
-fn blocked_row(
-    name: &BlockedDomain,
-    unblock: bool,
-    backend: &crate::backend::BackendHandle,
-    store: Store,
-) -> Element {
-    let domain = name.domain.clone();
-    let backend = backend.clone();
+/// One blocked name; offers to ask for it where someone can be asked.
+fn blocked_row(name: &BlockedDomain, unblock: Unblock<'_>) -> Element {
+    let subject = AskSubject::Domain(name.domain.clone());
+    let asked = waiting(unblock.mine, &subject);
     BlockedRow {
         domain: name.domain.clone(),
-        detail: sentence(&[
-            t!("dns-history-times", n = name.count),
-            blocked_by(&name.blocked_by),
-        ]),
+        detail: if asked {
+            sentence(&[t!("asks-already").to_owned(), blocked_by(&name.blocked_by)])
+        } else {
+            sentence(&[
+                t!("dns-history-times", n = name.count),
+                blocked_by(&name.blocked_by),
+            ])
+        },
         when: name.when.to_string(),
-        action: unblock.then(|| {
-            Action::new(move || {
-                let future = backend.request_unblock(domain.clone());
-                let domain = domain.clone();
-                detach(async move {
-                    store.snack(match future.await {
-                        Ok(()) => {
-                            Snack::success("unblock", t!("dns-you-asked-to-allow", domain = domain))
-                        }
-                        Err(e) => Snack::error("unblock", t!("dns-couldn-t-ask", e = e)),
-                    });
-                });
-            })
-        }),
+        action: unblock
+            .asking
+            .filter(|_| !asked)
+            .map(|mut asking| Action::new(move || asking.set(Some(subject.clone())))),
     }
     .into_element()
 }
@@ -413,7 +431,9 @@ impl Component for DnsHistoryScreen {
         let confirm = use_state(|| false);
         let clearing = use_state(|| false);
         let q = query.read().trim().to_lowercase();
-        let unblock = backend.offers(Feature::RequestUnblock);
+        let asking = use_state(|| None::<AskSubject>);
+        let mine = use_my_asks();
+        let unblock = Unblock::of(&backend, asking, &mine);
         let body = loaded(
             &history.state.read(),
             p,
@@ -455,7 +475,7 @@ impl Component for DnsHistoryScreen {
                 let items = matches
                     .into_iter()
                     .take(limit)
-                    .map(|name| blocked_row(name, unblock, &backend, store))
+                    .map(|name| blocked_row(name, unblock))
                     .collect();
                 out.push(rows(p, items).into_element());
                 out.push(
@@ -492,17 +512,19 @@ impl Component for DnsHistoryScreen {
         } else {
             header
         };
-        page(header, body, None).maybe(*confirm.read(), |r| {
-            r.child(clear_dialog(
-                confirm,
-                clearing,
-                &backend,
-                store,
-                move || {
-                    history.reload();
-                },
-            ))
-        })
+        page(header, body, None)
+            .maybe(asking.read().is_some(), |r| r.child(AskSheet { asking }))
+            .maybe(*confirm.read(), |r| {
+                r.child(clear_dialog(
+                    confirm,
+                    clearing,
+                    &backend,
+                    store,
+                    move || {
+                        history.reload();
+                    },
+                ))
+            })
     }
 }
 

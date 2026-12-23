@@ -1347,8 +1347,9 @@ async fn maintain<C: Clock + 'static>(shared: Arc<Shared<C>>) {
         if let Err(error) = coordinator.sweep_tokens().await {
             tracing::warn!(%error, "cannot sweep API tokens");
         }
-        if let Err(error) = coordinator.sweep_scim().await {
-            tracing::warn!(%error, "cannot sweep the directory connection");
+        match coordinator.sweep_scim().await {
+            Ok(notices) => deliver_notices(&shared, notices).await,
+            Err(error) => tracing::warn!(%error, "cannot sweep the directory connection"),
         }
         if let Err(error) = coordinator.sweep_records().await {
             tracing::warn!(%error, "cannot delete records past their retention");

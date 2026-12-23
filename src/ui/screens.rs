@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod analytics;
+pub mod asks;
 pub mod background;
 pub mod disclosure;
 pub mod dns;
@@ -54,6 +55,9 @@ pub fn screen(route: &Route) -> Element {
         Route::DnsHistory => dns::DnsHistoryScreen.into_element(),
         Route::Settings => settings::SettingsScreen.into_element(),
         Route::Account => settings::AccountScreen.into_element(),
+        Route::MyAsks => asks::MyAsksScreen.into_element(),
+        Route::Asks => asks::AsksScreen.into_element(),
+        Route::Ask(ask) => asks::AskScreen { ask: *ask }.into_element(),
         Route::MyDevices => settings::MyDevicesScreen.into_element(),
         Route::Networks => networks::NetworksScreen.into_element(),
         Route::NetworkDetail(id) => networks::DetailScreen { id }.into_element(),
@@ -91,6 +95,16 @@ pub fn screen(route: &Route) -> Element {
         }
         Route::OrgSettings => admin::OrgSettingsScreen.into_element(),
         Route::Integrations => integrations::IntegrationsScreen.into_element(),
+        Route::Scim => integrations::ScimScreen.into_element(),
+        Route::ScimProvider => integrations::ScimProviderScreen.into_element(),
+        Route::ScimLeave(provider) => integrations::ScimLeaveScreen { provider }.into_element(),
+        Route::ScimCredentials(credentials) => {
+            integrations::ScimCredentialsScreen { credentials }.into_element()
+        }
+        Route::ScimGroups => integrations::ScimGroupsScreen.into_element(),
+        Route::ScimGroup(group) => integrations::ScimGroupScreen { group: *group }.into_element(),
+        Route::ScimEvents => integrations::ScimEventsScreen.into_element(),
+        Route::ScimPeople => integrations::ScimPeopleScreen.into_element(),
         Route::Tokens => integrations::TokensScreen.into_element(),
         Route::Token(id) => integrations::TokenScreen { id }.into_element(),
         Route::NewToken => integrations::NewTokenScreen.into_element(),
@@ -194,6 +208,8 @@ pub fn open_link(store: Store, link: &str) {
             }
         }
         (Some("requests"), None) => store.open(Tab::Admin, Route::Requests),
+        (Some("asks"), Some(_)) => store.open(Tab::Settings, Route::MyAsks),
+        (Some("asks"), None) => store.open(Tab::Admin, Route::Asks),
         (Some("posture"), Some(id)) => {
             if let Ok(id) = id.parse() {
                 store.open(Tab::Network, Route::PostureBlocked(DeviceId(id)));
