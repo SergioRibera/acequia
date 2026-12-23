@@ -102,6 +102,13 @@ test-netns:
     cargo test -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns --test analytics_netns --test device_keys_netns --no-run
     unshare -rn cargo test --offline -p acequia-service --test netns --test daemon_netns --test mesh_netns --test exit_netns --test enroll_netns --test networks_netns --test analytics_netns --test device_keys_netns -- --ignored --test-threads=1 --nocapture
 
+# How long traffic waits for a session and for a dead path to be noticed, over
+# a network with delay (`LAB_RUNS` repetitions, 5 by default). Prints, never fails on
+# a number.
+latency-lab:
+    cargo test -p acequia-service --test latency_lab --no-run
+    ACEQUIA_SERVICE_DATAPLANE__KEEPALIVE_SECS=10 unshare -rn cargo test --offline -p acequia-service --test latency_lab -- --ignored --nocapture
+
 # Third-party notices (scripts/third-party-notices.sh): every package and
 # the APK ship them; this writes a copy to look at. `deny` checks the
 # licences, advisories, bans and sources policy of deny.toml.
