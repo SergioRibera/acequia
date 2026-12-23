@@ -22,7 +22,9 @@ use crate::store::Tx;
 impl<C: Clock> Coordinator<C> {
     /// Suspends `user`, as the operator; `false` when an administrator
     /// already had. Someone the directory suspended stays suspended even
-    /// after the directory lets them back in.
+    /// after the directory lets them back in. The operator decides about
+    /// people the directory manages too: a broken identity provider locks
+    /// nobody out for good.
     ///
     /// # Errors
     ///
@@ -47,7 +49,8 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// Lifts the suspension of `user`, whoever suspended them, as the
-    /// operator; `false` when they were not suspended.
+    /// operator (also when it is the directory's, which says nothing more
+    /// until it changes its mind about them); `false` when they were not suspended.
     ///
     /// # Errors
     ///
@@ -79,6 +82,7 @@ impl<C: Clock> Coordinator<C> {
         let mut tx = self.directory_write().await?;
         let found = self.load_user(&mut tx, user).await?;
         self.check_reach(&mut tx, user, reach).await?;
+        self.check_may_suspend(&mut tx, &found).await?;
         if self.suspend_in(&mut tx, &found, false).await? {
             tx.commit().await?;
             tracing::info!(%user, "user suspended");
@@ -95,6 +99,7 @@ impl<C: Clock> Coordinator<C> {
         let mut tx = self.directory_write().await?;
         let found = self.load_user(&mut tx, user).await?;
         self.check_reach(&mut tx, user, reach).await?;
+        self.check_may_reactivate(&mut tx, &found).await?;
         if self.reactivate_in(&mut tx, &found).await? {
             tx.commit().await?;
             tracing::info!(%user, "user reactivated");
@@ -102,9 +107,10 @@ impl<C: Clock> Coordinator<C> {
         Ok(())
     }
 
-    /// Suspends `user` inside `tx`. An administrator's suspension replaces
-    /// the directory's, never the other way round. `false` when nothing
-    /// changed.
+    /// Suspends `user` inside `tx`. The operator's suspension replaces the
+    /// directory's, never the other way round; administrators suspend
+    /// nobody the directory manages ([`Self::check_may_suspend`]). `false`
+    /// when nothing changed.
     pub(super) async fn suspend_in(
         &self,
         tx: &mut Tx,
@@ -197,6 +203,7 @@ impl User {
 fn suspension_event(user: &User, by_directory: bool) -> EventData {
     let reason = match actor() {
         Some(Actor::Token(_)) => "token",
+        Some(Actor::Directory) => "scim",
         None if by_directory => "scim",
         Some(Actor::User(_)) | None => "admin",
     };

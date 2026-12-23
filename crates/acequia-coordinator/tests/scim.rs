@@ -69,6 +69,7 @@ on_every_backend!(
     people_who_sign_in_with_the_directory_are_recognised,
     the_last_active_owner_stays,
     mapped_groups_follow_and_give_no_role,
+    administrators_do_not_undo_the_directory,
     revoking_takes_devices_and_invitations,
     a_replaced_token_works_for_an_hour_and_then_fails,
     a_person_s_records_are_exported_and_erased,
@@ -814,6 +815,81 @@ async fn mapped_groups_follow_and_give_no_role(h: Harness) {
         groups[0].target,
         acequia_coordinator::ScimTarget::Unassigned
     );
+}
+
+async fn administrators_do_not_undo_the_directory(h: Harness) {
+    let idp = Idp::connect(&h).await;
+    let owner = member(&h, "root").await;
+    role(&h, owner, Role::Owner).await;
+    let helper = member(&h, "helper").await;
+    role(&h, helper, Role::PeopleAdmin).await;
+    let consoles = [
+        h.device("root-laptop", "root").await.id,
+        h.device("helper-laptop", "helper").await.id,
+    ];
+    let there = idp.person("ana").await;
+    let ana = account(&h, "ana@acme.example").await.id;
+    let suspend = || AdminCall::UserSuspend { user: ana };
+    let reactivate = || AdminCall::UserReactivate { user: ana };
+    let refused = Err(AdminError::ManagedByDirectory);
+
+    idp.active(&there, false).await.ok(200);
+    for console in consoles {
+        assert_eq!(call(&h, console, reactivate()).await, refused);
+        // Taking the suspension over would be the way around it.
+        assert_eq!(call(&h, console, suspend()).await, refused);
+        assert_eq!(call(&h, console, reactivate()).await, refused);
+        assert!(
+            account(&h, "ana@acme.example")
+                .await
+                .suspended
+                .unwrap()
+                .by_directory
+        );
+    }
+
+    // The operator can, and it is in the audit log.
+    assert!(h.admin.reactivate_user(ana).await.unwrap());
+    let log = h.admin.audit_log(1).await.unwrap();
+    assert_eq!(log[0].2, "user.reactivate");
+    // The directory still says no: administrators do not, whoever holds it.
+    assert!(h.admin.suspend_user(ana).await.unwrap());
+    assert_eq!(call(&h, consoles[0], reactivate()).await, refused);
+    // Once it says yes, the operator's suspension is theirs to lift.
+    idp.active(&there, true).await.ok(200);
+    assert!(suspended(&h, "ana@acme.example").await);
+    call(&h, consoles[0], reactivate()).await.unwrap();
+    assert!(!suspended(&h, "ana@acme.example").await);
+
+    // Deleted there while suspended: still the directory's decision.
+    idp.delete(&there).await;
+    assert_eq!(call(&h, consoles[1], suspend()).await, refused);
+    assert_eq!(call(&h, consoles[1], reactivate()).await, refused);
+    // Without a directory nobody is stuck.
+    h.admin
+        .scim_disconnect(Disconnect::KeepSuspended)
+        .await
+        .unwrap();
+    assert!(suspended(&h, "ana@acme.example").await);
+    call(&h, consoles[1], reactivate()).await.unwrap();
+    assert!(!suspended(&h, "ana@acme.example").await);
+
+    // Or everyone comes back with the disconnection.
+    let token = h
+        .admin
+        .scim_connect(ScimProvider::Okta, OnDeactivate::Suspend)
+        .await
+        .unwrap();
+    let idp = Idp::serve(h.replica().await, settings(), &token.to_string()).await;
+    let there = idp.person("bea").await;
+    idp.active(&there, false).await.ok(200);
+    let bea = account(&h, "bea@acme.example").await.id;
+    let back = h
+        .admin
+        .scim_disconnect(Disconnect::Reactivate)
+        .await
+        .unwrap();
+    assert_eq!(back, [bea]);
 }
 
 async fn revoking_takes_devices_and_invitations(h: Harness) {
